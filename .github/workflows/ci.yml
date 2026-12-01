@@ -118,6 +118,14 @@ jobs:
         env:
           PILOTSUITE_SCREENSHOTS: ui-review
         run: node scripts/test_structure_browser.cjs
+      - name: Exercise scoped run selection and local Atlas in synthetic Ingress
+        env:
+          PYTHON: python
+        run: |
+          node scripts/test_product_runs_integrated_browser.cjs
+          node scripts/test_product_runs_cross_identity_browser.cjs
+          node scripts/test_product_runs_scope_navigation_browser.cjs
+          node scripts/test_product_atlas_integrated_browser.cjs
       - name: Save synthetic UI review screenshots
         if: always()
         uses: actions/upload-artifact@v4

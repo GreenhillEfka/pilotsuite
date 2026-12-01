@@ -1,0 +1,30 @@
+{
+  "schema": "pilotsuite-synthetic-incidents-v2",
+  "sources": [
+    {"id":"ca100000000000000000000000000001","kind":"sensor","label":"Synthetische Sensorspur","revision":"ca200000000000000000000000000001","rule_revision":null},
+    {"id":"ca100000000000000000000000000002","kind":"run","label":"Synthetische Entscheidungsspur","revision":"ca200000000000000000000000000002","rule_revision":"ca300000000000000000000000000001"},
+    {"id":"ca100000000000000000000000000003","kind":"command_log","label":"Synthetisches Befehlsprotokoll","revision":"ca200000000000000000000000000003","rule_revision":"ca300000000000000000000000000001"},
+    {"id":"ca100000000000000000000000000004","kind":"device","label":"Synthetische Geräterückmeldung","revision":"ca200000000000000000000000000004","rule_revision":null},
+    {"id":"ca100000000000000000000000000005","kind":"dispatch_log","label":"Synthetisches Versandprotokoll des Senders","revision":"ca200000000000000000000000000005","rule_revision":null},
+    {"id":"ca100000000000000000000000000006","kind":"ack_log","label":"Synthetisches Quittierungsprotokoll","revision":"ca200000000000000000000000000006","rule_revision":null},
+    {"id":"ca100000000000000000000000000007","kind":"device","label":"Synthetische Geräterückmeldung des Fremdlaufs","revision":"ca200000000000000000000000000007","rule_revision":null}
+  ],
+  "incidents": [
+    {"id":"ca400000000000000000000000000001","customer":"ca500000000000000000000000000001","instance":"ca600000000000000000000000000001","label":"Kaffeeschutz · Festes Laborbeispiel","start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z",
+     "windows":[
+       {"id":"ca000000000000000000000000000001","label":"Vollständiges Beispiel","start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z"},
+       {"id":"ca000000000000000000000000000002","label":"Verkürztes Beispiel","start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:00:04Z"}
+     ],
+     "events":[
+       {"id":"ca700000000000000000000000000001","at":"2026-01-01T10:00:00Z","kind":"sensor_wet","source":"ca100000000000000000000000000001","cause":null},
+       {"id":"ca700000000000000000000000000002","at":"2026-01-01T10:00:01Z","kind":"protection_requested","source":"ca100000000000000000000000000002","cause":"ca700000000000000000000000000001"},
+       {"id":"ca700000000000000000000000000003","at":"2026-01-01T10:00:02Z","kind":"protection_call","source":"ca100000000000000000000000000003","cause":null},
+       {"id":"ca700000000000000000000000000004","at":"2026-01-01T10:00:04Z","kind":"device_off","source":"ca100000000000000000000000000004","cause":null},
+       {"id":"ca700000000000000000000000000005","at":"2026-01-01T10:00:05Z","kind":"dispatch_logged","source":"ca100000000000000000000000000005","cause":null},
+       {"id":"ca700000000000000000000000000006","at":"2026-01-01T10:08:00Z","kind":"ack_recorded","source":"ca100000000000000000000000000006","cause":null}
+     ]},
+    {"id":"ca400000000000000000000000000002","customer":"ca500000000000000000000000000001","instance":"ca600000000000000000000000000001","label":"Nicht zugeordneter Gegenlauf","start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z",
+     "windows":[{"id":"ca000000000000000000000000000003","label":"Fremdlauf im selben Zeitraum","start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z"}],
+     "events":[{"id":"ca700000000000000000000000000007","at":"2026-01-01T10:00:03Z","kind":"device_off","source":"ca100000000000000000000000000007","cause":null}]}
+  ]
+}

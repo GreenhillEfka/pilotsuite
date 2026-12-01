@@ -14,7 +14,9 @@ HELPERS={'input_boolean','timer','input_datetime'}
 
 class ZoneOutputClientMixin:
     async def _zone_ws(self, command):
-        from .client import HomeAssistantError, MAX_WS_MESSAGE_BYTES
+        from .client import HomeAssistantError, MAX_WS_MESSAGE_BYTES, READ_COMMANDS
+        if command['type'] not in READ_COMMANDS:
+            self._require_write()
         await self.start()
         try:
             async with asyncio.timeout(25):
@@ -95,6 +97,7 @@ class ZoneOutputClientMixin:
 
     async def _zone_template_flow(self,path,data):
         from .client import HomeAssistantError
+        self._require_write()
         if not re.fullmatch(r'/api/config/config_entries/flow(?:/[a-zA-Z0-9_-]+)?',path):
             raise HomeAssistantError('Unzulässiger Konfigurationspfad')
         split=urlsplit(self._ws_url)

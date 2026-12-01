@@ -110,6 +110,7 @@ html { scroll-padding-top: 5.5rem; }
 body { line-height: 1.5; }
 main > *, .grid > *, .split > * { min-width: 0; }
 .panel, .card { overflow-wrap: anywhere; }
+.soundcloud-receipt-topbar { flex-wrap: wrap; overflow-wrap: anywhere; }
 button { white-space: normal; min-height: 44px; }
 input[type="number"], input[type="datetime-local"] { width: 100%; min-width: 0; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel-soft); color: var(--text); font: inherit; }
 #context-form > fieldset > label, #context-form details > label { display: block; margin-block: 1rem; }

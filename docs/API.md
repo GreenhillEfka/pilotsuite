@@ -10,11 +10,22 @@ note, draft, savepoint and plan-apply routes can persist data or perform their
 explicitly documented operation. Clients must not call a route merely because
 it appears in this inventory.
 
+**Stock Alpha.93:** PilotSuite can save its own local definitions and review
+plans. Home Assistant mutations, including metadata apply/restore and helper or
+output provisioning, are blocked in the shipped app. Descriptions of those
+operations below are retained for separately configured development/lab profiles,
+not instructions to make them available. The private Atlas Unix socket is not
+connected by the shipped app; local guidance is available without it.
+
 ## Runtime and observations
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/status` | Consolidated runtime and connector status. |
+| `GET` | `/api/v1/product-atlas` | Canonical Ingress: verified publication references, unknown count on loss and built-in offline help. No connection to Atlas. |
+| `GET` | `/api/v1/zones/{zone_id}/product-runs` | Canonical run catalogue for a requested exact zone revision. |
+| `POST` | `/api/v1/zones/{zone_id}/product-runs/resolve` | Read-only exact run resolution shared by Inspector and Styx. Stock Alpha.93 does not supply an authoritative bound run source. |
+| `POST` | `/api/v1/product-atlas/detail` | Canonical Ingress exact allowlisted original; read-only `{reference}` and `X-PilotSuite-Read: 1`. |
 | `GET` | `/api/v1/architecture` | Immutable architecture and execution guardrails. |
 | `GET` | `/api/v1/areas` | Home Assistant area inventory resolved by PilotSuite. |
 | `GET` | `/api/v1/world` | Bounded world-model summary. |
@@ -23,12 +34,25 @@ it appears in this inventory.
 | `GET` | `/api/v1/suggestions` | Current explainable suggestions. |
 | `GET` | `/api/v1/audit` | Append-only PilotSuite audit tail; optional `limit` query. |
 | `POST` | `/api/v1/refresh` | Refresh the read-only Home Assistant snapshot. |
+| `GET` | `/api/v1/chat/models` | Opt-in development chat: installed eligible models, configured cloud choices and `archive_scopes` for imported, current zone revisions. |
+| `GET` | `/api/v1/chat/incidents/{window}` | Opt-in synthetic Styx evidence; no model or HA lookup. Reads one explicit server-defined window only for the configured loopback operator, matching customer, instance and time grant. Incident profile: typed events, causes, gaps and canonical receipt links; a push non-call requires a fully contained historical branch attestation. SoundCloud lab profile: `pilotsuite-soundcloud-reply-v1` with scope, window, freshness, typed stages and canonical receipt links. `player_report_missing` leaves the outcome unconfirmed; `media_report_rejected` requires a separate player report matched to the recorded call and target. Neither establishes a cause or audible effect. Missing or denied windows return the same `404`. |
+| `GET` | `/api/v1/chat/brain` | Opt-in brain catalog (`pilotsuite-brain-v1`): logical zones, declared areas and available replay scopes. Only current, reviewed area readbacks can confirm a binding; ambiguous, missing, unavailable and unverified are separate outcomes. Adds `evidence_views` metadata only with the injected synthetic evidence source. No live feed. |
+| `POST` | `/api/v1/chat/brain/recorder` | Opt-in read-only lab path for a server-reviewed Recorder binding. JSON `{zone_id, area_id, zone_revision, start, end}`; requires `X-PilotSuite-Chat: 1`. |
+| `POST` | `/api/v1/chat` | Opt-in development chat; explicit provider/model and no model tools or provider fallback. Optional `archive: {zone_id, area_id, as_of}`, `brain` replay, or `scoped_evidence` context is local only and mutually exclusive. With an explicitly injected disposable reader, an exact reviewed recording scope can request a redacted rule/trace check and emits `brain.trace_status`. A missing trace does not remove Recorder evidence or prove device effect. The normal entrypoint does not inject a reader. Cloud requires consent on each general chat request. |
+
+The Recorder route only uses an explicitly injected reader. It checks the zone and revision before and after the read, queries one server-bound binary sensor with a window of at most 15 minutes, and returns at most 20 timestamp/state rows without raw attributes. Invalid context returns `400`, denied or stale scope `403`, and an unavailable or unconfigured reader `503`; an empty eligible result is `no_evidence`. The response marks the synapse `static`: Recorder history alone does not confirm a rule branch or physical effect.
+
+Archive questions use only the final user message and a selected archive snapshot (`as_of`: `YYYY-MM-DD`), not a historical reconstruction as of an arbitrary date. `archive.status` is `supported`, `no_evidence` or `unknown_scope`; `archive.evidence` lists dated notes by type and citation. The model may choose only the ordering emphasis (`archive.presentation`: `model` or `default`); it cannot change the evidence. Unknown and no-evidence responses do not run inference and have null presentation. No archive import/write is exposed by HTTP.
+
+The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` turn uses the injected catalog and no model inference, Recorder or Trace transport. A Why turn requires an explicit UTC selection from `evidence_views[].times`; configuration and `history_30m` do not accept a run time. A bound history catalog entry adds `window: {start, end, display_timezone}` so the operator can select the precise interval before reading. A history turn returns `evidence_view.history` for a fixed 30-minute synthetic snapshot, with start report, covered changes, coverage and gaps separate. Unresolved or stale selection returns no evidence, never a fallback.
 
 ## Zones, selections and learning context
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/zones` | List saved PilotSuite zones and their latest derived results. |
+| `GET` | `/api/v1/habitus-inventory` | Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes. |
+| `GET` | `/api/v1/habitus-guidance` | Fixed editorial reading help, no parameters; the private Atlas Unix socket is disabled in stock Alpha.93. A separate development profile can replace only this text with an operator-pinned excerpt or a live editorial publication. Disabled, unavailable or invalid sources leave the same local text with a distinct `atlas_status`. No HA credentials, state reads, store or cache; never evidence. Existing admin Ingress only. |
 | `POST` | `/api/v1/zones` | Create a validated PilotSuite zone definition. |
 | `PATCH` | `/api/v1/zones/{zone_id}` | Replace a zone definition with revision checking. |
 | `GET` | `/api/v1/zones/export` | Export zone definitions and selections. |
@@ -41,6 +65,10 @@ it appears in this inventory.
 | `GET` | `/api/v1/selections/{area_id}` | Read an entity-selection inventory. The parameter is the historical selection scope and is normally a zone ID. |
 | `PATCH` | `/api/v1/selections/{area_id}` | Save explicit entity decisions with revision checking. |
 | `GET` | `/api/v1/zones/{zone_id}/context` | Read roles, learning configuration, evidence summaries, patterns and drafts. |
+| `GET` | `/api/v1/zones/{zone_id}/daily-brief` | Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call. |
+| `GET` | `/api/v1/zones/{zone_id}/observation-draft` | Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding. |
+| `PUT` | `/api/v1/zones/{zone_id}/observation-draft` | Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409. |
+| `DELETE` | `/api/v1/zones/{zone_id}/observation-draft` | Withdraw the draft using `draft_revision`; the empty state gets a new revision. No source access or Home Assistant write. |
 | `PATCH` | `/api/v1/zones/{zone_id}/context` | Save roles and explicit learning configuration; may reset owned evidence only when requested. |
 | `GET` | `/api/v1/zones/{zone_id}/context/export` | Export the zone's owned learning evidence and configuration. |
 | `POST` | `/api/v1/zones/{zone_id}/feedback` | Save a user decision for one owned pattern; does not change observation counts. |
@@ -96,6 +124,10 @@ connection retain their separate explicit ontology workflow.
 | `POST` | `/api/v1/zones/{zone_id}/presence-runtime/replay` | Replay one allowlisted synthetic presence scenario without reading or changing HA, consent or stored runtime state. |
 | `POST` | `/api/v1/zones/{zone_id}/lighting-preview` | Preview one allowlisted synthetic daylight/mood scenario without reading or changing HA, consent or stored state. `zone_inputs` separates configured/currently usable lights, indoor illuminance and binary brightness; `daylight_basis` states that scenario lux is synthetic and no configured signal is thereby confirmed as an outdoor daylight reference. The legacy aggregate `configured_reference_count` is only a configured-signal count, not provenance evidence. |
 | `PUT` | `/api/v1/zones/{zone_id}/lighting` | Save revision-bound light comparison settings in the existing ContextStore. Requires configured primary zone presence and stable relevant targets/sources. Compare or pause only; no actuator calls. Current proposals are part of the existing presence GET. |
+| `GET` | `/api/v1/zones/{zone_id}/audio` | Read the local Audio draft, current zone revision and the saved player's identity fingerprint if it resolves uniquely. Does not read player telemetry. |
+| `POST` | `/api/v1/zones/{zone_id}/audio/preview` | Validate `revision`, `basis`, and `spec` (`manual_hold_seconds`, `announcement_protection`), or `restore: true` instead of `spec`. Return the comparison and a short-lived confirmation bound to the exact operation; persist nothing. |
+| `PUT` | `/api/v1/zones/{zone_id}/audio` | Confirm the same previewed operation plus `confirmation`. Recheck the actual registry binding and atomically save or restore the local draft; conflicts return 409. No Home Assistant or media writes. |
+| `GET` | `/api/v1/zones/{zone_id}/audio/diagnosis` | Optional digest-pinned synthetic `lab_north` capture. Without `window`, lists choices only; an exact `window` returns separate call/report evidence. Unknown scope, choice or disabled option returns 404; missing or changed source returns 503 without previous evidence. No live inference. |
 | `POST` | `/api/v1/zones/{zone_id}/lighting-decision` | Explicit transient check of the current canonical zone roles, cached observations and freshly read related automation structures. Returns exactly one next step, never treats indoor lux as confirmed outdoor daylight, never infers physical measurement freshness from transport freshness, persists nothing and cannot execute. |
 | `POST` | `/api/v1/zones/{zone_id}/presence-adoption/review` | Explicit read-only structural review. Saved organization bindings select existing-control mode; otherwise the legacy review remains compatible. No execution. |
 
@@ -142,8 +174,30 @@ The historical endpoint name and `conflict` classification do not grant takeover
 | `GET` | `/api/v1/zones/{zone_id}/organization` | Read role bindings, eligible inventory, naming proposals and existing plans. |
 | `PATCH` | `/api/v1/zones/{zone_id}/organization` | Save explicit role bindings and timing with revision checking. |
 | `POST` | `/api/v1/zones/{zone_id}/organization/{operation}` | Run one allowed operation: `analyze`, `names` or `repair-preview`. Analysis is read-only; the preview operations create review plans but do not apply them. |
+| `GET` | `/api/v1/zones/{zone_id}/organization/run-evidence` | List eligible synthetic run-choice times for this zone; no detail read. Registered only with an in-process synthetic registry/evidence fixture. |
+| `POST` | `/api/v1/zones/{zone_id}/organization/run-evidence` | Read one explicitly chosen synthetic presence-rule frame through the Styx resolver; does not modify or attest the current automation configuration. Same-origin JSON and `X-PilotSuite-Chat: 1` required. |
 | `GET` | `/api/v1/zones/{zone_id}/organization/plans/{plan_id}` | Read a specific organization plan. |
-| `POST` | `/api/v1/zones/{zone_id}/organization/plans/{plan_id}/{operation}` | Run `restore-preview`, or explicitly confirmed `apply` under the plan contract. |
+| `POST` | `/api/v1/zones/{zone_id}/organization/plans/{plan_id}/{operation}` | Run `restore-preview`. Confirmed HA `apply` is unavailable in stock Alpha.93. |
+| `POST` | `/api/v1/zones/{zone_id}/native-lab-automation/preview` | Synthetic loopback only (not registered by default): preview one fixed disabled automation. |
+| `POST` | `/api/v1/zones/{zone_id}/native-lab-automation/{plan_id}/{decision}` | Synthetic loopback only: exact digest and current server-side write-session binding required; proof rotation, revocation or session change require a fresh preview and confirmation. No activation, execution, existing-object modification or rollback. |
+
+These isolated lab paths are absent in the default app.
+
+The run-evidence POST accepts exactly `automation_id` and `selection` (`view`,
+`revision`, optional `selected_at` in UTC with seconds). Without an unambiguous
+explicit time it reads no run detail. The synthetic `evidence_view` projection is
+identical to the corresponding scoped Styx turn; `run_id` and `event_ref` name
+the selection, not a finding that the rule executed. Only an exact historical
+trace sets `trace_confirmed` and supplies `rule_revision`; Recorder-only can
+show a report but no cause or confirmed physical effect. An explicitly selected,
+still-bound run can include `evidence_view.passive_comparison`: `matched` or
+`deviation` (separately attested expectation vs. reported state), or `not_checked`
+with a reason. The two clocks and evaluation window belong to the server-side
+synthetic catalog, not the POST payload. Stale/invalid bindings return no
+comparison or old IDs. The synthetic inspector displays `deviation` and
+`not_checked`; Styx explains the same finding only in an explicitly requested
+scoped turn. Neither presentation changes the projection or executes a device
+action.
 
 ## Maintenance and savepoints
 
@@ -166,6 +220,10 @@ The historical endpoint name and `conflict` classification do not grant takeover
 `GET /health`, `GET /health/ready` and `GET /version` provide liveness,
 readiness and version metadata. The Ingress workspace, maintenance page and
 static assets are intentionally not part of the JSON API inventory above.
+`GET /belege` is the canonical Ingress workspace entry for run inspection,
+Styx and PilotSuite knowledge publication. It shares the existing Ingress peer
+guard. The page adds no login, does not initiate a connection to Atlas, and
+never selects or substitutes a historical run on entry.
 
 ## Error format
 
@@ -226,14 +284,14 @@ fails when implementation and documentation drift.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/v1/zones/{zone_id}/presence` | Current typed presence, relevant live sources and configuration; no HA writes. |
+| `GET` | `/api/v1/zones/{zone_id}/presence` | Current typed presence, relevant live sources and configuration; `last_motion` is a session-only, scope-bound `{entity_id, observed_at}` or `null`. No HA writes. |
 | `PUT` | `/api/v1/zones/{zone_id}/presence` | Revision-bound behavior save; publish requires an owned verified output package. |
 | `POST` | `/api/v1/zones/{zone_id}/data` | Relevant raw history and numerical/state visualizations, no extra data consent. |
 | `POST` | `/api/v1/zones/{zone_id}/presence/package` | Prepare an explicitly reviewable owned output package or one missing Boolean/timer; no HA write. |
-| `POST` | `/api/v1/zones/{zone_id}/presence/package/{plan_id}/apply` | Confirm exact helper-creation plan with durable receipts and no blind replay. |
+| `POST` | `/api/v1/zones/{zone_id}/presence/package/{plan_id}/apply` | Lab/development only: confirm exact helper-creation plan with durable receipts and no blind replay. Stock Alpha.93 blocks HA provisioning. |
 | `GET` | `/api/v1/zones/{zone_id}/ontology` | Current entity/label inventory and canonical Habitus roles. |
 | `POST` | `/api/v1/zones/{zone_id}/ontology` | Preview custom display name and exact role labels; ID migration remains blocked. |
-| `POST` | `/api/v1/zones/{zone_id}/ontology/{plan_id}/apply` | Apply exact metadata plan; no physical area or entity-ID mutation. |
+| `POST` | `/api/v1/zones/{zone_id}/ontology/{plan_id}/apply` | Lab/development only: apply exact metadata plan; no physical area or entity-ID mutation. Stock Alpha.93 blocks HA metadata writes. |
 
 | `POST` | `/api/v1/zones/{zone_id}/ontology/{plan_id}/restore-preview` | Prepare a guarded metadata rollback only if the current after-image still matches. |
 
@@ -270,7 +328,9 @@ Pending names cannot duplicate another planned zone or an existing HA label.
 An unbound pending label can be explicitly replaced with an existing label after
 an unresolved creation; name equality never silently establishes ownership.
 
-`structure/preview` includes new label creation and all member metadata in the
+`structure/preview` can describe a new label and member metadata, but stock
+Alpha.93 cannot apply or restore those HA changes. In a separate write-enabled
+development profile, the preview includes new label creation and member metadata in the
 same durable `structure_labels` plan (maximum 500 members plus one label). Native
 create response, independent readback and final SQLite binding are separate proofs.
 The immutable proposal uses an internal label reference; only the actual returned

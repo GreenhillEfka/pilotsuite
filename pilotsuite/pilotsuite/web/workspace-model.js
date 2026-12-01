@@ -91,8 +91,20 @@
     }
     return {degraded:value?.status==='degraded'&&affected>0,affected};
   }
+  const utc=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'UTC'});
+  function connectionSummary(status){
+    const ha=status?.home_assistant, stamp=ha?.last_refresh_at;
+    const dated=typeof stamp==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)?Date.parse(stamp):NaN;
+    const last=Number.isFinite(dated)?utc.format(new Date(dated))+' UTC':null;
+    if(status?.ready===true&&ha?.connected===true&&ha.event_stream_connected===true&&ha.snapshot_fresh===true&&last){
+      return `Mit Home Assistant verbunden · geprüfter Bestand: ${last}`;
+    }
+    const cause=ha?.connected!==true?'HA-Verbindung derzeit nicht bestätigt':ha.event_stream_connected!==true?
+      'HA-Ereignisstrom derzeit nicht bestätigt':ha.snapshot_fresh!==true?'HA-Bestandsdaten nicht aktuell':'HA-Bereitschaft nicht bestätigt';
+    return last?`${cause} · letzter gemeldeter Bestand: ${last} (nicht aktuell)`:`${cause} · noch kein bestätigter Bestand verfügbar`;
+  }
   const api=Object.freeze({views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
-    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity});
+    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;
 })(typeof window!=='undefined'?window:null);

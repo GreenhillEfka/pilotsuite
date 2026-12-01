@@ -11,4 +11,13 @@ configuration:
   audit_retention:
     name: Audit-Aufbewahrung
     description: Maximale Anzahl gespeicherter PilotSuite-Auditereignisse.
+  product_run_catalog_sha256:
+    name: Prüfsumme des freigegebenen Laufkatalogs
+    description: Optional. Nur geprüfte lokale Laufbelege; leer bedeutet aus.
+  product_run_instance_id:
+    name: Geprüfte Home-Assistant-Instanz für Laufbelege
+    description: Optional. Separat verifizierte Kennung, nicht aus dem Laufkatalog ableiten. Leer bedeutet aus.
+  product_atlas_manifest_sha256:
+    name: Prüfsumme der freigegebenen Wissenspublikation
+    description: Optional. Nur lokale PilotSuite-Originale; kein externer Atlas-Zugang.
 

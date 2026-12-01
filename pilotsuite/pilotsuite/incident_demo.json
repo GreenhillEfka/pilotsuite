@@ -1,0 +1,44 @@
+{
+  "schema": "pilotsuite-synthetic-incidents-v2",
+  "sources": [
+    {"id":"59e8b876456b40ef94980282c9f089c1","kind":"sensor","label":"Synthetische Sensorbeobachtung","revision":"753a5872fe234caba9d84fc92dac3e83","rule_revision":null},
+    {"id":"5166388e3c614dadab53ec3539eb62d2","kind":"run","label":"Synthetische Spur der Schutzregel","revision":"93551ba61dfb482f9e4280ac3af4bfca","rule_revision":"1c70560dff944029afde6944b5da6806"},
+    {"id":"c4d49beb589145a4819e4bf073d55bd9","kind":"device","label":"Synthetische Geräterücklesung","revision":"70c34e5b3f894cf48e2ca0db48f9a710","rule_revision":null},
+    {"id":"7d2e7caebdd9472e85170446419ea1a0","kind":"notice","label":"Synthetischer HA-Hinweisbeleg","revision":"5ea215badf85435eb06d439e7eaef4f9","rule_revision":null},
+    {"id":"ed33f07effda444f907fb74ffc73529b","kind":"complete_branch","label":"Synthetische Zweigspur","revision":"ad6050b554d341b0a8ebd6ed250174a9","rule_revision":"87191f499fd140a1bd8aa14f47eb4807",
+     "branch_attestation":{"incident":"b9d0bcf9e5be471a91176784d6970fb9","event":"d59bfea90a8041e0ae8214b24c9cd47a","run":"bde5db7c33c2427ea9efe3aab9e4b407","branch":"56465fe6425a4b90b9b2f618956800b0","expected_step":"ee881bbdc8cf4fb99e24f870ee008a1b","expected_call":"notify.push","start":"2026-11-20T10:00:03Z","end":"2026-11-20T10:00:05Z","coverage":"complete","outcome":"not_called"}},
+    {"id":"d278acfe5a2f450eaead2ff8eb26fd39","kind":"run","label":"Synthetische Aufrufspur","revision":"64b0964a28e04202883d10d60dd8289a","rule_revision":"87191f499fd140a1bd8aa14f47eb4807",
+     "branch_attestation":{"incident":"b9d0bcf9e5be471a91176784d6970fb9","event":"bc7f455980104920b95d2473602f0e65","run":"cb5c0b2f72a04e04a345dd68d10ba245","branch":"40c1ff8a713748028230d289883754e3","expected_step":"ee881bbdc8cf4fb99e24f870ee008a1b","expected_call":"notify.push","start":"2026-11-20T10:03:00Z","end":"2026-11-20T10:03:01Z","coverage":"call_observed","outcome":"called"}},
+    {"id":"027d166697aa42998319b7dd3b823994","kind":"run","label":"Synthetische Spur des ersten Quittierungsversuchs","revision":"eafcc2ab31b7417a94fd17fb25ac2f8a","rule_revision":"b89f5c5ea28348e4b449eb6e7b748831"},
+    {"id":"bf0cf2ee4a48461fb524dec3c5d481eb","kind":"latch","label":"Synthetische Rücklesung der quittierten HA-Sperre","revision":"5314708553fc4387a6032b64a6c59649","rule_revision":null},
+    {"id":"43b80b8b8c4e4f81839b3f218d3aa60c","kind":"capability","label":"Synthetischer Fähigkeitsnachweis der eingebundenen Quelle","revision":"cfcb80f06523447689d774abe14c8dc3","rule_revision":null},
+    {"id":"bfda7a07f70b4f53bc2b60989cee62c8","kind":"sensor","label":"Synthetische Signalbeobachtung der Gegenprobe","revision":"6eb010d8b73a4ba285fac43793de0a57","rule_revision":null},
+    {"id":"a21d7e95497d4690b0da3f014354da09","kind":"device","label":"Synthetische Geräterücklesung der Gegenprobe","revision":"51e3cbfb03bc49ee8a7c6fb2f4a38361","rule_revision":null}
+  ],
+  "incidents": [
+    {"id":"b9d0bcf9e5be471a91176784d6970fb9","customer":"a4fab256a2ca4df49063132f355384fc","instance":"5eb67ddeadfe408ebe6a206030330adc","label":"Wasseralarm","start":"2026-11-20T10:00:00Z","end":"2026-11-20T10:10:00Z",
+      "windows":[
+        {"id":"eb511b50173844b79074ab5c370289a0","label":"Vollständiges Belegfenster","start":"2026-11-20T10:00:00Z","end":"2026-11-20T10:10:00Z"},
+        {"id":"69e12474588749518eb358944c409b6a","label":"Ausschnitt nach dem Sensorereignis","start":"2026-11-20T10:00:01Z","end":"2026-11-20T10:03:00Z"}
+      ],
+      "events":[
+        {"id":"c4947cb0fe4a475e8d2a02e2712475a6","at":"2026-11-20T10:00:00Z","kind":"sensor_wet","source":"59e8b876456b40ef94980282c9f089c1","cause":null},
+        {"id":"4e00ea0131d242b581010e8ab57ba25e","at":"2026-11-20T10:00:01Z","kind":"protection_requested","source":"5166388e3c614dadab53ec3539eb62d2","cause":"c4947cb0fe4a475e8d2a02e2712475a6"},
+        {"id":"7b4c35343fe24643b5932ceb00fb3dcb","at":"2026-11-20T10:00:02Z","kind":"device_off","source":"c4d49beb589145a4819e4bf073d55bd9","cause":null},
+        {"id":"b185e33fe4fc43c5b6d65a5e5e98f791","at":"2026-11-20T10:00:03Z","kind":"internal_notice","source":"7d2e7caebdd9472e85170446419ea1a0","cause":null},
+        {"id":"d59bfea90a8041e0ae8214b24c9cd47a","at":"2026-11-20T10:00:04Z","kind":"push_not_called","source":"ed33f07effda444f907fb74ffc73529b","cause":null},
+        {"id":"239bc39e4aac411baf5713e518dabaa5","at":"2026-11-20T10:01:00Z","kind":"ack_wait","source":"027d166697aa42998319b7dd3b823994","cause":null},
+        {"id":"bc7f455980104920b95d2473602f0e65","at":"2026-11-20T10:03:00Z","kind":"push_called","source":"d278acfe5a2f450eaead2ff8eb26fd39","cause":null},
+        {"id":"2bd2af6128ca43a39a18e7a451da2c88","at":"2026-11-20T10:08:00Z","kind":"ha_latch_cleared","source":"bf0cf2ee4a48461fb524dec3c5d481eb","cause":null},
+        {"id":"718c9507eb744b26b4f4664a9abbcc65","at":"2026-11-20T10:09:00Z","kind":"vendor_unobservable","source":"43b80b8b8c4e4f81839b3f218d3aa60c","cause":null}
+      ]
+    },
+    {"id":"ecd61c0596d246dc86afddaa799f0a8a","customer":"a4fab256a2ca4df49063132f355384fc","instance":"5eb67ddeadfe408ebe6a206030330adc","label":"Gerätestopp ohne Laufspur","start":"2026-11-20T11:00:00Z","end":"2026-11-20T11:05:00Z",
+      "windows":[{"id":"53545db0cda2489fb5856d49b0429d2b","label":"Belegfenster mit Spurlücke","start":"2026-11-20T11:00:00Z","end":"2026-11-20T11:05:00Z"}],
+      "events":[
+        {"id":"0e83d289720f4abfa433da366e25db3c","at":"2026-11-20T11:00:00Z","kind":"signal_reported","source":"bfda7a07f70b4f53bc2b60989cee62c8","cause":null},
+        {"id":"10037db027cd4507973fd104b0f8cc3c","at":"2026-11-20T11:00:01Z","kind":"device_off","source":"a21d7e95497d4690b0da3f014354da09","cause":null}
+      ]
+    }
+  ]
+}

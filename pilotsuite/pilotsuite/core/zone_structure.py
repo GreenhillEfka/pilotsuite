@@ -1,5 +1,5 @@
 """HA labels describe membership; explicit selection authorizes analysis, not control."""
-from .organization import identity, same_identity
+from .organization import PRESENCE_DEVICE_CLASSES, fingerprint, identity, same_identity
 from .selections import InvalidSelection, SelectionConflict
 from .zone_ontology import ROLES, display_role_suggestion
 
@@ -10,6 +10,8 @@ PENDING_LABEL = '$new_zone_label'
 HA_LINK_DOMAINS = {
     'light_group': 'light',
     'light_automation': 'input_boolean',
+    'illuminance_source': 'sensor',
+    'mood_scene': 'scene',
     'shutdown_script': 'script',
     'sound_player': 'media_player',
     'sound_presence': 'input_boolean',
@@ -19,7 +21,7 @@ HA_LINK_DOMAINS = {
 }
 
 
-def _saved_ha_links(requested, catalog, previous):
+def _saved_ha_links(requested, catalog, previous, *, reviewed_links=None):
     """Record existing HA relationships with stable identities, without control rights."""
     if requested is None:
         return (previous or {}).get('ha_links', {})
@@ -31,6 +33,19 @@ def _saved_ha_links(requested, catalog, previous):
                                             'sound_favorite', 'sound_daytime_volume')) and not requested.get('sound_player'):
         raise InvalidSelection('Sound-Cloud-Freigabe benötigt einen bestätigten Player')
     index = {row['entity_id']: row for row in catalog}
+    previous_links = (previous or {}).get('ha_links', {})
+    if reviewed_links is not None:
+        changed = {kind for kind, eid in requested.items() if eid and previous_links.get(kind, {}).get('entity_id') != eid}
+        if not isinstance(reviewed_links, dict) or set(reviewed_links) != changed:
+            raise InvalidSelection('Vorschau und Modulzuordnungen stimmen nicht überein')
+        for kind in changed:
+            eid = requested[kind]
+            row = index.get(eid) if isinstance(eid, str) else None
+            if (not row or not row.get('in_registry') or row.get('disabled') or
+                    not row.get('platform') or not row.get('unique_id') or
+                    reviewed_links[kind] != fingerprint(identity(row)) or
+                    sum(same_identity(row, other) for other in catalog) != 1):
+                raise SelectionConflict('Modul-Identität seit der Vorschau nicht mehr eindeutig: ' + kind)
     saved = {}
     for kind, domain in HA_LINK_DOMAINS.items():
         eid = requested.get(kind)
@@ -39,7 +54,7 @@ def _saved_ha_links(requested, catalog, previous):
         if not isinstance(eid, str) or not eid.startswith(domain + '.'):
             raise InvalidSelection('Ungültige HA-Zonenverknüpfung: ' + kind)
         row = index.get(eid)
-        old = (previous or {}).get('ha_links', {}).get(kind)
+        old = previous_links.get(kind)
         if old and old['entity_id'] == eid and (not row or not row.get('in_registry') or row.get('disabled')):
             saved[kind] = old
             continue
@@ -47,11 +62,14 @@ def _saved_ha_links(requested, catalog, previous):
             raise InvalidSelection('Verknüpfte HA-Entität fehlt oder ist nicht stabil: ' + eid)
         if old and old['entity_id'] == eid and not same_identity(old['identity'], row):
             raise SelectionConflict('Verknüpfte HA-Entität wurde ersetzt: ' + eid)
+        if (kind == 'illuminance_source' and (not old or old['entity_id'] != eid)
+                and (row.get('device_class'), row.get('unit')) != ('illuminance', 'lx')):
+            raise InvalidSelection('Beleuchtungsstärke benötigt eine bestätigte Lux-Quelle (lx).')
         saved[kind] = {'entity_id': eid, 'identity': identity(row)}
     return saved
 
 
-def verify_structure(profile, labels, registry, devices, areas, area_ids):
+def verify_structure(profile, labels, registry, devices, areas, area_ids, *, measurement_states=None):
     """Fresh structural readback; never presence or control acceptance."""
     members = (profile or {}).get('members', {})
     label_id = (profile or {}).get('label_id')
@@ -104,6 +122,12 @@ def verify_structure(profile, labels, registry, devices, areas, area_ids):
             status = 'identity_unresolved'
         elif found.get('disabled'):
             status = 'disabled'
+        if kind == 'illuminance_source' and status == 'bound':
+            state = (measurement_states or {}).get(found.get('entity_id'), {})
+            attrs = state.get('attributes') if isinstance(state, dict) else None
+            if (not isinstance(attrs, dict) or state.get('state') in (None, 'unknown', 'unavailable')
+                    or (attrs.get('device_class'), attrs.get('unit_of_measurement')) != ('illuminance', 'lx')):
+                status = 'measurement_basis_unconfirmed'
         if status != 'bound':
             issues.append('ha_link_unresolved')
         ha_links[kind] = {'saved_entity_id': link['entity_id'],
@@ -220,7 +244,7 @@ def setup_profile(payload, labels, catalog, previous=None):
                     or len(set(roles)) != len(roles)):
                 raise InvalidSelection('Unbekannte oder doppelte Habitus-Rolle')
             roles = sorted(roles)
-        if 'Habitus Zone' in roles and (not eid.startswith('binary_sensor.') or row.get('device_class') not in ('occupancy', 'presence')):
+        if 'Habitus Zone' in roles and (not eid.startswith('binary_sensor.') or row.get('device_class') not in PRESENCE_DEVICE_CLASSES):
             raise InvalidSelection('Zonenanker muss ein Anwesenheits-Binärsensor sein')
         members[eid] = {'identity': identity(row), 'roles': roles}
     anchors = [eid for eid, member in members.items() if 'Habitus Zone' in member['roles']]
@@ -231,6 +255,26 @@ def setup_profile(payload, labels, catalog, previous=None):
     links = _saved_ha_links(payload.get('ha_links'), catalog, previous)
     return {'schema': SCHEMA, 'label_id': label_id, 'members': members, **({'label_name': name} if pending else {}),
             **({'ha_links': links} if links else {})}
+
+
+def saved_structure_conflicts(setup, previous, other_structures):
+    """Pure save constraints, with the owning zone and slot of each disagreement."""
+    for other_id, other in other_structures:
+        same_label = (other.get('label_id') == setup['label_id'] if setup['label_id'] else
+                      bool(other.get('label_name')) and other['label_name'].casefold() == setup['label_name'].casefold())
+        if same_label:
+            yield other_id, ('label_id',), 'Dieses Zonenlabel ist bereits mit einer anderen Zone verbunden'
+        for kind in ('light_group', 'sound_player'):
+            linked = other.get('ha_links', {}).get(kind)
+            chosen = setup.get('ha_links', {}).get(kind)
+            if linked and chosen and same_identity(linked['identity'], chosen['identity']):
+                yield other_id, ('ha_links', kind), 'Diese HA-Steuerung ist bereits einer anderen Zone zugeordnet: ' + chosen['entity_id']
+    if previous and previous['label_id'] is not None and previous['label_id'] != setup['label_id']:
+        yield None, ('label_id',), 'Die Zone ist bereits mit einem anderen Label verbunden; Umstellung gesondert prüfen'
+    for eid, member in setup['members'].items():
+        old_member = (previous or {}).get('members', {}).get(eid)
+        if old_member and old_member['identity'] != member['identity']:
+            yield None, ('members', eid), 'Mitglied wurde ersetzt; Identität vor erneuter Zuordnung klären: ' + eid
 
 
 def connection_suggestions(config, catalog, relevant, *, fresh):

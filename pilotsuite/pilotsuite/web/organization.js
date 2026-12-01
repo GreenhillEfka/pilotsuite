@@ -17,9 +17,10 @@
   const outcomeLabels={preview:'Vorschau – noch nicht ausgeführt',applying:'Unterbrochen oder noch in Bearbeitung – nicht wiederholen',verified:'Änderung zurückgelesen',attention:'Teilweise / unklar – Einzelstatus prüfen',unchanged:'Bereits einheitlich'};
   let root,message,form,reports,planPanel,history,data=null,basis=null,loadedBasis=null,draft={},initial='',busy=false,serial=0,afterSave,scanOffset=0,selectionOffset=0,pendingSave=false;
   let reportView={reports:new Map(),unread:new Map(),filter:'attention',mode:'selection',requested:0,total:0};
+  let readOnly=false;
   const reportReplacements=new Map();
   const selections={}, searches={};
-  let requestedRole=null;
+  let requestedRole=null,inspectionTarget=null;
   function focusRequestedRole(){
     if(!requestedRole||requestedRole.zone!==basis?.zone||!data||busy||pendingSave||!loadedBasis||loadedBasis.revision!==basis?.revision||!root?.getClientRects().length)return;
     const role=requestedRole.role,group=form.querySelector('[data-org-group="'+role+'"]');if(!group)return;
@@ -29,7 +30,7 @@
   const encode=()=>JSON.stringify({assignments:Object.fromEntries(Object.entries(draft).map(([k,v])=>[k,[...v].sort()])),timing:form?.querySelector('#org-timing')?.value||'observe'});
   const changed=()=>data!==null&&initial!==encode();
   const notice=t=>{if(message)message.textContent=t;};
-  const request=async(path,options={})=>{const response=await fetch(path,{headers:{'Content-Type':'application/json'},...options});const d=await response.json();if(!response.ok){const error=Error(d.message||'Zugriff nicht bestätigt');error.status=response.status;throw error;}return d;};
+  const request=async(path,options={})=>{const response=await fetch(path,{headers:{'Content-Type':'application/json'},...options});const d=await response.json();if(!response.ok){const error=Error(d.message||(d.evidence_view?.status==='unavailable'&&d.answer)||'Zugriff nicht bestätigt');error.status=response.status;throw error;}return d;};
   const path=()=>`api/v1/zones/${encodeURIComponent(basis.zone)}/organization`;
   const assertCurrent=()=>{if(!data||!basis||!loadedBasis||loadedBasis.zone!==basis.zone||loadedBasis.revision!==basis.revision)throw Error('Zonenstand geändert. Bestand neu laden; Entwurf bleibt sichtbar.');};
   const ticket=()=>({zone:basis.zone,revision:basis.revision,serial});
@@ -50,10 +51,13 @@
   async function load(){if(selectionBusy||contextEditing||zoneFormOpen||selectionDraft?.dirty){notice('Andere Bearbeitung zuerst speichern oder abbrechen.');return;}if(changed()&&!pendingSave){notice('Entwurf zuerst speichern oder verwerfen.');return;}return run(async()=>{
     if(pendingSave){if(!window.confirm('Gespeicherten Stand nur lesen und bei Erfolg anstelle der sichtbaren lokalen Auswahl anzeigen? Es wird nichts erneut gespeichert.'))return;const savedZone=pendingSave.zone;await afterSave();if(basis.zone!==savedZone)throw Error('Andere Zone geöffnet; lokale Auswahl bleibt sichtbar.');}
     const current={...basis},generation=++serial;
+    if(readOnly){data=null;loadedBasis=null;form.replaceChildren();resetReports();}
     const response=await request(path());
     if(generation!==serial||current.zone!==basis.zone||current.revision!==basis.revision)return;
     if(response.zone_id!==current.zone||response.revision!==current.revision)throw Error('Serverstand hat sich geändert. Zonenansicht aktualisieren.');
-    data=response;loadedBasis=current;pendingSave=false;scanOffset=0;render();notice('Globaler Bestand geladen. Zuordnung ist keine Steuerungs- oder Lernfreigabe.');
+    data=response;loadedBasis=current;pendingSave=false;scanOffset=0;
+    if(readOnly)renderReadOnly();else render();
+    notice(readOnly?'Gespeicherte Auswahl geladen. Nur Struktur- und synthetische Laufbelege.':'Globaler Bestand geladen. Zuordnung ist keine Steuerungs- oder Lernfreigabe.');
   }).then(focusRequestedRole);}
   function chosen(role,eid){const row=data.catalog.find(r=>r.entity_id===eid);return row?`${row.name} · ${eid}`:eid+' · Identität ungeklärt';}
   function choose(role,eid){if(busy||pendingSave)return;const max=data.roles[role].max;
@@ -65,6 +69,143 @@
     if(topics.some(t=>t.role===role)){selectionOffset=0;scanOffset=0;resetReports();drawAutomationTopics();resetAnalysisButton();resetScanButton();}
   }
   const selectedAutomations=()=>[...new Set(topics.flatMap(t=>[...(draft[t.role]||[])]))].sort();
+  function analysisButton(){
+    const analysis=B('Ausgewählte Automationen analysieren',()=>run(async()=>{
+      assertCurrent();const generation=++serial,zid=basis.zone,rev=data.revision;
+      const ids=selectedAutomations();
+      if(!ids.length){notice('Zuerst mindestens eine Automation zuordnen.');return;}
+      if(selectionOffset>=ids.length)selectionOffset=0;
+      const slice=ids.slice(selectionOffset,selectionOffset+8);
+      const response=await request(path()+'/analyze',{method:'POST',body:JSON.stringify({revision:rev,automation_ids:slice})});
+      if(generation!==serial||zid!==basis.zone||rev!==basis.revision)return;
+      const nextOffset=selectionOffset+slice.length;
+      scanOffset=0;resetScanButton();
+      drawReports(response,{append:true,reset:selectionOffset===0,mode:'selection',requested:nextOffset,total:ids.length});
+      reportView.filter='all';renderReports();selectionOffset=nextOffset;
+      analysis.textContent=selectionOffset<ids.length?'Nächste ausgewählte Automationen analysieren':'Auswahl erneut analysieren';
+      notice(nextOffset+' von '+ids.length+' ausgewählten Automationen angefragt. Keine Referenz oder Automation verändert; Verhaltensprüfung bleibt offen.');
+    }));
+    analysis.id='org-analyze';analysis.dataset.orgWrite='read';return analysis;
+  }
+  function renderRunEvidence(result,v,topic){
+    const list=E('ul'),targets=new Map();
+    const add=(ref,text,kind)=>{
+      const item=E('li',`${ref} · ${text}`);
+      item.dataset.evidenceRef=ref;item.id=`org-run-evidence-${list.children.length+1}`;item.tabIndex=-1;
+      targets.set(ref,{item,kind});list.append(item);
+    };
+    const jump=(ref,caption=ref)=>{
+      const target=targets.get(ref)?.item;
+      if(!target)return null;
+      const link=E('a',caption);link.href='#'+target.id;link.dataset.orgEvidenceJump='';
+      link.addEventListener('click',event=>{
+        event.preventDefault();target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});
+      });
+      return link;
+    };
+    for(const row of v.evidence)add(row.ref,`${row.timestamp} (UTC) · ${row.text}`,row.kind);
+    if(topic==='whirlpool_start'&&targets.size){
+      const links=E('ul','','org-passive-links');
+      for(const ref of targets.keys()){
+        const item=E('li');item.append(jump(ref));links.append(item);
+      }
+      result.append(E('p','Fundstellen · synthetische Quelle'),links);
+    }
+    const comparison=v.passive_comparison;
+    const status=comparison?.status;
+    if(status==='deviation'||status==='not_checked'){
+      const deviation=status==='deviation';
+      const finding=E('div','','org-passive-finding');finding.dataset.passiveStatus=status;
+      finding.append(E('h4',deviation?'Abweichung belegt':'Quelle nicht prüfbar'));
+      let refs;
+      if(deviation){
+        const want=comparison.expected==='on'?'an':'aus',got=comparison.reported==='on'?'an':'aus';
+        const sources=comparison.source_refs;
+        finding.append(E('p',`Soll: ${want} · Meldung: ${got}. Der Vergleich belegt keine physische Wirkung.`));
+        // The attested Soll ID is projected separately; do not invent a raw row or its timestamp.
+        add(sources.expectation,`Separat attestierter Sollwert für diesen Lauf: ${want}.`,'expected_device_report');
+        refs=[sources.trigger,sources.trace,sources.expectation,sources.report];
+      }else{
+        finding.append(E('p','Kein belastbarer Soll/Ist-Vergleich. Daraus folgt keine belegte Abweichung.'));
+        refs=[...targets].filter(([,row])=>['sensor','state_change','trace','gap'].includes(row.kind)).map(([ref])=>ref);
+      }
+      const links=E('ul','','org-passive-links');
+      for(const ref of refs){
+        const link=jump(ref);
+        if(!link)continue;
+        const item=E('li');
+        item.append(link);links.append(item);
+      }
+      if(links.children.length)finding.append(E('p',deviation?'Beleg-IDs zum Vergleich:':'Verfügbare Laufbelege (kein Ersatz für die Quelle):'),links);
+      result.append(finding);
+    }
+    const sample=v.optical_observation;
+    if(sample?.status==='observed'){
+      const ref=sample.evidence_ref;
+      const link=jump(ref,`Optischer Istbeleg · ${ref}`);
+      if(link){
+        link.dataset.evidenceRef=ref;
+        const entry=E('p');entry.append(link);result.append(entry);
+      }
+    }
+    if(list.children.length)result.append(list);
+  }
+  function renderReadOnly(){
+    form.replaceChildren();resetReports();selectionOffset=0;
+    draft=Object.fromEntries(topics.map(({role})=>[role,new Set((data.bindings.assignments[role]||[])
+      .filter(row=>row.status==='bound'||row.status==='renamed').map(row=>row.entity_id))]));
+    initial=encode();
+    const available=selectedAutomations();
+    const ids=inspectionTarget?available.filter(id=>id===inspectionTarget && data.fresh && topics.some(({role})=>
+      (data.bindings.assignments[role]||[]).some(row=>row.status==='bound'&&row.entity_id===id&&row.in_registry&&!row.disabled))):available;
+    form.append(E('h3','Statischer Bestandsbefund'),E('p',ids.length?ids.join(' · '):'Keine eindeutig gespeicherte Regel.','org-run-wrap'));
+    if(inspectionTarget&&!ids.length){form.append(E('p','Die verknüpfte Automation ist nicht mehr bestätigt. Hirnkarte erneut lesen.','ps-warning'));return;}
+    if(ids.length&&!inspectionTarget)form.append(analysisButton());
+    const runPanel=E('section','','org-run-wrap');
+    const choices=E('div'),result=E('div');result.id='org-run-result';result.setAttribute('role','status');
+    const loadRuns=B('Synthetische Laufzeiten laden',()=>run(async()=>{
+      assertCurrent();const origin=ticket(),url=path()+'/run-evidence';
+      choices.replaceChildren();result.replaceChildren();
+      const {views}=await request(url,{cache:'no-store'});
+      if(!current(origin))return;
+      const eligible=views.filter(v=>v.scope.zone_revision===origin.revision && ids.includes(v.automation_id));
+      if(eligible.length!==1||!eligible[0].times.length){result.append(E('p','Kein eindeutig gebundener synthetischer Lauf wählbar.'));return;}
+      const [view]=eligible;
+      const label=E('label','Synthetische Laufzeit');const select=E('select');
+      const placeholder=new Option('Laufzeit wählen (UTC)','');placeholder.disabled=true;
+      select.append(placeholder,...view.times.map(at=>new Option(at,at)));select.value='';label.append(select);
+      const submit=B('Gewählten Lauf belegen',()=>run(async()=>{
+        assertCurrent();const selected_at=select.value,t=ticket();
+        if(!selected_at||!view.times.includes(selected_at))return;
+        result.replaceChildren();
+        const response=await request(url,{method:'POST',cache:'no-store',
+          headers:{'Content-Type':'application/json','X-PilotSuite-Chat':'1'},
+          body:JSON.stringify({automation_id:view.automation_id,selection:{view:view.view,revision:view.revision,selected_at}})});
+        if(!current(t))return;
+        const v=response.evidence_view;
+        if(['stale_context','binding_open','selection_required'].includes(v?.status)){
+          choices.replaceChildren();result.append(E('p',response.answer));return;
+        }
+        if(v?.mode!=='simulation'||v.view!==view.view||v.revision!==view.revision||
+            !Array.isArray(v.evidence)||v.scope?.zone_revision!==t.revision||v.scope?.zone_id!==t.zone||
+            (v.run_id && v.selected_at!==selected_at))throw Error('Laufantwort passt nicht zur Auswahl.');
+        result.append(E('p',response.answer));
+        if(v.run_id){const id=E('p',`Laufauswahl ${v.run_id} · Ereignis ${v.event_ref}`);id.dataset.boundRunId=v.run_id;result.append(id);}
+        if(v.rule_revision)result.append(E('p','Historische Regelrevision: '+v.rule_revision));
+        if(v.historical_binding){
+          const binding=E('p',`Historisches Signal: ${v.historical_binding.signal} · Profilrevision: ${v.historical_binding.profile_revision}`);
+          binding.dataset.historicalBinding='';result.append(binding);
+        }
+        renderRunEvidence(result,v,view.topic);
+      }));
+      submit.disabled=true;
+      select.addEventListener('change',()=>{submit.disabled=!select.value;result.replaceChildren();});
+      choices.append(E('p',`${view.automation_id} · Teilraum ${view.scope.area_id}`),label,submit);
+    }));
+    loadRuns.dataset.orgWrite='read';
+    runPanel.append(E('h3','Gewählter Lauf (Simulation)'),E('p','Getrennt vom statischen Befund. Keine Live-Abfrage, keine Aussage über physische Wirkung.','ps-muted'),loadRuns,choices,result);
+    form.append(runPanel);updateButtons();
+  }
   function resetAnalysisButton(){const b=root?.querySelector('#org-analyze');if(b)b.textContent='Ausgewählte Automationen analysieren';}
   function resetScanButton(){const b=root?.querySelector('#org-scan');if(b){b.textContent='Globalen Automationsbestand paketweise prüfen';b.disabled=false;}}
   function drawAutomationTopics(){
@@ -143,21 +284,7 @@
         notice('Speicherstand noch nicht abgeglichen. Auswahl bleibt sichtbar; nicht erneut speichern. „Gespeicherten Stand prüfen“ liest nur den aktuellen Stand.');
       }
     }));save.id='org-save';actions.append(save,B('Entwurf verwerfen',()=>{if(busy)return;if(pendingSave){notice('Speicherstand zuerst über „Gespeicherten Stand prüfen“ abgleichen.');return;}if(data)render();notice('Lokaler Entwurf verworfen.');}));form.append(actions);
-    const analysis=B('Ausgewählte Automationen analysieren',()=>run(async()=>{
-      assertCurrent();const generation=++serial,zid=basis.zone,rev=data.revision;
-      const ids=selectedAutomations();
-      if(!ids.length){notice('Zuerst mindestens eine Automation zuordnen.');return;}
-      if(selectionOffset>=ids.length)selectionOffset=0;
-      const slice=ids.slice(selectionOffset,selectionOffset+8);
-      const response=await request(path()+'/analyze',{method:'POST',body:JSON.stringify({revision:rev,automation_ids:slice})});
-      if(generation!==serial||zid!==basis.zone||rev!==basis.revision)return;
-      const nextOffset=selectionOffset+slice.length;
-      scanOffset=0;resetScanButton();
-      drawReports(response,{append:true,reset:selectionOffset===0,mode:'selection',requested:nextOffset,total:ids.length});
-      reportView.filter='all';renderReports();selectionOffset=nextOffset;
-      analysis.textContent=selectionOffset<ids.length?'Nächste ausgewählte Automationen analysieren':'Auswahl erneut analysieren';
-      notice(nextOffset+' von '+ids.length+' ausgewählten Automationen angefragt. Keine Referenz oder Automation verändert; Verhaltensprüfung bleibt offen.');
-    }));analysis.id='org-analyze';analysis.dataset.orgWrite='read';form.append(analysis,E('p','Die Auswahl darf zunächst ein Entwurf bleiben. Jeder Klick liest höchstens acht verschiedene Automationen aus allen Themen; gemeinsam zugeordnete Regeln nur einmal. Keine komplette Verbraucherlandschaft.','ps-muted'));
+    form.append(analysisButton(),E('p','Die Auswahl darf zunächst ein Entwurf bleiben. Jeder Klick liest höchstens acht verschiedene Automationen aus allen Themen; gemeinsam zugeordnete Regeln nur einmal. Keine komplette Verbraucherlandschaft.','ps-muted'));
     const scan=B('Globalen Automationsbestand paketweise prüfen',()=>run(async()=>{
       assertCurrent();const generation=++serial,zid=basis.zone,rev=data.revision;
       const ids=data.catalog.filter(r=>r.entity_id.startsWith('automation.')).map(r=>r.entity_id).sort();
@@ -217,14 +344,14 @@
       if(!reportReplacements.has(report.automation_id))reportReplacements.set(report.automation_id,new Map());const replacements=reportReplacements.get(report.automation_id);
       for(const finding of report.findings){const row=E('article','','org-finding');row.dataset.orgFinding=finding.entity_id;row.append(E('strong',finding.name),E('code',finding.entity_id),E('span',statusLabels[finding.status]||finding.status,'ps-badge'));
         if(finding.derived)row.append(E('small','Abgeleitete Quelle: keine zusätzliche unabhängige Messung.'));
-        for(const hint of finding.role_hints){if(finding.status==='present'){const b=B('Als '+labels[hint]+' vormerken',()=>{if(!draft[hint].has(finding.entity_id))choose(hint,finding.entity_id);notice('Vorgemerkt, noch nicht gespeichert.');});row.append(b);}}
+        if(!readOnly)for(const hint of finding.role_hints){if(finding.status==='present'){const b=B('Als '+labels[hint]+' vormerken',()=>{if(!draft[hint].has(finding.entity_id))choose(hint,finding.entity_id);notice('Vorgemerkt, noch nicht gespeichert.');});row.append(b);}}
         const places=E('details');places.append(E('summary','Fundstellen und Bedeutung'));for(const ref of finding.references)places.append(E('p',`${ref.path} · ${ref.kind==='template_literal'?'statisch erkennbare Template-Referenz':'direkte Referenz'} · ${ref.enabled===true?'aktiv':ref.enabled===false?'deaktivierter Zweig':'Aktivierung unbekannt'}`));row.append(places);
-        if(finding.candidates.length){const label=E('label','Ersatzkandidat ausdrücklich wählen');const select=E('select');select.dataset.orgReplacement=finding.entity_id;const blank=E('option','Keine Ersetzung');blank.value='';select.append(blank);
+        if(!readOnly&&finding.candidates.length){const label=E('label','Ersatzkandidat ausdrücklich wählen');const select=E('select');select.dataset.orgReplacement=finding.entity_id;const blank=E('option','Keine Ersetzung');blank.value='';select.append(blank);
           for(const c of finding.candidates){const option=E('option',`${c.name} · ${c.entity_id} · ${c.unit||'Einheit unklar'} · ${c.reasons.includes('storage_key_matches_old_object_id')?'Speicherkennung passt':'Ähnlichkeit, keine Identitätsbestätigung'}`);option.value=c.entity_id;select.append(option);}select.value=replacements.get(finding.entity_id)||'';select.addEventListener('change',()=>{if(select.value)replacements.set(finding.entity_id,select.value);else replacements.delete(finding.entity_id);});label.append(select);row.append(label);}
         panel.append(row);
       }
       panel.append(E('p','Grenzen: '+(report.limitations.join(', ')||'Nur direkte Strukturprüfung; keine nachgewiesene Verhaltensgleichheit'),'ps-warning'));
-      const repair=B('Gewählte Reparaturstellen prüfen',()=>run(async()=>{assertCurrent();await requestPlan('/repair-preview',{method:'POST',body:JSON.stringify({revision:data.revision,automation_id:report.automation_id,fingerprint:report.fingerprint,replacements:Object.fromEntries(replacements)})});}));repair.dataset.orgWrite='preview';panel.append(repair);list.append(panel);
+      if(!readOnly){const repair=B('Gewählte Reparaturstellen prüfen',()=>run(async()=>{assertCurrent();await requestPlan('/repair-preview',{method:'POST',body:JSON.stringify({revision:data.revision,automation_id:report.automation_id,fingerprint:report.fingerprint,replacements:Object.fromEntries(replacements)})});}));repair.dataset.orgWrite='preview';panel.append(repair);}list.append(panel);
     }
     if(!list.children.length)list.append(E('p',reportView.filter==='all'?'Keine gelesenen Ergebnisse vorhanden.':'Für diesen Filter liegt in der aktuellen Prüfsitzung kein Ergebnis vor.','ps-muted'));
     updateButtons();
@@ -285,6 +412,16 @@
     }
   }
   window.PilotSuiteOrganization={
+    selectAutomation(target){
+      if(!readOnly||target===inspectionTarget)return;
+      inspectionTarget=target;this.invalidate();
+      notice(target?'Aus Hirnkarte: '+target+'. Bestand ausdrücklich laden.':'');
+    },
+    mountReadOnly(node){readOnly=true;root=node;root.id='ps-organization';
+      const loadButton=B('Bestand & Zuordnungen laden',()=>{if(basis)load();});loadButton.id='org-load';
+      message=E('p','','edit-status');message.id='org-message';message.setAttribute('role','status');
+      form=E('div');reports=E('div');reports.id='org-reports';planPanel=E('div');history=E('div');
+      root.append(loadButton,message,form,reports);},
     focusRole(role){if(!Object.hasOwn(labels,role)||!basis)return;requestedRole={role,zone:basis.zone};window.requestAnimationFrame(focusRequestedRole);},
     mount(node,onSaved){root=node;afterSave=onSaved;root.id='ps-organization';root.append(E('h2','Vorhandene Automationen & Helfer'),E('p','Anwesenheit, Licht und weitere Aufgaben getrennt zuordnen. Dieselbe Automation darf mehreren Themen oder Zonen dienen; sie wird nicht kopiert.'));
       root.append(E('p','Home Assistant steuert weiterhin. Zuordnen speichert nur die Verbindung; Prüfen liest die Struktur. Beides bestätigt weder korrektes Verhalten noch eine Steuerungsübernahme.','ps-muted'));
@@ -296,6 +433,6 @@
       if(basis&&(basis.zone!==zone||basis.revision!==revision)){serial++;resetReports();if(!changed()&&!pendingSave){data=null;initial='';loadedBasis=null;form.replaceChildren();planPanel.replaceChildren();history.replaceChildren();}notice('Zonenstand geändert. Bestand erneut laden.');}
       basis={zone,revision};updateButtons();},
     dirty:()=>busy||!!pendingSave||changed(),
-    invalidate(){serial++;loadedBasis=null;resetReports();planPanel?.replaceChildren();notice('Datenstand nicht bestätigt. Bestand neu laden; offene Auswahl bleibt erhalten.');updateButtons();}
+    invalidate(){serial++;loadedBasis=null;resetReports();if(readOnly){data=null;form.replaceChildren();}planPanel?.replaceChildren();notice('Datenstand nicht bestätigt. Bestand neu laden; offene Auswahl bleibt erhalten.');updateButtons();}
   };
 })();

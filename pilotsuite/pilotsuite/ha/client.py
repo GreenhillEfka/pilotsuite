@@ -17,6 +17,13 @@ StateCallback = Callable[[dict[str, Any]], Awaitable[None]]
 EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024
 STABLE_STREAM_SECONDS = 60
+READ_COMMANDS = frozenset({
+    'get_config', 'get_states', 'config/area_registry/list', 'config/device_registry/list',
+    'config/entity_registry/list', 'config/entity_registry/get', 'config/label_registry/list',
+    'history/history_during_period', 'recorder/get_statistics_metadata', 'recorder/statistics_during_period',
+    'search/related', 'automation/config', 'input_boolean/list', 'input_datetime/list',
+    'input_number/list', 'timer/list', 'input_select/list',
+})
 
 
 class HomeAssistantError(RuntimeError):
@@ -30,10 +37,15 @@ from .zone_output import ZoneOutputClientMixin
 
 
 class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
-    def __init__(self, ws_url: str, token: str) -> None:
+    def __init__(self, ws_url: str, token: str, *, read_only: bool = False) -> None:
         self._ws_url = ws_url
         self._token = token
+        self._read_only = read_only
         self._session: ClientSession | None = None
+
+    def _require_write(self) -> None:
+        if self._read_only:
+            raise HomeAssistantError('Lokale Testfassung: Änderungen in Home Assistant sind gesperrt.')
 
     async def start(self) -> None:
         if self._session is None or self._session.closed:
@@ -43,7 +55,7 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
         if self._session and not self._session.closed:
             await self._session.close()
 
-    async def snapshot(self) -> dict[str, Any]:
+    async def snapshot(self, *, include_labels=False) -> dict[str, Any]:
         """Load a consistent-enough current projection through supported WS APIs."""
         if not self._token:
             raise HomeAssistantError("SUPERVISOR_TOKEN is not available")
@@ -62,6 +74,8 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                 ("entities", {"type": "config/entity_registry/list"}),
                 ("states", {"type": "get_states"}),
             )
+            if include_labels:
+                commands += (('labels', {'type': 'config/label_registry/list'}),)
             result: dict[str, Any] = {}
             request_id = 1
             for key, command in commands:
@@ -204,6 +218,7 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
 
     async def helper_create_timer(self, *, key: str, name: str, duration: str, restore: bool):
         """Create exactly one timer through HA's supported storage collection API."""
+        self._require_write()
         import re
         if (not re.fullmatch(r"pilotsuite_[a-z0-9_]{1,80}", key or "")
                 or not isinstance(name, str) or not 1 <= len(name) <= 120
@@ -227,6 +242,7 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
 
     async def helper_delete_timer(self, key: str):
         """Rollback only a transaction-owned timer identity selected by the caller."""
+        self._require_write()
         import re
         if not re.fullmatch(r"pilotsuite_[a-z0-9_]{1,80}", key or ""):
             raise HomeAssistantError("Invalid bounded timer delete request")
@@ -241,6 +257,7 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
 
     async def call_bounded_service(self, domain: str, service: str, entity_id: str):
         """Call only the presence-runtime service allowlist; never expose a generic proxy."""
+        self._require_write()
         import re
         allowed={("timer","start"),("timer","cancel"),("input_boolean","turn_on"),("input_boolean","turn_off")}
         if (domain,service) not in allowed or not isinstance(entity_id,str) or len(entity_id)>255:
@@ -374,6 +391,8 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
     async def _command(
         self, socket: Any, request_id: int, command: dict[str, Any]
     ) -> Any:
+        if command['type'] not in READ_COMMANDS:
+            self._require_write()
         await socket.send_json({"id": request_id, **command})
         while True:
             response = await self._receive_json(socket)

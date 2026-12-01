@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.93] - 2026-12-01
+
+- „Belege und Wissen“ bündelt Laufinspektor, Styx und die lokale Atlas-Ansicht im vorhandenen Home-Assistant-Ingress. Laufinspektor und Styx zeigen im ausgelieferten Profil eine Beleglücke: Es fehlt ein autorisierter Laufkatalog mit verifizierter Core-Identität und aktueller Registry. Keine Recorder- oder Beispieldaten als Ersatz.
+- Der Wissensatlas liest nur explizit freigegebene PilotSuite-Quellen; bei Ausfall bleiben lokale Hilfe und Hirnkarte erreichbar. Kein automatisch verbundener externer Atlas und keine Datenübernahme aus der Gegenrichtung.
+- Zonen, Licht- und Audiokontext sowie Bestandsanalyse bleiben lokal. Home Assistant führt Regeln aus und steuert Geräte; diese App ändert keine Haushaltsregeln, Geräte, Rollen oder Tags.
+- Experimentelle App für HAOS `amd64`, mit manuellem Start und Ingress über die vorhandene HA-Administratorsitzung. Kein ARM-Update in dieser Fassung. Vor dem Update einer vorhandenen Installation PilotSuite-only-Sicherung und Wiederherstellungspfad prüfen.
+
 ## [0.1.0-alpha.77] - 2026-10-04
 
 - Bestehende Licht- und Sound-Cloud-Verknüpfungen können separat gespeichert werden, wenn alte Zonenmitglieder nach dem HA-Massen-Rename noch Identitätskonflikte haben. Das verändert weder Mitglieder noch HA-Geräte.

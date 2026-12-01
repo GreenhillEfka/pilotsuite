@@ -16,6 +16,8 @@ from .selections import InvalidSelection, SelectionConflict
 
 PREFIX = 'organization_plan:'
 MAX_PLANS = 100
+NATIVE_LAB_KIND = 'native_lab_automation'
+LAB_APPROVAL_CHANGED_BEFORE_SEND = 'approval_changed_before_send'
 
 
 async def durable(fn, *args):
@@ -62,7 +64,9 @@ class OrganizationPlanMixin:
             return await durable(self._organization_plan_create,zone_id,revision,operations,kind,details)
 
     def _organization_plan_create(self, zone_id, revision, operations, kind, details):
-        if kind not in ('names','restore_names','repair_review','ontology','presence_package','presence_helper','structure_labels') or not 1 <= len(operations) <= (501 if kind=='structure_labels' else 30):
+        limits = {'names': 30, 'restore_names': 30, 'repair_review': 30, 'ontology': 30,
+                  'presence_package': 30, 'presence_helper': 30, 'structure_labels': 501, NATIVE_LAB_KIND: 1}
+        if not 1 <= len(operations) <= limits.get(kind, 0):
             raise InvalidSelection('Ungültiger oder leerer Ordnungsplan')
         plan={'id':uuid.uuid4().hex,'zone_id':zone_id,'revision':revision,'kind':kind,
               'created_at':time.time(),'expires_at':time.time()+900,'state':'preview',
@@ -71,6 +75,8 @@ class OrganizationPlanMixin:
         with closing(sqlite3.connect(self._context.path,timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             self._organization_revision(db,plan)
+            if kind == NATIVE_LAB_KIND:
+                self._organization_lab_require_unclaimed(db, plan['details']['basis']['instance_id'])
             if db.execute('SELECT COUNT(*) FROM zone_meta WHERE key LIKE ?', (PREFIX+'%',)).fetchone()[0] >= MAX_PLANS:
                 raise InvalidSelection('Planlimit erreicht; vorhandene Wiederherstellungsdaten werden nicht automatisch gelöscht')
             db.execute('INSERT INTO zone_meta VALUES (?,?)',(PREFIX+plan['id'],json.dumps(plan)))
@@ -81,6 +87,20 @@ class OrganizationPlanMixin:
             raise SelectionConflict('Zone existiert nicht mehr')
         if self._context.selections._read(db,plan['zone_id'])['revision'] != plan['revision']:
             raise SelectionConflict('Zone geändert; neuen Plan erstellen')
+
+    @staticmethod
+    def _organization_lab_require_unclaimed(db, instance_id):
+        # One outbound attempt per fixture instance, even across another ticket
+        # or app process after a lost ACK. Only a claim known not to have been
+        # handed to the adapter can release the fence.
+        if db.execute("""SELECT 1 FROM zone_meta WHERE key LIKE ?
+            AND json_extract(value,'$.kind') = ?
+            AND json_extract(value,'$.details.basis.instance_id') = ?
+            AND json_extract(value,'$.confirmed_at') IS NOT NULL
+            AND json_extract(value,'$.operations[0].receipt.reason') IS NOT ?
+            LIMIT 1""",
+            (PREFIX+'%',NATIVE_LAB_KIND,instance_id,LAB_APPROVAL_CHANGED_BEFORE_SEND)).fetchone():
+            raise SelectionConflict('Laborinstanz bereits beansprucht; keine Wiederholung')
 
     async def organization_plan_get(self, zone_id, plan_id):
         async with self._lock:
@@ -103,44 +123,73 @@ class OrganizationPlanMixin:
     def _organization_plans(self,zone_id):
         with closing(sqlite3.connect(self._context.path)) as db:
             plans=[json.loads(row[0]) for row in db.execute('SELECT value FROM zone_meta WHERE key LIKE ?',(PREFIX+'%',))]
-            return sorted([p for p in plans if p['zone_id']==zone_id],key=lambda p:p['created_at'],reverse=True)
+            return sorted([p for p in plans if p['zone_id']==zone_id and p.get('kind')!=NATIVE_LAB_KIND],
+                          key=lambda p:p['created_at'],reverse=True)
 
     async def organization_claim(self,zone_id,plan_id,sha256):
         async with self._lock:
             return await durable(self._organization_claim,zone_id,plan_id,sha256)
 
-    def _organization_claim(self,zone_id,plan_id,sha256):
+    async def organization_lab_consume(self,zone_id,plan_id,sha256,actor,instance_id,approval_id,*,discard=False):
+        async with self._lock:
+            return await durable(self._organization_claim,zone_id,plan_id,sha256,(actor,instance_id,approval_id,discard))
+
+    def _organization_claim(self,zone_id,plan_id,sha256,lab=None):
         plan=self._organization_plan_get(zone_id,plan_id)
         if not isinstance(sha256,str) or plan['sha256']!=sha256:
             raise SelectionConflict('Plan-Prüfsumme stimmt nicht')
+        if (plan['kind']==NATIVE_LAB_KIND) != (lab is not None):
+            raise InvalidSelection('Laborticket benötigt eigenen Bestätigungspfad')
         if plan['kind']=='repair_review':
             raise InvalidSelection('Reparaturplan ist nur eine Vorschau, kein ausführbarer Auftrag')
+        actor,instance_id,approval_id,discard=lab if lab is not None else (None,None,None,False)
         with closing(sqlite3.connect(self._context.path,timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             latest=json.loads(db.execute('SELECT value FROM zone_meta WHERE key=?',(PREFIX+plan_id,)).fetchone()[0])
+            if lab is not None:
+                if (latest['kind'] != NATIVE_LAB_KIND or not approval_id
+                        or approval_id != latest['details'].get('approval_id')
+                        or actor != latest['details']['actor'] or instance_id != latest['details']['basis']['instance_id']):
+                    raise InvalidSelection('Laborticket gehört zu anderer Sitzung oder Instanz')
+                if latest['sha256'] != sha256:
+                    raise SelectionConflict('Plan-Prüfsumme stimmt nicht')
             if latest['state'] != 'preview':
                 return latest,False  # Durable receipt / unknown outcome: do not send again.
-            self._organization_revision(db,latest)
-            if time.time()>latest['expires_at']:
-                raise SelectionConflict('Vorschau abgelaufen; neu prüfen')
-            latest['state']='applying'
-            for op in latest['operations']: op['outcome']='pending'
+            if discard:
+                latest['state']='discarded'
+            else:
+                self._organization_revision(db,latest)
+                now=time.time()
+                if now>latest['expires_at'] or (lab is not None and now==latest['expires_at']):
+                    raise SelectionConflict('Vorschau abgelaufen; neu prüfen')
+                latest['state']='applying'
+                if lab is not None:
+                    self._organization_lab_require_unclaimed(db, instance_id)
+                    latest['confirmed_at']=now
+                    latest['confirmed_by']=actor
+                for op in latest['operations']: op['outcome']='sending' if lab is not None else 'pending'
             db.execute('UPDATE zone_meta SET value=? WHERE key=?',(json.dumps(latest),PREFIX+plan_id))
             return latest,True
 
-    async def organization_progress(self,zone_id,plan_id,index,outcome,confirmed=None):
+    async def organization_progress(self,zone_id,plan_id,index,outcome,confirmed=None,*,lab_receipt=None):
         async with self._lock:
-            return await durable(self._organization_progress,zone_id,plan_id,index,outcome,confirmed)
+            return await durable(self._organization_progress,zone_id,plan_id,index,outcome,confirmed,lab_receipt)
 
-    def _organization_progress(self,zone_id,plan_id,index,outcome,confirmed):
+    def _organization_progress(self,zone_id,plan_id,index,outcome,confirmed,lab_receipt):
         if outcome not in ('pending','sending','verified','conflict','unknown'):
             raise InvalidSelection('Ungültiger Bearbeitungszustand')
         plan=self._organization_plan_get(zone_id,plan_id)
         with closing(sqlite3.connect(self._context.path,timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             plan=json.loads(db.execute('SELECT value FROM zone_meta WHERE key=?',(PREFIX+plan_id,)).fetchone()[0])
-            plan['operations'][index]['outcome']=outcome
-            if confirmed is not None: plan['operations'][index]['write_response_confirmed']=confirmed
+            operation=plan['operations'][index]
+            if plan['kind']==NATIVE_LAB_KIND:
+                if operation.get('outcome') not in ('sending','unknown'):
+                    return plan  # Never downgrade terminal evidence during concurrent reconciliation.
+                if lab_receipt is not None:
+                    operation['receipt']=deepcopy(lab_receipt)
+            operation['outcome']=outcome
+            if confirmed is not None: operation['write_response_confirmed']=confirmed
             values=[x.get('outcome') for x in plan['operations']]
             plan['state']='verified' if all(v=='verified' for v in values) else 'attention' if any(v in ('unknown','conflict') for v in values) else 'applying'
             db.execute('UPDATE zone_meta SET value=? WHERE key=?',(json.dumps(plan),PREFIX+plan_id))

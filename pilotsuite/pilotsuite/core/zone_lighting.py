@@ -13,6 +13,7 @@ from .selections import InvalidSelection
 from .zone_presence import finite
 
 KEY = 'zone_lighting'
+PREVIOUS_KEY = 'zone_lighting_previous'
 MAX_LIGHT_SCOPE = 500
 DEFAULTS = {'lights': [], 'daylight_source': None, 'daylight_provenance': 'unconfirmed',
             'manual_entities': [], 'atmosphere': 'neutral', 'off_when_vacant': False,
@@ -100,18 +101,26 @@ def validate_spec(value, catalog, relevant):
     return result
 
 
+def _metadata(catalog, select):
+    return sorted(({**identity(r), **{k:r.get(k) for k in ('device_class','unit','disabled','derived')},
+                    'members':sorted(r.get('member_entity_ids') or [])}
+                   for r in catalog if select(r['entity_id'])), key=lambda r:r['entity_id'])
+
+
+def review_basis(catalog, relevant):
+    options = {eid for group in candidates(catalog, relevant).values() for eid in group}
+    return fingerprint(_metadata(catalog, lambda eid: eid in options or eid.startswith('light.')))
+
+
 def basis(spec, catalog, presence):
     ids = set(spec['lights'] + spec['manual_entities']) | {spec['daylight_source']}
     members = target_members(spec['lights'], catalog)
     ids.update(eid for group in members.values() for eid in group)
-    metadata = [{**identity(r), **{k:r.get(k) for k in ('device_class','unit','disabled','derived')},
-                 'members':sorted(r.get('member_entity_ids') or [])}
-                for r in catalog if r['entity_id'] in ids]
-    return fingerprint({'spec': spec, 'metadata': sorted(metadata, key=lambda r:r['entity_id']),
+    return fingerprint({'spec': spec, 'metadata': _metadata(catalog, ids.__contains__),
                         'presence_basis': presence.get('basis'), 'presence_session': presence.get('session')})
 
 
-def evaluate(spec, previous, states, presence, *, now, fresh, event=None, restart=False, members=None):
+def evaluate(spec, previous, states, presence, *, now, fresh, event=None, restart=False, members=None, undo_lights=()):
     """Consume one existing presence decision and advance only the lighting policy."""
     previous = previous or {}
     members = members or {}
@@ -122,9 +131,10 @@ def evaluate(spec, previous, states, presence, *, now, fresh, event=None, restar
         points = {e:{**asdict(validate_lighting_checkpoint(point)), 'band':'unknown',
                      'candidate_band':None, 'candidate_since':None}
                   for e,point in points.items() if e in spec['lights']}
+    protected = set(spec['lights']).union(undo_lights)
     holds = {e:t for e,t in previous.get('holds', {}).items()
-             if e in spec['lights'] and finite(t) and now < t <= now+spec['manual_hold_seconds']}
-    last_event = {e:at for e,at in previous.get('last_event', {}).items() if e in spec['lights'] and finite(at)}
+             if e in protected and finite(t) and now < t <= now+86400}
+    last_event = {e:at for e,at in previous.get('last_event', {}).items() if e in protected and finite(at)}
     changed_targets = [eid for eid in spec['lights'] if isinstance(event, dict) and
                        event.get('entity_id') in [eid, *members.get(eid, [])]]
     if fresh and changed_targets:
@@ -140,7 +150,7 @@ def evaluate(spec, previous, states, presence, *, now, fresh, event=None, restar
                     old.get('state') in ('on','off') and new.get('state') in ('on','off') and effect(old) != effect(new)):
                 for eid in changed_targets:
                     if at > last_event.get(eid, -1):
-                        holds[eid] = at + spec['manual_hold_seconds']; last_event[eid] = at
+                        holds[eid] = max(holds.get(eid, 0), at + spec['manual_hold_seconds']); last_event[eid] = at
     valid_presence = bool(fresh and presence and presence.get('valid') is True)
     presence_state = presence['state'] if valid_presence else 'unknown'
     manual = [{'entity_id': e, 'state': states.get(e, {}).get('state', 'unknown')} for e in spec['manual_entities']]

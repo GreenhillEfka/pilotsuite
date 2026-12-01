@@ -1,6 +1,24 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const M=require('../pilotsuite/web/workspace-model.js');
+test('Foundation connection distinguishes usable, interrupted, stale and never confirmed',()=>{
+ const observed='2026-11-27T23:55:01Z', time=/27\.11\.2026.*23:55:01.*UTC/u;
+ const current={connected:true,event_stream_connected:true,snapshot_fresh:true,last_refresh_at:observed};
+ const message=(home_assistant,ready=false)=>M.connectionSummary({home_assistant,ready});
+ assert.match(message(current,true),/^Mit Home Assistant verbunden/);
+ assert.match(message(current,true),time);
+ assert.doesNotMatch(message(current,false),/^Mit Home Assistant verbunden/);
+ const interrupted=message({...current,event_stream_connected:false});
+ assert.match(interrupted,/^HA-Ereignisstrom derzeit nicht bestätigt.*nicht aktuell/u);
+ assert.match(interrupted,time);
+ assert.match(message({...current,snapshot_fresh:false}),/^HA-Bestandsdaten nicht aktuell/u);
+ assert.match(message({...current,connected:false,snapshot_fresh:false}),/^HA-Verbindung derzeit nicht bestätigt/u);
+ for(const invalid of [null,'bad','2026-11-27T23:55:01',0]){
+  const result=message({...current,connected:false,last_refresh_at:invalid});
+  assert.match(result,/noch kein bestätigter Bestand/u);
+  assert.doesNotMatch(result,/UTC/u);
+ }
+});
 test('foundation navigation remaps all deferred views to zones',()=>{
  assert.deepEqual(M.views,['cockpit','config','documentation']);
  for(const view of ['zone','automations','history','workbench','system','all','unknown']){

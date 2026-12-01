@@ -33,7 +33,7 @@ def state(eid, value, at, attributes=None):
             'last_changed': stamp, 'last_updated': stamp, 'last_reported': stamp}
 
 
-async def seed_shadow(service, now):
+async def seed_shadow(service, now, *, configure=True):
     entries = [(SOURCE, 'Dauerpräsenz Demo', 'demo', {'device_class': 'occupancy'}),
                (MOTION, 'Bewegung Demo', 'demo', {'device_class': 'motion'}),
                (OWNER, 'HA Raumstatus Demo', 'input_boolean', {}),
@@ -48,9 +48,10 @@ async def seed_shadow(service, now):
     await service.world.replace(deepcopy(world))
     service._connected = service._stream_connected = True
     service._last_refresh_at = datetime.fromtimestamp(now,UTC).isoformat()
-    await service.selections.patch('room',0,{eid:'relevant' for eid,_,_,_ in entries})
-    await service.context.configure('room',1,{'presence':[SOURCE,MOTION,OWNER],
-        'light':[LAMP],'illuminance':[LUX]},False)
+    if configure:
+        await service.selections.patch('room',0,{eid:'relevant' for eid,_,_,_ in entries})
+        await service.context.configure('room',1,{'presence':[SOURCE,MOTION,OWNER],
+            'light':[LAMP],'illuminance':[LUX]},False)
     for name in ('call_bounded_service','helper_create_timer','helper_delete_timer',
                  'organization_set_name','automation_config','related_automations','history'):
         setattr(service.client,name,AsyncMock(side_effect=AssertionError('No HA operation in shadow tests')))

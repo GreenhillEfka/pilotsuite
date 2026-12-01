@@ -31,6 +31,18 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1,html.count('id="'+identity+'"'))
         self.assertIn("script-src 'self'",response.headers['Content-Security-Policy'])
         self.assertEqual(404,(await self.client.get('/assets/workspace-unlisted.js')).status)
+    async def test_habitus_inventory_without_source_is_not_an_empty_house(self):
+        path = '/api/v1/habitus-inventory'
+        response = await self.client.get(path)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        result = await response.json()
+        self.assertEqual((result['source_status'], result['total'], result['items']), ('unavailable', None, []))
+        self.assertEqual((await self.client.post(path)).status, 405)
+        service = self.app[SERVICE_KEY]
+        service.settings = replace(service.settings, ingress_allowed_peers=('172.30.32.2',))
+        self.assertEqual((await self.client.get(path, headers={'X-Forwarded-For':'172.30.32.2'})).status, 403)
+
     async def test_workspace_does_not_add_configuration_endpoints_or_weaken_ingress(self):
         service=self.app[SERVICE_KEY]
         before=await service.zones.list()

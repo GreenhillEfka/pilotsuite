@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Hauschat · PilotSuite</title>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/chat.css">
+  <script defer src="assets/brain-scene.js"></script>
+  <script defer src="assets/chat.js"></script>
+</head>
+<body class="house-chat">
+  <header class="topbar">
+    <div><p class="eyebrow">PILOTSUITE</p><h1>Hauschat</h1></div>
+    <a href="./">Zu den Habituszonen</a>
+  </header>
+  <main>
+    <section class="panel brain-panel" id="brain-map" aria-labelledby="brain-title">
+      <h2 id="brain-title">Aktives Hausgehirn</h2>
+      <p>Logische Habituszonen, kein Grundriss und kein Livefeed. Position, Größe und Nähe dienen nur der Darstellung.</p>
+      <div id="brain-view" hidden>
+        <div class="brain-camera" role="group" aria-label="Kamera bedienen">
+          <button class="secondary" type="button" data-camera="ArrowLeft" aria-label="Nach links drehen">←</button>
+          <button class="secondary" type="button" data-camera="ArrowRight" aria-label="Nach rechts drehen">→</button>
+          <button class="secondary" type="button" data-camera="ArrowUp" aria-label="Nach oben drehen">↑</button>
+          <button class="secondary" type="button" data-camera="ArrowDown" aria-label="Nach unten drehen">↓</button>
+          <button class="secondary" type="button" data-camera="+" aria-label="Heranzoomen">+</button>
+          <button class="secondary" type="button" data-camera="-" aria-label="Herauszoomen">−</button>
+          <button class="secondary" type="button" data-camera="reset">Ansicht zurücksetzen</button>
+        </div>
+        <p id="brain-camera-help">Zum Drehen ziehen oder das Szenenfeld fokussieren und die Pfeiltasten nutzen. Zoomen mit zwei Fingern, +/− oder dem Mausrad im fokussierten Feld.</p>
+        <div class="brain-figure" tabindex="0" role="group" aria-label="Räumliche Ansicht" aria-describedby="brain-camera-help">
+          <svg class="brain-drawing" aria-hidden="true" focusable="false">
+            <defs>
+              <radialGradient id="brain-sphere" cx="32%" cy="25%" r="72%">
+                <stop stop-color="#728fbf"/>
+                <stop offset=".52" stop-color="#36537f"/>
+                <stop offset="1" stop-color="#182946"/>
+              </radialGradient>
+            </defs>
+            <g class="brain-objects"></g>
+          </svg>
+          <div id="brain-map-regions" role="group" aria-label="Regionen in der räumlichen Ansicht"></div>
+        </div>
+      </div>
+      <p id="brain-render-error" role="status" hidden>3D-Ansicht nicht verfügbar. Die Namensliste und Wiedergabe bleiben nutzbar.</p>
+      <p id="brain-evidence" role="status" hidden></p>
+      <details id="brain-sources" class="scoped-sources" aria-labelledby="brain-sources-label" hidden>
+        <summary id="brain-sources-label">Belege in der Hirnkarte</summary>
+        <ul></ul>
+      </details>
+      <div id="brain-map-nav" aria-label="Regionen durchblättern" hidden>
+        <button class="secondary" id="brain-map-prev" type="button">Vorige Regionen</button>
+        <span id="brain-map-page" role="status"></span>
+        <button class="secondary" id="brain-map-next" type="button">Weitere Regionen</button>
+      </div>
+      <div id="brain-zones" class="selection-tools" aria-label="Habituszonen"></div>
+      <p id="brain-areas"></p>
+      <div id="brain-scoped" hidden>
+        <p>Synthetische Belegfragen · keine Live-Abfrage, keine Schaltung.</p>
+        <div class="selection-tools">
+          <label>Belegfrage <select id="brain-question"></select></label>
+          <label id="brain-run-choice" hidden>Laufzeit (UTC) <select id="brain-run"></select></label>
+        </div>
+      </div>
+      <div class="selection-tools">
+        <label>Signal <select id="brain-signal" disabled></select></label>
+        <label>Zeit / Quelle <select id="brain-time" disabled></select></label>
+        <button class="secondary" id="brain-pause" type="button" aria-pressed="false">Bewegung pausieren</button>
+        <button class="secondary" id="brain-clear" type="button" disabled>Wiedergabekontext lösen</button>
+        <button class="secondary" id="brain-reload" type="button" hidden>Habituszonen neu laden</button>
+      </div>
+      <p id="brain-status" role="status">Struktur wird geladen …</p>
+    </section>
+    <section class="panel chat-panel" aria-label="PilotSuite-Dialog">
+      <div class="chat-head">
+        <div><p class="eyebrow">ENTWICKLUNG · LOKALER DIALOG</p><h2>Styx · Die Weltenverbinderin</h2></div>
+        <button class="secondary" id="chat-new" type="button">Neuer Chat</button>
+      </div>
+      <form id="chat-form">
+        <div class="selection-tools">
+          <label>Anbieter<select id="chat-mode"><option value="local">Lokal · Ollama</option><option value="cloud" disabled>Ollama Cloud</option></select></label>
+          <label>Modell<select id="chat-model" required><option value="">Modelle laden …</option></select></label>
+          <label id="chat-archive-choice" hidden>Archiv / Wissensbereich<select id="chat-archive">
+            <option value="">Allgemein · ohne Hausbelege</option>
+          </select></label>
+        </div>
+        <p class="lede" id="chat-privacy">Lokale Modelle benötigen kein Cloudkonto. Dieser Test liest und schaltet dein Haus nicht.</p>
+        <div id="chat-log" role="log" aria-label="Gespräch"></div>
+        <p id="chat-status" role="status">Lade Modellauswahl …</p>
+        <label for="chat-prompt">Deine Nachricht</label>
+        <textarea id="chat-prompt" rows="3" maxlength="2500" required placeholder="Was ist der Unterschied zwischen einem Präsenzsensor und einer Automation?"></textarea>
+        <div class="chat-compose">
+          <label id="cloud-choice" hidden><input type="checkbox" id="cloud-consent"> Diesen Gesprächsverlauf an Ollama Cloud senden</label>
+          <button type="submit" id="chat-send" disabled>Senden</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

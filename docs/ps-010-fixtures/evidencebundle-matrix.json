@@ -1,0 +1,192 @@
+{
+  "fixture_only": true,
+  "context": {
+    "request_scope": {
+      "project_id": "fixture-pilotsuite",
+      "instance_id": "fixture-local",
+      "knowledge_area_id": "fixture-labor"
+    },
+    "known_scopes": [
+      {
+        "project_id": "fixture-pilotsuite",
+        "instance_id": "fixture-local",
+        "knowledge_area_id": "fixture-labor"
+      },
+      {
+        "project_id": "fixture-pilotsuite",
+        "instance_id": "fixture-local",
+        "knowledge_area_id": "fixture-fremdlabor"
+      }
+    ],
+    "external_connector_enabled": false
+  },
+  "bundles": {
+    "current": {
+      "revision": 2,
+      "source_id": "fixture-nachlauf",
+      "source_kind": "knowledge",
+      "scope": {
+        "project_id": "fixture-pilotsuite",
+        "instance_id": "fixture-local",
+        "knowledge_area_id": "fixture-labor"
+      },
+      "observed_at": "2026-01-02T19:01:00Z",
+      "known_at": "2026-01-02T19:02:00.000000Z",
+      "valid_from": "2026-01-01T00:00:00.000000Z",
+      "provenance": {
+        "kind": "synthetic",
+        "instance_id": "fixture-local",
+        "reader": "fixture-store",
+        "reader_version": 1
+      },
+      "coverage": {
+        "status": "complete",
+        "passage_id": "lab-note-2"
+      },
+      "hash": {
+        "algorithm": "sha256",
+        "byte_profile": "stored-bytes-v1",
+        "digest": "4a783190aafdf0f89c5231cb2eea3ca39cef5988d968fa8c2f5e118ed33ea8a2"
+      },
+      "schema_version": 1,
+      "locator": {
+        "document_id": "fixture-nachlauf",
+        "passage_id": "lab-note-2"
+      },
+      "access": {
+        "policy_ref": "fixture-read-policy",
+        "operation": "detail_read"
+      }
+    },
+    "historical": {
+      "revision": 1,
+      "source_id": "fixture-nachlauf",
+      "source_kind": "knowledge",
+      "scope": {
+        "project_id": "fixture-pilotsuite",
+        "instance_id": "fixture-local",
+        "knowledge_area_id": "fixture-labor"
+      },
+      "observed_at": "2026-01-01T09:59:00Z",
+      "known_at": "2026-01-01T10:00:00.000000Z",
+      "valid_from": "2026-01-01T00:00:00.000000Z",
+      "provenance": {
+        "kind": "synthetic",
+        "instance_id": "fixture-local",
+        "reader": "fixture-store",
+        "reader_version": 1
+      },
+      "coverage": {
+        "status": "complete",
+        "passage_id": "r1"
+      },
+      "hash": {
+        "algorithm": "sha256",
+        "byte_profile": "stored-bytes-v1",
+        "digest": "a6903ab78250afd81aac0b8c0404e832c52a486e36159c5f0425c71ed07bb24a"
+      },
+      "schema_version": 1,
+      "locator": {
+        "document_id": "fixture-nachlauf",
+        "passage_id": "r1"
+      },
+      "access": {
+        "policy_ref": "fixture-read-policy",
+        "operation": "detail_read"
+      }
+    }
+  },
+  "fragments": {
+    "lab-note-2": {
+      "text": "Synthetische freigegebene Wartungsnotiz: zwei Minuten; keine Geräteaktion.",
+      "material_kind": "reviewed_note"
+    },
+    "r1": {
+      "text": "Archivierte Labor-Regelbeschreibung: vier Minuten Nachlauf; bei Fristablauf Licht-Aus-Zweig.",
+      "material_kind": "config"
+    }
+  },
+  "cases": [
+    {
+      "id": "EB-01",
+      "operation": "validate",
+      "base": "current",
+      "expect": "accept"
+    },
+    {
+      "id": "EB-02",
+      "operation": "validate",
+      "base": "current",
+      "mutation": {
+        "op": "replace",
+        "path": "/schema_version",
+        "value": 999
+      },
+      "expect": "reject",
+      "reason": "wrong_schema"
+    },
+    {
+      "id": "EB-03",
+      "operation": "validate",
+      "base": "current",
+      "mutation": {
+        "op": "replace",
+        "path": "/scope",
+        "value": {
+          "project_id": "fixture-pilotsuite",
+          "instance_id": "fixture-local",
+          "knowledge_area_id": "fixture-fremdlabor"
+        }
+      },
+      "expect": "reject",
+      "reason": "foreign_scope"
+    },
+    {
+      "id": "EB-04",
+      "operation": "validate",
+      "base": "current",
+      "mutation": {
+        "op": "remove",
+        "path": "/hash"
+      },
+      "expect": "reject",
+      "reason": "missing_hash"
+    },
+    {
+      "id": "EB-05",
+      "operation": "validate",
+      "base": "current",
+      "mutation": {
+        "op": "replace",
+        "path": "/locator",
+        "value": {
+          "document_id": "fixture-nachlauf",
+          "passage_id": ""
+        }
+      },
+      "expect": "reject",
+      "reason": "invalid_locator"
+    },
+    {
+      "id": "EB-06",
+      "operation": "read_revision",
+      "base": "historical",
+      "request": {
+        "source_id": "fixture-nachlauf",
+        "revision": 1,
+        "source_kind": "knowledge",
+        "locator": {
+          "document_id": "fixture-nachlauf",
+          "passage_id": "r1"
+        },
+        "instance_id": "fixture-local"
+      },
+      "expect": "read",
+      "expected_revision": 1,
+      "expected_locator": {
+        "document_id": "fixture-nachlauf",
+        "passage_id": "r1"
+      }
+    }
+  ]
+}

@@ -10,24 +10,61 @@ from .selections import SelectionConflict, InvalidSelection
 KEY='zone_presence_v2'
 
 class ZonePresenceContextMixin:
-    async def save_zone_lighting(self,zid,revision,config,*,recover=False):
-        return await durable(self._save_zone_lighting,zid,revision,deepcopy(config),recover)
+    async def save_zone_audio(self, zid, revision, record, restore):
+        return await durable(self._save_zone_audio, zid, revision, deepcopy(record), restore)
 
-    def _save_zone_lighting(self,zid,revision,config,recover=False):
-        from .zone_lighting import KEY as LIGHTING
+    def _save_zone_audio(self, zid, revision, record, restore):
+        from ..zone_audio import KEY as AUDIO, PREVIOUS_KEY
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            self._shadow_revision(db, zid, revision)
+            cfg = self.read(db, zid)
+            old = cfg.get(AUDIO)
+            if old == record and not restore:
+                return revision, cfg
+            if restore:
+                cfg.pop(PREVIOUS_KEY, None)
+            else:
+                cfg[PREVIOUS_KEY] = old
+            if record is None:
+                cfg.pop(AUDIO, None)
+            else:
+                cfg[AUDIO] = record
+            db.execute('INSERT OR REPLACE INTO zone_context VALUES (?,?)', (zid, json.dumps(cfg, allow_nan=False)))
+            db.execute('INSERT OR REPLACE INTO zones VALUES (?,?)', (zid, revision + 1))
+            db.execute('INSERT INTO selection_journal(zone_id,revision,changes) VALUES (?,?,?)',
+                       (zid, revision + 1, json.dumps({'$zone_audio': {'restored': restore}})))
+            self.selections.prune_journal(db)
+            return revision + 1, cfg
+
+    async def save_zone_lighting(self,zid,revision,config,*,recover=False,restore=False):
+        return await durable(self._save_zone_lighting,zid,revision,deepcopy(config),recover,restore)
+
+    def _save_zone_lighting(self,zid,revision,config,recover=False,restore=False):
+        from .zone_lighting import KEY as LIGHTING, PREVIOUS_KEY
         with closing(sqlite3.connect(self.path,timeout=10)) as db,db:
             db.execute('BEGIN IMMEDIATE');self._shadow_revision(db,zid,revision)
             previous=self.read(db,zid)
-            if previous.get(LIGHTING)==config and not recover:return revision
-            previous[LIGHTING]=config
+            old=previous.get(LIGHTING)
+            if old==config and not (recover or restore):return revision
+            if restore:
+                previous.pop(PREVIOUS_KEY,None)
+            elif old!=config:
+                previous[PREVIOUS_KEY]=old
+            if config is None:previous.pop(LIGHTING,None)
+            else:previous[LIGHTING]=config
             db.execute('INSERT OR REPLACE INTO zone_context VALUES (?,?)',(zid,json.dumps(previous,allow_nan=False)))
             db.execute('INSERT OR REPLACE INTO zones VALUES (?,?)',(zid,revision+1))
             row=db.execute('SELECT value FROM zone_meta WHERE key=?',('zone_presence_state:'+zid,)).fetchone()
             if row:
-                state=json.loads(row[0]);state.pop('lighting',None)
+                state=json.loads(row[0]);light_state=state.pop('lighting',None) or {}
+                # Clear comparison checkpoints, not an already observed manual pause.
+                if light_state.get('holds'):
+                    state['lighting']={k:light_state[k] for k in ('holds','last_event') if k in light_state}
                 db.execute('UPDATE zone_meta SET value=? WHERE key=?',(json.dumps(state,allow_nan=False),'zone_presence_state:'+zid))
             db.execute('INSERT INTO selection_journal(zone_id,revision,changes) VALUES (?,?,?)',
-                (zid,revision+1,json.dumps({'$zone_lighting':{'mode':config['mode']}})))
+                (zid,revision+1,json.dumps({'$zone_lighting':{'mode':config['mode'] if config else 'not_configured',
+                                                            'restored':restore}})))
             self.selections.prune_journal(db)
             return revision+1
 

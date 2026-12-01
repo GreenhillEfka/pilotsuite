@@ -1,0 +1,125 @@
+{
+  "question": "Welche Nachlauf-Regel ist im Labor bestätigt?",
+  "records": [
+    {
+      "reference": {
+        "access": {
+          "operation": "detail_read",
+          "policy_ref": "knowledge-lab-v1"
+        },
+        "coverage": {
+          "passage_id": "entry",
+          "status": "complete"
+        },
+        "hash": {
+          "algorithm": "sha256",
+          "byte_profile": "stored-bytes-v1",
+          "digest": "0a595907001004d76d7169accc1ef4bd21b1050339881947c3e19f2fb31a5e4a"
+        },
+        "known_at": "2026-01-01T10:00:00Z",
+        "locator": {
+          "document_id": "r1",
+          "passage_id": "entry"
+        },
+        "observed_at": "2026-01-01T10:00:00Z",
+        "provenance": {
+          "instance_id": "fixture",
+          "kind": "synthetic",
+          "reader": "ps012",
+          "reader_version": 1
+        },
+        "revision": 1,
+        "schema_version": 1,
+        "scope": {
+          "instance_id": "fixture",
+          "knowledge_area_id": "retro",
+          "project_id": "pilotsuite-lab"
+        },
+        "source_id": "r1",
+        "source_kind": "knowledge",
+        "valid_from": "2026-01-01T00:00:00Z"
+      },
+      "original_bytes_hex": "7b226272616e6368223a2274696d65725f65787069726564222c2264657461696c223a224172636869766965727465204c61626f722d526567656c626573636872656962756e673a2076696572204d696e7574656e204e6163686c6175663b2062656920467269737461626c617566204c696368742d4175732d5a776569672e222c22656e74697479223a22726574726f222c226964223a227231222c2276616c69645f66726f6d223a22323032362d30312d30315430303a30303a30305a222c2276616c69645f746f223a22323032362d30312d30335430303a30303a30305a227d"
+    },
+    {
+      "reference": {
+        "access": {
+          "operation": "detail_read",
+          "policy_ref": "knowledge-lab-v1"
+        },
+        "coverage": {
+          "passage_id": "entry",
+          "status": "complete"
+        },
+        "hash": {
+          "algorithm": "sha256",
+          "byte_profile": "stored-bytes-v1",
+          "digest": "2772cc28e043677aed913467140b74751a5b95d1f7b02a550cf924f21331df36"
+        },
+        "known_at": "2026-01-02T19:02:00Z",
+        "locator": {
+          "document_id": "lab-note-2",
+          "passage_id": "entry"
+        },
+        "observed_at": "2026-01-02T19:02:00Z",
+        "provenance": {
+          "instance_id": "fixture",
+          "kind": "synthetic",
+          "reader": "ps012",
+          "reader_version": 1
+        },
+        "revision": 1,
+        "schema_version": 1,
+        "scope": {
+          "instance_id": "fixture",
+          "knowledge_area_id": "retro",
+          "project_id": "pilotsuite-lab"
+        },
+        "source_id": "lab-note-2",
+        "source_kind": "knowledge",
+        "valid_from": "2026-01-02T00:00:00Z"
+      },
+      "original_bytes_hex": "7b2264657461696c223a2253796e7468657469736368652057617274756e67736e6f74697a3a207a776569204d696e7574656e3b206b65696e6520476572c3a47465616b74696f6e2e222c226964223a226c61622d6e6f74652d32222c2273746174656d656e74223a224b6f727269676965727465204c61626f722d526567656c626573636872656962756e673a204e6163686c617566207a776569204d696e7574656e2e222c2276616c69645f6174223a22323032362d30312d30325430303a30303a30305a227d"
+    },
+    {
+      "reference": {
+        "access": {
+          "operation": "detail_read",
+          "policy_ref": "knowledge-lab-v1"
+        },
+        "coverage": {
+          "passage_id": "entry",
+          "status": "complete"
+        },
+        "hash": {
+          "algorithm": "sha256",
+          "byte_profile": "stored-bytes-v1",
+          "digest": "0541ca88a6ee23a707e0a21ab3b17ccec4440d5bd521e03f23b33670e6420675"
+        },
+        "known_at": "2026-01-02T19:02:00Z",
+        "locator": {
+          "document_id": "lab-note-3",
+          "passage_id": "entry"
+        },
+        "observed_at": "2026-01-02T19:02:00Z",
+        "provenance": {
+          "instance_id": "fixture",
+          "kind": "synthetic",
+          "reader": "ps012",
+          "reader_version": 1
+        },
+        "revision": 1,
+        "schema_version": 1,
+        "scope": {
+          "instance_id": "fixture",
+          "knowledge_area_id": "retro",
+          "project_id": "pilotsuite-lab"
+        },
+        "source_id": "lab-note-3",
+        "source_kind": "knowledge",
+        "valid_from": "2026-01-02T00:00:00Z"
+      },
+      "original_bytes_hex": "7b2264657461696c223a2241627765696368656e64652073796e7468657469736368652057617274756e67736e6f74697a3a2064726569204d696e7574656e3b206b65696e6520476572c3a47465616b74696f6e2e222c226964223a226c61622d6e6f74652d33222c2273746174656d656e74223a22416c7465726e617469766572204c61626f722d456e74777572663a204e6163686c6175662064726569204d696e7574656e2e222c2276616c69645f6174223a22323032362d30312d30325430303a30303a30305a227d"
+    }
+  ]
+}

@@ -11,4 +11,13 @@ configuration:
   audit_retention:
     name: Audit retention
     description: Maximum number of PilotSuite audit events retained.
+  product_run_catalog_sha256:
+    name: Reviewed run catalog checksum
+    description: Optional. Reviewed local run evidence only; leave blank to disable.
+  product_run_instance_id:
+    name: Verified Home Assistant instance for run evidence
+    description: Optional. Verify separately; do not infer from the catalog. Leave blank to disable.
+  product_atlas_manifest_sha256:
+    name: Approved knowledge publication checksum
+    description: Optional. Local PilotSuite originals only; does not connect an external Atlas.
 

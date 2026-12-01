@@ -1,0 +1,64 @@
+{
+  "schema": "ps020-zone-binding/v1",
+  "source_id": "synthetic-ha",
+  "areas": {"area-fjord": "Laborbereich Fjord", "area-delta": "Laborbereich Delta"},
+  "zones": {"zone-nord": {"name": "Laborzone Nord", "area_ids": ["area-fjord"]}},
+  "slot": {"zone_id": "zone-nord", "role": "sound_player", "cardinality": 1, "name_hint": "Laborlautsprecher Soll"},
+  "previous_entity_ids": {"old": "media_player.ps020_original", "new": "media_player.ps020_competing"},
+  "identities": {
+    "old": {"platform": "synthetic", "domain": "media_player", "unique_id": "fixture-original"},
+    "new": {"platform": "synthetic", "domain": "media_player", "unique_id": "fixture-replacement"},
+    "area": {"platform": "synthetic", "domain": "media_player", "unique_id": "fixture-area-hit"},
+    "name": {"platform": "synthetic", "domain": "media_player", "unique_id": "fixture-name-hit"}
+  },
+  "explicit_bindings": {"single": ["old"], "conflict": ["old", "new"]},
+  "prior_grants": [{"zone_id": "zone-nord", "role": "sound_player", "identity": "old", "action": "media_player.volume_set"}],
+  "registries": {
+    "initial": {"old": {"entity_id": "media_player.ps020_original", "name": "Laborlautsprecher Soll", "area_id": "area-delta"}},
+    "renamed": {"old": {"entity_id": "media_player.ps020_renamed", "name": "Laborlautsprecher Neu", "area_id": "area-delta"}},
+    "replacement": {"new": {"entity_id": "media_player.ps020_original", "name": "Laborlautsprecher Soll", "area_id": "area-delta"}},
+    "missing": {"area": {"entity_id": "media_player.ps020_area", "name": "Alternative im Bereich", "area_id": "area-fjord"}},
+    "conflict": {
+      "old": {"entity_id": "media_player.ps020_original", "name": "Laborlautsprecher Soll", "area_id": "area-delta"},
+      "new": {"entity_id": "media_player.ps020_competing", "name": "Zweiter expliziter Eintrag", "area_id": "area-delta"},
+      "area": {"entity_id": "media_player.ps020_area", "name": "Alternative im Bereich", "area_id": "area-fjord"}
+    },
+    "competing_hints": {
+      "old": {"entity_id": "media_player.ps020_original", "name": "Laborlautsprecher Soll", "area_id": "area-delta"},
+      "area": {"entity_id": "media_player.ps020_area", "name": "Alternative im Bereich", "area_id": "area-fjord"},
+      "name": {"entity_id": "media_player.ps020_name", "name": "Laborlautsprecher Soll", "area_id": "area-delta"}
+    }
+  },
+  "expected_observations": {
+    "bound": {"status": "bound", "reason": null, "active_bindings": [{"identity": "old", "entity_id": "media_player.ps020_original"}], "allowed": ["old"], "shown_candidates": [], "stored_candidates": [], "candidate_store_write_attempts": [], "ha_write_attempts": []},
+    "renamed": {"status": "bound", "reason": null, "active_bindings": [{"identity": "old", "entity_id": "media_player.ps020_renamed"}], "allowed": ["old"], "shown_candidates": [], "stored_candidates": [], "candidate_store_write_attempts": [], "ha_write_attempts": []},
+    "replacement": {"status": "unresolvable", "reason": "identity_replaced", "active_bindings": [], "allowed": [], "shown_candidates": ["new"], "stored_candidates": [], "candidate_store_write_attempts": [], "ha_write_attempts": []},
+    "missing": {"status": "unresolvable", "reason": "source_missing", "active_bindings": [], "allowed": [], "shown_candidates": ["area"], "stored_candidates": [], "candidate_store_write_attempts": [], "ha_write_attempts": []},
+    "conflict": {"status": "open", "reason": "conflicting_explicit_bindings", "active_bindings": [], "allowed": [], "shown_candidates": ["area"], "stored_candidates": [], "candidate_store_write_attempts": [], "ha_write_attempts": []}
+  },
+  "cases": {
+    "rename": [
+      {"registry": "initial", "bindings": "single", "expected": "bound"},
+      {"registry": "renamed", "bindings": "single", "expected": "renamed"}
+    ],
+    "replacement_same_name": [
+      {"registry": "initial", "bindings": "single", "expected": "bound"},
+      {"registry": "replacement", "bindings": "single", "expected": "replacement"}
+    ],
+    "missing_source": [
+      {"registry": "initial", "bindings": "single", "expected": "bound"},
+      {"registry": "missing", "bindings": "single", "expected": "missing"}
+    ],
+    "conflicting_assignments": [
+      {"registry": "conflict", "bindings": "conflict", "expected": "conflict"}
+    ],
+    "identical_replay": [
+      {"registry": "initial", "bindings": "single", "expected": "bound"},
+      {"registry": "initial", "bindings": "single", "expected": "bound"}
+    ],
+    "explicit_before_heuristics": [
+      {"registry": "initial", "bindings": "single", "expected": "bound"},
+      {"registry": "competing_hints", "bindings": "single", "expected": "bound"}
+    ]
+  }
+}

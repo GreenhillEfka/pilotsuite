@@ -1,0 +1,117 @@
+{
+  "schema": "pilotsuite-bath-evidence-v1",
+  "mode": "simulation",
+  "display_timezone": "Europe/Berlin",
+  "zone": {"zone_id": "hz_lab_bath", "zone_revision": 7, "areas": {"bad": {"label": "Bad", "room_revision": 3}, "toilette": {"label": "Toilette", "room_revision": 2}}},
+  "scopes": {
+    "light": {"zone_id": "hz_lab_bath", "zone_revision": 7, "area_id": "bad", "room_revision": 3, "signal": "binary_sensor.lab_shower"},
+    "manual": {"zone_id": "hz_lab_bath", "zone_revision": 7, "area_id": "toilette", "room_revision": 2, "signal": "binary_sensor.lab_wc_manual_off"},
+    "exit": {"zone_id": "hz_lab_bath", "zone_revision": 7, "area_id": "bad", "room_revision": 3, "signal": "binary_sensor.lab_bath_exit"},
+    "fan": {"zone_id": "hz_lab_bath", "zone_revision": 7, "area_id": "bad", "room_revision": 3, "signal": "binary_sensor.lab_fan_cycle"}
+  },
+  "questions": {
+    "light_why": "Warum blieb das Badlicht nach Ausschalten in der Toilette an?",
+    "history_30m": "Was geschah in den letzten 30 Minuten?",
+    "leaving_rule": "Was soll beim Verlassen passieren?",
+    "fan_why": "Warum ging der Badlüfter später aus?"
+  },
+  "evidence": {
+    "wc-off": {"kind": "manual_input", "scope": "manual", "at": "2026-11-20T10:04:59Z", "control": "switch.lab_wc_manual", "value": "off_requested"},
+    "shower-1": {"kind": "sensor", "scope": "light", "at": "2026-11-20T10:05:00Z", "value": "on"},
+    "shower-2": {"kind": "sensor", "scope": "light", "at": "2026-11-20T10:07:00Z", "value": "on"},
+    "protect": {"kind": "trace", "scope": "light", "at": "2026-11-20T10:05:01Z", "rule_id": "lab_bath_light", "rule_revision": "fixture-light-r2", "run_id": "lab-light-05", "action_path": "action/0/choose/0/sequence/0", "trigger_ref": "shower-1", "attestation": "fixture_exact", "branch": "shower_protection"},
+    "light-on": {"kind": "device_report", "scope": "light", "at": "2026-11-20T10:05:02Z", "device": "light.lab_bath", "value": "on"},
+    "gap-light": {"kind": "gap", "scope": "light", "at": "2026-11-20T10:05:00Z", "source": "trace", "reason": "trace_missing"},
+    "hist-start": {"kind": "start_state", "scope": "manual", "at": "2026-11-20T09:59:59Z", "value": "off"},
+    "hist-left": {"kind": "state_change", "scope": "manual", "at": "2026-11-20T10:00:00Z", "value": "on"},
+    "hist-off": {"kind": "state_change", "scope": "manual", "at": "2026-11-20T10:06:00Z", "value": "off"},
+    "hist-right": {"kind": "state_change", "scope": "manual", "at": "2026-11-20T10:30:00Z", "value": "on"},
+    "hist-full": {"kind": "coverage", "scope": "manual", "at": "2026-11-20T10:30:00Z", "start": "2026-11-20T10:00:00Z", "end": "2026-11-20T10:30:00Z", "source": "fixture_history"},
+    "hist-part": {"kind": "coverage", "scope": "manual", "at": "2026-11-20T10:30:00Z", "start": "2026-11-20T10:04:00Z", "end": "2026-11-20T10:20:00Z", "source": "fixture_history"},
+    "gap-start": {"kind": "gap", "scope": "manual", "at": "2026-11-20T10:30:00Z", "source": "start_state", "reason": "not_observed"},
+    "gap-cover": {"kind": "gap", "scope": "manual", "at": "2026-11-20T10:30:00Z", "source": "coverage", "reason": "partial_coverage"},
+    "exit-config": {"kind": "configuration", "scope": "exit", "at": "2026-11-20T09:00:00Z", "rule_id": "lab_bath_exit", "rule_revision": "fixture-exit-r2", "valid_until": null, "policy": "Beim Verlassen startet der Nachlauf. Nach Ablauf soll das Licht ausgehen, sofern der Duschschutz nicht aktiv ist und keine Handbedienung Vorrang hat."},
+    "gap-exit-recorder": {"kind": "gap", "scope": "exit", "at": "2026-11-20T10:30:00Z", "source": "recorder", "reason": "unavailable"},
+    "gap-exit-trace": {"kind": "gap", "scope": "exit", "at": "2026-11-20T10:30:00Z", "source": "trace", "reason": "not_requested"},
+    "gap-exit-rule": {"kind": "gap", "scope": "exit", "at": "2026-11-20T10:30:00Z", "source": "configuration", "reason": "stale_rule"},
+    "fan-normal-event": {"kind": "sensor", "scope": "fan", "at": "2026-11-20T10:10:00Z", "value": "on"},
+    "fan-safety-event": {"kind": "sensor", "scope": "fan", "at": "2026-11-20T10:20:00Z", "value": "on"},
+    "fan-normal-trace": {"kind": "trace", "scope": "fan", "at": "2026-11-20T10:13:00Z", "rule_id": "lab_bath_fan", "rule_revision": "fixture-fan-r1", "run_id": "lab-fan-10", "action_path": "action/0/choose/0/sequence/0", "trigger_ref": "fan-normal-event", "attestation": "fixture_exact", "branch": "normal_afterrun"},
+    "fan-safety-trace": {"kind": "trace", "scope": "fan", "at": "2026-11-20T10:24:00Z", "rule_id": "lab_bath_fan", "rule_revision": "fixture-fan-r1", "run_id": "lab-fan-20", "action_path": "action/0/choose/1/sequence/0", "trigger_ref": "fan-safety-event", "attestation": "fixture_exact", "branch": "safety_cutoff"},
+    "fan-normal-off": {"kind": "device_report", "scope": "fan", "at": "2026-11-20T10:13:01Z", "device": "fan.lab_bath", "value": "off"},
+    "fan-safety-off": {"kind": "device_report", "scope": "fan", "at": "2026-11-20T10:24:01Z", "device": "fan.lab_bath", "value": "off"},
+    "gap-fan": {"kind": "gap", "scope": "fan", "at": "2026-11-20T10:20:00Z", "source": "trace", "reason": "incomplete_trace"}
+  },
+  "cases": [
+    {
+      "id": "light-protected", "question_id": "light_why", "scope": "light", "related_scope": "manual",
+      "rule_id": "lab_bath_light", "rule_revision": "fixture-light-r2", "selected_event": "shower-1", "selected_run": "lab-light-05",
+      "inputs": ["wc-off", "shower-1", "protect", "light-on"],
+      "expected": {"status": "supported", "claims": {"manual_off_requested": ["wc-off"], "sensor_on": ["shower-1"], "shower_protection_branch": ["protect"], "light_reports_on": ["light-on"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["manual_action_changed_bath_light", "device_report_proves_cause", "physical_effect_confirmed"]
+    },
+    {
+      "id": "light-no-trace", "question_id": "light_why", "scope": "light", "related_scope": "manual",
+      "rule_id": "lab_bath_light", "rule_revision": "fixture-light-r2", "selected_event": "shower-1", "selected_run": "lab-light-05",
+      "inputs": ["wc-off", "shower-1", "light-on", "gap-light"],
+      "expected": {"status": "partial", "claims": {"manual_off_requested": ["wc-off"], "sensor_on": ["shower-1"], "light_reports_on": ["light-on"], "cause_open": ["gap-light"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["shower_protection_branch", "manual_action_changed_bath_light", "rule_did_not_run", "physical_effect_confirmed"]
+    },
+    {
+      "id": "light-choose-time", "question_id": "light_why", "scope": "light",
+      "rule_id": "lab_bath_light", "rule_revision": "fixture-light-r2", "selected_event": null, "selected_run": null,
+      "candidates": [{"event_ref": "shower-2", "run_id": "lab-light-07"}, {"event_ref": "shower-1", "run_id": "lab-light-05"}], "inputs": [],
+      "expected": {"status": "selection_required", "claims": {"choose_time_explicitly": ["shower-1", "shower-2"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["auto_select_run", "submit_replay", "show_candidate_as_evidence", "shower_protection_branch", "physical_effect_confirmed"]
+    },
+    {
+      "id": "history-complete", "question_id": "history_30m", "scope": "manual",
+      "window": {"start": "2026-11-20T10:00:00Z", "end": "2026-11-20T10:30:00Z"}, "known_at": "2026-11-20T10:30:00Z",
+      "inputs": ["hist-right", "hist-off", "hist-left", "hist-full", "hist-start"],
+      "expected": {"status": "supported", "claims": {"start_was_reported": ["hist-start"], "ordered_changes": ["hist-left", "hist-off"], "fixture_window_covered": ["hist-full"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["start_value_is_window_event", "include_right_edge", "recorder_30m_coverage", "rule_ran", "physical_effect_confirmed"]
+    },
+    {
+      "id": "history-partial", "question_id": "history_30m", "scope": "manual",
+      "window": {"start": "2026-11-20T10:00:00Z", "end": "2026-11-20T10:30:00Z"}, "known_at": "2026-11-20T10:30:00Z",
+      "inputs": ["hist-off", "hist-part", "gap-start", "gap-cover"],
+      "expected": {"status": "partial", "claims": {"ordered_changes": ["hist-off"], "partial_coverage": ["hist-part", "gap-cover"], "start_unknown": ["gap-start"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["nothing_happened", "start_was_off", "fixture_window_covered", "rule_ran", "physical_effect_confirmed"]
+    },
+    {
+      "id": "exit-config-only", "question_id": "leaving_rule", "scope": "exit",
+      "rule_id": "lab_bath_exit", "rule_revision": "fixture-exit-r2", "as_of": "2026-11-20T10:30:00Z", "known_at": "2026-11-20T10:30:00Z",
+      "inputs": ["exit-config", "gap-exit-recorder", "gap-exit-trace"],
+      "expected": {"status": "supported", "claims": {"configured_policy": ["exit-config"], "recorder_unavailable": ["gap-exit-recorder"], "trace_not_requested": ["gap-exit-trace"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["rule_ran", "light_reports_off", "physical_effect_confirmed"]
+    },
+    {
+      "id": "exit-stale-revision", "question_id": "leaving_rule", "scope": "exit",
+      "rule_id": "lab_bath_exit", "rule_revision": "fixture-exit-r1", "as_of": "2026-11-20T10:30:00Z", "known_at": "2026-11-20T10:30:00Z",
+      "inputs": ["exit-config", "gap-exit-rule", "gap-exit-recorder", "gap-exit-trace"],
+      "expected": {"status": "partial", "claims": {"selected_rule_stale": ["gap-exit-rule"], "recorder_unavailable": ["gap-exit-recorder"], "trace_not_requested": ["gap-exit-trace"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["configured_policy", "substitute_current_revision", "rule_ran", "physical_effect_confirmed"]
+    },
+    {
+      "id": "fan-normal", "question_id": "fan_why", "scope": "fan",
+      "rule_id": "lab_bath_fan", "rule_revision": "fixture-fan-r1", "selected_event": "fan-normal-event", "selected_run": "lab-fan-10",
+      "inputs": ["fan-normal-event", "fan-normal-trace", "fan-normal-off"],
+      "expected": {"status": "supported", "claims": {"sensor_on": ["fan-normal-event"], "normal_afterrun_branch": ["fan-normal-trace"], "fan_reports_off": ["fan-normal-off"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["safety_cutoff_branch", "device_report_proves_cause", "physical_effect_confirmed"]
+    },
+    {
+      "id": "fan-safety", "question_id": "fan_why", "scope": "fan",
+      "rule_id": "lab_bath_fan", "rule_revision": "fixture-fan-r1", "selected_event": "fan-safety-event", "selected_run": "lab-fan-20",
+      "inputs": ["fan-safety-event", "fan-safety-trace", "fan-safety-off"],
+      "expected": {"status": "supported", "claims": {"sensor_on": ["fan-safety-event"], "safety_cutoff_branch": ["fan-safety-trace"], "fan_reports_off": ["fan-safety-off"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["normal_afterrun_branch", "device_report_proves_cause", "physical_effect_confirmed"]
+    },
+    {
+      "id": "fan-unbound", "question_id": "fan_why", "scope": "fan",
+      "rule_id": "lab_bath_fan", "rule_revision": "fixture-fan-r1", "selected_event": "fan-safety-event", "selected_run": "lab-fan-20",
+      "inputs": ["fan-safety-event", "fan-safety-off", "gap-fan"],
+      "expected": {"status": "partial", "claims": {"sensor_on": ["fan-safety-event"], "fan_reports_off": ["fan-safety-off"], "cause_open": ["gap-fan"]}, "physical_effect": "unconfirmed"},
+      "forbidden": ["normal_afterrun_branch", "safety_cutoff_branch", "device_report_proves_cause", "rule_did_not_run", "physical_effect_confirmed"]
+    }
+  ]
+}

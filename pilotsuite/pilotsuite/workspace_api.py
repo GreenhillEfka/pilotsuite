@@ -5,15 +5,46 @@ from aiohttp import web
 from . import VERSION
 
 ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js")
+INVENTORY_ROUTE = 'synthetic-inventory-preview'
 
 
-def workspace_page(web_dir: Path) -> str:
+def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = False,
+                   inventory_preview: bool = False, incident_summary: str = '',
+                   local_test_build: bool = False, canonical_build: bool = False) -> str:
     """Enhance the one canonical document, preserving editor handlers while hiding deferred modules."""
     source = (web_dir / "index.html").read_text(encoding="utf-8")
-    source = source.replace('<body>', '<body data-ps-foundation="true"><noscript>Für die Zonenoberfläche ist JavaScript erforderlich.</noscript>')
+    if canonical_build:
+        from .core.maintenance import APP_PATH, APPS_DASHBOARD_PATH
+        source = source.replace(APP_PATH, APPS_DASHBOARD_PATH)
+    if local_test_build:
+        from .core.maintenance import APP_PATH, LOCAL_APP_PATH
+        source = source.replace(APP_PATH, LOCAL_APP_PATH, 1).replace(
+            '<p class="eyebrow">DEIN ZUHAUSE IM BLICK</p>',
+            '<small>Lokale Testfassung · keine Änderungen in Home Assistant</small>', 1)
+    if inventory_preview:
+        source = source.replace('<!-- optional-chat -->',
+            '<a class="mode ps-inventory-preview" href="inventory-preview">Geprüfte Bestandsvorschau öffnen</a>', 1)
+        if incident_summary:
+            source = source.replace('<main>', '<main>' + incident_summary, 1)
+    elif chat:
+        source = source.replace('<!-- optional-chat -->', '<a class="mode" href="chat">Hauschat öffnen</a>', 1)
+    elif canonical_build:
+        source = source.replace('<!-- optional-chat -->',
+            '<details><summary>Quellen und Rechte</summary>'
+            '<p>Inspektor und Styx: kein freigegebener historischer Lauf verbunden. '
+            'Fehlende Belege ersetzen wir nicht durch Beispieldaten.</p>'
+            '<p>Wissensatlas: nicht verbunden. Die lokale Hilfe bleibt verfügbar. '
+            'Home Assistant führt seine Regeln aus; PilotSuite ändert sie nicht.</p></details>'
+            '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>', 1)
+    inventory_attr = ' data-ps-operator-preview="true"' if inventory_preview else ''
+    inspector_attr = ' data-ps-run-inspector="true"' if run_inspector else ''
+    source = source.replace('<body>', f'<body data-ps-foundation="true"{inventory_attr}{inspector_attr}>'
+                            '<noscript>Für die Zonenoberfläche ist JavaScript erforderlich.</noscript>')
     source = source.replace('</head>', '<link rel="stylesheet" href="assets/workspace.css">\n  </head>')
     for name in ('drafts', 'history'):
         source = source.replace(f'<script src="assets/{name}.js" defer></script>', '')
+    if run_inspector:
+        source = source.replace('</body>', '<script src="assets/organization.js" defer></script>\n  </body>')
     source = source.replace('</body>', '<script src="assets/workspace.js" defer></script>\n  </body>')
     # A new app image must never combine fresh markup with an older cached editor.
     return re.sub(r'((?:src|href)="assets/[^"?]+\.(?:js|css))"',

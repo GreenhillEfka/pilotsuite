@@ -1,0 +1,336 @@
+"""Ingress-only PilotSuite chat. Never delegates HA tools or switches providers."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+from pilotsuite.core.settings import Settings
+from pilotsuite.core.chat_archive import LABELS, bounded, parse_scope, render_archive
+from pilotsuite.core.brain_replay import parse_replay, replay_reply, timestamp
+from pilotsuite.core.context import ContextStore
+from pilotsuite.core import scoped_chat_evidence
+from pilotsuite.core.passive_comparison import explain as explain_passive_comparison
+
+CLOUD_ENDPOINT = 'https://ollama.com/api/chat'
+LOCAL_MODELS = ('qwen3:0.6b', 'qwen2.5:1.5b')
+NO_STORE = {'Cache-Control': 'no-store'}
+PROMPT = ('Du bist der lokale Hausassistent von PilotSuite. Antworte auf Deutsch, knapp und konkret. '
+          'In dieser Entwicklungsfassung hast du keine Werkzeuge und keine Hausdaten. '
+          'Behaupte niemals, etwas am Haus gelesen, geschaltet oder geändert zu haben. '
+          'Hausbezogene Aussagen ohne Belege als unbekannt kennzeichnen.')
+CLOUD_PROMPT = ('Du unterstützt bei allgemeinen Fragen zu Home Assistant und PilotSuite. '
+                'Antworte knapp auf Deutsch. Du hast weder Hausdaten noch Werkzeuge; '
+                'behaupte nicht, dass du eine Hausaktion ausgeführt hast.')
+
+
+class ProviderUnavailable(RuntimeError):
+    pass
+
+
+class InvalidMessage(ValueError):
+    pass
+
+
+def _parse_messages(payload):
+    if not isinstance(payload, dict) or set(payload) - {
+            'mode', 'model', 'messages', 'cloud_consent', 'archive', 'brain', 'scoped_evidence'}:
+        raise InvalidMessage('Ungültige Anfrage.')
+    mode, model, messages = (payload.get(key) for key in ('mode', 'model', 'messages'))
+    if mode not in ('local', 'cloud') or not isinstance(model, str) or not isinstance(messages, list):
+        raise InvalidMessage('Modell und Nachrichten sind erforderlich.')
+    if not 1 <= len(messages) <= 11 or len(messages) % 2 != 1:
+        raise InvalidMessage('Die letzte Nachricht muss eine Frage sein.')
+    for i, msg in enumerate(messages):
+        if (not isinstance(msg, dict) or set(msg) != {'role', 'content'} or
+                msg['role'] != ('assistant' if i % 2 else 'user') or
+                not isinstance(msg['content'], str) or not msg['content'].strip() or
+                len(msg['content']) > (5000 if i % 2 else 2500)):
+            raise InvalidMessage('Ungültiger Gesprächsverlauf.')
+    if sum(len(msg['content']) for msg in messages) > 12000:
+        raise InvalidMessage('Gespräch zu lang. Bitte einen neuen Chat beginnen.')
+    return mode, model, messages
+
+
+class HouseChat:
+    def __init__(self, settings: Settings, archive: ContextStore, *, trace_reader=None, evidence_source=None):
+        self.archive = archive
+        self.trace_reader = trace_reader
+        self.evidence_source = evidence_source
+        self.local = f'http://127.0.0.1:{settings.ollama_port}'
+        self.cloud_key = settings.ollama_cloud_key
+        self.cloud_models = tuple(dict.fromkeys(m for m in settings.ollama_cloud_models
+            if re.fullmatch(r'[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?', m) and len(m) <= 96))
+        self.lock = asyncio.Lock()
+
+    async def _json(self, url, *, payload=None, headers=None):
+        async with ClientSession(timeout=ClientTimeout(total=8 if payload is None else 115, connect=4),
+                                 trust_env=False) as client:
+            try:
+                async with client.request('GET' if payload is None else 'POST', url,
+                        json=payload, headers=headers, allow_redirects=False) as response:
+                    if response.status != 200:
+                        raise ProviderUnavailable()
+                    raw = bytearray()
+                    async for chunk in response.content.iter_chunked(8192):
+                        raw.extend(chunk)
+                        if len(raw) > 256 * 1024:
+                            raise ProviderUnavailable()
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        raise ProviderUnavailable()
+                    return data
+            except (ClientError, TimeoutError, ValueError, RecursionError):
+                raise ProviderUnavailable() from None
+
+    async def local_choices(self):
+        rows = (await self._json(self.local+'/api/tags')).get('models')
+        if not isinstance(rows, list):
+            raise ProviderUnavailable()
+        names = {row['name'] for row in rows if isinstance(row, dict)
+                 and isinstance(row.get('name'), str) and not row.get('remote_model') and not row.get('remote_host')}
+        return [name for name in LOCAL_MODELS if name in names]
+
+    async def options(self):
+        try:
+            local, reachable = await self.local_choices(), True
+        except ProviderUnavailable:
+            local, reachable = [], False
+        cloud = list(self.cloud_models) if self.cloud_key else []
+        return {'local': local, 'local_reachable': reachable, 'cloud': cloud,
+                'archive_scopes': await self.archive.chat_archive_scopes()}
+
+    async def answer(self, payload):
+        mode, model, messages = _parse_messages(payload)
+        if 'scoped_evidence' in payload:
+            # Deterministic evidence has no provider; an empty picker is valid only here.
+            if (mode != 'local' or (model != '' and model not in LOCAL_MODELS)
+                    or 'archive' in payload or 'brain' in payload
+                    or payload.get('cloud_consent', False) is not False):
+                raise InvalidMessage('Belegfragen sind ausschließlich lokal und kein Archiv- oder Wiedergabeturn.')
+            try:
+                selection = scoped_chat_evidence.parse_selection(payload['scoped_evidence'])
+                if self.lock.locked():
+                    raise web.HTTPTooManyRequests(text='Eine Antwort läuft bereits. Bitte kurz warten.')
+                async with self.lock:
+                    result = await scoped_chat_evidence.answer(self.evidence_source, self.archive, selection, model)
+                    explanation = explain_passive_comparison(result['evidence_view'].get('passive_comparison'))
+                    if explanation:
+                        result['answer'] += ' ' + explanation
+                    return result
+            except scoped_chat_evidence.InvalidEvidenceSelection as exc:
+                raise InvalidMessage(str(exc)) from None
+        replay = None
+        if 'brain' in payload:
+            if mode != 'local' or 'archive' in payload or payload.get('cloud_consent', False) is not False:
+                raise InvalidMessage('Wiedergabe ist ausschließlich lokal und kein Archivturn.')
+            try:
+                replay = parse_replay(payload['brain'])
+            except ValueError as exc:
+                raise InvalidMessage(str(exc)) from None
+        scope = None
+        if 'archive' in payload:
+            if mode != 'local' or payload.get('cloud_consent', False) is not False:
+                raise InvalidMessage('Archivfragen sind ausschließlich lokal.')
+            try:
+                scope = parse_scope(payload['archive'])
+            except ValueError as exc:
+                raise InvalidMessage(str(exc)) from None
+        if self.lock.locked():
+            raise web.HTTPTooManyRequests(text='Eine Antwort läuft bereits. Bitte kurz warten.')
+        async with self.lock:
+            rows, status = [], 'no_evidence'
+            trace_status, original_rows = None, []
+            archive_snapshot = None
+            allowed: tuple[str, ...] = ()
+            if mode == 'local':
+                if model not in LOCAL_MODELS:
+                    raise InvalidMessage('Dieses lokale Modell ist nicht verfügbar.')
+                if payload.get('cloud_consent', False) is not False:
+                    raise InvalidMessage('Lokale Anfragen verwenden keine Cloud.')
+                if scope is not None:
+                    archive_snapshot = await self.archive.chat_archive_snapshot(scope, messages[-1]['content'])
+                    status, rows, _ = archive_snapshot
+                    if not rows:
+                        return self.archive_reply(model, scope, status, rows)
+                if replay is not None:
+                    status, rows = await self.archive.brain_replay_lookup(replay)
+                    if not rows:
+                        return replay_reply(replay, status, rows, model)
+                    original_rows = rows
+                if model not in await self.local_choices():
+                    raise InvalidMessage('Dieses lokale Modell ist nicht verfügbar.')
+                if replay is not None and replay['mode'] == 'recording' and self.trace_reader is not None:
+                    status, original_rows = await self.archive.brain_replay_lookup(replay)
+                    if not original_rows:
+                        return replay_reply(replay, status, original_rows, model)
+                    trace_status, trace = await self.trace_reader.read(replay)
+                    rows = [row for row in original_rows if row['kind'] != 'trace']
+                    if trace_status == 'available':
+                        rows.append(trace)
+                url, headers, system = self.local+'/api/chat', None, PROMPT
+            else:
+                if not self.cloud_key or model not in self.cloud_models or payload.get('cloud_consent') is not True:
+                    raise InvalidMessage('Cloud ist nicht konfiguriert oder wurde für diese Anfrage nicht bestätigt.')
+                url, headers, system = CLOUD_ENDPOINT, {'Authorization':'Bearer '+self.cloud_key}, CLOUD_PROMPT
+            request = {'model': model, 'stream': False, 'messages':[{'role':'system','content':system}, *messages]}
+            if mode == 'local':
+                request.update(keep_alive='2m', options={'num_ctx':3072, 'num_predict':300})
+                if model == 'qwen3:0.6b':
+                    request['think'] = False
+            if scope is not None:
+                # The selector may change emphasis only. It receives no stored rows
+                # and cannot select, omit, rewrite or invent evidence or citations.
+                allowed = tuple(kind for kind in LABELS if any(row['kind'] == kind for row in rows))
+                request['messages'] = [{'role':'system','content':
+                    'Ordne die Frage einem Schwerpunkt zu. Antworte nur mit einem dieser Wörter: '
+                    + ', '.join(allowed)}, messages[-1]]
+                request['options'].update(num_predict=24, temperature=0)
+            if replay is not None:
+                # No source rows or entity identifiers enter the model. Its output
+                # cannot replace or amend the deterministic evidence verdict.
+                allowed = tuple(row['kind'] for row in rows)
+                request['messages'] = [{'role': 'system', 'content':
+                    'Wähle für die Frage nur einen Schwerpunkt: ' + ', '.join(allowed)}, messages[-1]]
+                request['options'].update(num_predict=16, temperature=0)
+            data = await self._json(url, payload=request, headers=headers)
+            message = data.get('message')
+            text = message.get('content') if isinstance(message, dict) else None
+            if data.get('done') is not True or not isinstance(text, str):
+                raise ProviderUnavailable()
+            # Some local Qwen variants return a reasoning prefix inside `content`,
+            # even with think=false. It must not enter the UI or follow-up history.
+            text = re.split(r'</think\s*>', text, flags=re.IGNORECASE)[-1].strip()
+            if replay is not None:
+                # Recheck the saved event even without a separate Trace reader.
+                # Never swap in new rows for the model's original focus selection.
+                current, saved = await self.archive.brain_replay_lookup(replay)
+                if current != 'supported' or saved != original_rows:
+                    return replay_reply(replay, 'no_evidence' if current == 'supported' else current, [], model)
+                return replay_reply(replay, status, rows, model, focus=text if text in allowed else None,
+                                    trace_status=trace_status)
+            if scope is not None:
+                # Do not publish stale citations or silently substitute new rows
+                # after the model saw a selector for the original evidence.
+                current = await self.archive.chat_archive_snapshot(scope, messages[-1]['content'])
+                if current != archive_snapshot:
+                    return self.archive_reply(model, scope, 'unknown_scope' if current[0] == 'unknown_scope'
+                                              else 'no_evidence', [])
+                explicit = text in allowed
+                return self.archive_reply(model, scope, status, rows, text if explicit else allowed[0],
+                                          'model' if explicit else 'default')
+            if not text or re.search(r'<think\b', text, flags=re.IGNORECASE):
+                raise ProviderUnavailable()
+            return {'answer': text[:5000], 'mode': mode, 'model': model}
+
+    @staticmethod
+    def archive_reply(model, scope, status, rows, focus=None, presentation=None):
+        evidence = [{k: v for k, v in row.items() if k != 'keywords'} for row in rows]
+        return {'answer': render_archive(status, rows, scope[2], focus), 'mode': 'local', 'model': model,
+                'archive': {'status': status, 'as_of': scope[2], 'evidence': evidence,
+                            'presentation': presentation}}
+
+
+def register_chat(app: web.Application, settings: Settings, web_dir: Path, archive: ContextStore, *, recorder=None,
+                  trace_reader=None, reviewed_areas=None, evidence_source=None, synthetic_incidents=None,
+                  scoped_only=False):
+    if not settings.chat_enabled and not scoped_only:
+        return
+    chat = HouseChat(settings, archive, trace_reader=trace_reader, evidence_source=evidence_source)
+    reviewed_areas = dict(reviewed_areas or {})
+    if synthetic_incidents is not None:
+        from pilotsuite.incident_api import SyntheticAccess, register_incidents
+        if (not isinstance(synthetic_incidents, SyntheticAccess) or settings.supervisor_token
+                or settings.ollama_cloud_key or settings.ingress_allowed_peers != ('127.0.0.1',)):
+            raise ValueError('Synthetic incidents require an isolated local app')
+        register_incidents(app, synthetic_incidents)
+
+    async def page(request):
+        text = (web_dir/'chat.html').read_text(encoding='utf-8')
+        if synthetic_incidents is not None and synthetic_incidents.windows(request):
+            link = ('<p><a href="chat/soundcloud">SoundCloud-Diagnose öffnen</a></p>' if synthetic_incidents.soundcloud
+                    else '<p><a href="chat/incidents">Ereigniskette mit Belegen erklären</a></p>')
+            text = text.replace('<form id="chat-form">', link + '<form id="chat-form">', 1)
+        return web.Response(text=text, content_type='text/html', headers=NO_STORE)
+
+    async def models(request):
+        if scoped_only:
+            return web.json_response({'local': [], 'local_reachable': True, 'cloud': [],
+                                      'archive_scopes': []}, headers=NO_STORE)
+        return web.json_response(await chat.options(), headers=NO_STORE)
+
+    async def brain(request):
+        zones = await archive.brain_catalog(reviewed_areas)
+        result = {'schema': 'pilotsuite-brain-v1', 'zones': zones}
+        if evidence_source is not None:
+            result['evidence_views'] = await scoped_chat_evidence.catalog(evidence_source, archive, zones)
+        if scoped_only:
+            zone_ids = {v['scope']['zone_id'] for v in result['evidence_views']}
+            result['zones'] = [z for z in zones if z['zone_id'] in zone_ids]
+            if not scoped_chat_evidence.source_available(evidence_source):
+                result['source_status'] = 'unavailable'
+        return web.json_response(result, headers=NO_STORE)
+
+    async def recorder_history(request):
+        if (request.headers.get('X-PilotSuite-Chat') != '1' or
+                request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
+            raise web.HTTPForbidden()
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            payload = await request.json()
+            if (not isinstance(payload, dict) or set(payload) != {'zone_id','area_id','zone_revision','start','end'}
+                    or any(not bounded(payload[key], 128) for key in ('zone_id','area_id'))
+                    or type(payload['zone_revision']) is not int or payload['zone_revision'] < 0):
+                raise ValueError()
+            start, end = timestamp(payload['start']), timestamp(payload['end'])
+        except (ValueError, RecursionError):
+            return web.json_response({'error':'Ungültiger Recorder-Kontext.'}, status=400, headers=NO_STORE)
+        before = await archive.brain_scope_status(payload)
+        if before != 'supported':
+            return web.json_response({'status':before}, status=403, headers=NO_STORE)
+        if recorder is None:
+            return web.json_response({'status':'unavailable'}, status=503, headers=NO_STORE)
+        state, rows = await recorder.history(payload['zone_id'], payload['area_id'], payload['zone_revision'], start, end)
+        after = await archive.brain_scope_status(payload)
+        if after != 'supported':
+            return web.json_response({'status':after}, status=403, headers=NO_STORE)
+        return web.json_response({'mode':'recording', 'source':'ha-mcp:recorder', 'status':state, 'evidence':rows,
+                                  'zone_revision':payload['zone_revision'], 'synapse':'static'},
+                                 status={'denied':403, 'unavailable':503}.get(state, 200), headers=NO_STORE)
+
+    async def ask(request):
+        if (request.headers.get('X-PilotSuite-Chat') != '1' or
+                request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
+            raise web.HTTPForbidden()
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            return web.json_response({'error':'Ungültige Anfrage.'}, status=400, headers=NO_STORE)
+        try:
+            if scoped_only and (not isinstance(payload, dict) or 'scoped_evidence' not in payload):
+                raise InvalidMessage('Im Labor ist Styx nur für gewählte synthetische Laufbelege verfügbar.')
+            result = await chat.answer(payload)
+            status = 503 if result.get('evidence_view', {}).get('status') == 'unavailable' else 200
+            return web.json_response(result, status=status, headers=NO_STORE)
+        except InvalidMessage as exc:
+            return web.json_response({'error':str(exc)}, status=400, headers=NO_STORE)
+        except ProviderUnavailable:
+            return web.json_response({'error':'Gewähltes Modell antwortet gerade nicht. Anbieter wurde nicht gewechselt.'},
+                                     status=503, headers=NO_STORE)
+
+    app.router.add_get('/chat', page)
+    app.router.add_get('/api/v1/chat/models', models)
+    app.router.add_get('/api/v1/chat/brain', brain)
+    if not scoped_only:
+        app.router.add_post('/api/v1/chat/brain/recorder', recorder_history)
+    app.router.add_post('/api/v1/chat', ask)
+    for filename in ('chat.js', 'chat.css', 'brain-scene.js'):
+        async def asset(request, path=web_dir/filename):
+            return web.FileResponse(path, headers={'Cache-Control': 'no-cache'})
+        app.router.add_get('/assets/'+filename, asset)

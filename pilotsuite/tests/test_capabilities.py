@@ -39,7 +39,8 @@ class ClimateTests(unittest.TestCase):
 class CapabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_temperature_only_zone_is_operational(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = PilotSuiteService(Settings(Path(directory), Path(directory) / "options.json"))
+            service = PilotSuiteService(Settings(Path(directory), Path(directory) / "options.json",
+                                                  golden_zone_area_ids=('erdkeller',)))
             await service.selections.initialize()
             service.client.snapshot = AsyncMock(return_value={
                 "areas": [{"area_id": "erdkeller"}],

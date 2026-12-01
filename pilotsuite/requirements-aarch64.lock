@@ -1,0 +1,16 @@
+# CPython 3.14 / Alpine musllinux / aarch64. Keep requirements.txt for host development.
+# Pin the exact wheel URL and hash; do not resolve between HA-built and upstream wheels.
+# multidict 6.9.1: original lock 17438a55923a7594341be210fea3f00de8f73a7c02e02fd761a234e3085b6866;
+# current HA build efce7854296f1d172ea7963a721698564501b5b72db36062534ce628b70b07be is not accepted.
+# Use the distinct upstream release asset with PyPI publish attestation:
+# https://github.com/aio-libs/multidict/releases/tag/v6.9.1
+aiohappyeyeballs @ https://files.pythonhosted.org/packages/71/43/1947f06babed6b3f1d7f38b0c767f52df66bfb2bc10b468c4a7de9eceff2/aiohappyeyeballs-2.7.1-py3-none-any.whl --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
+aiohttp @ https://wheels.home-assistant.io/musllinux-index/aiohttp-3.13.5-cp314-cp314-musllinux_1_2_aarch64.whl --hash=sha256:2f1f1b6c8062d4718ea28219230252731d47d74d6a475180708e473886e381e6
+aiosignal @ https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl --hash=sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e
+attrs @ https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+frozenlist @ https://files.pythonhosted.org/packages/62/c3/f57a5c8c70cd1ead3d5d5f776f89d33110b1addae0ab010ad774d9a44fb9/frozenlist-1.8.0-cp314-cp314-musllinux_1_2_aarch64.whl --hash=sha256:2f05983daecab868a31e1da44462873306d3cbfd76d1f0b5b69c473d21dbb128
+idna @ https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
+multidict @ https://files.pythonhosted.org/packages/1d/b6/96b93808e1bec0b51d49d89859e49b82a94f7b2e58eca0fc44ffcafd3ae5/multidict-6.9.1-cp314-cp314-musllinux_1_2_aarch64.whl --hash=sha256:7814bbee202acd3bd240204c17d8b87a4c48c81064fd8674dbe527d94d5a4290
+propcache @ https://wheels.home-assistant.io/musllinux-index/propcache-0.5.4-cp314-cp314-musllinux_1_2_aarch64.whl --hash=sha256:e053ddea4f52909194f6423457c4c43cb6660c5afef243c4fce457ed9a6f23c5
+tzdata @ https://files.pythonhosted.org/packages/ce/e4/dccd7f47c4b64213ac01ef921a1337ee6e30e8c6466046018326977efd95/tzdata-2026.2-py2.py3-none-any.whl --hash=sha256:bbe9af844f658da81a5f95019480da3a89415801f6cc966806612cc7169bffe7
+yarl @ https://wheels.home-assistant.io/musllinux-index/yarl-1.25.1-cp314-cp314-musllinux_1_2_aarch64.whl --hash=sha256:c83fefa03448ffc3bd9e92f1c33993fad71ecc88247b605c00a97bb259689c3a

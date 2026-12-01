@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; }
+body { font: 1rem/1.55 system-ui, sans-serif; margin: 0; }
+main { max-inline-size: 58rem; padding: 1rem; margin-inline: auto; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+button { max-inline-size: 100%; font: inherit; padding: .5em .75em; }
+[aria-disabled=true] { opacity: .7; }
+summary { cursor: pointer; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

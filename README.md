@@ -13,11 +13,10 @@ keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nä
 Schritt; [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) trennt vorhandene
 Funktionen von offenen Abnahmen.
 
-Die App ist **nicht pauschal schreibgeschützt**: explizit bestätigte, begrenzte
-Metadaten-/Helferpläne und die Veröffentlichung eigener Präsenzausgänge sind
-implementiert. Allgemeines Apply bleibt geschlossen. Relevanz erlaubt Analyse,
-niemals automatisch Haussteuerung. Eine Installation aktiviert keine neuen
-Ausgänge und übernimmt keine vorhandene Automation.
+Das ausgelieferte Profil liest aus Home Assistant und ändert keine Geräte, Regeln,
+Rollen oder Tags. Zonen und Konfiguration können lokal in PilotSuite gespeichert
+werden. Laufinspektor, Styx und Wissensatlas erfinden keine Belege: Ohne die für den
+jeweiligen Pfad erforderliche und separat freigegebene Quelle bleibt eine Beleglücke.
 
 ## Konzept in Kürze
 
@@ -33,9 +32,11 @@ ausgelieferte neue Oberfläche. Die vier gespeicherten Zonen bleiben erhalten;
 
 ## Installation und Entwicklung
 
-Home Assistant → Einstellungen → Apps → App-Store → Repository
-`https://github.com/GreenhillEfka/pilotsuite` hinzufügen. Für bestehende Installationen
-zuerst den Iststand prüfen; keine Neuinstallation oder Wiederholung alter ZIP-Releases.
+Der Updatekanal ist das offizielle [HA-App-Repository](https://github.com/GreenhillEfka/pilotsuite).
+Diese Fassung zielt auf HAOS `x86_64` (`amd64`); auf ARM nicht installieren. Installiere
+oder aktualisiere erst, wenn die beabsichtigte Version im Store verfügbar ist und ein
+zugehöriges Release vorliegt. Für bestehende Installationen zuerst den Iststand und
+die PilotSuite-Sicherung prüfen. GitHub-Release-ZIPs sind keine HA-App-Repositories.
 
 - [Installation](docs/INSTALLATION.md): Einrichtung und lesende Abnahme.
 - [Entwicklung](docs/DEVELOPMENT.md): Abhängigkeiten, Tests und Containerbuild.

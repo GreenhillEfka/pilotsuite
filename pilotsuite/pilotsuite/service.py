@@ -66,7 +66,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         self._zone_results: list[dict[str, Any]] = []
         self.world = WorldModel()
         self.client = HomeAssistantClient(
-            settings.ha_ws_url, settings.supervisor_token
+            settings.ha_ws_url, settings.supervisor_token,
+            read_only=settings.canonical_build or settings.local_test_build,
         )
         self._stop = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
@@ -509,7 +510,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         return [{k: row[k] for k in ('version', 'date', 'running')} for row in release_history()]
 
     async def maintenance(self):
-        from pilotsuite.core.maintenance import APP_PATH, BACKUP_PATH, HELPERS_PATH, release_history
+        from pilotsuite.core.maintenance import BACKUP_PATH, HELPERS_PATH, release_history
         status = await self.status()
         try:
             points = await self.plans.savepoints()
@@ -518,9 +519,9 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             points, point_error = [], True
         return {"version": VERSION, "rescue_mode": self._rescue_error is not None,
                 "release_history": release_history(), "history_kind": "bundled_release_notes",
-                "update": await self.world.maintenance_update(fresh=status['ready']),
+                "update": status['app_update'],
                 "savepoints": points, "savepoint_error": point_error,
-                "native": {"app": APP_PATH, "backups": BACKUP_PATH, "helpers": HELPERS_PATH},
+                "native": {"app": status['app_update']['app_path'], "backups": BACKUP_PATH, "helpers": HELPERS_PATH},
                 "bootstrap": {"option": "golden_zone_area_ids", "applies": "first_start_only"},
                 "ha_execution": False}
 
@@ -632,7 +633,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             "version": VERSION,
             "architecture": ARCHITECTURE_VERSION,
             "mode": "presence_adoption_review",
-            "app_update": await self.world.maintenance_update(fresh=ready),
+            "app_update": await self.world.maintenance_update(fresh=ready, local_test_build=self.settings.local_test_build,
+                                                              canonical_build=self.settings.canonical_build),
             "recent_versions": self._recent_versions(),
             "home_assistant": {
                 "connected": self._connected,
@@ -663,8 +665,9 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             "neurons": [item.to_dict() for item in self._neurons],
         }
 
-    async def selection_inventory(self, area_id: str) -> dict[str, Any]:
-        await self.zones.bootstrap(self.settings.golden_zone_area_ids)
+    async def selection_inventory(self, area_id: str, *, bootstrap=True) -> dict[str, Any]:
+        if bootstrap:
+            await self.zones.bootstrap(self.settings.golden_zone_area_ids)
         definition = next((z for z in await self.zones.list() if z['zone_id'] == area_id), None)
         if definition is None:
             raise InvalidSelection("unknown Habitus zone")

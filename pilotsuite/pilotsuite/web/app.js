@@ -1,5 +1,6 @@
 const byId = (id) => document.getElementById(id);
 const structureOnly = document.body.dataset.psFoundation === 'true';
+const foundationStatusOnly = structureOnly && document.body.dataset.psOperatorPreview !== 'true';
 let structureData = null, zoneStructures = {}, zoneAreaNames = {};
 const zoneListPath = structureOnly ? 'api/v1/zones?structure=1' : 'api/v1/zones';
 function rememberStructureList(data){if(data.structure)zoneStructures=data.structure;if(data.areas)zoneAreaNames=Object.fromEntries(data.areas.map(a=>[a.area_id,a.name||a.area_id]));}
@@ -17,6 +18,7 @@ async function json(path, options = {}) {
   if (!response.ok) {
     const error = new Error(body.message || `HTTP ${response.status}`);
     error.status = response.status;
+    error.sourceStatus = body.source_status;
     throw error;
   }
   return body;
@@ -31,8 +33,30 @@ function percent(value) { return value == null ? "Nicht bewertbar" : `${Math.rou
 
 // Current display response, also available to progressively loaded workspace views.
 let dashboardStatus = null;
-function renderStatus(status) {
+let statusRequest = 0, displayedStatusRequest = 0, statusRefreshPending = false;
+function rememberDashboardStatus(status, request) {
+  // A slower manual or passive read must not replace a newer display result.
+  if (request < displayedStatusRequest) return;
+  displayedStatusRequest = request;
   dashboardStatus = status;
+}
+async function refreshFoundationStatus() {
+  if (statusRefreshPending) return;
+  statusRefreshPending = true;
+  const request = ++statusRequest;
+  try {
+    const status = await json('api/v1/status', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)});
+    rememberDashboardStatus(status, request);
+  } catch {
+    // The last reported time is historical evidence, not proof of a live link.
+    rememberDashboardStatus({home_assistant:{last_refresh_at:dashboardStatus?.home_assistant?.last_refresh_at}}, request);
+  } finally {
+    statusRefreshPending = false;
+  }
+  window.PilotSuiteRenderConnection?.();
+}
+function renderStatus(status, request) {
+  rememberDashboardStatus(status, request);
   const ha = status.home_assistant;
   text("ha-state", status.ready ? "Bereit" : "Nicht bereit");
   text("ha-detail", ha.connected ? `Letzter Abgleich ${formatTime(ha.last_refresh_at)}` : (ha.last_error || "Verbindung ausstehend"));
@@ -138,11 +162,12 @@ async function load({background = false} = {}) {
   try {
   if(byId('release-install'))byId('release-install').hidden=true;
   byId("error").hidden = true;
+  const request = ++statusRequest;
   const [status, suggestions] = await Promise.all([
     json("api/v1/status"),
     structureOnly ? Promise.resolve({items:[]}) : json("api/v1/suggestions"),
   ]);
-  renderStatus(status);
+  renderStatus(status, request);
   dashboardSuggestions = suggestions.items;
   if (!selectionInitialized) {
     selectionInitialized = true;
@@ -191,6 +216,7 @@ let selectionConflict = false;
 let selectionZone = '';
 let zoneDefinitions = [];
 let zoneEditing = null;
+let zoneOriginalHaLinks = {}, zoneLinksReview = null, zoneModuleIdentities = new Map();
 let zoneFormOpen = false;
 let zoneSaving = false;
 let zoneCatalog = [];
@@ -405,18 +431,21 @@ async function openZoneEditor(existing) {
     const allEntities = new Map(catalog.items.map(e => [e.entity_id, e]));
     for (const id of zoneExtraSelection) if (!allEntities.has(id)) allEntities.set(id, {entity_id: id, disabled: true});
     zoneCatalog = [...allEntities.values()].sort((a,b) => Number(zoneExtraSelection.has(b.entity_id)) - Number(zoneExtraSelection.has(a.entity_id)));
+    zoneModuleIdentities = new Map(catalog.items.map(row=>[row.entity_id,row.link_identity]));
     byId('zone-extra-search').value = ''; renderExtraChoices();
     for(const select of byId('zone-ha-links').querySelectorAll('select[data-ha-link]')){
-      const key=select.dataset.haLink,domain={light_group:'light',light_automation:'input_boolean',shutdown_script:'script',
+      const key=select.dataset.haLink,domain={light_group:'light',light_automation:'input_boolean',illuminance_source:'sensor',mood_scene:'scene',shutdown_script:'script',
         sound_player:'media_player',sound_presence:'input_boolean',sound_cloud_switch:'switch',
         sound_favorite:'input_select',sound_daytime_volume:'input_boolean'}[key];
       const selected=structure?.ha_links?.[key]?.entity_id||'';
-      const matches=catalog.items.filter(row=>row.entity_id?.startsWith(domain+'.')&&!row.disabled)
+      const matches=catalog.items.filter(row=>row.entity_id?.startsWith(domain+'.')&&!row.disabled&&
+        (key!=='illuminance_source'||row.illuminance_source===true))
         .sort((a,b)=>(a.name||a.entity_id).localeCompare(b.name||b.entity_id,'de'));
       select.replaceChildren(new Option('Nicht verknüpft',''),...matches.map(row=>new Option(`${row.name||row.entity_id} · ${row.entity_id}`,row.entity_id)));
       if(selected&&!matches.some(row=>row.entity_id===selected))select.add(new Option(`${selected} (nicht verfügbar; Zuordnung erhalten)`,selected));
       select.value=selected;
     }
+    zoneOriginalHaLinks=selectedZoneHaLinks();
     text('zone-form-title', existing ? 'Zone bearbeiten' : 'Neue Zone');
     text('zone-message', 'Zusätzliche Entitäten: bis zu 600 Treffer sichtbar. Suche eingrenzen; ausgewählte Einträge bleiben erhalten.');
     byId('zone-form').hidden = false; byId('zone-name').focus();
@@ -642,10 +671,41 @@ function selectedZoneHaLinks(){
 }
 byId('zone-links-save').addEventListener('click',async()=>{
   if(zoneSaving||zoneLabelBusy||!zoneEditing||!zoneSetupDraft)return;
+  const values=selectedZoneHaLinks(), list=byId('zone-links-review-items');
+  const selectors=[...byId('zone-ha-links').querySelectorAll('select[data-ha-link]')];
+  const identities={};
+  list.replaceChildren();
+  for(const select of selectors){
+    const key=select.dataset.haLink, previous=zoneOriginalHaLinks[key];
+    if(previous===values[key])continue;
+    if(values[key]){
+      const identity=zoneModuleIdentities.get(values[key]);
+      if(!identity){text('zone-message','Modul-Identität nicht bestätigt. Bestand erneut lesen.');return;}
+      identities[key]=identity;
+    }
+    const item=document.createElement('li');
+    const label=select.closest('label').firstChild.textContent.trim();
+    item.textContent=`${label}: ${previous||'Nicht verknüpft'} → ${values[key]||'Nicht verknüpft'}`;
+    list.append(item);
+  }
+  text('zone-links-review-basis',`${zoneEditing.name} · Basisrevision ${zoneEditing.revision}. ${list.childElementCount?'Geplante Zuordnungen:':'Keine Änderung der Zuordnungen.'}`);
+  zoneLinksReview={zone:zoneEditing.zone_id,revision:zoneEditing.revision,values,identities};
+  byId('zone-links-dialog').showModal();
+});
+byId('zone-links-back').addEventListener('click',()=>byId('zone-links-dialog').close());
+byId('zone-links-dialog').addEventListener('close',()=>{if(!byId('zone-links-dialog').open)zoneLinksReview=null;});
+byId('zone-links-confirm').addEventListener('click',async()=>{
+  const reviewed=zoneLinksReview;
+  if(!reviewed||zoneSaving||zoneLabelBusy||!zoneFormOpen)return;
+  byId('zone-links-dialog').close();
+  if(reviewed.zone!==zoneEditing?.zone_id||reviewed.revision!==zoneEditing.revision||
+     JSON.stringify(reviewed.values)!==JSON.stringify(selectedZoneHaLinks())){
+    text('zone-message','Entwurf oder Zonenbasis geändert. Zuordnungen erneut prüfen.');return;
+  }
   zoneSaving=true;byId('zone-fields').disabled=true;
   try{
-    const saved=await json(`api/v1/zones/${encodeURIComponent(zoneEditing.zone_id)}`,{
-      method:'PATCH',body:JSON.stringify({revision:zoneEditing.revision,ha_links:selectedZoneHaLinks()})});
+    const saved=await json(`api/v1/zones/${encodeURIComponent(reviewed.zone)}`,{
+      method:'PATCH',body:JSON.stringify({revision:reviewed.revision,ha_links:reviewed.values,reviewed_links:reviewed.identities})});
     zoneFormOpen=false;byId('zone-form').hidden=true;
     text('zone-message','Nur die geprüften HA-Steuerungen gespeichert. Weitere Formularänderungen wurden nicht übernommen. Mitglieder und Identitätskonflikte bleiben zur gesonderten Klärung erhalten.');
     await reloadZones(saved.zone_id);await load();
@@ -654,6 +714,13 @@ byId('zone-links-save').addEventListener('click',async()=>{
 });
 byId('zone-form').addEventListener('submit', async event => {
   event.preventDefault(); if (zoneSaving || zoneLabelBusy) return;
+  if(structureOnly && JSON.stringify(zoneOriginalHaLinks)!==JSON.stringify(selectedZoneHaLinks())){
+    text('zone-message',byId('zone-links-save').hidden
+      ? 'Modulzuordnungen zuerst zurücksetzen und die Zonenstruktur speichern. Danach Modulzuordnungen prüfen.'
+      : 'Modulzuordnungen zuerst separat prüfen und speichern oder auf den bisherigen Stand zurücksetzen.');
+    (byId('zone-links-save').hidden?byId('zone-ha-links'):byId('zone-links-save')).focus();
+    return;
+  }
   const definition = {name: byId('zone-name').value, profile: byId('zone-profile').value,
     enabled: zoneEditing?.enabled ?? false, area_ids: [...byId('zone-areas').querySelectorAll('input:checked')].map(o => o.value), extra_entity_ids: [...zoneExtraSelection]};
   zoneSaving = true; byId('zone-fields').disabled = true;
@@ -680,7 +747,12 @@ load().catch((error) => {
 
 // Refresh the display without forcing additional HA snapshots.
 setInterval(() => {
-  if (!document.hidden && !selectionBusy && !contextEditing && !zoneFormOpen && !selectionDraft?.dirty && !window.PilotSuiteWorkspaceBusy?.() && !window.PilotSuiteOrganization?.dirty() && !window.PilotSuiteShadow?.dirty() && !window.PilotSuiteZonePresence?.dirty()) load({background:true}).catch((error) => {
+  if (document.hidden) return;
+  if (foundationStatusOnly) {
+    void refreshFoundationStatus();
+    return;
+  }
+  if (!selectionBusy && !contextEditing && !zoneFormOpen && !selectionDraft?.dirty && !window.PilotSuiteWorkspaceBusy?.() && !window.PilotSuiteOrganization?.dirty() && !window.PilotSuiteShadow?.dirty() && !window.PilotSuiteZonePresence?.dirty()) load({background:true}).catch((error) => {
     byId("error").textContent = error.message;
     byId("error").hidden = false;
   });
@@ -701,6 +773,7 @@ function renderZoneTabs() {
       byId('selection-search').value = ''; byId('selection-filter').value = 'all';
       byId('selection-zone').value = zone.zone_id;
       await loadSelection(zone.zone_id);
+      if(structureOnly)window.PilotSuiteLoadZoneBrief?.();
       document.getElementById(`tab-${zone.zone_id}`)?.focus();
     });
     button.addEventListener('keydown', event => {

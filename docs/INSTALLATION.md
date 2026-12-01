@@ -2,17 +2,22 @@
 
 ## Requirements
 
-Home Assistant OS or Supervised with the Apps panel; supported app architectures
-are `amd64` and `aarch64`. The declared minimum HA version is in
+Home Assistant OS on `x86_64` (`amd64`) with the Apps panel and an administrator
+session. This release intentionally does not offer an ARM migration or update.
+The declared minimum HA version is in
 [`pilotsuite/config.yaml`](../pilotsuite/config.yaml); declaration is not proof of
 testing every HA version or architecture.
 
 ## First installation
 
-1. Add `https://github.com/GreenhillEfka/pilotsuite` in the App Store's repository settings.
-2. Install PilotSuite and review its options.
+1. In Home Assistant, open **Settings → Apps → Install app → ⋮ → Repositories**.
+   Add `https://github.com/GreenhillEfka/pilotsuite` if it is not already registered.
+2. Select **PilotSuite**. Verify the offered version against the corresponding GitHub
+   release before installing. Supervisor builds the app from source; this requires
+   HTTPS access to the pinned base image and dependency sources.
 3. Set `golden_zone_area_ids` only for the initial bootstrap from actual HA area IDs.
-4. Start the app and open its authenticated Ingress UI.
+4. Start the app manually and open **PilotSuite** from the HA sidebar, including on
+   iPhone. Use the existing HA administrator session; no additional app password.
 
 After bootstrap, the saved PilotSuite zones are authoritative. Do not split an
 aggregate zone into HA areas or recreate existing zones from option values.

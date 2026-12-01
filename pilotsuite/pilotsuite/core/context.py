@@ -53,9 +53,11 @@ from .shadow_store import ShadowContextMixin
 
 
 from .zone_presence_store import ZonePresenceContextMixin
+from .chat_archive import ChatArchiveMixin
+from .brain_replay import BrainReplayMixin
 
 
-class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceContextMixin):
+class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceContextMixin, ChatArchiveMixin, BrainReplayMixin):
     def __init__(self, selections):
         self.selections = selections
         self.path = selections.path
@@ -217,22 +219,41 @@ class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceCon
             db.execute('INSERT OR IGNORE INTO coverage_checks VALUES (?,?,?)', (zone_id, int(now//300)*300, state))
             self.prune(db, now)
 
-    async def report(self, zone_id, *, now=None):
-        return await asyncio.to_thread(self._report, zone_id, time.time() if now is None else now)
+    async def report(self, zone_id, *, now=None, read_only=False):
+        return await asyncio.to_thread(self._report, zone_id, time.time() if now is None else now, read_only)
 
-    def _report(self, zone_id, now):
+    def _report(self, zone_id, now, read_only=False):
+        if read_only:
+            # One SQLite snapshot; the browser read cannot perform retention upkeep.
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                db.execute('BEGIN')
+                return self._report_in_transaction(db, zone_id, now, prune=False)
         with closing(sqlite3.connect(self.path)) as db, db:
             return self._report_in_transaction(db, zone_id, now)
 
-    def _report_in_transaction(self, db, zone_id, now):
+    def _report_in_transaction(self, db, zone_id, now, *, prune=True):
         """Build the canonical projection using the caller's transaction."""
-        self.prune(db, now)
+        if prune:
+            self.prune(db, now)
+
+        def retained_rows(columns, table, clock, order='', *, limit, expire=True):
+            # Use only internal literals. The subselect mirrors the global retention
+            # cap without deleting data, before the zone-scoped report is assembled.
+            query, args = f'SELECT {columns} FROM {table} WHERE zone_id=?', (zone_id,)
+            if not prune:
+                recent = f'SELECT rowid FROM {table}'
+                if expire:
+                    recent += f' WHERE NOT ({clock} < ?)'
+                    args += (now - RETENTION,)
+                query += f' AND rowid IN ({recent} ORDER BY {clock} DESC LIMIT ?)'
+                args += (limit,)
+            return db.execute(query + order, args)
+
         cfg = self.read(db, zone_id)
         excluded, normalized = Counter(), Counter()
         rows = []
-        for entity, occurred, origin in db.execute(
-                'SELECT entity_id, occurred, origin FROM activity_evidence WHERE zone_id=? ORDER BY occurred',
-                (zone_id,)):
+        for entity, occurred, origin in retained_rows('entity_id, occurred, origin', 'activity_evidence', 'occurred',
+                                                 ' ORDER BY occurred', limit=MAX_EVIDENCE):
             if (not isinstance(entity, str) or not ENTITY_ID.fullmatch(entity)
                     or not _valid_timestamp(occurred)
                     or not now-RETENTION <= occurred <= now+5):
@@ -245,9 +266,8 @@ class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceCon
         row_keys = {(entity, occurred) for entity, occurred, _ in rows}
 
         history_imports, valid_imports = [], {}
-        for import_id, created, payload in db.execute(
-                'SELECT id,created,payload FROM history_imports WHERE zone_id=? ORDER BY created DESC',
-                (zone_id,)):
+        for import_id, created, payload in retained_rows('id, created, payload', 'history_imports', 'created',
+                                                     ' ORDER BY created DESC', limit=200):
             try:
                 decoded = json.loads(payload)
             except (TypeError, ValueError):
@@ -284,9 +304,8 @@ class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceCon
                 history_imports[index] = {**receipt, 'retained_from_import': retained}
         historical_times = {t for _,t in historical}
         feedback = {}
-        for pattern_id, decision, updated in db.execute(
-                'SELECT pattern_id,decision,updated FROM pattern_feedback WHERE zone_id=?',
-                (zone_id,)):
+        for pattern_id, decision, updated in retained_rows('pattern_id,decision,updated', 'pattern_feedback', 'updated',
+                                                       limit=2000, expire=False):
             if (not isinstance(pattern_id, str) or len(pattern_id) != 24
                     or any(char not in '0123456789abcdef' for char in pattern_id)
                     or decision not in FEEDBACK_DECISIONS or not _valid_timestamp(updated)
@@ -314,9 +333,7 @@ class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceCon
                 normalized['activity_context'] += 1
             context_records.append((occurred, sanitize_context_record(decoded)))
         coverage_rows = []
-        for slot, state in db.execute(
-                'SELECT slot,state FROM coverage_checks WHERE zone_id=? ORDER BY slot',
-                (zone_id,)):
+        for slot, state in retained_rows('slot,state', 'coverage_checks', 'slot', ' ORDER BY slot', limit=50000):
             if (type(slot) is not int or slot % 300 or not _valid_timestamp(slot)
                     or not now-RETENTION <= slot <= now or state not in COVERAGE_STATES):
                 excluded['coverage_checks'] += 1

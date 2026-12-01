@@ -192,7 +192,7 @@ class ReviewNoteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(old,backup.execute('SELECT * FROM routine_drafts').fetchall())
             self.assertFalse(backup.execute("SELECT 1 FROM sqlite_master WHERE name='routine_review_notes'").fetchone())
         with closing(sqlite3.connect(self.service.selections.path)) as db, db:
-            self.assertEqual(8,db.execute('PRAGMA user_version').fetchone()[0])
+            self.assertEqual(9,db.execute('PRAGMA user_version').fetchone()[0])
             self.assertEqual(old,db.execute('SELECT * FROM routine_drafts').fetchall())
             self.assertEqual(cfg,db.execute('SELECT * FROM zone_context').fetchall())
         await self.service.selections.initialize()
