@@ -27,6 +27,8 @@ ROLES = {
     'other_automations': ('Weitere Automationen', ('automation',), 20),
 }
 TIMINGS = ('observe', 'existing_for', 'timer', 'external')
+PRESENCE_OUTPUT_ROLES = ('presence_status', 'presence_output')
+PRESENCE_DEVICE_CLASSES = ('occupancy', 'presence')
 HELPER_PLATFORMS = frozenset(('input_boolean', 'input_number', 'timer', 'input_select',
     'input_datetime', 'input_text', 'input_button', 'template', 'group', 'threshold', 'min_max'))
 ROLE_SUFFIX = {'presence_status': 'anwesenheit', 'presence_timer': 'anwesenheit_nachlauf',
@@ -85,6 +87,13 @@ def binding_view(config, catalog):
             'authority': 'mapping_only', 'learning_consent': False}
 
 
+def presence_evaluation_conflicts(profile, catalog, source_ids):
+    """Identify projected output slots that resolve to independent evaluation inputs."""
+    assignments = binding_view({'organization': profile}, catalog)['assignments']
+    return [(role, row['saved_entity_id'], row['entity_id']) for role in PRESENCE_OUTPUT_ROLES
+            for row in assignments.get(role, []) if row['entity_id'] in source_ids]
+
+
 def validate_saved(value):
     if not isinstance(value, dict) or set(value) != {'schema', 'timing', 'assignments'} or value['schema'] != SCHEMA:
         raise InvalidSelection('Ungültiges Funktionsprofil')
@@ -108,10 +117,15 @@ def bind_request(payload, catalog, previous):
         payload['timing'] not in TIMINGS or not isinstance(payload['assignments'], dict) or
         not set(payload['assignments']) <= set(ROLES)):
         raise InvalidSelection('Revision, Funktionszuordnung, Nachlaufart und Bestätigung erforderlich')
+    return build_profile(payload['assignments'], payload['timing'], catalog, previous)
+
+
+def build_profile(requested, timing, catalog, previous):
+    """Build and validate a complete functional profile in memory; does not authorize saving."""
     by_id = {r['entity_id']: r for r in catalog}
     old = previous.get('organization', empty())['assignments']
     assignments = {}
-    for role, ids in payload['assignments'].items():
+    for role, ids in requested.items():
         if (not isinstance(ids, list) or len(ids) > ROLES[role][2] or
             any(not isinstance(e, str) or len(e) > 255 or not ENTITY.fullmatch(e) or e.split('.')[0] not in ROLES[role][1] for e in ids)):
             raise InvalidSelection('Entitätstyp oder Anzahl passt nicht zur Funktion: ' + role)
@@ -126,18 +140,18 @@ def bind_request(payload, catalog, previous):
                 raise InvalidSelection('Neue Zuordnung ist nicht im aktiven Register vorhanden: ' + eid)
             rows.append(identity(item))
         assignments[role] = rows
-    used = {v['entity_id'] for role in ('presence_status','presence_output') for v in assignments.get(role, [])}
+    used = {v['entity_id'] for role in PRESENCE_OUTPUT_ROLES for v in assignments.get(role, [])}
     if used & {v['entity_id'] for v in assignments.get('presence_sources', [])}:
         raise InvalidSelection('Raumstatus darf nicht zugleich seine eigene unabhängige Präsenzquelle sein')
     for row in assignments.get('presence_output', []):
         item = by_id.get(row['entity_id'])
-        if item and item.get('device_class') not in ('occupancy', 'presence'):
+        if item and item.get('device_class') not in PRESENCE_DEVICE_CLASSES:
             raise InvalidSelection('Zonen-Präsenzsensor benötigt die Fachklasse occupancy oder presence')
-    if payload['timing'] == 'timer' and not assignments.get('presence_timer'):
+    if timing == 'timer' and not assignments.get('presence_timer'):
         raise InvalidSelection('Nachlaufart Timer erfordert einen ausgewählten vorhandenen Timer')
-    if payload['timing'] == 'existing_for' and not assignments.get('presence_automations'):
+    if timing == 'existing_for' and not assignments.get('presence_automations'):
         raise InvalidSelection('Vorhandenes for benötigt die zuständige Bestandsautomation')
-    return validate_saved({'schema': SCHEMA, 'timing': payload['timing'], 'assignments': assignments})
+    return validate_saved({'schema': SCHEMA, 'timing': timing, 'assignments': assignments})
 
 
 def inspect_structure(config):

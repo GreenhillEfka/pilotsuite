@@ -1,0 +1,17 @@
+:root { color-scheme: light dark; font: 100%/1.5 system-ui, sans-serif; }
+body { margin: 0 auto; max-width: 52rem; padding: 1rem; overflow-wrap: anywhere; }
+header, main, form, #run-evidence { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: start; }
+[hidden] { display: none !important; }
+h1, h2, p, ul { margin-block: 0; }
+main { margin-block: 1rem; }
+button, select { font: inherit; max-width: 100%; min-width: 0; min-height: 44px; }
+button { justify-self: start; padding-inline: .75rem; }
+button[aria-disabled="true"] { color: GrayText; cursor: wait; }
+#run-evidence { border: 1px solid GrayText; border-radius: .5rem; padding: 1rem; }
+#run-evidence li + li { margin-block-start: .75rem; }
+#run-selection-preview { border-inline-start: .2rem solid GrayText; padding-inline-start: .75rem; }
+#run-selection-title { font-size: 1rem; }
+#run-selection-fields { margin: .5rem 0 0; }
+#run-selection-fields dt { font-weight: 600; }
+#run-selection-fields dd { margin: 0 0 .4rem; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }

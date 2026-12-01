@@ -7,7 +7,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
-
+from ..core.zone_scope import entity_area_id, scope_membership
 from .organization import OrganizationWorldMixin
 
 
@@ -100,16 +100,29 @@ class WorldModel(OrganizationWorldMixin):
             )
 
     async def catalog(self) -> list[dict[str, Any]]:
+        from pilotsuite.core.organization import fingerprint, identity
+        from pilotsuite.core.zone_structure import HA_LINK_DOMAINS
+        link_domains = set(HA_LINK_DOMAINS.values())
         async with self._lock:
-            return [{'entity_id': key, 'area_id': self._entity_area_id(value),
-                     'name': value.get('name') or _as_dict(self._states.get(key, {}).get('attributes')).get('friendly_name') or key,
-                     'disabled': value.get('disabled_by') is not None}
-                    for key, value in sorted(self._entities.items())]
+            result = []
+            for key, value in sorted(self._entities.items()):
+                attrs = _as_dict(self._states.get(key, {}).get('attributes'))
+                row = {'entity_id': key, 'area_id': self._entity_area_id(value),
+                       'name': value.get('name') or attrs.get('friendly_name') or key,
+                       'disabled': value.get('disabled_by') is not None}
+                if key.partition('.')[0] in link_domains and value.get('platform') and value.get('unique_id'):
+                    row['link_identity'] = fingerprint(identity({**value, 'entity_id': key}))
+                if (key.startswith('sensor.') and (value.get('device_class') or attrs.get('device_class')) == 'illuminance'
+                        and attrs.get('unit_of_measurement') == 'lx'):
+                    row['illuminance_source'] = True
+                result.append(row)
+            return result
 
-    async def maintenance_update(self, *, fresh):
+    async def maintenance_update(self, *, fresh, local_test_build=False, canonical_build=False):
         from pilotsuite.core.maintenance import update_view
         async with self._lock:
-            return update_view(list(self._entities.values()), self._states, fresh=fresh)
+            return update_view(list(self._entities.values()), self._states, fresh=fresh,
+                               local_test_build=local_test_build, canonical_build=canonical_build)
 
     async def helper_registry(self):
         """Only registry identity fields; no states, options, tokens or config blobs."""
@@ -129,10 +142,8 @@ class WorldModel(OrganizationWorldMixin):
             ]
             scoped_entities: list[dict[str, Any]] = []
             for entity_id, registry in self._entities.items():
-                if registry.get("disabled_by") is not None:
-                    continue
-                area_id = self._entity_area_id(registry)
-                if area_id not in requested and entity_id not in extra_entity_ids:
+                included, area_id = scope_membership(entity_id, registry, self._devices, requested, extra_entity_ids)
+                if not included:
                     continue
                 state = deepcopy(self._states.get(entity_id, {}))
                 scoped_entities.append(
@@ -155,13 +166,7 @@ class WorldModel(OrganizationWorldMixin):
             }
 
     def _entity_area_id(self, registry: dict[str, Any]) -> str | None:
-        direct = registry.get("area_id")
-        if isinstance(direct, str) and direct:
-            return direct
-        device_id = registry.get("device_id")
-        device = self._devices.get(device_id, {}) if device_id else {}
-        inherited = device.get("area_id")
-        return inherited if isinstance(inherited, str) and inherited else None
+        return entity_area_id(registry, self._devices)
 
 
 def _index(value: Any, key: str) -> dict[str, dict[str, Any]]:

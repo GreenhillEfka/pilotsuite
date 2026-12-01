@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from .core.organization import (ROLES, HELPER_PLATFORMS, ENTITY, binding_view, bind_request,
-    analyze, repair_preview, naming_proposals, same_identity, identity, fingerprint)
+    analyze, repair_preview, naming_proposals, same_identity, identity, fingerprint, presence_evaluation_conflicts)
 from .core.selections import InvalidSelection, SelectionConflict
 from .ha.client import HomeAssistantError
 
@@ -95,9 +95,7 @@ class OrganizationServiceMixin:
                 profile=bind_request(payload,catalog,cfg)
                 from .core.zone_presence_store import KEY
                 sources = {row['entity_id'] for row in (cfg.get(KEY) or {}).get('spec', {}).get('sources', [])}
-                outputs = {row.get('entity_id') for role in ('presence_status','presence_output')
-                           for row in binding_view({'organization':profile},catalog)['assignments'].get(role, [])}
-                if sources & outputs:
+                if presence_evaluation_conflicts(profile, catalog, sources):
                     raise InvalidSelection('Zonen-Ausgang darf nicht zugleich Eingang seiner unabhängigen Präsenzbewertung sein')
                 result=await self.context.save_organization(zone_id,payload['revision'],profile)
                 await self._derive()

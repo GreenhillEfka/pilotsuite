@@ -2,13 +2,15 @@
 (() => {
  'use strict';
  const M=window.PilotSuiteWorkspaceModel,$=id=>document.getElementById(id),main=document.querySelector('main');
+ const operatorPreview=document.body.dataset.psOperatorPreview==='true';
  const E=(tag,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e;};
  const B=(text,fn)=>{const b=E('button',text);b.type='button';b.addEventListener('click',fn);return b;};
  const A=(text,view)=>{const a=E('a',text);a.href='#ps-'+view;return a;};
  let prefs=M.preferences(null);try{prefs=M.preferences(JSON.parse(localStorage.getItem('pilotsuite.workspace.v1')||'null'));}catch{}
  let view=prefs.view,busy=false,plan=null,planZone=null,verification=null,verificationZone=null,docKey='',cardKey='';
  const names={cockpit:'Habituszonen',config:'Zone bearbeiten',documentation:'Zonendokumentation'};
- const dirty=()=>busy||!!plan||zoneFormOpen||selectionBusy||!!selectionDraft?.dirty;
+ const dirty=()=>busy||!!plan||zoneFormOpen||selectionBusy||!!selectionDraft?.dirty||lightEditing||audioEditing;
+ let lightEditing=false,audioEditing=false;
  const notice=E('p','','ps-notice');notice.id='ps-notice';notice.setAttribute('role','status');notice.hidden=true;
  function say(message){notice.textContent=message;notice.hidden=!message;}
  function savePrefs(){try{localStorage.setItem('pilotsuite.workspace.v1',JSON.stringify(prefs));}catch{say('Darstellung gilt nur für diese Sitzung.');}}
@@ -34,9 +36,263 @@
  $('zone-edit').textContent='Struktur bearbeiten';
  const cockpit=E('section','','panel');cockpit.id='ps-cockpit';
  const connection=E('p','','ps-muted');connection.id='ps-connection';
+ if(!operatorPreview)connection.setAttribute('role','status');
+ const incident=$('ps-latest-incident');if(incident){cockpit.append(incident);incident.hidden=false;}
  const search=E('input');search.type='search';search.id='ps-zone-search';search.placeholder='Name oder Bereich';
  const searchLabel=E('label','Zone finden');searchLabel.append(search);
- const cards=E('div','','ps-zone-grid');cards.id='ps-zone-grid';cockpit.append(connection,searchLabel,cards);context.after(cockpit);
+ const cards=E('div','','ps-zone-grid');cards.id='ps-zone-grid';cockpit.append(connection,searchLabel);
+ const inventoryButton=B('Gesamten Habitus-Bestand lesen',readHabitusInventory);
+ const inventoryPanel=E('section','','ps-habitus-inventory');inventoryPanel.id='ps-habitus-inventory';inventoryPanel.hidden=true;
+ inventoryButton.setAttribute('aria-controls',inventoryPanel.id);
+ const inventoryStatus=E('p');inventoryStatus.setAttribute('role','status');
+ const inventoryBody=E('div');inventoryPanel.append(E('h3','Hirnkarte · Habitus-Bestand'),inventoryStatus,renderHabitusGuidance(),inventoryBody);
+ let inventoryPending=false;
+ let graphReturn=null,inspectorDetails=null;
+ const chatPath=document.querySelector('.topbar a[href="chat"]')?.getAttribute('href');
+ const runInspectorAvailable=document.body.dataset.psRunInspector==='true';
+ if(!operatorPreview)cockpit.append(inventoryButton,inventoryPanel);
+ cockpit.append(cards);context.after(cockpit);
+ async function readHabitusInventory(){
+  if(inventoryPending)return;
+  inventoryPending=true;inventoryButton.setAttribute('aria-disabled','true');inventoryPanel.hidden=false;
+  inventoryBody.replaceChildren();inventoryStatus.textContent='Habitus-Bestand wird gelesen …';
+  try {
+   const data=await json('api/v1/habitus-inventory',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
+   if(data.source_status==='label_missing'){inventoryStatus.textContent='Habitus-Quelllabel fehlt. Die Zahl der Zonen ist unbekannt.';return;}
+   const snapshot=data.source_status==='lab_snapshot';
+   if((!snapshot&&data.source_status!=='current')||data.total!==data.items.length)throw Error('Unvollständiger Bestand');
+   inventoryStatus.textContent=`${data.total} Habituszonen`;
+   if(snapshot)inventoryBody.append(E('p',`Labor-Snapshot · pseudonymisierte HA-Struktur · gelesen: ${formatTime(data.observed_at)}. Kein Live-Zugriff auf den Haushalt.`, 'ps-warning'),
+    E('p','Stichzeitpunkt statt Live-Bestand. Die Projektion erfasst Anker und ausgewähltes Registry-Inventar; fehlende Objekte sind kein Beleg für deren Abwesenheit. Keine gespeicherten Rollen, Beobachtungen oder historischen Läufe.', 'ps-muted'));
+   inventoryBody.append(E('p',`${data.counts.bound} Anker gebunden · ${data.counts.open} offen · ${data.counts.ambiguous} mehrdeutig · ${data.counts.unreadable} nicht prüfbar.`),
+    E('p',snapshot?'Quellmarker: habitus_zone. HA-Bereiche und Etagen sind keine Habituszonen.':`Quelle: Home Assistant · Label habitus_zone · Gelesen: ${formatTime(data.observed_at)}. HA-Bereiche und Etagen sind keine Habituszonen.`,'ps-muted'),
+    E('p','Die Karte zeigt geprüfte Struktur, keinen laufenden Zustand. Regeln und Beobachtungen benötigen eigene Belege.','ps-muted'));
+   const native=renderNativeInventory(data.native_objects,data.items,snapshot);
+   const groups=new Map();
+   for(const row of data.items){const key=row.floor_id||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+   for(const [floor,rows] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
+    const group=E('section','','ps-habitus-floor'),nodes=E('div','','ps-habitus-nodes');
+    group.append(E('h4',floor?`Etage ${floor}`:'Etage nicht zugeordnet'),nodes);
+    for(const row of rows)nodes.append(renderHabitusBranch(row,native.byZone.get(row.anchor_id)||[]));
+    inventoryBody.append(group);
+   }
+   inventoryBody.append(native.panel);
+  } catch(error) {inventoryBody.replaceChildren();inventoryStatus.textContent=error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';}
+  finally {inventoryPending=false;inventoryButton.removeAttribute('aria-disabled');}
+ }
+ function renderHabitusGuidance(){
+  const section=E('section'),result=E('div');
+  result.setAttribute('aria-live','polite');
+  const read=B('Hilfe zum Lesen der Hirnkarte',async()=>{
+   if(read.getAttribute('aria-busy')==='true')return;
+   read.setAttribute('aria-busy','true');result.textContent='Lesehilfe wird geladen …';
+   try {
+    const guidance=await json('api/v1/habitus-guidance',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+    const status={disabled:'Wissensatlas nicht aktiviert.',unavailable:'Atlas-Auszug nicht verfügbar.',invalid:'Atlas-Auszug nicht verifiziert.',live_unavailable:'Wissensatlas derzeit nicht erreichbar.',live_invalid:'Wissensatlas-Antwort nicht verifiziert.'};
+    const atlasSource={atlas_snapshot:'Redaktioneller Wissensatlas-Auszug',atlas_live:'Redaktioneller Wissensatlas · Direktabruf'}[guidance.source];
+    const origin=atlasSource&&guidance.atlas_status==='verified'
+      ? `${atlasSource} · ${guidance.revision} · ${guidance.reference}`
+      : `Lokale Hilfe · ${status[guidance.atlas_status]}`;
+    result.replaceChildren(E('p',origin,'ps-muted'),E('p',guidance.text));
+   } catch {result.textContent='Lesehilfe konnte nicht geladen werden. Die Bestandsansicht bleibt verfügbar.';}
+   finally {read.removeAttribute('aria-busy');}
+  });
+  section.append(read,result);return section;
+ }
+ function graphTimeline(row,automation){
+  const params=new URLSearchParams({zone:row.zone_id,revision:String(row.revision)});
+  if(automation)params.set('automation',automation);
+  else params.set('timeline','30m');
+  const link=E('a','Zeitleiste in Styx öffnen','ps-habitus-jump');link.href=chatPath+'?'+params+'#brain-map';
+  return link;
+ }
+ async function openGraphDocumentation(row,origin,automation){
+  if(dirty())return say('Offene Änderungen zuerst speichern oder abbrechen.');
+  await loadSelection(row.zone_id);
+  if(view!=='cockpit'||!origin.isConnected)return;
+  if(!basis()||structureData.zone_id!==row.zone_id||structureData.revision!==row.revision){
+   return say('Zonenbasis nicht mehr bestätigt. Habitus-Bestand erneut lesen.');
+  }
+  if(!navigate('documentation',{focus:!automation}))return;
+  graphReturn={origin,zone:row.zone_id,revision:row.revision};graphBack.hidden=false;
+  if(automation&&inspectorDetails){
+   window.PilotSuiteOrganization.selectAutomation(automation);
+   inspectorDetails.open=true;
+   inspectorDetails.querySelector('#org-load').focus();
+  }
+ }
+ const graphTypes={automation:'Automation',scene:'Szene',script:'Skript',helper:'Helfer',sensor:'Sensor',entity:'Entität'};
+ const graphLabelStates={confirmed:'eindeutig',missing:'fehlt in HA',ambiguous:'mehrdeutig',other:'kein Habitus-Zonenlabel',unresolved:'Mitgliedschaft nicht bestätigt'};
+ const graphSavedEdgeLabels={confirmed_role:'Öffentliche Ankerrolle',confirmed_member:'Gespeichertes Mitglied',configured_reference:'Konfigurierter HA-Verweis, kein Nachweis eines Regelziels',organization_role:'Gespeicherte Funktionsrolle'};
+ function addSavedGraphEdge(node,edge){
+  const role=edge.kind==='configured_reference'?linkNames[edge.role]:edge.role;
+  node.append(E('p',`${graphSavedEdgeLabels[edge.kind]}${role?' · '+role:''}`),E('small',edge.kind==='organization_role'?'Quelle: gespeicherte Funktionsrolle + HA-Registry':'Quelle: gespeicherte Struktur + HA-Registry'));
+ }
+ function renderNativeInventory(objects,zones,snapshot){
+  const panel=E('details','','ps-habitus-branch'), list=E('ul','','ps-habitus-edges');
+  panel.append(E('summary',`${objects.length} Automationen, Szenen und Skripte im HA-Bestand`),
+   E('p','Mitgliedschaft erfordert eine eindeutige stabile Registry-Identität und ein direktes Objektlabel mit eindeutigem Habitus-Zonenlabel. Standort, Gerätelabels und gespeicherte Verweise bleiben getrennt. HA-„Verwandt“, Regelziele und Ausführungen werden hier nicht ausgewertet.','ps-muted'),list);
+  const statuses={member:'Direkt zugeordnet',unassigned:'Nicht direkt zugeordnet',ambiguous:'Zuordnung mehrdeutig oder Label fehlt',registry_missing:'Keine Entitätsregistry-Zuordnung lesbar',identity_missing:'Stabile Registry-Identität fehlt',identity_ambiguous:'Stabile Registry-Identität ist mehrdeutig'};
+  const byZone=new Map(), zoneById=new Map(zones.map(row=>[row.anchor_id,row])), savedByTarget=new Map();
+  for(const row of zones)for(const edge of row.edges){
+   if(!savedByTarget.has(edge.target))savedByTarget.set(edge.target,[]);
+   savedByTarget.get(edge.target).push({...edge,anchor_id:row.anchor_id});
+  }
+  for(const row of objects){
+   const item=E('li'),node=E('details','','ps-habitus-object');node.dataset.target=row.entity_id;
+   const title=`${graphTypes[row.object_type]} · ${row.entity_id}`, summary=E('summary',`${title} · ${statuses[row.status]}`);
+   let origin=null;
+   const back=B('Zurück zur Zone',()=>{origin?.focus();back.hidden=true;origin=null;});back.hidden=true;
+   node.append(summary,back);
+   if(row.name!==row.entity_id)node.append(E('p',row.name));
+   if(row.disabled)node.append(E('p','In der HA-Registry deaktiviert.'));
+   if(row.area_id)node.append(E('p',`HA-Bereich: ${row.area_name||row.area_id}${row.area_inherited?' (über Gerät)':''}.`,'ps-muted'));
+   for(const [tags,source] of [[row.entity_labels,'Direktes Entitätslabel · HA-Entitätsregistry'],[row.device_labels,'Direktes Gerätelabel · HA-Geräteregistry']]){
+    for(const tag of tags)node.append(E('small',`${source}: ${tag.name} (${tag.label_id}) · ${graphLabelStates[tag.status]}.`));
+   }
+   const relations=new Map();
+   for(const edge of [...row.zone_links,...(savedByTarget.get(row.entity_id)||[])]){
+    if(!relations.has(edge.anchor_id))relations.set(edge.anchor_id,[]);
+    relations.get(edge.anchor_id).push(edge);
+   }
+   for(const [id,edges] of relations){
+    const zone=zoneById.get(id), group=E('section');
+    group.append(E('h5',`${zone.name} · ${id}`));
+    for(const edge of edges){
+     if(edge.kind==='native_membership')group.append(E('p',`Direkte Mitgliedschaft am Objekt · ${edge.label_id} · HA-Entitäts- und Bereichsregistry`));
+     else if(edge.kind==='unresolved_label_context')group.append(E('p',`Direktes Objektlabel, Zonenbezug nicht bestätigt · ${edge.label_id} · HA-Entitätsregistry`));
+     else if(edge.kind==='device_label_inheritance')group.append(E('p',`Gerätelabel, geerbter Kontext · ${edge.label_id} · HA-Geräteregistry`));
+     else if(edge.kind==='area_location')group.append(E('p',edge.source==='ha_device_registry'?'Bereichslage über Gerät · HA-Geräteregistry':'Nur Bereichslage · HA-Entitätsregistry'));
+     else addSavedGraphEdge(group,edge);
+    }
+    const hasRunRole=edges.some(edge=>edge.kind==='organization_role');
+    if(!snapshot&&runInspectorAvailable&&row.object_type==='automation'&&hasRunRole){
+     const jumps=E('div','','ps-habitus-links');
+     if(inspectorDetails){const inspect=B('Im Bestandsinspektor öffnen',()=>openGraphDocumentation(zone,inspect,row.entity_id));jumps.append(inspect);}
+     if(chatPath)jumps.append(graphTimeline(zone,row.entity_id));
+     if(jumps.childElementCount)group.append(jumps);
+     else group.append(E('p','Kein Laufzugang in diesem Profil verfügbar.','ps-muted'));
+    }else if(row.object_type==='automation'&&!hasRunRole){
+     group.append(E('p','Für diese Zone fehlt die bestätigte Funktionsrolle der Automation. Das Objektlabel allein bindet keinen Lauf.','ps-muted'));
+    }
+    node.append(group);
+    const jump=B(title,()=>{origin=jump;back.hidden=false;panel.open=true;node.open=true;summary.focus();});
+    const kinds=new Set(edges.map(edge=>edge.kind));
+    const context=kinds.has('native_membership')?'Direkte Mitgliedschaft':kinds.has('unresolved_label_context')?'Objektlabel (Zonenbezug nicht bestätigt)':kinds.has('device_label_inheritance')?'Gerätelabel-Kontext':kinds.has('area_location')?'Bereichslage (keine Mitgliedschaft)':'Gespeicherter Bezug';
+    const link=E('li');link.append(jump,E('small',context,'ps-muted'));
+    if(!byZone.has(id))byZone.set(id,[]);
+    byZone.get(id).push(link);
+   }
+   node.append(E('p','Kein Lauf- oder Beobachtungsbeleg aus der Bestandslesung.','ps-muted'));
+   if(row.object_type==='automation'&&snapshot)node.append(E('p','Historische Trigger-/Signalidentität und Regel-/Profilrevision sind hier nicht belegt. Der Labor-Snapshot bietet weder Laufzugang noch eine Erklärung für einen konkreten Lauf.','ps-muted'));
+   else if(row.object_type==='automation'&&!runInspectorAvailable)node.append(E('p',
+    'Laufbeleg in dieser App nicht verfügbar. Es fehlt ein freigegebener, an Zone und ausgewählten Lauf gebundener Lesezugang. Ob die Automation gelaufen ist, bleibt offen.','ps-muted'));
+   item.append(node);list.append(item);
+  }
+  return {panel,byZone};
+ }
+ function graphDestination(node,backLabel){
+  let origin;
+  const summary=node.firstElementChild;
+  const back=B(backLabel,()=>{
+   (origin?.getClientRects().length?origin:summary).focus();
+   back.hidden=true;origin=null;
+  });
+  back.hidden=true;node.insertBefore(back,summary.nextSibling);
+  return (from)=>{origin=from;back.hidden=false;node.open=true;summary.focus();};
+ }
+ function renderPhysicalInventory({status,devices,entities},savedTargets){
+  if(status!=='current')return E('p','HA-Inventar nicht vollständig anzeigbar: Größenlimit überschritten. Geräte- und Entitätenzahl bleiben offen.','ps-muted');
+  const inventory=E('details','','ps-habitus-physical');
+  inventory.append(E('summary',`HA-Inventar · ${devices.length} Geräte · ${entities.length} Entitäten`),
+   E('p','Standort und beobachtete Labels sind keine bestätigte Mitgliedschaft und keine Funktionsrolle.','ps-muted'));
+  const sources={ha_device_registry:'HA-Geräteregistry',ha_entity_registry:'HA-Entitätsregistry'};
+  const kinds={area_location:'Nur HA-Bereichslage',label_context:'Direktes Label, Zonenbezug nicht bestätigt',inherited_label_context:'Geerbtes Gerätelabel, Zonenbezug nicht bestätigt'};
+  const render=()=>{
+  if(!inventory.open)return;
+  inventory.removeEventListener('toggle',render);
+  const byDevice=new Map(), deviceNodes=new Map();
+  for(const [title,type,rows] of [['Geräte','Gerät',devices],['Entitäten','Entität',entities]]){
+   if(!rows.length)continue;
+   const group=E('section'),list=E('ul','','ps-habitus-edges');
+   group.append(E('h5',title),list);inventory.append(group);
+   for(const entry of rows){
+    const item=E('li'),node=E('details','','ps-habitus-object');
+    const name=entry.name===entry.id?entry.id:`${entry.name} · ${entry.id}`;
+    node.append(E('summary',`${type} · ${name}`));item.append(node);
+    if(type==='Gerät'){
+     node.dataset.registryDevice=entry.id;deviceNodes.set(entry.id,node);
+     const model=entry.model_basis;
+     node.append(E('small',model?.source==='ha_device_registry'
+       ? `Modellangaben · HA-Geräteregistry: ${[model.manufacturer,model.model,model.model_id&&'Modell-ID '+model.model_id].filter(Boolean).join(' · ')}`
+       : 'Keine Modellangabe aus dieser Quelle.', 'ps-muted'),
+      E('small','Kein passendes Herstellerhandbuch verifiziert.','ps-muted'),
+      E('small','Eine Hausregel oder ein beobachteter Lauf ist daraus nicht ableitbar.','ps-muted'));
+    }else{
+     node.dataset.registryEntity=entry.id;
+     if(entry.device_id){
+      node.append(E('small',`Gerätebezug · HA-Entitätsregistry: ${entry.device_id}`));
+      if(deviceNodes.has(entry.device_id)){
+       const go=graphDestination(node,'Zurück zum Gerät'),jump=B(`${type} · ${name}`,()=>go(jump));
+       if(!byDevice.has(entry.device_id))byDevice.set(entry.device_id,[]);
+       byDevice.get(entry.device_id).push(jump);
+      }
+     }
+     const saved=savedTargets.get(entry.id);
+     if(saved){const jump=B('Gespeicherten Bezug öffnen',()=>saved(jump));node.append(jump);}
+    }
+    if(entry.disabled)node.append(E('small','In der HA-Registry deaktiviert.'));
+    for(const edge of entry.relations)node.append(E('small',`${kinds[edge.kind]} · ${sources[edge.source]}${edge.label_id?' · '+edge.label_id:''}`));
+    if(entry.direct_labels.length)item.append(E('small',`Direkte Labels: ${entry.direct_labels.map(tag=>tag.name===tag.id?tag.id:`${tag.name} (${tag.id})`).join(', ')}`));
+    list.append(item);
+   }
+  }
+  for(const [id,jumps] of byDevice){
+   const list=E('ul','','ps-habitus-edges');
+   for(const jump of jumps){const item=E('li');item.append(jump,E('small','Gerätebezug · HA-Entitätsregistry'));list.append(item);}
+   deviceNodes.get(id).append(list);
+  }
+  };
+  inventory.addEventListener('toggle',render);
+  return inventory;
+ }
+ function renderHabitusBranch(row,nativeLinks){
+  const states={bound:'Anker gebunden',open:'Bindung offen',ambiguous:'Mehrdeutig',unreadable:'Nicht prüfbar'};
+  const reasons={duplicate_registry_identity:'Registry-Identität ist mehrfach vorhanden.',invalid_anchor_role_or_identity:'Anker ist deaktiviert, nicht typisiert oder ohne stabile Identität.',multiple_anchor_or_saved_claims:'Anker oder gespeicherte Zonen beanspruchen dieselbe Bindung.',saved_zone_label_not_confirmed:'Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.',multiple_saved_anchors:'Mehrere gespeicherte Ankerrollen.',saved_anchor_role_missing:'Gespeicherte Ankerrolle fehlt.',saved_anchor_identity_mismatch:'Gespeicherte und aktuelle Registry-Identität stimmen nicht überein.',saved_label_and_anchor_confirmed:'Gespeichertes Zonenlabel und Ankeridentität passen. Keine Aussage zur Vollständigkeit der übrigen Struktur.'};
+  reasons.snapshot_saved_bindings_not_read='Gespeicherte PilotSuite-Bindungen wurden im Snapshot nicht gelesen.';
+  const branch=E('details','','ps-habitus-branch');branch.dataset.anchorId=row.anchor_id;
+  branch.append(E('summary',`${row.name} · ${states[row.status]}`),E('p',`${row.area_name||(row.area_id?`HA-Bereich ${row.area_id}`:'HA-Bereich nicht zugeordnet')} · ${row.anchor_id}`,'ps-muted'),E('p',reasons[row.reason]));
+  if(row.area_label_status==='no_label')branch.append(E('p','Kein direktes Label am HA-Bereich.','ps-muted'));
+  else if(row.area_label_status==='no_area')branch.append(E('p','HA-Bereich fehlt; Zonenlabel nicht ableitbar.','ps-muted'));
+  else for(const tag of row.area_labels)branch.append(E('p',`Direktes Bereichslabel · HA-Bereichsregistry: ${tag.name} (${tag.label_id}) · ${graphLabelStates[tag.status]}.${tag.description?' '+tag.description:''}`));
+  const savedTargets=new Map(),physicalIds=new Set(row.physical_inventory.entities.map(entry=>entry.id));
+  branch.append(renderPhysicalInventory(row.physical_inventory,savedTargets));
+  if(row.status==='bound'&&row.zone_id){
+   const links=E('div','','ps-habitus-links');
+   const doc=B('Zur Zonendokumentation',()=>openGraphDocumentation(row,doc));links.append(doc);
+   if(chatPath)links.append(graphTimeline(row));
+   else links.append(E('small','Styx ist in diesem Profil nicht geöffnet.','ps-muted'));
+   const edges=E('ul','','ps-habitus-edges');
+   const objects=new Map();
+   for(const edge of row.edges){
+    if(['automation','scene','script'].includes(edge.object_type))continue;
+    if(!objects.has(edge.target))objects.set(edge.target,[]);objects.get(edge.target).push(edge);
+   }
+   for(const [target,relations] of objects){
+    const li=E('li'),node=E('details','','ps-habitus-object');node.dataset.target=target;
+    const type=relations[0].object_type;
+    node.append(E('summary',`${graphTypes[type]} · ${target}`));
+    if(physicalIds.has(target))savedTargets.set(target,graphDestination(node,'Zurück zum HA-Inventar'));
+    for(const edge of relations)addSavedGraphEdge(node,edge);
+    node.append(E('p','Kein Lauf- oder Beobachtungsbeleg aus der Bestandslesung.','ps-muted'));
+    li.append(node);edges.append(li);
+   }
+   branch.append(links,E('h5','Geräte, Rollen und zugeordnete Objekte'),edges);
+  }
+  if(nativeLinks.length){const links=E('ul','','ps-habitus-edges');links.append(...nativeLinks);branch.append(E('h5','Automationen, Szenen und Skripte'),links);}
+  if(row.unconfirmed_saved_references)branch.append(E('p',`${row.unconfirmed_saved_references} gespeicherte Verweise nicht bestätigt.`,'ps-warning'));
+  return branch;
+ }
  const setup=$('zone-setup');setup.querySelector('h2').textContent='Bereiche, Mitglieder und Tags';
  for(const child of [...setup.children])if(child.id!=='zone-editor'&&child.tagName!=='H2')child.hidden=true;
  $('zone-editor').open=true;$('zone-editor').querySelector('summary').textContent='Zonenstruktur';
@@ -45,18 +301,449 @@
  $('zone-profile').closest('details').hidden=true;
  const configIntro=E('p','„Struktur bearbeiten“ öffnet die gespeicherten Zuordnungen. Neue Zone über „+ Neue Zone“.','ps-muted');setup.prepend(configIntro);
  const docs=E('section','','panel');docs.id='ps-structure-documentation';
+ const graphBack=B('Zurück zur Hirnkarte',()=>{
+  const origin=graphReturn?.origin;
+  if(navigate('cockpit',{focus:true})&&origin?.isConnected)origin.focus();
+ });graphBack.hidden=true;docs.append(graphBack);
  const docBody=E('div');docBody.id='ps-structure-body';const actions=E('div','','selection-tools');
+ const brief=E('section'),briefResult=E('div');brief.id='ps-zone-daily-brief';
+ const briefTitle=E('h3','Alltagsbrief');briefTitle.id='ps-zone-daily-brief-title';
+ brief.setAttribute('aria-labelledby',briefTitle.id);briefResult.setAttribute('aria-live','polite');
+ const briefRead=B('Alltagsbrief lesen',activateBrief);
+ brief.append(briefTitle,briefResult,briefRead);
+ let briefReadback=null,briefRebinding=false;
+ const observationWrites=new Set();
+ const presence=E('section'),presenceResult=E('div');presence.id='ps-zone-presence';
+ const presenceTitle=E('h3','Präsenzbewertung');presenceTitle.id='ps-zone-presence-title';
+ const presenceRead=B('Präsenzbewertung lesen',readPresence);
+ presence.setAttribute('aria-labelledby',presenceTitle.id);presenceResult.setAttribute('aria-live','polite');
+ presence.append(presenceTitle,E('p','Momentaufnahme der Zonenauswertung. Keine Live-Anzeige und kein Nachweis, dass jemand gegangen ist.','ps-muted'),presenceResult,presenceRead);
+ const lightPanel=E('section'),lightEditor=E('div'),lightStatus=E('p');
+ const lightOpen=B('Lichtgrenzen und Schutz bearbeiten',openLight);
+ lightPanel.append(E('h3','Lichtvergleich'),E('p','Lokale Grenzwerte und Vorrang. Home Assistant bleibt für die Steuerung zuständig.','ps-muted'),lightOpen,lightStatus,lightEditor);
+ lightStatus.setAttribute('role','status');
+ const audioPanel=E('section'),audioStatus=E('p'),audioEditor=E('div');
+ audioPanel.id='ps-zone-audio';audioStatus.setAttribute('role','status');
+ const audioOpen=B('Audio-Modul öffnen',openAudio);
+ audioPanel.append(E('h3','Audio / SoundCloud'),E('p','Schutz lokal dokumentieren. Home Assistant bleibt allein für die Ausführung zuständig.','ps-muted'),audioOpen,audioStatus,audioEditor);
+ let presenceReadback=null;
  const verify=B('Mit Home Assistant prüfen',verifyNow);verify.id='ps-structure-verify';
  const sync=B('Labeländerungen vorbereiten',preview);sync.id='ps-structure-sync';
  const download=B('Dokumentation herunterladen',exportDocumentation);download.id='ps-structure-export';
- actions.append(verify,sync,download);const plans=E('div');plans.id='ps-structure-plan';
+ actions.append(verify,sync);if(!operatorPreview)actions.append(download);const plans=E('div');plans.id='ps-structure-plan';
+ if(!operatorPreview){cockpit.prepend(E('p','Alltagsbrief: Zone öffnen, um verfügbare Belege für diese Zone zu lesen. Kein Live-Gerätestatus.','ps-muted'));docs.append(brief,presence,lightPanel,audioPanel);}
  docs.append(docBody,actions,plans);setup.after(docs);
+ if(window.PilotSuiteOrganization){
+  const inspector=E('details');inspector.append(E('summary','Bestandsinspektor (synthetisches Labor)'));
+  const panel=E('section');inspector.append(panel);docs.append(inspector);
+  inspectorDetails=inspector;
+  window.PilotSuiteOrganization.mountReadOnly(panel);
+ }
  $('edit-status').hidden=true;$('error').hidden=true;
  const explanation={structure_not_saved:'Noch keine Zonenstruktur gespeichert.',label_not_bound:'Neues Zonenlabel noch nicht angelegt.',label_missing:'Verbundenes HA-Label fehlt.',no_members:'Noch keine Mitglieder gespeichert.',role_labels_ambiguous:'Benötigte Rollenlabels fehlen oder sind mehrdeutig.',areas_missing:'Gespeicherte Bereiche fehlen in Home Assistant.',extra_ha_members:'Das HA-Label umfasst weitere Entitäten. Mitglieder erneut einlesen und bewusst übernehmen oder im HA-Bestand klären.',ha_link_unresolved:'Eine gespeicherte Licht- oder Sound-Verknüpfung ist nicht mehr eindeutig erreichbar.',renamed:'Entität umbenannt; gespeicherte Identität bewusst klären.',disabled:'Entität deaktiviert.',identity_unresolved:'Identität fehlt oder ist mehrdeutig.',membership_missing:'Zonenlabel fehlt an Entität und Gerät.',roles_differ:'HA-Rollen weichen von der gespeicherten Struktur ab.'};
  explanation.shared_roles_conflict='Gespeicherte Rollen widersprechen einer weiteren Zone. Die gemeinsame Zuordnung zuerst klären.';
- const linkNames={light_group:'Gemeinsame Lichtgruppe',light_automation:'Freigabe der HA-Lichtautomatik',shutdown_script:'Manuelle Zonenabschaltung',sound_player:'Sound-Cloud-Player',sound_presence:'Präsenzfreigabe für Sound-Cloud',sound_cloud_switch:'Sound-Cloud-Zonenschalter',sound_favorite:'Favoriten-Vorauswahl',sound_daytime_volume:'Tageszeit-Lautstärke'};
+ const linkNames={light_group:'Gemeinsame Lichtgruppe',light_automation:'Freigabe der HA-Lichtautomatik',illuminance_source:'Zugeordneter Lux-Messpunkt',mood_scene:'Bewusst zugeordnete Stimmungsszene',shutdown_script:'Manuelle Zonenabschaltung',sound_player:'Sound-Cloud-Player',sound_presence:'Präsenzfreigabe für Sound-Cloud',sound_cloud_switch:'Sound-Cloud-Zonenschalter',sound_favorite:'Favoriten-Vorauswahl',sound_daytime_volume:'Tageszeit-Lautstärke'};
  function zone(){return zoneDefinitions.find(z=>z.zone_id===selectionZone);}
  function basis(){return structureData?.zone_id===selectionZone&&structureData.revision===zone()?.revision;}
+ function documentationReadBasis(){return !operatorPreview&&view==='documentation'&&!dirty()&&basis();}
+ let audioZone,audioNeedsRead;
+ function renderAudio(){
+  if(audioZone!==selectionZone){audioZone=selectionZone;audioStatus.textContent='';}
+  if(audioNeedsRead?.zone===selectionZone&&basis()&&structureData.revision>=audioNeedsRead.revision)audioNeedsRead=null;
+  audioOpen.disabled=!documentationReadBasis()||audioNeedsRead?.zone===selectionZone;
+ }
+ async function openAudio(){
+  if(!documentationReadBasis())return;
+  const zid=selectionZone,revision=structureData.revision,path=`api/v1/zones/${encodeURIComponent(zid)}/audio`;
+  audioEditing=true;audioStatus.textContent='Audio-Stand wird gelesen …';renderZoneReads();
+  let saving=false,previewing=false;
+  const close=()=>{if(saving||previewing)return;audioEditing=false;audioEditor.replaceChildren();renderZoneReads();(audioOpen.disabled?$('refresh'):audioOpen).focus();};
+  try{
+   const data=await json(path);
+   if(data.schema!=='pilotsuite-zone-audio-v1'||data.zone_id!==zid||data.revision!==revision||!basis()||selectionZone!==zid)throw Error('Zonenstand geändert; bitte erneut lesen.');
+   if(!data.player)throw Error('Zuerst in der Zonenstruktur einen eindeutig gebundenen Player zuordnen.');
+   audioStatus.textContent=`Lokaler Audio-Stand · Revision ${revision}.`;
+   const form=E('form'),status=E('p','','ps-warning'),dialog=E('dialog');
+   status.setAttribute('role','status');dialog.setAttribute('aria-label','Audio-Vorschau');
+   const setLabel=(text,input)=>{const label=E('label',text);input.setAttribute('aria-label',text);label.append(input);return label;};
+   const spec=data.spec||data.defaults;
+   const hold=E('input');hold.type='number';hold.required=true;hold.min='30';hold.max='86400';hold.value=spec.manual_hold_seconds;
+   const protect=E('input');protect.type='checkbox';protect.checked=spec.announcement_protection;
+   const signal=E('fieldset');signal.append(E('legend','Handwunsch und Ansageschutz'),setLabel('Handwunsch-Pause (s)',hold),setLabel('Ansageschutz vormerken',protect));
+   form.append(signal,E('p',`Vorgesehener gemeinsamer HA-Ausführungsweg → ${data.player} → separate Player-Rückmeldung. Die Controllerlogik ist hier nicht verifiziert.`),
+    E('p','Diese Einstellungen bleiben ein lokaler PilotSuite-Stand. Sie ändern weder Lautstärke noch Wiedergabe oder native Regeln.','ps-muted'),status);
+   if(data.spec&&!data.binding_confirmed)form.append(E('p','Gespeicherter Stand gehört zur früheren Player-Zuordnung; neu prüfen.','ps-warning'));
+   const yes=value=>value?'Ja':'Nein';
+   async function preview(next,restore,trigger){
+    if(previewing||saving)return;previewing=true;trigger.setAttribute('aria-disabled','true');
+    const payload={revision,basis:data.basis,...(restore?{restore:true}:{spec:next})};
+    status.textContent='';
+    let reviewed;
+    try{
+     reviewed=await json(path+'/preview',{method:'POST',body:JSON.stringify(payload)});
+     if(reviewed.zone_id!==zid||reviewed.revision!==revision||typeof reviewed.confirmation!=='string')throw Error('Audio-Vorschau konnte nicht bestätigt werden.');
+    }catch(error){status.textContent=error.message;return;}
+    finally{previewing=false;trigger.removeAttribute('aria-disabled');}
+    const back=B('Zurück zum Audio-Entwurf',()=>dialog.close());
+    const confirm=B(restore?'Vorherigen Audio-Stand wiederherstellen':'Audio lokal speichern',async()=>{
+     if(saving)return;saving=true;back.disabled=confirm.disabled=true;
+     try{
+      const saved=await json(path,{method:'PUT',body:JSON.stringify({...payload,confirmation:reviewed.confirmation})});
+      if(saved.zone_id!==zid||!Number.isInteger(saved.revision)||saved.revision<revision)throw Error('Speicherung nicht bestätigt. Stand neu lesen, nicht blind wiederholen.');
+      audioNeedsRead={zone:zid,revision:saved.revision};
+      dialog.close();audioEditor.replaceChildren();
+      const message=`Audio ${restore?'zurückgesetzt':'gespeichert'} · Revision ${saved.revision}.`;
+      try{await reloadZones(zid);audioStatus.textContent=!audioNeedsRead&&selectionZone===zid?message:message+' Zonenstand bitte neu laden.';}
+      catch{audioStatus.textContent=message+' Zonenstand bitte neu laden.';}
+     }catch(error){dialog.close();status.textContent=error.message;}
+     finally{saving=false;confirm.disabled=back.disabled=false;if(!form.isConnected)close();}
+    });
+    const before=reviewed.before||data.defaults,after=reviewed.after;
+    const changes=after?[E('p',`Handwunsch-Pause: ${before.manual_hold_seconds} s → ${after.manual_hold_seconds} s`),
+      E('p',`Ansageschutz: ${yes(before.announcement_protection)} → ${yes(after.announcement_protection)}`)]:[E('p','Vorher war kein lokaler Audio-Stand gespeichert.')];
+    dialog.replaceChildren(E('h4',`Audio-Vorschau · Basisrevision ${revision}`),...changes,E('p','Nur lokal speichern. Keine Aktion in Home Assistant.'),back,confirm);
+    dialog.addEventListener('close',()=>{if(trigger.isConnected)trigger.focus();},{once:true});
+    dialog.showModal();back.focus();
+   }
+   dialog.addEventListener('cancel',e=>{if(saving)e.preventDefault();});
+   const check=B('Audio-Vorschau prüfen',()=>{if(form.reportValidity())preview({manual_hold_seconds:hold.valueAsNumber,announcement_protection:protect.checked},false,check);});
+   form.addEventListener('submit',e=>{e.preventDefault();check.click();});
+   form.append(check,B('Audio-Entwurf schließen',close));
+   if(data.can_restore){const undo=B('Vorherigen Audio-Stand prüfen',()=>preview(data.previous,true,undo));form.append(undo);}
+   audioEditor.append(form,dialog);
+   if(data.lab_diagnosis)mountAudioDiagnosis(path,zid);
+   else audioEditor.append(E('p','Für diese Zone ist keine prüfbare SoundCloud-Laufquelle freigegeben. Kein Player-Urteil.','ps-muted'));
+   hold.focus();
+  }catch(error){audioStatus.textContent=error.message;close();}
+ }
+ function mountAudioDiagnosis(path,zid){
+  const area=E('section'),choices=E('div'),result=E('div'),status=E('p');status.setAttribute('role','status');
+  let pending=false;
+  const read=B('SoundCloud-Labordiagnose lesen',()=>load());
+  const load=async(window,trigger=read)=>{
+   if(pending)return;pending=true;trigger.setAttribute('aria-disabled','true');
+   result.replaceChildren();status.textContent='Laborbelege werden gelesen …';
+   if(!window)choices.replaceChildren();
+   try{
+    const data=await json(`${path}/diagnosis${window?'?window='+encodeURIComponent(window):''}`);
+    if(data.schema!=='pilotsuite-zone-audio-diagnosis-v1'||data.zone_id!==zid||data.source!=='synthetic_soundcloud'||(window&&data.window!==window))throw Error('Laborbeleg passt nicht zur Auswahl.');
+    status.textContent=`Archivierter Laborstand · ${data.captured_at}`;
+    if(!window){for(const item of data.windows){const button=B(`Laborlauf ab ${item.start}`,()=>load(item.id,button));choices.append(button);}}
+    else{
+     const c=data.call,r=data.report;
+     result.append(E('p',`Lauf ${data.run_id} · historische Zonenrevision ${data.historical_zone_revision} · Regelrevision ${data.rule_revision}`,'ps-muted'),
+      E('h5','Protokollierter Auftrag'),E('p',`${c.service} → ${c.player} · ${c.at} · Beleg ${c.id} · Quelle ${c.source_revision}`),
+      E('h5','Player-Rückmeldung'),E('p',r?`${r.state} · ${r.at} · Beleg ${r.id} · Quelle ${r.source_revision}`:'Keine Player-Rückmeldung in diesem Laborlauf.'),E('p',data.limit));
+    }
+   }catch(error){status.textContent=error.message;}
+   finally{pending=false;trigger.removeAttribute('aria-disabled');}
+  };
+  area.append(E('h4','SoundCloud · Labordiagnose'),read,choices,status,result);audioEditor.append(area);
+ }
+ const lightNumbers=[['minimum_pct','Dimmer-Untergrenze (%)',0,100,'%'],['maximum_pct','Dimmer-Obergrenze (%)',0,100,'%'],
+  ['manual_hold_seconds','Pause nach Lichtänderung (s)',30,86400,'s'],['max_age_seconds','Höchstes Lux-Meldealter (s)',30,86400,'s'],
+  ['stable_seconds','Messband stabil für (s)',1,3600,'s'],['minimum_interval','Abstand zwischen Vorschlägen (s)',1,3600,'s'],
+  ['deadband','Mindestabweichung (Prozentpunkte)',1,100,'Prozentpunkte'],['maximum_step','Größter Schritt (Prozentpunkte)',1,100,'Prozentpunkte']];
+ const lightModes={compare:'Vergleichen',paused:'Pausiert',not_configured:'Noch kein Lichtvergleich'};
+ let lightZone;
+ function renderLight(){
+  if(lightZone!==selectionZone){lightZone=selectionZone;lightStatus.textContent='';}
+  lightOpen.disabled=!documentationReadBasis();
+ }
+ async function openLight(){
+  if(!documentationReadBasis())return;
+  const zid=selectionZone,revision=structureData.revision;
+  const path=`api/v1/zones/${encodeURIComponent(zid)}/`;
+  lightEditing=true;lightStatus.textContent='Lichtstand wird gelesen …';renderZoneReads();
+  let saving=false;
+  const close=()=>{if(saving)return;lightEditing=false;lightEditor.replaceChildren();renderZoneReads();lightOpen.focus();};
+  try{
+   const data=await json(path+'presence');
+   if(data.schema!=='pilotsuite-zone-presence-v2'||data.zone_id!==zid||data.revision!==revision||zid!==selectionZone||structureData?.revision!==revision)throw Error('Zonenstand geändert; bitte erneut lesen.');
+   const {lighting:l}=data, spec=l.spec;
+   if(!l.presence_configured&&!Object.hasOwn(l,'previous'))throw Error('Zuerst eine PilotSuite-Zonenpräsenz konfigurieren. Eine vorhandene HA-Regel wird hier nicht übernommen.');
+   lightStatus.textContent=`Lichtstand · Revision ${revision} · ${lightModes[l.mode]}.`;
+   const form=E('form'),error=E('p','','ps-warning'),grid=E('div','','ps-zone-form-grid');error.setAttribute('role','status');
+   const label=(t,input,parent=form)=>{const node=E('label',t);input.setAttribute('aria-label',t);node.append(input);parent.append(node);return input;};
+   const select=(text,items,value)=>{const input=E('select');for(const [v,t] of items){const o=E('option',t);o.value=v;input.append(o);}input.value=value;return label(text,input);};
+   const choices=(text,ids,selected)=>{
+    const group=E('fieldset'),list=E('div','','ps-zone-data-choices');group.append(E('legend',text),list);form.append(group);
+    return [...new Set([...ids,...selected])].map(id=>{const input=E('input');input.type='checkbox';input.value=id;input.checked=selected.includes(id);return label(id+(ids.includes(id)?'':' · nicht bestätigt'),input,list);});
+   };
+   const lights=choices('Beobachtete Leuchten',l.candidates.lights,spec.lights);
+   const manual=choices('Sperrquellen: an oder unklar hält den Vergleich an',l.candidates.manual,spec.manual_entities);
+   const sources=[...new Set([...l.candidates.daylight,...(spec.daylight_source?[spec.daylight_source]:[])])];
+   const daylight=select('Tageslichtquelle (lx)',[['','Keine'],...sources.map(id=>[id,id+(l.candidates.daylight.includes(id)?'':' · nicht bestätigt')])],spec.daylight_source||'');
+   const origin=select('Messgrundlage',[['unconfirmed','Herkunft ungeklärt'],['outdoor','Bestätigtes Außenlicht ohne Eigenlicht']],l.basis_confirmed?spec.daylight_provenance:'unconfirmed');
+   daylight.addEventListener('change',()=>{origin.value='unconfirmed';});
+   const mode=select('Betrieb',[['compare','Vergleichen'],['paused','Pausiert']],l.mode==='paused'?'paused':'compare');
+   const off=E('input');off.type='checkbox';off.checked=spec.off_when_vacant;label('Bei bestätigter freier Zone Ausschalten vorschlagen',off);
+   const fields=lightNumbers.map(([key,text,min,max])=>{const el=E('input');el.type='number';el.min=min;el.max=max;el.required=true;el.value=spec[key];return [key,label(text,el,grid)];});
+   form.append(grid,E('p','Manuelle Bedienung hat Vorrang. Ohne bestätigte Messgrundlage ist kein Lux-Vorschlag möglich. 0 % ist ein expliziter Dimmer-Grenzwert, keine Luxmessung und kein Schaltbefehl.','ps-muted'),error);
+   const dialog=E('dialog');dialog.setAttribute('aria-label','Lichtvorschau');
+   const describe=(before,after)=>{
+    const rows=E('ul');
+    const add=(title,a,b)=>{if(a!==b)rows.append(E('li',`${title}: ${a} → ${b}`));};
+    add('Betrieb',lightModes[before.mode],lightModes[after?.mode||'not_configured']);
+    if(after){
+     for(const [key,title,,,unit] of lightNumbers)add(title,`${before.spec[key]} ${unit}`,`${after.spec[key]} ${unit}`);
+     for(const [key,title] of [['lights','Leuchten'],['manual_entities','Sperrquellen']])add(title,before.spec[key].join(', ')||'Keine',after.spec[key].join(', ')||'Keine');
+     add('Tageslichtquelle',before.spec.daylight_source||'Keine',after.spec.daylight_source||'Keine');
+     add('Außenlicht bestätigt',before.spec.daylight_provenance==='outdoor'?'Ja':'Nein',after.spec.daylight_provenance==='outdoor'?'Ja':'Nein');
+     add('Abschaltvorschlag',before.spec.off_when_vacant?'Ja':'Nein',after.spec.off_when_vacant?'Ja':'Nein');
+    }
+    if(!rows.childElementCount)rows.append(E('li','Keine Wertänderung.'));
+    return rows;
+   };
+   const preview=(proposed,restore,trigger)=>{
+    const back=B('Zurück zum Entwurf',()=>dialog.close());
+    const confirm=B(restore?'Vorherigen Lichtstand wiederherstellen':'Lichtvergleich lokal speichern',async()=>{
+     if(saving)return;saving=true;confirm.disabled=back.disabled=true;
+     try{
+      const next=await json(path+'lighting',{method:'PUT',body:JSON.stringify(restore?{revision,restore:true}:{revision,...proposed,review_basis:l.review_basis})});
+      if(next.zone_id!==zid||!Number.isInteger(next.revision)||next.revision<revision)throw Error('Speicherung nicht bestätigt. Stand neu lesen, nicht blind wiederholen.');
+      dialog.close();lightEditor.replaceChildren();
+      const saved=`Lichtvergleich ${restore?'zurückgesetzt':'gespeichert'} · Revision ${next.revision}.`;
+      try{await reloadZones(zid);}catch{lightStatus.textContent=saved+' Zonenstand bitte neu laden.';return;}
+      lightStatus.textContent=basis()&&selectionZone===zid?saved:saved+' Zonenstand bitte neu laden.';
+     }catch(e){dialog.close();error.textContent=e.message;}
+     finally{saving=false;confirm.disabled=back.disabled=false;if(!lightEditor.contains(form))close();}
+    });
+    dialog.replaceChildren(E('h4',`Lichtvorschau · Basisrevision ${revision}`),describe(l,proposed),
+     E('p','Manuelle Bedienung hat Vorrang. Keine Aktion in Home Assistant.'),back,confirm);
+    dialog.addEventListener('close',()=>{if(trigger.isConnected)trigger.focus();},{once:true});
+    dialog.showModal();back.focus();
+   };
+   dialog.addEventListener('cancel',e=>{if(saving)e.preventDefault();});
+   const check=B('Lichtvorschau prüfen',()=>{
+    error.textContent='';if(!form.reportValidity())return;
+    const selected=inputs=>inputs.filter(el=>el.checked).map(el=>el.value).sort();
+    const next={...spec,...Object.fromEntries(fields.map(([key,el])=>[key,el.valueAsNumber])),
+     lights:selected(lights),manual_entities:selected(manual),daylight_source:daylight.value||null,daylight_provenance:origin.value,off_when_vacant:off.checked};
+    if(next.minimum_pct>next.maximum_pct){error.textContent='Minimum darf Maximum nicht überschreiten';return;}
+    if(!next.lights.length){error.textContent='Mindestens eine relevante Leuchte wählen';return;}
+    if(!next.daylight_source&&next.daylight_provenance==='outdoor'){error.textContent='Erst eine Außenlichtquelle auswählen';return;}
+    preview({mode:mode.value,spec:next},false,check);
+   });
+   form.addEventListener('submit',e=>{e.preventDefault();check.click();});
+   form.append(check,B('Entwurf schließen',close));
+   if(Object.hasOwn(l,'previous')){
+    const restore=B('Vorherigen Lichtstand prüfen',()=>preview(l.previous,true,restore));form.append(restore);
+   }
+   lightEditor.append(form,dialog);mode.focus();
+  }catch(e){lightStatus.textContent=e.message;close();}
+ }
+ function presenceText(c){
+  if(!c)return 'Unklar · keine aktuelle Bewertung verfügbar';
+  if(c.state==='unknown')return c.reason==='required_source_unknown'?'Unklar · Quelle oder direkte Raumabdeckung nicht bestätigt':'Unklar · keine hinreichende Präsenzgrundlage';
+  if(c.valid!==true)return 'Unklar · keine aktuelle Bewertung verfügbar';
+  if(c.state==='occupied')return c.reason==='continuous_presence'?'Belegt · gültige Dauerquelle':'Belegt · Aktivität in der Zonenauswertung';
+  if(c.state==='grace')return c.reason==='clear_stabilizing'?'Freimeldung wird noch geprüft':'Nachlauf';
+  if(c.state==='vacant')return 'Sensorisch frei nach Nachlauf · kein bestätigter Abgang';
+  return 'Unklar · keine aktuelle Bewertung verfügbar';
+ }
+ function renderPresence(){
+  if(operatorPreview)return;
+  const ready=documentationReadBasis();
+  if(!ready||(presenceReadback&&(presenceReadback.zone!==selectionZone||presenceReadback.generation!==contextGeneration||presenceReadback.revision!==structureData.revision)))presenceReadback=null;
+  const read=presenceReadback;
+  presenceRead.disabled=!ready;
+  if(read?.pending)presenceRead.setAttribute('aria-disabled','true');else presenceRead.removeAttribute('aria-disabled');
+  if(read?.rendered)return;
+  const current=read?.data?.current;
+  const message=!ready?'Zonenbasis nicht bestätigt. Präsenzbewertung noch nicht lesbar.':
+   read?.pending?'Präsenzbewertung wird gelesen …':read?.failed?'Präsenzbewertung nicht verfügbar. Erneut lesen.':
+   read?.data?presenceText(current):'Noch keine Präsenzbewertung für diese Zonenauswahl gelesen.';
+  if(!read?.data){if(presenceResult.textContent!==message)presenceResult.textContent=message;return;}
+  presenceResult.replaceChildren(E('p',message));
+  const why=current?.valid===true&&current.explanation;
+  presenceResult.append(E('p',why?`Auswertungsgrund: ${why}`:'Kein belastbarer Auswertungsgrund verfügbar.'));
+  if(why&&current.reason==='continuous_presence'){
+   for(const source of current.sources.filter(s=>s.kind==='continuous'&&s.usable&&s.active)){
+    presenceResult.append(E('p',`Dauerquelle: ${source.entity_id}`,'ps-muted'));
+   }
+  }
+  const motion=read.data.last_motion;
+  if(motion){
+   const row=E('p','Letzte belegte Bewegung (laufende Auswertung): '),time=E('time',motion.observed_at);
+   time.dateTime=motion.observed_at;
+   row.append(time,` · ${motion.entity_id}`);presenceResult.append(row);
+  }else presenceResult.append(E('p','Keine belegte Bewegung in dieser Auswertungssitzung verfügbar.','ps-muted'));
+  if(current?.state==='grace'&&current.valid===true&&current.reason!=='clear_stabilizing'&&Number.isInteger(current.remaining_seconds)&&current.remaining_seconds>=0){
+   presenceResult.append(E('p',`Restzeit bei der Auswertung: ${current.remaining_seconds} s.`,'ps-muted'));
+  }
+  if(Number.isFinite(current?.observed_at)){
+   const time=new Date(current.observed_at*1000);
+   if(Number.isFinite(time.getTime()))presenceResult.append(E('p',`Bewertet am ${time.toLocaleString('de-DE',{timeZone:'UTC'})} UTC · Revision ${read.revision}.`,'ps-muted'));
+  }
+  read.rendered=true;
+ }
+ async function readPresence(){
+  if(!documentationReadBasis()||presenceReadback?.pending)return;
+  const zid=selectionZone,revision=structureData.revision;
+  const read=presenceReadback={zone:zid,revision,generation:contextGeneration,pending:true};renderPresence();
+  try{
+   const data=await json(`api/v1/zones/${encodeURIComponent(zid)}/presence`);
+   if(data?.schema!=='pilotsuite-zone-presence-v2'||data.zone_id!==zid||data.revision!==revision)throw new Error('Zonenbasis geändert');
+   read.data=data;
+  }catch{read.failed=true;}
+  finally{if(presenceReadback===read){read.pending=false;renderPresence();}}
+ }
+ function canRebindBrief(){return !operatorPreview&&view==='documentation'&&!dirty()&&!!zone()&&!basis();}
+ function renderZoneReads(){renderBrief();renderPresence();renderLight();renderAudio();}
+ function renderBrief(){
+  if(operatorPreview)return;
+  const ready=documentationReadBasis();
+  if(!ready||(briefReadback&&(briefReadback.generation!==contextGeneration||briefReadback.revision!==structureData.revision)))briefReadback=null;
+  const needsBasis=briefRebinding||!!zone()&&!basis();
+  const pending=briefRebinding||briefReadback?.pending===true||observationWrites.has(selectionZone);
+  const label=needsBasis?'Zonenbasis erneut lesen':'Alltagsbrief lesen';
+  if(briefRead.textContent!==label)briefRead.textContent=label;
+  briefRead.disabled=!briefRebinding&&!ready&&!canRebindBrief();
+  // A pending read must not drop the focused retry button out of the tab order.
+  if(pending)briefRead.setAttribute('aria-disabled','true');else briefRead.removeAttribute('aria-disabled');
+  const b=briefReadback?.data;
+  if(!b){
+   const message=briefRebinding||(needsBasis&&selectionBusy)?'Zonenbasis wird gelesen …':
+    needsBasis?'Zonenbasis nicht bestätigt. Ohne sie kann der Alltagsbrief nicht gelesen werden.':
+    briefReadback?.pending?'Belege für diese Zone werden gelesen …':briefReadback?.failed?'Alltagsbrief nicht verfügbar. Erneut lesen.':'Noch kein Alltagsbrief für diese Zonenauswahl gelesen.';
+   if(briefResult.textContent!==message)briefResult.textContent=message;
+   return;
+  }
+  if(briefResult.dataset.rendered===String(briefReadback.id)&&briefResult.childElementCount)return;
+  briefResult.dataset.rendered=String(briefReadback.id);
+  const c=b.candidate;
+  briefResult.replaceChildren(c?E('p',`${c.statistics.activation_count} Aktivierungen an ${c.statistics.distinct_day_count} Tagen · aufbewahrter Musterbeleg.`, 'ps-muted'):
+      E('p',b.withheld_reasons[0]||'Kein hinreichend belegtes Muster.', 'ps-muted'));
+  if(c){
+   const date=seconds=>new Date(seconds*1000).toLocaleDateString('de-DE',{timeZone:c.statistics.timezone});
+   briefResult.append(E('p',`Quelle: ${c.source_ids.join(', ')} · Zeitraum: ${date(c.temporal.start)}–${date(c.temporal.end)}.`, 'ps-muted'));
+   briefResult.append(E('p',`Früher: ${c.temporal.training_events} · später erneut: ${c.temporal.later_events} Aktivierungen.`, 'ps-muted'),
+    E('p',c.preference==='accepted'?'Rückmeldung: als passend markiert. Keine Freigabe.':'Rückmeldung: noch nicht bewertet. Das ist weder Zustimmung noch Ablehnung.','ps-muted'));
+  }
+  for(const caution of b.cautions)briefResult.append(E('p',caution,'ps-muted'));
+  const read=briefReadback;
+  const draftPanel=E('section');
+  const current=()=>briefReadback===read&&documentationReadBasis()&&
+    contextGeneration===read.generation&&structureData.revision===read.revision;
+  const documentMatches=d=>d?.schema==='pilotsuite-observation-draft-v1'&&
+    d.zone_id===b.zone_id&&d.zone_revision===read.revision&&Number.isSafeInteger(d.revision)&&d.revision>=0;
+  let draft=b.observation_draft,mutating=false,blocked=false;
+  const textState=v=>v==='on'?'an':'aus';
+  const focusStatus=(message, cls='ps-muted')=>{
+   const p=E('p',message,cls);p.tabIndex=-1;draftPanel.replaceChildren(p);p.focus();
+  };
+  function controls(message){
+   draftPanel.replaceChildren();
+   if(!documentMatches(draft))return;
+   if(message)focusStatus(message);
+   if(draft.draft){
+    const saved=draft.draft;
+    draftPanel.append(E('p',`Lokal gespeichert · Revision ${draft.revision} · Soll: ${textState(saved.expected)} · Meldung: ${textState(saved.reported)}.`, 'ps-muted'),
+      E('p',`Archivierter synthetischer Fall ${saved.selected_at}. Keine aktuelle Prüfung, keine Ursache oder Freigabe.`, 'ps-muted'),
+      B('Beobachtungsentwurf zurücknehmen',()=>change('DELETE',{draft_revision:draft.revision})));
+   }else if(!message&&(draft.revision>0||b.passive?.cases?.some(c=>c.draft_pin))){
+    draftPanel.append(E('p',`Kein lokaler Beobachtungsentwurf · Revision ${draft.revision}.`, 'ps-muted'));
+   }
+  }
+  async function change(method,payload){
+   if(!current()||mutating||blocked||observationWrites.has(b.zone_id))return;
+   mutating=true;
+   observationWrites.add(b.zone_id);
+   renderBrief();
+   focusStatus('Lokaler Entwurf wird geprüft …');
+   try{
+    const result=await json(`api/v1/zones/${encodeURIComponent(b.zone_id)}/observation-draft`,
+      {method,headers:{'X-PilotSuite-Chat':'1'},body:JSON.stringify(payload)});
+    if(!current())return;
+    if(!documentMatches(result))throw new Error('Zonenbasis geändert');
+    draft=b.observation_draft=result;
+    controls(method==='DELETE'?`Zurückgenommen · Revision ${draft.revision}.`:'Beobachtungsentwurf lokal gespeichert.');
+   }catch{
+    if(current()){
+     blocked=true;
+     focusStatus('Änderung nicht bestätigt. Alltagsbrief erneut lesen; nicht blind wiederholen.','ps-warning');
+    }
+   }finally{
+    mutating=false;
+    observationWrites.delete(b.zone_id);
+    if(current())renderBrief();
+    else if(selectionZone===b.zone_id&&documentationReadBasis())void readBrief();
+   }
+  }
+  function selectCase(item,origin){
+   if(!current()||mutating||blocked||!documentMatches(draft))return;
+   if(draft.draft){draftPanel.querySelector('button')?.focus();return;}
+   const title=E('h4','Vorschau: Beobachtungsentwurf');title.tabIndex=-1;
+   draftPanel.replaceChildren(title,
+    E('p',`${item.selected_at} · Soll: ${textState(item.expected)} · Meldung: ${textState(item.reported)}.`),
+    E('p','Nur lokaler Entwurf aus einem synthetischen Fall: keine Ursache, keine Freigabe, keine HA-Aktion.','ps-muted'),
+    B('Beobachtungsentwurf lokal speichern',()=>change('PUT',{draft_revision:draft.revision,zone_revision:read.revision,case_pin:item.draft_pin})),
+    B('Vorschau verwerfen',()=>{controls();origin.focus();}));
+   title.focus();
+  }
+  renderPassive(b.passive,selectCase);
+  briefResult.append(draftPanel);
+  controls();
+ }
+ function renderPassive(passive,selectCase){
+  if(passive?.status!=='sampled'){
+   const message=passive?.status==='source_interrupted'?'Belegquelle beim Lesen unterbrochen. Für dieses Fenster gibt es keinen bestätigten Soll/Ist-Befund.':
+    passive?.status==='unbounded'?'Kein eindeutig begrenztes Belegfenster.':'Keine prüfbare Quelle für einen Soll/Ist-Vergleich.';
+   briefResult.append(E('p',message,'ps-muted'));
+   return;
+  }
+  const {catalogued,assessable,deviations}=passive.coverage;
+  briefResult.append(E('p',`Lokales Belegfenster vom ${passive.day_utc} (UTC) · nur katalogisierte Fälle.`),
+   E('p',`${assessable} von ${catalogued} beurteilbar · ${assessable?`${deviations} ${deviations===1?'Abweichung':'Abweichungen'} unter ${assessable} beurteilbaren Fällen`:'keine Abweichungsquote ohne beurteilbaren Fall'}.`));
+  const rows=E('ul');
+  const utc=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'UTC'});
+  const time=value=>utc.format(new Date(value))+' UTC';
+  const state=value=>value==='on'?'an':'aus';
+  for(const item of passive.cases){
+   const row=E('li');
+   const title=item.status==='deviation'?'Abweichung belegt':item.status==='matched'?'Gegenfall: Meldung stimmt mit Soll überein':
+    ({report_open:'Rückmeldung fehlt oder ist nicht eindeutig',report_stale:'Rückmeldung liegt außerhalb des Prüffensters',
+      manual_priority:'Handvorrang – nicht beurteilbar',trace_open:'Regelspur fehlt oder ist nicht eindeutig',
+      expectation_open:'Sollwert nicht eindeutig belegt',window_pending:'Prüffenster noch offen'})[item.reason]||'Quelle nicht prüfbar';
+   row.append(E('strong',title));
+   if(item.source_refs){
+    row.append(E('p',`${item.target} · Soll: ${state(item.expected)} · Meldung: ${state(item.reported)} · ${time(item.reported_at)}`),
+     E('p',`Quellen: Regelspur ${item.source_refs.trace} · Soll ${item.source_refs.expectation} · Meldung ${item.source_refs.report}.`, 'ps-muted'));
+   }else{
+    row.append(E('p',`Laufzeit: ${time(item.selected_at)} · kein Urteil zum Soll/Ist-Vergleich.`, 'ps-muted'));
+    if(item.available_refs?.length)row.append(E('p',`Vorhandene Quellen: ${item.available_refs.join(' · ')}.`, 'ps-muted'));
+   }
+   if(item.status==='deviation'&&typeof item.draft_pin==='string'&&/^[0-9a-f]{64}$/.test(item.draft_pin)){
+    const choose=B('Als Beobachtungsentwurf prüfen',()=>selectCase(item,choose));
+    row.append(choose);
+   }
+   rows.append(row);
+  }
+  briefResult.append(rows,E('p','Keine Aussage zur physischen Wirkung. Menschliches Feedback wird hier nicht erhoben.', 'ps-muted'));
+ }
+ let briefReadId=0;
+ async function activateBrief(){
+  if(briefRebinding||observationWrites.has(selectionZone))return;
+  if(!canRebindBrief())return readBrief();
+  const zid=selectionZone;
+  briefRebinding=true;
+  try{await loadSelection(zid);}
+  finally{briefRebinding=false;renderZoneReads();}
+  if(zid===selectionZone)await readBrief();
+ }
+ async function readBrief(){
+  if(!documentationReadBasis()||briefReadback?.pending||observationWrites.has(selectionZone))return;
+  const zid=selectionZone,revision=structureData.revision,generation=contextGeneration;
+  const read=briefReadback={id:++briefReadId,generation,revision,pending:true};renderBrief();
+  try{
+   const data=await json(`api/v1/zones/${encodeURIComponent(zid)}/daily-brief`);
+   if(data.schema!=='pilotsuite-daily-brief-v1'||data.zone_id!==zid||data.revision!==revision)throw new Error('Zonenbasis geändert');
+   read.data=data;
+  }catch{read.failed=true;}
+  finally{if(briefReadback===read){read.pending=false;renderBrief();}}
+ }
+ if(!operatorPreview)window.PilotSuiteLoadZoneBrief=readBrief;
  function currentVerification(){return basis()&&verificationZone===selectionZone&&verification?.revision===structureData.revision?verification:null;}
  function busyControls(){for(const button of [verify,sync,download])button.disabled=dirty()||!basis();sync.disabled||=!structureData?.profile;for(const button of plans.querySelectorAll('button'))button.disabled=busy;}
  function renderCards(){
@@ -64,9 +751,9 @@
   const key=JSON.stringify([data,selectionZone,zoneStructures,zoneAreaNames]);if(key===cardKey)return;cardKey=key;
   const focused=document.activeElement?.dataset?.psZone;cards.replaceChildren();
   for(const z of data){const saved=zoneStructures[z.zone_id],card=E('article','','ps-zone-card');card.append(E('h3',z.name),E('p',`${z.area_ids.length} Bereiche · ${saved?.saved?saved.member_count+' gespeicherte Mitglieder':'Mitgliedschaft noch offen'}`,'ps-muted'),E('p',z.area_ids.map(id=>zoneAreaNames[id]||id).join(' · ')||'Bereiche noch offen'),E('p',saved?.saved?(saved.label_id?'Label verbunden · HA-Abgleich in der Dokumentation':`Label „${saved.label_name}“ noch anzulegen`):'Struktur noch nicht eingerichtet','ps-muted'));
-   if(saved?.ha_link_kinds?.length)card.append(E('p',`${saved.ha_link_kinds.includes('light_group')?'Licht verknüpft':'Licht offen'} · ${saved.ha_link_kinds.includes('sound_player')?'Sound-Cloud verknüpft':'Sound-Cloud ohne Player'}`,'ps-muted'));
+   if(!operatorPreview&&saved?.ha_link_kinds?.length)card.append(E('p',`${saved.ha_link_kinds.includes('light_group')?'Licht verknüpft':'Licht offen'} · ${saved.ha_link_kinds.includes('sound_player')?'Sound-Cloud verknüpft':'Sound-Cloud ohne Player'}`,'ps-muted'));
    const open=B('Zone öffnen',async()=>{if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
-    await loadSelection(z.zone_id);navigate('documentation',{focus:true});});open.dataset.psZone=z.zone_id;card.append(open);cards.append(card);}
+    await loadSelection(z.zone_id);if(navigate('documentation',{focus:true}))readBrief();});open.dataset.psZone=z.zone_id;card.append(open);cards.append(card);}
   if(!data.length)cards.append(E('p',zoneDefinitions.length?'Keine passende Zone.':'Noch keine Zone. Mit „+ Neue Zone“ beginnen.'));
   if(focused)[...cards.querySelectorAll('button')].find(b=>b.dataset.psZone===focused)?.focus({preventScroll:true});
  }
@@ -74,7 +761,10 @@
   busyControls();if(plan)return;
   const key=JSON.stringify([structureData,zone(),currentVerification()]);if(key===docKey)return;docKey=key;
   docBody.replaceChildren(E('h2',zone()?.name||'Zonendokumentation'));
-  if(!basis()){docBody.append(E('p','Gespeicherter Zonenstand noch nicht bestätigt. Bestand aktualisieren.','ps-warning'));return;}
+  if(!basis()){
+   const matchingZone=structureData?.zone_id===selectionZone;
+   docBody.append(E('p',operatorPreview||!zone()||matchingZone?'Gespeicherter Zonenstand noch nicht bestätigt. Bestand aktualisieren.':'Gespeicherter Zonenstand noch nicht bestätigt. Zonenbasis beim Alltagsbrief erneut lesen.','ps-warning'));return;
+  }
   const p=structureData.profile,v=currentVerification();
   const status=E('p',v?({synchronized:'Struktur stimmt mit Home Assistant überein',different:'Abweichungen in der Struktur',unconfigured:'Struktur noch nicht eingerichtet',unconfirmed:'HA-Prüfung nicht bestätigt'}[v.state]||'Prüfung offen'):'HA-Abgleich noch offen','ps-structure-status');status.id='ps-structure-status';docBody.append(status);
   if(v?.checked_at)docBody.append(E('p','Prüfstand: '+new Date(v.checked_at).toLocaleString('de-DE')+' · Revision '+structureData.revision+'. Eine spätere HA-Änderung erfordert eine neue Prüfung.','ps-muted'));
@@ -82,12 +772,30 @@
    E('p','Zonenlabel: '+(v?.label_name||p?.label_name||p?.label_id||'Noch nicht verbunden')),
    E('p','Mitglieder: '+Object.keys(p?.members||{}).length));
   if(!p)docBody.append(E('p','Struktur bearbeiten und vorhandenes Zonenlabel einlesen oder ein neues planen.','ps-muted'));
-  const links=E('section','','ps-zone-links');links.append(E('h3','Vorhandene Steuerungen'));
-  for(const [kind,name] of Object.entries(linkNames)){
-   const saved=p?.ha_links?.[kind],check=v?.ha_links?.[kind];
-   links.append(E('p',`${name}: ${saved?.entity_id||'Nicht verknüpft'}${check&&check.status!=='bound'?' · Zuordnung prüfen: '+check.status:''}`,saved&&check&&check.status!=='bound'?'ps-warning':'ps-muted'));
+  const links=E('section','','ps-zone-links');
+  if(operatorPreview){
+   const previewLink=E('a','Zur geprüften Bestandsvorschau');previewLink.href=document.querySelector('a.ps-inventory-preview').getAttribute('href');
+   links.append(E('h3','Zuordnungen im Labor'),E('p','Gespeicherte Verweise sind keine bestätigten Steuerungen. Die Bestandsvorschau zeigt eindeutige Zuordnungen und offene Konflikte getrennt.','ps-muted'),previewLink);
+  }else{
+   links.append(E('h3','Vorhandene Steuerungen'));
+   for(const [kind,name] of Object.entries(linkNames)){
+    const saved=p?.ha_links?.[kind],check=v?.ha_links?.[kind];
+    const gap=check?.status==='measurement_basis_unconfirmed'?'Lux-Messgrundlage nicht bestätigt':check?.status;
+    links.append(E('p',`${name}: ${saved?.entity_id||'Nicht verknüpft'}${check&&check.status!=='bound'?' · Zuordnung prüfen: '+gap:''}`,saved&&check&&check.status!=='bound'?'ps-warning':'ps-muted'));
+   }
+   links.append(E('p','Licht und Sound-Cloud bleiben Home-Assistant-Funktionen. PilotSuite dokumentiert hier ihre Zuordnung; manuelle Bedienung hat Vorrang und nur die bestehende Sound-Cloud verwaltet ihre eigenen Teilnehmer. Diese Prüfung schaltet keine Geräte.','ps-muted'));
+   if(p)links.append(B('Licht und Audio konfigurieren',async()=>{
+    if(!basis()||dirty()||!navigate('config'))return;
+    await openZoneEditor(true);
+    if(!$('zone-form').hidden)$('zone-ha-links').focus();
+   }));
+   const lightTerms=E('details');
+   lightTerms.append(E('summary','Lichtwerte und Nullziel verstehen'),
+    E('p','Ausleuchtung, Lux am Messpunkt und Dimmerwert sind verschiedene Größen.'),
+    E('p','0 % als bestätigtes Ziel ist nicht dasselbe wie ein fehlender Zielwert.'),
+    E('p','Eine eingeschaltete Lampe kann das gemessene Licht selbst erhöhen. Der Messwert allein belegt kein ausreichendes Tageslicht. Hier wird kein Ist- oder Zielwert der Zone bestätigt.','ps-muted'));
+   links.append(lightTerms);
   }
-  links.append(E('p','Licht und Sound-Cloud bleiben Home-Assistant-Funktionen. PilotSuite dokumentiert hier ihre Zuordnung; manuelle Bedienung hat Vorrang und nur die bestehende Sound-Cloud verwaltet ihre eigenen Teilnehmer. Diese Prüfung schaltet keine Geräte.','ps-muted'));
   docBody.append(links);
   for(const issue of v?.issues||[])docBody.append(E('p',explanation[issue]||issue,'ps-warning'));
   if(v?.extra_members?.length)docBody.append(E('p','Zusätzlich in HA: '+v.extra_members.join(', '),'ps-warning'));
@@ -106,8 +814,28 @@
   if(!structureData.plans?.length)receipts.append(E('p','Noch kein HA-Änderungsplan gespeichert.'));docBody.append(receipts);
   const guide=E('details');guide.append(E('summary','Bereiche, Tags und Rollen verstehen'),E('p','HA-Bereiche beschreiben den physischen Ort. Ein Zonenlabel verbindet Entitäten und Geräte zu einer logischen Zone. Habitus-Rollen bestimmen ihre Darstellung. Mehrere Zonen können Mitglieder teilen; Rollenlabels gelten global.'),E('p','Dieser Prüfstand bestätigt die Struktur. Präsenzverhalten und Geräte-Steuerung werden später separat abgenommen.'));docBody.append(guide);
  }
- function render(){renderCards();renderDocument();connection.textContent=dashboardStatus?.home_assistant?.connected?'Mit Home Assistant verbunden · letzter Bestand '+formatTime(dashboardStatus.home_assistant.last_refresh_at):'HA-Verbindung derzeit nicht bestätigt';}
- async function run(fn){if(busy)return;busy=true;busyControls();try{await fn();}catch(e){say(e.message);}finally{busy=false;busyControls();}}
+ function renderConnection(){
+  const ha=dashboardStatus?.home_assistant;
+  const message=operatorPreview?(ha?.connected?'Mit Home Assistant verbunden · letzter Bestand '+formatTime(ha.last_refresh_at):'HA-Verbindung derzeit nicht bestätigt'):M.connectionSummary(dashboardStatus);
+  if(connection.textContent!==message)connection.textContent=message;
+ }
+ function render(){
+  if(graphReturn&&(graphReturn.zone!==selectionZone||!basis()||graphReturn.revision!==structureData.revision))clearGraphReturn();
+  renderCards();renderDocument();renderZoneReads();
+  if(basis())window.PilotSuiteOrganization?.context(selectionZone,structureData.revision);else window.PilotSuiteOrganization?.invalidate();
+  renderConnection();
+ }
+ function clearGraphReturn(){
+  if(!graphReturn)return;
+  graphReturn=null;graphBack.hidden=true;
+  if(inspectorDetails){window.PilotSuiteOrganization.selectAutomation(null);inspectorDetails.open=false;}
+ }
+ async function run(fn){
+  if(busy)return;
+  busy=true;busyControls();renderZoneReads();
+  try{await fn();}catch(e){say(e.message);}
+  finally{busy=false;busyControls();renderZoneReads();}
+ }
  async function verifyNow(){if(dirty()||!basis())return;await run(async()=>{
   verification=null;docKey='';renderDocument();const zid=selectionZone;
   try{const result=await json(`api/v1/zones/${encodeURIComponent(zid)}/structure?verify=1`);
@@ -148,26 +876,37 @@
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
  function navigate(next,{focus=false,hash=true}={}){
-  next=M.primaryView(next);if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-  if(next!==view)say('');view=next;prefs.view=view;savePrefs();title.textContent=names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
+  next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
+  if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
+  if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
   for(const a of nav.children){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
   if(hash)history.replaceState(null,'','#ps-'+view);if(focus)title.focus();render();return true;
  }
  function route(hash){const next=hash.slice(4);return hash.startsWith('#ps-')&&M.views.includes(next)?next:'cockpit';}
  document.addEventListener('click',event=>{
-  const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);if(navigate(next,{focus:true,hash:false}))history.pushState(null,'','#ps-'+next);return;}
+  if(event.target.closest('#org-run-result a[data-org-evidence-jump]'))return; // Inline evidence, not workspace navigation.
+  const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){
+   event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
+   const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
+   if(navigate(next,{focus:true,hash:false})){
+    history.pushState(null,'','#ps-'+next);
+    if(opensDocumentation&&!operatorPreview)readBrief();
+   }
+   return;
+  }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
  },true);
  window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(null,'','#ps-'+next);});
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
- const oldSelection=renderSelection;renderSelection=function(){oldSelection();busyControls();};
+ const oldSelection=renderSelection;renderSelection=function(){oldSelection();if(!basis())window.PilotSuiteOrganization?.invalidate();busyControls();renderZoneReads();};
  const oldZone=renderZoneView;renderZoneView=function(){oldZone();render();};
- const oldStatus=renderStatus;renderStatus=function(status){oldStatus(status);render();};
- const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen?Promise.resolve():oldLoad(...args);};
- const errors=new MutationObserver(()=>{if(!$('error').hidden){verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
- window.PilotSuiteWorkspaceBusy=()=>busy||!!plan;
- appearance();document.body.classList.add('ps-workspace-ready');navigate(route(location.hash||'#ps-'+prefs.view));
+ const oldStatus=renderStatus;renderStatus=function(...args){oldStatus(...args);render();};
+ const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
+ const errors=new MutationObserver(()=>{if(!$('error').hidden){window.PilotSuiteOrganization?.invalidate();verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
+ window.PilotSuiteWorkspaceBusy=()=>busy||!!plan||lightEditing||audioEditing;
+ if(!operatorPreview)window.PilotSuiteRenderConnection=renderConnection;
+ appearance();document.body.classList.add('ps-workspace-ready');navigate(route(location.hash||'#ps-'+(operatorPreview?'cockpit':prefs.view)));
 })();

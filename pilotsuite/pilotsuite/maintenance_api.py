@@ -4,6 +4,16 @@ from pilotsuite.core.selections import InvalidSelection
 from pilotsuite.ha.client import HomeAssistantError
 
 
+def maintenance_page(web_dir, *, local_test_build, canonical_build=False):
+    headers = {'Cache-Control': 'no-store'}
+    if not (local_test_build or canonical_build):
+        return web.FileResponse(web_dir / 'maintenance.html', headers=headers)
+    from .core.maintenance import APP_PATH, LOCAL_APP_PATH, APPS_DASHBOARD_PATH
+    target = APPS_DASHBOARD_PATH if canonical_build else LOCAL_APP_PATH
+    markup = (web_dir / 'maintenance.html').read_text(encoding='utf-8').replace(APP_PATH, target)
+    return web.Response(text=markup, content_type='text/html', headers=headers)
+
+
 def register_maintenance(app, service_key, web_dir):
     def response(data, status=200):
         return web.json_response(data, status=status, headers={'Cache-Control': 'no-store'})
@@ -19,8 +29,10 @@ def register_maintenance(app, service_key, web_dir):
             raise InvalidSelection('Ungültige Anfragefelder')
         return value
 
-    async def page(_):
-        return web.FileResponse(web_dir / 'maintenance.html', headers={'Cache-Control': 'no-store'})
+    async def page(request):
+        settings = request.app[service_key].settings
+        return maintenance_page(web_dir, local_test_build=settings.local_test_build,
+                                canonical_build=settings.canonical_build)
 
     async def js(_):
         return web.FileResponse(web_dir / 'maintenance.js', headers={'Content-Type': 'text/javascript'})

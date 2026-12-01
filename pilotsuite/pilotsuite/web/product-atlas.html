@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wissensatlas ← PilotSuite</title>
+  <link rel="stylesheet" href="atlas/reader.css">
+  <script src="atlas/reader.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Wissensatlas ← PilotSuite</h1>
+  <p>Hier liest der Atlas-Client nur geprüfte, veröffentlichte PilotSuite-Quellen. Nichts wird importiert oder geändert.</p>
+  <p>Jeder Abruf prüft einen Abschnitt neu. Die Abschnitte bilden keinen eingefrorenen Gesamtexport.</p>
+  <p><a href="../">Lokal in PilotSuite weiterarbeiten</a></p>
+  <div class="actions">
+    <button id="catalog-start" type="button">PilotSuite-Quellen lesen</button>
+    <button id="catalog-next" type="button" hidden>Weitere Quellen lesen</button>
+  </div>
+  <p role="status" tabindex="-1"></p>
+  <ol aria-label="Geprüfte Quellen im aktuellen Abschnitt"></ol>
+</main>
+</body>
+</html>

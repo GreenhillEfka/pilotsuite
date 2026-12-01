@@ -47,8 +47,14 @@ class ZonePresenceServiceMixin:
             spec=config.get('spec') or {**deepcopy(kernel.DEFAULTS),'sources':kernel.suggested_sources(catalog,relevant-excluded)}
             cached=self._zone_views.get(zid,{})
             current=cached.get('current');now=time.time()
-            if not (current and cached.get('revision')==inv['revision'] and self._presence_inputs_fresh(now) and
+            if not (current and cached.get('revision')==inv['revision']
+                    and all(source['entity_id'] in relevant for source in spec['sources'])
+                    and cached.get('basis')==kernel.source_basis(spec,catalog)
+                    and self._presence_inputs_fresh(now) and
                     kernel.finite(current.get('observed_at')) and 0<=now-current['observed_at']<=15): current=None
+            motion=cached.get('last_motion')
+            last_motion=motion if current and motion and any(
+                row['entity_id']==motion['entity_id'] and row['usable'] for row in current['sources']) else None
             publication=cached.get('publication','not_published')
             if publication=='verified':publication='not_published'
             receipt=self._zone_last_published.get(zid,{})
@@ -74,17 +80,26 @@ class ZonePresenceServiceMixin:
             labels=[] # fetched on explicit ontology edit, not on every display poll
             from .core import zone_lighting
             light_config=cfg.get(zone_lighting.KEY) or {}
+            try:
+                bound_lights=bool(light_config and zone_lighting.basis(light_config['spec'],catalog,config)==light_config['basis'])
+            except InvalidSelection:
+                bound_lights=False
             lighting={'mode':light_config.get('mode','not_configured'),
                       'spec':light_config.get('spec',deepcopy(zone_lighting.DEFAULTS)),
+                      'presence_configured':bool(config.get('spec')),
+                      'basis_confirmed':bound_lights,'review_basis':zone_lighting.review_basis(catalog,relevant),
                       'candidates':zone_lighting.candidates(catalog,relevant),
                       'status':cached.get('lighting_status','not_configured'),
                       'current':cached.get('lighting') if current else None,
                       'execution':{'allowed':False,'actions':[]}}
+            if zone_lighting.PREVIOUS_KEY in cfg:
+                previous=cfg[zone_lighting.PREVIOUS_KEY]
+                lighting['previous']={k:previous[k] for k in ('spec','mode')} if previous else None
             return {'schema':kernel.SCHEMA,'zone_id':zid,'revision':inv['revision'],
                     'analysis_policy':'relevant_means_live_and_available_history','analysis_enabled':bool(inv['enabled']),
                     'spec':spec,'mode':config.get('mode','compare'),'package':config.get('package'),
                     'catalog':[{**r,'presence_input_excluded':r['entity_id'] in excluded} for r in catalog if r['entity_id'] in relevant],
-                    'current':current,'status':cached.get('status','waiting'),'existing':existing,
+                    'current':current,'last_motion':last_motion,'status':cached.get('status','waiting'),'existing':existing,
                     'publication':publication,'publication_checked_at':checked_at if confirmed else None,
                     'trace':list(self._zone_traces.get(zid,[]))[-128:] if current else [],
                     'trace_basis':'session_only_not_recorded_history','lighting':lighting,
@@ -201,23 +216,62 @@ class ZonePresenceServiceMixin:
 
     async def zone_lighting_configure(self,zid,payload):
         from .core import zone_lighting
-        if (not isinstance(payload,dict) or set(payload)!={'revision','spec','mode'} or
-                type(payload['revision']) is not int or payload['mode'] not in ('compare','paused')):
+        restore=isinstance(payload,dict) and set(payload)=={'revision','restore'} and payload['restore'] is True
+        reviewed=isinstance(payload,dict) and 'review_basis' in payload
+        if (not isinstance(payload,dict) or type(payload.get('revision')) is not int or
+                (not restore and (set(payload)-{'review_basis'}!={'revision','spec','mode'} or payload['mode'] not in ('compare','paused'))) or
+                (reviewed and (not isinstance(payload['review_basis'],str) or len(payload['review_basis'])!=64))):
             raise InvalidSelection('Revision, Lichtkonfiguration und Vergleich/Pause erforderlich')
         async with self._zone_io_lock:
             async with self._projection_lock:
                 inv,cfg,catalog,relevant=await self._zone_basis(zid)
                 if inv['revision']!=payload['revision']:raise SelectionConflict('Zone geändert')
                 presence=cfg.get(KEY) or {}
-                if not presence.get('spec'):raise InvalidSelection('Zuerst die Zonenpräsenz konfigurieren')
-                spec=zone_lighting.validate_spec(payload['spec'],catalog,relevant)
-                record={'spec':spec,'mode':payload['mode'],'basis':zone_lighting.basis(spec,catalog,presence)}
+                if restore and zone_lighting.PREVIOUS_KEY not in cfg:
+                    raise SelectionConflict('Kein vorheriger Lichtstand verfügbar')
+                previous=cfg.get(zone_lighting.PREVIOUS_KEY) if restore else payload
+                record=None
+                if previous is not None:
+                    if not presence.get('spec'):raise InvalidSelection('Zuerst die Zonenpräsenz konfigurieren')
+                    spec=zone_lighting.validate_spec(previous['spec'],catalog,relevant)
+                    basis=zone_lighting.basis(spec,catalog,presence)
+                    if restore and basis!=previous['basis']:
+                        raise SelectionConflict('Vorherige Lichtquellen oder Präsenzbasis geändert; keine Rücknahme gespeichert')
+                    if reviewed and payload['review_basis']!=zone_lighting.review_basis(catalog,relevant):
+                        raise SelectionConflict('Lichtquellen seit der Vorschau geändert; neu lesen')
+                    if reviewed or restore:
+                        await self._confirm_lighting_basis(spec,relevant,presence,basis)
+                    record={'spec':spec,'mode':previous['mode'],'basis':basis}
                 operational=await self.context.zone_operational(zid)
                 revision=await self.context.save_zone_lighting(zid,inv['revision'],record,
-                    recover=bool((operational.get('lighting') or {}).get('suspended')))
+                    recover=bool((operational.get('lighting') or {}).get('suspended')),restore=restore)
                 if revision!=inv['revision']:self._zone_lighting_seen.discard(zid)
                 await self._zone_presence_tick_locked()
         return await self.zone_presence_view(zid)
+
+    async def _confirm_lighting_basis(self,spec,relevant,presence,expected):
+        from collections import Counter
+        from .core import zone_lighting
+        from .ha.world import WorldModel
+
+        async with asyncio.timeout(8):
+            snapshot=await self.client.snapshot()
+        ids=[row.get('entity_id') for row in snapshot['entities']]
+        if len(ids)!=len(set(ids)):
+            raise SelectionConflict('Lichtquellen im HA-Register nicht eindeutig')
+        world=WorldModel();await world.replace(snapshot)
+        fresh=await world.organization_catalog()
+        try:
+            current=zone_lighting.validate_spec(spec,fresh,relevant)
+            members=zone_lighting.target_members(spec['lights'],fresh)
+            selected=set(spec['lights']+spec['manual_entities'])|{spec['daylight_source']}|{eid for ids in members.values() for eid in ids}
+            def key(row):return (row['entity_id'].split('.',1)[0],row['platform'],row['unique_id'])
+            counts=Counter(key(row) for row in fresh if row['in_registry'])
+            if (any(counts[key(row)]!=1 for row in fresh if row['entity_id'] in selected) or
+                    zone_lighting.basis(current,fresh,presence)!=expected):
+                raise SelectionConflict('Lichtquellen seit der Vorschau geändert; neu lesen')
+        except InvalidSelection as exc:
+            raise SelectionConflict('Lichtquellen seit der Vorschau geändert; neu lesen') from exc
 
     async def _zone_lighting_tick(self,zid,inv,cfg,catalog,relevant,state,view,now,event):
         from .core import zone_lighting
@@ -237,7 +291,8 @@ class ZonePresenceServiceMixin:
             scope=await self.world.scope((),tuple(watched))
             observations={row['entity_id']:row['state'] for row in scope['entities']}
             point,lighting=zone_lighting.evaluate(spec,state.get('lighting'),observations,view,
-                now=now,fresh=self._presence_inputs_fresh(now),event=event,restart=zid not in self._zone_lighting_seen,members=members)
+                now=now,fresh=self._presence_inputs_fresh(now),event=event,restart=zid not in self._zone_lighting_seen,members=members,
+                undo_lights=((cfg.get(zone_lighting.PREVIOUS_KEY) or {}).get('spec') or {}).get('lights',()))
             self._zone_lighting_seen.add(zid)
             return point,lighting,'current'
         except (InvalidSelection,ValueError,TypeError,KeyError):
@@ -277,7 +332,8 @@ class ZonePresenceServiceMixin:
                     now=now,fresh=self._presence_inputs_fresh(now),event=event)
                 by_id={r['entity_id']:r for r in catalog}
                 for row in view['sources']:row['name']=by_id.get(row['entity_id'],{}).get('name',row['entity_id'])
-                old=self._zone_views.get(zid,{}).get('current')
+                previous=self._zone_views.get(zid,{})
+                old=previous.get('current')
                 if not old or (old['state'],old['reason'],old['deadline'])!=(view['state'],view['reason'],view['deadline']):
                     self._zone_traces.setdefault(zid,[]).append({k:view[k] for k in ('state','reason','deadline','observed_at')})
                     self._zone_traces[zid]=self._zone_traces[zid][-128:]
@@ -285,7 +341,9 @@ class ZonePresenceServiceMixin:
                 await self.context.save_zone_operational(zid,inv['revision'],{**state,'basis':basis,'checkpoint':checkpoint,
                         **({'lighting':light_point} if light_point is not None else {}),
                         'session':record.get('session'),'suspended':None})
-                self._zone_views[zid]={'revision':inv['revision'],'basis':basis,'current':view,'status':'current',
+                last_motion=previous.get('last_motion') if (previous.get('revision'),previous.get('basis'))==(inv['revision'],basis) else None
+                last_motion=self._zone_observed_motion(last_motion,event,by_id,observations,view,checkpoint)
+                self._zone_views[zid]={'revision':inv['revision'],'basis':basis,'current':view,'status':'current','last_motion':last_motion,
                                      'lighting':lighting,'lighting_status':light_status}
                 if event and event.get('entity_id') in relevant:
                     old_e,new_e=event.get('old_state'),event.get('new_state')
@@ -304,6 +362,29 @@ class ZonePresenceServiceMixin:
             except Exception:
                 self._zone_views[zid]={'status':'data_unavailable','current':None}
                 LOG.warning('Zone presence unavailable; other zones continue')
+
+    @staticmethod
+    def _zone_observed_motion(previous,event,catalog,observations,view,checkpoint):
+        """Session-only typed ON edge observed by the same evaluator, not Recorder or a cause claim."""
+        if not event or event.get('self_generated'):
+            return previous
+        eid=event.get('entity_id')
+        source=catalog.get(eid,{})
+        if (source.get('device_class')!='motion' or not source.get('unique_id') or not source.get('platform') or
+            not any(row['entity_id']==eid and row['kind']=='pulse' and row['active_states']==['on'] and
+                    row['usable'] and row['active'] for row in view['sources'])):
+            return previous
+        old,new=event.get('old_state'),event.get('new_state')
+        if not (isinstance(old,dict) and old.get('state')=='off' and isinstance(new,dict) and
+                new.get('state')=='on' and observations.get(eid,{}).get('last_changed')==new.get('last_changed')):
+            return previous
+        stamp=new.get('last_changed');at=kernel.timestamp(stamp)
+        previous_at=kernel.timestamp(previous['observed_at']) if previous else None
+        if (at is None or not 0<=view['observed_at']-at<=120 or
+            checkpoint['sources'].get(eid,{}).get('last_edge')!=at or
+            previous_at is not None and at<=previous_at):
+            return previous
+        return {'entity_id':eid,'observed_at':stamp}
 
     async def zone_data(self,zid,payload):
         if not isinstance(payload,dict) or set(payload)!={'revision','start','end','entity_ids'}:

@@ -64,8 +64,7 @@ class ZoneStore:
 
     def _save(self, definition, zone_id, revision, setup=None, relevant=None):
         from .context import ContextStore
-        from .organization import same_identity
-        from .zone_structure import KEY
+        from .zone_structure import KEY, saved_structure_conflicts
         with closing(sqlite3.connect(self.selections.path, timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             previous = None
@@ -90,25 +89,12 @@ class ZoneStore:
                 # Same SQLite transaction as the definition and relevance decisions.
                 # No helper, runtime mode, legacy learning field or HA registry write.
                 cfg = ContextStore.read(db, zone_id)
-                for other_id, raw in db.execute('SELECT zone_id,config FROM zone_context'):
-                    other = json.loads(raw).get(KEY, {})
-                    same_label = (other.get('label_id') == setup['label_id'] if setup['label_id'] else
-                                  bool(other.get('label_name')) and other['label_name'].casefold() == setup['label_name'].casefold())
-                    if other_id != zone_id and same_label:
-                        raise SelectionConflict('Dieses Zonenlabel ist bereits mit einer anderen Zone verbunden')
-                    if other_id != zone_id:
-                        for kind in ('light_group', 'sound_player'):
-                            linked = other.get('ha_links', {}).get(kind)
-                            chosen = setup.get('ha_links', {}).get(kind)
-                            if linked and chosen and same_identity(linked['identity'], chosen['identity']):
-                                raise SelectionConflict('Diese HA-Steuerung ist bereits einer anderen Zone zugeordnet: ' + chosen['entity_id'])
                 before = cfg.get(KEY)
-                if before and before['label_id'] is not None and before['label_id'] != setup['label_id']:
-                    raise SelectionConflict('Die Zone ist bereits mit einem anderen Label verbunden; Umstellung gesondert prüfen')
-                for eid, member in setup['members'].items():
-                    old_member = (before or {}).get('members', {}).get(eid)
-                    if old_member and old_member['identity'] != member['identity']:
-                        raise SelectionConflict('Mitglied wurde ersetzt; Identität vor erneuter Zuordnung klären: ' + eid)
+                others = ((other_id, json.loads(raw).get(KEY, {})) for other_id, raw in db.execute(
+                    'SELECT zone_id,config FROM zone_context WHERE zone_id!=?', (zone_id,)))
+                issue = next(saved_structure_conflicts(setup, before, others), None)
+                if issue:
+                    raise SelectionConflict(issue[2])
                 decisions = self.selections._read(db, zone_id)['decisions']
                 if relevant is None:
                     # Structural editing preserves all earlier analysis choices.

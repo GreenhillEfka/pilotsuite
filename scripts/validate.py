@@ -30,8 +30,8 @@ def main() -> None:
 
     repository = (ROOT / "repository.yaml").read_text(encoding="utf-8")
     config = (APP / "config.yaml").read_text(encoding="utf-8")
-    if scalar(repository, "name") != "PilotSuite":
-        fail("repository name must be PilotSuite")
+    if scalar(repository, "name") not in {"PilotSuite", "PilotSuite (privat)"}:
+        fail("repository name must be PilotSuite or PilotSuite (privat)")
     if scalar(config, "version") != version:
         fail("VERSION and config.yaml differ")
     if scalar(config, "slug") != "pilotsuite":

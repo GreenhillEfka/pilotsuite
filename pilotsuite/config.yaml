@@ -1,13 +1,12 @@
 name: PilotSuite
-version: 0.1.0-alpha.77
+version: 0.1.0-alpha.93
 slug: pilotsuite
-description: Explainable, policy-governed Habitus intelligence for Home Assistant
+description: Habituszonen, Licht- und Audiokontext sowie nachvollziehbare Belege für Home Assistant.
 url: https://github.com/GreenhillEfka/pilotsuite
 arch:
   - amd64
-  - aarch64
 startup: application
-boot: auto
+boot: manual
 init: false
 stage: experimental
 homeassistant: 2026.4.0
@@ -26,13 +25,19 @@ tmpfs: true
 apparmor: true
 options:
   log_level: info
-  golden_zone_area_ids:
-    - erdkeller
+  golden_zone_area_ids: []
   refresh_interval_seconds: 30
   audit_retention: 5000
+  product_atlas_manifest_sha256: ""
+  product_run_catalog_sha256: ""
+  product_run_instance_id: ""
+
 schema:
   log_level: list(trace|debug|info|warning|error)
   golden_zone_area_ids:
     - str
   refresh_interval_seconds: int(10,3600)
   audit_retention: int(100,50000)
+  product_atlas_manifest_sha256: "match(^$|^[0-9a-f]{64}$)"
+  product_run_catalog_sha256: "match(^$|^[0-9a-f]{64}$)"
+  product_run_instance_id: "match(^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$)"

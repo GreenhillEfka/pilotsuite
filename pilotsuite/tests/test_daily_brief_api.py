@@ -50,6 +50,21 @@ class DailyBriefAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({'zone_id': 'a', 'revision': report['revision']}, candidate['basis'])
         self.assertEqual({'allowed': False, 'actions': []}, candidate['execution'])
 
+    async def test_focused_get_does_not_prune_expired_evidence(self):
+        expected = (await self.read())['daily_brief']
+        with closing(sqlite3.connect(self.service.selections.path)) as db, db:
+            db.executemany('INSERT INTO activity_evidence VALUES (?, ?, ?, ?)',
+                           [(zone, 'binary_sensor.synthetic', self.now - 25 * 86400, 'unknown')
+                            for zone in ('a', 'b')])
+        before = stored_digest(self.service)
+        response = await self.client.get('/api/v1/zones/a/daily-brief')
+        self.assertEqual(200, response.status, await response.text())
+        self.assertEqual('no-store', response.headers.get('Cache-Control'))
+        view = await response.json()
+        self.assertEqual({'status': 'unavailable'}, view.pop('passive'))
+        self.assertEqual(expected, view)
+        self.assertEqual(before, stored_digest(self.service), 'a focused GET must not prune any zone')
+
     async def test_get_head_export_do_not_collect_inspect_or_change_any_table(self):
         before = await self.control('snapshot')
         normal = await self.read()

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 
 from pilotsuite import VERSION
 from .context import ContextStore, ROLE_KINDS, validate_detector
-from .selections import InvalidSelection, SelectionConflict, SelectionStore
+from .selections import SELECTION_SCHEMA_VERSION, InvalidSelection, SelectionConflict, SelectionStore
 from .zones import ZoneStore
 
 SCHEMA = "pilotsuite-config-savepoint-v1"
@@ -92,7 +92,7 @@ def validate_zones(zones):
 
 def capture(db):
     # The schema contract is deliberate: newer databases cannot be restored by an old binary.
-    if db.execute("PRAGMA user_version").fetchone()[0] != 8:
+    if db.execute("PRAGMA user_version").fetchone()[0] != SELECTION_SCHEMA_VERSION:
         raise InvalidSelection("Datenbankschema nicht unterstützt; native App-Sicherung verwenden")
     zones = []
     for zid, definition in db.execute("SELECT zone_id, definition FROM habitus_zones ORDER BY zone_id"):

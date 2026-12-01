@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 import re
@@ -15,13 +16,27 @@ from pilotsuite.core.logging import configure_logging
 from pilotsuite.core.plans import InvalidPlan, ReadOnlyRelease, TARGET_DOMAINS
 from pilotsuite.core.settings import Settings
 from pilotsuite.core.selections import InvalidSelection, SelectionConflict
+from pilotsuite.core import observation_drafts
+from pilotsuite.core.savepoints import finish_thread
 from pilotsuite.service import PilotSuiteService
 from pilotsuite.ha.client import HomeAssistantError
 from pilotsuite.review_notes_api import register_review_notes
-from pilotsuite.maintenance_api import register_maintenance
+from pilotsuite.maintenance_api import maintenance_page, register_maintenance
 from pilotsuite.zone_presence_api import register_zone_presence
-from pilotsuite.workspace_api import register_workspace, workspace_page
+from pilotsuite.workspace_api import INVENTORY_ROUTE, register_workspace, workspace_page
+from pilotsuite.incident_api import SyntheticAccess, operator_latest_incident
 from pilotsuite.organization_api import register_organization
+from pilotsuite.core.bound_run import supports_binding
+from pilotsuite.core.daily_brief import build_daily_brief
+from pilotsuite.core.habitus_guidance import load_habitus_guidance, read_atlas_guidance
+from pilotsuite.core.product_atlas import read_product_atlas_detail, read_product_atlas_page, read_product_atlas_summary
+from pilotsuite.core.reviewed_product_runs import read_reviewed_runs
+from pilotsuite.product_atlas_reader import register_product_atlas_reader
+from pilotsuite.product_run_api import register_product_runs
+from pilotsuite.core.scoped_chat_evidence import passive_day
+from pilotsuite.chat_api import register_chat
+from pilotsuite.local_knowledge_api import bind_native_publication, local_knowledge_peer, register_local_knowledge
+from pilotsuite.native_lab_write import NativeLabAdapter, NativeLabAuthority, register_native_lab
 
 
 LOGGER = logging.getLogger(__name__)
@@ -29,6 +44,10 @@ WEB_DIR = Path(__file__).with_name("web")
 SERVICE_KEY: web.AppKey[PilotSuiteService] = web.AppKey(
     "service", PilotSuiteService
 )
+RUN_INSPECTOR_KEY = web.AppKey('synthetic_run_inspector', bool)
+LAB_STYX_KEY = web.AppKey('lab_scoped_styx', bool)
+INCIDENTS_KEY = web.AppKey('synthetic_incidents', SyntheticAccess)
+DAILY_EVIDENCE_KEY = web.AppKey('daily_evidence_source', object)
 
 
 @web.middleware
@@ -36,7 +55,7 @@ async def ingress_guard(request: web.Request, handler: Any) -> web.StreamRespons
     settings = request.app[SERVICE_KEY].settings
     # Trust the TCP peer, never a client-supplied forwarding header.
     local_probe = request.remote in {"127.0.0.1", "::1"} and request.path == "/health"
-    if not local_probe and request.remote not in settings.ingress_allowed_peers:
+    if not local_probe and not local_knowledge_peer(request) and request.remote not in settings.ingress_allowed_peers:
         raise web.HTTPForbidden(text="Ingress access required")
     normalized = re.sub(r"/{2,}", "/", request.path)
     if request.app[SERVICE_KEY]._rescue_error is not None:
@@ -109,18 +128,53 @@ async def request_context(
     return response
 
 
-def create_app(settings: Settings | None = None) -> web.Application:
+def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_trace_reader=None,
+               brain_reviewed_areas=None, brain_evidence_source=None, synthetic_incidents=None,
+               native_lab_adapter: NativeLabAdapter | None = None,
+               native_lab_authority: NativeLabAuthority | None = None,
+               lab_scoped_styx=False, product_run_fixture_authority=None) -> web.Application:
     resolved = settings or Settings.load()
+    if product_run_fixture_authority is not None and resolved.supervisor_token:
+        raise ValueError('Run authority fixture cannot use Home Assistant credentials')
     service = PilotSuiteService(resolved)
     app = web.Application(middlewares=[request_context, ingress_guard], client_max_size=128 * 1024)
     app[SERVICE_KEY] = service
+    app[RUN_INSPECTOR_KEY] = supports_binding(brain_evidence_source)
+    app[LAB_STYX_KEY] = lab_scoped_styx
+    if app[RUN_INSPECTOR_KEY]:
+        app[DAILY_EVIDENCE_KEY] = brain_evidence_source
+    if synthetic_incidents is not None:
+        app[INCIDENTS_KEY] = synthetic_incidents
     register_maintenance(app, SERVICE_KEY, WEB_DIR)
     register_workspace(app, WEB_DIR)
     register_zone_presence(app, SERVICE_KEY)
-    register_organization(app, SERVICE_KEY, WEB_DIR)
+    register_organization(app, SERVICE_KEY, WEB_DIR, evidence_source=brain_evidence_source)
+    if native_lab_adapter is not None or native_lab_authority is not None:
+        if (native_lab_adapter is None or not isinstance(native_lab_authority, NativeLabAuthority)
+                or resolved.canonical_build or resolved.supervisor_token):
+            raise ValueError('Native lab requires a test adapter and session authority, without HA credentials')
+        register_native_lab(app, service, native_lab_adapter, native_lab_authority)
+
+    register_chat(app, resolved, WEB_DIR, service.context, recorder=brain_recorder, trace_reader=brain_trace_reader,
+                  reviewed_areas=brain_reviewed_areas, evidence_source=brain_evidence_source,
+                  synthetic_incidents=synthetic_incidents, scoped_only=lab_scoped_styx)
+    register_local_knowledge(app, resolved)
+    bind_native_publication(app, resolved)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)
-    app.router.add_get("/", _index)
+    app.router.add_get("/", _index, name="pilot-workspace")
+    if resolved.canonical_build:
+        register_product_runs(app, service, read_catalog=read_reviewed_runs,
+                              pin=resolved.product_run_catalog_sha256,
+                              read_authority=product_run_fixture_authority)
+        register_product_atlas_reader(app, local_page=lambda cursor, limit: read_product_atlas_page(
+            resolved.data_dir, resolved.product_atlas_manifest_sha256, cursor, limit))
+        app.router.add_get('/belege', _product_evidence_page, allow_head=False)
+        app.router.add_get('/styx', _product_styx_page, allow_head=False)
+        app.router.add_get('/laufinspektor', _product_run_inspector_page, allow_head=False)
+        app.router.add_get('/assets/{name:styx-run[.](?:css|mjs)|product-run-inspector[.](?:css|js)}', _product_evidence_asset)
+        app.router.add_get('/api/v1/product-atlas', _product_atlas_summary, allow_head=False)
+        app.router.add_post('/api/v1/product-atlas/detail', _product_atlas_detail)
     app.router.add_get("/assets/app.js", _javascript)
     app.router.add_get("/assets/history.js", _history_javascript)
     app.router.add_get('/assets/drafts.js', _draft_javascript)
@@ -133,6 +187,8 @@ def create_app(settings: Settings | None = None) -> web.Application:
     app.router.add_get("/api/v1/architecture", _architecture)
     app.router.add_get("/api/v1/areas", _areas)
     app.router.add_get('/api/v1/zones', _zones)
+    app.router.add_get('/api/v1/habitus-inventory', _habitus_inventory, allow_head=False)
+    app.router.add_get('/api/v1/habitus-guidance', _habitus_guidance, allow_head=False)
     app.router.add_get('/api/v1/zones/export', _zone_export)
     app.router.add_post('/api/v1/zones', _save_zone)
     app.router.add_patch('/api/v1/zones/{zone_id}', _save_zone)
@@ -144,6 +200,11 @@ def create_app(settings: Settings | None = None) -> web.Application:
     app.router.add_post('/api/v1/zones/{zone_id}/history', _history_view)
     app.router.add_post('/api/v1/zones/{zone_id}/history/import', _history_import)
     app.router.add_get('/api/v1/zones/{zone_id}/context', _context_get)
+    app.router.add_get('/api/v1/zones/{zone_id}/daily-brief', _daily_brief_get)
+    draft_route = '/api/v1/zones/{zone_id}/observation-draft'
+    app.router.add_get(draft_route, _observation_draft)
+    app.router.add_put(draft_route, _observation_draft)
+    app.router.add_delete(draft_route, _observation_draft)
     app.router.add_post('/api/v1/zones/{zone_id}/helpers/provision', _helper_provision)
     app.router.add_get('/api/v1/zones/{zone_id}/presence-shadow', _presence_shadow)
     app.router.add_post('/api/v1/zones/{zone_id}/presence-shadow', _presence_shadow)
@@ -201,6 +262,89 @@ async def _zones(request: web.Request) -> web.Response:
             return web.json_response({'items': items, 'structure': summaries,
                 'areas': await service.world.areas()}, headers={'Cache-Control':'no-store'})
     return web.json_response({'items': await service.zones.list(), 'results': service._zone_results})
+
+
+async def _habitus_guidance(request: web.Request) -> web.Response:
+    if request.query:
+        raise web.HTTPBadRequest(text='No query parameters supported')
+    settings = request.app[SERVICE_KEY].settings
+    if settings.atlas_editorial_transport == 'unix':
+        guidance = await read_atlas_guidance(settings.data_dir, settings.atlas_editorial_sha256)
+    else:
+        pin = settings.atlas_editorial_sha256 if not settings.atlas_editorial_transport else 'invalid'
+        guidance = await asyncio.to_thread(load_habitus_guidance, settings.data_dir, pin)
+    return web.json_response(guidance, headers={'Cache-Control': 'no-store'})
+
+
+async def _habitus_inventory(request: web.Request) -> web.Response:
+    from datetime import UTC, datetime
+    from aiohttp import ClientError
+    from .core.habitus_inventory import ANCHOR_LABEL, project_inventory
+    from .core.habitus_snapshot import SNAPSHOT_SOURCE, load_habitus_snapshot
+    from .core.zone_structure import KEY
+    from .ha.world import WorldModel
+
+    service = request.app[SERVICE_KEY]
+    headers = {'Cache-Control': 'no-store'}
+
+    def unavailable(reason, code, *, source=None):
+        data = project_inventory([], [], [], source_status=reason, source_at=None)
+        if source is not None:
+            data['source'] = source
+        return web.json_response(data, status=code, headers=headers)
+
+    settings = service.settings
+    if settings.ha_lab_inventory_sha256:
+        data = await asyncio.to_thread(load_habitus_snapshot, settings.data_dir, settings.ha_lab_inventory_sha256)
+        if data is None:
+            return unavailable('lab_snapshot_unavailable', 503, source=SNAPSHOT_SOURCE)
+        return web.json_response(data, headers=headers)
+
+    try:
+        async with asyncio.timeout(12):
+            snapshot = await service.client.snapshot(include_labels=True)
+    except (HomeAssistantError, ClientError, TimeoutError, ValueError):
+        return unavailable('unavailable', 503)
+    label_ids = None
+    for key, id_key in (('areas','area_id'), ('entities','entity_id'), ('devices','id'),
+                        ('states','entity_id'), ('labels','label_id')):
+        rows = snapshot.get(key)
+        if not isinstance(rows, list) or len(rows) > 50000:
+            return unavailable('unavailable', 503)
+        identifiers = set()
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get(id_key), str) or not row[id_key] or row[id_key] in identifiers:
+                return unavailable('unavailable', 503)
+            if key in ('areas', 'entities', 'devices') and (not isinstance(row.get('labels', []), list) or
+                    any(not isinstance(label, str) for label in row.get('labels', []))):
+                return unavailable('unavailable', 503)
+            if key == 'states' and not isinstance(row.get('attributes', {}), dict):
+                return unavailable('unavailable', 503)
+            identifiers.add(row[id_key])
+        if key == 'labels':
+            label_ids = identifiers
+    if not label_ids or ANCHOR_LABEL not in label_ids:
+        return unavailable('label_missing', 200)
+    observed_at = datetime.now(UTC).isoformat()
+    # This explicit read does not replace the runtime world or trigger evaluators.
+    world = WorldModel()
+    await world.replace(snapshot)
+    catalog = await world.organization_catalog()
+    if sum(ANCHOR_LABEL in (row.get('labels') or []) for row in snapshot['entities']) != sum(
+            ANCHOR_LABEL in row['labels'] for row in catalog):
+        return unavailable('unavailable', 503)
+    async with service._projection_lock:
+        saved = []
+        organization = {}
+        for zone in await service.zones.list():
+            context = await service.context.get(zone['zone_id'])
+            profile = context.get(KEY)
+            if profile:
+                saved.append((zone, profile))
+                organization[zone['zone_id']] = context.get('organization', {}).get('assignments', {})
+    return web.json_response(project_inventory(catalog, snapshot['areas'], saved,
+        source_status='current', source_at=observed_at, organization=organization,
+        labels=snapshot['labels'], devices=snapshot['devices'], require_registered_saved_labels=True), headers=headers)
 
 
 async def _entity_catalog(request: web.Request) -> web.Response:
@@ -274,11 +418,18 @@ async def _zone_structure(request: web.Request) -> web.Response:
         except (HomeAssistantError, TimeoutError):
             return web.json_response({'message': 'HA-Strukturprüfung nicht bestätigt. Erneut prüfen.',
                 'verification': {'state': 'unconfirmed'}}, status=503, headers={'Cache-Control':'no-store'})
+        measurement_states = None
+        if (config.get(KEY) or {}).get('ha_links', {}).get('illuminance_source'):
+            try:
+                measurement_states = await service.client.zone_output_states()
+            except (HomeAssistantError, TimeoutError):
+                pass  # Keep registry evidence; the optical basis will be marked unconfirmed.
         async with service._projection_lock:
             fresh = await service.selection_inventory(zid)
             if fresh['revision'] != inventory['revision']:
                 raise SelectionConflict('Zonenstruktur während der Prüfung geändert; erneut prüfen')
-            result['verification'] = verify_structure(config.get(KEY), labels, registry, devices, areas, zone['area_ids'])
+            result['verification'] = verify_structure(config.get(KEY), labels, registry, devices, areas, zone['area_ids'],
+                                                      measurement_states=measurement_states)
             try:
                 await service._zone_structure_shared_roles(zid, [], labels)
             except SelectionConflict:
@@ -297,6 +448,40 @@ async def _zone_export(request: web.Request) -> web.Response:
                                  headers={'Content-Disposition': 'attachment; filename="pilotsuite-zones.json"'})
 
 
+async def _confirm_zone_links(service, requested, catalog, profile, reviewed=None):
+    from .core.organization import fingerprint
+    from .core.zone_structure import _saved_ha_links
+    if reviewed is None:
+        # Older callers did not submit a preview identity. Keep their contract,
+        # but never persist an identity different from the current selection catalog.
+        proposed = _saved_ha_links(requested, catalog, profile)
+        previous = (profile or {}).get('ha_links', {})
+        reviewed = {key: fingerprint(link['identity']) for key, link in proposed.items()
+                    if previous.get(key, {}).get('entity_id') != link['entity_id']}
+    if reviewed:
+        try:
+            async with asyncio.timeout(8):
+                registry = await service.client.zone_output_registry()
+                states = await service.client.zone_output_states() if 'illuminance_source' in reviewed else {}
+        except TimeoutError as exc:
+            raise HomeAssistantError('Module registry verification timed out') from exc
+        current = {row['entity_id']: row for row in registry if isinstance(row.get('entity_id'), str)}
+        if len(current) != len(registry):
+            raise HomeAssistantError('Ambiguous module registry')
+        catalog = [{**row, 'in_registry':True, 'disabled':row.get('disabled_by') is not None}
+                   for row in current.values()]
+        if 'illuminance_source' in reviewed:
+            selected = requested.get('illuminance_source')
+            for row in catalog:
+                if row['entity_id'] == selected:
+                    attrs = states.get(row['entity_id'], {}).get('attributes')
+                    if not isinstance(attrs, dict):
+                        attrs = {}
+                    row.update(device_class=attrs.get('device_class'), unit=attrs.get('unit_of_measurement'))
+                    break
+    return _saved_ha_links(requested, catalog, profile, reviewed_links=reviewed)
+
+
 async def _save_zone(request: web.Request) -> web.Response:
     service = request.app[SERVICE_KEY]
     try:
@@ -304,14 +489,20 @@ async def _save_zone(request: web.Request) -> web.Response:
     except ValueError as exc:
         raise InvalidSelection('invalid JSON') from exc
     zone_id = request.match_info.get('zone_id')
-    if zone_id and isinstance(payload, dict) and set(payload) == {'revision', 'ha_links'}:
-        from .core.zone_structure import KEY as STRUCTURE, _saved_ha_links
+    if zone_id and isinstance(payload, dict) and set(payload) in ({'revision', 'ha_links'}, {'revision', 'ha_links', 'reviewed_links'}):
+        from .core.zone_structure import KEY as STRUCTURE
         async with service._projection_lock:
             previous = next((z for z in await service.zones.list() if z['zone_id'] == zone_id), None)
             profile = (await service.context.get(zone_id)).get(STRUCTURE) if previous else None
-            if not profile:
+            if not previous or not profile:
                 raise InvalidSelection('Zuerst die Zonenstruktur speichern')
-            links = _saved_ha_links(payload['ha_links'], await service.world.organization_catalog(), profile)
+            reviewed = payload.get('reviewed_links')
+            if 'reviewed_links' in payload and (not isinstance(reviewed, dict) or not isinstance(payload['ha_links'], dict)):
+                raise InvalidSelection('Ungültige Modulvorschau')
+            if type(payload['revision']) is int and payload['revision'] != previous['revision']:
+                raise SelectionConflict('Zonenrevision hat sich geändert')
+            catalog = await service.world.organization_catalog()
+            links = await _confirm_zone_links(service, payload['ha_links'], catalog, profile, reviewed)
             setup = {**profile, 'ha_links': links}
             definition = {key: previous[key] for key in ('name', 'area_ids', 'extra_entity_ids', 'enabled', 'profile')}
             saved = await service.zones.save(definition, zone_id, payload['revision'], setup=setup, relevant=None)
@@ -346,7 +537,10 @@ async def _save_zone(request: web.Request) -> web.Response:
                 old_decisions = (await service.selections.get(zone_id))['decisions'] if zone_id else {}
                 setup_payload = {**setup_payload, 'relevant_entity_ids': [eid for eid in setup_payload.get('entity_ids', [])
                     if old_decisions.get(eid) == 'relevant']}
-            setup = setup_profile(setup_payload, labels, await service.world.organization_catalog(), old_structure)
+            catalog = await service.world.organization_catalog()
+            setup = setup_profile(setup_payload, labels, catalog, old_structure)
+            if setup_payload.get('ha_links'):
+                setup['ha_links'] = await _confirm_zone_links(service, setup_payload['ha_links'], catalog, old_structure)
             definition = service.zones.validate({**definition, 'extra_entity_ids':
                 sorted(set(definition['extra_entity_ids']) | set(setup['members']))})
         saved = await service.zones.save(definition, zone_id, payload.get('revision'), setup=setup,
@@ -382,15 +576,91 @@ async def _cleanup(app: web.Application) -> None:
 
 
 async def _index(request: web.Request) -> web.StreamResponse:
-    name = "maintenance.html" if request.app[SERVICE_KEY]._rescue_error else "index.html"
-    if name == "maintenance.html":
-        return web.FileResponse(WEB_DIR / name)
-    return web.Response(text=workspace_page(WEB_DIR), content_type="text/html",
-                        headers={"Cache-Control": "no-cache"})
+    settings = request.app[SERVICE_KEY].settings
+    if request.app[SERVICE_KEY]._rescue_error:
+        return maintenance_page(WEB_DIR, local_test_build=settings.local_test_build,
+                                canonical_build=settings.canonical_build)
+    preview = INVENTORY_ROUTE in request.app.router
+    summary = operator_latest_incident(request, request.app.get(INCIDENTS_KEY)) if preview else ''
+    return web.Response(text=workspace_page(WEB_DIR, chat=settings.chat_enabled or request.app[LAB_STYX_KEY],
+                                            run_inspector=request.app[RUN_INSPECTOR_KEY],
+                                            inventory_preview=preview, incident_summary=summary,
+                                            local_test_build=settings.local_test_build,
+                                            canonical_build=settings.canonical_build), content_type="text/html",
+                        headers={"Cache-Control": "no-store" if summary else "no-cache"})
 
 
 async def _javascript(_: web.Request) -> web.FileResponse:
     return web.FileResponse(WEB_DIR / "app.js", headers={"Content-Type": "text/javascript", "Cache-Control": "no-cache"})
+
+
+async def _product_evidence_page(request: web.Request) -> web.Response:
+    from html import escape
+    from urllib.parse import urlencode
+
+    service = request.app[SERVICE_KEY]
+    async with service._projection_lock:
+        zones = await service.zones.list()
+        rows = []
+        for zone in zones:
+            zone_id = zone['zone_id']
+            revision = (await service.selections.get(zone_id))['revision']
+            query = escape(urlencode({'zone_id': zone_id, 'zone_revision': revision}), quote=True)
+            rows.append(f'<li>{escape(zone["name"])}: <a href="laufinspektor?{query}">Laufinspektor</a> '
+                        f'<a href="styx?{query}">Styx</a></li>')
+    slot = '<ul>' + ''.join(rows) + '</ul>' if rows else '<p>Keine gespeicherte Zone vorhanden.</p>'
+    markup = (WEB_DIR / 'product-evidence.html').read_text(encoding='utf-8')
+    return web.Response(text=markup.replace('<!-- saved-zone-choices -->', slot, 1), content_type='text/html',
+                        headers={'Cache-Control': 'no-store'})
+
+
+async def _product_styx_page(_: web.Request) -> web.FileResponse:
+    return web.FileResponse(WEB_DIR / 'styx-run.html', headers={'Cache-Control': 'no-store'})
+
+
+async def _product_run_inspector_page(_: web.Request) -> web.FileResponse:
+    return web.FileResponse(WEB_DIR / 'product-run-inspector.html', headers={'Cache-Control': 'no-store'})
+
+
+async def _product_evidence_asset(request: web.Request) -> web.FileResponse:
+    name = request.match_info['name']
+    content_type = 'text/css' if name.endswith('.css') else 'text/javascript'
+    return web.FileResponse(WEB_DIR / name, headers={'Cache-Control': 'no-cache', 'Content-Type': content_type})
+
+
+async def _product_atlas_summary(request: web.Request) -> web.Response:
+    headers = {'Cache-Control': 'no-store'}
+    if request.query:
+        raise web.HTTPBadRequest(headers=headers)
+    settings = request.app[SERVICE_KEY].settings
+    result = await asyncio.to_thread(read_product_atlas_summary, settings.data_dir,
+                                     settings.product_atlas_manifest_sha256)
+    if result['status'] == 'unconfigured':
+        result['status'] = 'disabled'
+    result['direction'] = 'atlas_reads_pilotsuite'
+    result['fallback'] = await asyncio.to_thread(load_habitus_guidance, settings.data_dir, '')
+    return web.json_response(result, headers=headers,
+                             status=200 if result['status'] in {'available', 'disabled'} else 503)
+
+
+async def _product_atlas_detail(request: web.Request) -> web.Response:
+    headers = {'Cache-Control': 'no-store'}
+    if (request.headers.getall('X-PilotSuite-Read', []) != ['1']
+            or request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
+        raise web.HTTPForbidden(headers=headers)
+    if request.content_type != 'application/json':
+        raise web.HTTPUnsupportedMediaType(headers=headers)
+    try:
+        payload = await request.json()
+        if request.query or type(payload) is not dict or set(payload) != {'reference'} or type(payload['reference']) is not dict:
+            raise ValueError()
+    except (ValueError, RecursionError):
+        raise web.HTTPBadRequest(headers=headers)
+    settings = request.app[SERVICE_KEY].settings
+    result = await asyncio.to_thread(read_product_atlas_detail, settings.data_dir,
+                                     settings.product_atlas_manifest_sha256, reference=payload['reference'])
+    status = 200 if result['status'] == 'available' else 404 if result['status'] == 'not_found' else 503
+    return web.json_response(result, headers=headers, status=status)
 
 
 async def _history_javascript(_: web.Request) -> web.FileResponse:
@@ -436,7 +706,7 @@ async def _architecture(_: web.Request) -> web.Response:
             "llm_in_critical_path": False,
             "read_only_release": READ_ONLY_RELEASE,
             "mutation_path": ["plan", "backup", "apply", "verify", "rollback"],
-            "golden_zone": "erdkeller",
+            "golden_zone": None,
         }
     )
 
@@ -491,30 +761,27 @@ async def _apply_plan(request: web.Request) -> web.Response:
 
 def main() -> None:
     settings = Settings.load()
+    from pilotsuite.core.lab_run_source import LabRunSource
+    source = (LabRunSource(settings.data_dir / 'ha-lab-run.json', settings.ha_lab_run_sha256)
+              if settings.local_test_build and settings.ha_lab_run_sha256 else None)
     configure_logging(settings.log_level)
     LOGGER.info(
         "Starting PilotSuite version=%s architecture=%s mode=presence_adoption_review",
         VERSION,
         ARCHITECTURE_VERSION,
     )
-    web.run_app(create_app(settings), host=settings.host, port=settings.port)
+    web.run_app(create_app(settings, brain_evidence_source=source, lab_scoped_styx=source is not None),
+                host=settings.host, port=settings.port)
 
 
-async def _context_payload(service, zone_id, export=False):
-    inventory = await service.selection_inventory(zone_id)
-    report = await service.context.report(zone_id)
+async def _brief_basis(service, zone_id, *, read_only=False):
+    inventory = await service.selection_inventory(zone_id, bootstrap=False) if read_only else await service.selection_inventory(zone_id)
+    report = await service.context.report(zone_id, read_only=True) if read_only else await service.context.report(zone_id)
     from pilotsuite.core.review import review_brief
     report['reviews'] = [dict(review_brief(pattern, report), zone_id=zone_id,
                               revision=inventory['revision'])
                          for pattern in report.get('patterns', [])]
-    if not export:
-        report.pop('evidence', None)
-        report.pop('context_evidence', None)
-        report.pop('coverage_samples', None)
     report['revision'] = inventory['revision']
-    report['drafts'] = await service.plans.drafts(zone_id, inventory)
-    report['draft_target_candidates'] = [i for i in inventory['items'] if i['decision'] == 'relevant'
-                                         and i['entity_id'].split('.')[0] in TARGET_DOMAINS]
     report['enabled'] = inventory['enabled']
     report['eligible'] = zone_id in service._learning_sources
     report['collection_state'] = (
@@ -523,6 +790,80 @@ async def _context_payload(service, zone_id, export=False):
         'disconnected' if not (await service.status())['ready'] else
         'no_source' if not report['eligible'] else 'collecting')
     report['collecting_sources'] = service._learning_sources.get(zone_id, [])
+    return inventory, report
+
+
+async def _daily_brief_get(request):
+    service = request.app[SERVICE_KEY]
+    zone_id = request.match_info['zone_id']
+    no_store = {'Cache-Control': 'no-store'}
+    async with service._projection_lock:
+        inventory, report = await _brief_basis(service, zone_id, read_only=True)
+        brief = build_daily_brief(inventory, report)
+    source = request.app.get(DAILY_EVIDENCE_KEY) if inventory['enabled'] else None
+    brief['passive'] = await passive_day(source, service.context, zone_id, brief['revision'])
+    async with service._projection_lock:
+        current = next((zone for zone in await service.zones.list() if zone['zone_id'] == zone_id), None)
+        if current is None or current['revision'] != brief['revision']:
+            return web.json_response({'error': 'selection_conflict', 'message': 'Zonenstand geändert. Zone erneut öffnen.'},
+                                     status=409, headers=no_store)
+        draft = await asyncio.to_thread(observation_drafts.read_or_change, service.selections.path, zone_id)
+        if draft['revision'] or any('draft_pin' in case for case in brief['passive'].get('cases', ())):
+            brief['observation_draft'] = draft
+        return web.json_response(brief, headers=no_store)
+
+
+async def _observation_draft(request):
+    service = request.app[SERVICE_KEY]
+    zone_id = request.match_info['zone_id']
+    no_store = {'Cache-Control': 'no-store'}
+    method = request.method
+    read = method in ('GET', 'HEAD')
+    payload = comparison = None
+    if not read:
+        if (request.headers.get('X-PilotSuite-Chat') != '1' or
+                request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
+            raise web.HTTPForbidden(headers=no_store)
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType(headers=no_store)
+        try:
+            raw = await request.json()
+        except (ValueError, RecursionError) as exc:
+            raise InvalidSelection('Ungültiges JSON') from exc
+        payload = observation_drafts.parse_request(raw, withdrawing=method == 'DELETE')
+
+    async def zone():
+        return next((entry for entry in await service.zones.list() if entry['zone_id'] == zone_id), None)
+
+    async with service._projection_lock:
+        current = await zone()
+        if current is None:
+            raise web.HTTPNotFound(headers=no_store)
+        if method == 'PUT' and payload is not None:
+            if not current['enabled'] or current['revision'] != payload['zone_revision']:
+                raise SelectionConflict('Zonenbasis geändert oder pausiert. Alltagsbrief erneut lesen.')
+            # The injected reader is bounded. Start validation only after entering
+            # the projection guard, so a reference cannot age while we queue for it.
+            passive = await passive_day(request.app.get(DAILY_EVIDENCE_KEY), service.context, zone_id, current['revision'])
+            cases = [case for case in passive.get('cases', ()) if isinstance(case, dict)
+                     and case.get('draft_pin') == payload['case_pin']]
+            if len(cases) != 1:
+                raise SelectionConflict('Belegbasis geändert oder nicht prüfbar. Alltagsbrief erneut lesen.')
+            comparison = cases[0]
+        result = await finish_thread(observation_drafts.read_or_change, service.selections.path,
+                                     zone_id, payload, comparison)
+    return web.json_response(result, headers=no_store)
+
+
+async def _context_payload(service, zone_id, export=False):
+    inventory, report = await _brief_basis(service, zone_id)
+    if not export:
+        report.pop('evidence', None)
+        report.pop('context_evidence', None)
+        report.pop('coverage_samples', None)
+    report['drafts'] = await service.plans.drafts(zone_id, inventory)
+    report['draft_target_candidates'] = [i for i in inventory['items'] if i['decision'] == 'relevant'
+                                         and i['entity_id'].split('.')[0] in TARGET_DOMAINS]
     report['candidates'] = [i for i in inventory['items'] if i['decision'] == 'relevant']
     # Surface legacy automatic defaults so opening/saving cannot silently clear them.
     roles = dict(report['config']['roles'])
@@ -549,7 +890,6 @@ async def _context_payload(service, zone_id, export=False):
     from pilotsuite.core.guide import zone_guide
     zone_result = next((z for z in service._zone_results if z['zone_id'] == zone_id), {})
     report['guide'] = zone_guide(inventory, report, await service.status(), zone_result.get('summary', {}))
-    from pilotsuite.core.daily_brief import build_daily_brief
     report['daily_brief'] = build_daily_brief(inventory, report)
     report['modules'] = [
         {'id': 'references-v1', 'name': 'Zonenreferenzen', 'kind': 'deterministic',

@@ -9,6 +9,8 @@ from pilotsuite import VERSION
 
 APP_SLUG = "0d79c5e8_pilotsuite"
 APP_PATH = f"/hassio/addon/{APP_SLUG}/info"
+LOCAL_APP_PATH = '/hassio/addon/local_pilotsuite/info'
+APPS_DASHBOARD_PATH = '/hassio/dashboard'
 BACKUP_PATH = "/config/backup/overview"
 HELPERS_PATH = "/config/helpers"
 VERSION_RE = re.compile(r"[0-9A-Za-z.+_-]{1,80}")
@@ -35,8 +37,18 @@ def release_history():
     return rows
 
 
-def update_view(registry, states, *, fresh):
+def update_view(registry, states, *, fresh, local_test_build=False, canonical_build=False):
     """Authenticate identity with platform + unique ID; never with a display name."""
+    if local_test_build:
+        return {'state': 'unknown', 'installed_version': VERSION, 'latest_version': None,
+                'source': 'local_test_package', 'install_mode': 'local_source_directory',
+                'app_path': LOCAL_APP_PATH, 'install_available': False}
+    if canonical_build:
+        # The runtime cannot attest its Supervisor repository or full app slug.
+        # Leave source/version verification to the native Apps dashboard.
+        return {'state': 'unknown', 'installed_version': VERSION, 'latest_version': None,
+                'source': 'home_assistant_apps', 'install_mode': 'native_home_assistant_confirmation',
+                'app_path': APPS_DASHBOARD_PATH, 'install_available': False}
     matches = [row for row in registry if row.get("platform") == "hassio"
                and row.get("unique_id") == APP_SLUG + "_version_latest"
                and row.get("entity_id", "").startswith("update.") and not row.get("disabled_by")]

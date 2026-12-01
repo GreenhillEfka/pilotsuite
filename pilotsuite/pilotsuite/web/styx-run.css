@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; }
+body { font: 1rem/1.5 system-ui, sans-serif; }
+main { max-inline-size: 45rem; margin: 1.25rem auto; overflow-wrap: anywhere; }
+section, form { padding: .8rem; border: 1px solid; border-radius: .5rem; margin-block: 1rem; }
+label, select, button { display: block; }
+select, button { box-sizing: border-box; font: inherit; max-inline-size: 100%; min-block-size: 44px; margin-block: .4rem; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+dt { font-weight: 600; }
+dd { margin-inline-start: 0; margin-block-end: .4rem; }

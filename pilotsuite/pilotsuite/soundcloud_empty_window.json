@@ -1,0 +1,11 @@
+{
+  "schema": "pilotsuite-soundcloud-empty-window-v1",
+  "scope": {
+    "customer": "77dfc1367ebb46a0a60ea257b6938036",
+    "instance": "c27f1659b2254da4ac798eb3f713d452"
+  },
+  "window": "20c994aad2374324a08bc43bacaeb844",
+  "start": "2026-11-20T12:20:00Z",
+  "end": "2026-11-20T12:25:00Z",
+  "observations": []
+}

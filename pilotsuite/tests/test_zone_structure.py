@@ -11,6 +11,19 @@ from pilotsuite.core.zone_structure import KEY
 
 
 class ZoneStructureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_link_patch_rejects_replaced_identity_outside_cache(self):
+        zone = await (await self.save()).json()
+        self.registry['light.group']['unique_id'] = 'replacement'
+        response = await self.http.patch(f"/api/v1/zones/{zone['zone_id']}", json={
+            'revision': zone['revision'], 'ha_links': {'light_group': 'light.group'}})
+        self.assertEqual(409, response.status, await response.text())
+        self.assertFalse((await self.s.context.get(zone['zone_id']))[KEY].get('ha_links'))
+
+    async def test_setup_link_rejects_replaced_identity_outside_cache(self):
+        self.registry['light.group']['unique_id'] = 'replacement'
+        response = await self.save({**self.setup, 'ha_links': {'light_group': 'light.group'}})
+        self.assertEqual(409, response.status, await response.text())
+
     async def test_link_only_patch_preserves_renamed_members_and_ignores_form_definition(self):
         zone = await (await self.save()).json()
         zid = zone['zone_id']

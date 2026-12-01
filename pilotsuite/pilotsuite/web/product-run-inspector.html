@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Laufinspektor · PilotSuite</title>
+  <link rel="stylesheet" href="assets/product-run-inspector.css">
+  <script defer src="assets/product-run-inspector.js"></script>
+</head>
+<body>
+  <header>
+    <a href="./">Zu den Habituszonen</a>
+    <h1>Laufinspektor</h1>
+    <p>Nur lesend. Eine Regelzuordnung, eine Gerätemeldung oder ein ähnlicher Lauf ersetzt keinen Laufbeleg.</p>
+  </header>
+  <main>
+    <p id="run-scope" hidden></p>
+    <button id="load-runs" type="button" disabled>Läufe für diese Zone laden</button>
+    <form id="run-selection" hidden>
+      <label for="run-choice">Konkreter Lauf (UTC)</label>
+      <select id="run-choice" required><option value="">Lauf wählen</option></select>
+      <div id="run-selection-preview" role="group" aria-labelledby="run-selection-title" hidden>
+        <h2 id="run-selection-title">Gewählter Lauf</h2>
+        <dl id="run-selection-fields"></dl>
+      </div>
+      <button id="read-run" type="submit" aria-describedby="run-selection-fields" disabled>Gewählten Lauf belegen</button>
+    </form>
+    <p id="run-status" role="status">Ohne bestätigte Zonenauswahl wird kein Lauf gelesen.</p>
+    <section id="run-evidence" aria-label="Belege für den gewählten Lauf" hidden></section>
+  </main>
+</body>
+</html>

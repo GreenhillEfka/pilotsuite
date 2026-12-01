@@ -1,14 +1,20 @@
 // Actual app and durable stores; all HA calls use the existing disposable fixture.
 const {chromium}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
-const {spawn}=require('node:child_process'),{createInterface}=require('node:readline');
-const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
+const {spawn}=require('node:child_process'),{createInterface}=require('node:readline'),{once}=require('node:events');
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 (async()=>{
- const root=path.resolve(__dirname,'..'),proc=spawn(process.env.PYTHON||'python',['scripts/zone_instance_browser_fixture.py'],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','pipe']});
- let stderr='',browser;proc.stderr.on('data',d=>stderr=(stderr+d).slice(-5000));const lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+ const root=path.resolve(__dirname,'..'),restart=process.env.PILOTSUITE_LIGHT_RESTART==='1';
+ const data=restart?await fs.mkdtemp(path.join(os.tmpdir(),'ps-light-restart-')):null;
+ let stderr='',browser,proc,exited,lines;
+ function launch(resume=false){
+  proc=spawn(process.env.PYTHON||'python',['scripts/zone_instance_browser_fixture.py',...(resume?['--resume']:[])],
+   {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite'),...(data?{PILOTSUITE_LIGHT_FIXTURE_DIR:data}:{})},stdio:['pipe','pipe','pipe']});
+  exited=once(proc,'exit');proc.stderr.on('data',d=>stderr=(stderr+d).slice(-5000));lines=createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+ }
  async function read(){let timer;try{const r=await Promise.race([lines.next(),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error(stderr||'fixture timeout')),15000))]);if(r.done)throw Error(stderr);return JSON.parse(r.value);}finally{clearTimeout(timer);}}
  const command=async c=>{proc.stdin.write(JSON.stringify(c)+'\n');return read();};
  try{
-  const info=await read();browser=await chromium.launch({headless:true,...(process.env.PILOTSUITE_CHROMIUM?{executablePath:process.env.PILOTSUITE_CHROMIUM}:{})});
+  launch();const info=await read();browser=await chromium.launch({headless:true,...(process.env.PILOTSUITE_CHROMIUM?{executablePath:process.env.PILOTSUITE_CHROMIUM}:{})});
   const page=await browser.newPage({viewport:{width:1440,height:1100},reducedMotion:'reduce'}),errors=[],requests=[];
   page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(new URL(r.url()).pathname));
   await page.addInitScript(()=>localStorage.setItem('pilotsuite.workspace.v1',JSON.stringify({view:'all',theme:'light'})));
@@ -28,9 +34,86 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   for(const key of ['helper_creates','label_creates','output_calls','metadata_calls','history_reads','automation_reads'])assert.equal(after[key],before[key],key);
   assert.deepEqual(errors,[]);
   console.log('ok - reduced routes and refresh have no deferred analysis or household writes');
+  if(process.env.PILOTSUITE_LIGHT_ONLY==='1'){
+   let endpoint=new URL('api/v1/zones/room/',info.url);
+   const config=async()=>{const response=await page.request.get(new URL('presence',endpoint).href);assert.equal(response.status(),200);return response.json();};
+   const basis=await config();
+   if(!(await command({action:'snapshot'})).mode){
+    const configured=await page.request.put(new URL('presence',endpoint).href,{data:{revision:basis.revision,mode:'compare',spec:basis.spec}});
+    assert.equal(configured.status(),200,await configured.text());
+    await page.reload();await page.waitForFunction(()=>selectionZone && !selectionBusy && structureData);
+   }
+   await page.setViewportSize({width:390,height:844});
+   await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+   const open=page.getByRole('button',{name:'Lichtgrenzen und Schutz bearbeiten',exact:true});
+   await open.click({timeout:4000});
+   const min=page.getByLabel('Dimmer-Untergrenze (%)',{exact:true}),max=page.getByLabel('Dimmer-Obergrenze (%)',{exact:true});
+   await min.fill('45');await max.fill('20');
+   const preview=page.getByRole('button',{name:'Lichtvorschau prüfen',exact:true});
+   await preview.click();await page.getByText('Minimum darf Maximum nicht überschreiten',{exact:true}).waitFor();
+   const initial=await config(),guard=await command({action:'snapshot'});
+   await min.fill('0');await max.fill('70');
+   await page.getByLabel('Pause nach Lichtänderung (s)',{exact:true}).fill('480');
+   await page.getByLabel('light.demo',{exact:true}).check();
+   const daylight=page.getByLabel('Tageslichtquelle (lx)',{exact:true});
+   const origin=page.getByLabel('Messgrundlage',{exact:true});
+   await daylight.selectOption('sensor.demo_lux');await origin.selectOption('outdoor');
+   await daylight.selectOption('');assert.equal(await origin.inputValue(),'unconfirmed');
+   await daylight.selectOption('sensor.demo_lux');assert.equal(await origin.inputValue(),'unconfirmed');
+   await origin.selectOption('outdoor');
+   await preview.click();
+   const dialog=page.getByRole('dialog',{name:'Lichtvorschau'});
+   assert.match(await dialog.innerText(),/15 % → 0 %/);
+   assert.match(await dialog.innerText(),/900 s → 480 s/);
+   assert.match(await dialog.innerText(),/Manuelle Bedienung hat Vorrang/);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+   assert.equal((await config()).revision,initial.revision);
+   await command({action:'module_metadata',audio_replaced:false,lux_unit:'%',update_cache:false});
+   await dialog.getByRole('button',{name:'Lichtvergleich lokal speichern'}).click();
+   await page.getByText('Lichtquellen seit der Vorschau geändert; neu lesen',{exact:true}).waitFor();
+   assert.equal((await config()).revision,initial.revision);
+   assert.equal(await min.inputValue(),'0','source conflict retains unsaved comparison settings');
+   await command({action:'module_metadata',audio_replaced:false,lux_unit:'lx',update_cache:false});
+   await preview.click();
+   await dialog.getByRole('button',{name:'Lichtvergleich lokal speichern'}).click();
+   await page.getByText(`Lichtvergleich gespeichert · Revision ${initial.revision+1}.`,{exact:true}).waitFor();
+   assert.equal((await config()).lighting.spec.minimum_pct,0);
+   assert.equal(await open.isEnabled(),true,'the same document obtains the new zone revision');
+   assert.equal(await open.evaluate(el=>el===document.activeElement),true,'confirmation restores focus');
+   if(restart){
+    const previous=proc.pid;
+    proc.stdin.end();assert.equal((await exited)[0],0);
+    launch(true);const resumed=await read();assert.notEqual(proc.pid,previous);
+    endpoint=new URL('api/v1/zones/room/',resumed.url);
+    await page.goto(resumed.url);await page.waitForFunction(()=>selectionZone && !selectionBusy && structureData);
+    await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+    const afterRestart=await config();assert.equal(afterRestart.revision,initial.revision+1);
+    assert.equal(afterRestart.lighting.spec.minimum_pct,0);
+    console.log('ok - lighting readback after original app process exited and new process opened same database');
+   }else await page.reload();
+   await page.waitForFunction(()=>selectionZone && !selectionBusy && structureData);
+   await open.click();assert.equal(await min.inputValue(),'0');
+   await page.getByRole('button',{name:'Vorherigen Lichtstand prüfen',exact:true}).click();
+   assert.match(await dialog.innerText(),/Noch kein Lichtvergleich/);
+   await dialog.getByRole('button',{name:'Vorherigen Lichtstand wiederherstellen'}).click();
+   await page.getByText(`Lichtvergleich zurückgesetzt · Revision ${initial.revision+2}.`,{exact:true}).waitFor();
+   const restored=await config();assert.equal(restored.lighting.mode,'not_configured');
+   const after=await command({action:'snapshot'});
+   for(const key of ['structure','output_calls','metadata_calls','helper_creates','label_creates'])assert.deepEqual(after[key],guard[key],key);
+   assert.deepEqual(errors,[]);console.log('ok - visible light editor, zero bound, manual protection, revisioned return and no HA writes');return;
+  }
   const openEditor=async()=>{
    await page.getByRole('link',{name:'Zone bearbeiten',exact:true}).click();await page.locator('#zone-edit').click();
    await page.waitForFunction(()=>!zoneLabelBusy && !document.getElementById('zone-form').hidden);
+  };
+  const moduleDialog=page.getByRole('dialog',{name:'Vorschau der Modulzuordnungen'});
+  const previewLinks=async()=>{
+   await page.locator('#zone-links-save').click();
+   await moduleDialog.waitFor({state:'visible',timeout:4000});
+  };
+  const saveLinks=async()=>{
+   await previewLinks();
+   await moduleDialog.getByRole('button',{name:'Nur Zuordnungen speichern'}).click();
   };
   const member=eid=>page.locator('.zone-member').filter({hasText:eid});
   let releaseLabels;const heldLabels=new Promise(resolve=>releaseLabels=resolve);
@@ -79,25 +162,93 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   assert.equal(await page.locator('#ps-view-title').innerText(),'Zone bearbeiten');
   await page.evaluate(()=>load({background:true}));
   assert.equal(await light.getByLabel('Habitus Bedienung',{exact:true}).isChecked(),true);
+  await page.locator('#zone-ha-links select[data-ha-link="light_group"]').selectOption('');
   await page.getByRole('button',{name:'Zone speichern',exact:true}).click();await page.waitForFunction(()=>!zoneFormOpen && !selectionBusy && !zoneSaving);
   const saved=await command({action:'snapshot'});
   assert.equal(saved.mode,before.mode);assert.equal(saved.learning,before.learning);
   assert.deepEqual(saved.roles,before.roles);assert.deepEqual(saved.selections.decisions,before.selections.decisions);
   assert.equal(saved.metadata_calls,before.metadata_calls);
   await openEditor();
+  await page.locator('#zone-ha-links select[data-ha-link="light_group"]').selectOption('light.demo');
+  const [firstBinding]=await Promise.all([page.waitForResponse(r=>r.request().method()==='PATCH'&&new URL(r.url()).pathname.endsWith('/zones/room')),saveLinks()]);
+  assert.equal(firstBinding.status(),200,await firstBinding.text());
+  await page.waitForFunction(()=>!zoneFormOpen && !selectionBusy && !zoneSaving);
+  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+  await page.getByRole('button',{name:'Licht und Audio konfigurieren',exact:true}).click({timeout:4000});
+  await page.waitForFunction(()=>!zoneLabelBusy && !document.getElementById('zone-form').hidden);
+  assert.equal(await page.locator('#zone-ha-links').evaluate(el=>el===document.activeElement),true);
   assert.equal(await page.locator('#zone-links-save').isVisible(),true);
   await page.locator('#zone-name').fill('Nicht als Strukturänderung speichern');
   await page.locator('#zone-ha-links select[data-ha-link="light_group"]').selectOption('');
-  await page.locator('#zone-links-save').click();
+  await page.locator('#zone-ha-links select[data-ha-link="sound_player"]').selectOption('media_player.demo_audio');
+  const moodSelect=page.locator('#zone-ha-links select[data-ha-link="mood_scene"]');
+  assert.equal(await moodSelect.evaluate(el=>el.labels[0].firstChild.textContent.trim()),'Stimmungsszene (bewusste Auswahl)');
+  await moodSelect.selectOption('scene.demo_evening',{timeout:3500});
+  const luxSelect=page.locator('#zone-ha-links select[data-ha-link="illuminance_source"]');
+  await luxSelect.selectOption('sensor.demo_lux',{timeout:3500});
+  assert.equal(await luxSelect.locator('option[value="sensor.demo_percent"]').count(),0);
+  const beforePreview=await command({action:'snapshot'});
+  await page.getByRole('button',{name:'Zone speichern',exact:true}).click();
+  assert.match(await page.locator('#zone-message').innerText(),/Modulzuordnungen.*prüfen/);
+  assert.deepEqual(await command({action:'snapshot'}),beforePreview);
+  await page.setViewportSize({width:390,height:844});
+  await previewLinks();
+  assert.equal(await moduleDialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth),true);
+  assert.equal(await moduleDialog.getByRole('button',{name:'Zurück zum Entwurf'}).evaluate(el=>el===document.activeElement),true);
+  assert.match(await moduleDialog.innerText(),/Lichtgruppe: light\.demo → Nicht verknüpft/);
+  assert.match(await moduleDialog.innerText(),/Sound-Cloud-Player: Nicht verknüpft → media_player\.demo_audio/);
+  assert.match(await moduleDialog.innerText(),/Stimmungsszene \(bewusste Auswahl\): Nicht verknüpft → scene\.demo_evening/);
+  assert.match(await moduleDialog.innerText(),/Beleuchtungsstärke \(lx\): Nicht verknüpft → sensor\.demo_lux/);
+  assert.deepEqual(await command({action:'snapshot'}),beforePreview);
+  await moduleDialog.getByRole('button',{name:'Zurück zum Entwurf'}).click();
+  assert.equal(await moduleDialog.isVisible(),false);
+  assert.equal(await page.locator('#zone-ha-links select[data-ha-link="sound_player"]').inputValue(),'media_player.demo_audio');
+  await previewLinks();
+  await command({action:'module_metadata',audio_replaced:true,lux_unit:'lx',update_cache:false});
+  await moduleDialog.getByRole('button',{name:'Nur Zuordnungen speichern'}).click();
+  await page.waitForFunction(()=>!zoneSaving&&document.getElementById('zone-message').textContent.includes('Modul-Identität'),null,{timeout:4000});
+  const afterReplacement=await command({action:'snapshot'});
+  assert.deepEqual(afterReplacement.structure,beforePreview.structure);
+  assert.equal(afterReplacement.selections.revision,beforePreview.selections.revision);
+  assert.equal(await page.locator('#zone-ha-links select[data-ha-link="sound_player"]').inputValue(),'media_player.demo_audio');
+  await command({action:'module_metadata',audio_replaced:false,lux_unit:'lx'});
+  await saveLinks();
   await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
   assert.notEqual((await page.evaluate(()=>zoneDefinitions.find(z=>z.zone_id===selectionZone))).name,'Nicht als Strukturänderung speichern');
+  await page.setViewportSize({width:1440,height:1100});
   assert.equal((await command({action:'snapshot'})).metadata_calls,before.metadata_calls);
   await openEditor();
   assert.equal(await page.locator('#zone-ha-links select[data-ha-link="light_group"]').inputValue(),'');
+  assert.equal(await page.locator('#zone-ha-links select[data-ha-link="sound_player"]').inputValue(),'media_player.demo_audio');
+  await page.locator('#zone-ha-links select[data-ha-link="sound_player"]').selectOption('');
+  assert.equal(await moodSelect.inputValue(),'scene.demo_evening');
+  assert.equal(await luxSelect.inputValue(),'sensor.demo_lux');
+  const savedModules=await command({action:'snapshot'});
+  assert.ok(savedModules.selections.revision>beforePreview.selections.revision);
+  for(const key of ['output_calls','metadata_calls','helper_creates','label_creates'])assert.equal(savedModules[key],beforePreview[key],key);
+  const wrongUnit=await page.request.patch(new URL('api/v1/zones/room',info.url).href,{
+   data:{revision:savedModules.selections.revision,ha_links:{illuminance_source:'sensor.demo_percent'}}});
+  assert.equal(wrongUnit.status(),400);
+  assert.deepEqual(await command({action:'snapshot'}),savedModules);
+  await command({action:'module_metadata',audio_replaced:false,lux_unit:'%'});
+  const drift=await page.request.get(new URL('api/v1/zones/room/structure?verify=1',info.url).href);
+  assert.equal(drift.status(),200);
+  const luxDrift=(await drift.json()).verification.ha_links.illuminance_source;
+  assert.equal(luxDrift.status,'measurement_basis_unconfirmed');
+  assert.equal(luxDrift.saved_entity_id,'sensor.demo_lux');
+  assert.deepEqual((await command({action:'snapshot'})).structure,savedModules.structure);
+  await command({action:'module_metadata',audio_replaced:false,lux_unit:'lx'});
+  const restoredLux=await page.request.get(new URL('api/v1/zones/room/structure?verify=1',info.url).href);
+  assert.equal((await restoredLux.json()).verification.ha_links.illuminance_source.status,'bound');
+  await luxSelect.selectOption('');
+  await moodSelect.selectOption('');
   await page.locator('#zone-ha-links select[data-ha-link="light_group"]').selectOption('light.demo');
-  await page.locator('#zone-links-save').click();
+  await saveLinks();
   await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
   const linkBaseline=await command({action:'snapshot'});
+  assert.ok(linkBaseline.selections.revision>savedModules.selections.revision);
+  assert.equal(linkBaseline.structure.ha_links.mood_scene,undefined);
+  assert.equal(linkBaseline.structure.ha_links.illuminance_source,undefined);
   const assertLinkPreserved=snapshot=>{
    for(const key of ['structure','zones','roles','learning','mode','organization','helper_creates',
     'label_creates','output_calls','metadata_calls','history_reads','automation_reads'])
@@ -109,7 +260,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
    await command({action:'ha_link_identity',variant});await openEditor();
    assert.equal(await page.locator(linkSelector).inputValue(),'light.demo');
    assert.match(await page.locator(linkSelector+' option:checked').innerText(),/nicht verfügbar; Zuordnung erhalten/);
-   await page.locator('#zone-links-save').click();
+   await saveLinks();
    await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
    assertLinkPreserved(await command({action:'snapshot'}));
    await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
@@ -128,7 +279,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   await command({action:'ha_link_identity',variant:'replaced'});await openEditor();
   await page.locator('#zone-name').fill('Entwurf bei Identitätskonflikt behalten');
   const beforeConflict=await command({action:'snapshot'});
-  await page.locator('#zone-links-save').click();
+  await saveLinks();
   await page.waitForFunction(()=>!zoneSaving && document.getElementById('zone-message').textContent.includes('wurde ersetzt'));
   assert.equal(await page.locator('#zone-name').inputValue(),'Entwurf bei Identitätskonflikt behalten');
   assert.equal(await page.locator('#zone-form').isVisible(),true);
@@ -144,14 +295,14 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   assert.equal(concurrent.status(),200);
   const afterConcurrent=await command({action:'snapshot'});
   assert.ok(afterConcurrent.selections.revision>current.selections.revision,'concurrent edit must actually advance the revision');
-  await page.locator(linkSelector).selectOption('');await page.locator('#zone-links-save').click();
+  await page.locator(linkSelector).selectOption('');await saveLinks();
   await page.waitForFunction(()=>!zoneSaving && document.getElementById('zone-message').textContent.includes('Entwurf bleibt erhalten'));
   assert.equal(await page.locator('#zone-name').inputValue(),'Entwurf bei Versionskonflikt behalten');
   assert.equal(await page.locator(linkSelector).inputValue(),'');
   assert.deepEqual(await command({action:'snapshot'}),afterConcurrent);
   await page.locator('#zone-cancel').click();
   await openEditor();await page.locator(linkSelector).selectOption('light.demo');
-  await page.locator('#zone-links-save').click();
+  await saveLinks();
   await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
   assertLinkPreserved(await command({action:'snapshot'}));
   console.log('ok - missing/disabled/renamed links survive; replaced identity and stale revision preserve drafts without writes');
@@ -255,5 +406,5 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   assert.deepEqual(errors,[]);
   console.log('ok - import, preserved decisions/drafts, label preview/apply/readback, documentation, responsive themes and failure states');
 
- }finally{if(browser)await browser.close();proc.stdin.end();await new Promise(r=>proc.once('exit',r));}
+ }finally{if(browser)await browser.close();if(proc){proc.stdin.end();await exited;}if(data)await fs.rm(data,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,5 +1,5 @@
 """Disposable actual-app zone fixture. No household token or outgoing HA access."""
-import asyncio,json,logging,sys,tempfile
+import asyncio,json,logging,os,sys,tempfile
 from copy import deepcopy
 from datetime import UTC,datetime
 from pathlib import Path
@@ -14,7 +14,12 @@ from pilotsuite.core.zone_ontology import ROLES
 
 async def main():
  logging.basicConfig(level=logging.CRITICAL,stream=sys.stderr)
- tmp=tempfile.TemporaryDirectory();p=Path(tmp.name);now=NOW
+ directory=os.environ.get('PILOTSUITE_LIGHT_FIXTURE_DIR')
+ resume='--resume' in sys.argv
+ if resume and (not directory or not (Path(directory)/'selections.sqlite3').is_file()):
+  raise RuntimeError('Restart requires the existing disposable database')
+ tmp=None if directory else tempfile.TemporaryDirectory()
+ p=Path(tmp.name if tmp is not None else directory or '');now=NOW
  clock=patch('time.time',side_effect=lambda:now);clock.start()
  class FixtureDatetime(datetime):
   @classmethod
@@ -25,7 +30,7 @@ async def main():
  http=TestClient(TestServer(app));await http.start_server();s=app[SERVICE_KEY]
  for t in s._tasks:t.cancel()
  await asyncio.gather(*s._tasks,return_exceptions=True);s._tasks=[]
- world=await seed_shadow(s,now)
+ world=await seed_shadow(s,now,configure=not resume)
  for row in world['entities']:
   if row['entity_id']==SOURCE:row['labels']=['setup_demo','1']
   if row['entity_id']=='light.demo':row['device_id']='demo_device'
@@ -34,6 +39,9 @@ async def main():
    ('input_boolean.existing_presence','input_boolean','existing-owner','on',{}),
    ('timer.existing_presence','timer','existing-timer','active',{'finishes_at':datetime.fromtimestamp(now+120,UTC).isoformat()}),
    ('binary_sensor.existing_presence','template','existing-public','on',{'device_class':'occupancy'}),
+   ('media_player.demo_audio','fixture_media','synthetic-audio','idle',{}),
+   ('scene.demo_evening','scene','synthetic-evening','unknown',{}),
+   ('sensor.demo_percent','fixture_sensor','synthetic-percent','50',{'device_class':'illuminance','unit_of_measurement':'%'}),
    ('automation.existing_presence','automation','existing-controller','on',{}),
    ('automation.existing_consumer','automation','existing-consumer','on',{})]:
   world['entities'].append({'entity_id':eid,'platform':platform,'unique_id':uid,'name':eid,'area_id':None,'disabled_by':None})
@@ -50,7 +58,7 @@ async def main():
  for zid,title in [('z_empty','Demo ohne Quellen'),('z_paused','Demo pausiert'),('z_other','Demo weiterer Raum')]:
   world['areas'].append({'area_id':zid,'name':title})
   old=next(z for z in await s.zones.list() if z['zone_id']==zid)
-  await s.zones.save({'name':title,'area_ids':[zid],'extra_entity_ids':[],'enabled':zid!='z_paused','profile':'observe'},zid,old['revision'])
+  if not resume:await s.zones.save({'name':title,'area_ids':[zid],'extra_entity_ids':[],'enabled':zid!='z_paused','profile':'observe'},zid,old['revision'])
  source_registration=deepcopy(next(row for row in world['entities'] if row['entity_id']==SOURCE))
  light_registration=deepcopy(next(row for row in world['entities'] if row['entity_id']=='light.demo'))
  s.client.snapshot=AsyncMock(side_effect=lambda:deepcopy(world))
@@ -148,6 +156,14 @@ async def main():
      elif row['entity_id']=='light.demo':row['labels']=['3'] if changed else []
     registry[:]=deepcopy(world['entities'])
     await s.world.replace(deepcopy(world))
+   elif cmd['action']=='module_metadata':
+    audio=next(row for row in world['entities'] if row['entity_id']=='media_player.demo_audio')
+    audio['unique_id']='replacement-audio' if cmd['audio_replaced'] else 'synthetic-audio'
+    lux=next(row for row in world['states'] if row['entity_id']=='sensor.demo_lux')
+    lux['attributes']['unit_of_measurement']=cmd['lux_unit']
+    states['sensor.demo_lux']=deepcopy(lux)
+    registry[:]=deepcopy(world['entities'])
+    if cmd.get('update_cache',True):await s.world.replace(deepcopy(world))
    elif cmd['action']=='light_group':
     eid='light.demo_group'
     world['entities'].append({'entity_id':eid,'name':'Lichtgruppe Demo','platform':'group',
@@ -165,5 +181,6 @@ async def main():
     'helper_creates':s.client.zone_create_storage_helper.await_count+s.client.zone_create_binary_sensor.await_count,
     'label_creates':s.client.zone_create_label.await_count,'output_calls':s.client.zone_output_service.await_count,'metadata_calls':s.client.zone_set_metadata.await_count},allow_nan=False),flush=True)
  finally:
-  await http.close();status_clock.stop();clock.stop();tmp.cleanup()
+  await http.close();status_clock.stop();clock.stop()
+  if tmp is not None:tmp.cleanup()
 if __name__=='__main__':asyncio.run(main())

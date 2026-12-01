@@ -15,6 +15,7 @@
         <h1>PilotSuite</h1>
       </div>
       <div class="mode"><span class="dot"></span> Beobachten · keine Steuerung</div>
+      <!-- optional-chat -->
     </header>
 
     <main>
@@ -132,12 +133,14 @@
                 <label>Mitglieder filtern <input id="zone-member-search" type="search" placeholder="Name oder Entitäts-ID"></label>
                 <div id="zone-label-members" class="zone-member-list"></div>
               </fieldset>
-              <fieldset id="zone-ha-links" class="area-field">
+              <fieldset id="zone-ha-links" class="area-field" tabindex="-1">
                 <legend>Vorhandene Licht- und Sound-Cloud</legend>
                 <p>Hier wird die bestehende Home-Assistant-Steuerung der Zone zugeordnet. Diese Auswahl schaltet nichts und aktiviert keine PilotSuite-Automatik.</p>
                 <div class="selection-tools">
                   <label>Lichtgruppe <select data-ha-link="light_group"></select></label>
                   <label>Lichtautomatik-Freigabe <select data-ha-link="light_automation"></select></label>
+                  <label>Beleuchtungsstärke (lx) <select data-ha-link="illuminance_source"></select></label>
+                  <label>Stimmungsszene (bewusste Auswahl) <select data-ha-link="mood_scene"></select></label>
                   <label>Zone beenden <select data-ha-link="shutdown_script"></select></label>
                 </div>
                 <div class="selection-tools">
@@ -147,12 +150,18 @@
                   <label>Favoriten-Vorauswahl <select data-ha-link="sound_favorite"></select></label>
                   <label>Tageszeit-Lautstärke <select data-ha-link="sound_daytime_volume"></select></label>
                 </div>
-                <p>Manuelle Bedienung bleibt vorrangig. Die bestehende Sound-Cloud verwaltet nur selbst übernommene Teilnehmer; Lichtgruppen, Szenen und Shutdown bleiben in HA. Ohne bestätigten Player bleibt Sound-Cloud hier leer.</p>
+                <p>Manuelle Bedienung bleibt vorrangig. Die Lux-Quelle bezeichnet einen Messpunkt, keinen Dimmerwert und kein Lichtziel. Eine Stimmungsszene ist eine bewusst gespeicherte HA-Referenz, keine Gefühlsableitung oder Ausführung. Die bestehende Sound-Cloud verwaltet nur selbst übernommene Teilnehmer; Lichtgruppen, Szenen und Shutdown bleiben in HA. Ohne bestätigten Player bleibt Sound-Cloud hier leer.</p>
               </fieldset>
               <details><summary>Weitere Einstellungen</summary>
                 <label>Regelprofil <select id="zone-profile"><option value="observe">Neutral beobachten</option><option value="cellar">Erdkeller – konservative Klimaregeln</option></select></label>
               </details>
-              <div class="selection-tools"><button type="submit">Zone speichern</button><button id="zone-links-save" type="button" hidden>Nur geprüfte Steuerungen speichern</button><button id="zone-cancel" type="button">Abbrechen</button></div>
+              <div class="selection-tools"><button type="submit">Zone speichern</button><button id="zone-links-save" type="button" hidden>Modulzuordnungen prüfen</button><button id="zone-cancel" type="button">Abbrechen</button></div>
+              <dialog id="zone-links-dialog" aria-labelledby="zone-links-review-title">
+                <h3 id="zone-links-review-title">Vorschau der Modulzuordnungen</h3>
+                <p id="zone-links-review-basis"></p><ul id="zone-links-review-items"></ul>
+                <p>Nur lokale Zuordnungen. Native HA-Regeln, Geräte und sonstige Formularänderungen bleiben unverändert. Die Identität wird erst beim Speichern erneut geprüft.</p>
+                <div class="selection-tools"><button id="zone-links-back" type="button" autofocus>Zurück zum Entwurf</button><button id="zone-links-confirm" type="button">Nur Zuordnungen speichern</button></div>
+              </dialog>
             </fieldset>
           </form>
           <p id="zone-message" role="status" aria-live="polite"></p>

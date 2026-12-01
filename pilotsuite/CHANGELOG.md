@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.0-alpha.93] - 2026-12-01
+
+- Gemeinsamer Ingress-Einstieg für Laufinspektor, Styx und die lokale Wissensatlas-Ansicht. Kein Laufbeleg ohne autorisierte Bindung an HA-Instanz und Registry; kein Ersatz durch Recorder- oder Labordaten.
+- Der Wissensatlas zeigt freigegebene PilotSuite-Originale nur bei verfügbarer Quelle. Bei Entzug bleiben lokale Hilfe und Hirnkarte erreichbar. Kein externer Atlas ab Werk.
+- HAOS `amd64`, manueller Start, vorhandene HA-Administratorsitzung. Kein ARM-Update und keine Änderung an HA-Geräten, -Regeln, -Rollen oder -Tags durch diese Fassung.
+
 ## [0.1.0-alpha.77] - 2026-10-04
 
 - Separate, revisionsgeschützte Speicherung geprüfter HA-Licht- und Sound-Cloud-Beziehungen bei alten Mitgliederkonflikten.

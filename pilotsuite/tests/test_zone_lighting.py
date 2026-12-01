@@ -202,12 +202,38 @@ class ZoneLightingRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decisions,await self.service.selections.get('room'))
         self.service.client.zone_output_service.assert_not_awaited()
 
+    async def test_reconfiguration_cannot_shorten_active_manual_pause(self):
+        await self.prepare_group()
+        member=next(r for r in self.world['states'] if r['entity_id']==self.member)
+        old=deepcopy(member);self.now+=1
+        member.update(state(self.member,'on',self.now,member['attributes']))
+        await self.service._on_state_change({'entity_id':self.member,'old_state':old,'new_state':member})
+        result=await self.configure(manual_hold_seconds=30)
+        row=result['lighting']['current']['lights'][0]
+        self.assertEqual(self.now+900,row['manual_until'])
+        self.assertEqual({},row['settings'])
+        self.service.client.zone_output_service.assert_not_awaited()
+
     async def test_unavailable_member_hides_group_proposals_without_changing_primary_presence(self):
         await self.prepare_group()
         result=await self.tick(1,{self.member:'unavailable'})
         self.assertTrue(result['current']['valid'])
         row=result['lighting']['current']['lights'][0]
         self.assertEqual('input_unavailable',row['status']);self.assertEqual({},row['settings'])
+
+    async def test_restore_keeps_pause_for_temporarily_removed_light(self):
+        await self.prepare_group()
+        member=next(r for r in self.world['states'] if r['entity_id']==self.member)
+        old=deepcopy(member);self.now+=1
+        member.update(state(self.member,'on',self.now,member['attributes']))
+        await self.service._on_state_change({'entity_id':self.member,'old_state':old,'new_state':member})
+        inv=await self.service.selection_inventory('room')
+        await self.service.selections.patch('room',inv['revision'],{self.member:'relevant'})
+        next_config=await self.configure(lights=[self.member])
+        self.service.client.snapshot=AsyncMock(side_effect=lambda:deepcopy(self.world))
+        response=await self.http.put('/api/v1/zones/room/lighting',json={'revision':next_config['revision'],'restore':True})
+        restored=await response.json();self.assertEqual(response.status,200,restored)
+        self.assertEqual(self.now+900,restored['lighting']['current']['lights'][0]['manual_until'])
 
     async def test_group_member_replacement_suspends_only_lighting_until_review(self):
         await self.prepare_group()
@@ -226,7 +252,7 @@ class ZoneLightingRuntimeTests(unittest.IsolatedAsyncioTestCase):
         cfg=await self.service.context.get('room')
         result=await self.configure()
         self.assertEqual(before['current']['deadline'],result['current']['deadline'])
-        after=await self.service.context.get('room');self.assertEqual(cfg,{k:v for k,v in after.items() if k!=light.KEY})
+        after=await self.service.context.get('room');self.assertEqual(cfg,{k:v for k,v in after.items() if k not in (light.KEY,light.PREVIOUS_KEY)})
         self.assertNotIn('presence_shadow',after)
         for _ in range(3):result=await self.tick(10)
         self.assertEqual('vacant',result['current']['state']);self.assertFalse(result['lighting']['execution']['allowed'])
@@ -256,6 +282,37 @@ class ZoneLightingRuntimeTests(unittest.IsolatedAsyncioTestCase):
             response=await self.http.put('/api/v1/zones/room/lighting',json={**payload,'spec':result['lighting']['spec']})
             self.assertIn(response.status,(400,409))
         self.service.client.zone_output_service.assert_not_awaited()
+
+    async def test_restore_rejects_stale_revision_and_replaced_source(self):
+        first=await self.configure()
+        second=await self.configure(minimum_pct=0)
+        self.service.client.snapshot=AsyncMock(side_effect=lambda:deepcopy(self.world))
+        async def restore(revision,status):
+            response=await self.http.put('/api/v1/zones/room/lighting',json={'revision':revision,'restore':True})
+            self.assertEqual(response.status,status,await response.text());return await response.json()
+        await restore(first['revision'],409)
+        entity=next(r for r in self.world['entities'] if r['entity_id']==LAMP)
+        original=entity['unique_id'];entity['unique_id']='replacement';await self.tick(1)
+        await restore(second['revision'],409)
+        live=await self.service.zone_presence_view('room')
+        self.assertEqual((live['revision'], live['lighting']['spec']['minimum_pct']),(second['revision'],0))
+        entity['unique_id']=original;await self.tick(1)
+        rolled=await restore(second['revision'],200)
+        self.assertEqual((rolled['revision'],rolled['lighting']['spec']),(second['revision']+1,first['lighting']['spec']))
+        await restore(rolled['revision'],409)
+        self.service.client.zone_output_service.assert_not_awaited()
+
+    async def test_reviewed_light_save_rejects_fresh_lux_identity_drift_with_stale_cache(self):
+        first=await self.configure()
+        zone=first['lighting']
+        payload={'revision':first['revision'],'mode':'compare','spec':zone['spec']|{'minimum_pct':0}}
+        if 'review_basis' in zone:payload['review_basis']=zone['review_basis']
+        next(r for r in self.world['entities'] if r['entity_id']==LUX)['unique_id']='replaced_upstream'
+        self.service.client.snapshot=AsyncMock(side_effect=lambda:deepcopy(self.world))
+        response=await self.http.put('/api/v1/zones/room/lighting',json=payload)
+        self.assertEqual(response.status,409,await response.text())
+        live=await self.service.zone_presence_view('room')
+        self.assertEqual((live['revision'],live['lighting']['spec']),(first['revision'],zone['spec']))
 
     async def test_identity_replacement_cannot_reuse_saved_lighting_configuration(self):
         await self.tick(1,{SOURCE:'on'});await self.configure()

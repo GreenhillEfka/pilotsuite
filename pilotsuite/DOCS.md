@@ -1,8 +1,30 @@
 # PilotSuite configuration
 
-> Documentation for app version 0.1.0-alpha.77. Read
-> `docs/RELEASE_STATE.json` for separate, current delivery evidence; this packaged
-> document intentionally makes no installation claim.
+> Dokumentation für PilotSuite 0.1.0-alpha.93. Ob die App angeboten wird, installiert
+> ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
+
+## Installation aus dem offiziellen GitHub-App-Repository
+
+- Voraussetzung: Home Assistant OS auf `x86_64` (`amd64`), HA ab 2026.4.0. Supervisor baut die App aus Quellcode. Basisimage und gepinnte Python-Abhängigkeiten benötigen HTTPS-Zugriff auf die im Dockerfile und Lock benannten Herausgeber. ARM ist für diese Version nicht unterstützt.
+- **Installieren:** Einstellungen → Apps → App installieren → Menü **Repositories** → `https://github.com/GreenhillEfka/pilotsuite` hinzufügen, falls nicht vorhanden. **PilotSuite** wählen und die angebotene Version mit dem zugehörigen GitHub-Release vergleichen. Auto-Update aus lassen; **Starten** manuell. Am iPhone in der Home-Assistant-App **Seitenleiste → PilotSuite** öffnen. Keinen weiteren Login und keinen Atlas-Schlüssel eingeben.
+- **Aktualisieren:** stabilen Repo-Endpunkt und Slug behalten. PilotSuite stellt nur geprüfte höhere Versionen bereit. Der Betriebsowner aktualisiert nach Sicherung ausschließlich diese App via HA, kontrolliert danach Version, Start und Ingress. Veröffentlichte alte Revisionen bleiben unverändert. Ein Rückweg mit altem Code braucht ein passendes App-only-Backup samt Daten; keine migrierte SQLite-Datei in einer älteren App öffnen.
+- **Sicherheit:** Ingress intern `8099`, kein veröffentlichter Hostport. Admin-Panel, TCP-Peer-Schranke und AppArmor bleiben aktiv. `homeassistant_api` dient dem Lesen; kein Supervisor-Verwaltungszugang aus der App. Die ausgelieferte Fassung schreibt keine HA-Regeln, Rollen, Labels oder Gerätebefehle. Die Schaltfläche für HA-Apps führt nicht zur alten Store-App.
+
+| Einstellung | Standard | Bedeutung |
+|---|---|---|
+| `log_level` | `info` | `trace`, `debug`, `info`, `warning` oder `error`; für Diagnose kurzzeitig `debug`. |
+| `golden_zone_area_ids` | `[]` | Optionale HA-Bereichs-IDs für die Ersteinrichtung; leer heißt keine pauschale Zonenanlage. |
+| `refresh_interval_seconds` | `30` | Vollabgleich, erlaubt 10–3600 Sekunden. |
+| `audit_retention` | `5000` | Anzahl lokaler Audit-Einträge, erlaubt 100–50000. |
+| `product_run_catalog_sha256` | leer | Nur für einen zuvor separat geprüften lokalen Katalog `reviewed-product-runs.json`. Leere Einstellung deaktiviert die Quelle. |
+| `product_run_instance_id` | leer | Erwartete Kennung, kein Identitätsnachweis. Der ausgelieferte HA-Adapter kann die tatsächliche Instanz noch nicht autoritativ belegen; auch mit einem Pin bleibt der Laufabruf deshalb gesperrt. |
+| `product_atlas_manifest_sha256` | leer | Nur für die zuvor freigegebene lokale Publikation `atlas-product/publication.json` und deren zugehörigen Wissensspeicher. Der Pin ist kein Passwort und richtet keinen externen Leser ein. |
+
+**Belege und Wissen:** In der Seitenleiste **PilotSuite** öffnen, dann **Laufinspektor, Styx und Wissensatlas**. Der Laufinspektor und Styx zeigen bei der Abfrage einer gespeicherten Zone in dieser Fassung eine Beleglücke: Der mitgelieferte Adapter kann den Laufkatalog nicht autoritativ an die laufende HA-Instanz und Registry binden. Es werden keine auswählbaren historischen Läufe, Recorder-Ersatzbelege oder Z07-Nachweise versprochen.
+
+**Wissensatlas:** **Geprüfte PilotSuite-Quellen öffnen** → **PilotSuite-Quellen lesen**. Die Ansicht zeigt nur bestätigte, ausdrücklich in der Publikation aufgeführte Originale. Bei Ausfall bleiben die Eingänge zu Hirnkarte und lokaler Hilfe nutzbar; kein alter Beleg bleibt stehen. Richtung nur **Atlas ← PilotSuite**. Der externe Atlas-Gegenpart braucht einen getrennt verifizierten privaten Lesekanal; dieser ist nicht standardmäßig angebunden. Nie einen Atlas-Key im Browser eingeben oder Quellen der Gegenrichtung freischalten. Die folgenden Funktionsbeschreibungen nennen auch vorgeprüfte Wege, deren Ausführung im kanonischen Profil gesperrt ist.
+
+**Fehlerhilfe:** App fehlt → GitHub-Erreichbarkeit, exakte Repository-URL, Supervisor-Protokoll und Architektur prüfen. Build scheitert → App-Protokoll und Zugriff auf gepinnte Quellen prüfen, nicht den Schutzmodus abschalten. Kein Ingress → prüfen, dass die richtige App gestartet ist, mit HA-Admin öffnen und App-/Supervisor-Protokoll lesen. Fehlende Daten → „Quellen und Rechte“ prüfen; keine Beispieldaten einsetzen. Teile bei einer Fehlermeldung nur Release-Version, Commit, betroffenen Schritt und bereinigte Logs. Keine Haushaltsdaten oder Zugangsdaten veröffentlichen.
 
 ## Current product: Habitus zone structure
 
@@ -22,13 +44,11 @@ automatic playback. For an existing tagged zone, **Aktuelle HA-Rollen statt
 Vorschlägen übernehmen** replaces only untouched type suggestions with the roles
 actually observed in HA; saved/manual choices stay as they were.
 
-Under **Zonendokumentation**, prepare concrete label changes, check the additions
-and removals, and confirm once. Close the plan and use **Mit Home Assistant prüfen**
-for independent fresh readback. Missing, renamed, extra or conflicting members stay
-visible. A successful dated structure check is not a presence or control acceptance.
-Export the documentation as JSON; stored change receipts also offer a reviewed
-metadata rollback. When an apply response is lost, read its stored plan status
-before any further action. Old module links now lead to the structural overview.
+Under **Zonendokumentation**, use **Mit Home Assistant prüfen** for fresh readback.
+Missing, renamed, extra or conflicting members stay visible. A successful dated
+structure check does not attest physical presence or device control. Export the
+documentation as JSON if needed. This release does not apply or roll back HA label
+changes. Old module links now lead to the structural overview.
 Existing module settings and runtime processes remain preserved in the background.
 
 The following capability descriptions include retained backend features that are
@@ -110,7 +130,7 @@ keine automatische Deaktivierung und kein zusätzlich angelegter Controller.
 | Option | Default | Meaning |
 |---|---:|---|
 | `log_level` | `info` | Runtime log level; secrets are redacted regardless |
-| `golden_zone_area_ids` | `[erdkeller]` | Start areas only for the first initialization; edit later Habitus zones in the app |
+| `golden_zone_area_ids` | `[]` | Optional explicit start areas for the first initialization only. The test app starts empty by default. |
 | `refresh_interval_seconds` | `30` | Full snapshot reconciliation interval |
 | `audit_retention` | `5000` | Maximum retained PilotSuite audit events |
 
@@ -190,9 +210,9 @@ After starting, open the Web UI and confirm:
 
 - Home Assistant connector: connected
 - World snapshot: areas, entities, and states present
-- Golden Zone: resolves the Erdkeller area ID
+- No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.77`
+- Release: `0.1.0-alpha.93`
 
 ## Habitus zones and entity selection
 

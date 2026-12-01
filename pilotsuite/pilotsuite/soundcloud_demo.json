@@ -1,0 +1,224 @@
+{
+  "captured_at": "2026-11-20T12:15:00Z",
+  "cases": [
+    {
+      "assignment": "00000000000000000000000000000064",
+      "end": "2026-11-20T12:00:09Z",
+      "id": "0000000000000000000000000000006e",
+      "observations": [
+        {
+          "at": "2026-11-20T12:00:01Z",
+          "branch": "00000000000000000000000000000079",
+          "id": "00000000000000000000000000000065",
+          "kind": "media_branch",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "00000000000000000000000000000078",
+          "source_id": "00000000000000000000000000000083",
+          "source_revision": "0000000000000000000000000000008d",
+          "step": "pause_output"
+        },
+        {
+          "at": "2026-11-20T12:00:02Z",
+          "branch": "00000000000000000000000000000079",
+          "id": "00000000000000000000000000000066",
+          "kind": "media_call",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "00000000000000000000000000000078",
+          "script_revision": "906a373eabb7f505e707d8ad25b81cdab1c80536736b63de0be594e03df01977",
+          "service": "media_player.media_pause",
+          "source_id": "00000000000000000000000000000084",
+          "source_revision": "0000000000000000000000000000008e",
+          "target": {
+            "entity_id": "media_player.lab_speaker",
+            "platform": "synthetic",
+            "unique_id": "fixture-3"
+          }
+        },
+        {
+          "at": "2026-11-20T12:00:03Z",
+          "call": "00000000000000000000000000000066",
+          "id": "00000000000000000000000000000067",
+          "kind": "media_report",
+          "source_id": "00000000000000000000000000000085",
+          "source_revision": "0000000000000000000000000000008f",
+          "state": "paused",
+          "target": {
+            "entity_id": "media_player.lab_speaker",
+            "platform": "synthetic",
+            "unique_id": "fixture-3"
+          }
+        }
+      ],
+      "scope": {
+        "customer": "77dfc1367ebb46a0a60ea257b6938036",
+        "instance": "c27f1659b2254da4ac798eb3f713d452",
+        "registry_instance": "synthetic-ha",
+        "zone_id": "lab_north",
+        "zone_revision": 1
+      },
+      "start": "2026-11-20T12:00:00Z",
+      "window": "0000000000000000000000000000006f"
+    },
+    {
+      "assignment": "0000000000000000000000000000012c",
+      "end": "2026-11-20T12:05:09Z",
+      "id": "00000000000000000000000000000136",
+      "observations": [
+        {
+          "at": "2026-11-20T12:05:01Z",
+          "branch": "00000000000000000000000000000141",
+          "id": "0000000000000000000000000000012d",
+          "kind": "media_branch",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "00000000000000000000000000000140",
+          "source_id": "0000000000000000000000000000014b",
+          "source_revision": "00000000000000000000000000000155",
+          "step": "pause_output"
+        },
+        {
+          "at": "2026-11-20T12:05:02Z",
+          "branch": "00000000000000000000000000000141",
+          "id": "0000000000000000000000000000012e",
+          "kind": "media_call",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "00000000000000000000000000000140",
+          "script_revision": "906a373eabb7f505e707d8ad25b81cdab1c80536736b63de0be594e03df01977",
+          "service": "media_player.media_pause",
+          "source_id": "0000000000000000000000000000014c",
+          "source_revision": "00000000000000000000000000000156",
+          "target": {
+            "entity_id": "media_player.lab_speaker",
+            "platform": "synthetic",
+            "unique_id": "fixture-3"
+          }
+        },
+        {
+          "at": "2026-11-20T12:05:03Z",
+          "call": "0000000000000000000000000000012e",
+          "id": "0000000000000000000000000000012f",
+          "kind": "media_report_rejected",
+          "source_id": "0000000000000000000000000000014d",
+          "source_revision": "00000000000000000000000000000157",
+          "state": "pause_rejected",
+          "target": {
+            "entity_id": "media_player.lab_speaker",
+            "platform": "synthetic",
+            "unique_id": "fixture-3"
+          }
+        }
+      ],
+      "scope": {
+        "customer": "77dfc1367ebb46a0a60ea257b6938036",
+        "instance": "c27f1659b2254da4ac798eb3f713d452",
+        "registry_instance": "synthetic-ha",
+        "zone_id": "lab_north",
+        "zone_revision": 1
+      },
+      "start": "2026-11-20T12:05:00Z",
+      "window": "00000000000000000000000000000137"
+    },
+    {
+      "assignment": "000000000000000000000000000000c8",
+      "end": "2026-11-20T12:10:09Z",
+      "id": "000000000000000000000000000000d2",
+      "observations": [
+        {
+          "at": "2026-11-20T12:10:01Z",
+          "branch": "000000000000000000000000000000dd",
+          "id": "000000000000000000000000000000c9",
+          "kind": "media_branch",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "000000000000000000000000000000dc",
+          "source_id": "000000000000000000000000000000e7",
+          "source_revision": "000000000000000000000000000000f1",
+          "step": "pause_output"
+        },
+        {
+          "at": "2026-11-20T12:10:02Z",
+          "branch": "000000000000000000000000000000dd",
+          "id": "000000000000000000000000000000ca",
+          "kind": "media_call",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567",
+          "run": "000000000000000000000000000000dc",
+          "script_revision": "906a373eabb7f505e707d8ad25b81cdab1c80536736b63de0be594e03df01977",
+          "service": "media_player.media_pause",
+          "source_id": "000000000000000000000000000000e8",
+          "source_revision": "000000000000000000000000000000f2",
+          "target": {
+            "entity_id": "media_player.lab_speaker",
+            "platform": "synthetic",
+            "unique_id": "fixture-3"
+          }
+        }
+      ],
+      "scope": {
+        "customer": "77dfc1367ebb46a0a60ea257b6938036",
+        "instance": "c27f1659b2254da4ac798eb3f713d452",
+        "registry_instance": "synthetic-ha",
+        "zone_id": "lab_north",
+        "zone_revision": 1
+      },
+      "start": "2026-11-20T12:10:00Z",
+      "window": "000000000000000000000000000000d3"
+    }
+  ],
+  "review_receipt_sha256": "c9f33c02f914539361c5677489fe7679d1f95acbd2b7e2bd98a94ea7911d5671",
+  "schema": "pilotsuite-soundcloud-lab-v1",
+  "static": {
+    "origin": {
+      "manifest_sha256": "73f21ede50edf8eb6257a74e191d9ddbf3225369f109e6978bbd254f37959669",
+      "registry": {
+        "instance": "synthetic-ha",
+        "kind": "ha_registry_snapshot",
+        "revision": "lab-registry-1"
+      },
+      "registry_sha256": "ff9652df6cf25175191a2a7376cc56cc54a12873902691aea1e53140f0cb441b",
+      "source_instance": "synthetic-store",
+      "source_sha256": "a64924c060799a2b5d3cdbb0a3efbfa9753ce34b93eac6521257ab4f8f5e0910"
+    },
+    "rule_links": [
+      {
+        "origin": {
+          "entity_id": "automation.lab_switch",
+          "locator": "/automation.lab_switch/actions/0/target/entity_id",
+          "rule_revision": "f4e545ac88753cd4b282155a33313ef10b42d11db0e01e757456b4dc97f94567"
+        },
+        "service": "script.turn_on",
+        "target": {
+          "entity_id": "script.lab_output",
+          "platform": "synthetic",
+          "unique_id": "fixture-1"
+        }
+      },
+      {
+        "origin": {
+          "entity_id": "script.lab_output",
+          "locator": "/script.lab_output/sequence/1/target/entity_id",
+          "rule_revision": "906a373eabb7f505e707d8ad25b81cdab1c80536736b63de0be594e03df01977"
+        },
+        "service": "media_player.media_pause",
+        "target": {
+          "entity_id": "media_player.lab_speaker",
+          "platform": "synthetic",
+          "unique_id": "fixture-3"
+        }
+      }
+    ],
+    "schema": "pilotsuite-synthetic-source-proof-v1",
+    "scope": "declared_inventory_and_flat_static_rule_targets",
+    "zone_rule_link": {
+      "resolved": {
+        "entity_id": "automation.lab_switch",
+        "platform": "synthetic",
+        "unique_id": "fixture-0"
+      },
+      "source": {
+        "instance": "synthetic-store",
+        "kind": "pilotsuite_zone_store",
+        "locator": "/zone_context/organization/assignments/other_automations/0",
+        "revision": 1,
+        "zone_id": "lab_north"
+      }
+    }
+  }
+}

@@ -4,9 +4,38 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .evidence_bundle import _token
+from .knowledge_query import Scope
+
+
+@dataclass(frozen=True, slots=True)
+class LocalKnowledgeSettings:
+    mode: str
+    scope: Scope
+    policy: str
+    token: str = field(repr=False)
+
+    @classmethod
+    def load(cls) -> LocalKnowledgeSettings | None:
+        mode = os.getenv('PILOTSUITE_LOCAL_KNOWLEDGE_MODE', 'off')
+        if mode == 'off':
+            return None
+        token = os.getenv('PILOTSUITE_LOCAL_KNOWLEDGE_TOKEN', '')
+        policy = os.getenv('PILOTSUITE_LOCAL_KNOWLEDGE_POLICY', '')
+        try:
+            scope = json.loads(os.getenv('PILOTSUITE_LOCAL_KNOWLEDGE_SCOPE', 'null'))
+        except (ValueError, RecursionError):
+            scope = None
+        if (mode not in ('rw', 'ro', 'atlas-ro') or not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)
+                or not _token(policy) or type(scope) is not list or len(scope) != 4
+                or not all(_token(value) for value in scope)):
+            raise RuntimeError('Invalid local knowledge settings')
+        return cls(mode, Scope(*scope), policy, token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,7 +43,7 @@ class Settings:
     data_dir: Path
     options_path: Path
     log_level: str = "info"
-    golden_zone_area_ids: tuple[str, ...] = ("erdkeller",)
+    golden_zone_area_ids: tuple[str, ...] = ()
     refresh_interval_seconds: int = 30
     audit_retention: int = 5000
     host: str = "0.0.0.0"
@@ -22,19 +51,42 @@ class Settings:
     ha_ws_url: str = "ws://supervisor/core/websocket"
     supervisor_token: str = ""
     ingress_allowed_peers: tuple[str, ...] = ("172.30.32.2",)
+    chat_enabled: bool = False
+    ollama_port: int = 11434
+    ollama_cloud_models: tuple[str, ...] = ()
+    ollama_cloud_key: str = field(default="", repr=False)
+    local_knowledge: LocalKnowledgeSettings | None = None
+    local_test_build: bool = False
+    canonical_build: bool = False
+    product_atlas_manifest_sha256: str = ''
+    product_run_catalog_sha256: str = ''
+    product_run_instance_id: str = ''
+    atlas_editorial_sha256: str = ''
+    atlas_editorial_transport: str = ''
+    ha_lab_inventory_sha256: str = ''
+    ha_lab_run_sha256: str = ''
+    ha_lab_audio_sha256: str = ''
 
     @classmethod
     def load(cls) -> "Settings":
         data_dir = Path(os.getenv("PILOTSUITE_DATA_DIR", "/data"))
         options_path = Path(os.getenv("PILOTSUITE_OPTIONS", "/data/options.json"))
         options = _read_options(options_path)
+        canonical = os.getenv('PILOTSUITE_CANONICAL_BUILD') == '1'
+        # A previous options file must not enable an unapproved source or fixture.
+        sources = {} if canonical else options
+        atlas_pin = sources.get('atlas_editorial_sha256', '')
+        atlas_transport = sources.get('atlas_editorial_transport', '')
+        inventory_pin = sources.get('ha_lab_inventory_sha256', '')
+        run_pin = sources.get('ha_lab_run_sha256', '')
+        audio_pin = sources.get('ha_lab_audio_sha256', '')
 
-        area_ids = options.get("golden_zone_area_ids", ["erdkeller"])
+        area_ids = options.get("golden_zone_area_ids", [])
         if not isinstance(area_ids, list):
-            area_ids = ["erdkeller"]
+            area_ids = []
         normalized_areas = tuple(
-            sorted({str(item).strip() for item in area_ids if str(item).strip()})
-        ) or ("erdkeller",)
+            sorted({item.strip() for item in area_ids if isinstance(item, str) and item.strip()})
+        )
 
         return cls(
             data_dir=data_dir,
@@ -53,6 +105,25 @@ class Settings:
                 "PILOTSUITE_HA_WS_URL", "ws://supervisor/core/websocket"
             ),
             supervisor_token=os.getenv("SUPERVISOR_TOKEN", ""),
+            chat_enabled=not canonical and os.getenv("PILOTSUITE_CHAT_ENABLED") == "1",
+            ollama_port=_bounded_int(os.getenv("PILOTSUITE_OLLAMA_PORT"), 11434, 1, 65535),
+            ollama_cloud_models=tuple(part.strip() for part in
+                os.getenv("PILOTSUITE_OLLAMA_CLOUD_MODELS", "").split(",")[:12] if part.strip()),
+            ollama_cloud_key=os.getenv("PILOTSUITE_OLLAMA_CLOUD_KEY", "").strip(),
+            local_knowledge=None if canonical else LocalKnowledgeSettings.load(),
+            local_test_build=not canonical and os.getenv('PILOTSUITE_LOCAL_TEST_BUILD') == '1',
+            canonical_build=canonical,
+            product_atlas_manifest_sha256=(options.get('product_atlas_manifest_sha256', '')
+                if canonical and isinstance(options.get('product_atlas_manifest_sha256', ''), str) else ''),
+            product_run_catalog_sha256=(options.get('product_run_catalog_sha256', '')
+                if canonical and isinstance(options.get('product_run_catalog_sha256', ''), str) else ''),
+            product_run_instance_id=(options.get('product_run_instance_id', '')
+                if canonical and isinstance(options.get('product_run_instance_id', ''), str) else ''),
+            atlas_editorial_sha256=atlas_pin if isinstance(atlas_pin, str) else 'invalid',
+            atlas_editorial_transport=atlas_transport if atlas_transport in ('', 'unix') else 'invalid',
+            ha_lab_inventory_sha256=inventory_pin if isinstance(inventory_pin, str) else 'invalid',
+            ha_lab_run_sha256=run_pin if isinstance(run_pin, str) else 'invalid',
+            ha_lab_audio_sha256=audio_pin if isinstance(audio_pin, str) else 'invalid',
         )
 
 

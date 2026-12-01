@@ -19,6 +19,7 @@ class OrganizationWorldMixin:
                     'registry_name':row.get('name'),'original_name':row.get('original_name'),
                     'platform':row.get('platform'),'unique_id':row.get('unique_id'),
                     'area_id':self._entity_area_id(row),'device_id':row.get('device_id'),
+                    'direct_area_id':row.get('area_id'),
                     'labels':list(row.get('labels') or []),
                     'device_labels':list(self._devices.get(row.get('device_id'),{}).get('labels') or []),
                     'disabled':row.get('disabled_by') is not None,
@@ -50,6 +51,7 @@ class OrganizationClientMixin:
 
     async def organization_set_name(self,entity_id,name):
         from .client import HomeAssistantError
+        self._require_write()
         if (not isinstance(entity_id,str) or len(entity_id)>255 or not ENTITY.fullmatch(entity_id)
                 or name is not None and (not isinstance(name,str) or len(name)>255
                 or any(ord(c)<32 for c in name))):

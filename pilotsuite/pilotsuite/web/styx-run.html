@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Styx · Lauf erklären</title>
+  <link rel="stylesheet" href="assets/styx-run.css">
+  <script type="module" src="assets/styx-run.mjs"></script>
+</head>
+<body>
+  <main>
+    <a href="belege">Zur Belegübersicht</a>
+    <h1>Styx · Lauf erklären</h1>
+    <p>Wähle einen Lauf aus dem Katalog. Styx liest denselben Beleg wie der Laufinspektor und steuert keine Geräte.</p>
+    <button id="load" type="button">Laufkatalog laden</button>
+    <form id="selection" hidden>
+      <label for="run">Lauf wählen</label>
+      <select id="run" required><option value="">Bitte wählen</option></select>
+      <button id="explain" type="submit" disabled>Lauf erklären</button>
+    </form>
+    <p><noscript>Für die lokale Laufwahl muss JavaScript verfügbar sein.</noscript></p>
+    <section id="result" aria-label="Ausgewählter Laufbeleg" aria-live="polite"></section>
+  </main>
+</body>
+</html>
