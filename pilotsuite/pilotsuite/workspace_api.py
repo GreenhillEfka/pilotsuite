@@ -45,6 +45,8 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
         source = source.replace(f'<script src="assets/{name}.js" defer></script>', '')
     if run_inspector:
         source = source.replace('</body>', '<script src="assets/organization.js" defer></script>\n  </body>')
+    if canonical_build:
+        source = source.replace('</body>', '<script src="assets/learning-entry.js" defer></script>\n  </body>')
     source = source.replace('</body>', '<script src="assets/workspace.js" defer></script>\n  </body>')
     # A new app image must never combine fresh markup with an older cached editor.
     return re.sub(r'((?:src|href)="assets/[^"?]+\.(?:js|css))"',

@@ -1,0 +1,142 @@
+"""Stock product app with an empty local store and a synthetic read-only HA registry."""
+
+import asyncio
+import json
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+import sys
+
+from unittest.mock import AsyncMock
+
+from aiohttp import ClientSession, web
+
+from pilotsuite.app import SERVICE_KEY, create_app
+from pilotsuite.core.settings import Settings
+from product_evidence_shell_fixture import start_site
+
+PREFIX = '/api/hassio_ingress/stock-entry-fixture'
+SNAPSHOT = {
+    'areas': [{'area_id': 'office', 'name': 'Laborbüro', 'labels': ['office_zone']},
+              {'area_id': 'store', 'name': 'Laborlager', 'labels': ['store_zone']},
+              {'area_id': 'conflict', 'name': 'Laborkonflikt', 'labels': ['store_zone_shared']},
+              {'area_id': 'conflict_other', 'name': 'Zweiter Konflikt', 'labels': ['store_zone_shared']},
+              {'area_id': 'office_annex', 'name': 'Labornebenraum', 'labels': ['office_zone']}],
+    'labels': [{'label_id': 'habitus_zone', 'name': 'Habitus Zone'},
+               {'label_id': 'office_zone', 'name': 'Bürozuordnung'},
+               {'label_id': 'store_zone', 'name': 'Lagerzuordnung'},
+               {'label_id': 'store_zone_shared', 'name': 'Geteilt'}],
+    'devices': [],
+    'entities': [
+        {'entity_id': 'binary_sensor.office_anchor', 'name': 'Laborbüro', 'area_id': 'office',
+         'platform': 'template', 'unique_id': 'office-anchor', 'labels': ['habitus_zone', 'office_zone']},
+        {'entity_id': 'automation.office_light', 'name': 'Laborlicht', 'platform': 'automation',
+         'unique_id': 'office-light', 'labels': ['office_zone']},
+        {'entity_id': 'light.tagged', 'name': 'Direkt markierte Leuchte', 'area_id': 'office',
+         'platform': 'demo', 'unique_id': 'tagged', 'labels': ['office_zone']},
+        {'entity_id': 'light.location_only', 'name': 'Nur im Bereich', 'area_id': 'office',
+         'platform': 'demo', 'unique_id': 'location-only', 'labels': []},
+        {'entity_id': 'binary_sensor.store_anchor', 'name': 'Laborlager', 'area_id': 'store',
+         'platform': 'template', 'unique_id': 'store-anchor', 'labels': ['habitus_zone', 'store_zone']},
+        {'entity_id': 'binary_sensor.conflict_anchor', 'name': 'Laborkonflikt', 'area_id': 'conflict',
+         'platform': 'template', 'unique_id': 'conflict-anchor', 'labels': ['habitus_zone', 'store_zone_shared']},
+        {'entity_id': 'binary_sensor.other_anchor', 'name': 'Zweiter Konflikt', 'area_id': 'conflict_other',
+         'platform': 'template', 'unique_id': 'other-anchor', 'labels': ['habitus_zone', 'store_zone_shared']},
+        {'entity_id': 'light.annex', 'name': 'Leuchte im Nebenraum', 'area_id': 'office_annex',
+         'platform': 'demo', 'unique_id': 'annex-only', 'labels': []},
+    ],
+    'states': [{'entity_id': 'binary_sensor.office_anchor', 'state': 'off',
+                'attributes': {'device_class': 'occupancy'}},
+               {'entity_id': 'automation.office_light', 'state': 'on', 'attributes': {}},
+               {'entity_id': 'light.tagged', 'state': 'off', 'attributes': {}},
+               {'entity_id': 'light.location_only', 'state': 'off', 'attributes': {}},
+               {'entity_id': 'binary_sensor.store_anchor', 'state': 'off', 'attributes': {'device_class': 'occupancy'}},
+               {'entity_id': 'binary_sensor.conflict_anchor', 'state': 'off', 'attributes': {'device_class': 'occupancy'}},
+               {'entity_id': 'binary_sensor.other_anchor', 'state': 'off', 'attributes': {'device_class': 'occupancy'}},
+               {'entity_id': 'light.annex', 'state': 'on', 'attributes': {}}],
+}
+# Two anchors claim the conflict label; the office label legitimately covers a second area.
+for entity, name, value, attrs in (
+    ('sensor.temperature', 'Labortemperatur', '21.5', {'device_class':'temperature','unit_of_measurement':'°C'}),
+    ('sensor.humidity', 'Laborfeuchte', 'unavailable', {'device_class':'humidity','unit_of_measurement':'%'}),
+    ('sensor.power', 'Laborleistung', '0', {'device_class':'power','unit_of_measurement':'W'}),
+    ('sensor.lux', 'Laborhelligkeit', '0', {'device_class':'illuminance','unit_of_measurement':'lx'}),
+    ('sensor.energy', 'Laborenergie', '112', {'device_class':'energy','unit_of_measurement':'kWh'}),
+    ('climate.office', 'Laborheizung', 'heat', {'temperature':20,'current_temperature':19,'temperature_unit':'°C'}),
+    ('media_player.office', 'Laborplayer', 'paused', {}),
+):
+    SNAPSHOT['entities'].append({'entity_id':entity, 'name':name, 'platform':'demo', 'unique_id':entity, 'labels':['office_zone']})
+    SNAPSHOT['states'].append({'entity_id':entity, 'state':value, 'attributes':attrs})
+
+
+async def serve(directory, phase):
+    import os
+
+    data = Path(directory)
+    os.environ.update(PILOTSUITE_CANONICAL_BUILD='1', PILOTSUITE_DATA_DIR=directory,
+                      PILOTSUITE_OPTIONS=str(data / 'options.json'),
+                      PILOTSUITE_HA_WS_URL='ws://127.0.0.1:1/core/websocket')
+    settings = replace(Settings.load(), ingress_allowed_peers=('127.0.0.1',))
+    assert settings.canonical_build and not settings.supervisor_token
+    assert not settings.golden_zone_area_ids and not settings.product_run_catalog_sha256
+    app = create_app(settings)
+    service = app[SERVICE_KEY]
+    snapshot = deepcopy(SNAPSHOT)
+    if phase == 'fraction':
+        next(row for row in snapshot['states'] if row['entity_id'] == 'sensor.lux')['state'] = '0.0001'
+    label = 'office_zone'
+    if phase == 'mismatch':
+        label = 'alternate_profile'
+        snapshot['labels'].append({'label_id': label, 'name': 'Anderes Profil'})
+        next(row for row in snapshot['entities'] if row['entity_id'] == 'binary_sensor.office_anchor')['labels'].append(label)
+    service.client.snapshot = AsyncMock(side_effect=lambda **_: deepcopy(snapshot))
+    app_runner, proxy = web.AppRunner(app), None
+    await app_runner.setup()
+    try:
+        assert await service.zones.list() == []
+        seeded_id = None
+        if phase in ('seeded', 'fraction', 'mismatch'):
+            anchor = 'binary_sensor.office_anchor'
+            lux = 'sensor.lux'
+            setup = {'schema':'pilotsuite-zone-structure-v1', 'label_id':label,
+                     'members':{anchor:{'identity':{'entity_id':anchor,'platform':'template','unique_id':'office-anchor'},
+                                        'roles':['Habitus Zone']}},
+                     'ha_links':{'illuminance_source':{'entity_id':lux,
+                                 'identity':{'entity_id':lux,'platform':'demo','unique_id':lux}}}}
+            seeded = await service.zones.save({'name':'Manuelles Laborprofil', 'area_ids':['office'],
+                'extra_entity_ids':['light.location_only'], 'enabled':False, 'profile':'observe'}, setup=setup)
+            seeded_id = seeded['zone_id']
+            await service.context.configure(seeded_id, seeded['revision'], {'temperature':['sensor.temperature']}, False)
+        expected = await service.zones.list()
+        expected_context = await service.context.get(seeded_id) if seeded_id else None
+        backend = await start_site(app_runner, '127.0.0.1')
+        async with ClientSession(auto_decompress=False, trust_env=False) as session:
+            async def forward(request):
+                if not request.raw_path.startswith(PREFIX + '/'):
+                    raise web.HTTPNotFound()
+                if request.method != 'GET':
+                    raise web.HTTPMethodNotAllowed(request.method, ['GET'])
+                async with session.get(f'http://127.0.0.1:{backend}' + request.raw_path[len(PREFIX):],
+                                       headers={'X-Ingress-Path': PREFIX}, allow_redirects=False) as response:
+                    headers = {k: v for k, v in response.headers.items()
+                               if k.lower() not in ('connection', 'transfer-encoding')}
+                    return web.Response(status=response.status, headers=headers, body=await response.read())
+
+            gateway = web.Application()
+            gateway.router.add_get('/{tail:.*}', forward, allow_head=False)
+            proxy = web.AppRunner(gateway)
+            await proxy.setup()
+            port = await start_site(proxy, '127.0.0.1')
+            print(json.dumps({'workspace': f'http://127.0.0.1:{port}{PREFIX}/'}), flush=True)
+            await asyncio.to_thread(sys.stdin.buffer.read)
+            assert await service.zones.list() == expected, 'Native reads must not create or alter local profiles'
+            if seeded_id:
+                assert await service.context.get(seeded_id) == expected_context, 'Native reads must preserve custom roles'
+    finally:
+        if proxy is not None:
+            await proxy.cleanup()
+        await app_runner.cleanup()
+
+
+if __name__ == '__main__':
+    asyncio.run(serve(sys.argv[1], sys.argv[2]))

@@ -20,6 +20,72 @@ def saved(n, *, uid=None, zone_id=None):
 
 
 class HabitusInventoryTest(unittest.TestCase):
+    def test_native_graph_refuses_high_fanout_without_discarding_zones(self):
+        shared_labels = []
+        areas = [dict(area_id='shared', labels=shared_labels)]
+        labels = []
+        catalog = []
+        for i in range(300):
+            label = f'zone_{i}'
+            labels.append(dict(label_id=label))
+            shared_labels.append(label)
+            areas.append(dict(area_id=f'a{i}', labels=[label]))
+            catalog.append(anchor(i, f'a{i}'))
+            catalog.append(dict(entity_id=f'automation.test_{i}', area_id='shared', in_registry=True))
+        data = project_inventory(catalog, areas, [], labels=labels, source_status='current',
+                                 source_at='fixture-time', current_states={})
+        self.assertEqual(data['total'], 300)
+        self.assertEqual(data.get('native_objects_status'), 'limit_exceeded')
+        self.assertEqual(data['native_objects'], [])
+
+    def test_stock_readings_allow_only_typed_values(self):
+        from pilotsuite.core.habitus_inventory import _current_reading
+        def read(domain, state, **attrs):
+            return _current_reading(dict(entity_id=f'{domain}.fixture', state=state,
+                                         last_updated='opaque timestamp', attributes=attrs), None)
+        self.assertEqual(read('sensor', '1234567890123456', device_class='opaque class',
+                              unit_of_measurement='opaque unit'), {})
+        self.assertEqual(read('input_number', '1234567890123456', unit_of_measurement='%'), {})
+        self.assertEqual(read('sensor', '1234567890123456', device_class='power', unit_of_measurement='W'), {})
+        self.assertEqual(read('sensor', '0', device_class='power', unit_of_measurement='W'),
+                         {'state':'0', 'device_class':'power', 'unit':'W'})
+        self.assertEqual(read('light', 'off', unit_of_measurement='opaque unit'), {'state':'off'})
+        self.assertEqual(read('sensor', 'unavailable', device_class='humidity', unit_of_measurement='%'),
+                         {'state':'unavailable', 'device_class':'humidity', 'unit':'%'})
+        for domain in ('cover', 'fan', 'input_number'):
+            for state in ('unknown', 'unavailable'):
+                self.assertEqual(read(domain, state, unit_of_measurement='opaque'), {'state': state})
+
+    def test_stock_projection_keeps_large_multi_area_inventory_and_typed_edges(self):
+        areas = [dict(area_id=f'a{i}', labels=[f'zone_{i // 5}']) for i in range(65)]
+        labels = [dict(label_id=f'zone_{i}', name=f'Testlabel {i}') for i in range(13)]
+        labels.append(dict(label_id='cross_context', name='Weiterer Kontext'))
+        catalog = [anchor(i, f'a{i * 5}', ['habitus_zone', f'zone_{i}', 'cross_context']) for i in range(13)]
+        states = {}
+        for i in range(5270):
+            eid = f'sensor.test_source_{i}'
+            zone = i % 13
+            catalog.append(dict(entity_id=eid, area_id=f'a{zone * 5 + 2}', direct_area_id=f'a{zone * 5 + 2}',
+                                labels=[f'zone_{zone}'] if i % 2 else [], device_labels=[f'zone_{zone}'],
+                                name='Synthetische Messquelle mit eindeutiger Zuordnung ' + str(i),
+                                platform='template', unique_id=eid, in_registry=True))
+            states[eid] = dict(entity_id=eid, state='0', last_updated='2026-01-02T03:04:05+00:00',
+                               attributes=dict(device_class='power', unit_of_measurement='W'))
+        data = project_inventory(catalog, areas, [], labels=labels, source_status='current',
+                                 source_at='fixture-time', current_states=states)
+        self.assertEqual(len(data['items']), 13)
+        self.assertTrue(all(len(item['covered_area_ids']) == 5 for item in data['items']))
+        inventories = [item['physical_inventory'] for item in data['items']]
+        self.assertTrue(all(item['status'] == 'current' for item in inventories))
+        sources = {entity['id']: entity for item in inventories for entity in item['entities']}
+        self.assertEqual(len(sources), 5283)
+        self.assertEqual({e['kind'] for e in sources['sensor.test_source_0']['relations']},
+                         {'area_location', 'inherited_label_context'})
+        self.assertNotIn('reading', sources['sensor.test_source_0'])
+        self.assertEqual({e['kind'] for e in sources['sensor.test_source_1']['relations']},
+                         {'area_location', 'inherited_label_context', 'native_membership'})
+        self.assertEqual(sources['sensor.test_source_1']['reading']['state'], '0')
+
     def test_single_oversize_device_is_rejected_before_bulk_json_allocation(self):
         ids = [f'label-{i}' for i in range(4000)]
         labels = [dict(label_id=key, name='L' * 1200) for key in ids]

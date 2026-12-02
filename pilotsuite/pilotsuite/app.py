@@ -164,6 +164,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.on_cleanup.append(_cleanup)
     app.router.add_get("/", _index, name="pilot-workspace")
     if resolved.canonical_build:
+        from .learning_entry_api import register_learning_entry
+        register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory)
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
                               pin=resolved.product_run_catalog_sha256,
                               read_authority=product_run_fixture_authority)
@@ -172,7 +174,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
         app.router.add_get('/belege', _product_evidence_page, allow_head=False)
         app.router.add_get('/styx', _product_styx_page, allow_head=False)
         app.router.add_get('/laufinspektor', _product_run_inspector_page, allow_head=False)
-        app.router.add_get('/assets/{name:styx-run[.](?:css|mjs)|product-run-inspector[.](?:css|js)}', _product_evidence_asset)
+        app.router.add_get('/assets/{name:styx-run[.](?:css|mjs)|product-run-inspector[.](?:css|js)|run-evidence-gap[.]mjs}', _product_evidence_asset)
         app.router.add_get('/api/v1/product-atlas', _product_atlas_summary, allow_head=False)
         app.router.add_post('/api/v1/product-atlas/detail', _product_atlas_detail)
     app.router.add_get("/assets/app.js", _javascript)
@@ -279,7 +281,7 @@ async def _habitus_guidance(request: web.Request) -> web.Response:
 async def _habitus_inventory(request: web.Request) -> web.Response:
     from datetime import UTC, datetime
     from aiohttp import ClientError
-    from .core.habitus_inventory import ANCHOR_LABEL, project_inventory
+    from .core.habitus_inventory import ANCHOR_LABEL, LIVE_INVENTORY_RESPONSE_BUDGET, project_inventory
     from .core.habitus_snapshot import SNAPSHOT_SOURCE, load_habitus_snapshot
     from .core.zone_structure import KEY
     from .ha.world import WorldModel
@@ -342,9 +344,19 @@ async def _habitus_inventory(request: web.Request) -> web.Response:
             if profile:
                 saved.append((zone, profile))
                 organization[zone['zone_id']] = context.get('organization', {}).get('assignments', {})
-    return web.json_response(project_inventory(catalog, snapshot['areas'], saved,
+    ha_config = snapshot.get('config')
+    units = ha_config.get('unit_system') if isinstance(ha_config, dict) else None
+    data = project_inventory(catalog, snapshot['areas'], saved,
         source_status='current', source_at=observed_at, organization=organization,
-        labels=snapshot['labels'], devices=snapshot['devices'], require_registered_saved_labels=True), headers=headers)
+        labels=snapshot['labels'], devices=snapshot['devices'], require_registered_saved_labels=True,
+        current_states={row['entity_id']: row for row in snapshot['states']} if settings.canonical_build else None,
+        temperature_unit=units.get('temperature') if isinstance(units, dict) else None)
+    if data['source_status'] == 'limit_exceeded':
+        return unavailable('limit_exceeded', 503)
+    response = web.json_response(data, headers=headers)
+    if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
+        return unavailable('limit_exceeded', 503)
+    return response
 
 
 async def _entity_catalog(request: web.Request) -> web.Response:
@@ -608,7 +620,10 @@ async def _product_evidence_page(request: web.Request) -> web.Response:
             query = escape(urlencode({'zone_id': zone_id, 'zone_revision': revision}), quote=True)
             rows.append(f'<li>{escape(zone["name"])}: <a href="laufinspektor?{query}">Laufinspektor</a> '
                         f'<a href="styx?{query}">Styx</a></li>')
-    slot = '<ul>' + ''.join(rows) + '</ul>' if rows else '<p>Keine gespeicherte Zone vorhanden.</p>'
+    slot = '<ul>' + ''.join(rows) + '</ul>' if rows else (
+        '<p>Keine gespeicherte Zone vorhanden. Die in Home Assistant erkannten Zonen bleiben in '
+        'PilotSuite lesbar. Ohne bestätigten Zonenkontext und Laufquelle gibt es keinen Laufbeleg.</p>')
+    slot += '<p><a href="laufinspektor">Laufinspektor öffnen</a> · <a href="styx">Styx öffnen</a></p>'
     markup = (WEB_DIR / 'product-evidence.html').read_text(encoding='utf-8')
     return web.Response(text=markup.replace('<!-- saved-zone-choices -->', slot, 1), content_type='text/html',
                         headers={'Cache-Control': 'no-store'})

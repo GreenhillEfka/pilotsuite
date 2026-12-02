@@ -1,4 +1,5 @@
 'use strict';
+import {describeRunGap} from './run-evidence-gap.mjs';
 (() => {
   const byId = id => document.getElementById(id);
   const load = byId('load-runs'), form = byId('run-selection');
@@ -24,7 +25,7 @@
   const requestOptions = {cache: 'no-store', credentials: 'same-origin', redirect: 'error'};
   const readJson = async (url, options) => {
     const response = await fetch(url, {...requestOptions, ...options});
-    return response.ok ? {body: await response.json()} : {code: response.status};
+    return {body: await response.json().catch(() => null), code: response.status, ok:response.ok};
   };
   const transport = {
     list: () => readJson(catalogUrl),
@@ -84,12 +85,9 @@
     showSelection();
     controls();
   }
-  function responseGap(code) {
-    if (code === 401 || code === 403) return 'Zugriff nicht bestätigt. Öffne PilotSuite über Home Assistant.';
-    if (code === 404) return 'Der gewählte Lauf wurde nicht gefunden.';
-    if (code === 409) return 'Die Auswahl ist nicht mehr gültig.';
-    if (code === 503) return 'Keine freigegebene Laufquelle verfügbar.';
-    return 'Die gewählte Anfrage konnte nicht bestätigt werden.';
+  function gapText(phase, code, body, options) {
+    const gap=describeRunGap(phase,code,body,options);
+    return `${gap.message} ${gap.limit}`;
   }
 
   load.addEventListener('click', async () => {
@@ -99,11 +97,9 @@
     resetChoices();
     status.textContent = 'Laufkatalog wird gelesen …';
     try {
-      const {body, code} = await transport.list();
-      if (code === 409) return sayGap('Die Zonenrevision ist nicht mehr gültig. Öffne den Laufinspektor erneut aus der Habituszone.');
-      if (code) return sayGap(responseGap(code));
-      if (body?.source_status !== 'verified') return sayGap('Keine freigegebene Laufquelle verfügbar.');
-      if (!Array.isArray(body?.runs) || body.runs.length > 200) return sayGap('Laufkatalog nicht lesbar.');
+      const {body, code, ok} = await transport.list();
+      if (!ok || body?.source_status !== 'verified' || !Array.isArray(body.runs) || body.runs.length > 200)
+        return sayGap(gapText('catalog',code,body));
       const seen = new Map();
       const key = run => JSON.stringify(selectionKeys.map(field => run[field]));
       for (const run of body.runs.filter(validRun)) {
@@ -111,14 +107,14 @@
         seen.set(id, seen.has(id) ? null : run);
       }
       choices = [...seen.values()].filter(Boolean);
-      if (!choices.length) return sayGap('Kein eindeutiger Lauf für diese Zone, Regel und Revision verfügbar.');
+      if (!choices.length) return sayGap(gapText('catalog',code,body,{noEligibleRuns:true}));
       picker.append(...choices.map((run, i) => new Option(
         `${run.run_id} · Rev. ${run.revision} · ${run.source} · ${toUTC(run.observed_at)} · ${run.automation_id}`, String(i))));
       picker.value = '';
       form.hidden = false;
       status.textContent = 'Wähle bewusst einen Lauf und bestätige mit „Gewählten Lauf belegen“.';
     } catch {
-      sayGap('Laufkatalog derzeit nicht lesbar.');
+      sayGap(gapText('catalog',null,null));
     } finally {
       pending = false;
       controls();
@@ -138,7 +134,7 @@
     const proof = payload?.evidence_view;
     if (proof?.status !== 'verified' || proof.reason !== null || !selectionKeys.every(field => proof.run?.[field] === choice[field]) ||
         proof.run.observed_at !== choice.observed_at) {
-      return sayGap('Der gewählte Lauf ist für diesen Kontext nicht bestätigt. Kein Ersatzlauf wird angezeigt.');
+      return sayGap(gapText('resolve',200,payload));
     }
     const provenance = proof.provenance;
     if (provenance?.source !== choice.source || provenance?.revision !== choice.revision ||
@@ -146,7 +142,7 @@
         !Array.isArray(proof.evidence) || !proof.evidence.length ||
         !proof.evidence.every(row => nonempty(row?.ref) && instant(row.observed_at) && nonempty(row.text)) ||
         new Set(proof.evidence.map(row => row.ref)).size !== proof.evidence.length) {
-      return sayGap('Herkunft oder zitierbarer Beleg sind für diesen Lauf nicht bestätigt.');
+      return sayGap(gapText('resolve',200,null));
     }
     status.textContent = 'Zitierbarer Quellenbeleg für die Auswahl gefunden.';
     result.append(element('h2', choice.source === 'synthetic_local'
@@ -182,12 +178,12 @@
     clearResult();
     status.textContent = 'Der gewählte Lauf wird geprüft …';
     try {
-      const {body, code} = await transport.read(choice);
+      const {body, code, ok} = await transport.read(choice);
       if (ticket !== generation) return;
-      if (code) failRead(responseGap(code));
+      if (!ok) failRead(gapText('resolve',code,body));
       else render(body, choice);
     } catch {
-      if (ticket === generation) failRead('Der ausgewählte Lauf konnte nicht gelesen werden.');
+      if (ticket === generation) failRead(gapText('resolve',null,null));
     } finally {
       pending = false;
       controls();

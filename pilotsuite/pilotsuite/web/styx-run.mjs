@@ -1,4 +1,5 @@
 // Styx is a read-only consumer of the same product wire as the run inspector.
+import {renderRunGap} from './run-evidence-gap.mjs';
 const present = value => typeof value === 'string' && value.trim().length > 0;
 const pin = ({run_id, source, revision}) => ({run_id, source, revision});
 const samePin = (a, b) => a && Object.keys(pin(b)).every(key => a[key] === b[key]);
@@ -43,14 +44,6 @@ export function verifiedReceipt(result, selected) {
   return result;
 }
 
-const messages = {
-  source_disabled: 'Die Laufquelle ist nicht für das Produkt freigegeben.',
-  source_unavailable: 'Die Laufquelle ist derzeit nicht verfügbar.',
-  source_invalid: 'Die Laufquelle konnte nicht verifiziert werden.',
-  run_not_found: 'Der gewählte Lauf ist nicht belegt.',
-  selection_stale: 'Die Auswahl ist nicht mehr gültig. Bitte Laufkatalog neu laden.',
-  evidence_unavailable: 'Für den gewählten Lauf fehlt ein zitierbarer Beleg.',
-};
 
 function mount() {
   const context = contextFor(new URL(location.href));
@@ -111,8 +104,7 @@ function mount() {
       if (request !== generation) return;
       runs = response.ok ? catalogRuns(body, context.automation) : [];
       if (!runs.length) {
-        gap(body.source_status === 'verified' && response.ok ? 'Für diese Auswahl sind keine Läufe belegt.'
-          : messages[`source_${body.source_status}`] || 'Die Laufquelle konnte nicht gelesen werden.');
+        renderRunGap(live,'catalog',response.status,body,{noEligibleRuns:true});
         return;
       }
       for (const [index, row] of runs.entries()) {
@@ -124,7 +116,7 @@ function mount() {
       live.textContent = 'Bitte einen Lauf auswählen.';
       if (document.activeElement === load) picker.focus();
     } catch {
-      if (request === generation) gap('Die Laufquelle konnte nicht gelesen werden.');
+      if (request === generation) renderRunGap(live,'catalog',null,null);
     }
   });
   picker.addEventListener('change', () => {
@@ -149,12 +141,12 @@ function mount() {
       if (receipt) render(receipt);
       else {
         if (!response.ok) clearCatalog();
-        gap(messages[body.evidence_view?.reason] || 'Für diese Auswahl liegt kein eindeutig referenzierter Laufbeleg vor.');
+        renderRunGap(live,'resolve',response.status,body);
       }
     } catch {
       if (request === generation) {
         clearCatalog();
-        gap('Der Laufbeleg konnte nicht gelesen werden.');
+        renderRunGap(live,'resolve',null,null);
       }
     } finally {
       if (request === generation) submit.removeAttribute('aria-disabled');

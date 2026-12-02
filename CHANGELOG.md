@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-alpha.95] - 2026-12-02
+
+- Eindeutig zugeordnete HA-Habituszonen erscheinen ohne separaten Import; vorhandene PilotSuite-Profile bleiben unverändert. Mehrbereichszuordnungen und Konflikte werden getrennt dargestellt.
+- Die Zonenübersicht zeigt nur belegte Zustände und Messwerte. Null, Aus und Offline bleiben unterscheidbar. Übergrößen liefern keinen irreführenden Teilbestand.
+- Styx und Laufinspektor sind sichtbar erreichbar. Bestehende Grenzen für Laufdaten, Lernfreigaben, Atlas und Gerätesteuerung bleiben unverändert.
+- Die Lichtansicht zeigt belegte Helligkeit in Lux einschließlich 0 lx. Ohne passende Prozentquelle oder vollständige Gruppentopologie gibt es keinen Prozentwert bzw. keine exakte Lichtzahl.
+- Eindeutig gebundene Zonen bieten einen rein lesenden Lernstatus. Styx und Laufinspektor erklären fehlende Laufbelege einheitlich; kein Lernen, Atlas-Zugang oder Gerätebefehl wird dabei aktiviert.
+
 ## [0.1.0-alpha.93] - 2026-12-01
 
 - „Belege und Wissen“ bündelt Laufinspektor, Styx und die lokale Atlas-Ansicht im vorhandenen Home-Assistant-Ingress. Laufinspektor und Styx zeigen im ausgelieferten Profil eine Beleglücke: Es fehlt ein autorisierter Laufkatalog mit verifizierter Core-Identität und aktueller Registry. Keine Recorder- oder Beispieldaten als Ersatz.
