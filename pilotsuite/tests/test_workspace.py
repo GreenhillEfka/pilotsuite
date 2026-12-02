@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from dataclasses import replace
+from unittest.mock import AsyncMock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from pilotsuite.app import create_app, SERVICE_KEY
 from pilotsuite import VERSION
@@ -42,6 +43,28 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         service = self.app[SERVICE_KEY]
         service.settings = replace(service.settings, ingress_allowed_peers=('172.30.32.2',))
         self.assertEqual((await self.client.get(path, headers={'X-Forwarded-For':'172.30.32.2'})).status, 403)
+
+    async def test_habitus_endpoint_rejects_repeated_area_label_projection(self):
+        service = self.app[SERVICE_KEY]
+        service.settings = replace(service.settings, canonical_build=True)
+        label_ids = [f'zone_{i}' for i in range(300)]
+        ids = [f'binary_sensor.anchor_{i}' for i in range(300)]
+        snapshot = {
+            'areas': [{'area_id':'shared', 'labels':label_ids}], 'devices':[],
+            'entities': [{'entity_id':eid, 'area_id':'shared', 'platform':'template', 'unique_id':eid,
+                          'labels':['habitus_zone', label_id]} for eid, label_id in zip(ids, label_ids)],
+            'states': [{'entity_id':eid, 'state':'off', 'attributes':{'device_class':'occupancy'}} for eid in ids],
+            'labels': [{'label_id':'habitus_zone'}] + [{'label_id':label_id, 'description':'a' * 240}
+                                                      for label_id in label_ids],
+        }
+        with patch.object(service.client, 'snapshot', AsyncMock(return_value=snapshot)):
+            response = await self.client.get('/api/v1/habitus-inventory')
+            self.assertLess(len(await response.read()), 4096)
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            result = await response.json()
+            self.assertEqual((result['source_status'], result['total'], result['items']), ('limit_exceeded', None, []))
+        self.assertEqual(await service.zones.list(), [])
 
     async def test_workspace_does_not_add_configuration_endpoints_or_weaken_ingress(self):
         service=self.app[SERVICE_KEY]

@@ -65,6 +65,8 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 | `GET` | `/api/v1/selections/{area_id}` | Read an entity-selection inventory. The parameter is the historical selection scope and is normally a zone ID. |
 | `PATCH` | `/api/v1/selections/{area_id}` | Save explicit entity decisions with revision checking. |
 | `GET` | `/api/v1/zones/{zone_id}/context` | Read roles, learning configuration, evidence summaries, patterns and drafts. |
+| `GET` | `/api/v1/zones/{zone_id}/learning-entry` | Stock Ingress: read learning status for the exact saved zone, anchor ID and revision only after fresh, unique HA registry binding. No bootstrap, evidence maintenance or opt-in. |
+| `POST` | `/api/v1/zones/{zone_id}/learning-entry` | Reserved for isolated consent tests. Stock rejects this operation; the integrated entry is read-only. |
 | `GET` | `/api/v1/zones/{zone_id}/daily-brief` | Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call. |
 | `GET` | `/api/v1/zones/{zone_id}/observation-draft` | Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding. |
 | `PUT` | `/api/v1/zones/{zone_id}/observation-draft` | Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409. |

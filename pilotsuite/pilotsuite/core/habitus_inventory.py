@@ -1,16 +1,43 @@
 """Read-only reconciliation of HA's explicit zone anchors with saved PilotSuite roles."""
 from collections import Counter, defaultdict
+from math import isfinite
+import re
 
 from .organization import ROLES, same_identity
 from .zone_structure import HA_LINK_DOMAINS
+from .zone_light_tile import MetricBinding, MetricReading, project_light_tile
 
 ANCHOR_LABEL = 'habitus_zone'
 ANCHOR_ROLE = 'Habitus Zone'
 NATIVE_TYPES = frozenset(('automation', 'scene', 'script'))
 PHYSICAL_INVENTORY_BUDGET = 2 * 1024 * 1024
+STOCK_PHYSICAL_INVENTORY_BUDGET = 6 * 1024 * 1024
+NATIVE_OBJECT_BUDGET = 2 * 1024 * 1024
+AREA_LABEL_BUDGET = 512 * 1024
+LIVE_INVENTORY_RESPONSE_BUDGET = 10 * 1024 * 1024
+SENSOR_READINGS = {
+    'temperature': (('°C', '°F'), -300, 1000),
+    'humidity': (('%',), 0, 100),
+    'illuminance': (('lx',), 0, 1_000_000),
+    'power': (('W',), -10_000_000, 10_000_000),
+}
+DOMAIN_STATES = {
+    'binary_sensor': ('on', 'off'), 'light': ('on', 'off'), 'switch': ('on', 'off'),
+    'input_boolean': ('on', 'off'),
+    'media_player': ('on', 'off', 'playing', 'paused', 'idle', 'standby', 'buffering'),
+    'climate': ('off', 'heat', 'cool', 'heat_cool', 'dry', 'fan_only', 'auto'),
+}
 
 
 class _PhysicalInventoryLimit(Exception):
+    pass
+
+
+class _NativeObjectLimit(Exception):
+    pass
+
+
+class _AreaLabelLimit(Exception):
     pass
 
 
@@ -26,6 +53,8 @@ def _physical_json_size(value):
         # The only sequence here is an empty list. List items are budgeted separately.
         return 2 + sum(_physical_json_size(key) + 2 + _physical_json_size(part)
                        for key, part in value.items()) + max(0, len(value) - 1) * 2
+    if type(value) in (float, int):
+        return len(str(value))
     return 2 if value == [] else 5  # [] / null / true / false
 
 
@@ -51,9 +80,19 @@ def _object_type(entity_id):
     return 'entity'
 
 
-def _native_inventory(catalog, areas, items, labels, identities):
+def _native_inventory(catalog, areas, items, labels, identities, *, stock_zones=False):
     known = {row['label_id']: row for row in labels}
     area_tags = {aid: sorted(set(area.get('labels', ())) - {ANCHOR_LABEL}) for aid, area in areas.items()}
+    # Charge multiplicity before constructing tag claims or copying labels per anchor.
+    remaining_area_labels = AREA_LABEL_BUDGET
+    for area_id, copies in Counter(item['area_id'] for item in items).items():
+        for tag in area_tags.get(area_id, ()):
+            label = known.get(tag, {})
+            upper_bound = {'label_id': tag, 'name': text_or_none(label.get('name')) or tag, 'status': 'unresolved',
+                           'source': 'ha_area_registry', 'description': text_or_none(label.get('description'))}
+            remaining_area_labels -= copies * (_physical_json_size(upper_bound) + 2)
+            if remaining_area_labels < 0:
+                raise _AreaLabelLimit
     area_claims = Counter(tag for tags in area_tags.values() for tag in tags)
     claims, locations = defaultdict(list), defaultdict(list)
     tagged_anchors = defaultdict(set)
@@ -70,6 +109,33 @@ def _native_inventory(catalog, areas, items, labels, identities):
         for tag in tags:
             claims[tag].append(item)
 
+    direct_claims = defaultdict(list)
+    direct_labels = defaultdict(set)
+    if stock_zones:
+        # A zone label can legitimately cover several native areas. Only a marked
+        # anchor with the same direct label as its own area can claim that label.
+        for tag, owners in claims.items():
+            for item in owners:
+                anchor = item['anchor_id']
+                if tag in known and anchor in tagged_anchors[tag]:
+                    direct_claims[tag].append(item)
+                    direct_labels[anchor].add(tag)
+        areas_for = defaultdict(list)
+        for area_id, tags in area_tags.items():
+            for tag in tags:
+                areas_for[tag].append(area_id)
+        for item in items:
+            anchor = item['anchor_id']
+            candidates = direct_labels[anchor]
+            cover = set()
+            if item['native_anchor_valid'] and len(candidates) == 1:
+                tag = next(iter(candidates))
+                if len(direct_claims[tag]) == 1 and tagged_anchors[tag] == {anchor}:
+                    cover.update(areas_for[tag])
+            item['covered_area_ids'] = sorted(cover)
+            for area_id in cover - {item['area_id']}:
+                locations[area_id].append(item)
+
     def describe(tag):
         label = known.get(tag)
         owners = claims.get(tag, ())
@@ -77,17 +143,40 @@ def _native_inventory(catalog, areas, items, labels, identities):
         status = ('missing' if label is None else 'other' if not owners else
                   'ambiguous' if area_claims[tag] != 1 or len(owners) != 1 or not owners[0]['native_anchor_valid']
                   else 'confirmed')
-        return {'label_id': tag, 'name': (label or {}).get('name') or tag, 'status': status}
+        if stock_zones and label is not None:
+            matched = direct_claims[tag]
+            status = ('other' if not matched else 'confirmed' if len(matched) == 1
+                      and matched[0]['covered_area_ids'] and tagged_anchors[tag] == {matched[0]['anchor_id']}
+                      else 'ambiguous')
+        return {'label_id': tag, 'name': text_or_none((label or {}).get('name')) or tag, 'status': status}
 
     for item in items:
-        item['area_labels'] = [dict(describe(tag), source='ha_area_registry',
-                                    description=known.get(tag, {}).get('description'))
-                               for tag in area_tags.get(item['area_id'], ())]
+        item['area_labels'] = []
+        for tag in area_tags.get(item['area_id'], ()):
+            described = describe(tag)
+            if stock_zones and described['status'] == 'confirmed' and item is not direct_claims[tag][0]:
+                described['status'] = 'other'
+            item['area_labels'].append(dict(described, source='ha_area_registry',
+                                            description=text_or_none(known.get(tag, {}).get('description'))))
 
-    def tagged_links(tags, kind, source):
-        return [{'anchor_id': claims[tag['label_id']][0]['anchor_id'], 'kind': kind,
-                 'source': source, 'label_id': tag['label_id']}
-                for tag in tags if tag['status'] == 'confirmed']
+    remaining = NATIVE_OBJECT_BUDGET
+
+    def charge(node):
+        nonlocal remaining
+        remaining -= _physical_json_size(node) + 2
+        if remaining < 0:
+            raise _NativeObjectLimit
+
+    def tagged_links(tags, kind, source, links):
+        lookup = direct_claims if stock_zones else claims
+        for tag in tags:
+            if tag['status'] == 'confirmed':
+                add_link(links, anchor_id=lookup[tag['label_id']][0]['anchor_id'], kind=kind,
+                         source=source, label_id=tag['label_id'])
+
+    def add_link(links, **edge):
+        charge(edge)
+        links.append(edge)
 
     result = []
     for row in sorted(catalog, key=lambda r: r['entity_id']):
@@ -95,8 +184,12 @@ def _native_inventory(catalog, areas, items, labels, identities):
         kind = _object_type(eid)
         if kind not in NATIVE_TYPES:
             continue
-        explicit = [describe(tag) for tag in sorted(set(row.get('labels', ())))]
-        inherited = [describe(tag) for tag in sorted(set(row.get('device_labels', ())))]
+        explicit, inherited, links = [], [], []
+        for source_key, target in (('labels', explicit), ('device_labels', inherited)):
+            for tag in sorted(set(row.get(source_key, ()))):
+                described = describe(tag)
+                charge(dict(described, status='unresolved'))  # includes later status replacement
+                target.append(described)
         key = _identity_key(row)
         identity_gap = ('registry_missing' if not row.get('in_registry') else
                         'identity_missing' if explicit and key is None else
@@ -105,7 +198,7 @@ def _native_inventory(catalog, areas, items, labels, identities):
             for tag in explicit:
                 if tag['status'] == 'confirmed':
                     tag['status'] = 'unresolved'
-        links = tagged_links(explicit, 'native_membership', 'ha_entity_registry')
+        tagged_links(explicit, 'native_membership', 'ha_entity_registry', links)
         status = (identity_gap or ('member' if links else
                   'ambiguous' if any(tag['status'] in ('missing', 'ambiguous') for tag in explicit) else 'unassigned'))
         if identity_gap is None:
@@ -117,22 +210,24 @@ def _native_inventory(catalog, areas, items, labels, identities):
                     # A repeated area label can still be inspected from its one marked anchor.
                     # This is a navigation context, never a membership or run binding.
                     if owner['native_anchor_valid'] and tagged_anchors[label_id] == {owner['anchor_id']}:
-                        links.append({'anchor_id': owner['anchor_id'], 'kind': 'unresolved_label_context',
-                                      'source': 'ha_entity_registry', 'label_id': label_id})
-        links.extend(tagged_links(inherited, 'device_label_inheritance', 'ha_device_registry'))
+                        add_link(links, anchor_id=owner['anchor_id'], kind='unresolved_label_context',
+                                 source='ha_entity_registry', label_id=label_id)
+        tagged_links(inherited, 'device_label_inheritance', 'ha_device_registry', links)
         area_id = row.get('area_id')
         inherited_area = bool(area_id and row.get('device_id') and not row.get('direct_area_id'))
-        links.extend({'anchor_id': item['anchor_id'], 'kind': 'area_location',
-                      'source': 'ha_device_registry' if inherited_area else 'ha_entity_registry',
-                      'area_id': area_id} for item in locations.get(area_id, ()))
-        result.append({'entity_id': eid, 'name': row.get('name') or eid, 'object_type': kind,
-                       'status': status, 'disabled': bool(row.get('disabled')), 'area_id': area_id,
-                       'area_name': areas.get(area_id, {}).get('name'), 'area_inherited': inherited_area,
-                       'entity_labels': explicit, 'device_labels': inherited, 'zone_links': links})
+        for item in locations.get(area_id, ()):
+            add_link(links, anchor_id=item['anchor_id'], kind='area_location', area_id=area_id,
+                     source='ha_device_registry' if inherited_area else 'ha_entity_registry')
+        projected = {'entity_id': eid, 'name': row.get('name') or eid, 'object_type': kind,
+                     'status': status, 'disabled': bool(row.get('disabled')), 'area_id': area_id,
+                     'area_name': areas.get(area_id, {}).get('name'), 'area_inherited': inherited_area}
+        charge(dict(projected, entity_labels=[], device_labels=[], zone_links=[]))
+        result.append(dict(projected, entity_labels=explicit, device_labels=inherited, zone_links=links))
     return result
 
 
-def _attach_physical_inventory(items, catalog, devices, known_labels):
+def _attach_physical_inventory(items, catalog, devices, known_labels, *, states=None,
+                               identities=None, temperature_unit=None):
     by_area, by_label = defaultdict(list), defaultdict(list)
     area_label_owners = Counter(tag['label_id'] for item in items for tag in item['area_labels'])
     anchors_by_label = defaultdict(set)
@@ -142,8 +237,8 @@ def _attach_physical_inventory(items, catalog, devices, known_labels):
                 anchors_by_label[tag].add(row['entity_id'])
     for item in items:
         item['physical_inventory'] = {'status': 'current', 'devices': [], 'entities': []}
-        if item['area_id']:
-            by_area[item['area_id']].append(item['anchor_id'])
+        for area_id in sorted(set(item.get('covered_area_ids', ())) | ({item['area_id']} if item['area_id'] else set())):
+            by_area[area_id].append(item['anchor_id'])
         for tag in item['area_labels']:
             label_id = tag['label_id']
             if (tag['status'] == 'confirmed' or (tag['status'] == 'ambiguous'
@@ -151,7 +246,10 @@ def _attach_physical_inventory(items, catalog, devices, known_labels):
                     and anchors_by_label[label_id] == {item['anchor_id']})):
                 by_label[label_id].append(item['anchor_id'])
     inventories = {item['anchor_id']: item['physical_inventory'] for item in items}
-    remaining = PHYSICAL_INVENTORY_BUDGET
+    confirmed = {item['anchor_id']: {tag['label_id'] for tag in item['area_labels']
+                                    if tag['status'] == 'confirmed'} for item in items}
+    # Stock covers non-anchor areas too; retain a hard aggregate byte bound.
+    remaining = STOCK_PHYSICAL_INVENTORY_BUDGET if states is not None else PHYSICAL_INVENTORY_BUDGET
 
     def attach(row, *, is_device):
         nonlocal remaining
@@ -197,6 +295,14 @@ def _attach_physical_inventory(items, catalog, devices, known_labels):
                 raise _PhysicalInventoryLimit
             relations[anchor_id].append(edge)
 
+        def direct_kind(anchor_id, label_id):
+            key = None if is_device else _identity_key(row)
+            if states is not None and label_id in confirmed[anchor_id]:
+                if is_device or (key is not None and identities is not None and identities[key] == 1 and not common['disabled']):
+                    return 'native_membership'
+                return 'unresolved_label_context'
+            return 'label_context'
+
         for anchor_id in by_area.get(area_id, ()):
             add(anchor_id, {'kind': 'area_location',
                             'source': 'ha_device_registry' if inherited_location else source})
@@ -205,9 +311,16 @@ def _attach_physical_inventory(items, catalog, devices, known_labels):
                 ('inherited_label_context', inherited, 'ha_device_registry')):
             for label_id in sorted(set(labels)):
                 for anchor_id in by_label.get(label_id, ()):
-                    add(anchor_id, {'kind': kind, 'source': registry, 'label_id': label_id})
+                    add(anchor_id, {'kind': direct_kind(anchor_id, label_id) if kind == 'label_context' else kind,
+                                    'source': registry, 'label_id': label_id})
         for anchor_id, edges in relations.items():
-            inventories[anchor_id]['devices' if is_device else 'entities'].append(dict(common, relations=edges))
+            projected: dict[str, object] = dict(common, relations=edges)
+            if states is not None and not is_device and any(e['kind'] == 'native_membership' for e in edges):
+                projected['reading'] = _current_reading(states.get(ident), temperature_unit)
+                remaining -= _physical_json_size(projected['reading']) + len('reading') + 4
+                if remaining < 0:
+                    raise _PhysicalInventoryLimit
+            inventories[anchor_id]['devices' if is_device else 'entities'].append(projected)
 
     for row in sorted(devices, key=lambda row: row['id']):
         attach(row, is_device=True)
@@ -216,11 +329,43 @@ def _attach_physical_inventory(items, catalog, devices, known_labels):
             attach(row, is_device=False)
 
 
+def _current_reading(record, temperature_unit):
+    row = record or {}
+    attrs = row.get('attributes', {})
+    domain = row.get('entity_id', '').partition('.')[0]
+    reading = {}
+    state = row.get('state')
+    absent = ('unknown', 'unavailable')
+    if domain == 'sensor':
+        kind, unit = attrs.get('device_class'), attrs.get('unit_of_measurement')
+        contract = SENSOR_READINGS.get(kind) if isinstance(kind, str) else None
+        if contract is None or unit not in contract[0]:
+            return {'state': state} if state in absent else {}
+        _, low, high = contract
+        numeric = (isinstance(state, str) and re.fullmatch(r'[+-]?\d{1,8}(?:\.\d{1,6})?', state, re.ASCII)
+                   and low <= float(state) <= high)
+        return {'state': state, 'device_class': kind, 'unit': unit} if numeric or state in absent else {}
+    if state in absent:
+        return {'state': state}
+    if state not in DOMAIN_STATES.get(domain, ()):
+        return {}
+    reading['state'] = state
+    unit = attrs.get('temperature_unit', temperature_unit)
+    if domain == 'climate' and unit in ('°C', '°F'):
+        reading['temperature_unit'] = unit
+        for key in ('temperature', 'current_temperature'):
+            value = attrs.get(key)
+            if type(value) in (float, int) and -300 <= value <= 1000 and isfinite(value):
+                reading[key] = value
+    return reading
+
+
 def text_or_none(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
 def project_inventory(catalog, areas, saved, *, source_status, source_at, organization=None,
+                      current_states=None, temperature_unit=None,
                       labels=(), devices=(), require_registered_saved_labels=False):
     result = {'source': 'home_assistant_entity_registry:habitus_zone', 'source_status': source_status,
               'observed_at': source_at, 'total': None, 'counts': None, 'items': [], 'native_objects': []}
@@ -270,6 +415,7 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
     claims = Counter(label for eid in anchor_ids for label in
                      {label for r in by_id[eid] for label in r.get('labels', ()) if label in profiles})
     counts = dict.fromkeys(('bound', 'open', 'ambiguous', 'unreadable'), 0)
+    saved_labels_by_anchor = {}
     for eid in sorted(anchor_ids):
         row = by_id[eid][0]
         key = _identity_key(row)
@@ -298,6 +444,7 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                 status, reason = 'unreadable', 'saved_anchor_identity_mismatch'
             else:
                 status, reason = 'bound', 'saved_label_and_anchor_confirmed'
+                saved_labels_by_anchor[eid] = profile['label_id']
                 item.update(zone_id=zone['zone_id'], revision=zone['revision'], name=zone['name'])
                 item['edges'].append(edge('confirmed_role', ANCHOR_ROLE, eid))
                 gaps = 0
@@ -338,12 +485,41 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
         item['native_anchor_valid'] = reason not in ('invalid_anchor_role_or_identity', 'duplicate_registry_identity')
         counts[status] += 1
         result['items'].append(item)
-    result.update(total=len(anchor_ids), counts=counts,
-                  native_objects=_native_inventory(catalog, areas, result['items'], labels, identities))
+    result.update(total=len(anchor_ids), counts=counts)
+    try:
+        result['native_objects'] = _native_inventory(catalog, areas, result['items'], labels, identities,
+                                                     stock_zones=current_states is not None)
+    except _AreaLabelLimit:
+        return dict(result, source_status='limit_exceeded', total=None, counts=None, items=[])
+    except _NativeObjectLimit:
+        result['native_objects_status'] = 'limit_exceeded'
+    if current_states is not None:
+        result['native_readings'] = True
     try:
         _attach_physical_inventory(result['items'], catalog, devices,
-                                   {row['label_id']: text_or_none(row.get('name')) or row['label_id'] for row in labels})
+                                   {row['label_id']: text_or_none(row.get('name')) or row['label_id'] for row in labels},
+                                   states=current_states, identities=identities, temperature_unit=temperature_unit)
     except _PhysicalInventoryLimit:
         for item in result['items']:
             item['physical_inventory'] = {'status': 'limit_exceeded', 'devices': [], 'entities': []}
+    if current_states is not None:
+        for item in result['items']:
+            if not item.get('covered_area_ids') or item['physical_inventory']['status'] != 'current':
+                continue
+            native = {row['id']: row['reading'] for row in item['physical_inventory']['entities'] if 'reading' in row}
+            saved_label = saved_labels_by_anchor.get(item['anchor_id'])
+            confirmed_labels = {tag['label_id'] for tag in item['area_labels'] if tag['status'] == 'confirmed'}
+            targets = [edge['target'] for edge in item['edges'] if edge['kind'] == 'configured_reference'
+                       and edge['role'] == 'illuminance_source' and edge['target'] in native
+                       and saved_label in confirmed_labels]
+            if not targets and not any(eid.startswith('light.') for eid in native):
+                continue
+            zone = item['anchor_id']
+            # The physical projection requires direct membership and a unique stable
+            # identity; the configured edge proves the same entity's saved role.
+            valid = [eid for eid in targets if native[eid].get('device_class') == 'illuminance']
+            item['light_tile'] = project_light_tile(zone,
+                bindings=[MetricBinding('illuminance', zone, eid) for eid in valid],
+                readings=[MetricReading(zone, eid, 'sensor', native[eid].get('unit'), native[eid].get('state'))
+                          for eid in valid])
     return result

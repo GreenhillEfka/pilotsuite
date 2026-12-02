@@ -1,0 +1,2 @@
+# Keep the historical operator receipt available to repository CI, but do not redistribute it in source archives.
+/docs/RELEASE_STATE.json export-ignore

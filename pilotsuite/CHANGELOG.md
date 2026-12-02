@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.0-alpha.95] - 2026-12-02
+
+- Automatische, lesende Ansicht eindeutig zugeordneter HA-Habituszonen mit begrenzten Zustandsdaten und sichtbaren Beleg-Einstiegen. Keine Doppelanlage, keine Änderung bestehender Profile oder HA-Konfiguration.
+- Lichtansicht mit bestätigter Lux-Quelle, expliziter Status zu nicht belegter Lichtzahl, Lernstatus ohne Freigabeschalter und gemeinsame Meldung fehlender Laufbelege.
+
 ## [0.1.0-alpha.93] - 2026-12-01
 
 - Gemeinsamer Ingress-Einstieg für Laufinspektor, Styx und die lokale Wissensatlas-Ansicht. Kein Laufbeleg ohne autorisierte Bindung an HA-Instanz und Registry; kein Ersatz durch Recorder- oder Labordaten.
