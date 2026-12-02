@@ -172,6 +172,41 @@ def label_members(label_id, labels, catalog):
             'control_enabled': False, 'learning_changed': False}
 
 
+def candidate_rows(catalog, area_ids, entity_ids, label_id=None):
+    """Use direct/inherited areas from the shared catalog and explicit IDs."""
+    areas, extras = set(area_ids), set(entity_ids)
+    return (row for row in catalog
+            if (row['area_id'] in areas or row['entity_id'] in extras)
+            and (label_id is None or label_id in set(row.get('labels') or []) | set(row.get('device_labels') or [])))
+
+
+def entity_assignment(zone, profile, catalog):
+    """Read the saved selection, not the current set of candidate members."""
+    extras = set(zone['extra_entity_ids'])
+    # Only definitions without a structural selection use the legacy area scope.
+    # An explicitly empty member selection is not a request to expand the area.
+    rows = {row['entity_id']: row for row in candidate_rows(
+        catalog, zone['area_ids'] if profile is None else (), extras)
+        if row['in_registry'] and (not row['disabled'] or row['entity_id'] in extras)}
+    assignments = {item['saved_entity_id']: item for item in member_identities(profile, catalog)}
+    by_id = {row['entity_id']: row for row in catalog}
+    items = []
+    for eid in sorted(extras | rows.keys() | assignments.keys()):
+        member = assignments.get(eid)
+        if member is not None:
+            # Never fall back to the old entity ID when its stable identity is lost.
+            entity_id, name, status = member['entity_id'], member['name'], member['status']
+        else:
+            row = rows.get(eid)
+            entity_id, name = (eid, row['name']) if row else (None, eid)
+            status = 'missing' if row is None else 'disabled' if row['disabled'] else 'bound'
+        observed = by_id[entity_id] if status in ('bound', 'renamed') else {}
+        items.append({'saved_entity_id': eid, 'entity_id': entity_id, 'name': name, 'status': status,
+                      'state': observed.get('state'), 'unit': observed.get('unit')})
+    return {'source': 'legacy_area_scope' if profile is None else 'saved_selection',
+            'basis': 'cached_home_assistant_snapshot', 'items': items}
+
+
 def member_identities(profile, catalog):
     """Explain saved identities using the existing resolver; never migrate members."""
     from .organization import resolve

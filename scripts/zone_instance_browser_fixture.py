@@ -1,9 +1,10 @@
 """Disposable actual-app zone fixture. No household token or outgoing HA access."""
-import asyncio,json,logging,os,sys,tempfile
+import asyncio,hashlib,json,logging,os,sqlite3,sys,tempfile
 from copy import deepcopy
 from datetime import UTC,datetime
 from pathlib import Path
 from unittest.mock import AsyncMock,patch
+from aiohttp import web
 from aiohttp.test_utils import TestClient,TestServer
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pilotsuite/tests'))
 from test_presence_shadow import seed_shadow,state,NOW,SOURCE,MOTION
@@ -26,7 +27,8 @@ async def main():
   def now(cls,tz=None):return datetime.fromtimestamp(now,tz)
  status_clock=patch('pilotsuite.service.datetime',FixtureDatetime);status_clock.start()
  app=create_app(Settings(p,p/'options.json',golden_zone_area_ids=('room','z_empty','z_paused','z_other'),supervisor_token='',
-   refresh_interval_seconds=3600,ingress_allowed_peers=('127.0.0.1',)))
+   refresh_interval_seconds=3600,ingress_allowed_peers=('127.0.0.1',),
+   canonical_build=os.environ.get('PILOTSUITE_ZONE_DETAIL_STOCK')=='1'))
  http=TestClient(TestServer(app));await http.start_server();s=app[SERVICE_KEY]
  for t in s._tasks:t.cancel()
  await asyncio.gather(*s._tasks,return_exceptions=True);s._tasks=[]
@@ -97,7 +99,11 @@ async def main():
  s.client.zone_label_devices=AsyncMock(side_effect=lambda:{r['id']:r.get('labels',[]) for r in world['devices']})
  s.client.zone_structure_areas=AsyncMock(side_effect=lambda:deepcopy(world['areas']))
  labels=[{'label_id':str(i),'name':r} for i,r in enumerate(ROLES)]+[{'label_id':'zone','name':'room'},{'label_id':'setup_demo','name':'Habitus Demobereich'}]
- s.client.zone_labels=AsyncMock(side_effect=lambda:deepcopy(labels))
+ ha_online=True
+ def read_labels():
+  if not ha_online:raise TimeoutError('synthetic HA source unavailable')
+  return deepcopy(labels)
+ s.client.zone_labels=AsyncMock(side_effect=read_labels)
  async def create_label(name):
   from pilotsuite.core.zone_ontology import slug
   row={'label_id':slug(name),'name':name};labels.append(row);return deepcopy(row)
@@ -111,12 +117,41 @@ async def main():
    row=next(r for r in world['states'] if r['entity_id']==e);row.update(state(e,v,now,row['attributes']))
   await s.world.replace(deepcopy(world));s._last_refresh_at=datetime.fromtimestamp(now,UTC).isoformat()
   async with s._projection_lock:await s._zone_presence_tick_locked()
+ proxy=None;proxy_calls=[]
  try:
   await tick(values={SOURCE:'on'})
-  print(json.dumps({'url':str(http.make_url('/#ps-zone')),'now':now}),flush=True)
+  url=http.make_url('/#ps-zone')
+  if os.environ.get('PILOTSUITE_ZONE_TEST_INGRESS')=='1':
+   prefix='/api/hassio_ingress/disposable-test'
+   async def forward(request):
+    target=request.rel_url.raw_path_qs.removeprefix(prefix)
+    if not target.startswith('/') or target.startswith('//'):raise web.HTTPBadRequest()
+    headers={k:v for k,v in request.headers.items() if k.lower() not in ('host','content-length','connection','accept-encoding')}
+    async with http.request(request.method,target,data=await request.read(),headers=headers,allow_redirects=False) as response:
+     body=await response.read()
+     proxy_calls.append([request.method,request.path,response.status])
+     headers={k:v for k,v in response.headers.items() if k.lower() not in ('content-length','content-encoding','transfer-encoding','connection')}
+     return web.Response(status=response.status,body=body,headers=headers)
+   proxy_app=web.Application();proxy_app.router.add_route('*',prefix+'/{tail:.*}',forward)
+   proxy=TestServer(proxy_app);await proxy.start_server();url=proxy.make_url(prefix+'/#ps-zone')
+  print(json.dumps({'url':str(url),'now':now}),flush=True)
   while line:=await asyncio.to_thread(sys.stdin.readline):
    cmd=json.loads(line)
    if cmd['action']=='tick':await tick(cmd.get('seconds',1),cmd.get('values',{}))
+   elif cmd['action']=='omit_state':
+    world['states']=[row for row in world['states'] if row['entity_id']!=cmd['entity_id']]
+    await tick()
+   elif cmd['action']=='ha_source':
+    ha_online=cmd['online'];s._connected=s._stream_connected=ha_online
+   elif cmd['action']=='ingress_ledger':
+    print(json.dumps(proxy_calls),flush=True);continue
+   elif cmd['action']=='sqlite_digest':
+    digests={}
+    for db in sorted(p.glob('*.sqlite3')):
+     connection=sqlite3.connect(db.resolve().as_uri()+'?mode=ro',uri=True)
+     try:digests[db.name]=hashlib.sha256('\n'.join(connection.iterdump()).encode()).hexdigest()
+     finally:connection.close()
+    print(json.dumps(digests),flush=True);continue
    elif cmd['action']=='publish':await s._zone_publish_all() # Only the mocked client above.
    elif cmd['action']=='legacy_anchor_role':
     from pilotsuite.core.organization import identity
@@ -181,6 +216,7 @@ async def main():
     'helper_creates':s.client.zone_create_storage_helper.await_count+s.client.zone_create_binary_sensor.await_count,
     'label_creates':s.client.zone_create_label.await_count,'output_calls':s.client.zone_output_service.await_count,'metadata_calls':s.client.zone_set_metadata.await_count},allow_nan=False),flush=True)
  finally:
+  if proxy:await proxy.close()
   await http.close();status_clock.stop();clock.stop()
   if tmp is not None:tmp.cleanup()
 if __name__=='__main__':asyncio.run(main())

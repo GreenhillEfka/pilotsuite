@@ -138,6 +138,32 @@ class ContextStore(OrganizationContextMixin, ShadowContextMixin, ZonePresenceCon
             self.selections.prune_journal(db)
             return value
 
+    async def stop_learning(self, zone_id, revision):
+        """Stop collection without changing roles or running global retention."""
+        return await asyncio.to_thread(self._stop_learning, zone_id, revision)
+
+    def _stop_learning(self, zone_id, revision):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM habitus_zones WHERE zone_id=?', (zone_id,)).fetchone():
+                raise SelectionConflict('Zone changed; reload before stopping learning')
+            if self.selections._read(db, zone_id)['revision'] != revision:
+                raise SelectionConflict('Zone changed; reload before stopping learning')
+            config = self.read(db, zone_id)
+            if not (config['learning'] or config['context_learning']):
+                return False
+            config.update(learning=False, context_learning=False)
+            db.execute('UPDATE zone_context SET config=? WHERE zone_id=?', (json.dumps(config), zone_id))
+            db.execute('INSERT INTO zones VALUES (?,?) ON CONFLICT(zone_id) DO UPDATE SET revision=excluded.revision',
+                       (zone_id, revision+1))
+            change = {'$context': {'roles': config['roles'], 'learning': False, 'reset': False,
+                                   'detector': config['detector'], 'context_learning': False}}
+            db.execute('INSERT INTO selection_journal(zone_id, revision, changes) VALUES (?,?,?)',
+                       (zone_id, revision+1, json.dumps(change)))
+            # Normal journal retention still applies on its existing paths, not
+            # here: a stop cannot drop the oldest entry from a different zone.
+            return True
+
     async def presence_checkpoint(self, zone_id):
         return await asyncio.to_thread(self._presence_checkpoint, zone_id)
 

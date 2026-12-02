@@ -3,6 +3,7 @@
   const byId = id => document.getElementById(id);
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
   let readId = 0, helperRead = 0, busy = false, data = null, preview = null, zones = [];
+  let previewOpener = null;
   const updateLabels = {current:'Laut Home Assistant aktuell.', available:'Neue Version verfügbar.',
     installing:'Home Assistant meldet eine laufende Installation.', unknown:'Updateinformation derzeit nicht bestätigt.',
     skipped:'Die angebotene Version ist in Home Assistant übersprungen.', version_mismatch:'Versionsabweichung: App und HA-Metadaten erneut prüfen.'};
@@ -15,7 +16,7 @@
     return value;
   }
   function clearPreview() {
-    preview = null; byId('restore-review').hidden = true;
+    preview = null; previewOpener = null; byId('restore-review').hidden = true;
     byId('restore-confirm').checked = false; byId('restore-apply').disabled = true;
   }
   function lock(value) {
@@ -53,7 +54,7 @@
       card.append(text('h3', point.label), text('p', point.valid ? `${new Date(point.created_at).toLocaleString('de-DE')} · ${point.version} · ${point.zone_count} Zonen · Prüfsumme gültig` : 'Beschädigt oder inkompatibel; Wiederherstellung gesperrt.'));
       if (point.valid && !value.rescue_mode) {
         const button = text('button','Wiederherstellung prüfen'); button.type='button';
-        button.addEventListener('click', () => loadPreview(point.id)); card.append(button);
+        button.addEventListener('click', () => loadPreview(point.id, button)); card.append(button);
       }
       points.append(card);
     }
@@ -80,7 +81,7 @@
       byId('helper-zone').replaceChildren(); show(error.message);
     } finally { if (id===readId) lock(false); }
   }
-  async function loadPreview(pointId) {
+  async function loadPreview(pointId, opener) {
     if (busy || !data || data.rescue_mode) return;
     clearPreview(); lock(true);
     try {
@@ -90,6 +91,7 @@
       const zoneList=byId('restore-zones'); zoneList.replaceChildren();
       zoneList.append(text('p','Betroffen: '+preview.zones.map(z=>z.name).join(', ')));
       zoneList.append(text('p',`${preview.preserved_zone_count} weitere Zonen bleiben unverändert.`));
+      previewOpener = opener;
       byId('restore-review').hidden=false; byId('restore-review').focus();
     } catch (error) { clearPreview(); show(error.message); }
     finally { lock(false); }
@@ -103,16 +105,29 @@
     } catch (error) { show(error.message); lock(false); }
   });
   byId('restore-confirm').addEventListener('change',()=>lock(busy));
-  byId('restore-cancel').addEventListener('click',()=>{if(!busy)clearPreview();});
-  byId('restore-apply').addEventListener('click',async()=>{
+  byId('restore-cancel').addEventListener('click',()=>{
+    if (busy) return;
+    const opener = previewOpener;
+    clearPreview();
+    opener?.focus();
+  });
+  byId('restore-apply').addEventListener('click',async event=>{
     if (busy || !preview || !byId('restore-confirm').checked) return;
+    const apply = event.currentTarget;
+    let returnFocus = document.activeElement === apply;
+    // Disabling Apply drops focus; a subsequent focus choice belongs to the user.
+    const focusMoved = ({target}) => { if (target !== apply && target !== document.body) returnFocus = false; };
+    document.addEventListener('focusin', focusMoved);
     const selected=preview; lock(true);
     try {
       const result=await api(`api/v1/maintenance/savepoints/${selected.id}/restore`, {
         sha256:selected.sha256,basis:selected.basis,confirm_paused_restore:true});
       clearPreview(); lock(false); await refresh();
       show(result.replayed ? 'Dieser Auftrag war bereits abgeschlossen. Keine erneute Wiederherstellung; der aktuelle Stand wurde neu geladen.' : `${result.restored} Zonen-Konfigurationen wiederhergestellt und pausiert. Vorher-Speicherpunkt: ${result.before_savepoint}. Keine HA-Änderung.`);
-    } catch(error) { clearPreview(); show(error.message+' Status neu lesen, bevor du erneut bestätigst.'); lock(false); }
+    } catch(error) {
+      clearPreview(); show(error.message+' Status neu lesen, bevor du erneut bestätigst.'); lock(false);
+      if (returnFocus && document.hasFocus()) byId('maintenance-refresh').focus();
+    } finally { document.removeEventListener('focusin', focusMoved); }
   });
   byId('helper-zone').addEventListener('change',()=>{helperRead++;byId('helper-results').replaceChildren();byId('helper-message').textContent='';});
   byId('helper-inspect').addEventListener('click',async()=>{

@@ -178,7 +178,16 @@ async function load({background = false} = {}) {
     rememberStructureList(data); zoneDefinitions = data.items; zoneResults = data.results || [];
   }
   if (!contextEditing && !selectionBusy && !zoneFormOpen && selectionZone) {
-    if(structureOnly)structureData=await json(`api/v1/zones/${encodeURIComponent(selectionZone)}/structure`);
+    if(structureOnly){
+      const zoneId=selectionZone,generation=contextGeneration;
+      const current=()=>selectionZone===zoneId&&contextGeneration===generation&&!selectionBusy;
+      try {
+        const result=await json(`api/v1/zones/${encodeURIComponent(zoneId)}/structure`);
+        if(current())structureData=result;
+      } catch(error) {
+        if(current())throw error;
+      }
+    }
     else await loadContext({background});
   }
   if (!background) { renderedZoneKey = null; renderZoneView(); }
@@ -215,7 +224,7 @@ let selectionBusy = false;
 let selectionConflict = false;
 let selectionZone = '';
 let zoneDefinitions = [];
-let zoneEditing = null;
+let zoneEditing = null, zoneGraphOrigin = null;
 let zoneOriginalHaLinks = {}, zoneLinksReview = null, zoneModuleIdentities = new Map();
 let zoneFormOpen = false;
 let zoneSaving = false;
@@ -387,18 +396,24 @@ function renderExtraChoices() {
   }));
 }
 
-async function openZoneEditor(existing) {
+async function openZoneEditor(existing, {source = null} = {}) {
   if (selectionBusy || selectionDraft?.dirty || zoneFormOpen || contextEditing) return;
+  const zoneId = source?.zone_id ?? selectionZone;
   zoneFormOpen = true; byId('zone-editor').open = true; renderSelection();
   zoneSetupEpoch++;
   try {
     const [areas, catalog, zones, savedStructure] = await Promise.all([json('api/v1/areas'), json('api/v1/entity-catalog'), json(zoneListPath),
-      existing ? json('api/v1/zones/'+encodeURIComponent(selectionZone)+'/structure') : null]);
-    zoneEditing = existing ? zones.items.find(z => z.zone_id === selectionZone) : null;
+      existing ? json('api/v1/zones/'+encodeURIComponent(zoneId)+'/structure') : null]);
+    zoneEditing = existing ? zones.items.find(z => z.zone_id === zoneId) : null;
     if (existing && !zoneEditing) throw new Error('Zone nicht mehr vorhanden. Neu laden.');
     const zone = zoneEditing || {name: '', area_ids: [], extra_entity_ids: [], enabled: false, profile: 'observe'};
     if(existing && savedStructure.revision!==zoneEditing.revision)throw new Error('Zone während des Öffnens geändert. Bitte erneut öffnen.');
     const structure = savedStructure?.profile;
+    if(source && (selectionZone!==zoneId || savedStructure.zone_id!==zoneId || zoneEditing.revision!==source.revision || !structure)){
+      throw new Error('Zonenbasis nicht mehr bestätigt. Habitus-Bestand erneut lesen.');
+    }
+    zoneGraphOrigin = source;
+    byId('zone-local-profile-origin').hidden = !source;
     const memberIdentities = new Map((savedStructure?.member_identities||[]).map(row=>[row.saved_entity_id,row]));
     zoneBoundLabel = structure?.label_id || null;
     zoneLabelOverflow = false;
@@ -450,7 +465,7 @@ async function openZoneEditor(existing) {
     text('zone-message', 'Zusätzliche Entitäten: bis zu 600 Treffer sichtbar. Suche eingrenzen; ausgewählte Einträge bleiben erhalten.');
     byId('zone-form').hidden = false; byId('zone-name').focus();
     byId('zone-links-save').hidden=!existing || !structure;
-    if(structureOnly)byId('zone-label-load').click();
+    if(structureOnly)void readZoneEditorLabels({refresh:!source});
   } catch (error) { zoneFormOpen = false; text('zone-message', error.message); renderSelection(); }
 }
 byId('zone-new').addEventListener('click', () => openZoneEditor(false));
@@ -570,11 +585,11 @@ function renderZoneLabelControls(){
   byId('zone-links-save').disabled=pending;
 }
 byId('zone-member-search').addEventListener('input',renderZoneMembers);
-byId('zone-label-load').addEventListener('click',async()=>{
+async function readZoneEditorLabels({refresh=true}={}){
   if(zoneLabelBusy || zoneSaving)return;zoneLabelBusy=true;renderZoneLabelControls();byId('zone-label-load').disabled=true;
   const epoch=zoneSetupEpoch;
   try {
-    if(structureOnly)await json('api/v1/refresh',{method:'POST',body:'{}'});
+    if(structureOnly&&refresh)await json('api/v1/refresh',{method:'POST',body:'{}'});
     const result=await json('api/v1/zone-labels');
     if(!zoneFormOpen || epoch!==zoneSetupEpoch)return;
     zoneRoleChoices=result.roles||[];renderZoneMembers();
@@ -593,7 +608,8 @@ byId('zone-label-load').addEventListener('click',async()=>{
     }
   } catch(error){text('zone-label-message',error.message);}
   finally {zoneLabelBusy=false;renderZoneLabelControls();byId('zone-label-load').disabled=false;}
-});
+}
+byId('zone-label-load').addEventListener('click',()=>readZoneEditorLabels());
 byId('zone-label-select').addEventListener('change',()=>{byId('zone-label-import').disabled=!byId('zone-label-select').value;});
 byId('zone-label-import').addEventListener('click',async()=>{
   if(zoneLabelBusy || zoneSaving)return;zoneLabelBusy=true;renderZoneLabelControls();byId('zone-label-import').disabled=true;
@@ -704,8 +720,11 @@ byId('zone-links-confirm').addEventListener('click',async()=>{
   }
   zoneSaving=true;byId('zone-fields').disabled=true;
   try{
+    const payload={revision:reviewed.revision,ha_links:reviewed.values,reviewed_links:reviewed.identities};
+    if(zoneGraphOrigin)payload.graph_origin=zoneGraphOrigin;
     const saved=await json(`api/v1/zones/${encodeURIComponent(reviewed.zone)}`,{
-      method:'PATCH',body:JSON.stringify({revision:reviewed.revision,ha_links:reviewed.values,reviewed_links:reviewed.identities})});
+      method:'PATCH',body:JSON.stringify(payload)});
+    window.PilotSuiteInvalidateHabitusInventory?.();
     zoneFormOpen=false;byId('zone-form').hidden=true;
     text('zone-message','Nur die geprüften HA-Steuerungen gespeichert. Weitere Formularänderungen wurden nicht übernommen. Mitglieder und Identitätskonflikte bleiben zur gesonderten Klärung erhalten.');
     await reloadZones(saved.zone_id);await load();
@@ -726,12 +745,14 @@ byId('zone-form').addEventListener('submit', async event => {
   zoneSaving = true; byId('zone-fields').disabled = true;
   try {
     const payload = {definition}; if (zoneEditing) payload.revision = zoneEditing.revision;
+    if(zoneGraphOrigin)payload.graph_origin=zoneGraphOrigin;
     if(zoneSetupDraft){
       zoneSetupDraft.ha_links=selectedZoneHaLinks();
       payload.setup={...zoneSetupDraft,roles:Object.fromEntries(Object.entries(zoneSetupDraft.roles).filter(([id])=>zoneSetupDraft.entity_ids.includes(id)))};
       if(structureOnly){delete payload.setup.relevant_entity_ids;payload.structure_only=true;}
     }
     const saved = await json(`api/v1/zones${zoneEditing ? '/' + encodeURIComponent(zoneEditing.zone_id) : ''}`, {method: zoneEditing ? 'PATCH' : 'POST', body: JSON.stringify(payload)});
+    window.PilotSuiteInvalidateHabitusInventory?.();
     zoneFormOpen = false; byId('zone-form').hidden = true;
     text('zone-message', structureOnly?'Zonenstruktur gespeichert. Unter Dokumentation den HA-Abgleich prüfen.':zoneSetupDraft ? 'Zone, Tag-Verbindung und Quellen gespeichert. Zonenlabels abgleichen, dann die Präsenz einrichten.' : 'Zone gespeichert. Jetzt die relevanten Entitäten prüfen.');
     await reloadZones(saved.zone_id); await load();

@@ -54,6 +54,7 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 | `GET` | `/api/v1/habitus-inventory` | Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes. |
 | `GET` | `/api/v1/habitus-guidance` | Fixed editorial reading help, no parameters; the private Atlas Unix socket is disabled in stock Alpha.93. A separate development profile can replace only this text with an operator-pinned excerpt or a live editorial publication. Disabled, unavailable or invalid sources leave the same local text with a distinct `atlas_status`. No HA credentials, state reads, store or cache; never evidence. Existing admin Ingress only. |
 | `POST` | `/api/v1/zones` | Create a validated PilotSuite zone definition. |
+| `GET` | `/api/v1/zones/{zone_id}` | Read one saved zone definition, revision and its assigned Home Assistant entities. |
 | `PATCH` | `/api/v1/zones/{zone_id}` | Replace a zone definition with revision checking. |
 | `GET` | `/api/v1/zones/export` | Export zone definitions and selections. |
 | `GET` | `/api/v1/entity-catalog` | Read the bounded entity catalog used by zone configuration. |
@@ -66,7 +67,8 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 | `PATCH` | `/api/v1/selections/{area_id}` | Save explicit entity decisions with revision checking. |
 | `GET` | `/api/v1/zones/{zone_id}/context` | Read roles, learning configuration, evidence summaries, patterns and drafts. |
 | `GET` | `/api/v1/zones/{zone_id}/learning-entry` | Stock Ingress: read learning status for the exact saved zone, anchor ID and revision only after fresh, unique HA registry binding. No bootstrap, evidence maintenance or opt-in. |
-| `POST` | `/api/v1/zones/{zone_id}/learning-entry` | Reserved for isolated consent tests. Stock rejects this operation; the integrated entry is read-only. |
+| `POST` | `/api/v1/zones/{zone_id}/learning-entry` | Reserved for isolated consent tests. Stock rejects this operation with 403; the integrated stock entry is read-only. |
+| `PATCH` | `/api/v1/zones/{zone_id}/learning-entry` | Local synthetic stop test only. Stock returns 403 (no production switch). With the test-only scope and the same Ingress and fresh binding checks as the read, explicitly turn both learning flags off for the pinned zone. No reset, evidence deletion, role change or HA write. |
 | `GET` | `/api/v1/zones/{zone_id}/daily-brief` | Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call. |
 | `GET` | `/api/v1/zones/{zone_id}/observation-draft` | Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding. |
 | `PUT` | `/api/v1/zones/{zone_id}/observation-draft` | Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409. |
@@ -76,6 +78,33 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 | `POST` | `/api/v1/zones/{zone_id}/feedback` | Save a user decision for one owned pattern; does not change observation counts. |
 | `POST` | `/api/v1/zones/{zone_id}/history` | Read a bounded historical view without importing it. |
 | `POST` | `/api/v1/zones/{zone_id}/history/import` | Import explicitly selected historical observations into the owned learning store. |
+
+The single-zone GET returns the saved definition and `entity_assignment`.
+`source: saved_selection` means the rows are the union of saved structure members
+and explicitly saved `extra_entity_ids`, deduplicated by `saved_entity_id`.
+The form may propose other entities from areas or labels, but those candidates
+and decisions about relevance do not add membership. An explicitly empty member
+selection still returns any explicit extras, but does not expand areas or labels.
+The zone documentation renders only `/structure` → `profile.members`; it joins
+these rows by saved ID only for the same zone and revision.
+Definitions without saved structure retain `source: legacy_area_scope`: enabled
+registry entities in the selected areas (including inherited device areas) plus
+explicit extras. Legacy area membership is a current cached projection, not a
+historical record of the entities once in an area.
+
+Each item has `saved_entity_id`, resolved `entity_id` (or null), `name`, `status`,
+`state` and `unit` (the optional HA unit of measurement). Structure members use
+their stored stable identity; a reused old
+ID does not replace a missing member. Extra IDs without a stored stable identity
+match by entity ID only. Statuses are `bound`, `renamed`, `disabled`,
+`identity_unresolved` (a saved stable identity cannot be resolved uniquely) and
+`missing` (an extra ID is absent). `state` is the cached HA state, including
+`unavailable` or `unknown`, or null without an observation for that resolved row.
+`basis: cached_home_assistant_snapshot` does not attest live connectivity or
+authorize control. The route makes no HA call or database write, uses
+`Cache-Control: no-store`, and returns `404 zone_not_found` for unknown IDs.
+Native-only zones are never materialized by this route; their distinct source
+is `/api/v1/habitus-inventory` under the same existing Ingress boundary.
 
 ## Live shadow comparison
 

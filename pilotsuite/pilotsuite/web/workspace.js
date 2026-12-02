@@ -8,6 +8,7 @@
  const A=(text,view)=>{const a=E('a',text);a.href='#ps-'+view;return a;};
  let prefs=M.preferences(null);try{prefs=M.preferences(JSON.parse(localStorage.getItem('pilotsuite.workspace.v1')||'null'));}catch{}
  let view=prefs.view,busy=false,plan=null,planZone=null,verification=null,verificationZone=null,docKey='',cardKey='';
+ let detailRead=null,noticeZone;
  const names={cockpit:'Habituszonen',config:'Zone bearbeiten',documentation:'Zonendokumentation'};
  const dirty=()=>busy||!!plan||zoneFormOpen||selectionBusy||!!selectionDraft?.dirty||lightEditing||audioEditing;
  let lightEditing=false,audioEditing=false;
@@ -128,6 +129,17 @@
    inspectorDetails.querySelector('#org-load').focus();
   }
  }
+ async function openGraphEditor(row,origin){
+  if(dirty())return say('Offene Änderungen zuerst speichern oder abbrechen.');
+  await loadSelection(row.zone_id);
+  if(view!=='cockpit'||!origin.isConnected||dirty())return;
+  // The graph pin can be newer than the local tab list; the editor then checks both fresh reads.
+  if(structureData?.zone_id!==row.zone_id||structureData.revision!==row.revision||!structureData.profile){
+   return say('Zonenbasis nicht mehr bestätigt. Habitus-Bestand erneut lesen.');
+  }
+  if(navigate('config',{focus:true}))await openZoneEditor(true,{source:{anchor_id:row.anchor_id,zone_id:row.zone_id,revision:row.revision}});
+ }
+ window.PilotSuiteInvalidateHabitusInventory=()=>{inventoryRequested=false;};
  const graphTypes={automation:'Automation',scene:'Szene',script:'Skript',helper:'Helfer',sensor:'Sensor',entity:'Entität'};
  const graphLabelStates={confirmed:'eindeutig',missing:'fehlt in HA',ambiguous:'mehrdeutig',other:'kein Habitus-Zonenlabel',unresolved:'Mitgliedschaft nicht bestätigt'};
  const graphSavedEdgeLabels={confirmed_role:'Öffentliche Ankerrolle',confirmed_member:'Gespeichertes Mitglied',configured_reference:'Konfigurierter HA-Verweis, kein Nachweis eines Regelziels',organization_role:'Gespeicherte Funktionsrolle'};
@@ -359,6 +371,9 @@
   if(row.status==='bound'&&row.zone_id){
    const links=E('div','','ps-habitus-links');
    const doc=B('Zur Zonendokumentation',()=>openGraphDocumentation(row,doc));links.append(doc);
+   if(productEvidence&&fromHA&&nativeConfirmed&&Number.isSafeInteger(row.revision)){
+    const edit=B('Lokale Zuordnungen prüfen und bearbeiten',()=>openGraphEditor(row,edit));links.append(edit);
+   }
    if(chatPath)links.append(graphTimeline(row));
    else if(!productEvidence)links.append(E('small','Styx ist in diesem Profil nicht geöffnet.','ps-muted'));
    const edges=E('ul','','ps-habitus-edges');
@@ -386,7 +401,7 @@
  for(const child of [...setup.children])if(child.id!=='zone-editor'&&child.tagName!=='H2')child.hidden=true;
  $('zone-editor').open=true;$('zone-editor').querySelector('summary').textContent='Zonenstruktur';
  const editorHint=$('zone-editor').querySelector('p');editorHint.textContent='Mitgliedschaft und Darstellungsrollen gemeinsam speichern. Der HA-Labelabgleich folgt mit einer konkreten Vorschau.';
- const runtimeHint=$('zone-fields').querySelector(':scope > p');if(runtimeHint)runtimeHint.textContent='Bestehende Auswertungseinstellungen bleiben erhalten. Neue Zonen starten ohne Auswertung.';
+ const runtimeHint=$('zone-fields').querySelector(':scope > p:not(#zone-local-profile-origin)');if(runtimeHint)runtimeHint.textContent='Bestehende Auswertungseinstellungen bleiben erhalten. Neue Zonen starten ohne Auswertung.';
  $('zone-profile').closest('details').hidden=true;
  const configIntro=E('p','„Struktur bearbeiten“ öffnet die gespeicherten Zuordnungen. Neue Zone über „+ Neue Zone“.','ps-muted');setup.prepend(configIntro);
  const docs=E('section','','panel');docs.id='ps-structure-documentation';
@@ -433,7 +448,40 @@
  explanation.shared_roles_conflict='Gespeicherte Rollen widersprechen einer weiteren Zone. Die gemeinsame Zuordnung zuerst klären.';
  const linkNames={light_group:'Gemeinsame Lichtgruppe',light_automation:'Freigabe der HA-Lichtautomatik',illuminance_source:'Zugeordneter Lux-Messpunkt',mood_scene:'Bewusst zugeordnete Stimmungsszene',shutdown_script:'Manuelle Zonenabschaltung',sound_player:'Sound-Cloud-Player',sound_presence:'Präsenzfreigabe für Sound-Cloud',sound_cloud_switch:'Sound-Cloud-Zonenschalter',sound_favorite:'Favoriten-Vorauswahl',sound_daytime_volume:'Tageszeit-Lautstärke'};
  function zone(){return zoneDefinitions.find(z=>z.zone_id===selectionZone);}
- function basis(){return structureData?.zone_id===selectionZone&&structureData.revision===zone()?.revision;}
+ function basis(){return detailRead?.state!=='missing'&&structureData?.zone_id===selectionZone&&structureData.revision===zone()?.revision;}
+ const haSnapshotReady=()=>dashboardStatus?.ready===true;
+ function readDocumentDetail(){
+  if(view!=='documentation'||!selectionZone){detailRead=null;return;}
+  const zoneId=selectionZone,revision=zone()?.revision;
+  const sourceReady=haSnapshotReady();
+  const key=JSON.stringify([zoneId,revision,contextGeneration,sourceReady]);
+  if(detailRead?.key===key)return;
+  const read={key,state:'loading',items:new Map()};detailRead=read;
+  json(`api/v1/zones/${encodeURIComponent(zoneId)}`,{cache:'no-store',signal:AbortSignal.timeout(10000)}).then(detail=>{
+   const assignment=detail?.entity_assignment;
+   if(detail?.zone_id!==zoneId||detail.revision!==revision||
+      assignment?.basis!=='cached_home_assistant_snapshot'||!Array.isArray(assignment.items)){
+    read.state='unconfirmed';return;
+   }
+   read.state='loaded';
+   if(sourceReady&&assignment.source==='saved_selection')read.items=new Map(assignment.items.map(item=>[item.saved_entity_id,item]));
+  }).catch(error=>{read.state=error.status===404?'missing':'unconfirmed';}).finally(()=>{
+   if(detailRead!==read)return;
+   renderDocument();
+   if(read.state==='missing'){renderZoneReads();window.PilotSuiteOrganization?.invalidate();}
+  });
+ }
+ function memberState(identity,item,verified){
+  // Membership comes from structure; registry reads can disagree even at the same zone revision.
+  if(!identity||!['bound','renamed'].includes(identity.status))return 'Zustand nicht bestätigt';
+  if(!item||item.status!==identity.status||item.entity_id!==identity.entity_id)return 'Zustand nicht bestätigt';
+  if(verified&&(verified.status!==identity.status||verified.resolved_entity_id!==identity.entity_id))return 'Zustand nicht bestätigt';
+  if(item.state==='unavailable')return 'Nicht verfügbar';
+  if(item.state==='unknown')return 'Unbekannt (von HA gemeldet)';
+  if(item.state==null||item.state==='')return 'Kein Zustand gemeldet';
+  const value=item.state==='off'?'Aus (off)':item.state==='on'?'Ein (on)':displayNumber(item.state);
+  return `${value}${item.unit?' '+item.unit:''}`;
+ }
  function documentationReadBasis(){return !operatorPreview&&view==='documentation'&&!dirty()&&basis();}
  let audioZone,audioNeedsRead;
  function renderAudio(){
@@ -841,26 +889,35 @@
   const focused=document.activeElement?.dataset?.psZone;cards.replaceChildren();
   for(const z of data){const saved=zoneStructures[z.zone_id],card=E('article','','ps-zone-card');card.append(E('h3',z.name),E('p',`${z.area_ids.length} Bereiche · ${saved?.saved?saved.member_count+' gespeicherte Mitglieder':'Mitgliedschaft noch offen'}`,'ps-muted'),E('p',z.area_ids.map(id=>zoneAreaNames[id]||id).join(' · ')||'Bereiche noch offen'),E('p',saved?.saved?(saved.label_id?'Label verbunden · HA-Abgleich in der Dokumentation':`Label „${saved.label_name}“ noch anzulegen`):'Struktur noch nicht eingerichtet','ps-muted'));
    if(!operatorPreview&&saved?.ha_link_kinds?.length)card.append(E('p',`${saved.ha_link_kinds.includes('light_group')?'Licht verknüpft':'Licht offen'} · ${saved.ha_link_kinds.includes('sound_player')?'Sound-Cloud verknüpft':'Sound-Cloud ohne Player'}`,'ps-muted'));
-   const open=B('Zone öffnen',async()=>{if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
-    await loadSelection(z.zone_id);if(navigate('documentation',{focus:true}))readBrief();});open.dataset.psZone=z.zone_id;card.append(open);cards.append(card);}
+   const open=B('Zone öffnen',()=>navigate('documentation',{focus:true,openZone:z.zone_id}));open.dataset.psZone=z.zone_id;card.append(open);cards.append(card);}
   if(!data.length)cards.append(E('p',zoneDefinitions.length?'Keine passende Zone.':productEvidence?'Noch kein lokales PilotSuite-Profil gespeichert.':'Noch keine Zone. Mit „+ Neue Zone“ beginnen.'));
   if(focused)[...cards.querySelectorAll('button')].find(b=>b.dataset.psZone===focused)?.focus({preventScroll:true});
  }
  function renderDocument(){
+  if(noticeZone!==selectionZone){noticeZone=selectionZone;say('');}
+  if(!plan)readDocumentDetail();
   busyControls();if(plan)return;
-  const key=JSON.stringify([structureData,zone(),currentVerification()]);if(key===docKey)return;docKey=key;
-  docBody.replaceChildren(E('h2',zone()?.name||'Zonendokumentation'));
+  const missing=detailRead?.state==='missing',z=zone(),v=currentVerification();
+  const key=JSON.stringify([view,selectionZone,selectionBusy,structureData,z,v,zoneAreaNames,detailRead?.key,detailRead?.state]);if(key===docKey)return;docKey=key;
+  $('zone-heading').hidden=view==='cockpit'||(view==='documentation'&&missing);
+  if(view==='documentation')text('active-zone-name',z?.name||'Keine Habituszone ausgewählt');
+  actions.hidden=missing;
+  if(missing){docBody.replaceChildren(E('h2','Habituszone nicht gefunden'),E('p','Diese Zone ist nicht mehr verfügbar. Wähle eine Zone in der Übersicht.'),A('Zur Zonenübersicht','cockpit'));return;}
+  docBody.replaceChildren(E('h2',z?.name||'Zonendokumentation'));
+  if(selectionBusy){docBody.append(E('p','Zonenstruktur wird geladen …','ps-muted'));return;}
   if(!basis()){
    const matchingZone=structureData?.zone_id===selectionZone;
    docBody.append(E('p',operatorPreview||!zone()||matchingZone?'Gespeicherter Zonenstand noch nicht bestätigt. Bestand aktualisieren.':'Gespeicherter Zonenstand noch nicht bestätigt. Zonenbasis beim Alltagsbrief erneut lesen.','ps-warning'));return;
   }
-  const p=structureData.profile,v=currentVerification();
+  const p=structureData.profile;
   const status=E('p',v?({synchronized:'Struktur stimmt mit Home Assistant überein',different:'Abweichungen in der Struktur',unconfigured:'Struktur noch nicht eingerichtet',unconfirmed:'HA-Prüfung nicht bestätigt'}[v.state]||'Prüfung offen'):'HA-Abgleich noch offen','ps-structure-status');status.id='ps-structure-status';docBody.append(status);
   if(v?.checked_at)docBody.append(E('p','Prüfstand: '+new Date(v.checked_at).toLocaleString('de-DE')+' · Revision '+structureData.revision+'. Eine spätere HA-Änderung erfordert eine neue Prüfung.','ps-muted'));
-  docBody.append(E('p','Bereiche: '+(v?.areas?.map(a=>a.name||a.area_id).join(', ')||zone().area_ids.join(', ')||'Noch keine')),
-   E('p','Zonenlabel: '+(v?.label_name||p?.label_name||p?.label_id||'Noch nicht verbunden')),
-   E('p','Mitglieder: '+Object.keys(p?.members||{}).length));
-  if(!p)docBody.append(E('p','Struktur bearbeiten und vorhandenes Zonenlabel einlesen oder ein neues planen.','ps-muted'));
+  docBody.append(E('p','Bereiche: '+(v?.areas?.map(a=>a.name||a.area_id).join(', ')||z.area_ids.map(id=>zoneAreaNames[id]||id).join(', ')||'Noch keine')),
+   E('p','Zonenlabel: '+(v?.label_name||p?.label_name||p?.label_id||'Noch nicht verbunden')));
+  const entries=Object.entries(p?.members||{});
+  if(p)docBody.append(E('p','Mitglieder: '+entries.length));
+  if(p&&!entries.length)docBody.append(E('p','Keine Mitglieder zugeordnet.','ps-muted'));
+  if(!p)docBody.append(E('p','Struktur noch nicht eingerichtet. Unter „Struktur bearbeiten“ ein Zonenlabel einlesen oder ein neues planen.','ps-muted'));
   const links=E('section','','ps-zone-links');
   if(operatorPreview){
    const previewLink=E('a','Zur geprüften Bestandsvorschau');previewLink.href=document.querySelector('a.ps-inventory-preview').getAttribute('href');
@@ -889,14 +946,25 @@
   for(const issue of v?.issues||[])docBody.append(E('p',explanation[issue]||issue,'ps-warning'));
   if(v?.extra_members?.length)docBody.append(E('p','Zusätzlich in HA: '+v.extra_members.join(', '),'ps-warning'));
   if(v?.missing_areas?.length)docBody.append(E('p','Fehlende Bereiche: '+v.missing_areas.join(', '),'ps-warning'));
+  const observations=v?.state!=='unconfirmed'?detailRead?.items:null;
+  if(entries.length){
+   docBody.append(E('h3','Zugeordnete Entitäten'),E('p','Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.','ps-muted'));
+   const confirmedSource=haSnapshotReady()&&v?.state!=='unconfirmed';
+   const note=!confirmedSource?'Aktuelle HA-Zustände nicht bestätigt. Die gespeicherten Zuordnungen bleiben sichtbar.':
+    detailRead?.state==='loading'?'HA-Zustände werden gelesen …':
+    detailRead?.state==='loaded'?'HA-Zustände aus dem letzten verfügbaren Bestand; keine Live-Prüfung.':
+    'HA-Zustände für diesen Zonenstand nicht bestätigt. Bestand aktualisieren.';
+   docBody.append(E('p',note,'ps-muted'));
+  }
   const members=E('div','','ps-structure-members');
-  for(const [eid,member] of Object.entries(p?.members||{})){
+  for(const [eid,member] of entries){
    const identity=structureData.member_identities.find(r=>r.saved_entity_id===eid),check=v?.members?.find(r=>r.entity_id===eid),row=E('article','','ps-structure-member');
    row.append(E('strong',identity?.name||eid),E('code',eid),E('p',member.roles.join(' · ')||'Noch keine Darstellungsrolle','ps-muted'));
    if(check)row.append(E('small',check.membership_source==='device'?'Zonenlabel vom Gerät':check.membership_source==='entity'?'Zonenlabel an der Entität':'Labelmitgliedschaft nicht bestätigt'));
    if(check?.device_roles?.length)row.append(E('small','Rollen vom Gerät geerbt: '+check.device_roles.join(', ')));
-   const gaps=check?.issues||((identity&&identity.status!=='bound')?[identity.status]:[]);
-   for(const issue of gaps)row.append(E('p',explanation[issue]||issue,'ps-warning'));members.append(row);
+   const gaps=new Set([...(check?.issues||[]),...(identity&&identity.status!=='bound'?[identity.status]:[])]);
+   for(const issue of gaps)row.append(E('p',explanation[issue]||issue,'ps-warning'));
+   row.append(E('p','HA-Zustand: '+memberState(identity,observations?.get(eid),check),'ps-muted'));members.append(row);
   }docBody.append(members);
   const receipts=E('details');receipts.append(E('summary','Gespeicherte Änderungsbelege'));
   for(const item of structureData.plans||[])receipts.append(B(`${new Date(item.created_at*1000).toLocaleString('de-DE')} · ${item.state}`,()=>openPlan(item.id)));
@@ -964,13 +1032,19 @@
   const doc={format:'pilotsuite-zone-documentation',zone:zone(),structure:structureData.profile,identities:structureData.member_identities,verification:currentVerification(),plans:structureData.plans||[],exported_at:new Date().toISOString()};
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
- function navigate(next,{focus=false,hash=true}={}){
+ function navigate(next,{focus=false,hash=true,openZone}={}){
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
-  if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
+  if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
   for(const a of nav.children){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
-  if(hash)history.replaceState(null,'','#ps-'+view);if(focus)title.focus();render();
+  if(hash)history.replaceState(null,'','#ps-'+view);if(focus)title.focus();
+  if(openZone){
+   clearGraphReturn();
+   const pending=loadSelection(openZone),generation=contextGeneration;
+   void pending.then(()=>{if(view==='documentation'&&selectionZone===openZone&&contextGeneration===generation)void readBrief();});
+  }
+  render();
   if(productEvidence&&view==='cockpit'&&!inventoryRequested)void readHabitusInventory();
   return true;
  }
@@ -992,12 +1066,13 @@
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
- const oldSelection=renderSelection;renderSelection=function(){oldSelection();if(!basis())window.PilotSuiteOrganization?.invalidate();busyControls();renderZoneReads();};
+ $('refresh').addEventListener('click',()=>{detailRead=null;},true);
+ const oldSelection=renderSelection;renderSelection=function(){oldSelection();renderDocument();if(!basis())window.PilotSuiteOrganization?.invalidate();renderZoneReads();};
  const oldZone=renderZoneView;renderZoneView=function(){oldZone();render();};
  const oldStatus=renderStatus;renderStatus=function(...args){oldStatus(...args);render();};
  const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
  const errors=new MutationObserver(()=>{if(!$('error').hidden){window.PilotSuiteOrganization?.invalidate();verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
  window.PilotSuiteWorkspaceBusy=()=>busy||!!plan||lightEditing||audioEditing;
- if(!operatorPreview)window.PilotSuiteRenderConnection=renderConnection;
+ if(!operatorPreview)window.PilotSuiteRenderConnection=()=>{renderConnection();renderDocument();};
  appearance();document.body.classList.add('ps-workspace-ready');navigate(route(location.hash||'#ps-'+(operatorPreview?'cockpit':prefs.view)));
 })();

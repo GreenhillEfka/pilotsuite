@@ -1,6 +1,6 @@
 FROM ghcr.io/home-assistant/base-python:3.14-alpine3.24-2026.06.1@sha256:f5a3334bf992c36fbf2d1a0fbd7138cc5689967c1f98e3982111195be273eb76
 
-ARG BUILD_VERSION="0.1.0-alpha.95"
+ARG BUILD_VERSION="0.1.0-alpha.96"
 ARG BUILD_ARCH="amd64"
 
 LABEL \

@@ -95,7 +95,7 @@ class InventoryPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.registry_path.write_text(json.dumps(self.registry if registry is None else registry))
         self.manifest_path.write_text(json.dumps(self.manifest if manifest is None else manifest))
 
-    def cli(self, *, with_manifest=True, without_site=False):
+    def cli(self, *, with_manifest=True, without_site=False, lighting=None):
         args = [sys.executable]
         if without_site:
             # Disable site-packages even when the test runner uses the app venv.
@@ -104,6 +104,8 @@ class InventoryPreviewTest(unittest.IsolatedAsyncioTestCase):
                      '--source-instance', 'synthetic-store', '--ha-instance', 'synthetic-ha'])
         if with_manifest:
             args.extend(['--registry', str(self.registry_path), '--manifest', str(self.manifest_path)])
+        if lighting is not None:
+            args.extend(['--lighting', str(lighting)])
         return subprocess.run(args, capture_output=True,
                               env={**os.environ, 'PYTHONPATH': str(PACKAGE_ROOT)}, timeout=15)
 
@@ -130,6 +132,114 @@ class InventoryPreviewTest(unittest.IsolatedAsyncioTestCase):
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return result.stdout, json.loads(result.stdout)
+
+    def lighting_fixture(self):
+        self.registry['entities'].extend([row('sensor.fixture_lux', 'lux'),
+                                          row('light.fixture_dimmer', 'dimmer'),
+                                          row('input_number.fixture_target', 'target')])
+        self.manifest['counts'].update(entities=EXPECTED_COUNTS['entities'] + 3,
+                                       helpers=EXPECTED_COUNTS['helpers'] + 1)
+        self.manifest['registry_sha256'] = digest(self.registry)
+        self.inputs()
+        preview = self.read_cli()[1]['preview']
+        revisions = {r['zone_id']: r['revision'] for r in preview['inventory']['habitus_zones']}
+        observed = {'status': 'observed', 'value': 0, 'unit': '%',
+                    'entity': row('sensor.previous', 'sense-alpha'), 'point': 'fixture-point'}
+        target = {'status': 'configured', 'value': 0, 'unit': '%',
+                  'entity': row('input_number.fixture_target', 'target'), 'point': 'fixture-point'}
+        a, b, c = (self.zones[key] for key in ('a', 'b', 'c'))
+        return {'schema': 'pilotsuite-adoption-lighting-v1', 'ha_instance': 'synthetic-ha',
+                'source_instance': 'synthetic-store', 'revision': 'lighting-r03', 'registry_revision': 'register-r12',
+                'zones': {
+                    a: {'zone_revision': revisions[a], 'illumination_target': target,
+                        'illumination': observed, 'raw_illuminance': {**observed, 'unit': 'lx',
+                                                                    'entity': row('sensor.fixture_lux', 'lux')},
+                        'dimmer': {**observed, 'entity': row('light.fixture_dimmer', 'dimmer')},
+                        'calibration': {'status': 'historical_full_light', 'reference': 'fixture/archive#full'}},
+                    b: {'zone_revision': revisions[b], 'illumination_target': {'status': 'not_configured'}},
+                    c: {'zone_revision': revisions[c], 'illumination_target': {'status': 'unreadable'}},
+                }}
+
+    def lighting_cli(self, body, *, pin=True):
+        lighting_path = self.directory / 'lighting.json'
+        raw = json.dumps(body).encode() if isinstance(body, dict) else body
+        lighting_path.write_bytes(raw)
+        manifest = {**self.manifest, 'lighting_sha256': sha256(raw).hexdigest() if pin else '0' * 64}
+        self.inputs(manifest=manifest)
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        first = self.cli(without_site=True, lighting=lighting_path)
+        self.assertEqual(first.returncode, 0, first.stderr.decode())
+        self.assertEqual(self.cli(without_site=True, lighting=lighting_path).stdout, first.stdout)
+        self.assertEqual({p.name: p.read_bytes() for p in self.directory.iterdir()}, before)
+        return json.loads(first.stdout)['preview']
+
+    def test_lighting_preview_distinguishes_configured_zero_from_absence_and_historical_calibration(self):
+        preview = self.lighting_cli(self.lighting_fixture())
+        self.assertEqual(preview['coverage']['status'], 'complete')
+        self.assertEqual(preview['execution'], {'allowed': False, 'actions': []})
+        lighting = preview['lighting']
+        self.assertEqual(lighting['status'], 'projected')
+        self.assertEqual(lighting['revision'], 'lighting-r03')
+        a, b, c = (lighting['zones'][self.zones[key]] for key in ('a', 'b', 'c'))
+        self.assertEqual([(a[key]['value'], a[key]['unit']) for key in
+                          ('illumination', 'illumination_target', 'raw_illuminance', 'dimmer')],
+                         [(0, '%'), (0, '%'), (0, 'lx'), (0, '%')])
+        self.assertEqual(a['illumination']['entity_id'], 'sensor.current')
+        self.assertEqual(a['illumination_target']['status'], 'configured')
+        self.assertEqual(b['illumination_target']['status'], 'not_configured')
+        self.assertEqual(c['illumination_target']['status'], 'unreadable')
+        self.assertEqual(b['illumination']['status'], 'not_attested')
+        self.assertTrue(all(row['illumination_target']['value'] is None for row in (b, c)))
+        self.assertEqual(a['calibration'], {'status': 'historical_full_light',
+                                           'reference': 'fixture/archive#full', 'operational_evidence': False})
+
+    def test_lighting_rejects_wrong_pins_and_repinned_invalid_data_without_affecting_inventory(self):
+        body = self.lighting_fixture()
+        preview = self.read_cli()[1]['preview']
+        zone_id = self.zones['a']
+        original = body['zones'][zone_id]
+        def bad_zone(**fields):
+            return {**body, 'zones': {**body['zones'], zone_id: {**original, **fields}}}
+
+        for candidate, issue, pin in (
+            (body, 'lighting_digest_mismatch', False),
+            ({**body, 'ha_instance': 'foreign'}, 'lighting_scope_mismatch', True),
+            ({**body, 'registry_revision': 'old'}, 'lighting_scope_mismatch', True),
+            (bad_zone(zone_revision=original['zone_revision'] + 1), 'lighting_zone_revision_mismatch', True),
+            (bad_zone(raw_illuminance={**original['raw_illuminance'], 'unit': '%'}), 'lighting_schema_invalid', True),
+            (bad_zone(illumination_target={**original['illumination_target'], 'value': False}), 'lighting_schema_invalid', True),
+            (bad_zone(calibration={'status': 'qualified'}), 'lighting_schema_invalid', True),
+            (json.dumps(body).replace('"value": 0', '"value": 17, "value": 0', 1).encode(),
+             'lighting_json_invalid', True),
+        ):
+            with self.subTest(issue=issue, candidate=candidate):
+                result = self.lighting_cli(candidate, pin=pin)
+                self.assertEqual(result.pop('lighting'), {'status': 'unavailable', 'issue': issue,
+                                                          'zones': None, 'revision': None})
+                self.assertEqual(result, preview)
+
+    def test_lighting_withholds_value_from_same_address_replacement_without_fallback(self):
+        body = self.lighting_fixture()
+        row_ = next(r for r in self.registry['entities'] if r['entity_id'] == 'input_number.fixture_target')
+        row_['unique_id'] = 'replacement'
+        self.manifest['registry_sha256'] = digest(self.registry)
+        lighting = self.lighting_cli(body)['lighting']
+        zone = lighting['zones'][self.zones['a']]
+        self.assertEqual(zone['illumination_target'], {'status': 'source_unresolved',
+                                                       'reason': 'identity_replaced', 'value': None, 'unit': '%'})
+        self.assertEqual(zone['raw_illuminance']['value'], 0)
+
+    def test_lighting_rejects_an_ambiguous_pin_even_if_last_value_matches(self):
+        raw = json.dumps(self.lighting_fixture()).encode()
+        lighting_path = self.directory / 'lighting.json'
+        lighting_path.write_bytes(raw)
+        manifest_prefix = json.dumps(self.manifest)[:-1]
+        pin = sha256(raw).hexdigest()
+        self.manifest_path.write_text(manifest_prefix + f', "lighting_sha256":"first", "lighting_sha256":"{pin}"}}')
+        result = self.cli(without_site=True, lighting=lighting_path)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b'')
+        self.assertIn(b'duplicate key', result.stderr)
 
     def test_complete_preview_classifies_actual_references_without_changing_catalog(self):
         self.inputs()
