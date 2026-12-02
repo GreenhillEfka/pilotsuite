@@ -143,6 +143,7 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     const creation = await savedB;
     assert.equal(creation.status(), 201, await creation.text());
     const created = await creation.json(), b = created.zone_id;
+    await page.waitForFunction(() => !zoneSaving && !zoneFormOpen);
     assert.deepEqual(created.area_ids, ['room']);
     assert.deepEqual(creation.request().postDataJSON().definition.extra_entity_ids, ['input_boolean.demo_override']);
     assert.deepEqual(created.extra_entity_ids.toSorted(), [...bIds, 'input_boolean.demo_override']);
@@ -177,9 +178,69 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     await contains(doc, 'Demo Wohnbereich');
     assert.doesNotMatch(await doc.innerText(), /input_boolean\.demo_override/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+    assert.deepEqual(await command({action: 'sqlite_digest'}), navigationSnapshot);
     if (process.env.PILOTSUITE_ZONE_DETAIL_SCREENSHOT) {
       await doc.screenshot({path: process.env.PILOTSUITE_ZONE_DETAIL_SCREENSHOT});
     }
+
+    const disclosure = label => doc.locator('summary').filter({hasText: label});
+    const guide = disclosure('Bereiche, Tags und Rollen verstehen');
+    const terms = disclosure('Lichtwerte und Nullziel verstehen');
+    await terms.focus();
+    await page.keyboard.press('Enter');
+    await guide.focus();
+    await page.keyboard.press('Enter');
+    const readingPosition = () => guide.evaluate(el => {
+      const {x, y, width, height} = el.getBoundingClientRect();
+      return {open: el.parentElement.open, focused: el === document.activeElement,
+        active: document.activeElement.tagName, top: y,
+        visible: el.contains(document.elementFromPoint(x + width / 2, y + height / 2))};
+    });
+    const initial = await readingPosition();
+    assert.ok(initial.open && initial.focused && initial.visible, JSON.stringify(initial));
+    const passiveStart = ingress ? (await command({action: 'ingress_ledger'})).length : 0;
+    await page.evaluate(() => load({background: true}));
+    const stable = await readingPosition();
+    await command({action: 'ha_source', online: false});
+    await page.evaluate(() => load({background: true}));
+    await contains(doc, 'Aktuelle HA-Zustände nicht bestätigt');
+    await contains(member('sensor.demo_lux'), 'Zustand nicht bestätigt');
+    await membersAre(aIds);
+    assert.doesNotMatch(await doc.innerText(), /0 lx|Aus \(off\)/);
+    const loss = await readingPosition();
+    await command({action: 'ha_source', online: true});
+    await command({action: 'tick', values: {'sensor.demo_lux': '15'}});
+    await page.evaluate(() => load({background: true}));
+    await contains(member('sensor.demo_lux'), '15 lx');
+    await membersAre(aIds);
+    const recovered = await readingPosition();
+    const termsStillOpen = await terms.evaluate(el => el.parentElement.open);
+    const passiveLedger = ingress ? (await command({action: 'ingress_ledger'})).slice(passiveStart) : [];
+    console.log(JSON.stringify({width, ingress, chromium: browser.version(), initial, stable, loss, recovered,
+      termsStillOpen, passiveLedger, writes}));
+    assert.deepEqual(writes, []);
+    for (const [phase, actual] of Object.entries({stable, loss, recovered})) {
+      assert.ok(actual.open && actual.focused && actual.visible, `HA-04 ${phase}: ${JSON.stringify(actual)}`);
+      assert.ok(Math.abs(actual.top - initial.top) <= 2, `HA-04 ${phase}: reading position ${initial.top} → ${actual.top}`);
+    }
+    assert.equal(termsStillOpen, true, 'the second disclosure stays open too');
+    if (ingress) {
+      assert.ok(passiveLedger.every(([method, , status]) => method === 'GET' && status === 200));
+      const base = new URL(url).pathname;
+      for (const [endpoint, count] of [['status', 3], [`zones/${a}/structure`, 3], [`zones/${a}`, 2]]) {
+        assert.equal(passiveLedger.filter(([, path]) => path === `${base}api/v1/${endpoint}`).length, count, endpoint);
+      }
+    }
+    await page.keyboard.press('Enter');
+    assert.equal(await guide.evaluate(el => el.parentElement.open), false, 'Enter still acts on the focused disclosure');
+    await page.keyboard.press('Enter');
+    await page.getByRole('tab', {name: 'Detail B', exact: true}).click();
+    await contains(member(bIds[0]), 'Nicht verfügbar');
+    assert.equal(await guide.evaluate(el => el.parentElement.open), false, 'new zone must not inherit open disclosures');
+    assert.equal(await guide.evaluate(el => el === document.activeElement), false, 'new zone must not inherit detail focus');
+    await command({action: 'tick', values: {'sensor.demo_lux': '0'}});
+    // Fixture source changes may persist observations; compare navigation from the new fixture checkpoint.
+    const navigationAfterFixture = await command({action: 'sqlite_digest'});
 
     await overview();
     const oldDetail = await hold(api(`/${a}`));
@@ -212,7 +273,7 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     await oldStructure.deliver();
     await page.evaluate(() => window.__oldZoneRefresh);
     await membersAre(bIds);
-    assert.deepEqual(await command({action: 'sqlite_digest'}), navigationSnapshot);
+    assert.deepEqual(await command({action: 'sqlite_digest'}), navigationAfterFixture);
     assert.deepEqual(writes, []);
     if (ingress) assert.ok((await command({action: 'ingress_ledger'})).slice(navigationStart).every(([method]) => method === 'GET'));
     const verify = page.getByRole('button', {name: 'Mit Home Assistant prüfen'});
@@ -306,6 +367,7 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     await open('Detail B');
     await contains(doc, 'Habituszone nicht gefunden');
     await membersAre([]);
+    assert.equal(await guide.count(), 0, 'not found must remove the document disclosures');
     assert.equal(await page.locator('#ps-structure-export').isDisabled(), true);
     await page.waitForFunction(() => !selectionBusy);
     await page.getByRole('link', {name: 'Zur Zonenübersicht', exact: true}).click();
@@ -346,6 +408,7 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     await saveButton.click();
     const edited = await savedEdit;
     assert.equal(edited.status(), 200, await edited.text());
+    await page.waitForFunction(() => !zoneSaving && !zoneFormOpen);
     assert.equal(edited.request().postDataJSON().revision, currentB.revision);
     const empty = await stored(b);
     assert.ok(empty.revision > currentB.revision);

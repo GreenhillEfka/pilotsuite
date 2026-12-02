@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.0-alpha.97] - 2026-12-02
+
+- Bei einem passiven Home-Assistant-Statuswechsel bleiben in derselben Zonendokumentation offene Abschnitte, Tastaturfokus und Leseposition erhalten. Nicht mehr bestätigte HA-Zustände werden ausgeblendet; gespeicherte Zuordnungen bleiben sichtbar.
+
 ## [0.1.0-alpha.96] - 2026-12-02
 
 - Unter **Habituszonen → Zone öffnen** stehen die im PilotSuite-Zoneneditor gespeicherten Zuordnungen. Native HA-Zuordnungen werden getrennt angezeigt; ohne verknüpftes PilotSuite-Profil entsteht weder eine gespeicherte Zuordnung noch ein neues Profil.

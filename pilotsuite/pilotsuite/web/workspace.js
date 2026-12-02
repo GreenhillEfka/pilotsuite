@@ -893,12 +893,31 @@
   if(!data.length)cards.append(E('p',zoneDefinitions.length?'Keine passende Zone.':productEvidence?'Noch kein lokales PilotSuite-Profil gespeichert.':'Noch keine Zone. Mit „+ Neue Zone“ beginnen.'));
   if(focused)[...cards.querySelectorAll('button')].find(b=>b.dataset.psZone===focused)?.focus({preventScroll:true});
  }
+ let observationNote,memberObservations=[];
+ function renderMemberObservations(v){
+  if(!observationNote)return;
+  const confirmedSource=haSnapshotReady()&&v?.state!=='unconfirmed';
+  const observations=confirmedSource?detailRead?.items:null;
+  const note=!confirmedSource?'Aktuelle HA-Zustände nicht bestätigt. Die gespeicherten Zuordnungen bleiben sichtbar.':
+   detailRead?.state==='loading'?'HA-Zustände werden gelesen …':
+   detailRead?.state==='loaded'?'HA-Zustände aus dem letzten verfügbaren Bestand; keine Live-Prüfung.':
+   'HA-Zustände für diesen Zonenstand nicht bestätigt. Bestand aktualisieren.';
+  if(observationNote.textContent!==note)observationNote.textContent=note;
+  for(const [state,eid,identity,check] of memberObservations){
+   const value='HA-Zustand: '+memberState(identity,observations?.get(eid),check);
+   if(state.textContent!==value)state.textContent=value;
+  }
+ }
  function renderDocument(){
   if(noticeZone!==selectionZone){noticeZone=selectionZone;say('');}
   if(!plan)readDocumentDetail();
   busyControls();if(plan)return;
   const missing=detailRead?.state==='missing',z=zone(),v=currentVerification();
-  const key=JSON.stringify([view,selectionZone,selectionBusy,structureData,z,v,zoneAreaNames,detailRead?.key,detailRead?.state]);if(key===docKey)return;docKey=key;
+  // HA readiness and cached observations do not change the document structure.
+  // Keep the disclosure controls mounted so passive reads do not reset open state or focus.
+  const key=JSON.stringify([view,selectionZone,selectionBusy,structureData,z,v,zoneAreaNames,missing]);
+  if(key===docKey){renderMemberObservations(v);return;}docKey=key;
+  observationNote=null;memberObservations=[];
   $('zone-heading').hidden=view==='cockpit'||(view==='documentation'&&missing);
   if(view==='documentation')text('active-zone-name',z?.name||'Keine Habituszone ausgewählt');
   actions.hidden=missing;
@@ -946,15 +965,9 @@
   for(const issue of v?.issues||[])docBody.append(E('p',explanation[issue]||issue,'ps-warning'));
   if(v?.extra_members?.length)docBody.append(E('p','Zusätzlich in HA: '+v.extra_members.join(', '),'ps-warning'));
   if(v?.missing_areas?.length)docBody.append(E('p','Fehlende Bereiche: '+v.missing_areas.join(', '),'ps-warning'));
-  const observations=v?.state!=='unconfirmed'?detailRead?.items:null;
   if(entries.length){
    docBody.append(E('h3','Zugeordnete Entitäten'),E('p','Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.','ps-muted'));
-   const confirmedSource=haSnapshotReady()&&v?.state!=='unconfirmed';
-   const note=!confirmedSource?'Aktuelle HA-Zustände nicht bestätigt. Die gespeicherten Zuordnungen bleiben sichtbar.':
-    detailRead?.state==='loading'?'HA-Zustände werden gelesen …':
-    detailRead?.state==='loaded'?'HA-Zustände aus dem letzten verfügbaren Bestand; keine Live-Prüfung.':
-    'HA-Zustände für diesen Zonenstand nicht bestätigt. Bestand aktualisieren.';
-   docBody.append(E('p',note,'ps-muted'));
+   observationNote=E('p','','ps-muted');docBody.append(observationNote);
   }
   const members=E('div','','ps-structure-members');
   for(const [eid,member] of entries){
@@ -964,8 +977,9 @@
    if(check?.device_roles?.length)row.append(E('small','Rollen vom Gerät geerbt: '+check.device_roles.join(', ')));
    const gaps=new Set([...(check?.issues||[]),...(identity&&identity.status!=='bound'?[identity.status]:[])]);
    for(const issue of gaps)row.append(E('p',explanation[issue]||issue,'ps-warning'));
-   row.append(E('p','HA-Zustand: '+memberState(identity,observations?.get(eid),check),'ps-muted'));members.append(row);
+   const state=E('p','','ps-muted');memberObservations.push([state,eid,identity,check]);row.append(state);members.append(row);
   }docBody.append(members);
+  renderMemberObservations(v);
   const receipts=E('details');receipts.append(E('summary','Gespeicherte Änderungsbelege'));
   for(const item of structureData.plans||[])receipts.append(B(`${new Date(item.created_at*1000).toLocaleString('de-DE')} · ${item.state}`,()=>openPlan(item.id)));
   if(!structureData.plans?.length)receipts.append(E('p','Noch kein HA-Änderungsplan gespeichert.'));docBody.append(receipts);
