@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.0-alpha.98] - 2026-12-03
+
+- Mobiler Wartungsdialog: Tastaturfokus bleibt oberhalb der Navigationsleiste sichtbar.
+- Zonenbefunde unterscheiden Prozent- und Luxziele und kennzeichnen fehlende Rückmeldungen. Trace- und Verlaufslücken bleiben im lesenden Belegpfad sichtbar. Keine neue HA-Gerätesteuerung.
+
 ## [0.1.0-alpha.97] - 2026-12-02
 
 - Bei einem passiven Home-Assistant-Statuswechsel bleiben in derselben Zonendokumentation offene Abschnitte, Tastaturfokus und Leseposition erhalten. Nicht mehr bestätigte HA-Zustände werden ausgeblendet; gespeicherte Zuordnungen bleiben sichtbar.

@@ -239,6 +239,7 @@ function openRegion(zone, {automation = null, timeline = false, linked = false} 
   evidenceView = null;
   runChoice.hidden = true;
   const views = evidenceViews.filter(v => v.scope.zone_id === zone?.zone_id && scopedQuestion(v) &&
+    (!linked || v.scope.zone_revision === zone.revision) &&
     (!timeline || v.kind === 'history_30m' && v.scope.zone_revision === zone.revision) &&
     (!automation || v.automation_id === automation && v.scope.zone_revision === zone.revision && v.times.length));
   scopedPanel.hidden = !views.length;
@@ -450,7 +451,87 @@ function historyHasOffsetChange({window, coverage, start_state, changes}) {
     || changes.some(row => historyOffset(row.at_local) !== startOffset);
 }
 
-function appendScopedHistory({history, evidence}, showOffset) {
+const scopeKeys = ['zone_id', 'zone_revision', 'area_id', 'room_revision', 'signal'];
+const sameScope = (left, right) => scopeKeys.every(key => left?.[key] === right[key]);
+
+function appendHistoryRun(item, row, link, scope, index) {
+  if (!link) return;
+  if (link.status === 'ambiguous') {
+    const note = document.createElement('p');
+    note.textContent = 'Laufzuordnung nicht eindeutig. Kein Lauf ausgewählt.';
+    item.append(note);
+    return;
+  }
+  const selection = link.selection;
+  const event = selection?.timeline_event;
+  if (link.status !== 'selectable' || event?.ref !== row.id || selection.selected_at !== row.at) return;
+  const button = document.createElement('button');
+  const panel = document.createElement('div');
+  const message = document.createElement('p');
+  message.setAttribute('role', 'status');
+  panel.id = `history-run-${index}`;
+  panel.className = 'history-run-proof';
+  panel.hidden = true;
+  button.type = 'button';
+  button.className = 'secondary history-run-open';
+  button.textContent = 'Laufbeleg öffnen';
+  button.setAttribute('aria-label', `Laufbeleg öffnen · ${row.at} (UTC)`);
+  button.setAttribute('aria-controls', panel.id);
+  button.setAttribute('aria-expanded', 'false');
+  let loading = false;
+  button.addEventListener('click', async () => {
+    if (busy || loading || catalogInvalid) return;
+    if (!panel.hidden) {
+      panel.hidden = true;
+      button.textContent = 'Laufbeleg öffnen';
+      button.setAttribute('aria-label', `Laufbeleg öffnen · ${row.at} (UTC)`);
+      button.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    loading = true;
+    panel.replaceChildren(message);
+    panel.hidden = false;
+    button.textContent = 'Laufbeleg schließen';
+    button.setAttribute('aria-label', `Laufbeleg schließen · ${row.at} (UTC)`);
+    button.setAttribute('aria-expanded', 'true');
+    message.textContent = 'Laufbeleg wird gelesen …';
+    try {
+      const response = await fetch('api/v1/chat', {method:'POST', cache:'no-store',
+        headers:{'Content-Type':'application/json','X-PilotSuite-Chat':'1'},
+        body:JSON.stringify({mode:'local', model:'', cloud_consent:false,
+          messages:[{role:'user', content:'Was ist für dieses Verlaufsereignis belegt?'}], scoped_evidence:selection})});
+      const result = await response.json();
+      if (!panel.isConnected) return;
+      const run = result.evidence_view;
+      if (!response.ok || typeof result.answer !== 'string' || run?.mode !== 'simulation' || run.kind !== 'why'
+          || !['supported','partial'].includes(run.status) || !sameScope(run.scope, scope)
+          || run.view !== selection.view || run.revision !== selection.revision || run.selected_at !== row.at
+          || run.event_ref !== event.ref || run.run_id !== event.run_id || !Array.isArray(run.evidence)
+          || !run.evidence.some(source => source.ref === row.id && source.timestamp === row.at && sameScope(source.scope, scope))) {
+        throw new Error('Unconfirmed event receipt');
+      }
+      message.textContent = result.answer;
+      if (run.rule_revision) {
+        const revision = document.createElement('p');
+        revision.textContent = `Historische Regelrevision: ${run.rule_revision}`;
+        panel.append(revision);
+      }
+      for (const [sourceIndex, source] of run.evidence.entries()) {
+        const citation = document.createElement('div');
+        appendScopedSource(citation, source, sourceIndex, scopedSourceLabel(source), panel.id + '-source');
+        panel.append(citation);
+      }
+    } catch {
+      if (panel.isConnected) {
+        panel.replaceChildren(message);
+        message.textContent = 'Kein eindeutig passender Laufbeleg verfügbar. Die Ursache bleibt offen.';
+      }
+    } finally { loading = false; }
+  });
+  item.append(button, panel);
+}
+
+function appendScopedHistory({history, evidence, scope, run_links}, showOffset) {
   const root = document.createElement('div');
   root.className = 'chat-sources scoped-sources chat-history';
   const sources = new Map(evidence.map((row, index) => [row.ref, {row, index}]));
@@ -496,7 +577,7 @@ function appendScopedHistory({history, evidence}, showOffset) {
   const changes = section('changes', 'Ereignisse');
   const days = new Map();
   if (!history.changes.length) paragraph(changes, 'Keine belegten Ereignisse im Fenster.');
-  for (const row of history.changes) {
+  for (const [index, row] of history.changes.entries()) {
     const date = row.at_local.slice(0, 10);
     if (!days.has(date)) {
       const heading = document.createElement('h4');
@@ -514,6 +595,7 @@ function appendScopedHistory({history, evidence}, showOffset) {
     message.textContent = `Signal meldete „${historyValues[row.value]}“`;
     item.append(time, message);
     addEvidence(item, row, true);
+    appendHistoryRun(item, row, run_links?.[row.id], scope, index);
     days.get(date).append(item);
   }
   paragraph(root, 'Keine Aussage über einen Regellauf oder eine physische Wirkung.');

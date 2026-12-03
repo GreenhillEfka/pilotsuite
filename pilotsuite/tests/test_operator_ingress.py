@@ -159,6 +159,8 @@ class OperatorIngressTest(IsolatedAsyncioTestCase):
         async with TestClient(TestServer(app)) as client:
             route = f'{PREFIX}/api/v1/zones/{zone}'
             self.assertEqual((await client.get(route + '/structure')).status, 200)
+            self.assertEqual((await client.get(route)).status, 404)
+            self.assertEqual((await client.get(route + '/zone-evidence?zone_revision=1')).status, 404)
             self.assertEqual((await client.get(f'{PREFIX}{INSPECTOR}?window={WINDOWS[0]}')).status, 200)
             self.assertEqual((await client.get(PREFIX + '/chat/room-evidence/bath-fan')).status, 200)
             for method, status in (('GET', 404), ('HEAD', 404), ('POST', 405), ('PATCH', 405)):

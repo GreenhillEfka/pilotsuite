@@ -127,7 +127,7 @@
    window.PilotSuiteOrganization.selectAutomation(automation);
    inspectorDetails.open=true;
    inspectorDetails.querySelector('#org-load').focus();
-  }
+  }else if(!runInspectorAvailable)void readZoneEvidence();
  }
  async function openGraphEditor(row,origin){
   if(dirty())return say('Offene Änderungen zuerst speichern oder abbrechen.');
@@ -410,6 +410,14 @@
   if(navigate('cockpit',{focus:true})&&origin?.isConnected)origin.focus();
  });graphBack.hidden=true;docs.append(graphBack);
  const docBody=E('div');docBody.id='ps-structure-body';const actions=E('div','','selection-tools');
+ const zoneEvidence=E('section','','ps-zone-evidence'),evidenceResult=E('div'),evidenceLinks=E('div','','ps-habitus-links');
+ zoneEvidence.id='ps-zone-evidence';
+ const evidenceTitle=E('h3','Letzter relevanter Zonenbefund');evidenceTitle.id='ps-zone-evidence-title';
+ zoneEvidence.setAttribute('aria-labelledby',evidenceTitle.id);
+ const evidenceRead=B('Zonenbelege lesen',readZoneEvidence);
+ const evidenceStatus=E('p','','ps-muted');evidenceStatus.setAttribute('role','status');
+ zoneEvidence.append(evidenceTitle,evidenceRead,evidenceStatus,evidenceResult,evidenceLinks);
+ let zoneEvidenceReadback=null,evidenceContextKey='';
  const brief=E('section'),briefResult=E('div');brief.id='ps-zone-daily-brief';
  const briefTitle=E('h3','Alltagsbrief');briefTitle.id='ps-zone-daily-brief-title';
  brief.setAttribute('aria-labelledby',briefTitle.id);briefResult.setAttribute('aria-live','polite');
@@ -435,7 +443,7 @@
  const sync=B('Labeländerungen vorbereiten',preview);sync.id='ps-structure-sync';
  const download=B('Dokumentation herunterladen',exportDocumentation);download.id='ps-structure-export';
  actions.append(verify,sync);if(!operatorPreview)actions.append(download);const plans=E('div');plans.id='ps-structure-plan';
- if(!operatorPreview){cockpit.prepend(E('p','Alltagsbrief: Zone öffnen, um verfügbare Belege für diese Zone zu lesen. Kein Live-Gerätestatus.','ps-muted'));docs.append(brief,presence,lightPanel,audioPanel);}
+ if(!operatorPreview){cockpit.prepend(E('p','Alltagsbrief: Zone öffnen, um verfügbare Belege für diese Zone zu lesen. Kein Live-Gerätestatus.','ps-muted'));docs.append(zoneEvidence,brief,presence,lightPanel,audioPanel);}
  docs.append(docBody,actions,plans);setup.after(docs);
  if(window.PilotSuiteOrganization){
   const inspector=E('details');inspector.append(E('summary','Bestandsinspektor (synthetisches Labor)'));
@@ -451,7 +459,8 @@
  function basis(){return detailRead?.state!=='missing'&&structureData?.zone_id===selectionZone&&structureData.revision===zone()?.revision;}
  const haSnapshotReady=()=>dashboardStatus?.ready===true;
  function readDocumentDetail(){
-  if(view!=='documentation'||!selectionZone){detailRead=null;return;}
+  // The isolated operator profile exposes only its /structure projection.
+  if(operatorPreview||view!=='documentation'||!selectionZone){detailRead=null;return;}
   const zoneId=selectionZone,revision=zone()?.revision;
   const sourceReady=haSnapshotReady();
   const key=JSON.stringify([zoneId,revision,contextGeneration,sourceReady]);
@@ -727,7 +736,111 @@
   finally{if(presenceReadback===read){read.pending=false;renderPresence();}}
  }
  function canRebindBrief(){return !operatorPreview&&view==='documentation'&&!dirty()&&!!zone()&&!basis();}
- function renderZoneReads(){renderBrief();renderPresence();renderLight();renderAudio();}
+ function renderZoneReads(){renderZoneEvidence();renderBrief();renderPresence();renderLight();renderAudio();}
+ function evidenceTime(at,age){
+  const time=E('time',at);time.dateTime=at;
+  const row=E('p');row.append(time,` · Alter beim Lesen: ${displayNumber(age)} s`);return row;
+ }
+ function renderEvidenceLinks(ready,event){
+  const key=ready?JSON.stringify([selectionZone,structureData.revision,event?.automation]):'';
+  if(key===evidenceContextKey)return;
+  evidenceContextKey=key;evidenceLinks.replaceChildren();if(!ready)return;
+  const zone=selectionZone,revision=structureData.revision;
+  if(chatPath){
+   const styx=E('a','Styx öffnen','ps-habitus-jump');
+   const params=new URLSearchParams({zone,revision:String(revision)});
+   if(event?.automation)params.set('automation',event.automation);
+   styx.href=chatPath+'?'+params+'#brain-map';
+   const history=graphTimeline({zone_id:zone,revision});history.textContent='Verlauf öffnen';
+   evidenceLinks.append(styx,history);
+  }else if(productEvidence){
+   const styx=E('a','Styx öffnen','ps-habitus-jump');styx.href='styx?'+new URLSearchParams({zone_id:zone,zone_revision:String(revision)});evidenceLinks.append(styx);
+   evidenceLinks.append(E('small','Kein gebundener Verlauf für dieses Profil verbunden.','ps-muted'));
+  }
+  if(inspectorDetails){
+   evidenceLinks.append(B('Inspektor öffnen',()=>{
+    if(!documentationReadBasis()||selectionZone!==zone||structureData.revision!==revision)return;
+    const org=window.PilotSuiteOrganization;org.selectAutomation(event?.automation||null);org.context(zone,revision);
+    inspectorDetails.open=true;inspectorDetails.querySelector('#org-load').focus();
+   }));
+  }else if(productEvidence){
+   const link=E('a','Inspektor öffnen','ps-habitus-jump');link.href='laufinspektor?'+new URLSearchParams({zone_id:zone,zone_revision:String(revision)});evidenceLinks.append(link);
+  }
+ }
+ function renderZoneEvidence(){
+  if(operatorPreview)return;
+  const ready=view==='documentation'&&basis(),read=zoneEvidenceReadback;
+  if(read&&(!ready||read.zone!==selectionZone||read.revision!==structureData.revision||read.generation!==contextGeneration||
+      (read.nativeReady&&!haSnapshotReady()&&read.data?.basis==='process_snapshot'))){
+   const sameScope=ready&&read.zone===selectionZone&&read.revision===structureData.revision&&read.generation===contextGeneration;
+   if(sameScope&&evidenceResult.contains(document.activeElement))evidenceRead.focus({preventScroll:true});
+   zoneEvidenceReadback=sameScope?{zone:read.zone,revision:read.revision,generation:read.generation,failed:true}:null;
+   evidenceResult.replaceChildren();
+  }
+  const current=zoneEvidenceReadback;
+  evidenceRead.disabled=!ready;
+  if(current?.pending)evidenceRead.setAttribute('aria-disabled','true');else evidenceRead.removeAttribute('aria-disabled');
+  const message=!ready?'Zonenrevision nicht bestätigt.':current?.pending?'Zonenbelege werden gelesen …':
+   current?.failed?'Beleglücke: Quelle oder Zonenrevision nicht bestätigt. Kein automatischer Neuversuch.':
+   !current?'Noch kein Befund für diese Zonenrevision gelesen.':'';
+  if(evidenceStatus.textContent!==message)evidenceStatus.textContent=message;
+  const data=current?.data,event=data?.event;
+  renderEvidenceLinks(ready,event);
+  if(!data||current.rendered)return;
+  current.rendered=true;
+  evidenceResult.replaceChildren();
+  if(event){
+   evidenceResult.append(E('p',event.text),evidenceTime(event.at,event.age_seconds));
+   const cite=E('details');cite.append(E('summary','Fundstelle öffnen'),E('p',event.source));
+   if(data.basis==='process_snapshot')cite.append(E('p','Laufende Auswertung · kein Recorder-Verlauf.'));
+   else {
+    cite.append(E('p','Synthetisch · keine Aussage über den Haushalt oder die physische Wirkung.'));
+    for(const row of event.evidence)cite.append(E('p',`${row.source} · ${row.timestamp} · ${row.text}`));
+    if(!event.trace_confirmed)cite.append(E('p','Keine eindeutig gebundene Regelspur · Ursache offen.'));
+   }
+   evidenceResult.append(cite);
+  }else evidenceResult.append(E('p','Beleglücke: Kein relevantes, gebundenes Ereignis verfügbar. Eine Gerätemeldung ersetzt keine Regelspur.'));
+  const optical=data.optical;
+  if(optical){
+   const measurement=optical.measurement;
+   const section=E('section');section.append(E('h4','Licht · Messung und Ziel'),
+    E('p',`Messgröße: ${optical.quantity==='illumination'?'Ausleuchtung':'Beleuchtungsstärke'} · Einheit: ${optical.unit}`),
+    E('p',optical.target_status==='open'?'Ziel: noch offen · Ziel noch festlegen.':
+     `Ziel: ${displayNumber(optical.target)} ${optical.unit} ausdrücklich bestätigt.`),
+    E('p',optical.reference==='missing'?'Referenz: kein qualifizierter E0/E100-Bezug.':'Referenz: für native Lux-Messung nicht erforderlich.'),
+    E('p',optical.calibration==='draft'?'Kalibrierstatus: E0/E100-Entwurf · keine laufende Regel.':'Kalibrierstatus: nicht bestätigt.'));
+   if(measurement)section.append(E('p',`Rohmessung: ${displayNumber(measurement.value)} lx · ${measurement.source}`),
+    evidenceTime(measurement.at,measurement.age_seconds));
+   else section.append(E('p','Rohmessung: Quelle, Messzeit oder Frische nicht bestätigt.'));
+   if(optical.assessment==='zero_percent')section.append(E('p','Kein Zielquotient und keine zusätzliche Lichtanforderung aus dem Nullziel.'));
+   if(optical.assessment==='reference_missing')section.append(E('p','Nicht berechenbar: positives Prozentziel ohne qualifizierte Referenz.'));
+   if(optical.quotient!==null)section.append(E('p',`Messwert / Luxziel: ${displayNumber(optical.quotient*100)} %.`));
+   section.append(E('p',`${optical.own_light===true?'Eigenlicht im Gesamtwert möglich':optical.own_light===false?'Kein Eigenlicht im Messkontext belegt':'Eigenlichtanteil nicht unabhängig belegt'} · ein erreichtes Ziel ist allein kein Abschaltgrund.`));
+   evidenceResult.append(section);
+  }else evidenceResult.append(E('p','Lichtmessung: kein gebundener Messpunkt belegt.'));
+  if(data.change){
+   const change=data.change,state=value=>value==='on'?'Ein':'Aus';
+   const readback=E('section');readback.append(E('h4','Wechsel und Rückmeldung · synthetisch'),
+    E('p','Vorschau: '+state(change.preview)),E('p',`Angeforderter Wechsel: ${state(change.requested)} · ${change.requested_at}`),
+    E('p',`Bestätigter Zustand: ${change.confirmed?state(change.confirmed.value):'nicht bestätigt'}`));
+   if(change.confirmed)readback.append(E('p',change.confirmed.source),evidenceTime(change.confirmed.at,change.confirmed.age_seconds));
+   else readback.append(E('p','Keine gültige Rückmeldung für diese Anforderung. Kein automatischer Neuversuch.'));
+   evidenceResult.append(readback);
+  }
+ }
+ async function readZoneEvidence(){
+  if(!documentationReadBasis()||zoneEvidenceReadback?.pending)return;
+  const zone=selectionZone,revision=structureData.revision,generation=contextGeneration;
+  const read=zoneEvidenceReadback={zone,revision,generation,pending:true,nativeReady:haSnapshotReady()};
+  evidenceResult.replaceChildren();renderZoneEvidence();
+  try{
+   const data=await json(`api/v1/zones/${encodeURIComponent(zone)}/zone-evidence?zone_revision=${revision}`,
+    {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+   if(data?.schema!=='pilotsuite-zone-evidence-v1'||data.zone_id!==zone||data.revision!==revision)throw Error('Zonenbasis geändert');
+   read.data=data;
+  }catch{read.failed=true;}
+  finally{if(zoneEvidenceReadback===read){read.pending=false;renderZoneEvidence();}}
+ }
  function renderBrief(){
   if(operatorPreview)return;
   const ready=documentationReadBasis();
@@ -1056,7 +1169,12 @@
   if(openZone){
    clearGraphReturn();
    const pending=loadSelection(openZone),generation=contextGeneration;
-   void pending.then(()=>{if(view==='documentation'&&selectionZone===openZone&&contextGeneration===generation)void readBrief();});
+   void pending.then(()=>{
+    if(view!=='documentation'||selectionZone!==openZone||contextGeneration!==generation)return;
+    // Historical runs stay explicit as in PS-021; the stock view only reads its process snapshot.
+    if(!runInspectorAvailable)void readZoneEvidence();
+    void readBrief();
+   });
   }
   render();
   if(productEvidence&&view==='cockpit'&&!inventoryRequested)void readHabitusInventory();
@@ -1087,6 +1205,6 @@
  const oldLoad=load;load=function(...args){return busy||plan||zoneFormOpen||lightEditing||audioEditing?Promise.resolve():oldLoad(...args);};
  const errors=new MutationObserver(()=>{if(!$('error').hidden){window.PilotSuiteOrganization?.invalidate();verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
  window.PilotSuiteWorkspaceBusy=()=>busy||!!plan||lightEditing||audioEditing;
- if(!operatorPreview)window.PilotSuiteRenderConnection=()=>{renderConnection();renderDocument();};
+ if(!operatorPreview)window.PilotSuiteRenderConnection=()=>{renderConnection();renderDocument();renderZoneEvidence();};
  appearance();document.body.classList.add('ps-workspace-ready');navigate(route(location.hash||'#ps-'+(operatorPreview?'cockpit':prefs.view)));
 })();

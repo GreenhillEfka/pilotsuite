@@ -105,7 +105,7 @@ class InvalidEvidenceSelection(ValueError):
 
 
 def parse_selection(raw):
-    if (not isinstance(raw, dict) or set(raw) - {'view', 'revision', 'selected_at'}
+    if (not isinstance(raw, dict) or set(raw) - {'view', 'revision', 'selected_at', 'timeline_event'}
             or any(not identifier(raw.get(key)) for key in ('view', 'revision'))):
         raise InvalidEvidenceSelection('Ungültiger Belegkontext.')
     if 'selected_at' in raw:
@@ -113,6 +113,12 @@ def parse_selection(raw):
             timestamp(raw['selected_at'])
         except ValueError as exc:
             raise InvalidEvidenceSelection(str(exc)) from None
+    if 'timeline_event' in raw:
+        event = raw['timeline_event']
+        if ('selected_at' not in raw or not isinstance(event, dict)
+                or set(event) != {'ref', 'run_id', 'history_view', 'history_revision'}
+                or not all(identifier(value) for value in event.values())):
+            raise InvalidEvidenceSelection('Ungültiger Ereignisbezug.')
     return raw
 
 
@@ -126,9 +132,13 @@ def _is_visible(at, known_at, cutoff):
     return effective <= known <= timestamp(cutoff)
 
 
+def _visible_candidates(view):
+    return [c for c in view.candidates if _is_visible(c.at, c.known_at, view.known_at)
+            and (view.binding is None or view.as_of is None or c.at <= view.as_of)]
+
+
 def _times(view):
-    items = [c for c in view.candidates if _is_visible(c.at, c.known_at, view.known_at)
-             and (view.binding is None or view.as_of is None or c.at <= view.as_of)]
+    items = _visible_candidates(view)
     counts = Counter(c.at for c in items)
     return {c.at: c for c in sorted(items, key=lambda item: item.at) if counts[c.at] == 1}
 
@@ -399,7 +409,7 @@ def _why(model, view, candidate, rows):
             result['evidence_view'].update(optical_observation=optical, claims=claims.claims, evidence=claims.rows)
         return result
     traces = [row for row in frame if _attested(row, view, candidate)] if trigger else []
-    if view.binding is not None and (view.as_of is not None or whirlpool_start) and any(
+    if view.binding is not None and any(
             row.kind == 'gap' and row.data.get('source') == 'trace'
             and row.data.get('reason') in TRACE_GAPS for row in frame):
         traces = []  # A contradiction is neither a cause nor a usable passive trace.
@@ -527,7 +537,35 @@ def _history_frame(view, rows, selected):
     return frame
 
 
-def _history(model, view, rows):
+def _timeline_matches(views, history, ref, at):
+    """Catalog metadata only: no read or trace resolution while rendering history."""
+    if (history.kind != 'history_30m' or history.binding is None
+            or not history.window[0] <= at < history.window[1]):
+        return []
+    return [(view, candidate) for view in views
+            if view.kind == 'why' and view.scope == history.scope and view.binding == history.binding
+            for candidate in _visible_candidates(view)
+            if (candidate.event_ref, candidate.at) == (ref, at)]
+
+
+def _timeline_links(views, history, changes):
+    links = {}
+    for row in changes:
+        matches = _timeline_matches(views, history, row['id'], row['at'])
+        if not matches:
+            continue
+        view, candidate = matches[0]
+        if len(matches) != 1 or _times(view).get(candidate.at) != candidate:
+            links[row['id']] = {'status': 'ambiguous'}
+        else:
+            links[row['id']] = dict(status='selectable', selection=dict(
+                view=view.id, revision=view.revision, selected_at=candidate.at,
+                timeline_event=dict(ref=candidate.event_ref, run_id=candidate.run_id,
+                                    history_view=history.id, history_revision=history.revision)))
+    return links
+
+
+def _history(model, view, rows, views=()):
     start, end, tz = view.window
     selected = asdict(view.scope)
     try:
@@ -560,7 +598,10 @@ def _history(model, view, rows):
     if 'coverage' in result['gaps']:
         add(result['gaps']['coverage'], 'Die Abdeckung ist lückenhaft.' if coverage else 'Die Abdeckung ist unbekannt.')
     lines.append('Keine Aussage über einen Regellauf oder eine physische Wirkung.')
-    return _reply(model, result['status'], ' '.join(lines), view=view, rows=evidence, history=result)
+    reply = _reply(model, result['status'], ' '.join(lines), view=view, rows=evidence, history=result)
+    if view.binding is not None and (links := _timeline_links(views, view, result['changes'])):
+        reply['evidence_view']['run_links'] = links  # Selector metadata; not Recorder evidence.
+    return reply
 
 
 def _motion_day(model, view, rows):
@@ -639,6 +680,40 @@ async def answer(source, archive, selection, model, *, inspector=None):
     elif 'selected_at' in selection:
         raise InvalidEvidenceSelection('Dieses Belegfenster braucht keine Laufzeit.')
 
+    event = selection.get('timeline_event')
+
+    def timeline_history(views):
+        if candidate is None:
+            return None
+        history = views.get(event['history_view'])
+        if (history is not None and history.revision == event['history_revision']
+                and (candidate.event_ref, candidate.run_id) == (event['ref'], event['run_id'])
+                and _timeline_matches(views.values(), history, event['ref'], candidate.at) == [(view, candidate)]):
+            return history
+        return None
+
+    timeline = event_value = None
+    if event is not None:
+        if (timeline := timeline_history(_views(source))) is None:
+            return stale
+        try:
+            async with asyncio.timeout(READ_TIMEOUT):
+                history_rows = await source.read(timeline, None)
+        except (OSError, TimeoutError, ValueError):
+            return unavailable
+        if unbound := await check_context():
+            return unbound
+        views = _views(source)
+        if timeline_history(views) != timeline:
+            return stale
+        if not isinstance(history_rows, tuple) or len(history_rows) > MAX_ROWS:
+            return unavailable
+        proof = _history(model, timeline, history_rows, views.values())['evidence_view']
+        link = proof.get('run_links', {}).get(event['ref'], {})
+        if link.get('selection') != selection:
+            return stale
+        event_value = next(row['value'] for row in proof['history']['changes'] if row['id'] == event['ref'])
+
     try:
         async with asyncio.timeout(READ_TIMEOUT):
             rows = await source.read(view, candidate)
@@ -646,15 +721,52 @@ async def answer(source, archive, selection, model, *, inspector=None):
         rows = None
     if unbound := await check_context():
         return unbound
+    views = _views(source) if event is not None or (view.kind == 'history_30m' and view.binding is not None) else {}
+    if event is not None and timeline_history(views) != timeline:
+        return stale
+    if view.kind == 'history_30m' and view.binding is not None and views.get(view.id) != view:
+        return stale
     if not isinstance(rows, tuple) or len(rows) > MAX_ROWS:
         return _reply(model, 'unavailable', SOURCE_UNAVAILABLE, view=view)
     if candidate is not None:
-        return _why(model, view, candidate, _eligible_rows(view, rows))
+        result = _why(model, view, candidate, _eligible_rows(view, rows))
+        if event is not None and event['ref'] not in result['evidence_view']['claims'].get(f'sensor_{event_value}', []):
+            return stale
+        return result
     if view.kind == 'history_30m':
-        return _history(model, view, rows)
+        return _history(model, view, rows, views.values())
     if view.kind == 'motion_day':
         return _motion_day(model, view, rows)
     return _configuration(model, view, _eligible_rows(view, rows))
+
+
+async def latest_zone_event(source, archive, zone_id, revision):
+    """Resolve one bound event via the same read path as Styx and the Inspector."""
+    views = _views(source)
+    choices = [(view, candidate) for view in views.values()
+               if view.kind == 'why' and view.binding is not None
+               and view.device and (view.device.startswith('light.') or view.topic is None)
+               and (view.scope.zone_id, view.scope.zone_revision) == (zone_id, revision)
+               for candidate in _visible_candidates(view)]
+    if not choices or not source_available(source):
+        return None
+    newest = max(timestamp(candidate.at) for _, candidate in choices)
+    matches = [(view, candidate) for view, candidate in choices if timestamp(candidate.at) == newest]
+    if len(matches) != 1:
+        return None
+    view, candidate = matches[0]
+    assert view.binding is not None
+    automation = view.binding.automation.entity_id
+    receipt = await answer(source, archive, dict(view=view.id, revision=view.revision, selected_at=candidate.at),
+                           None, inspector=(zone_id, automation))
+    result = receipt['evidence_view']
+    trigger = next((row for row in result['evidence']
+                    if row['ref'] == candidate.event_ref and row['kind'] in ('sensor', 'state_change')), None)
+    if trigger is None or _views(source) != views:
+        return None
+    return dict(at=candidate.at, ref=trigger['ref'], source=trigger['source'], text=trigger['text'],
+                automation=automation, trace_confirmed=result['synapse'] == 'trace_confirmed',
+                evidence=[row for row in result['evidence'] if row['kind'] in ('sensor', 'state_change', 'trace', 'gap')])
 
 
 async def passive_day(source, archive, zone_id, revision):

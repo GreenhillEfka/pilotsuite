@@ -31,17 +31,17 @@ class ZonePresenceServiceMixin:
         self._zone_backoff={};self._zone_last_published={}
         self._zone_lighting_seen=set()
 
-    async def _zone_basis(self,zid,catalog=None):
-        inv=await self.selection_inventory(zid);cfg=await self.context.get(zid)
+    async def _zone_basis(self,zid,catalog=None,*,bootstrap=True):
+        inv=await self.selection_inventory(zid,bootstrap=bootstrap);cfg=await self.context.get(zid)
         catalog=await self.world.organization_catalog() if catalog is None else catalog
         relevant={r['entity_id'] for r in inv['items'] if r.get('decision')=='relevant' and not r.get('disabled')}
         own=(cfg.get(KEY) or {}).get('package') or {}
         relevant-=set(own.get('entities',{}).values()) # outputs never become inputs/learning evidence
         return inv,cfg,catalog,relevant
 
-    async def zone_presence_view(self,zid):
+    async def zone_presence_view(self,zid,*,bootstrap=True):
         async with self._projection_lock:
-            inv,cfg,catalog,relevant=await self._zone_basis(zid)
+            inv,cfg,catalog,relevant=await self._zone_basis(zid,bootstrap=bootstrap)
             config=cfg.get(KEY) or {}
             excluded=presence_input_exclusions(cfg,catalog)
             spec=config.get('spec') or {**deepcopy(kernel.DEFAULTS),'sources':kernel.suggested_sources(catalog,relevant-excluded)}
@@ -95,7 +95,7 @@ class ZonePresenceServiceMixin:
             if zone_lighting.PREVIOUS_KEY in cfg:
                 previous=cfg[zone_lighting.PREVIOUS_KEY]
                 lighting['previous']={k:previous[k] for k in ('spec','mode')} if previous else None
-            return {'schema':kernel.SCHEMA,'zone_id':zid,'revision':inv['revision'],
+            result = {'schema':kernel.SCHEMA,'zone_id':zid,'revision':inv['revision'],
                     'analysis_policy':'relevant_means_live_and_available_history','analysis_enabled':bool(inv['enabled']),
                     'spec':spec,'mode':config.get('mode','compare'),'package':config.get('package'),
                     'catalog':[{**r,'presence_input_excluded':r['entity_id'] in excluded} for r in catalog if r['entity_id'] in relevant],
@@ -105,6 +105,9 @@ class ZonePresenceServiceMixin:
                     'trace_basis':'session_only_not_recorded_history','lighting':lighting,
                     'history':self._zone_cache.get(zid,{}).get('summary',{'status':'not_loaded'}),
                     'dashboard_example':'habitus-zonen','ontology_roles':list(ONTOLOGY_ROLES)}
+            if not bootstrap:
+                result['last_zone_end'] = cached.get('last_zone_end') if current and current['valid'] else None
+            return result
 
     async def zone_presence_configure(self,zid,payload):
         if (not isinstance(payload,dict) or set(payload)!={'revision','spec','mode'} or
@@ -341,10 +344,16 @@ class ZonePresenceServiceMixin:
                 await self.context.save_zone_operational(zid,inv['revision'],{**state,'basis':basis,'checkpoint':checkpoint,
                         **({'lighting':light_point} if light_point is not None else {}),
                         'session':record.get('session'),'suspended':None})
-                last_motion=previous.get('last_motion') if (previous.get('revision'),previous.get('basis'))==(inv['revision'],basis) else None
+                same_basis=(previous.get('revision'),previous.get('basis'))==(inv['revision'],basis)
+                last_motion=previous.get('last_motion') if same_basis else None
                 last_motion=self._zone_observed_motion(last_motion,event,by_id,observations,view,checkpoint)
+                last_zone_end=previous.get('last_zone_end') if same_basis and old and old['valid'] else None
+                if (same_basis and old and old['valid'] and old['state']=='grace' and view['valid']
+                        and 0 <= now-old['observed_at'] <= 15 and view['state']=='vacant'
+                        and view['reason']=='deadline_elapsed_all_clear'):
+                    last_zone_end=datetime.fromtimestamp(now,UTC).isoformat()
                 self._zone_views[zid]={'revision':inv['revision'],'basis':basis,'current':view,'status':'current','last_motion':last_motion,
-                                     'lighting':lighting,'lighting_status':light_status}
+                                     'last_zone_end':last_zone_end,'lighting':lighting,'lighting_status':light_status}
                 if event and event.get('entity_id') in relevant:
                     old_e,new_e=event.get('old_state'),event.get('new_state')
                     if isinstance(old_e,dict) and isinstance(new_e,dict) and old_e.get('state')=='off' and new_e.get('state')=='on':

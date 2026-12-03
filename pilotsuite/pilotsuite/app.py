@@ -148,6 +148,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     register_maintenance(app, SERVICE_KEY, WEB_DIR)
     register_workspace(app, WEB_DIR)
     register_zone_presence(app, SERVICE_KEY)
+    from .zone_evidence_api import register_zone_evidence
+    register_zone_evidence(app, service, brain_evidence_source)
     register_organization(app, SERVICE_KEY, WEB_DIR, evidence_source=brain_evidence_source)
     if native_lab_adapter is not None or native_lab_authority is not None:
         if (native_lab_adapter is None or not isinstance(native_lab_authority, NativeLabAuthority)

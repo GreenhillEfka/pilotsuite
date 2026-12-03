@@ -47,7 +47,7 @@ class Binding:
                 and isinstance(self.automation, Identity) and self.automation.valid('automation')
                 and (view.kind == 'history_30m'
                      or (view.kind == 'why' and view.rule_id == self.automation.unique_id))
-                and view.topic in (None, 'whirlpool_start') and view.related_scope is None
+                and view.topic in (None, 'whirlpool_start', 'off_request') and view.related_scope is None
                 and view.scope.signal == self.signal.entity_id
                 and view.scope.room_revision == view.scope.zone_revision
                 and len({c.run_id for c in view.candidates}) == len(view.candidates)
