@@ -24,7 +24,15 @@ async def main():
         app = create_app(Settings(root, root/'options.json', golden_zone_area_ids=('a', 'b'),
             supervisor_token='', refresh_interval_seconds=3600, ingress_allowed_peers=('127.0.0.1',)))
         runner = web.AppRunner(app)
-        await runner.setup()
+        component_only = '--stdio-only' in sys.argv
+        if component_only:
+            # The component asserts that browsing leaves the entire DB intact.
+            # Keep unrelated, periodic presence checkpoints out of that comparison.
+            # Full-shell mode still starts the unmodified application workers.
+            with patch.object(app[SERVICE_KEY], '_zone_presence_loop', return_value=None):
+                await runner.setup()
+        else:
+            await runner.setup()
         try:
             now = datetime(2026, 9, 24, 18, tzinfo=UTC).timestamp()
             with patch('time.time', return_value=now):

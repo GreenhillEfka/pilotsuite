@@ -11,6 +11,107 @@ from pilotsuite.core.zone_structure import KEY
 
 
 class ZoneStructureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_zone_detail_returns_saved_members_and_extras_not_other_candidates(self):
+        self.world['entities'].extend([
+            self.entity('sensor.not_selected', ['room'], area_id='a'),
+            self.entity('sensor.explicit', [], area_id='b'),
+        ])
+        self.world['entities'][0]['area_id'] = 'a'
+        self.world['states'] = [{'entity_id': 'sensor.temperature', 'state': '0', 'attributes': {'unit_of_measurement': '°C'}}]
+        await self.s.world.replace(self.world)
+        candidates = await self.http.post('/api/v1/zone-candidates', json={
+            'area_ids': ['a'], 'entity_ids': ['sensor.explicit'],
+        })
+        self.assertEqual(200, candidates.status)
+        self.assertEqual({'sensor.temperature', 'sensor.not_selected', 'sensor.explicit'},
+                         {row['entity_id'] for row in (await candidates.json())['members']})
+
+        self.definition['extra_entity_ids'] = ['sensor.explicit', 'sensor.temperature']
+        saved = await self.http.post('/api/v1/zones', json={
+            'definition': self.definition, 'structure_only': True,
+            'setup': {'label_id': 'room', 'entity_ids': ['sensor.temperature', 'light.group']},
+        })
+        self.assertEqual(201, saved.status, await saved.text())
+        zone = await saved.json()
+        labels, write = self.s.client.zone_labels, self.s.client.zone_set_metadata
+        assert isinstance(labels, AsyncMock) and isinstance(write, AsyncMock)
+        labels.reset_mock()
+        before = await self.s.selections.get(zone['zone_id'])
+        context = await self.s.context.get(zone['zone_id'])
+        response = await self.http.get(f"/api/v1/zones/{zone['zone_id']}")
+        self.assertEqual(200, response.status, await response.text())
+        self.assertEqual('no-store', response.headers['Cache-Control'])
+        detail = await response.json()
+        self.assertEqual(zone, {key: detail[key] for key in zone})
+        self.assertEqual('saved_selection', detail['entity_assignment']['source'])
+        rows = detail['entity_assignment']['items']
+        self.assertEqual(['light.group', 'sensor.explicit', 'sensor.temperature'],
+                         [row['saved_entity_id'] for row in rows])
+        self.assertEqual('bound', rows[2]['status'])
+        self.assertEqual('0', rows[2]['state'])
+        self.assertEqual('°C', rows[2]['unit'])
+        self.assertEqual(before, await self.s.selections.get(zone['zone_id']))
+        self.assertEqual(context, await self.s.context.get(zone['zone_id']))
+        labels.assert_not_awaited()
+        write.assert_not_awaited()
+
+    async def test_zone_detail_distinguishes_empty_from_missing_disabled_and_offline(self):
+        self.world['entities'][0]['area_id'] = 'a'
+        self.world['entities'].append(self.entity('sensor.explicit', []))
+        self.world['states'] = [{'entity_id': 'binary_sensor.anchor', 'state': 'unavailable'}]
+        await self.s.world.replace(self.world)
+        self.definition['extra_entity_ids'] = ['sensor.explicit']
+        saved = await self.save()
+        self.assertEqual(201, saved.status, await saved.text())
+        zone = await saved.json()
+        self.definition['extra_entity_ids'] = []
+        response = await self.save({'label_id': 'unrelated', 'entity_ids': [], 'relevant_entity_ids': []})
+        self.assertEqual(201, response.status, await response.text())
+        empty = await response.json()
+
+        self.world['entities'][0]['unique_id'] = 'replacement'
+        self.world['entities'][1]['disabled_by'] = 'user'
+        self.world['entities'].pop()
+        await self.s.world.replace(self.world)
+        empty_response = await self.http.get(f"/api/v1/zones/{empty['zone_id']}")
+        self.assertEqual(200, empty_response.status, await empty_response.text())
+        empty_detail = await empty_response.json()
+        self.assertEqual('saved_selection', empty_detail['entity_assignment']['source'])
+        self.assertEqual([], empty_detail['entity_assignment']['items'])
+        detail = await (await self.http.get(f"/api/v1/zones/{zone['zone_id']}")).json()
+        rows = {row['saved_entity_id']: row for row in detail['entity_assignment']['items']}
+        self.assertEqual({'binary_sensor.anchor': 'bound', 'light.group': 'disabled',
+                          'sensor.explicit': 'missing', 'sensor.temperature': 'identity_unresolved'},
+                         {eid: row['status'] for eid, row in rows.items()})
+        self.assertEqual('unavailable', rows['binary_sensor.anchor']['state'])
+        self.assertIsNone(rows['sensor.temperature']['entity_id'])
+        self.assertIsNone(rows['sensor.temperature']['unit'])
+        self.assertIsNone(rows['sensor.explicit']['entity_id'])
+
+        # Reappearing under a new ID must resolve the saved identity, not its replacement.
+        self.world['entities'].append(self.entity('sensor.renamed', [], unique_id='sensor.temperature'))
+        await self.s.world.replace(self.world)
+        detail = await (await self.http.get(f"/api/v1/zones/{zone['zone_id']}")).json()
+        row = next(row for row in detail['entity_assignment']['items'] if row['saved_entity_id'] == 'sensor.temperature')
+        self.assertEqual(('renamed', 'sensor.renamed'), (row['status'], row['entity_id']))
+
+    async def test_zone_detail_keeps_legacy_area_scope_and_export_readable(self):
+        self.world['devices'][0]['area_id'] = 'a'
+        self.world['entities'][3]['area_id'] = 'a'  # Disabled and only implicitly in the area.
+        await self.s.world.replace(self.world)
+        response = await self.http.get('/api/v1/zones/a')  # Bootstrapped legacy definition.
+        self.assertEqual(200, response.status, await response.text())
+        detail = await response.json()
+        self.assertEqual('legacy_area_scope', detail['entity_assignment']['source'])
+        self.assertEqual(['light.group'], [row['entity_id'] for row in detail['entity_assignment']['items']])
+
+        response = await self.http.get('/api/v1/zones/missing-zone')
+        self.assertEqual(404, response.status)
+        self.assertEqual('zone_not_found', (await response.json())['error'])
+        export = await self.http.get('/api/v1/zones/export')
+        self.assertEqual(200, export.status, await export.text())
+        self.assertEqual('pilotsuite-habitus-zones', (await export.json())['format'])
+
     async def test_legacy_link_patch_rejects_replaced_identity_outside_cache(self):
         zone = await (await self.save()).json()
         self.registry['light.group']['unique_id'] = 'replacement'

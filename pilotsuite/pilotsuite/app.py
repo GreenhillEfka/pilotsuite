@@ -165,7 +165,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.router.add_get("/", _index, name="pilot-workspace")
     if resolved.canonical_build:
         from .learning_entry_api import register_learning_entry
-        register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory)
+        register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
+                                read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
                               pin=resolved.product_run_catalog_sha256,
                               read_authority=product_run_fixture_authority)
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.router.add_get('/api/v1/habitus-inventory', _habitus_inventory, allow_head=False)
     app.router.add_get('/api/v1/habitus-guidance', _habitus_guidance, allow_head=False)
     app.router.add_get('/api/v1/zones/export', _zone_export)
+    app.router.add_get('/api/v1/zones/{zone_id}', _zone_detail)
     app.router.add_post('/api/v1/zones', _save_zone)
     app.router.add_patch('/api/v1/zones/{zone_id}', _save_zone)
     app.router.add_get('/api/v1/entity-catalog', _entity_catalog)
@@ -278,13 +280,9 @@ async def _habitus_guidance(request: web.Request) -> web.Response:
     return web.json_response(guidance, headers={'Cache-Control': 'no-store'})
 
 
-async def _habitus_inventory(request: web.Request) -> web.Response:
-    from datetime import UTC, datetime
-    from aiohttp import ClientError
-    from .core.habitus_inventory import ANCHOR_LABEL, LIVE_INVENTORY_RESPONSE_BUDGET, project_inventory
+async def _habitus_inventory(request: web.Request, *, projection_locked: bool = False) -> web.Response:
+    from .core.habitus_inventory import LIVE_INVENTORY_RESPONSE_BUDGET, project_inventory
     from .core.habitus_snapshot import SNAPSHOT_SOURCE, load_habitus_snapshot
-    from .core.zone_structure import KEY
-    from .ha.world import WorldModel
 
     service = request.app[SERVICE_KEY]
     headers = {'Cache-Control': 'no-store'}
@@ -302,31 +300,65 @@ async def _habitus_inventory(request: web.Request) -> web.Response:
             return unavailable('lab_snapshot_unavailable', 503, source=SNAPSHOT_SOURCE)
         return web.json_response(data, headers=headers)
 
+    # A stop already owns the projection lock before requesting a fresh snapshot.
+    profiles = await _saved_habitus_profiles(service) if projection_locked else None
+    status, data, _ = await _live_habitus_inventory(service, profiles=profiles)
+    if status != 'current':
+        return unavailable(status, 200 if status == 'label_missing' else 503)
+    response = web.json_response(data, headers=headers)
+    if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
+        return unavailable('limit_exceeded', 503)
+    return response
+
+
+async def _saved_habitus_profiles(service):
+    """Collect saved claims while the caller owns the projection lock."""
+    from .core.zone_structure import KEY
+
+    saved = []
+    organization = {}
+    for zone in await service.zones.list():
+        context = await service.context.get(zone['zone_id'])
+        profile = context.get(KEY)
+        if profile:
+            saved.append((zone, profile))
+            organization[zone['zone_id']] = context.get('organization', {}).get('assignments', {})
+    return saved, organization
+
+
+async def _live_habitus_inventory(service, *, profiles=None):
+    from datetime import UTC, datetime
+    from aiohttp import ClientError
+    from .core.habitus_inventory import ANCHOR_LABEL, project_inventory
+    from .ha.world import WorldModel
+
     try:
         async with asyncio.timeout(12):
             snapshot = await service.client.snapshot(include_labels=True)
     except (HomeAssistantError, ClientError, TimeoutError, ValueError):
-        return unavailable('unavailable', 503)
+        return 'unavailable', None, None
+    if not isinstance(snapshot, dict):
+        return 'unavailable', None, None
     label_ids = None
     for key, id_key in (('areas','area_id'), ('entities','entity_id'), ('devices','id'),
                         ('states','entity_id'), ('labels','label_id')):
         rows = snapshot.get(key)
         if not isinstance(rows, list) or len(rows) > 50000:
-            return unavailable('unavailable', 503)
+            return 'unavailable', None, None
         identifiers = set()
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get(id_key), str) or not row[id_key] or row[id_key] in identifiers:
-                return unavailable('unavailable', 503)
+                return 'unavailable', None, None
             if key in ('areas', 'entities', 'devices') and (not isinstance(row.get('labels', []), list) or
                     any(not isinstance(label, str) for label in row.get('labels', []))):
-                return unavailable('unavailable', 503)
+                return 'unavailable', None, None
             if key == 'states' and not isinstance(row.get('attributes', {}), dict):
-                return unavailable('unavailable', 503)
+                return 'unavailable', None, None
             identifiers.add(row[id_key])
         if key == 'labels':
             label_ids = identifiers
     if not label_ids or ANCHOR_LABEL not in label_ids:
-        return unavailable('label_missing', 200)
+        return 'label_missing', None, None
     observed_at = datetime.now(UTC).isoformat()
     # This explicit read does not replace the runtime world or trigger evaluators.
     world = WorldModel()
@@ -334,33 +366,39 @@ async def _habitus_inventory(request: web.Request) -> web.Response:
     catalog = await world.organization_catalog()
     if sum(ANCHOR_LABEL in (row.get('labels') or []) for row in snapshot['entities']) != sum(
             ANCHOR_LABEL in row['labels'] for row in catalog):
-        return unavailable('unavailable', 503)
-    async with service._projection_lock:
-        saved = []
-        organization = {}
-        for zone in await service.zones.list():
-            context = await service.context.get(zone['zone_id'])
-            profile = context.get(KEY)
-            if profile:
-                saved.append((zone, profile))
-                organization[zone['zone_id']] = context.get('organization', {}).get('assignments', {})
+        return 'unavailable', None, None
+    if profiles is None:
+        async with service._projection_lock:
+            profiles = await _saved_habitus_profiles(service)
+    saved, organization = profiles
     ha_config = snapshot.get('config')
     units = ha_config.get('unit_system') if isinstance(ha_config, dict) else None
     data = project_inventory(catalog, snapshot['areas'], saved,
         source_status='current', source_at=observed_at, organization=organization,
         labels=snapshot['labels'], devices=snapshot['devices'], require_registered_saved_labels=True,
-        current_states={row['entity_id']: row for row in snapshot['states']} if settings.canonical_build else None,
+        current_states={row['entity_id']: row for row in snapshot['states']} if service.settings.canonical_build else None,
         temperature_unit=units.get('temperature') if isinstance(units, dict) else None)
-    if data['source_status'] == 'limit_exceeded':
-        return unavailable('limit_exceeded', 503)
-    response = web.json_response(data, headers=headers)
-    if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
-        return unavailable('limit_exceeded', 503)
-    return response
+    return data['source_status'], data, (snapshot['labels'], catalog)
 
 
 async def _entity_catalog(request: web.Request) -> web.Response:
     return web.json_response({'items': await request.app[SERVICE_KEY].world.catalog()})
+
+
+async def _zone_detail(request: web.Request) -> web.Response:
+    from .core.zone_structure import KEY, entity_assignment
+    service = request.app[SERVICE_KEY]
+    zid = request.match_info['zone_id']
+    headers = {'Cache-Control': 'no-store'}
+    async with service._projection_lock:
+        zone = next((row for row in await service.zones.list() if row['zone_id'] == zid), None)
+        if zone is None:
+            return web.json_response({'error': 'zone_not_found', 'message': 'Habituszone nicht gefunden.'},
+                                     status=404, headers=headers)
+        profile = (await service.context.get(zid)).get(KEY)
+        catalog = await service.world.organization_catalog()
+        assignment = entity_assignment(zone, profile, catalog)
+    return web.json_response({**zone, 'entity_assignment': assignment}, headers=headers)
 
 
 async def _zone_labels(request: web.Request) -> web.Response:
@@ -376,6 +414,7 @@ async def _zone_labels(request: web.Request) -> web.Response:
 
 async def _zone_candidates(request: web.Request) -> web.Response:
     from .core.zone_ontology import ROLES, display_role_suggestion
+    from .core.zone_structure import candidate_rows
     try:
         payload = await request.json()
     except ValueError as exc:
@@ -395,9 +434,8 @@ async def _zone_candidates(request: web.Request) -> web.Response:
     members = [{**row, **display_role_suggestion(row), 'habitus_roles':sorted({roles[key] for key in set(row['labels']) | set(row.get('device_labels', [])) if key in roles}),
                 'device_habitus_roles':sorted({roles[key] for key in row.get('device_labels', []) if key in roles}),
                 'membership_source':'area' if row['area_id'] in payload['area_ids'] else 'explicit'}
-               for row in await service.world.organization_catalog()
-               if (row['area_id'] in payload['area_ids'] or row['entity_id'] in payload['entity_ids'])
-               and (label_id is None or label_id in set(row.get('labels') or []) | set(row.get('device_labels') or []))]
+               for row in candidate_rows(await service.world.organization_catalog(),
+                                         payload['area_ids'], payload['entity_ids'], label_id)]
     if len(members) > 500:
         raise InvalidSelection('Mehr als 500 Kandidaten; Bereiche oder Zusatzentitäten eingrenzen')
     return web.json_response({'members':members, 'roles':list(ROLES)}, headers={'Cache-Control':'no-store'})
@@ -494,6 +532,18 @@ async def _confirm_zone_links(service, requested, catalog, profile, reviewed=Non
     return _saved_ha_links(requested, catalog, profile, reviewed_links=reviewed)
 
 
+async def _require_graph_origin(service, origin):
+    """Use the live inventory rules under the local save guard, never a lab snapshot."""
+    profiles = await _saved_habitus_profiles(service)
+    status, data, registry = await _live_habitus_inventory(service, profiles=profiles)
+    if status != 'current' or data is None or registry is None or not any(
+        row['status'] == 'bound' and all(row.get(key) == value for key, value in origin.items())
+        for row in data['items']
+    ):
+        raise SelectionConflict('Native Zonenzuordnung nicht mehr bestätigt. Habitus-Bestand erneut lesen.')
+    return registry
+
+
 async def _save_zone(request: web.Request) -> web.Response:
     service = request.app[SERVICE_KEY]
     try:
@@ -501,6 +551,17 @@ async def _save_zone(request: web.Request) -> web.Response:
     except ValueError as exc:
         raise InvalidSelection('invalid JSON') from exc
     zone_id = request.match_info.get('zone_id')
+    origin = None
+    if isinstance(payload, dict) and 'graph_origin' in payload:
+        origin = payload.pop('graph_origin')
+        if (not zone_id or not isinstance(origin, dict) or set(origin) != {'anchor_id', 'zone_id', 'revision'}
+                or any(not isinstance(origin[key], str) or not 0 < len(origin[key]) <= 255
+                       for key in ('anchor_id', 'zone_id'))
+                or type(origin['revision']) is not int or origin['revision'] < 0
+                or type(payload.get('revision')) is not int):
+            raise InvalidSelection('Ungültige Herkunft aus dem Habitus-Bestand')
+        if origin['zone_id'] != zone_id or origin['revision'] != payload['revision']:
+            raise SelectionConflict('Herkunft passt nicht zur Zone oder Basisrevision')
     if zone_id and isinstance(payload, dict) and set(payload) in ({'revision', 'ha_links'}, {'revision', 'ha_links', 'reviewed_links'}):
         from .core.zone_structure import KEY as STRUCTURE
         async with service._projection_lock:
@@ -517,6 +578,8 @@ async def _save_zone(request: web.Request) -> web.Response:
             links = await _confirm_zone_links(service, payload['ha_links'], catalog, profile, reviewed)
             setup = {**profile, 'ha_links': links}
             definition = {key: previous[key] for key in ('name', 'area_ids', 'extra_entity_ids', 'enabled', 'profile')}
+            if origin is not None:
+                await _require_graph_origin(service, origin)
             saved = await service.zones.save(definition, zone_id, payload['revision'], setup=setup, relevant=None)
             await service._derive()
             return web.json_response(saved)
@@ -527,7 +590,7 @@ async def _save_zone(request: web.Request) -> web.Response:
     if 'structure_only' in payload and (not structural or not isinstance(payload['setup'], dict) or 'relevant_entity_ids' in payload['setup']):
         raise InvalidSelection('Strukturauftrag darf keine Auswertungsentscheidung enthalten')
     definition = service.zones.validate(payload['definition'])
-    labels = await service.client.zone_labels() if 'setup' in payload else None
+    labels = await service.client.zone_labels() if 'setup' in payload and origin is None else None
     async with service._projection_lock:
         previous = next((z for z in await service.zones.list() if z['zone_id'] == zone_id), {})
         if structural and (definition['enabled'] != previous.get('enabled', False) or
@@ -537,6 +600,7 @@ async def _save_zone(request: web.Request) -> web.Response:
         entities = {e['entity_id'] for e in await service.world.catalog() if not e['disabled']} | set(previous.get('extra_entity_ids', []))
         if not set(definition['area_ids']) <= areas or not set(definition['extra_entity_ids']) <= entities:
             raise InvalidSelection('unknown area or unavailable extra entity; reload the inventory')
+        registry = await _require_graph_origin(service, origin) if origin is not None else None
         setup = None
         if 'setup' in payload:
             from .core.zone_structure import KEY as STRUCTURE, setup_profile
@@ -549,10 +613,19 @@ async def _save_zone(request: web.Request) -> web.Response:
                 old_decisions = (await service.selections.get(zone_id))['decisions'] if zone_id else {}
                 setup_payload = {**setup_payload, 'relevant_entity_ids': [eid for eid in setup_payload.get('entity_ids', [])
                     if old_decisions.get(eid) == 'relevant']}
-            catalog = await service.world.organization_catalog()
+            labels, catalog = registry if registry is not None else (labels, await service.world.organization_catalog())
             setup = setup_profile(setup_payload, labels, catalog, old_structure)
             if setup_payload.get('ha_links'):
-                setup['ha_links'] = await _confirm_zone_links(service, setup_payload['ha_links'], catalog, old_structure)
+                links = await _confirm_zone_links(service, setup_payload['ha_links'], catalog, old_structure)
+                old_links = (old_structure or {}).get('ha_links', {})
+                if origin is not None and any(old_links.get(kind, {}).get('entity_id') != link['entity_id']
+                                              for kind, link in links.items()):
+                    # A new module verification can perform another upstream read; do not commit an older origin.
+                    labels, catalog = await _require_graph_origin(service, origin)
+                    setup = setup_profile(setup_payload, labels, catalog, old_structure)
+                    if setup.get('ha_links', {}) != links:
+                        raise SelectionConflict('Modul-Identität während der Bestätigung geändert')
+                setup['ha_links'] = links
             definition = service.zones.validate({**definition, 'extra_entity_ids':
                 sorted(set(definition['extra_entity_ids']) | set(setup['members']))})
         saved = await service.zones.save(definition, zone_id, payload.get('revision'), setup=setup,

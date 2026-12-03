@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.97] - 2026-12-02
+
+- Bei einem passiven Home-Assistant-Statuswechsel bleiben in derselben Zonendokumentation offene Abschnitte, Tastaturfokus und Leseposition erhalten. Nicht mehr bestätigte HA-Zustände werden ausgeblendet; gespeicherte Zuordnungen bleiben sichtbar.
+
+## [0.1.0-alpha.96] - 2026-12-02
+
+- Unter **Habituszonen → Zone öffnen** stehen die im PilotSuite-Zoneneditor gespeicherten Zuordnungen. Native HA-Zuordnungen werden getrennt angezeigt; ohne verknüpftes PilotSuite-Profil entsteht weder eine gespeicherte Zuordnung noch ein neues Profil.
+- Bei eindeutig gebundenen Zonen öffnet PilotSuite den bestehenden Editor mit den lokalen Zuordnungen. Bei einem Revisionskonflikt oder Verlust der Bindung bleibt der Entwurf erhalten. Öffnen und Verwerfen ändern keine Daten; ein lokales Speichern ändert keine HA-Geräte, Regeln oder Labels.
+- In der Wartung startet „Status neu lesen“ nur lesende Abfragen, keine erneute Sicherung oder Wiederherstellung. Der neue Lern-Stopp wurde einschließlich Neustart im synthetischen Testprofil geprüft; in der ausgelieferten Standardkonfiguration wird er nicht freigeschaltet.
+- Weiterhin experimentell, für HAOS `amd64` im vorhandenen Ingress. Kein vollständiger Habitus-Import, keine neue HA-Gerätesteuerung, kein neuer Styx-/Assist-, Maschinen-API- oder Atlas-Connector. Vor einem Update den vorhandenen App-Stand und eine App-only-Sicherung mit Rückweg prüfen.
+
 ## [0.1.0-alpha.95] - 2026-12-02
 
 - Eindeutig zugeordnete HA-Habituszonen erscheinen ohne separaten Import; vorhandene PilotSuite-Profile bleiben unverändert. Mehrbereichszuordnungen und Konflikte werden getrennt dargestellt.

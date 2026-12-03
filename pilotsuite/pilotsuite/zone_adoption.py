@@ -11,6 +11,7 @@ import re
 import sqlite3
 from typing import Any
 
+from .adoption_lighting import project_lighting, unique_object
 from .core.organization import (ENTITY, PRESENCE_DEVICE_CLASSES, PRESENCE_OUTPUT_ROLES, ROLES,
                                SCHEMA as ORGANIZATION_SCHEMA, build_profile, identity, presence_evaluation_conflicts)
 from .core.selections import InvalidSelection, SelectionConflict
@@ -190,17 +191,19 @@ def _locator(*parts):
     return '/' + '/'.join(str(part).replace('~', '~0').replace('/', '~1') for part in parts)
 
 
-def _claims(records):
+def _claims(records, structures):
     """Index only exclusivity rules backed by the zone structure contract."""
     claims = defaultdict(list)
-    for source, _, cfg, _ in records:
-        structure = cfg.get(KEY, {})
+    # Like the native save guard, include retained zone_context even if it
+    # has no Habitus definition. Such rows do not become projected zones.
+    for source, structure in structures.values():
         if label := structure.get('label_id'):
             claims['label', label].append({**source, 'locator': _locator('zone_context', KEY, 'label_id')})
         for role, link in structure.get('ha_links', {}).items():
             if role in ('light_group', 'sound_player') and (key := _identity_key(link['identity'])):
                 claims['control', key].append({**source, 'locator': _locator('zone_context', KEY, 'ha_links', role)})
-        for eid, member in structure.get('members', {}).items():
+    for source, _, cfg, _ in records:
+        for eid, member in cfg.get(KEY, {}).get('members', {}).items():
             if 'Habitus Zone' in member['roles']:
                 locator = _locator('zone_context', KEY, 'members', eid)
                 claims['anchor_slot', source['zone_id']].append({**source, 'locator': locator})
@@ -577,10 +580,12 @@ def _reference_groups(zones, records, catalog, structures, devices):
     return {key: {'count': len(items), 'items': items} for key, items in groups.items()}
 
 
-def read_adoption(path, *, source_instance, ha_instance, registry=None, manifest=None):
+def read_adoption(path, *, source_instance, ha_instance, registry=None, manifest=None, lighting=None):
     """Project a closed local SQLite snapshot; never construct or initialize a store."""
     if not all(isinstance(value, str) and value.strip() for value in (source_instance, ha_instance)):
         raise ValueError('both source and HA instance identifiers are required')
+    if lighting is not None and manifest is None:
+        raise ValueError('lighting requires a pinned inventory manifest')
     result = {'schema': SCHEMA, 'authority': 'mapping_only', 'ha_instance': ha_instance,
               'source_instance': source_instance, 'registry_source': None, 'registry_issue': None, 'zones': []}
     preview = None
@@ -623,16 +628,18 @@ def read_adoption(path, *, source_instance, ha_instance, registry=None, manifest
             decisions = dict(db.execute('SELECT entity_id, decision FROM selections WHERE zone_id=? ORDER BY entity_id',
                                         (zone_id,)))
             records.append((source, json.loads(definition), cfg, decisions))
-            if preview is not None and KEY in cfg:
+            if KEY in cfg:
                 structures[zone_id] = (source, cfg[KEY])
-        if preview is not None:
-            # The native save guard also checks zone_context rows outside the Habitus list.
-            for zid, raw in db.execute('''SELECT c.zone_id, c.config FROM zone_context c
-                WHERE NOT EXISTS (SELECT 1 FROM habitus_zones h WHERE h.zone_id=c.zone_id) ORDER BY c.zone_id'''):
-                other = json.loads(raw).get(KEY)
-                if other:
-                    structures[zid] = ({'kind': 'pilotsuite_zone_store', 'instance': source_instance,
-                                        'zone_id': zid, 'revision': None}, other)
+        for zid, revision, raw in db.execute('''SELECT c.zone_id, z.revision, c.config
+            FROM zone_context c LEFT JOIN zones z USING (zone_id)
+            WHERE NOT EXISTS (SELECT 1 FROM habitus_zones h WHERE h.zone_id=c.zone_id) ORDER BY c.zone_id'''):
+            other = json.loads(raw).get(KEY)
+            if other:
+                if other.get('schema') != STRUCTURE_SCHEMA:
+                    raise ValueError(f'unsupported saved schema: {KEY}')
+                structures[zid] = ({'kind': 'pilotsuite_zone_store', 'instance': source_instance,
+                                    'zone_id': zid,
+                                    'revision': revision if type(revision) is int and revision > 0 else None}, other)
     if catalog is None:
         catalog = RegistrySnapshot(registry, ha_instance)
     if preview is not None:
@@ -647,12 +654,14 @@ def read_adoption(path, *, source_instance, ha_instance, registry=None, manifest
             return result
         coverage['status'] = 'complete'
         preview['inventory'] = inventory
-    claims = _claims(records)
+    claims = _claims(records, structures)
     zones = [_zone_projection(record, catalog, claims) for record in records]
     result.update(registry_source=catalog.source, registry_issue=catalog.reason, zones=zones)
     if preview is not None:
         devices = {row['device_id']: row for row in preview['inventory']['devices']}
         preview['references'] = _reference_groups(zones, records, catalog, structures, devices)
+        if isinstance(manifest, dict) and (lighting is not None or 'lighting_sha256' in manifest):
+            preview['lighting'] = project_lighting(lighting, manifest, preview['inventory'], catalog)
     return result
 
 
@@ -663,14 +672,21 @@ def main():
     parser.add_argument('--ha-instance', required=True)
     parser.add_argument('--registry', type=Path, help='optional offline registry JSON')
     parser.add_argument('--manifest', type=Path, help='offline inventory manifest for the first-import preview')
+    parser.add_argument('--lighting', type=Path, help='optional typed lighting JSON pinned by the inventory manifest')
     args = parser.parse_args()
+    if args.lighting and not args.manifest:
+        parser.error('--lighting requires --manifest')
     try:
-        registry = json.loads(args.registry.read_text(encoding='utf-8')) if args.registry else None
-        manifest = json.loads(args.manifest.read_text(encoding='utf-8')) if args.manifest else None
+        object_hook = unique_object if args.lighting else None
+        registry = json.loads(args.registry.read_text(encoding='utf-8'),
+                              object_pairs_hook=object_hook) if args.registry else None
+        manifest = json.loads(args.manifest.read_text(encoding='utf-8'),
+                              object_pairs_hook=object_hook) if args.manifest else None
         if args.manifest and manifest is None:
             raise ValueError('inventory manifest must not be null')
         result = read_adoption(args.snapshot, source_instance=args.source_instance,
-                               ha_instance=args.ha_instance, registry=registry, manifest=manifest)
+                               ha_instance=args.ha_instance, registry=registry, manifest=manifest,
+                               lighting=args.lighting.read_bytes() if args.lighting else None)
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, AttributeError) as exc:
         parser.exit(2, f'PS-020: invalid or unreadable local snapshot ({exc})\n')
     print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))

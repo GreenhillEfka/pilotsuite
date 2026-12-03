@@ -118,6 +118,14 @@ jobs:
         env:
           PILOTSUITE_SCREENSHOTS: ui-review
         run: node scripts/test_structure_browser.cjs
+      - name: Exercise saved Habitus zone detail directly and under synthetic Ingress
+        env:
+          PYTHON: python
+        run: |
+          for width in 390 1440; do
+            PILOTSUITE_ZONE_DETAIL_WIDTH="$width" node scripts/test_zone_detail_browser.cjs
+            PILOTSUITE_ZONE_DETAIL_WIDTH="$width" PILOTSUITE_ZONE_TEST_INGRESS=1 node scripts/test_zone_detail_browser.cjs
+          done
       - name: Exercise scoped run selection and local Atlas in synthetic Ingress
         env:
           PYTHON: python

@@ -101,8 +101,25 @@ async function exercise(directory, phase) {
           await zone.locator('.ps-habitus-physical > summary').click();
           await zone.getByText('Entität · Leuchte im Nebenraum · light.annex', {exact:true}).waitFor();
           if(!seeded) {
+            await page.getByText('Quelle: Home Assistant · Label habitus_zone', {exact:false}).waitFor();
+            assert.equal(await zone.getByRole('button', {name:'Zur Zonendokumentation'}).count(), 0);
+            assert.equal(await page.locator('#ps-zone-grid').getByRole('button', {name:'Zone öffnen'}).count(), 0);
+            assert(!paths.some(row=>/\/api\/v1\/zones\/[^/?]+$/.test(row.url)), 'native-only inventory must not open a saved detail');
+            const nativeOnly = await page.request.get(new URL('api/v1/zones/office',workspace).href);
+            assert.equal(nativeOnly.status(),404);
+            assert.equal((await nativeOnly.json()).error,'zone_not_found');
             await zone.getByText('Kein freigegebener Laufbeleg verbunden.', {exact:true}).waitFor();
             await zone.getByText('Die HA-Zuordnung bestätigt die Zone, aber keinen ausgeführten Lauf.', {exact:true}).waitFor();
+          }
+          if(phase==='seeded') {
+            const origin=zone.getByRole('button',{name:'Zur Zonendokumentation'});
+            await origin.click();
+            const detail=page.locator('#ps-structure-body');
+            await detail.getByText('Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.').waitFor();
+            assert.deepEqual(await detail.locator('.ps-structure-member code').allTextContents(), ['binary_sensor.office_anchor']);
+            assert.doesNotMatch(await detail.innerText(), /light\.tagged|light\.location_only/);
+            await page.getByRole('button',{name:'Zurück zur Hirnkarte'}).click();
+            assert(await origin.evaluate(button=>document.activeElement===button));
           }
           const inspector = zone.getByRole('link', {name:'Laufinspektor', exact:true});
           const styx = zone.getByRole('link', {name:'Styx', exact:true});
