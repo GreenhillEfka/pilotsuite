@@ -7,6 +7,19 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 
+function noticeScenarioVersions(fixtureVersion, stock) {
+  const occupied = new Set([fixtureVersion, stock.version, stock.update?.latest_version,
+    ...stock.release_history.map(row => row.version)]);
+  let serial = 0;
+  function allocate() {
+    let version;
+    do { version = `0.0.0-w52-browser.${++serial}`; } while (occupied.has(version));
+    occupied.add(version);
+    return version;
+  }
+  return { missing: allocate(), new: allocate() };
+}
+
 async function run(browser, width, ingress, fixture, canonical) {
   const context = await browser.newContext({ viewport: { width, height: 850 } });
   const page = await context.newPage();
@@ -19,6 +32,7 @@ async function run(browser, width, ingress, fixture, canonical) {
   const requestPath = value => { const url = new URL(value); return url.pathname + url.search; };
   const errors = [], writes = [], reads = [];
   let scenario = 'stock';
+  let scenarioVersions;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
     if (!['GET', 'HEAD'].includes(request.method())) writes.push(request.url());
@@ -36,10 +50,10 @@ async function run(browser, width, ingress, fixture, canonical) {
       if (scenario === 'passive:confirmed') {
         payload.app_update = { ...payload.app_update, state: 'available', latest_version: '0.1.0-alpha.998' };
       } else if (scenario === 'missing') {
-        payload.version = '0.1.0-alpha.100';
+        payload.version = scenarioVersions.missing;
         payload.app_update = { state: 'unknown', latest_version: '0.1.0-alpha.999' };
       } else if (scenario === 'new') {
-        payload.version = '0.1.0-alpha.101';
+        payload.version = scenarioVersions.new;
         payload.app_update = { state: 'current' };
       }
       return route.fulfill({ response, json: payload });
@@ -50,10 +64,10 @@ async function run(browser, width, ingress, fixture, canonical) {
     assert.equal(response.status(), 200);
     const payload = await response.json();
     if (scenario === 'missing') {
-      payload.version = '0.1.0-alpha.100'; // Current entry is deliberately absent; old notes must not leak.
+      payload.version = scenarioVersions.missing; // Keep stock history; old notes must not leak.
       payload.update = { state: 'unknown', latest_version: '0.1.0-alpha.999' };
     } else {
-      payload.version = '0.1.0-alpha.101';
+      payload.version = scenarioVersions.new;
       payload.release_history = [{ version: payload.version, running: true, notes: '- Weitere Änderung\n- <i>Nur Text</i>' }];
       payload.update = { state: 'current' };
     }
@@ -70,6 +84,8 @@ async function run(browser, width, ingress, fixture, canonical) {
     await start();
     const stock = await (await stockRead).json();
     assert.deepEqual(Object.keys(stock).sort(), ['release_history', 'update', 'version']);
+    // The existing receipt is keyed by version, so neither scenario may reuse a real version.
+    scenarioVersions = noticeScenarioVersions(fixture.version, stock);
     await page.waitForFunction(v => document.querySelector('#app-installed-version')?.textContent === v, fixture.version);
     await dialog.waitFor();
     assert.match(await update.innerText(), canonical ? /nicht bestätigt/ : /Update verfügbar: 0\.1\.0-alpha\.999/);
@@ -105,7 +121,7 @@ async function run(browser, width, ingress, fixture, canonical) {
     scenario = 'missing';
     await start();
     await dialog.waitFor();
-    assert.equal(await version.innerText(), '0.1.0-alpha.100');
+    assert.equal(await version.innerText(), scenarioVersions.missing);
     assert.match(await notice.innerText(), /keine Kurznotizen/);
     assert.equal(await dialog.locator('li').count(), 0);
     assert.equal(await update.innerText(), 'Update nicht bestätigt');
@@ -116,8 +132,9 @@ async function run(browser, width, ingress, fixture, canonical) {
     scenario = 'new';
     await start();
     await dialog.waitFor();
-    assert.equal(await version.innerText(), '0.1.0-alpha.101');
+    assert.equal(await version.innerText(), scenarioVersions.new);
     assert.equal(await update.innerText(), 'Laut Home Assistant aktuell');
+    assert.deepEqual(await dialog.locator('li').allTextContents(), ['Weitere Änderung', '<i>Nur Text</i>']);
     assert.equal(await dialog.locator('i').count(), 0);
     const history = dialog.getByRole('link', { name: 'Versionshistorie öffnen' });
     // The existing draft/load guard deliberately rejects maintenance navigation while selection is busy.
@@ -131,7 +148,7 @@ async function run(browser, width, ingress, fixture, canonical) {
     assert.match(await recent.first().innerText(), new RegExp(fixture.version.replaceAll('.', '\\.')));
     scenario = 'new';
     await start();
-    await page.waitForFunction(() => document.querySelector('#app-installed-version')?.textContent === '0.1.0-alpha.101');
+    await page.waitForFunction(v => document.querySelector('#app-installed-version')?.textContent === v, scenarioVersions.new);
     assert.equal(await notice.isVisible(), false);
 
     scenario = 'failure';
