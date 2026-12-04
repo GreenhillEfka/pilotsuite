@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.99] - 2026-12-04
+
 - Habitus: Open the read-only documentation directly in the zone and see evidenced lighting-rule dependencies. Existing links remain usable. The SoundCloud evidence view distinguishes the room choice, central default and effective Sonos favorite.
 - Styx: Add an opt-in private App endpoint for Assist. It is disabled by default; Home Assistant Core registration, private inference setup and live audio are separate. No native device or parameter writes are included.
 

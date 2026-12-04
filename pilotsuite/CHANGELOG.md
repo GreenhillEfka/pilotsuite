@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.99] - 2026-12-04
+
 - Habitus: Read zone documentation and evidenced lighting dependencies from the zone. The existing SoundCloud evidence view explains the effective Sonos favorite without changing playback.
 - Styx: Private Assist App endpoint, off by default. Core registration, private inference and live audio are not included. No native device controls or parameter writes are enabled.
 
