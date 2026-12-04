@@ -87,6 +87,14 @@ class MaintenanceAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(200,(await self.client.get('/maintenance')).status)
         self.assertEqual(200,(await self.client.get('/assets/maintenance.js')).status)
 
+    async def test_maintenance_reports_only_effective_operating_options(self):
+        response = await self.client.get('/api/v1/maintenance')
+        self.assertEqual(200, response.status)
+        self.assertEqual({
+            'log_level': 'info', 'refresh_interval_seconds': 3600, 'audit_retention': 5000,
+        }, (await response.json())['operating_options'])
+        self.assertEqual(405, (await self.client.post('/api/v1/maintenance', json={})).status)
+
     async def test_create_preview_confirm_restore_via_real_application(self):
         response=await self.client.post('/api/v1/maintenance/savepoints',json={'label':'API test'})
         self.assertEqual(201,response.status);point=await response.json()

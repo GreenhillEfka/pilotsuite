@@ -19,27 +19,65 @@ async function exercise(directory, phase) {
   const lines = createInterface({input: py.stdout});
   let browser, timeout;
   try {
-    const [{workspace}] = await Promise.race([
+    const [{workspace,root}] = await Promise.race([
       once(lines, 'line').then(([line]) => [JSON.parse(line)]),
       exited.then(([code]) => {throw Error(`Fixture exited before startup: ${code}`);}),
       new Promise((_, reject) => timeout = setTimeout(() => reject(Error('Fixture startup timed out')), 10000)),
     ]);
     clearTimeout(timeout);
     browser = await chromium.launch();
-    for (const [label, opts] of [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]]) {
+    const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
+    const bases = phase === 'attention' ? [workspace,root] : [workspace];
+    for (const base of bases) for (const [label, opts] of viewports) {
       const page = await browser.newPage({...opts, serviceWorkers:'block'});
       page.setDefaultTimeout(5000);
       const paths = [], errors = [];
       await page.route('**/*', route => {
         const req = route.request();
         paths.push({method:req.method(),url:req.url()});
-        return req.method() === 'GET' && req.url().startsWith(workspace) ? route.continue() : route.abort();
+        return req.method() === 'GET' && req.url().startsWith(base) ? route.continue() : route.abort();
       });
       page.on('pageerror', err => errors.push(err.message));
       try {
-        await page.goto(workspace);
+        await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
-        if(process.argv.includes('--published')) {
+        if(phase === 'attention') {
+          const heading = page.getByRole('heading', {name:'Was braucht Aufmerksamkeit?', exact:true});
+          await page.getByText('4 Habituszonen', {exact:true}).waitFor();
+          assert.equal(await heading.isVisible(), true, `${label} ${base}: attention must render`);
+          const section = heading.locator('..');
+          const hint = section.getByRole('button', {name:/Laborfeuchte.*Nicht verfügbar/i});
+          const zone = page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
+          const detail = zone.locator('details').filter({has:page.getByText('Entitätsdetail: Laborfeuchte', {exact:true})});
+          assert.equal(await section.getByText(/Laborlager/).count(), 0);
+          await section.getByText('Laborkonflikt · Zuordnung mehrdeutig', {exact:true}).waitFor();
+          assert.equal(await section.getByRole('button', {name:/Nicht verfügbar/i}).count(), 1);
+          await hint.focus(); await page.keyboard.press('Enter');
+          await detail.getByText('Gemeldet: Offline', {exact:true}).waitFor();
+          assert(await detail.locator(':scope > summary').evaluate(e => document.activeElement === e));
+          await detail.getByRole('button', {name:'Zurück zum Hinweis'}).click();
+          assert(await hint.evaluate(e => document.activeElement === e));
+          const inventoryUrl = new URL('api/v1/habitus-inventory', base).href;
+          const count = () => paths.filter(x => x.url === inventoryUrl).length;
+          assert.equal(count(), 1, 'detail navigation must not fetch');
+          const change = async command => {
+            const reply = once(lines,'line'); py.stdin.write(`${command}\n`);
+            assert.deepEqual(JSON.parse((await reply)[0]), {applied:command});
+          };
+          const refresh = page.getByRole('button', {name:'HA-Zonen erneut lesen'});
+          await change('offline');
+          const failure = page.waitForResponse(r => r.url() === inventoryUrl);
+          await refresh.click(); assert.equal((await failure).status(),503);
+          await page.getByText('HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.').waitFor();
+          assert.equal(await hint.count(),0); assert.equal(await detail.count(),0);
+          await change('online');
+          const recovery = page.waitForResponse(r => r.url() === inventoryUrl);
+          await refresh.click(); assert.equal((await recovery).status(),200);
+          await hint.waitFor(); assert.equal(count(),3);
+          assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
+          assert.deepEqual(errors,[]);
+          console.log(`attention / ${base===root?'Root':'Ingress'} / ${label}: detail, focus return, 503 withdrawal and recovery; three inventory GETs, zero writes`);
+        } else if(process.argv.includes('--published')) {
           await page.getByText('Noch keine Zone. Mit „+ Neue Zone“ beginnen.').waitFor();
           assert.equal(await page.locator('#ps-habitus-inventory').isVisible(), false);
           assert.equal(paths.some(row=>row.url.endsWith('/api/v1/habitus-inventory')), false);
@@ -100,6 +138,23 @@ async function exercise(directory, phase) {
           assert.equal(await zone.getByText('Leuchte im Nebenraum · light.annex', {exact:true}).isVisible(), false);
           await zone.locator('.ps-habitus-physical > summary').click();
           await zone.getByText('Entität · Leuchte im Nebenraum · light.annex', {exact:true}).waitFor();
+          const readsBeforeDetail=paths.length;
+          for(const [name,state] of [['Direkt markierte Leuchte','Aus'],['Laborfeuchte','Offline'],['Laborleistung','0 W']]){
+            const opener=zone.getByText(`Entitätsdetail: ${name}`, {exact:true});
+            assert.equal(await opener.count(),1,`Expected confirmed entity detail for ${name}`);
+            await opener.press('Enter');
+            const detail=zone.locator('details.ps-habitus-object[open]').filter({has:page.getByText(`Entitätsdetail: ${name}`, {exact:true})});
+            await detail.getByText(`Gemeldet: ${state}`, {exact:true}).waitFor();
+            await detail.getByText(/Quelle: Home Assistant · Lesestand: .+ · Keine Live-Anzeige/).waitFor();
+            assert(await opener.evaluate(el=>el===document.activeElement));
+            await page.keyboard.press('Enter');
+            assert.equal(await detail.count(),0);
+          }
+          for(const name of ['Nur im Bereich','Leuchte im Nebenraum','Mehrdeutige Leuchte','Deaktivierte Leuchte']){
+            assert.equal(await zone.getByText(`Entitätsdetail: ${name}`,{exact:true}).count(),0);
+          }
+          assert.equal(await conflict.getByText(/^Entitätsdetail:/).count(),0);
+          assert.equal(paths.length,readsBeforeDetail,'Opening entity detail must not issue another request');
           if(!seeded) {
             await page.getByText('Quelle: Home Assistant · Label habitus_zone', {exact:false}).waitFor();
             assert.equal(await zone.getByRole('button', {name:'Zur Zonendokumentation'}).count(), 0);
@@ -151,7 +206,7 @@ async function exercise(directory, phase) {
           assert.equal(paths.filter(row=>row.url.includes('/product-runs')).length,seeded?2:0);
           console.log(`${phase} / ${label}: 4 zones; shared area label, explicit native states, sparse/conflict cases, no fabricated scope or writes`);
         }
-        assert(paths.every(row=>row.method === 'GET' && row.url.startsWith(workspace)));
+        assert(paths.every(row=>row.method === 'GET' && row.url.startsWith(base)));
         assert.deepEqual(errors, []);
       } finally { await page.context().close(); }
     }

@@ -29,7 +29,13 @@
     byId('restore-apply').disabled = value || !preview || !byId('restore-confirm').checked;
   }
   function show(message) { byId('maintenance-message').textContent = message; }
+  function renderOperatingOptions(options) {
+    byId('operating-log-level').textContent = options?.log_level ?? '—';
+    byId('operating-refresh-interval').textContent = options ? `${options.refresh_interval_seconds} s` : '—';
+    byId('operating-audit-retention').textContent = options ? `${options.audit_retention} Einträge` : '—';
+  }
   function render(value) {
+    renderOperatingOptions(value.operating_options);
     byId('maintenance-version').textContent = value.version;
     if(byId('maintenance-version-card'))byId('maintenance-version-card').textContent=value.version || '—';
     const shortLabels={current:'Aktuell',available:'Update verfügbar',installing:'Installation läuft',skipped:'Übersprungen',version_mismatch:'Stand prüfen'};
@@ -62,6 +68,7 @@
   async function refresh() {
     if (busy) return;
     const id = ++readId; helperRead++; clearPreview(); data = null; zones = []; lock(true);
+    renderOperatingOptions();
     byId('helper-results').replaceChildren(); byId('helper-message').textContent='';
     byId('update-message').textContent=updateLabels.unknown;
     for(const id of ['maintenance-version','maintenance-version-card','maintenance-point-count'])if(byId(id))byId(id).textContent='—';

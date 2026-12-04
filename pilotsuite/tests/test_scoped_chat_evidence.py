@@ -72,6 +72,65 @@ class ScopedEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('archive', body)
         self.assertNotIn('brain', body)
 
+    async def test_timeline_open_requires_a_current_recorder_event(self):
+        from bound_kitchen_fixture import BoundKitchenSource
+
+        source = BoundKitchenSource()
+        client = await self.start(brain_evidence_source=source)
+        await source.seed(self.service)
+        why, history = source.views
+        selector = dict(view=history.id, revision=history.revision)
+        result = await (await self.ask(client, selector)).json()
+        selection = result['evidence_view']['run_links']['kit-automatic-event']['selection']
+        original = source.read
+
+        async def without_event(view, candidate):
+            rows = await original(view, candidate)
+            if view == history:
+                return tuple(row for row in rows if row.ref != 'kit-automatic-event')
+            return rows
+
+        source.read = without_event
+        source.reads.clear()
+        response = await self.ask(client, selection)
+        self.assertEqual(response.status, 200)
+        evidence = (await response.json())['evidence_view']
+        self.assertEqual(evidence['status'], 'stale_context')
+        self.assertEqual(evidence['evidence'], [])
+        self.assertEqual(source.reads, [(history.id, None)])
+        direct = {key: value for key, value in selection.items() if key != 'timeline_event'}
+        self.assertEqual((await (await self.ask(client, direct)).json())['evidence_view']['status'], 'supported')
+
+    async def test_bound_off_request_trace_gap_survives_a_contradictory_trace(self):
+        from bound_kitchen_fixture import BoundKitchenSource
+
+        source = BoundKitchenSource()
+        client = await self.start(brain_evidence_source=source)
+        await source.seed(self.service)
+        why, history = source.views
+        original = source.read
+
+        async def contradictory(view, candidate):
+            rows = await original(view, candidate)
+            if view == why and candidate.run_id == 'lab-run-recorder':
+                trace = next(row for row in rows if row.ref == 'kit-automatic-trace')
+                rows += (replace(trace, ref='kit-recorder-contradiction', at='2026-11-20T10:16:01Z',
+                                 event_ref=candidate.event_ref, run_id=candidate.run_id,
+                                 data=dict(trace.data, run_id=candidate.run_id, trigger_ref=candidate.event_ref)),)
+            return rows
+
+        source.read = contradictory
+        result = await (await self.ask(client, dict(view=history.id, revision=history.revision))).json()
+        selection = result['evidence_view']['run_links']['kit-recorder-event']['selection']
+        result = await (await self.ask(client, selection)).json()
+        evidence = result['evidence_view']
+        self.assertEqual(evidence['status'], 'partial')
+        self.assertEqual(evidence['synapse'], 'static')
+        self.assertNotIn('rule_revision', evidence)
+        self.assertEqual(evidence['claims']['cause_open'], ['kit-recorder-gap'])
+        self.assertEqual(evidence['claims']['light_reports_off'], ['kit-recorder-report'])
+        self.assertIn('Die Ursache bleibt offen.', result['answer'])
+
     async def test_history_projection_uses_scoped_http_for_complete_and_partial_windows(self):
         for case_id, count in [('history-complete', 2), ('history-partial', 1)]:
             with self.subTest(case=case_id):

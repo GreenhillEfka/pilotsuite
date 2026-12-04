@@ -148,6 +148,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     register_maintenance(app, SERVICE_KEY, WEB_DIR)
     register_workspace(app, WEB_DIR)
     register_zone_presence(app, SERVICE_KEY)
+    from .zone_evidence_api import register_zone_evidence
+    register_zone_evidence(app, service, brain_evidence_source)
     register_organization(app, SERVICE_KEY, WEB_DIR, evidence_source=brain_evidence_source)
     if native_lab_adapter is not None or native_lab_authority is not None:
         if (native_lab_adapter is None or not isinstance(native_lab_authority, NativeLabAuthority)
@@ -286,14 +288,15 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
 
     service = request.app[SERVICE_KEY]
     headers = {'Cache-Control': 'no-store'}
+    settings = service.settings
 
     def unavailable(reason, code, *, source=None):
-        data = project_inventory([], [], [], source_status=reason, source_at=None)
+        data = project_inventory([], [], [], source_status=reason, source_at=None,
+                                 current_states={} if source is None and settings.canonical_build else None)
         if source is not None:
             data['source'] = source
         return web.json_response(data, status=code, headers=headers)
 
-    settings = service.settings
     if settings.ha_lab_inventory_sha256:
         data = await asyncio.to_thread(load_habitus_snapshot, settings.data_dir, settings.ha_lab_inventory_sha256)
         if data is None:
@@ -305,7 +308,15 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
     status, data, _ = await _live_habitus_inventory(service, profiles=profiles)
     if status != 'current':
         return unavailable(status, 200 if status == 'label_missing' else 503)
+    assert data is not None  # The current status always carries a projection.
     response = web.json_response(data, headers=headers)
+    if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET and 'attention' in data:
+        # An additive projection must never make the existing inventory unreadable.
+        data['attention'] = {'status': 'limit_exceeded', 'items': []}
+        response = web.json_response(data, headers=headers)
+        if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
+            del data['attention']
+            response = web.json_response(data, headers=headers)
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
         return unavailable('limit_exceeded', 503)
     return response

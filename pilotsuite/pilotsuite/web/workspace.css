@@ -58,6 +58,8 @@
 .ps-habitus-branch[open]{grid-column:1/-1;background:var(--ps-panel);border-color:var(--ps-accent);}
 .ps-habitus-branch summary{cursor:pointer;font-weight:650;min-height:2.75rem;align-content:center;}
 .ps-habitus-links{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-block:.5rem;}
+.ps-zone-evidence{min-width:0;overflow-wrap:anywhere;}
+.ps-zone-evidence :is(button,a,summary){scroll-margin-block:4rem 6rem;}
 .ps-habitus-jump{display:inline-flex;align-items:center;min-height:44px;padding:.4rem .65rem;}
 .ps-habitus-object>p{margin:.35rem 0;}.ps-habitus-object>small{display:block;color:var(--ps-muted);}
 .ps-habitus-branch h5{font-size:.9rem;margin:1rem 0 .5rem;}

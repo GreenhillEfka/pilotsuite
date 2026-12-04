@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+- Habitus: Open read-only details for directly assigned, unambiguous active entities from the zone. The details show the reported state or measurement, its unit where available, and the inventory read time without fetching again or claiming to show live data.
+- Maintenance: Show the running app's effective refresh interval, missing-event monitoring setting and retention period. These options are configured in Home Assistant and take effect after an app restart; PilotSuite does not write them.
+- Habitus: Attention hints lead to the affected zone or confirmed entity detail. A failed inventory refresh clears previous hints and links.
+- Not included: moving the full zone documentation into the individual zone, Styx Assist installation, and native switching or editing of Home Assistant rules and parameters.
+
+## [0.1.0-alpha.98] - 2026-12-03
+
+- Mobiler Wartungsdialog: Tastaturfokus bleibt oberhalb der Navigationsleiste sichtbar.
+- Zonenbefunde unterscheiden Prozent- und Luxziele und kennzeichnen fehlende Rückmeldungen. Trace- und Verlaufslücken bleiben im lesenden Belegpfad sichtbar. Keine neue HA-Gerätesteuerung.
+
 ## [0.1.0-alpha.97] - 2026-12-02
 
 - Bei einem passiven Home-Assistant-Statuswechsel bleiben in derselben Zonendokumentation offene Abschnitte, Tastaturfokus und Leseposition erhalten. Nicht mehr bestätigte HA-Zustände werden ausgeblendet; gespeicherte Zuordnungen bleiben sichtbar.

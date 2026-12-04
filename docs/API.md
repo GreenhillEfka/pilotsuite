@@ -70,6 +70,7 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 | `POST` | `/api/v1/zones/{zone_id}/learning-entry` | Reserved for isolated consent tests. Stock rejects this operation with 403; the integrated stock entry is read-only. |
 | `PATCH` | `/api/v1/zones/{zone_id}/learning-entry` | Local synthetic stop test only. Stock returns 403 (no production switch). With the test-only scope and the same Ingress and fresh binding checks as the read, explicitly turn both learning flags off for the pinned zone. No reset, evidence deletion, role change or HA write. |
 | `GET` | `/api/v1/zones/{zone_id}/daily-brief` | Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call. |
+| `GET` | `/api/v1/zones/{zone_id}/zone-evidence` | Require exact `zone_revision` query (409 for unknown or changed scope); return `pilotsuite-zone-evidence-v1` with original source time/age, an event or explicit null, and typed optical evidence if bound. Stock reads process and cached sensor observations, not Recorder. An explicitly injected credential-free synthetic source may supply a bound run and a request/readback comparison. No mutation, collection, retry, or remote call. Not exposed by the isolated operator profile. |
 | `GET` | `/api/v1/zones/{zone_id}/observation-draft` | Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding. |
 | `PUT` | `/api/v1/zones/{zone_id}/observation-draft` | Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409. |
 | `DELETE` | `/api/v1/zones/{zone_id}/observation-draft` | Withdraw the draft using `draft_revision`; the empty state gets a new revision. No source access or Home Assistant write. |
@@ -105,6 +106,39 @@ authorize control. The route makes no HA call or database write, uses
 `Cache-Control: no-store`, and returns `404 zone_not_found` for unknown IDs.
 Native-only zones are never materialized by this route; their distinct source
 is `/api/v1/habitus-inventory` under the same existing Ingress boundary.
+
+### Native Habitus attention projection
+
+In the canonical app, the existing `/api/v1/habitus-inventory` response includes
+`attention: {status, items}`. `current` with no items means no supported issue
+was found in this read, not that every device was checked. On source loss, a
+missing Habitus marker or a projection limit, the corresponding status has no
+items; an old projection must not be shown. No additional HA command is issued.
+If the existing response budget cannot fit even the limit status, the optional
+`attention` field is absent so the native inventory can still be read.
+
+A hint has `anchor_id`, `reason`, and an optional `entity_id`. Only explicit
+native associations or saved member identities in a confirmed native zone are
+considered, never area location or inherited labels alone. `state_missing`,
+`state_unknown` and `state_unavailable` remain distinct. `binding_missing` and
+`binding_ambiguous` do not imply the device is off. `identity_replaced` requires
+a previously saved stable identity absent from the current registry and a
+different, uniquely identified registry entry at its former entity ID.
+
+An optional `destination` names the existing zone (`anchor_id`), and only for
+a currently admitted direct member also its current `entity_id`. These are
+selection keys for the existing zone and entity detail within **the same
+inventory response**, not URLs or durable bookmarks. Do not use the hint's
+top-level `entity_id` to navigate. A later response invalidates earlier keys;
+discard the hints and revalidate membership on refresh. No renderer is added.
+If a saved anchor no longer matches, the hint has no destination; the native
+inventory can still independently show the current anchor.
+
+`measurement_stale` requires a typed numeric sensor reading, a real HA
+`last_reported` timestamp and an independently known reporting limit for the
+stable identity. The projection accepts that evidence internally; the stock
+connector does not supply a default interval. Silence is not a failure for
+event sensors. No value is copied into hints, and a valid zero is not missing.
 
 ## Live shadow comparison
 

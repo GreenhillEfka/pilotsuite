@@ -27,6 +27,11 @@
 <div class="selection-tools"><button type="button" id="maintenance-refresh">Status neu lesen</button><a id="native-install" class="button-link" target="_top" href="/hassio/addon/0d79c5e8_pilotsuite/info">Update in Home Assistant öffnen</a></div>
 <p>Die Installation bestätigst du in Home Assistant. Vorher eine frische <strong>PilotSuite-only-App-Sicherung</strong> erstellen und prüfen. Ein lokaler Konfigurations-Speicherpunkt ersetzt sie nicht. Hier wird kein Update auf eigene Faust ausgelöst.</p>
 <details><summary>Die letzten drei Paketversionen</summary><div id="release-history"></div><p>Mitgelieferte Versionshinweise, keine behauptete Installationshistorie und keine Auswahl für ein Downgrade.</p></details></section>
+<section class="panel" aria-labelledby="operating-options-heading">
+<h2 id="operating-options-heading">Wirksame App-Optionen</h2>
+<p>Hier siehst du die Werte, mit denen PilotSuite gestartet ist. Ändere sie in Home Assistant unter <strong>Einstellungen → Apps → PilotSuite → Konfiguration</strong>. Speichere dort und starte die PilotSuite-App neu, damit sie die Änderungen übernimmt. „Status neu lesen“ startet die App nicht neu.</p>
+<dl><dt>Protokollstufe</dt><dd id="operating-log-level">—</dd><dt>Vollabgleich mit Home Assistant</dt><dd id="operating-refresh-interval">—</dd><dt>Obergrenze für lokale Audit-Einträge</dt><dd id="operating-audit-retention">—</dd></dl>
+<p>Farbschema und Dichte oben gelten nur für diesen Browser. Fachliche Zonenwerte gehören in die jeweilige Habitus-Zone, nicht in die App-Optionen.</p></section>
 <section class="panel" id="maintenance-backups"><h2>Lokale Konfigurations-Speicherpunkte</h2><p>Gesichert werden deine Habitus-Zonen, Entitätsauswahl, Rollen, Funktionszuordnungen und Lernparameter. <strong>Nicht enthalten:</strong> Lernhistorie, Prüftexte, HA-Helfer und Automationen, Zugangsdaten oder App-Programmdateien.</p>
 <form id="savepoint-form"><label>Name <input id="savepoint-label" maxlength="100" required placeholder="Zum Beispiel: Rollen geprüft"></label><button id="savepoint-create" type="submit" disabled>Speicherpunkt erstellen</button></form>
 <p>Gespeichert im geschützten PilotSuite-Datenordner. Maximal 64 Punkte; keine automatische Löschung. Für einen Geräte-/Datenträgerausfall zusätzlich eine native Sicherung außerhalb dieses Systems aufbewahren.</p>

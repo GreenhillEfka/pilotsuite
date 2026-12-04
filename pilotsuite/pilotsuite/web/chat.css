@@ -25,6 +25,10 @@
 .chat-history li time { font-variant-numeric: tabular-nums; }
 .chat-history li a { justify-content: center; min-width: 44px; }
 .chat-history li p { grid-column: 1 / -1; margin: 0 0 .4rem; }
+.chat-history .history-run-open, .chat-history .history-run-proof { grid-column: 1 / -1; min-width: 0; }
+.chat-history .history-run-open { justify-self: start; }
+.chat-history .history-run-proof { border-inline-start: 2px solid var(--line); padding-inline-start: .55rem; overflow-wrap: anywhere; }
+.chat-history .history-run-open:focus-visible { outline: 2px solid #a8eafa; outline-offset: -2px; }
 .chat-history section > a { margin-inline-end: .65rem; }
 #chat-archive { max-width: 100%; }
 #chat-archive-choice[hidden], #cloud-choice[hidden] { display: none; }

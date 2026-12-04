@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from math import isfinite
 import re
 
+from .habitus_attention import project_attention, report_time, state_issue
 from .organization import ROLES, same_identity
 from .zone_structure import HA_LINK_DOMAINS
 from .zone_light_tile import MetricBinding, MetricReading, project_light_tile
@@ -366,9 +367,16 @@ def text_or_none(value):
 
 def project_inventory(catalog, areas, saved, *, source_status, source_at, organization=None,
                       current_states=None, temperature_unit=None,
-                      labels=(), devices=(), require_registered_saved_labels=False):
+                      labels=(), devices=(), require_registered_saved_labels=False, periodic_max_age=None):
+    """Project existing evidence; optional cadence (seconds) is keyed by stable registry identity.
+
+    Stock has no admitted cadence policy. Never derive it from a sensor's name,
+    device/state class or the time since its last event.
+    """
     result = {'source': 'home_assistant_entity_registry:habitus_zone', 'source_status': source_status,
               'observed_at': source_at, 'total': None, 'counts': None, 'items': [], 'native_objects': []}
+    if current_states is not None:
+        result['attention'] = {'status': source_status, 'items': []}
     if source_status != 'current':
         return result
     anchor_ids = {r['entity_id'] for r in catalog if ANCHOR_LABEL in r.get('labels', ())}
@@ -416,6 +424,8 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                      {label for r in by_id[eid] for label in r.get('labels', ()) if label in profiles})
     counts = dict.fromkeys(('bound', 'open', 'ambiguous', 'unreadable'), 0)
     saved_labels_by_anchor = {}
+    saved_members_by_anchor = {}
+    mismatched_anchors = {}
     for eid in sorted(anchor_ids):
         row = by_id[eid][0]
         key = _identity_key(row)
@@ -442,9 +452,11 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                 status, reason = 'open', 'saved_anchor_role_missing'
             elif not same_identity(anchor_members[0]['identity'], row):
                 status, reason = 'unreadable', 'saved_anchor_identity_mismatch'
+                mismatched_anchors[eid] = anchor_members[0]['identity']
             else:
                 status, reason = 'bound', 'saved_label_and_anchor_confirmed'
                 saved_labels_by_anchor[eid] = profile['label_id']
+                saved_members_by_anchor[eid] = profile.get('members', {})
                 item.update(zone_id=zone['zone_id'], revision=zone['revision'], name=zone['name'])
                 item['edges'].append(edge('confirmed_role', ANCHOR_ROLE, eid))
                 gaps = 0
@@ -490,6 +502,8 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
         result['native_objects'] = _native_inventory(catalog, areas, result['items'], labels, identities,
                                                      stock_zones=current_states is not None)
     except _AreaLabelLimit:
+        if current_states is not None:
+            result['attention']['status'] = 'limit_exceeded'
         return dict(result, source_status='limit_exceeded', total=None, counts=None, items=[])
     except _NativeObjectLimit:
         result['native_objects_status'] = 'limit_exceeded'
@@ -522,4 +536,69 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                 bindings=[MetricBinding('illuminance', zone, eid) for eid in valid],
                 readings=[MetricReading(zone, eid, 'sensor', native[eid].get('unit'), native[eid].get('state'))
                           for eid in valid])
+        observed_at = report_time(source_at) if periodic_max_age else None
+
+        def entity_issues(entries):
+            for entry in entries:
+                eid = entry['id']
+                current = by_id[eid]
+                key = _identity_key(current[0]) if len(current) == 1 else None
+                kinds = {edge['kind'] for edge in entry['relations']}
+                if 'native_membership' not in kinds and 'unresolved_label_context' not in kinds:
+                    continue
+                if len(current) > 1 or (key is not None and identities[key] > 1):
+                    yield eid, ('binding_ambiguous', False)
+                elif 'native_membership' not in kinds:
+                    if not entry['disabled']:
+                        yield eid, ('binding_missing', False)
+                else:
+                    reason = state_issue(current_states.get(eid), entry['reading'],
+                                         periodic_max_age.get(key) if periodic_max_age else None, observed_at)
+                    if reason is not None:
+                        yield eid, (reason, True)
+
+        def saved_gap(original, native_members):
+            key = _stable_key(original)
+            if identities[key] > 1:
+                return 'binding_ambiguous'
+            if key in current_by_identity:
+                current = current_by_identity[key]
+                eid = current['entity_id']
+                if len(by_id[eid]) > 1:
+                    return 'binding_ambiguous'
+                if not current.get('disabled') and eid in native_members:
+                    return None
+            occupants = by_id.get(original['entity_id'], ())
+            if len(occupants) > 1:
+                return 'binding_ambiguous'
+            occupant_key = _identity_key(occupants[0]) if occupants else None
+            if occupant_key is not None and identities[occupant_key] > 1:
+                return 'binding_ambiguous'
+            if key is not None and not identities[key] and occupant_key is not None:
+                return 'identity_replaced'
+            return 'binding_missing'
+
+        def saved_issues(zone):
+            anchor = zone['anchor_id']
+            label = saved_labels_by_anchor.get(anchor)
+            if not any(tag['status'] == 'confirmed' and tag['label_id'] == label for tag in zone['area_labels']):
+                return
+            saved_members = saved_members_by_anchor.get(anchor, {})
+            if not saved_members:
+                return
+            admitted = {edge['target'] for edge in zone['edges'] if edge['kind'] == 'confirmed_member'}
+            admitted.update(entry['id'] for entry in zone['physical_inventory']['entities']
+                            if any(edge['kind'] == 'native_membership' for edge in entry['relations']))
+            for member in saved_members.values():
+                if ANCHOR_ROLE in member.get('roles', ()):
+                    continue
+                original = member['identity']
+                eid = original['entity_id']
+                if _object_type(eid) in NATIVE_TYPES:
+                    continue
+                if (reason := saved_gap(original, admitted)) is not None:
+                    yield eid, (reason, False)
+
+        result['attention'] = project_attention(result['items'], entity_issues=entity_issues, saved_issues=saved_issues,
+            anchor_issues={eid: saved_gap(original, ()) for eid, original in mismatched_anchors.items()})
     return result

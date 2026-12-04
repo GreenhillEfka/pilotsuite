@@ -114,6 +114,8 @@ jobs:
         env:
           PILOTSUITE_SCREENSHOTS: ui-review
         run: node scripts/test_maintenance_browser.cjs
+      - name: Read effective app options through the shipped Ingress UI
+        run: node scripts/test_operating_options_browser.cjs
       - name: Exercise structural workspace, label adoption and fresh HA verification
         env:
           PILOTSUITE_SCREENSHOTS: ui-review
