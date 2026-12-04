@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Habitus: Read-only entity details show the reported value, unit and inventory read time for confirmed direct members.
+- Maintenance: Read the effective refresh interval, missing-event monitoring setting and retention period. Change these options in Home Assistant and restart the app to apply them.
+- Habitus: Attention hints open the affected zone or confirmed entity detail and clear when the source becomes unavailable.
+- Not included: full inline zone documentation, Styx Assist installation, and native switching or parameter writes.
+
 ## [0.1.0-alpha.98] - 2026-12-03
 
 - Mobiler Wartungsdialog: Tastaturfokus bleibt oberhalb der Navigationsleiste sichtbar.

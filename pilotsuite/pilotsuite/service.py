@@ -523,6 +523,11 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 "savepoints": points, "savepoint_error": point_error,
                 "native": {"app": status['app_update']['app_path'], "backups": BACKUP_PATH, "helpers": HELPERS_PATH},
                 "bootstrap": {"option": "golden_zone_area_ids", "applies": "first_start_only"},
+                "operating_options": {
+                    "log_level": self.settings.log_level,
+                    "refresh_interval_seconds": self.settings.refresh_interval_seconds,
+                    "audit_retention": self.settings.audit_retention,
+                },
                 "ha_execution": False}
 
     async def start(self) -> None:

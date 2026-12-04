@@ -107,6 +107,39 @@ authorize control. The route makes no HA call or database write, uses
 Native-only zones are never materialized by this route; their distinct source
 is `/api/v1/habitus-inventory` under the same existing Ingress boundary.
 
+### Native Habitus attention projection
+
+In the canonical app, the existing `/api/v1/habitus-inventory` response includes
+`attention: {status, items}`. `current` with no items means no supported issue
+was found in this read, not that every device was checked. On source loss, a
+missing Habitus marker or a projection limit, the corresponding status has no
+items; an old projection must not be shown. No additional HA command is issued.
+If the existing response budget cannot fit even the limit status, the optional
+`attention` field is absent so the native inventory can still be read.
+
+A hint has `anchor_id`, `reason`, and an optional `entity_id`. Only explicit
+native associations or saved member identities in a confirmed native zone are
+considered, never area location or inherited labels alone. `state_missing`,
+`state_unknown` and `state_unavailable` remain distinct. `binding_missing` and
+`binding_ambiguous` do not imply the device is off. `identity_replaced` requires
+a previously saved stable identity absent from the current registry and a
+different, uniquely identified registry entry at its former entity ID.
+
+An optional `destination` names the existing zone (`anchor_id`), and only for
+a currently admitted direct member also its current `entity_id`. These are
+selection keys for the existing zone and entity detail within **the same
+inventory response**, not URLs or durable bookmarks. Do not use the hint's
+top-level `entity_id` to navigate. A later response invalidates earlier keys;
+discard the hints and revalidate membership on refresh. No renderer is added.
+If a saved anchor no longer matches, the hint has no destination; the native
+inventory can still independently show the current anchor.
+
+`measurement_stale` requires a typed numeric sensor reading, a real HA
+`last_reported` timestamp and an independently known reporting limit for the
+stable identity. The projection accepts that evidence internally; the stock
+connector does not supply a default interval. Silence is not a failure for
+event sensors. No value is copied into hints, and a valid zero is not missing.
+
 ## Live shadow comparison
 
 Zone create/update optionally accepts `setup: {label_id, entity_ids,

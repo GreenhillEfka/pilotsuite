@@ -10,15 +10,25 @@
 - **Aktualisieren:** stabilen Repo-Endpunkt und Slug behalten. PilotSuite stellt nur geprüfte höhere Versionen bereit. Der Betriebsowner aktualisiert nach Sicherung ausschließlich diese App via HA, kontrolliert danach Version, Start und Ingress. Veröffentlichte alte Revisionen bleiben unverändert. Ein Rückweg mit altem Code braucht ein passendes App-only-Backup samt Daten; keine migrierte SQLite-Datei in einer älteren App öffnen.
 - **Sicherheit:** Ingress intern `8099`, kein veröffentlichter Hostport. Admin-Panel, TCP-Peer-Schranke und AppArmor bleiben aktiv. `homeassistant_api` dient dem Lesen; kein Supervisor-Verwaltungszugang aus der App. Die ausgelieferte Fassung schreibt keine HA-Regeln, Rollen, Labels oder Gerätebefehle. Die Schaltfläche für HA-Apps führt nicht zur alten Store-App.
 
-| Einstellung | Standard | Bedeutung |
+## Konfiguration: Was gehört wohin?
+
+**Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration** ist die einzige Schreibstelle für die App-Optionen. `config.yaml` definiert Standardwerte und Schema; der Supervisor validiert die Eingaben und stellt sie beim App-Start in `/data/options.json` bereit. Nach dem Speichern die **PilotSuite-App** neu starten (nicht ganz Home Assistant). [Offizielle Anleitung zu App-Optionen](https://contributors.home-assistant.io/apps/guides/options/#read-the-options)
+
+| Ebene / Einstellung | Maßgebliche Quelle und Standard | Änderung und Neustart |
 |---|---|---|
-| `log_level` | `info` | `trace`, `debug`, `info`, `warning` oder `error`; für Diagnose kurzzeitig `debug`. |
-| `golden_zone_area_ids` | `[]` | Optionale HA-Bereichs-IDs für die Ersteinrichtung; leer heißt keine pauschale Zonenanlage. |
-| `refresh_interval_seconds` | `30` | Vollabgleich, erlaubt 10–3600 Sekunden. |
-| `audit_retention` | `5000` | Anzahl lokaler Audit-Einträge, erlaubt 100–50000. |
-| `product_run_catalog_sha256` | leer | Nur für einen zuvor separat geprüften lokalen Katalog `reviewed-product-runs.json`. Leere Einstellung deaktiviert die Quelle. |
-| `product_run_instance_id` | leer | Erwartete Kennung, kein Identitätsnachweis. Der ausgelieferte HA-Adapter kann die tatsächliche Instanz noch nicht autoritativ belegen; auch mit einem Pin bleibt der Laufabruf deshalb gesperrt. |
-| `product_atlas_manifest_sha256` | leer | Nur für die zuvor freigegebene lokale Publikation `atlas-product/publication.json` und deren zugehörigen Wissensspeicher. Der Pin ist kein Passwort und richtet keinen externen Leser ein. |
+| HA-Betrieb: App-Start, Ingress und Sicherung | Supervisor und App-Manifest: manueller Start als Paketstandard, Admin-Ingress intern auf `8099`, kein Hostport, kalte App-Sicherung. | Start/Stopp und native Sicherung ausschließlich in HA; keine zweite Betriebssteuerung in PilotSuite. |
+| HA-Betrieb: `log_level` | Supervisor; `info`. Erlaubt: `trace`, `debug`, `info`, `warning`, `error`; für Diagnose kurzzeitig `debug`. | Änderung in HA, wirksam beim nächsten App-Start. |
+| HA-Betrieb: `refresh_interval_seconds` | Supervisor; `30` s zwischen Vollabgleichen, erlaubt 10–3600 s. | Änderung in HA, wirksam beim nächsten App-Start. |
+| HA-Betrieb: `audit_retention` | Supervisor; 5000 lokale Audit-Einträge, erlaubt 100–50000. Betrifft nicht den HA-Recorder. | Änderung in HA, Obergrenze ab nächstem App-Start; keine Zusage sofortiger Bereinigung. |
+| HA-Ersteinrichtung: `golden_zone_area_ids` | Supervisor; `[]`, keine pauschale Zonenanlage. | Nur beim erstmaligen Einrichten relevant. Ändert vorhandene Zonen auch nach App-Neustart nicht. |
+| HA-Quellenbetrieb: `product_atlas_manifest_sha256` | Supervisor; leer, also aus. Nur für die dafür freigegebene lokale Publikation `atlas-product/publication.json`; kein Passwort. | Separat geprüfte Option beim App-Start laden; weder ein externer Leser noch ein Zugriffsrecht wird eingerichtet. |
+| HA-Quellenbetrieb: `product_run_catalog_sha256` und `product_run_instance_id` | Supervisor; beide leer, also aus. Pin für `reviewed-product-runs.json` plus erwartete Kennung; kein Instanznachweis. | Beim App-Start geladen. Selbst mit Pin bleibt der Laufabruf ohne autoritative Bindung an HA-Instanz und Registry gesperrt. |
+| PilotSuite global: Farbschema und Dichte | Browser-Einstellungen von PilotSuite; System / großzügig. | In PilotSuite ändern, sofort wirksam und im selben Browser gespeichert. Kein App-Neustart und keine Synchronisierung mit anderen Browsern. |
+| PilotSuite global: fachliche Regeln, die für alle Zonen gelten würden | Kein entsprechender globaler Regler für Licht, Nachlauf, Audio oder Lernfreigabe in diesem Stand. | Keine neuen globalen Vorgaben oder pauschalen Freigaben. |
+| Habitus-Zone: Mitglieder, Rollen, Funktionsbindungen und Lernfreigabe | PilotSuite-Zonenprofil im lokalen Datenspeicher; ohne bestätigte Bindung kein neuer Zugriff, Lernen aus ohne Freigabe. | Explizit in der jeweiligen Zone und nur im freigegebenen Pfad speichern; kein App-Neustart, kein nativer Befehl dadurch. |
+| Habitus-Zone: nativer Lichtgrenzwert, Nachlauf und Sonos | Vorhandener HA-Helper bzw. native Regel; maßgeblich sind belegter aktueller Wert und tatsächliche Verbraucher, kein PilotSuite-Default. | In diesem Stand kein nativer Schreibpfad dafür. Folgearbeit W39 / `t_e588e917` klärt den ersten Lichtwert; kein Ersatzwert und keine zweite Automation. |
+
+**Rücklesen:** In PilotSuite unter **Versionen · Speicherpunkte · Rescue → Wirksame App-Optionen** stehen die geladenen Werte für Protokollstufe, Vollabgleich und Audit-Obergrenze. **Status neu lesen** fragt nur den laufenden Prozess ab. Der Abschnitt zeigt weder unübernommene Änderungen aus Home Assistant noch Quell-Pins, Bereichslisten oder Zugangsdaten.
 
 **Belege und Wissen:** In der Seitenleiste **PilotSuite** öffnen, dann **Laufinspektor, Styx und Wissensatlas**. Der Laufinspektor und Styx zeigen bei der Abfrage einer gespeicherten Zone in dieser Fassung eine Beleglücke: Der mitgelieferte Adapter kann den Laufkatalog nicht autoritativ an die laufende HA-Instanz und Registry binden. Es werden keine auswählbaren historischen Läufe, Recorder-Ersatzbelege oder Z07-Nachweise versprochen.
 
@@ -124,15 +134,6 @@ offene Verhaltens-/Rückwegprüfungen. Bestehende Schreiber sind kein Grund, bew
 Automationen neu zu bauen. Eine leere Suche oder passende Struktur belegt aber keine
 Übernahmebereitschaft. Noch keine ausführbare Automationsänderung oder Steuerungsübergabe;
 keine automatische Deaktivierung und kein zusätzlich angelegter Controller.
-
-## Options
-
-| Option | Default | Meaning |
-|---|---:|---|
-| `log_level` | `info` | Runtime log level; secrets are redacted regardless |
-| `golden_zone_area_ids` | `[]` | Optional explicit start areas for the first initialization only. The test app starts empty by default. |
-| `refresh_interval_seconds` | `30` | Full snapshot reconciliation interval |
-| `audit_retention` | `5000` | Maximum retained PilotSuite audit events |
 
 The workspace adds no Home Assistant execution capability or permission. Existing
 bounded helper/presence APIs are separate from this UX release; a structural diagram

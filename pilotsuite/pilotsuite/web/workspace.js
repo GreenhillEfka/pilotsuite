@@ -76,17 +76,54 @@
     E('p',nativeReadings?'Zustände vom Zeitpunkt der HA-Abfrage. Verlauf und ausgeführte Regeln benötigen eigene Belege.':'Die Karte zeigt geprüfte Struktur, keinen laufenden Zustand. Regeln und Beobachtungen benötigen eigene Belege.','ps-muted'));
    const native=renderNativeInventory(data.native_objects,data.items,snapshot);
    if(data.native_objects_status==='limit_exceeded')inventoryBody.append(E('p','Automationen, Szenen und Skripte: Bestand zu groß für diese Ansicht.','ps-warning'));
-   const groups=new Map();
+   const groups=new Map(), attentionTargets=new Map();
    for(const row of data.items){const key=row.floor_id||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
    for(const [floor,rows] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
     const group=E('section','','ps-habitus-floor'),nodes=E('div','','ps-habitus-nodes');
     group.append(E('h4',floor?`Etage ${floor}`:'Etage nicht zugeordnet'),nodes);
-    for(const row of rows)nodes.append(renderHabitusBranch(row,native.byZone.get(row.anchor_id)||[],nativeReadings,data));
+    for(const row of rows){
+     const entities=new Map();
+     const branch=renderHabitusBranch(row,native.byZone.get(row.anchor_id)||[],nativeReadings,data,entities);
+     attentionTargets.set(row.anchor_id,attentionTargets.has(row.anchor_id)?null:{row,branch,entities});
+     nodes.append(branch);
+    }
     inventoryBody.append(group);
    }
    if(data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
+   if(productEvidence&&nativeReadings){
+    const attention=renderHabitusAttention(data.attention,attentionTargets);
+    if(attention)inventoryBody.prepend(attention);
+   }
   } catch(error) {inventoryBody.replaceChildren();inventoryStatus.textContent=error.sourceStatus==='limit_exceeded'?'HA-Bestand zu groß für diese Ansicht. Es wird keine unvollständige Zonenliste angezeigt.':error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';}
   finally {inventoryPending=false;inventoryButton.removeAttribute('aria-disabled');}
+ }
+ function renderHabitusAttention(attention,targets){
+  if(!attention)return null;
+  const section=E('section');
+  if(attention.status==='limit_exceeded'){
+   section.append(E('h4','Was braucht Aufmerksamkeit?'),E('p','Hinweise sind für diesen Bestand nicht vollständig verfügbar.','ps-warning'));
+   return section;
+  }
+  if(attention.status!=='current'||!Array.isArray(attention.items))return null;
+  const labels={state_missing:'Kein Zustand gemeldet',state_unknown:'Zustand unbekannt',state_unavailable:'Nicht verfügbar',
+   measurement_stale:'Messwert veraltet',binding_missing:'Zuordnung fehlt',binding_ambiguous:'Zuordnung mehrdeutig',identity_replaced:'In HA ersetzt'};
+  const list=E('ul','','ps-habitus-edges'),jumps=new Map();
+  for(const hint of attention.items){
+   if(!hint||!Object.hasOwn(labels,hint.reason))continue;
+   const zone=targets.get(hint.anchor_id),destination=hint.destination;
+   const sameZone=zone?.row.native_anchor_valid&&zone.row.reason!=='saved_anchor_identity_mismatch'&&destination?.anchor_id===hint.anchor_id;
+   const entity=sameZone&&destination.entity_id===hint.entity_id&&zone.entities.get(destination.entity_id);
+   const node=entity?.detail||(sameZone&&destination.entity_id===undefined&&zone.branch);
+   const text=[zone?.row.name||hint.anchor_id,entity?.name||hint.entity_id,labels[hint.reason]].filter(Boolean).join(' · ');
+   const item=E('li');
+   if(node){
+    if(!jumps.has(node))jumps.set(node,graphDestination(node,'Zurück zum Hinweis',{atEnd:node===zone.branch}));
+    const link=B(text,()=>{zone.branch.open=true;jumps.get(node)(link);});item.append(link);
+   }else item.append(E('span',text));
+   list.append(item);
+  }
+  if(!list.childElementCount)return null;
+  section.append(E('h4','Was braucht Aufmerksamkeit?'),list);return section;
  }
  function renderHabitusGuidance(){
   const section=E('section'),result=E('div');
@@ -211,14 +248,14 @@
   }
   return {panel,byZone};
  }
- function graphDestination(node,backLabel){
+ function graphDestination(node,backLabel,{atEnd=false}={}){
   let origin;
   const summary=node.firstElementChild;
   const back=B(backLabel,()=>{
    (origin?.getClientRects().length?origin:summary).focus();
    back.hidden=true;origin=null;
   });
-  back.hidden=true;node.insertBefore(back,summary.nextSibling);
+  back.hidden=true;node.insertBefore(back,atEnd?null:summary.nextSibling);
   return (from)=>{origin=from;back.hidden=false;node.open=true;summary.focus();};
  }
  function renderZoneOverview(entries){
@@ -307,7 +344,7 @@
   inventory.addEventListener('toggle',render);
   return inventory;
  }
- function renderHabitusBranch(row,nativeLinks,nativeReadings,inventory){
+ function renderHabitusBranch(row,nativeLinks,nativeReadings,inventory,attentionEntities){
   const states={bound:'Anker gebunden',open:'Bindung offen',ambiguous:'Mehrdeutig',unreadable:'Nicht prüfbar'};
   const reasons={duplicate_registry_identity:'Registry-Identität ist mehrfach vorhanden.',invalid_anchor_role_or_identity:'Anker ist deaktiviert, nicht typisiert oder ohne stabile Identität.',multiple_anchor_or_saved_claims:'Anker oder gespeicherte Zonen beanspruchen dieselbe Bindung.',saved_zone_label_not_confirmed:'Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.',multiple_saved_anchors:'Mehrere gespeicherte Ankerrollen.',saved_anchor_role_missing:'Gespeicherte Ankerrolle fehlt.',saved_anchor_identity_mismatch:'Gespeicherte und aktuelle Registry-Identität stimmen nicht überein.',saved_label_and_anchor_confirmed:'Gespeichertes Zonenlabel und Ankeridentität passen. Keine Aussage zur Vollständigkeit der übrigen Struktur.'};
   reasons.snapshot_saved_bindings_not_read='Gespeicherte PilotSuite-Bindungen wurden im Snapshot nicht gelesen.';
@@ -354,6 +391,7 @@
   else for(const tag of row.area_labels)branch.append(E('p',`Direktes Bereichslabel · HA-Bereichsregistry: ${tag.name} (${tag.label_id}) · ${graphLabelStates[tag.status]}.${tag.description?' '+tag.description:''}`));
   const savedTargets=new Map(),physicalIds=new Set(row.physical_inventory.entities.map(entry=>entry.id));
   if(productEvidence&&row.physical_inventory.status==='current'){
+   const detailMembers=new Set(nativeConfirmed?directlyAssigned:[]);
    const confirmed=new Set(row.area_labels.filter(tag=>tag.status==='confirmed').map(tag=>tag.label_id));
    const directlyTagged=[...row.physical_inventory.devices,...row.physical_inventory.entities].filter(entry=>
     entry.relations.some(edge=>edge.kind==='native_membership'||(!fromHA&&edge.kind==='label_context'&&confirmed.has(edge.label_id))));
@@ -362,7 +400,16 @@
     if(!entries.length)continue;
     const list=E('ul','','ps-habitus-edges');
     for(const entry of entries){const li=E('li');li.append(E('span',entry.name===entry.id?entry.id:`${entry.name} · ${entry.id}`));
-     const value=projectedState(entry.reading);if(value)li.append(E('small',value,'ps-muted'));list.append(li);}
+     const value=projectedState(entry.reading);if(value)li.append(E('small',value,'ps-muted'));
+     if(!entry.disabled&&detailMembers.has(entry)){
+      // A confirmed read relationship is not an action binding or a grant.
+      const detail=E('details','','ps-habitus-object');
+      detail.append(E('summary',`Entitätsdetail: ${entry.name}`),E('p',`Gemeldet: ${value||'Nicht belegt'}`),
+       E('p',`Quelle: Home Assistant · Lesestand: ${formatTime(inventory.observed_at)} · Keine Live-Anzeige`,'ps-muted'));
+      attentionEntities.set(entry.id,attentionEntities.has(entry.id)?null:{detail,name:entry.name});
+      li.append(detail);
+     }
+     list.append(li);}
     branch.append(E('h5',title),list);
    }
    branch.append(E('p','Ein Zonenlabel belegt keine Funktionsrolle. Bereichslage und geerbte Labels stehen getrennt im HA-Inventar.','ps-muted'));

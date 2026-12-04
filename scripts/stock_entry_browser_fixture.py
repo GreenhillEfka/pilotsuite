@@ -44,6 +44,12 @@ SNAPSHOT = {
          'platform': 'template', 'unique_id': 'other-anchor', 'labels': ['habitus_zone', 'store_zone_shared']},
         {'entity_id': 'light.annex', 'name': 'Leuchte im Nebenraum', 'area_id': 'office_annex',
          'platform': 'demo', 'unique_id': 'annex-only', 'labels': []},
+        {'entity_id': 'light.ambiguous', 'name': 'Mehrdeutige Leuchte', 'area_id': 'office',
+         'platform': 'demo', 'unique_id': 'duplicate-detail', 'labels': ['office_zone']},
+        {'entity_id': 'light.ambiguous_other', 'area_id': 'office', 'platform': 'demo',
+         'unique_id': 'duplicate-detail', 'labels': ['office_zone']},
+        {'entity_id': 'light.disabled', 'name': 'Deaktivierte Leuchte', 'area_id': 'office',
+         'platform': 'demo', 'unique_id': 'disabled-detail', 'labels': ['office_zone'], 'disabled_by': 'user'},
     ],
     'states': [{'entity_id': 'binary_sensor.office_anchor', 'state': 'off',
                 'attributes': {'device_class': 'occupancy'}},
@@ -127,8 +133,23 @@ async def serve(directory, phase):
             proxy = web.AppRunner(gateway)
             await proxy.setup()
             port = await start_site(proxy, '127.0.0.1')
-            print(json.dumps({'workspace': f'http://127.0.0.1:{port}{PREFIX}/'}), flush=True)
-            await asyncio.to_thread(sys.stdin.buffer.read)
+            print(json.dumps({'workspace': f'http://127.0.0.1:{port}{PREFIX}/',
+                              'root': f'http://127.0.0.1:{backend}/'}), flush=True)
+            if phase == 'attention':
+                from pilotsuite.ha.client import HomeAssistantError
+                before = {p.name:p.read_bytes() for p in data.glob('*.sqlite*')}
+                while line := await asyncio.to_thread(sys.stdin.readline):
+                    command = line.strip()
+                    if command == 'offline':
+                        service.client.snapshot.side_effect = HomeAssistantError('synthetic source loss')
+                    elif command == 'online':
+                        service.client.snapshot.side_effect = lambda **_: deepcopy(snapshot)
+                    else:
+                        raise ValueError(command)
+                    print(json.dumps({'applied': command}), flush=True)
+                assert {p.name:p.read_bytes() for p in data.glob('*.sqlite*')} == before
+            else:
+                await asyncio.to_thread(sys.stdin.buffer.read)
             assert await service.zones.list() == expected, 'Native reads must not create or alter local profiles'
             if seeded_id:
                 assert await service.context.get(seeded_id) == expected_context, 'Native reads must preserve custom roles'
