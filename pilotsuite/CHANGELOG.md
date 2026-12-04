@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Der App-Kopf zeigt die installierte Version und den von Home Assistant bestätigten Update-Status getrennt. „Was ist neu?“ zeigt pro Browser und neu installierter Version einmal die mitgelieferten Kurznotizen und verlinkt auf die Versionshistorie.
+
 ## [0.1.0-alpha.99] - 2026-12-04
 
 - Habitus: Read zone documentation and evidenced lighting dependencies from the zone. The existing SoundCloud evidence view explains the effective Sonos favorite without changing playback.

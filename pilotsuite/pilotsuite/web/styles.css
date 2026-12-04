@@ -15,6 +15,18 @@
 body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(circle at 85% 0%, #173d30 0, transparent 34rem), var(--bg); }
 .topbar, main, footer { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
 .topbar { min-height: 92px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.topbar:has(#app-release-notice[open]) { flex-wrap: wrap; }
+.topbar > div:has(.app-release-meta) { min-width: 0; }
+.app-release-meta { display: flex; flex-wrap: wrap; gap: .15rem .65rem; font-size: .82rem; padding-block: .2rem; overflow-wrap: anywhere; }
+#app-update-status[data-available] { font-weight: 700; }
+.app-release-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+#app-release-notice[open] { position: static; flex: 0 1 36rem; min-width: 0; max-width: 100%; margin: 0 0 .75rem; padding: .8rem 1rem; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: .65rem; overflow-wrap: anywhere; }
+#app-release-notice h2 { font-size: 1.05rem; margin: 0; }
+#app-release-notice p { margin: .4rem 0; }
+#app-release-notes { padding-inline-start: 1.25rem; margin-block: .45rem; }
+.app-release-actions { display: flex; flex-wrap: wrap; gap: .35rem 1rem; align-items: center; }
+.app-release-actions a { display: inline-flex; min-height: 44px; align-items: center; }
+[data-ps-operator-preview] #app-release-notice { display: none; }
 h1, h2, p { margin-top: 0; }
 h1 { margin-bottom: 0; font-size: 1.35rem; letter-spacing: .02em; }
 h2 { margin-bottom: .5rem; font-size: clamp(1.2rem, 2vw, 1.8rem); }
