@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.99] - 2026-12-04
+
+- Habitus: Read zone documentation and evidenced lighting dependencies from the zone. The existing SoundCloud evidence view explains the effective Sonos favorite without changing playback.
+- Styx: Private Assist App endpoint, off by default. Core registration, private inference and live audio are not included. No native device controls or parameter writes are enabled.
+
+## [0.1.0-alpha.98] - 2026-12-03
+
 - Habitus: Read-only entity details show the reported value, unit and inventory read time for confirmed direct members.
 - Maintenance: Read the effective refresh interval, missing-event monitoring setting and retention period. Change these options in Home Assistant and restart the app to apply them.
 - Habitus: Attention hints open the affected zone or confirmed entity detail and clear when the source becomes unavailable.
-- Not included: full inline zone documentation, Styx Assist installation, and native switching or parameter writes.
-
-## [0.1.0-alpha.98] - 2026-12-03
 
 - Mobiler Wartungsdialog: Tastaturfokus bleibt oberhalb der Navigationsleiste sichtbar.
 - Zonenbefunde unterscheiden Prozent- und Luxziele und kennzeichnen fehlende Rückmeldungen. Trace- und Verlaufslücken bleiben im lesenden Belegpfad sichtbar. Keine neue HA-Gerätesteuerung.

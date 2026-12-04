@@ -34,6 +34,25 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   for(const key of ['helper_creates','label_creates','output_calls','metadata_calls','history_reads','automation_reads'])assert.equal(after[key],before[key],key);
   assert.deepEqual(errors,[]);
   console.log('ok - reduced routes and refresh have no deferred analysis or household writes');
+  const overview=page.getByRole('link',{name:'Habituszonen',exact:true});
+  const documentation=page.locator('#ps-structure-documentation');
+  const roomCard=page.locator('#ps-zone-grid article').filter({has:page.locator('button[data-ps-zone="room"]')});
+  const openZoneDoc=async(card=roomCard)=>{
+   await overview.click();
+   const name=await card.getByRole('heading').innerText();
+   await card.getByRole('button',{name:'Zone öffnen',exact:true}).press('Enter');
+   await documentation.getByRole('heading',{name,exact:true}).waitFor();
+   await documentation.locator('#ps-structure-verify:enabled').waitFor();
+  };
+  const legacy=new URL(info.url);legacy.hash='ps-documentation';
+  const roomName=await roomCard.getByRole('heading').innerText();
+  await page.goto(legacy.href);
+  assert.equal(new URL(page.url()).hash,'#ps-documentation');
+  await documentation.getByRole('heading',{name:roomName,exact:true}).waitFor();
+  await documentation.locator('#ps-structure-verify:enabled').waitFor();
+  assert.equal(await page.getByRole('link',{name:'Zonendokumentation',exact:true}).count(),0);
+  console.log('ok - legacy documentation fragment resolves the saved zone without a top-level link');
+  await overview.click();
   if(process.env.PILOTSUITE_LIGHT_ONLY==='1'){
    let endpoint=new URL('api/v1/zones/room/',info.url);
    const config=async()=>{const response=await page.request.get(new URL('presence',endpoint).href);assert.equal(response.status(),200);return response.json();};
@@ -44,7 +63,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
     await page.reload();await page.waitForFunction(()=>selectionZone && !selectionBusy && structureData);
    }
    await page.setViewportSize({width:390,height:844});
-   await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+   await openZoneDoc();
    const open=page.getByRole('button',{name:'Lichtgrenzen und Schutz bearbeiten',exact:true});
    await open.click({timeout:4000});
    const min=page.getByLabel('Dimmer-Untergrenze (%)',{exact:true}),max=page.getByLabel('Dimmer-Obergrenze (%)',{exact:true});
@@ -86,7 +105,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
     launch(true);const resumed=await read();assert.notEqual(proc.pid,previous);
     endpoint=new URL('api/v1/zones/room/',resumed.url);
     await page.goto(resumed.url);await page.waitForFunction(()=>selectionZone && !selectionBusy && structureData);
-    await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+    await openZoneDoc();
     const afterRestart=await config();assert.equal(afterRestart.revision,initial.revision+1);
     assert.equal(afterRestart.lighting.spec.minimum_pct,0);
     console.log('ok - lighting readback after original app process exited and new process opened same database');
@@ -158,8 +177,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   assert.equal(await member('binary_sensor.demo_presence').locator('input').first().isChecked(),false);
   assert.equal(await light.getByLabel('Habitus Bedienung',{exact:true}).isChecked(),true);
   await member('binary_sensor.demo_presence').locator('input').first().check();
-  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+  await overview.click();
   assert.equal(await page.locator('#ps-view-title').innerText(),'Zone bearbeiten');
+  assert.match(await page.locator('#ps-notice').innerText(),/Offene Änderungen/);
   await page.evaluate(()=>load({background:true}));
   assert.equal(await light.getByLabel('Habitus Bedienung',{exact:true}).isChecked(),true);
   await page.locator('#zone-ha-links select[data-ha-link="light_group"]').selectOption('');
@@ -173,7 +193,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   const [firstBinding]=await Promise.all([page.waitForResponse(r=>r.request().method()==='PATCH'&&new URL(r.url()).pathname.endsWith('/zones/room')),saveLinks()]);
   assert.equal(firstBinding.status(),200,await firstBinding.text());
   await page.waitForFunction(()=>!zoneFormOpen && !selectionBusy && !zoneSaving);
-  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+  await openZoneDoc();
   await page.getByRole('button',{name:'Licht und Audio konfigurieren',exact:true}).click({timeout:4000});
   await page.waitForFunction(()=>!zoneLabelBusy && !document.getElementById('zone-form').hidden);
   assert.equal(await page.locator('#zone-ha-links').evaluate(el=>el===document.activeElement),true);
@@ -263,7 +283,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
    await saveLinks();
    await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
    assertLinkPreserved(await command({action:'snapshot'}));
-   await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+   await openZoneDoc();
    await page.locator('#ps-structure-verify').click();
    await page.waitForFunction(status=>structureData?.verification?.ha_links?.light_group?.status===status,status);
    assert.match(await page.locator('#ps-structure-body').innerText(),/Zuordnung prüfen:/);
@@ -306,7 +326,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   await page.waitForFunction(()=>!zoneFormOpen && !zoneSaving && !selectionBusy);
   assertLinkPreserved(await command({action:'snapshot'}));
   console.log('ok - missing/disabled/renamed links survive; replaced identity and stale revision preserve drafts without writes');
-  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();await page.locator('#ps-structure-verify').click();
+  await openZoneDoc();await page.locator('#ps-structure-verify').click();
   await page.waitForFunction(()=>document.getElementById('ps-structure-status').textContent==='Abweichungen in der Struktur');
   await page.locator('#ps-structure-sync').click();await page.getByRole('button',{name:'Genau diese Labels abgleichen',exact:true}).waitFor();
   assert.match(await page.locator('#ps-structure-plan').innerText(),/Hinzufügen:/);
@@ -335,7 +355,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   await page.locator('#zone-name').fill('Nicht speichern');await page.locator('#zone-cancel').click();
   assert.notEqual((await page.evaluate(()=>zoneDefinitions.find(z=>z.zone_id===selectionZone))).name,'Nicht speichern');
   await command({action:'member_identity',variant:'renamed'});
-  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();await page.locator('#ps-structure-verify').click();
+  await openZoneDoc();await page.locator('#ps-structure-verify').click();
   await page.waitForFunction(()=>document.getElementById('ps-structure-status').textContent==='Abweichungen in der Struktur');
   assert.match(await page.locator('#ps-structure-body').innerText(),/umbenannt/);
   await page.route('**/structure?verify=1',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'HA vorübergehend nicht erreichbar'})}));
@@ -378,7 +398,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
   assert.equal(await member('binary_sensor.demo_motion').getByLabel('Habitus Status',{exact:true}).isChecked(),false,'saved empty selection survives reopen');
   await page.locator('#zone-cancel').click();
 
-  await page.getByRole('link',{name:'Zonendokumentation',exact:true}).click();await page.locator('#ps-structure-sync').click();
+  await openZoneDoc(page.locator('#ps-zone-grid article').filter({has:page.getByRole('heading',{name:'Test Neue Zone',exact:true})}));
+  await page.locator('#ps-structure-sync').click();
   await page.getByRole('button',{name:'Genau diese Labels abgleichen',exact:true}).waitFor();
   assert.match(await page.locator('#ps-structure-plan').innerText(),/Zonenlabel anlegen: Test Zonenlabel/);
   await page.route('**/ontology/*/apply',async route=>{await route.fetch();await route.abort();},{times:1});

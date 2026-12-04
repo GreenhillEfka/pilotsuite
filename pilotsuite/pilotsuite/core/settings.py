@@ -66,6 +66,7 @@ class Settings:
     ha_lab_inventory_sha256: str = ''
     ha_lab_run_sha256: str = ''
     ha_lab_audio_sha256: str = ''
+    light_dependency_sha256: str = ''
 
     @classmethod
     def load(cls) -> "Settings":
@@ -124,6 +125,7 @@ class Settings:
             ha_lab_inventory_sha256=inventory_pin if isinstance(inventory_pin, str) else 'invalid',
             ha_lab_run_sha256=run_pin if isinstance(run_pin, str) else 'invalid',
             ha_lab_audio_sha256=audio_pin if isinstance(audio_pin, str) else 'invalid',
+            light_dependency_sha256=os.getenv('PILOTSUITE_LIGHT_DEPENDENCY_SHA256', '') if canonical else '',
         )
 
 

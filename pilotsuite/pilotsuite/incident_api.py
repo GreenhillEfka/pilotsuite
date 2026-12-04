@@ -7,6 +7,7 @@ from posixpath import dirname, relpath
 from aiohttp import web
 
 from pilotsuite.core.incident_evidence import Grant, Kind, Scope, Snapshot, VOCABULARY, diagnose, opaque, visible_events
+from pilotsuite.soundcloud_favorite import FavoriteEvidence, favorite_section
 from pilotsuite.soundcloud_lab import EmptySoundCloudWindow, MEDIA_TEXT, REPORT_STATES, SoundCloudLab
 from pilotsuite.workspace_api import INVENTORY_ROUTE
 
@@ -23,6 +24,7 @@ class SyntheticAccess:
     snapshot: Snapshot
     grant: Grant
     soundcloud: SoundCloudLab | EmptySoundCloudWindow | None = None
+    favorite: FavoriteEvidence | None = None
 
     def __post_init__(self):
         if self.soundcloud is not None and self.snapshot != self.soundcloud.snapshot:
@@ -197,6 +199,24 @@ def operator_latest_incident(request, access):
             f'<p><a href="{escape(target)}?window={window.id}">SoundCloud-Ereignisdetails öffnen</a></p></section>')
 
 
+def _soundcloud_operator_body(diagnosis):
+    return (
+        '<section aria-labelledby="soundcloud-function"><h2 id="soundcloud-function">Funktionsdarstellung</h2>'
+        '<p>Die bestehende Sound-Cloud-Gruppierung bleibt in Home Assistant. '
+        'Die Diagnose zeigt am Laborbeispiel getrennt: Regel und Soll-Ziel, '
+        'beobachtete Entscheidung, Medienauftrag und Player-Rückmeldung.</p>'
+        f'{diagnosis}</section>'
+        '<section aria-labelledby="soundcloud-control"><h2 id="soundcloud-control">Bedienung</h2>'
+        '<p><strong>Keine Schaltaktion verfügbar.</strong> Für einen manuellen Gruppenwechsel '
+        'müssen die native Aktion, Quell- und Zielplayer, deren Gruppierungsfähigkeit '
+        'und die Bedienberechtigung zusammen bestätigt sein. Ein Aufruf ersetzt keine Player-Rückmeldung.</p></section>'
+        '<section aria-labelledby="soundcloud-config"><h2 id="soundcloud-config">Konfiguration</h2>'
+        '<p><strong>Keine Einstellungsänderung verfügbar.</strong> Native Controllerdefinition nicht nachgewiesen. '
+        'Player, Präsenzfreigabe und Zonenschalter sind Zuordnungsrollen, keine bestätigten '
+        'Parameter des zentralen Controllers. Die Diagnose legt keine zweite Automatisierung an.</p></section>'
+    )
+
+
 def _media_article(reply, styx):
     title = ('Styx · ' if styx else '') + reply['title']
     rows = []
@@ -310,6 +330,12 @@ def register_incidents(app, access):
                                         soundcloud_receipt=soundcloud_receipt),
                             content_type='text/html', headers=NO_STORE, status=status)
 
+    def operator_body(diagnosis, *, source_available=False):
+        sections = _soundcloud_operator_body(diagnosis)
+        if access.grant.role != 'operator':
+            return sections
+        return favorite_section(access.favorite if source_available else None) + sections
+
     async def media_reading(request):
         windows = access.windows(request)
         if not windows or len(request.query) > 1 or set(request.query) - {'window'}:
@@ -322,8 +348,9 @@ def register_incidents(app, access):
             readable = access.soundcloud.readable()  # Only after request and window admission.
             label = 'Zur Betreiberansicht' if styx else 'In Styx ansehen'
             nav = f'<p><a href="{escape(other)}?window={window.id}">{label}</a></p>'
+            diagnosis = _empty_window_body(window, readable) + nav
             return page(request, ('Styx · ' if styx else '') + window.incident.label,
-                        _empty_window_body(window, readable) + nav, status=200 if readable else 503)
+                        diagnosis if styx else operator_body(diagnosis), status=200 if readable else 503)
         window = _latest_media_window(windows) if choice is None else select(request, choice)
         reply = _media_view(window, access.soundcloud, lambda event: href(request, location(event)))
         options = ''.join(f'<option value="{item.id}"{" selected" if item == window else ""}>'
@@ -341,8 +368,11 @@ def register_incidents(app, access):
                 and reply['source_status']['state'] == 'available'):
             inspector = href(request, url(SOUNDCLOUD_INSPECTOR_ROUTE))
             nav += f'<p><a href="{escape(inspector)}?window={window.id}">SoundCloud-Lauf im Inspektor öffnen</a></p>'
+        diagnosis = context + form + nav + _media_article(reply, styx)
+        if not styx:
+            diagnosis = operator_body(diagnosis, source_available=reply['source_status']['state'] == 'available')
         return page(request, 'Styx · SoundCloud' if styx else 'SoundCloud · Betreiberansicht',
-                    context + form + nav + _media_article(reply, styx))
+                    diagnosis)
 
     async def reading(request):
         windows = access.windows(request)

@@ -19,7 +19,7 @@
  const sidebar=E('aside','','ps-sidebar');sidebar.setAttribute('aria-label','PilotSuite Navigation');
  const brand=E('div','','ps-brand');brand.append(E('strong','PilotSuite'),E('small','HABITUSZONEN'));sidebar.append(brand);
  const nav=E('nav','','ps-nav');nav.setAttribute('aria-label','Arbeitsbereiche');
- for(const [id,title] of Object.entries(names))nav.append(A(title,id));sidebar.append(nav);
+ for(const id of ['cockpit','config'])nav.append(A(names[id],id));sidebar.append(nav);
  const productEvidence=!operatorPreview&&document.querySelector('.topbar a[href="belege"]');
  if(productEvidence){productEvidence.classList.remove('mode');productEvidence.textContent='Belege und Wissen';nav.append(productEvidence);}
  const foot=E('div','','ps-sidebar-foot'),theme=E('select');theme.setAttribute('aria-label','Farbschema');
@@ -367,6 +367,8 @@
    if(directlyAssigned.some(entry=>entry.id.startsWith('light.')))light.append(E('p','Keine exakte Lichtzahl belegt.','ps-muted'));
    if(light.childElementCount>1)branch.append(light);
   }
+  const lightDependencies=fromHA&&nativeConfirmed&&window.PilotSuiteLightDependencies?.render(row);
+  if(lightDependencies)branch.append(lightDependencies);
   if(productEvidence&&window.PilotSuiteLearningEntry){
    const host=E('div');window.PilotSuiteLearningEntry.mount(host,row,inventory);
    if(host.childElementCount)branch.append(host);
@@ -440,7 +442,18 @@
    }
    branch.append(links,E('h5','Geräte, Rollen und zugeordnete Objekte'),edges);
   }
-  if(nativeLinks.length){const links=E('ul','','ps-habitus-edges');links.append(...nativeLinks);branch.append(E('h5','Automationen, Szenen und Skripte'),links);}
+  // Reuse the registry-backed entries from the existing documentation. Move, do not copy.
+  const documented=fromHA&&nativeConfirmed&&inventory.native_objects_status!=='limit_exceeded'
+   ?nativeLinks.filter(link=>link.dataset.haMembership==='confirmed'):[];
+  if(documented.length){
+   const section=E('details','','ps-habitus-object');section.dataset.psInlineZoneDoc='true';
+   const list=E('ul','','ps-habitus-edges');list.append(...documented);
+   section.append(E('summary','Zonendoku · Automationen, Szenen und Skripte'),
+    E('p','Quelle: Home Assistant · direkt zugeordnet. Die Zuordnung belegt keinen ausgeführten Lauf.','ps-muted'),list);
+   branch.append(section);
+  }
+  const contextLinks=nativeLinks.filter(link=>!documented.includes(link));
+  if(contextLinks.length){const links=E('ul','','ps-habitus-edges');links.append(...contextLinks);branch.append(E('h5',documented.length?'Weitere Objektbezüge':'Automationen, Szenen und Skripte'),links);}
   if(row.unconfirmed_saved_references)branch.append(E('p',`${row.unconfirmed_saved_references} gespeicherte Verweise nicht bestätigt.`,'ps-warning'));
   return branch;
  }

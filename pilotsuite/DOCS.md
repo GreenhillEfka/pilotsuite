@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.98. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.99. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -213,7 +213,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.98`
+- Release: `0.1.0-alpha.99`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 

@@ -220,6 +220,23 @@ class SoundCloudAppTest(IsolatedAsyncioTestCase):
                     result = await client.get(path, headers={'X-Role': 'operator'})
                     self.assertEqual((result.status, await result.text()), (404, NO_DATA))
 
+    async def test_operator_separates_function_from_unverified_native_write_paths(self):
+        async with TestClient(TestServer(demo_app(self.root, 'operator', soundcloud=True))) as client:
+            for choice in (EXPECTED, MISSING, REJECTED):
+                path = f'{OPERATOR}?window={choice}'
+                response = await client.get(path)
+                self.assertEqual(response.status, 200)
+                page = await response.text()
+                for heading in ('Funktionsdarstellung', 'Bedienung', 'Konfiguration'):
+                    self.assertIn(f'>{heading}</h2>', page)
+                self.assertIn('Native Controllerdefinition nicht nachgewiesen', page)
+                self.assertIn('Keine Schaltaktion verfügbar', page)
+                self.assertIn('Keine Einstellungsänderung verfügbar', page)
+                self.assertEqual(re.findall(r'<form[^>]*method="([^"]+)"', page), ['get'])
+                self.assertEqual((await client.post(path)).status, 405)
+                self.assertNotIn('Native Controllerdefinition nicht nachgewiesen',
+                                 await (await client.get(f'{STYX}?window={choice}')).text())
+
     async def test_demo_denies_writes_default_apps_have_no_soundcloud_entry(self):
         async with TestClient(TestServer(demo_app(self.root, 'operator', soundcloud=True))) as client:
             for target in (OPERATOR, STYX, API + EXPECTED, PREFIX + '/api/v1/chat', PREFIX + '/api/v1/refresh'):
