@@ -1,5 +1,6 @@
 """Run only the real app's Styx incident read paths against ephemeral synthetic data."""
 import argparse
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ from pilotsuite.incident_api import (
     SOUNDCLOUD_INSPECTOR_PATH, SyntheticAccess, register_soundcloud_inspector, synthetic_access,
 )
 from pilotsuite.soundcloud_lab import bundled_fixture, load_soundcloud
+from pilotsuite.soundcloud_favorite import FavoriteEvidence
 
 PREFIX = '/incident-lab'
 READS = frozenset({
@@ -31,9 +33,24 @@ WORKSPACE_READS = frozenset({
 })
 
 
+# Synthetic identifiers and names only; the native receipt exports no favorites.
+FAVORITE_CASES = {
+    'central': {},
+    'room': {'room_choice': 'FV:room'},
+    'saved-room': {'saved_room': 'FV:room'},
+    'saved-central': {'central_choice': ''},
+    'stale': {'room_choice': 'FV:removed', 'saved_room': 'FV:room'},
+    'branch-unknown': {'branch': 'unknown'},
+    'active': {'branch': 'active'},
+    'guarded': {'branch': 'guarded'},
+    'catalog-unknown': {'catalog': None},
+    'source-unknown': {'room_choice': None},
+}
+
+
 def demo_app(root, role, *, soundcloud=False, source_offline=False, prefix=PREFIX,
              inventory=None, room_evidence=None, soundcloud_inspector=False, coffee_inspector=False,
-             optical_evidence=None, request_ledger=None):
+             optical_evidence=None, request_ledger=None, favorite_case=None):
     if not LAB_PREFIX.fullmatch(prefix):
         raise ValueError('Expected a local absolute mount path without trailing slash')
     if inventory is not None and (not soundcloud or role != 'operator'):
@@ -46,6 +63,13 @@ def demo_app(root, role, *, soundcloud=False, source_offline=False, prefix=PREFI
         raise ValueError('Coffee inspector requires the isolated operator inventory profile')
     if optical_evidence is not None and (inventory is None or room_evidence is None):
         raise ValueError('Optical evidence requires the isolated operator room profile')
+    favorite = None
+    if favorite_case is not None:
+        if not soundcloud or role != 'operator' or favorite_case not in FAVORITE_CASES:
+            raise ValueError('Favorite cases require the isolated SoundCloud operator lab')
+        favorite = replace(FavoriteEvidence('', '', 'FV:central', 'FV:persisted', {
+            'FV:central': 'Fokus & Ruhe', 'FV:persisted': 'Abendmix', 'FV:room': 'Lesemusik',
+        }, 'favorite'), **FAVORITE_CASES[favorite_case])
     settings = Settings(root, root / 'no-options.json', supervisor_token='', ha_ws_url='ws://127.0.0.1:1',
                         chat_enabled=True, golden_zone_area_ids=(), ingress_allowed_peers=('127.0.0.1',),
                         ollama_port=1, ollama_cloud_key='', ollama_cloud_models=(), refresh_interval_seconds=3600)
@@ -55,7 +79,7 @@ def demo_app(root, role, *, soundcloud=False, source_offline=False, prefix=PREFI
         lab = load_soundcloud(data, source)
         if not source_offline:
             source.write_bytes(data)
-        access = SyntheticAccess(lab.snapshot, lab.grant(role), lab)
+        access = SyntheticAccess(lab.snapshot, lab.grant(role), lab, favorite=favorite)
     else:
         access = synthetic_access(role)
     landing = '/chat/soundcloud' if soundcloud and role == 'operator' else '/chat'
@@ -134,6 +158,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--role', choices=('operator', 'observer'), required=True)
     parser.add_argument('--soundcloud', action='store_true', help='select the isolated SoundCloud scenario')
+    parser.add_argument('--favorite-case', choices=tuple(FAVORITE_CASES), help='include one synthetic Sonos favorite case')
     parser.add_argument('--source-offline', action='store_true', help='leave the synthetic source unavailable')
     parser.add_argument('--operator-preview', action='store_true', help='start at Meine Zonen with its read-only inventory preview')
     parser.add_argument('--room-evidence', action='store_true', help='include three fixed, GET-only kitchen and bathroom cases')
@@ -145,6 +170,8 @@ def main():
     args = parser.parse_args()
     if args.source_offline and not args.soundcloud:
         parser.error('--source-offline requires --soundcloud')
+    if args.favorite_case and (not args.soundcloud or args.role != 'operator'):
+        parser.error('--favorite-case requires --soundcloud and --role operator')
     if args.operator_preview and (not args.soundcloud or args.role != 'operator'):
         parser.error('--operator-preview requires --soundcloud and --role operator')
     if args.room_evidence and not args.operator_preview:
@@ -191,7 +218,7 @@ def main():
         app = demo_app(root, args.role, soundcloud=args.soundcloud, source_offline=args.source_offline,
                        prefix=args.prefix, inventory=inventory, room_evidence=rooms,
                        soundcloud_inspector=args.soundcloud_inspector, coffee_inspector=args.coffee_inspector,
-                       optical_evidence=optical, request_ledger=requests)
+                       optical_evidence=optical, request_ledger=requests, favorite_case=args.favorite_case)
         runner = web.AppRunner(app)
         await runner.setup()
         before = [sha256(path.read_bytes()).hexdigest() for path in catalogues]

@@ -1,8 +1,8 @@
 # API
 
-All routes are relative to the Home Assistant Ingress root. Responses are JSON
-unless noted. Except for the loopback `/health` probe, the TCP peer must be an
-allowed Ingress peer; forwarded headers never grant access.
+Browser routes are relative to the Home Assistant Ingress root. Responses are JSON
+unless noted. Apart from explicitly scoped machine routes and the loopback `/health`
+probe, the TCP peer must be an allowed Ingress peer; forwarded headers never grant access.
 
 The method alone does not describe side effects. In particular, several `POST`
 routes perform bounded read-only inspection, while configuration, feedback,
@@ -39,6 +39,7 @@ connected by the shipped app; local guidance is available without it.
 | `GET` | `/api/v1/chat/brain` | Opt-in brain catalog (`pilotsuite-brain-v1`): logical zones, declared areas and available replay scopes. Only current, reviewed area readbacks can confirm a binding; ambiguous, missing, unavailable and unverified are separate outcomes. Adds `evidence_views` metadata only with the injected synthetic evidence source. No live feed. |
 | `POST` | `/api/v1/chat/brain/recorder` | Opt-in read-only lab path for a server-reviewed Recorder binding. JSON `{zone_id, area_id, zone_revision, start, end}`; requires `X-PilotSuite-Chat: 1`. |
 | `POST` | `/api/v1/chat` | Opt-in development chat; explicit provider/model and no model tools or provider fallback. Optional `archive: {zone_id, area_id, as_of}`, `brain` replay, or `scoped_evidence` context is local only and mutually exclusive. With an explicitly injected disposable reader, an exact reviewed recording scope can request a redacted rule/trace check and emits `brain.trace_status`. A missing trace does not remove Recorder evidence or prove device effect. The normal entrypoint does not inject a reader. Cloud requires consent on each general chat request. |
+| `POST` | `/api/v1/styx/assist` | Private, default-off Core-to-Styx machine API v1. Requires the exact configured TCP peer and dedicated bearer; Ingress grants no access. Accepts only `{text}` (German utterance, at most 500 characters); returns `{speech}` for one pinned saved zone. The configured choice is local Ollama or the separately authenticated private Hermes inference broker; no fallback. `400` invalid request, `403` denied, `409` unavailable/stale scope, `429` busy, `503` model unavailable. No history, live HA read, model tools or dispatch. |
 
 The Recorder route only uses an explicitly injected reader. It checks the zone and revision before and after the read, queries one server-bound binary sensor with a window of at most 15 minutes, and returns at most 20 timestamp/state rows without raw attributes. Invalid context returns `400`, denied or stale scope `403`, and an unavailable or unconfigured reader `503`; an empty eligible result is `no_evidence`. The response marks the synapse `static`: Recorder history alone does not confirm a rule branch or physical effect.
 

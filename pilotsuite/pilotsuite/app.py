@@ -35,6 +35,7 @@ from pilotsuite.product_atlas_reader import register_product_atlas_reader
 from pilotsuite.product_run_api import register_product_runs
 from pilotsuite.core.scoped_chat_evidence import passive_day
 from pilotsuite.chat_api import register_chat
+from pilotsuite.styx_assist_api import assist_peer, register_styx_assist
 from pilotsuite.local_knowledge_api import bind_native_publication, local_knowledge_peer, register_local_knowledge
 from pilotsuite.native_lab_write import NativeLabAdapter, NativeLabAuthority, register_native_lab
 
@@ -55,7 +56,8 @@ async def ingress_guard(request: web.Request, handler: Any) -> web.StreamRespons
     settings = request.app[SERVICE_KEY].settings
     # Trust the TCP peer, never a client-supplied forwarding header.
     local_probe = request.remote in {"127.0.0.1", "::1"} and request.path == "/health"
-    if not local_probe and not local_knowledge_peer(request) and request.remote not in settings.ingress_allowed_peers:
+    if (not local_probe and not local_knowledge_peer(request) and not assist_peer(request)
+            and request.remote not in settings.ingress_allowed_peers):
         raise web.HTTPForbidden(text="Ingress access required")
     normalized = re.sub(r"/{2,}", "/", request.path)
     if request.app[SERVICE_KEY]._rescue_error is not None:
@@ -161,6 +163,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                   reviewed_areas=brain_reviewed_areas, evidence_source=brain_evidence_source,
                   synthetic_incidents=synthetic_incidents, scoped_only=lab_scoped_styx)
     register_local_knowledge(app, resolved)
+    register_styx_assist(app, resolved, service.zones, service.context)
     bind_native_publication(app, resolved)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)
@@ -310,6 +313,10 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
         return unavailable(status, 200 if status == 'label_missing' else 503)
     assert data is not None  # The current status always carries a projection.
     response = web.json_response(data, headers=headers)
+    if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
+        for zone in data['items']:
+            zone.pop('light_dependencies', None)
+        response = web.json_response(data, headers=headers)
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET and 'attention' in data:
         # An additive projection must never make the existing inventory unreadable.
         data['attention'] = {'status': 'limit_exceeded', 'items': []}
@@ -389,6 +396,12 @@ async def _live_habitus_inventory(service, *, profiles=None):
         labels=snapshot['labels'], devices=snapshot['devices'], require_registered_saved_labels=True,
         current_states={row['entity_id']: row for row in snapshot['states']} if service.settings.canonical_build else None,
         temperature_unit=units.get('temperature') if isinstance(units, dict) else None)
+    settings = service.settings
+    if settings.canonical_build and settings.light_dependency_sha256 and data['source_status'] == 'current':
+        from .core.light_dependencies import load_light_dependencies, project_light_dependencies
+        evidence = await asyncio.to_thread(load_light_dependencies, settings.data_dir, settings.light_dependency_sha256)
+        if evidence is not None:
+            project_light_dependencies(data, snapshot, evidence)
     return data['source_status'], data, (snapshot['labels'], catalog)
 
 

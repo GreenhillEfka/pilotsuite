@@ -4,7 +4,7 @@ from pathlib import Path
 from aiohttp import web
 from . import VERSION
 
-ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js")
+ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 
 
@@ -47,6 +47,7 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
         source = source.replace('</body>', '<script src="assets/organization.js" defer></script>\n  </body>')
     if canonical_build:
         source = source.replace('</body>', '<script src="assets/learning-entry.js" defer></script>\n  </body>')
+        source = source.replace('</body>', '<script src="assets/light-dependencies.js" defer></script>\n  </body>')
     source = source.replace('</body>', '<script src="assets/workspace.js" defer></script>\n  </body>')
     # A new app image must never combine fresh markup with an older cached editor.
     return re.sub(r'((?:src|href)="assets/[^"?]+\.(?:js|css))"',
@@ -59,4 +60,4 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         if name not in ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
-    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css}', asset)
+    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js}', asset)

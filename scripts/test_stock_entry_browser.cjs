@@ -27,7 +27,7 @@ async function exercise(directory, phase) {
     clearTimeout(timeout);
     browser = await chromium.launch();
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
-    const bases = phase === 'attention' ? [workspace,root] : [workspace];
+    const bases = phase === 'attention' || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
     for (const base of bases) for (const [label, opts] of viewports) {
       const page = await browser.newPage({...opts, serviceWorkers:'block'});
       page.setDefaultTimeout(5000);
@@ -65,15 +65,18 @@ async function exercise(directory, phase) {
             assert.deepEqual(JSON.parse((await reply)[0]), {applied:command});
           };
           const refresh = page.getByRole('button', {name:'HA-Zonen erneut lesen'});
+          const inlineDoc=zone.locator('[data-ps-inline-zone-doc]');
+          assert.equal(await inlineDoc.count(),1);
           await change('offline');
           const failure = page.waitForResponse(r => r.url() === inventoryUrl);
           await refresh.click(); assert.equal((await failure).status(),503);
           await page.getByText('HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.').waitFor();
           assert.equal(await hint.count(),0); assert.equal(await detail.count(),0);
+          assert.equal(await page.locator('[data-ps-inline-zone-doc]').count(),0);
           await change('online');
           const recovery = page.waitForResponse(r => r.url() === inventoryUrl);
           await refresh.click(); assert.equal((await recovery).status(),200);
-          await hint.waitFor(); assert.equal(count(),3);
+          await hint.waitFor(); assert.equal(await inlineDoc.count(),1); assert.equal(count(),3);
           assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
           assert.deepEqual(errors,[]);
           console.log(`attention / ${base===root?'Root':'Ingress'} / ${label}: detail, focus return, 503 withdrawal and recovery; three inventory GETs, zero writes`);
@@ -130,6 +133,24 @@ async function exercise(directory, phase) {
           await conflict.getByText('Native Zuordnung mehrdeutig.', {exact:true}).waitFor();
           assert.equal(await conflict.getByRole('region', {name:'Zonenübersicht'}).count(), 0);
           if(!seeded)await zone.getByText('Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.', {exact:true}).waitFor();
+          const inlineDoc=zone.locator('[data-ps-inline-zone-doc]');
+          assert.equal(await inlineDoc.count(),1,`${phase}/${label}: confirmed native docs are inline`);
+          assert.equal(await page.locator('.ps-nav a[href="#ps-documentation"]').count(),0);
+          assert.equal(await sparse.locator('[data-ps-inline-zone-doc]').count(),0);
+          assert.equal(await conflict.locator('[data-ps-inline-zone-doc]').count(),0);
+          const docsOpener=inlineDoc.locator(':scope > summary');
+          await docsOpener.press('Enter');
+          const rule=inlineDoc.getByRole('button',{name:'Automation · automation.office_light',exact:true});
+          assert.equal(await zone.getByRole('button',{name:'Automation · automation.office_light',exact:true}).count(),1);
+          const docsReads=paths.length;
+          await rule.press('Enter');
+          const source=page.locator('details[data-target="automation.office_light"]').filter({has:page.getByRole('button',{name:'Zurück zur Zone'})});
+          await source.getByText('Kein Lauf- oder Beobachtungsbeleg aus der Bestandslesung.', {exact:true}).waitFor();
+          const back=source.getByRole('button',{name:'Zurück zur Zone'});
+          await back.press('Enter');assert(await rule.evaluate(el=>el===document.activeElement));
+          await sparse.locator(':scope > summary').press('Enter');
+          assert.equal(await sparse.getByText('Automation · automation.office_light',{exact:true}).count(),0);
+          assert.equal(paths.length,docsReads);
           await zone.getByText('Direkte Mitgliedschaft', {exact:true}).waitFor();
           await zone.getByText('Automation · automation.office_light', {exact:true}).waitFor();
           await zone.getByRole('heading', {name:'Geräte und Entitäten mit direktem Zonenlabel'}).waitFor();
@@ -175,6 +196,11 @@ async function exercise(directory, phase) {
             assert.doesNotMatch(await detail.innerText(), /light\.tagged|light\.location_only/);
             await page.getByRole('button',{name:'Zurück zur Hirnkarte'}).click();
             assert(await origin.evaluate(button=>document.activeElement===button));
+            await page.goto(base+'#ps-documentation');
+            await detail.getByText('Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.').waitFor();
+            assert.equal(new URL(page.url()).hash,'#ps-documentation');
+            await page.goto(base+'#ps-cockpit');
+            await open.waitFor();
           }
           const inspector = zone.getByRole('link', {name:'Laufinspektor', exact:true});
           const styx = zone.getByRole('link', {name:'Styx', exact:true});

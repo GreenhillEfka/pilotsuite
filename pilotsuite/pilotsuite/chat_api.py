@@ -56,11 +56,12 @@ def _parse_messages(payload):
 
 
 class HouseChat:
-    def __init__(self, settings: Settings, archive: ContextStore, *, trace_reader=None, evidence_source=None):
+    def __init__(self, settings: Settings, archive: ContextStore, *, trace_reader=None, evidence_source=None,
+                 local_url=None):
         self.archive = archive
         self.trace_reader = trace_reader
         self.evidence_source = evidence_source
-        self.local = f'http://127.0.0.1:{settings.ollama_port}'
+        self.local = local_url or f'http://127.0.0.1:{settings.ollama_port}'
         self.cloud_key = settings.ollama_cloud_key
         self.cloud_models = tuple(dict.fromkeys(m for m in settings.ollama_cloud_models
             if re.fullmatch(r'[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?', m) and len(m) <= 96))
@@ -86,13 +87,34 @@ class HouseChat:
             except (ClientError, TimeoutError, ValueError, RecursionError):
                 raise ProviderUnavailable() from None
 
-    async def local_choices(self):
+    async def local_choices(self, allowed=LOCAL_MODELS):
         rows = (await self._json(self.local+'/api/tags')).get('models')
         if not isinstance(rows, list):
             raise ProviderUnavailable()
         names = {row['name'] for row in rows if isinstance(row, dict)
                  and isinstance(row.get('name'), str) and not row.get('remote_model') and not row.get('remote_host')}
-        return [name for name in LOCAL_MODELS if name in names]
+        return [name for name in allowed if name in names]
+
+    async def assist_focus(self, model, text):
+        """Use local inference for emphasis, never as the source of a spoken fact."""
+        if model not in await self.local_choices((model,)):
+            raise ProviderUnavailable()
+        data = await self._json(self.local + '/api/chat', payload={
+            'model': model, 'stream': False, 'think': False, 'keep_alive': '2m',
+            'options': {'num_ctx': 2048, 'num_predict': 32, 'temperature': 0},
+            'messages': [
+                {'role': 'system', 'content': 'Ordne die deutsche Frage ein. Antworte nur mit struktur '
+                 '(gespeicherte Teilräume) oder grenzen (Zustand, Verlauf, Steuerung oder anderes).'},
+                {'role': 'user', 'content': text},
+            ],
+        })
+        message = data.get('message')
+        if data.get('done') is not True or not isinstance(message, dict) or not isinstance(message.get('content'), str):
+            raise ProviderUnavailable()
+        if message.get('tool_calls'):
+            return 'grenzen'
+        content = re.split(r'</think\s*>', message['content'], flags=re.IGNORECASE)[-1].strip()
+        return 'struktur' if content == 'struktur' else 'grenzen'
 
     async def options(self):
         try:
