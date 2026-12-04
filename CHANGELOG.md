@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.100] - 2026-12-04
+
+- Der App-Kopf zeigt die installierte Version. Ohne verifizierten Bezug zum Supervisor-Store steht dort „Update nicht bestätigt“. „Was ist neu?“ zeigt pro Browser und neu installierter Version einmal die mitgelieferten Kurznotizen und verlinkt auf die Versionshistorie.
+
 ## [0.1.0-alpha.99] - 2026-12-04
 
 - Habitus: Open the read-only documentation directly in the zone and see evidenced lighting-rule dependencies. Existing links remain usable. The SoundCloud evidence view distinguishes the room choice, central default and effective Sonos favorite.
