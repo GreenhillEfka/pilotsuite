@@ -15,6 +15,8 @@ from pilotsuite.core.context import ContextStore
 from pilotsuite.core import scoped_chat_evidence
 from pilotsuite.core.passive_comparison import explain as explain_passive_comparison
 
+from pilotsuite.bundled_ollama import PRODUCT_OLLAMA_URL, bundled_running
+
 CLOUD_ENDPOINT = 'https://ollama.com/api/chat'
 LOCAL_MODELS = ('qwen3:0.6b', 'qwen2.5:1.5b')
 NO_STORE = {'Cache-Control': 'no-store'}
@@ -25,6 +27,8 @@ PROMPT = ('Du bist der lokale Hausassistent von PilotSuite. Antworte auf Deutsch
 CLOUD_PROMPT = ('Du unterstützt bei allgemeinen Fragen zu Home Assistant und PilotSuite. '
                 'Antworte knapp auf Deutsch. Du hast weder Hausdaten noch Werkzeuge; '
                 'behaupte nicht, dass du eine Hausaktion ausgeführt hast.')
+PRODUCT_PROMPT = ('Du bist Styx in PilotSuite. Antworte knapp auf Deutsch. Du hast keine Hausdaten und keine '
+                  'Werkzeuge. Behaupte nicht, etwas am Haus gelesen, geschaltet oder geändert zu haben.')
 
 
 class ProviderUnavailable(RuntimeError):
@@ -57,12 +61,13 @@ def _parse_messages(payload):
 
 class HouseChat:
     def __init__(self, settings: Settings, archive: ContextStore, *, trace_reader=None, evidence_source=None,
-                 local_url=None):
+                 local_url=None, product=False):
+        self.product = product
         self.archive = archive
         self.trace_reader = trace_reader
         self.evidence_source = evidence_source
-        self.local = local_url or f'http://127.0.0.1:{settings.ollama_port}'
-        self.cloud_key = settings.ollama_cloud_key
+        self.local = PRODUCT_OLLAMA_URL if product else local_url or f'http://127.0.0.1:{settings.ollama_port}'
+        self.cloud_key = '' if product else settings.ollama_cloud_key
         self.cloud_models = tuple(dict.fromkeys(m for m in settings.ollama_cloud_models
             if re.fullmatch(r'[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?', m) and len(m) <= 96))
         self.lock = asyncio.Lock()
@@ -120,13 +125,20 @@ class HouseChat:
         try:
             local, reachable = await self.local_choices(), True
         except ProviderUnavailable:
+            if self.product:
+                raise
             local, reachable = [], False
+        if self.product and not local:
+            raise ProviderUnavailable()
         cloud = list(self.cloud_models) if self.cloud_key else []
         return {'local': local, 'local_reachable': reachable, 'cloud': cloud,
-                'archive_scopes': await self.archive.chat_archive_scopes()}
+                'archive_scopes': [] if self.product else await self.archive.chat_archive_scopes()}
 
     async def answer(self, payload):
         mode, model, messages = _parse_messages(payload)
+        if self.product and (mode != 'local' or len(messages) != 1
+                             or set(payload) != {'mode', 'model', 'messages'}):
+            raise InvalidMessage('Styx nimmt hier nur eine Textfrage für ein lokales Modell an.')
         if 'scoped_evidence' in payload:
             # Deterministic evidence has no provider; an empty picker is valid only here.
             if (mode != 'local' or (model != '' and model not in LOCAL_MODELS)
@@ -184,6 +196,8 @@ class HouseChat:
                         return replay_reply(replay, status, rows, model)
                     original_rows = rows
                 if model not in await self.local_choices():
+                    if self.product:
+                        raise ProviderUnavailable()
                     raise InvalidMessage('Dieses lokale Modell ist nicht verfügbar.')
                 if replay is not None and replay['mode'] == 'recording' and self.trace_reader is not None:
                     status, original_rows = await self.archive.brain_replay_lookup(replay)
@@ -193,7 +207,7 @@ class HouseChat:
                     rows = [row for row in original_rows if row['kind'] != 'trace']
                     if trace_status == 'available':
                         rows.append(trace)
-                url, headers, system = self.local+'/api/chat', None, PROMPT
+                url, headers, system = self.local+'/api/chat', None, PRODUCT_PROMPT if self.product else PROMPT
             else:
                 if not self.cloud_key or model not in self.cloud_models or payload.get('cloud_consent') is not True:
                     raise InvalidMessage('Cloud ist nicht konfiguriert oder wurde für diese Anfrage nicht bestätigt.')
@@ -201,6 +215,8 @@ class HouseChat:
             request = {'model': model, 'stream': False, 'messages':[{'role':'system','content':system}, *messages]}
             if mode == 'local':
                 request.update(keep_alive='2m', options={'num_ctx':3072, 'num_predict':300})
+                if self.product:
+                    request['options'].update(num_thread=4, temperature=0)
                 if model == 'qwen3:0.6b':
                     request['think'] = False
             if scope is not None:
@@ -221,7 +237,10 @@ class HouseChat:
             data = await self._json(url, payload=request, headers=headers)
             message = data.get('message')
             text = message.get('content') if isinstance(message, dict) else None
-            if data.get('done') is not True or not isinstance(text, str):
+            if data.get('done') is not True or not isinstance(message, dict) or not isinstance(text, str):
+                raise ProviderUnavailable()
+            if self.product and (data.get('model') != model or data.get('remote_model') or data.get('remote_host')
+                                 or message.get('role') != 'assistant' or message.get('tool_calls')):
                 raise ProviderUnavailable()
             # Some local Qwen variants return a reasoning prefix inside `content`,
             # even with think=false. It must not enter the UI or follow-up history.
@@ -259,9 +278,13 @@ class HouseChat:
 def register_chat(app: web.Application, settings: Settings, web_dir: Path, archive: ContextStore, *, recorder=None,
                   trace_reader=None, reviewed_areas=None, evidence_source=None, synthetic_incidents=None,
                   scoped_only=False):
-    if not settings.chat_enabled and not scoped_only:
+    product = settings.canonical_build
+    if not product and not settings.chat_enabled and not scoped_only:
         return
-    chat = HouseChat(settings, archive, trace_reader=trace_reader, evidence_source=evidence_source)
+    if product:
+        scoped_only = False
+        synthetic_incidents = None
+    chat = HouseChat(settings, archive, trace_reader=trace_reader, evidence_source=evidence_source, product=product)
     reviewed_areas = dict(reviewed_areas or {})
     if synthetic_incidents is not None:
         from pilotsuite.incident_api import SyntheticAccess, register_incidents
@@ -272,6 +295,18 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
+        if product:
+            text = (text.replace('<body class="house-chat">', '<body class="house-chat" data-chat-product="true">')
+                    .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
+                    .replace('  <script defer src="assets/brain-scene.js"></script>\n', '')
+                    .replace('<label>Anbieter<select', '<label hidden>Anbieter<select')
+                    .replace('<!-- model-suggestions -->', '<p class="lede" id="model-suggestions">'
+                             'Modellvorschläge: qwen3:0.6b für kurze Fragen; '
+                             'qwen2.5:1.5b für ausführlichere Antworten.</p>')
+                    .replace('id="chat-model" required', 'id="chat-model" aria-describedby="model-suggestions" required')
+                    .replace('ENTWICKLUNG · LOKALER DIALOG', 'LOKALER DIALOG')
+                    .replace('Lokale Modelle benötigen kein Cloudkonto. Dieser Test liest und schaltet dein Haus nicht.',
+                             'Nur die aktuelle Frage geht an das integrierte Modell. Keine Hausdaten, keine Steuerung.'))
         text = text.replace('      <!-- brain-camera -->\n', (web_dir/'brain-camera.html').read_text(encoding='utf-8'))
         if synthetic_incidents is not None and synthetic_incidents.windows(request):
             link = ('<p><a href="chat/soundcloud">SoundCloud-Diagnose öffnen</a></p>' if synthetic_incidents.soundcloud
@@ -283,7 +318,13 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
         if scoped_only:
             return web.json_response({'local': [], 'local_reachable': True, 'cloud': [],
                                       'archive_scopes': []}, headers=NO_STORE)
-        return web.json_response(await chat.options(), headers=NO_STORE)
+        try:
+            if product and not bundled_running(request.app):
+                raise ProviderUnavailable()
+            return web.json_response(await chat.options(), headers=NO_STORE)
+        except ProviderUnavailable:
+            return web.json_response({'error': 'Das integrierte Modell ist gerade nicht erreichbar.'},
+                                     status=503, headers=NO_STORE)
 
     async def brain(request):
         zones = await archive.brain_catalog(reviewed_areas)
@@ -338,6 +379,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
         try:
             if scoped_only and (not isinstance(payload, dict) or 'scoped_evidence' not in payload):
                 raise InvalidMessage('Im Labor ist Styx nur für gewählte synthetische Laufbelege verfügbar.')
+            if product and not bundled_running(request.app):
+                raise ProviderUnavailable()
             result = await chat.answer(payload)
             status = 503 if result.get('evidence_view', {}).get('status') == 'unavailable' else 200
             return web.json_response(result, status=status, headers=NO_STORE)
@@ -349,8 +392,9 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     app.router.add_get('/chat', page)
     app.router.add_get('/api/v1/chat/models', models)
-    app.router.add_get('/api/v1/chat/brain', brain)
-    if not scoped_only:
+    if not product:
+        app.router.add_get('/api/v1/chat/brain', brain)
+    if not scoped_only and not product:
         app.router.add_post('/api/v1/chat/brain/recorder', recorder_history)
     app.router.add_post('/api/v1/chat', ask)
     for filename in ('chat.js', 'chat.css', 'brain-scene.js'):

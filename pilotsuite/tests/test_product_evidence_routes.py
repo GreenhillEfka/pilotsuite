@@ -35,8 +35,10 @@ class ProductEvidenceRoutes(IsolatedAsyncioTestCase):
                     for route in ('/styx', '/assets/styx-run.css', '/assets/styx-run.mjs'):
                         response = await client.get(route)
                         self.assertEqual(response.status, code, route)
-                    self.assertEqual((await client.post('/api/v1/chat', json={})).status,
-                                     404 if code == 200 else 403)
+                    # The existing evidence surface stays independent of text chat.
+                    self.assertEqual((await client.post('/api/v1/chat', json={})).status, 403)
+                    self.assertEqual((await client.get('/api/v1/chat/models')).status,
+                                     503 if code == 200 else 403)
 
     async def test_inspector_assets_are_mounted_only_in_product_profile(self):
         with TemporaryDirectory() as temp:

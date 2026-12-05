@@ -29,7 +29,7 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<a class="mode ps-inventory-preview" href="inventory-preview">Geprüfte Bestandsvorschau öffnen</a>', 1)
         if incident_summary:
             source = source.replace('<main>', '<main>' + incident_summary, 1)
-    elif chat:
+    elif chat and not canonical_build:
         source = source.replace('<!-- optional-chat -->', '<a class="mode" href="chat">Hauschat öffnen</a>', 1)
     elif canonical_build:
         source = source.replace('<!-- optional-chat -->',
@@ -38,7 +38,8 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             'Fehlende Belege ersetzen wir nicht durch Beispieldaten.</p>'
             '<p>Wissensatlas: nicht verbunden. Die lokale Hilfe bleibt verfügbar. '
             'Home Assistant führt seine Regeln aus; PilotSuite ändert sie nicht.</p></details>'
-            '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>', 1)
+            '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>'
+            '<a class="mode" href="chat">Mit Styx chatten</a>', 1)
     if canonical_build and not inventory_preview:
         source = source.replace('</header>', '<a class="mode" href="brain">3D Brain</a></header>', 1)
     inventory_attr = ' data-ps-operator-preview="true"' if inventory_preview else ''
