@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.103] - 2026-12-05
+
+- Styx: Der vorhandene Textchat im PilotSuite-Panel bietet zwei eingebettete lokale Ollama-Modelle mit Auswahl und Modellvorschlägen. Keine Hausdaten, Steuerung oder Cloud-Ausweichroute.
+
 ## [0.1.0-alpha.102] - 2026-12-05
 
 - Habitus: Die Zonenübersicht zeigt gemeldete Zustände und belegte Zuordnungen. Zugeordnete Regeldefinitionen lassen sich auf Abruf lesen; die Anzeige belegt keine Ausführung.

@@ -1,5 +1,6 @@
 'use strict';
 const byId = id => document.getElementById(id);
+const productChat = document.body?.dataset?.chatProduct === 'true';
 const form = byId('chat-form');
 const mode = byId('chat-mode');
 const model = byId('chat-model');
@@ -36,7 +37,7 @@ let evidenceView = null;
 let pendingDraft = null;
 const graphParams = new URLSearchParams(location.search);
 const graphKeys = ['zone','revision','automation','timeline'];
-const graphEntry = graphKeys.some(key => graphParams.has(key));
+const graphEntry = !productChat && graphKeys.some(key => graphParams.has(key));
 let graphEntryBlocked = graphEntry;
 const scopedPanel = byId('brain-scoped');
 const question = byId('brain-question');
@@ -48,7 +49,7 @@ function brainRendererUnavailable() {
   byId('brain-render-error').hidden = false;
 }
 let scene;
-try { scene = new BrainScene(brainView, mapRegions, brainRendererUnavailable); }
+try { if (!productChat) scene = new BrainScene(brainView, mapRegions, brainRendererUnavailable); }
 catch { brainRendererUnavailable(); }
 
 function controls() {
@@ -96,6 +97,7 @@ function describeScope() {
     ? 'Nur der hier eingegebene Gesprächsverlauf wird an Ollama übermittelt. Keine Hausdaten eingeben.'
     : archive.value
       ? 'Nur geprüfte historische Belege für den gewählten Teilraum. Keine Live-Abfrage oder Schaltung.'
+      : productChat ? 'Nur die aktuelle Frage geht an das integrierte Modell. Keine Hausdaten, keine Steuerung.'
       : 'Allgemeine lokale Modellantwort ohne Hausbelege. Dieser Test liest und schaltet dein Haus nicht.';
 }
 function showEvidence(result) {
@@ -345,7 +347,7 @@ async function loadBrainCatalog() {
     return false;
   }
 }
-loadBrainCatalog().then(loaded => { brainReload.hidden = loaded; });
+if (!productChat) loadBrainCatalog().then(loaded => { brainReload.hidden = loaded; });
 brainReload.addEventListener('click', async () => {
   if (busy || brainReload.hidden) return;
   busy = true;
@@ -620,9 +622,10 @@ form.addEventListener('submit', async event => {
   if (send.disabled || !text) return;
   const scoped = evidenceView;
   const scope = !scoped && !replay && mode.value === 'local' && archive.value ? scopes[Number(archive.value) - 1] : null;
-  const next = [...(scope || replay || scoped ? [] : history.slice(-10)), {role:'user', content:text}];
+  const next = [...(productChat || scope || replay || scoped ? [] : history.slice(-10)), {role:'user', content:text}];
   while (next.length > 1 && next.reduce((n, msg) => n + msg.content.length, 0) > 12000) next.splice(0, 2);
-  const payload = {mode:mode.value, model:model.value, messages:next, cloud_consent:consent.checked};
+  const payload = {mode:mode.value, model:model.value, messages:next};
+  if (!productChat) payload.cloud_consent = consent.checked;
   if (scope) {
     const {zone_id, area_id, as_of} = scope;
     payload.archive = {zone_id, area_id, as_of};
@@ -636,6 +639,7 @@ form.addEventListener('submit', async event => {
   }
   consent.checked = false;
   busy = true;
+  if (productChat) log.replaceChildren();
   controls();
   status.textContent = 'Antwort wird erzeugt …';
   try {
@@ -691,7 +695,7 @@ form.addEventListener('submit', async event => {
     append('Du', text);
     if (replay) showEvidence(result.brain);
     append(result.brain ? 'Styx · Wiedergabe (lokal)' : result.archive ? 'Styx · Archiv (lokal)'
-      : `PilotSuite · ${result.model} · ${result.mode === 'cloud' ? 'Cloud' : 'lokal'}`,
+      : `${productChat ? 'Styx' : 'PilotSuite'} · ${result.model} · ${result.mode === 'cloud' ? 'Cloud' : 'lokal'}`,
       result.answer, result.archive?.evidence);
     const replayStatus = result.brain?.status;
     if (replay && ['stale_zone', 'stale_rule', 'unknown_scope', 'ambiguous_scope'].includes(replayStatus)) {
@@ -701,7 +705,7 @@ form.addEventListener('submit', async event => {
         : replayStatus === 'ambiguous_scope' ? 'Teilraum mehrfach zugeordnet.' : 'Wiedergabekontext veraltet.';
       brainStatus.textContent = `${reason} Habituszonen neu laden und erneut auswählen.`;
     }
-    if (!scope && !replay) history = [...next, {role:'assistant', content:result.answer}];
+    if (!productChat && !scope && !replay) history = [...next, {role:'assistant', content:result.answer}];
     input.value = '';
     status.textContent = 'Antwort erhalten.';
   } catch (err) {
@@ -715,6 +719,11 @@ form.addEventListener('submit', async event => {
 (async () => {
   try {
     const response = await fetch('api/v1/chat/models', {cache:'no-store'});
+    if (productChat && response.status === 503) {
+      status.textContent = modelCatalogStatus = 'Das integrierte Modell ist gerade nicht erreichbar. Bitte neu laden.';
+      refreshChoices();
+      return;
+    }
     if (!response.ok) throw new Error('catalog');
     const result = await response.json();
     choices.local = result.local;

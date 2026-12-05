@@ -108,10 +108,10 @@ class Settings:
             ),
             supervisor_token=os.getenv("SUPERVISOR_TOKEN", ""),
             chat_enabled=not canonical and os.getenv("PILOTSUITE_CHAT_ENABLED") == "1",
-            ollama_port=_bounded_int(os.getenv("PILOTSUITE_OLLAMA_PORT"), 11434, 1, 65535),
-            ollama_cloud_models=tuple(part.strip() for part in
+            ollama_port=11434 if canonical else _bounded_int(os.getenv("PILOTSUITE_OLLAMA_PORT"), 11434, 1, 65535),
+            ollama_cloud_models=() if canonical else tuple(part.strip() for part in
                 os.getenv("PILOTSUITE_OLLAMA_CLOUD_MODELS", "").split(",")[:12] if part.strip()),
-            ollama_cloud_key=os.getenv("PILOTSUITE_OLLAMA_CLOUD_KEY", "").strip(),
+            ollama_cloud_key="" if canonical else os.getenv("PILOTSUITE_OLLAMA_CLOUD_KEY", "").strip(),
             local_knowledge=None if canonical else LocalKnowledgeSettings.load(),
             local_test_build=not canonical and os.getenv('PILOTSUITE_LOCAL_TEST_BUILD') == '1',
             canonical_build=canonical,

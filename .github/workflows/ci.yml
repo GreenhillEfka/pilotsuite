@@ -76,9 +76,12 @@ jobs:
           context: pilotsuite
           platforms: linux/amd64
           push: false
+          load: true
           tags: pilotsuite:ci
           build-args: |
             BUILD_ARCH=amd64
+      - name: Start the same App image without a network or model mounts
+        run: bash scripts/check_styx_app_start.sh pilotsuite:ci
 
   browser:
     runs-on: ubuntu-latest

@@ -171,7 +171,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     if resolved.canonical_build:
         from .brain_galaxy_api import register_brain_galaxy
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
-                              shared_assets=resolved.chat_enabled or lab_scoped_styx)
+                              shared_assets=True)
         from .learning_entry_api import register_learning_entry
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
@@ -999,8 +999,11 @@ def main() -> None:
         VERSION,
         ARCHITECTURE_VERSION,
     )
-    web.run_app(create_app(settings, brain_evidence_source=source, lab_scoped_styx=source is not None),
-                host=settings.host, port=settings.port)
+    app = create_app(settings, brain_evidence_source=source, lab_scoped_styx=source is not None)
+    if settings.canonical_build:
+        from .bundled_ollama import bundled_ollama
+        app.cleanup_ctx.append(bundled_ollama)
+    web.run_app(app, host=settings.host, port=settings.port)
 
 
 async def _brief_basis(service, zone_id, *, read_only=False):

@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.102. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.103. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -31,6 +31,8 @@
 **Rücklesen:** In PilotSuite unter **Versionen · Speicherpunkte · Rescue → Wirksame App-Optionen** stehen die geladenen Werte für Protokollstufe, Vollabgleich und Audit-Obergrenze. **Status neu lesen** fragt nur den laufenden Prozess ab. Der Abschnitt zeigt weder unübernommene Änderungen aus Home Assistant noch Quell-Pins, Bereichslisten oder Zugangsdaten.
 
 **Belege und Wissen:** In der Seitenleiste **PilotSuite** öffnen, dann **Laufinspektor, Styx und Wissensatlas**. Der Laufinspektor und Styx zeigen bei der Abfrage einer gespeicherten Zone in dieser Fassung eine Beleglücke: Der mitgelieferte Adapter kann den Laufkatalog nicht autoritativ an die laufende HA-Instanz und Registry binden. Es werden keine auswählbaren historischen Läufe, Recorder-Ersatzbelege oder Z07-Nachweise versprochen.
+
+**Styx-Textchat:** Im selben PilotSuite-Panel **Mit Styx chatten** öffnen. Das App-Image enthält Ollama und zwei CPU-Modelle: `qwen3:0.6b` für kurze Fragen und `qwen2.5:1.5b` für ausführlichere Antworten. Styx erhält nur die aktuell eingegebene Frage, keine Hausdaten und keine Steuerwerkzeuge. Kein Konto, separater Dienst oder Cloud-Ersatz. Ist das gewählte Modell nicht erreichbar, meldet der Chat den Ausfall statt ein anderes Modell zu wählen.
 
 **Wissensatlas:** **Geprüfte PilotSuite-Quellen öffnen** → **PilotSuite-Quellen lesen**. Die Ansicht zeigt nur bestätigte, ausdrücklich in der Publikation aufgeführte Originale. Bei Ausfall bleiben die Eingänge zu Hirnkarte und lokaler Hilfe nutzbar; kein alter Beleg bleibt stehen. Richtung nur **Atlas ← PilotSuite**. Der externe Atlas-Gegenpart braucht einen getrennt verifizierten privaten Lesekanal; dieser ist nicht standardmäßig angebunden. Nie einen Atlas-Key im Browser eingeben oder Quellen der Gegenrichtung freischalten. Die folgenden Funktionsbeschreibungen nennen auch vorgeprüfte Wege, deren Ausführung im kanonischen Profil gesperrt ist.
 
@@ -213,7 +215,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.102`
+- Release: `0.1.0-alpha.103`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 

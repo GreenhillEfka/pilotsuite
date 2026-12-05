@@ -15,8 +15,10 @@ Funktionen von offenen Abnahmen.
 
 Das ausgelieferte Profil liest aus Home Assistant und ändert keine Geräte, Regeln,
 Rollen oder Tags. Zonen und Konfiguration können lokal in PilotSuite gespeichert
-werden. Laufinspektor, Styx und Wissensatlas erfinden keine Belege: Ohne die für den
-jeweiligen Pfad erforderliche und separat freigegebene Quelle bleibt eine Beleglücke.
+werden. Der Styx-Textchat im bestehenden App-Panel nutzt zwei mitgelieferte lokale
+Modelle ohne Hausdaten oder Steuerzugriff. Laufinspektor, Styx und Wissensatlas erfinden
+keine Belege: Ohne die für den jeweiligen Pfad erforderliche und separat freigegebene
+Quelle bleibt eine Beleglücke.
 
 ## Konzept in Kürze
 
