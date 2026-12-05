@@ -320,9 +320,10 @@
   if(Object.hasOwn(names,reading.state))return names[reading.state];
   return reading.unit?`${reading.state} ${reading.unit}`:reading.state;
  }
- function inventoryReading(reading,status){
+ function inventoryReading(reading,status,domain){
   const labels={unknown:'Unbekannt',unavailable:'Nicht verfügbar',missing:'Keine Meldung',unsupported:'Zustand nicht unterstützt'};
-  return labels[status]||projectedState(reading)||'Nicht belegt';
+  const timer={active:'Läuft',paused:'Pausiert',idle:'Inaktiv'};
+  return labels[status]||(domain==='timer'&&timer[reading?.state])||projectedState(reading)||'Nicht belegt';
  }
  function habitusLink(label,anchor,entity){
   const url=new URL(location.href);url.searchParams.set('habitus_zone',anchor);
@@ -432,6 +433,12 @@
    if(direct)summary.append(E('small',` · ${direct} direkte HA-${direct===1?'Zuordnung':'Zuordnungen'}`,'ps-muted'));}
   if(productEvidence&&nativeReadings){
    summary.classList.add('ps-habitus-status-row');
+   if(nativeConfirmed&&row.anchor_reading_status){
+    const state=inventoryReading(row.anchor_reading,row.anchor_reading_status);
+    const anchor=E('span',` · HA-Präsenzanker: ${state}`,'ps-muted');
+    anchor.title=`${row.anchor_id} · gemeldeter Zustand, keine PilotSuite-Auswertung`;
+    summary.append(anchor);
+   }
    const counts=E('span','','ps-habitus-coverage');counts.setAttribute('aria-label','Direkt zugeordnete Mitglieder');
    for(const [key,label] of [['devices','Geräte'],['entities','Entitäten'],['automations','Automationen'],['scripts','Skripte']]){
     const count=nativeConfirmed?row.member_coverage?.[key]:null;
@@ -513,7 +520,7 @@
       const detail=E('details','','ps-habitus-object');
       detail.append(E('summary',`Entitätsdetail: ${entry.name}`),E('p',`Gemeldet: ${value||'Nicht belegt'}`),
        E('p',`Quelle: Home Assistant · Lesestand: ${formatTime(inventory.observed_at)} · Keine Live-Anzeige`,'ps-muted'));
-      if(entry.reading_status)detail.append(E('p',`Lesebefund: ${inventoryReading(entry.reading,entry.reading_status)} · direkte HA-Zuordnung`,'ps-muted'));
+      if(entry.reading_status)detail.append(E('p',`Lesebefund: ${inventoryReading(entry.reading,entry.reading_status,entry.id.split('.')[0])} · direkte HA-Zuordnung`,'ps-muted'));
       detail.append(habitusLink('Direktlink zur Entität',row.anchor_id,entry.id));
       attentionEntities.set(entry.id,attentionEntities.has(entry.id)?null:{detail,name:entry.name});
       li.append(detail);
@@ -874,6 +881,21 @@
    read?.data?presenceText(current):'Noch keine Präsenzbewertung für diese Zonenauswahl gelesen.';
   if(!read?.data){if(presenceResult.textContent!==message)presenceResult.textContent=message;return;}
   presenceResult.replaceChildren(E('p',message));
+  const existing=read.data.existing;
+  if(existing?.configured){
+   for(const [role,label] of [['owner','HA-Raumstatus'],['sensor','HA-Präsenzsensor'],['timer','HA-Nachlauftimer']]){
+    const source=existing[role];if(!source)continue;
+    const value=existing.fresh&&source.available?inventoryReading({state:source.state},'reported',role==='timer'?'timer':null):'Nicht aktuell belegt';
+    presenceResult.append(E('p',`${label}: ${value}${source.entity_id?' · '+source.entity_id:''}`,'ps-muted'));
+    if(role==='timer'&&existing.fresh&&source.available&&source.state==='active'&&
+       Number.isInteger(source.remaining_seconds)&&source.remaining_seconds>=0){
+     presenceResult.append(E('p',`Restzeit des HA-Timers beim Abruf: ${source.remaining_seconds} s · kein konfigurierter Nachlaufwert.`, 'ps-muted'));
+    }
+   }
+   const comparison={same:'Stimmt überein',different:'Weicht ab',unassessable:'Nicht bewertbar'};
+   const reference=existing.comparison_reference;
+   if(reference==='sensor'||reference==='owner')presenceResult.append(E('p',`Vergleich mit ${reference==='sensor'?'HA-Präsenzsensor':'HA-Raumstatus'}: ${comparison[existing.fresh?existing.comparison:'unassessable']||comparison.unassessable}.`,'ps-muted'));
+  }
   const why=current?.valid===true&&current.explanation;
   presenceResult.append(E('p',why?`Auswertungsgrund: ${why}`:'Kein belastbarer Auswertungsgrund verfügbar.'));
   if(why&&current.reason==='continuous_presence'){

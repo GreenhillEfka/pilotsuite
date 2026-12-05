@@ -25,6 +25,7 @@ SENSOR_READINGS = {
 DOMAIN_STATES = {
     'binary_sensor': ('on', 'off'), 'light': ('on', 'off'), 'switch': ('on', 'off'),
     'input_boolean': ('on', 'off'),
+    'timer': ('active', 'paused', 'idle'),
     'media_player': ('on', 'off', 'playing', 'paused', 'idle', 'standby', 'buffering'),
     'climate': ('off', 'heat', 'cool', 'heat_cool', 'dry', 'fan_only', 'auto'),
 }
@@ -556,6 +557,11 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                               for edge in {link['anchor_id']: link for link in row['zone_links']
                                            if link['kind'] == 'native_membership'}.values())
         for item in result['items']:
+            if item['native_anchor_valid'] and any(tag['status'] == 'confirmed' for tag in item['area_labels']):
+                record = current_states.get(item['anchor_id'])
+                reading = _current_reading(record, temperature_unit)
+                item['anchor_reading'] = reading
+                item['anchor_reading_status'] = _reading_status(record, reading)
             physical = item['physical_inventory']
             physical_ok = physical['status'] == 'current'
             rules_ok = result.get('native_objects_status') != 'limit_exceeded'

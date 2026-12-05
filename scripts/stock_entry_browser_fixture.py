@@ -125,11 +125,13 @@ async def serve(directory, phase):
             {'entity_id':'sensor.missing', 'name':'Fehlende Meldung', 'platform':'demo', 'unique_id':'missing', 'labels':['office_zone']},
             {'entity_id':'sensor.unknown', 'name':'Unbekannter Messwert', 'platform':'demo', 'unique_id':'unknown', 'labels':['office_zone']},
             {'entity_id':'script.office_demo', 'name':'Laborskript', 'platform':'script', 'unique_id':'script', 'labels':['office_zone']},
+            {'entity_id':'timer.existing', 'name':'Vorhandener Timer', 'platform':'timer', 'unique_id':'timer', 'labels':['office_zone']},
         ])
         snapshot['states'].extend([
             {'entity_id':'sensor.device_part', 'state':'0', 'attributes':{'device_class':'power','unit_of_measurement':'W'}},
             {'entity_id':'sensor.unknown', 'state':'unknown', 'attributes':{}},
             {'entity_id':'script.office_demo', 'state':'off', 'attributes':{}},
+            {'entity_id':'timer.existing', 'state':'active', 'attributes':{'duration':'00:07:00'}},
         ])
         service.client.automation_config = AsyncMock(return_value={
             'triggers':[{'trigger':'numeric_state','entity_id':'sensor.lux','below':'input_number.missing'}],
