@@ -25,7 +25,7 @@
     const add = (tag, text, into = section) => {
       const el = document.createElement(tag); el.textContent = text; into.append(el); return el;
     };
-    add('summary', 'Konfiguration · Helligkeitswerte');
+    add('summary', 'Konfiguration · Helligkeit und Präsenz');
     add('p', 'Keine Bearbeitung in PilotSuite · Quelle: Home Assistant. Grenzwerte und Sollhelligkeit sind keine Messwerte.');
     if (states[project.state]) add('p', states[project.state]);
     if (!project.entries.length) {
@@ -57,6 +57,10 @@
       if (rule.activation === 'off') add('p', `${rule.automation}: in HA ausgeschaltet. Diese Anzeige ist kein Laufbeleg.`);
       if (states[rule.state]) add('p', `${rule.automation}: ${states[rule.state]}`);
     }
+    const presence = add('section', '');
+    add('h4', 'Präsenz und Nachlauf', presence);
+    add('p', 'Nachlaufwert: Nicht verfügbar. Für diese Zone ist keine eindeutig zugeordnete HA-Automation mit belegtem Parameter nachgewiesen.', presence);
+    add('p', 'In Home Assistant sind Basis- und Maximalnachlauf, wo vorhanden, Einstellungen der Präsenzlogik. Die Restzeit eines laufenden Timers ist kein konfigurierter Nachlaufwert.', presence);
     return section;
   }
   function render(row) {

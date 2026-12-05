@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.104] - 2026-12-05
+
+- Einzelzone → Konfiguration: Präsenznachlauf wird ohne eindeutig belegte Bindung als nicht verfügbar gekennzeichnet. Die Restzeit eines Timers ist kein Regelparameter.
+
 ## [0.1.0-alpha.103] - 2026-12-05
 
 - Styx: Der vorhandene Textchat im PilotSuite-Panel bietet zwei eingebettete lokale Ollama-Modelle mit Auswahl und Modellvorschlägen. Keine Hausdaten, Steuerung oder Cloud-Ausweichroute.
