@@ -3,13 +3,11 @@
   const $ = id => document.getElementById(id);
   const zonesNav = $('brain-zones'), detail = $('brain-detail'), status = $('brain-status');
   const markers = $('brain-map-regions'), view = $('brain-view'), reload = $('brain-reload');
-  const prev = $('brain-map-prev'), next = $('brain-map-next'), mapNav = $('brain-map-nav');
+  const up = $('brain-up'), scopeLabel = $('brain-map-scope'), overview = $('galaxy-title');
   const element = (tag, text) => Object.assign(document.createElement(tag), {textContent:text});
-  const markerName = zone => `Region ${zone.name}`;
-  const route = keys => '#habitus/' + keys.join('/');
+  const route = keys => '#habitus' + (keys.length ? '/' + keys.join('/') : '');
   const keyPattern = /^[a-f0-9]{64}$/;
-  const pageSize = 4; // Existing BrainScene slots.
-  let data, regionPage = 0, scene, pending = false, generation = 0;
+  let data, scene, pending = false, generation = 0, mapKey;
   const rendererUnavailable = () => { view.hidden = true; $('brain-render-error').hidden = false; };
   try { scene = new BrainScene(view, markers, rendererUnavailable); } catch { rendererUnavailable(); }
 
@@ -17,34 +15,27 @@
     const list = element('ul', '');
     for (const item of items) {
       const li = element('li', ''), link = element('a', item.name);
-      link.href = route([...path,item.key]);
+      link.href = route(item.path || [...path,item.key]);
       if (item === active) link.setAttribute('aria-current','location');
       li.append(link); list.append(li);
     }
     parent.append(list);
   }
 
-  function draw(zones, selected) {
-    const first = regionPage * pageSize, page = zones.slice(first, first + pageSize);
-    markers.replaceChildren(...page.map((zone, i) => {
-      const btn = element('button', String(first+i+1));
+  function draw(items, scope, kind, key) {
+    scopeLabel.textContent = scope?.name || '';
+    markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
+    markers.replaceChildren(...items.map(item => {
+      const btn = element('button', item.name);
       btn.className = 'secondary brain-region';
       btn.type = 'button';
-      btn.setAttribute('aria-label', markerName(zone));
-      btn.setAttribute('aria-pressed', String(zone === selected));
-      btn.title = zone.name;
-      btn.addEventListener('click', () => {
-        const hash = route([zone.key]);
-        if (window.location.hash === hash) render(true);
-        else window.location.hash = hash;
-      });
+      btn.setAttribute('aria-label', `${kind} ${item.name}`);
+      btn.title = item.name;
+      btn.addEventListener('click', () => { window.location.hash = route(item.path); });
       return btn;
     }));
-    scene?.setPage();
-    mapNav.hidden = zones.length <= pageSize;
-    prev.disabled = first === 0;
-    next.disabled = first + pageSize >= zones.length;
-    $('brain-map-page').textContent = page.length ? `${first+1}–${first+page.length} von ${zones.length}` : '';
+    scene?.setScope(scope?.letter, key !== mapKey);
+    mapKey = key;
   }
 
   const states = {on:'Ein', off:'Aus', unknown:'Unbekannt', unavailable:'Nicht verfügbar', playing:'Wiedergabe', paused:'Pausiert'};
@@ -99,8 +90,9 @@
     return heading;
   }
 
-  function render(focus = false, keepPage = false) {
+  function render(focus = false) {
     const hash = location.hash;
+    const root = !hash || hash === route([]);
     const keys = hash.startsWith('#habitus/') ? hash.slice(9).split('/') : [];
     const valid = keys.length >= 1 && keys.length <= 3 && keyPattern.test(keys[0]) &&
       (!keys[1] || keys[1] === 'unassigned' || keyPattern.test(keys[1])) &&
@@ -109,12 +101,25 @@
     const zone = valid ? zones.find(item => item.key === keys[0]) : null;
     const device = zone && zone.devices.find(item => item.key === keys[1]);
     const entity = device && device.entities.find(item => item.key === keys[2]);
-    if (zone && !keepPage) regionPage = Math.floor(zones.indexOf(zone)/pageSize);
-    if (regionPage * pageSize >= zones.length) regionPage = 0;
-    draw(zones, zone);
-    zonesNav.replaceChildren(); detail.replaceChildren();
-    if (!data || data.source_status !== 'current') return;
-    links(zonesNav, zones, [], zone);
+    zonesNav.replaceChildren(); detail.replaceChildren(); up.replaceChildren();
+    if (!data || data.source_status !== 'current') { draw([], null, '', ''); return; }
+    if (!root) {
+      const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zur Galaxie');
+      back.href = route(zone && (device || keys.length > 1) ? [zone.key] : []);
+      up.append(back);
+    }
+    if (zone) {
+      // Device segments stay in stable bookmarks; a device is not a required zoom level.
+      const members = (device && !entity ? [device] : zone.devices).flatMap(parent => parent.entities.map(member =>
+        ({...member, path:[zone.key,parent.key,member.key]})));
+      draw(entity ? [] : members, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
+        device ? {name:`Gerät · ${device.name}`,letter:'G'} : {name:`Habituszone · ${zone.name}`,letter:'Z'},
+        'Entität', hash);
+      if (!device) links(zonesNav, members, []);
+    } else {
+      draw(zones.map(item => ({...item,path:[item.key]})), {name:'PilotSuite · Habituszonen',letter:'P'}, 'Region', route([]));
+      links(zonesNav, zones, []);
+    }
     let target;
     function heading(name) {
       const h = element('h3',name); h.tabIndex = -1; detail.append(h); target = h;
@@ -130,7 +135,7 @@
         if (entity) target = entityCard(entity, device, zone);
       }
     }
-    const gap = hash && (!zone ? 'Verknüpfte Zone nicht mehr bestätigt.' : keys.length >= 2 && !device ?
+    const gap = !root && (!zone ? 'Verknüpfte Zone nicht mehr bestätigt.' : keys.length >= 2 && !device ?
       'Verknüpftes Gerät nicht mehr bestätigt.' : keys.length === 3 && !entity ? 'Verknüpfte Entität nicht mehr bestätigt.' : '');
     if (gap) {
       status.textContent = gap;
@@ -138,7 +143,7 @@
     } else {
       status.textContent = `${zones.length} bestätigte Habituszonen.` + (data.unverified_zone_count ?
         ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
-      if (focus) (target || zonesNav.querySelector('a') || reload).focus();
+      if (focus) (entity ? target : zone ? scopeLabel : overview).focus();
     }
   }
 
@@ -174,9 +179,7 @@
     generation++; pending = false; data = undefined; render(); reload.removeAttribute('aria-disabled');
     status.textContent = 'HA-Stand für diese Ansicht neu lesen.';
   });
-  const browse = delta => { regionPage += delta; render(false,true); };
-  prev.addEventListener('click', () => browse(-1));
-  next.addEventListener('click', () => browse(1));
+
   reload.addEventListener('click', load);
   load();
 })();

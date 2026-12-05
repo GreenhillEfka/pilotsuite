@@ -52,6 +52,11 @@
   min-width:44px; padding:0; border-radius:50%; color:#fff; background:transparent; border:0;
   text-shadow:0 1px 3px #080e18; }
 .brain-panel .brain-region:hover { background:#c7ddff24; }
+.brain-galaxy .brain-region {
+  border-radius:.45rem; line-height:1.15; font-size:.78rem; min-height:44px;
+  overflow:hidden; overflow-wrap:anywhere; padding:.15rem; background:#172944d9;
+}
+.brain-galaxy .brain-structure { stroke:#98badf; stroke-width:1.5; }
 .brain-zone { fill:url(#brain-sphere); stroke:#86aad7; stroke-width:1.5; }
 .brain-zone.is-selected { stroke:#72e6bf; stroke-width:4; }
 #brain-map-nav:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.25rem 0 .8rem; }
