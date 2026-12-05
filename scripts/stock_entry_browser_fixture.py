@@ -88,6 +88,10 @@ async def serve(directory, phase):
     app = create_app(settings)
     service = app[SERVICE_KEY]
     snapshot = deepcopy(SNAPSHOT)
+    if os.environ.get('PILOTSUITE_TEST_NATIVE_ZONE_ENTRY') == '1':
+        snapshot['devices'].append({'id':'office_native_device', 'name':'Laborgerät', 'area_id':'office', 'labels':['office_zone']})
+        snapshot['entities'].append({'entity_id':'sensor.inherited_native', 'platform':'demo', 'unique_id':'inherited-native',
+                                     'device_id':'office_native_device', 'labels':[]})
     if phase == 'galaxy':
         snapshot['entities'].append({'entity_id':'sensor.group_lux', 'name':'Labor-Sammelsensor',
                                      'platform':'group', 'unique_id':'group-lux', 'labels':['office_zone']})
