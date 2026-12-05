@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.106] - 2026-12-05
+
+- Der lesende 3D-Regelbezug nennt die gespeicherte Home-Assistant-Regeldefinition als Quelle. Wenn kein statischer Bezug bestätigt ist, bleiben dynamische und nicht aufgelöste Bezüge ausdrücklich offen.
+
 ## [0.1.0-alpha.105] - 2026-12-05
 
 - Einzelzone → Medien: Sonos-Raumfavorit und Zentralstandard werden lesend und getrennt angezeigt, sofern die nativen Quellen eindeutig belegt sind. Ohne Beleg bleibt der jeweilige Wert unbekannt; ohne Nachweis des nativen Laufzweigs bleibt die wirksame Auswahl unbekannt. Keine Wiedergabe oder Konfigurationsänderung.

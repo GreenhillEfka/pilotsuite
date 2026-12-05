@@ -71,22 +71,29 @@
       for (const id of zone.rules) picker.append(element('option',id));
       label.append(picker);
       const check = element('button','Regelbezug prüfen'), result = element('p','');
-      result.setAttribute('role','status');
-      picker.addEventListener('change', () => { result.textContent = ''; });
+      const evidence = element('div',''), source = element('p','');
+      evidence.setAttribute('role','status');
+      evidence.append(result, source);
+      picker.addEventListener('change', () => { result.textContent = source.textContent = ''; });
       check.addEventListener('click',async () => {
         picker.disabled = check.disabled = true;
+        source.textContent = '';
         result.textContent = 'Regel wird gelesen …';
         try {
           const query = new URLSearchParams({zone:zone.anchor, rule:picker.value, zone_key:zone.key, member_key:entity.key});
           const response = await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
           if (!response.ok) throw Error();
-          const {roles} = await response.json();
+          const {status, roles} = await response.json();
           const labels = {trigger:'Auslöser', condition:'Bedingung / Schutz', target:'Ziel', parameter:'Parameter'};
-          result.textContent = roles.length ? 'Belegter Regelbezug: '+roles.map(role=>labels[role]).join(', ') : 'Kein bestätigter Bezug dieser Entität in der gelesenen Regel.';
+          if (status !== 'current' || !Array.isArray(roles) || roles.some(role => !Object.hasOwn(labels, role))) throw Error();
+          result.textContent = roles.length ? 'Belegter Regelbezug: '+roles.map(role=>labels[role]).join(', ') :
+            'Kein statischer Bezug dieser Entität bestätigt. Dynamische oder nicht aufgelöste Bezüge bleiben offen.';
+          // The scoped rule-graph endpoint reads the native automation/script definition, not the inventory or a trace.
+          source.textContent = 'Quelle: Home Assistant · gespeicherte Regeldefinition';
         } catch { result.textContent = 'Regelbezug nicht bestätigt oder Quelle nicht verfügbar.'; }
         finally { picker.disabled = check.disabled = false; }
       });
-      card.append(label,check,result);
+      card.append(label,check,evidence);
     }
     detail.append(card);
     return heading;
