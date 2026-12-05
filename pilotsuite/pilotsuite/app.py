@@ -182,6 +182,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
         app.router.add_get('/laufinspektor', _product_run_inspector_page, allow_head=False)
         app.router.add_get('/assets/{name:styx-run[.](?:css|mjs)|product-run-inspector[.](?:css|js)|run-evidence-gap[.]mjs}', _product_evidence_asset)
         app.router.add_get('/api/v1/product-atlas', _product_atlas_summary, allow_head=False)
+        app.router.add_get('/api/v1/product-atlas/current', _product_atlas_current, allow_head=False)
         app.router.add_post('/api/v1/product-atlas/detail', _product_atlas_detail)
     app.router.add_get("/assets/app.js", _javascript)
     app.router.add_get("/assets/history.js", _history_javascript)
@@ -753,6 +754,28 @@ async def _product_atlas_summary(request: web.Request) -> web.Response:
     result['fallback'] = await asyncio.to_thread(load_habitus_guidance, settings.data_dir, '')
     return web.json_response(result, headers=headers,
                              status=200 if result['status'] in {'available', 'disabled'} else 503)
+
+
+async def _product_atlas_current(request: web.Request) -> web.Response:
+    from datetime import UTC, datetime
+    from .brain_current import SCOPE, project_current_habitus
+
+    headers = {'Cache-Control': 'no-store'}
+    if request.query:
+        raise web.HTTPBadRequest(headers=headers)
+    service = request.app[SERVICE_KEY]
+    scope = service.settings.product_atlas_current_scope
+    if not SCOPE.fullmatch(scope) or service.settings.ha_lab_inventory_sha256:
+        return web.json_response({'status': 'hold', 'reason': 'current_scope_not_enabled'},
+                                 status=404, headers=headers)
+    # The canonical Habitus reader is the only read path. No lab file or cached
+    # world state substitutes for a failed read, and no supplier sees HA IDs.
+    async with service._projection_lock:
+        profiles = await _saved_habitus_profiles(service)
+        status, inventory, _ = await _live_habitus_inventory(service, profiles=profiles)
+        result = project_current_habitus(inventory if status == 'current' else None, scope,
+                                         now=datetime.now(UTC), saved_profiles=profiles[0])
+    return web.json_response(result, status=200 if result['status'] == 'prepared' else 503, headers=headers)
 
 
 async def _product_atlas_detail(request: web.Request) -> web.Response:

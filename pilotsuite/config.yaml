@@ -29,6 +29,7 @@ options:
   refresh_interval_seconds: 30
   audit_retention: 5000
   product_atlas_manifest_sha256: ""
+  product_atlas_current_scope: ""
   product_run_catalog_sha256: ""
   product_run_instance_id: ""
 
@@ -39,6 +40,7 @@ schema:
   refresh_interval_seconds: int(10,3600)
   audit_retention: int(100,50000)
   product_atlas_manifest_sha256: "match(^$|^[0-9a-f]{64}$)"
+  product_atlas_current_scope: "match(^$|^hz_[0-9a-f]{32}:[1-9][0-9]{0,15}$)"
   product_run_catalog_sha256: "match(^$|^[0-9a-f]{64}$)"
   product_run_instance_id: "match(^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$)"
   styx_assist_key: password?

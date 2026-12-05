@@ -23,6 +23,7 @@ connected by the shipped app; local guidance is available without it.
 |---|---|---|
 | `GET` | `/api/v1/status` | Consolidated runtime and connector status. |
 | `GET` | `/api/v1/product-atlas` | Canonical Ingress: verified publication references, unknown count on loss and built-in offline help. No connection to Atlas. |
+| `GET` | `/api/v1/product-atlas/current` | Canonical Ingress only, default off. One confirmed scoped lux reading as Atlas SDK/1 UTF-8 snapshot, manifest and one derivative. No query, cache, call to Atlas, or fallback on loss. |
 | `GET` | `/api/v1/zones/{zone_id}/product-runs` | Canonical run catalogue for a requested exact zone revision. |
 | `POST` | `/api/v1/zones/{zone_id}/product-runs/resolve` | Read-only exact run resolution shared by Inspector and Styx. Stock Alpha.93 does not supply an authoritative bound run source. |
 | `POST` | `/api/v1/product-atlas/detail` | Canonical Ingress exact allowlisted original; read-only `{reference}` and `X-PilotSuite-Read: 1`. |
