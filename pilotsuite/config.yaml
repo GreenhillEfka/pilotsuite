@@ -52,3 +52,4 @@ schema:
   styx_assist_provider: list(ollama_local|hermes_inference)?
   styx_assist_hermes_url: str?
   styx_assist_hermes_key: password?
+  styx_litellm_key: password?
