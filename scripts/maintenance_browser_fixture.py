@@ -22,7 +22,8 @@ async def main():
         if broken:
             (root/'selections.sqlite3').write_bytes(b'not a SQLite database')
         app = create_app(Settings(root, root/'options.json', golden_zone_area_ids=('a',),
-            supervisor_token='', refresh_interval_seconds=3600, ingress_allowed_peers=('127.0.0.1',)))
+            supervisor_token='', refresh_interval_seconds=3600, ingress_allowed_peers=('127.0.0.1',),
+            canonical_build='--canonical' in sys.argv))
         runner = web.AppRunner(app)
         await runner.setup()
         service = app[SERVICE_KEY]

@@ -1,10 +1,11 @@
 """Progressive workspace shell. The existing HTML and configuration owners stay canonical."""
 import re
+from html import escape
 from pathlib import Path
 from aiohttp import web
 from . import VERSION
 
-ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js")
+ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 
 
@@ -13,6 +14,8 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
                    local_test_build: bool = False, canonical_build: bool = False) -> str:
     """Enhance the one canonical document, preserving editor handlers while hiding deferred modules."""
     source = (web_dir / "index.html").read_text(encoding="utf-8")
+    source = source.replace('id="app-installed-version" tabindex="-1">—',
+                            f'id="app-installed-version" tabindex="-1">{escape(VERSION)}', 1)
     if canonical_build:
         from .core.maintenance import APP_PATH, APPS_DASHBOARD_PATH
         source = source.replace(APP_PATH, APPS_DASHBOARD_PATH)
@@ -60,4 +63,4 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         if name not in ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
-    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js}', asset)
+    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js}', asset)

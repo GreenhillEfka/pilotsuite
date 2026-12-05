@@ -13,9 +13,23 @@
       <div>
         <p class="eyebrow">DEIN ZUHAUSE IM BLICK</p>
         <h1>PilotSuite</h1>
+        <div class="app-release-meta">
+          <span>Version <strong id="app-installed-version" tabindex="-1">—</strong></span>
+          <span id="app-update-status" role="status">Update wird geprüft …</span>
+          <span id="app-release-announcement" class="app-release-sr" role="status"></span>
+        </div>
       </div>
       <div class="mode"><span class="dot"></span> Beobachten · keine Steuerung</div>
       <!-- optional-chat -->
+      <dialog id="app-release-notice" aria-labelledby="app-release-title" aria-modal="false">
+        <h2 id="app-release-title">Was ist neu?</h2>
+        <p id="app-release-intro"></p>
+        <ul id="app-release-notes" hidden></ul>
+        <div class="app-release-actions">
+          <a href="maintenance">Versionshistorie öffnen</a>
+          <button type="button" id="app-release-close">Schließen</button>
+        </div>
+      </dialog>
     </header>
 
     <main>
@@ -333,6 +347,7 @@
     <footer><a href="#zone-overview">Zur Zonenübersicht</a> · PilotSuite steuert keine Geräte. Deine Auswahl und Freigaben werden gespeichert.</footer>
     <script src="assets/workspace-model.js" defer></script>
     <script src="assets/selections.js" defer></script>
+    <script src="assets/release-header.js" defer></script>
     <script src="assets/app.js" defer></script>
     <script src="assets/drafts.js" defer></script>
     <script src="assets/history.js" defer></script>

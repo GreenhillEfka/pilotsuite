@@ -39,6 +39,7 @@ function rememberDashboardStatus(status, request) {
   if (request < displayedStatusRequest) return;
   displayedStatusRequest = request;
   dashboardStatus = status;
+  window.PilotSuiteRenderReleaseStatus?.(status);
 }
 async function refreshFoundationStatus() {
   if (statusRefreshPending) return;
@@ -164,7 +165,10 @@ async function load({background = false} = {}) {
   byId("error").hidden = true;
   const request = ++statusRequest;
   const [status, suggestions] = await Promise.all([
-    json("api/v1/status"),
+    json("api/v1/status").catch(error => {
+      rememberDashboardStatus({home_assistant:{last_refresh_at:dashboardStatus?.home_assistant?.last_refresh_at}}, request);
+      throw error;
+    }),
     structureOnly ? Promise.resolve({items:[]}) : json("api/v1/suggestions"),
   ]);
   renderStatus(status, request);

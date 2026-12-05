@@ -41,7 +41,13 @@ def register_maintenance(app, service_key, web_dir):
         return web.FileResponse(web_dir / 'maintenance.css', headers={'Content-Type': 'text/css'})
 
     async def status(request):
-        return response(await request.app[service_key].maintenance())
+        service = request.app[service_key]
+        if request.query.get('view') == 'release':
+            from .core.maintenance import release_history
+            data = await service.status()
+            return response({'version': data['version'], 'update': data['app_update'],
+                             'release_history': release_history()})
+        return response(await service.maintenance())
 
     async def save(request):
         payload = await body(request, {'label'})
