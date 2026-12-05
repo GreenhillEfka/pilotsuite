@@ -11,7 +11,8 @@ from unittest.mock import patch
 from aiohttp import web
 from pilotsuite.app import SERVICE_KEY, create_app
 from pilotsuite.core.settings import Settings
-from test_presence_shadow import MOTION, NOW, SOURCE, seed_shadow, state
+from test_presence_shadow import MOTION, NOW, OWNER, SOURCE, seed_shadow, state
+from pilotsuite.core.organization import bind_request
 
 OTHER = 'binary_sensor.fixture_pulse'
 
@@ -51,6 +52,9 @@ async def serve(root, prefix, connects):
             await asyncio.gather(*service._tasks, return_exceptions=True)
             service._tasks = []
             world = await seed_shadow(service, now)
+            timer = 'timer.fixture_existing'
+            world['entities'].append({'entity_id':timer,'platform':'timer','unique_id':timer,'area_id':'room'})
+            world['states'].append(state(timer,'active',now,{'finishes_at':datetime.fromtimestamp(now+30,UTC).isoformat()}))
             world['areas'].append({'area_id':'pulse_room','name':'Labor Impulszone'})
             world['entities'].append({'entity_id':OTHER,'name':'Impuls Bewegungsmelder','platform':'demo',
                                       'unique_id':OTHER,'area_id':'pulse_room','disabled_by':None})
@@ -65,6 +69,11 @@ async def serve(root, prefix, connects):
                      'can_start':True,'active_states':['on']} for eid,kind in inputs]}
                 view = await service.zone_presence_view(zid)
                 await service.zone_presence_configure(zid, {'revision':view['revision'],'mode':'compare','spec':spec})
+            revision = (await service.selections.get('room'))['revision']
+            binding = bind_request({'revision':revision,'confirm':True,'timing':'timer',
+                'assignments':{'presence_status':[OWNER],'presence_timer':[timer]}},
+                await service.world.organization_catalog(), {})
+            await service.context.save_organization('room',revision,binding)
             rows: dict[str, dict] = {row['entity_id']:row for row in world['states']}
 
             async def event(eid: str, value: str) -> str:

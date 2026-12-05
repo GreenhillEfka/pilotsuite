@@ -77,6 +77,13 @@ async function replay(browser, label, prefix, width) {
       // On baseline this fails for the actual missing contract, not fixture startup.
       assert.deepEqual(body.last_motion,motion,'PS022_LAST_MOTION_MISSING '+name);
       for(const text of visible) await panel.getByText(text,{exact:true}).waitFor();
+      if(name==='quiet-continuous'){
+        assert.equal(body.existing.comparison,'different');
+        await panel.getByText(/^HA-Raumstatus: Aus · /).waitFor();
+        await panel.getByText('HA-Nachlauftimer: Läuft · timer.fixture_existing',{exact:true}).waitFor();
+        await panel.getByText(/^Restzeit des HA-Timers beim Abruf: \d+ s · kein konfigurierter Nachlaufwert\./).waitFor();
+        await panel.getByText('Vergleich mit HA-Raumstatus: Weicht ab.',{exact:true}).waitFor();
+      }
       const rendered = await panel.innerText();
       if(motion) {
         const shown = panel.locator('time').filter({hasText:motion.observed_at});

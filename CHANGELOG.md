@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.107] - 2026-12-05
+
+- Habitus zeigt den Zustand bestätigter nativer Präsenzanker und direkt zugeordneter HA-Timer. Die Präsenzansicht trennt vorhandene HA-Beobachtung, Gegenvergleich und Restzeit beim Abruf vom konfigurierten Nachlauf. Keine neuen Zuordnungen oder Schaltaktionen.
+
 ## [0.1.0-alpha.106] - 2026-12-05
 
 - Der lesende 3D-Regelbezug nennt die gespeicherte Home-Assistant-Regeldefinition als Quelle. Wenn kein statischer Bezug bestätigt ist, bleiben dynamische und nicht aufgelöste Bezüge ausdrücklich offen.

@@ -59,14 +59,17 @@ async function exercise(directory, phase) {
           assert(!office.physical_inventory.entities.find(x=>x.id==='sensor.device_part').relations.some(r=>r.kind==='native_membership'));
           assert.equal(await row.locator('[data-coverage="entities"]').innerText(),`Entitäten: ${office.member_coverage.entities}`);
           await row.getByText('Helligkeit: 0 lx',{exact:true}).waitFor();
+          await row.getByText('· HA-Präsenzanker: Aus',{exact:true}).waitFor();
+          assert.equal(await page.locator('[data-anchor-id="binary_sensor.conflict_anchor"] > summary').getByText(/HA-Präsenzanker/).count(),0);
           await row.getByText('Feuchte: Nicht verfügbar',{exact:true}).waitFor();
           const other=page.locator('[data-anchor-id="binary_sensor.store_anchor"] > summary');
           await other.press('Enter');assert.equal(await other.evaluate(el=>el.parentElement.open),true);
           await other.press('Enter');await row.press('Enter');
-          for(const [name,state] of [['Direkt markierte Leuchte','Aus'],['Fehlende Meldung','Keine Meldung'],['Unbekannter Messwert','Unbekannt']]){
+          for(const [name,state] of [['Direkt markierte Leuchte','Aus'],['Fehlende Meldung','Keine Meldung'],['Unbekannter Messwert','Unbekannt'],['Vorhandener Timer','Läuft']]){
             const opener=zone.getByText(`Entitätsdetail: ${name}`,{exact:true});
             await opener.press('Enter');
             await opener.locator('..').getByText(`Lesebefund: ${state} · direkte HA-Zuordnung`,{exact:true}).waitFor();
+            assert.doesNotMatch(await opener.locator('..').innerText(),/00:07:00/);
             await opener.press('Enter');
           }
           await zone.locator('.ps-habitus-physical > summary').press('Enter');
