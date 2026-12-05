@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.108] - 2026-12-05
+
+- Styx: Privater, standardmäßig deaktivierter Textagent für die native LiteLLM-Auswahl in Home Assistant. Kein Audio, keine KI-Werkzeuge oder HA-Serviceaufrufe und keine Änderung des Standardassistenten.
+
 ## [0.1.0-alpha.107] - 2026-12-05
 
 - Habitus zeigt den Zustand bestätigter nativer Präsenzanker und direkt zugeordneter HA-Timer. Die Präsenzansicht trennt vorhandene HA-Beobachtung, Gegenvergleich und Restzeit beim Abruf vom konfigurierten Nachlauf. Keine neuen Zuordnungen oder Schaltaktionen.
