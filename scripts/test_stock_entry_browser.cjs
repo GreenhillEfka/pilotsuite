@@ -27,7 +27,10 @@ async function exercise(directory, phase) {
     clearTimeout(timeout);
     browser = await chromium.launch();
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
-    const bases = phase === 'attention' || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
+    const bases = ['attention','status-list'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
+    const ruleCounts=async()=>{
+      const reply=once(lines,'line');py.stdin.write('rule-counts\n');return JSON.parse((await reply)[0]);
+    };
     for (const base of bases) for (const [label, opts] of viewports) {
       const page = await browser.newPage({...opts, serviceWorkers:'block'});
       page.setDefaultTimeout(5000);
@@ -41,7 +44,80 @@ async function exercise(directory, phase) {
       try {
         await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
-        if(phase === 'attention') {
+        if(phase === 'status-list') {
+          const title=page.getByRole('heading',{name:'Statusliste · Alle Zonen'});
+          await title.waitFor();
+          const hint=page.getByRole('heading',{name:'Was braucht Aufmerksamkeit?'});
+          assert(await title.evaluate((el,other)=>Boolean(el.compareDocumentPosition(other)&Node.DOCUMENT_POSITION_FOLLOWING),await hint.elementHandle()));
+          const zone=page.locator('[data-anchor-id="binary_sensor.office_anchor"]');
+          const row=zone.locator(':scope > summary');
+          for(const [key,value] of [['devices','Geräte: 1'],['automations','Automationen: 1'],['scripts','Skripte: 1']]){
+            assert.equal(await row.locator(`[data-coverage="${key}"]`).innerText(),value);
+          }
+          const inventory=await page.request.get(new URL('api/v1/habitus-inventory',base).href);
+          const office=(await inventory.json()).items.find(x=>x.anchor_id==='binary_sensor.office_anchor');
+          assert(!office.physical_inventory.entities.find(x=>x.id==='sensor.device_part').relations.some(r=>r.kind==='native_membership'));
+          assert.equal(await row.locator('[data-coverage="entities"]').innerText(),`Entitäten: ${office.member_coverage.entities}`);
+          await row.getByText('Helligkeit: 0 lx',{exact:true}).waitFor();
+          await row.getByText('Feuchte: Nicht verfügbar',{exact:true}).waitFor();
+          const other=page.locator('[data-anchor-id="binary_sensor.store_anchor"] > summary');
+          await other.press('Enter');assert.equal(await other.evaluate(el=>el.parentElement.open),true);
+          await other.press('Enter');await row.press('Enter');
+          for(const [name,state] of [['Direkt markierte Leuchte','Aus'],['Fehlende Meldung','Keine Meldung'],['Unbekannter Messwert','Unbekannt']]){
+            const opener=zone.getByText(`Entitätsdetail: ${name}`,{exact:true});
+            await opener.press('Enter');
+            await opener.locator('..').getByText(`Lesebefund: ${state} · direkte HA-Zuordnung`,{exact:true}).waitFor();
+            await opener.press('Enter');
+          }
+          await zone.locator('.ps-habitus-physical > summary').press('Enter');
+          await zone.locator('.ps-habitus-physical summary').filter({hasText:/Gerät · Laborgerät/}).press('Enter');
+          await zone.getByRole('button',{name:/Entität · Geräteteil.*0 W/}).press('Enter');
+          await zone.getByText('Gemeldet am Geräteteil: 0 W',{exact:true}).waitFor();
+          assert(!paths.some(x=>x.url.includes('habitus-rule-graph')));
+          const beforeGraph=await ruleCounts();
+          const lightParameters=zone.locator('[data-ps-light-configuration]');
+          await lightParameters.locator(':scope > summary').press('Enter');
+          await lightParameters.getByText(/input_number\.missing/).first().waitFor();
+          assert.equal(await lightParameters.locator('input,button,form').count(),0);
+          const doc=zone.locator('[data-ps-inline-zone-doc]');await doc.locator(':scope > summary').press('Enter');
+          for(const [rule,state] of [['automation.office_light','Ein'],['script.office_demo','Aus']]){
+            await doc.getByRole('button',{name:new RegExp(rule.replace('.','\\.'))}).press('Enter');
+            const object=page.locator(`[data-target="${rule}"]`).filter({has:page.getByRole('button',{name:'Regelbeziehungen lesen'})});
+            await object.getByText(`HA-Regelzustand: ${state} · kein Laufbeleg`,{exact:true}).waitFor();
+            const button=object.getByRole('button',{name:'Regelbeziehungen lesen'});
+            const read=page.waitForResponse(r=>r.url().includes('habitus-rule-graph')&&new URL(r.url()).searchParams.get('rule')===rule);
+            await button.press('Enter');assert.equal((await read).status(),200);
+            await object.getByText('Struktur einer HA-Regel · kein Nachweis einer Ausführung.',{exact:true}).waitFor();
+            if(rule.startsWith('automation')){
+              await object.getByText(/Parameter · Helper · input_number.missing · Fehlt/).waitFor();
+              await object.getByText(/Ziel · entity · light.tagged · Registriert/).waitFor();
+              await object.getByText(/Dynamisch · nicht aufgelöst/).waitFor();
+            }
+          }
+          assert.equal(paths.filter(x=>x.url.includes('habitus-rule-graph')).length,2);
+          assert.deepEqual(await ruleCounts(),{automation:beforeGraph.automation+1,script:beforeGraph.script+1});
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
+          const reply=once(lines,'line');py.stdin.write('offline\n');assert.deepEqual(JSON.parse((await reply)[0]),{applied:'offline'});
+          const refresh=page.getByRole('button',{name:'HA-Zonen erneut lesen'});
+          const failure=page.waitForResponse(r=>r.url()===new URL('api/v1/habitus-inventory',base).href);
+          await refresh.click();assert.equal((await failure).status(),503);
+          await page.getByText('HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.').waitFor();
+          assert.equal(await title.count(),0);assert.equal(await page.getByText(/Struktur einer HA-Regel/).count(),0);
+          const online=once(lines,'line');py.stdin.write('online\n');await online;
+          await refresh.click();await title.waitFor();assert.equal(await page.getByText(/Struktur einer HA-Regel/).count(),0);
+          await row.press('Enter');
+          const light=zone.getByText('Entitätsdetail: Direkt markierte Leuchte',{exact:true});
+          await light.press('Enter');
+          const deep=await light.locator('..').getByRole('link',{name:'Direktlink zur Entität'}).getAttribute('href');
+          await page.goto(deep);
+          await light.locator('..').getByText('Lesebefund: Aus · direkte HA-Zuordnung',{exact:true}).waitFor();
+          const foreign=new URL(deep);foreign.searchParams.set('habitus_zone','binary_sensor.store_anchor');
+          await page.goto(foreign.href);
+          await page.getByText(/Verlinkte Zone oder Entität nicht bestätigt/).waitFor();
+          assert.equal(await page.locator('.ps-habitus-status-list > details[open]').count(),0);
+          assert(paths.every(x=>x.method==='GET'&&x.url.startsWith(base)));assert.deepEqual(errors,[]);
+          console.log(`status-list / ${base===root?'Root':'Ingress'} / ${label}: four coverage classes, typed values, device part, rules, 503 withdrawal and recovery, GET only`);
+        } else if(phase === 'attention') {
           const heading = page.getByRole('heading', {name:'Was braucht Aufmerksamkeit?', exact:true});
           await page.getByText('4 Habituszonen', {exact:true}).waitFor();
           assert.equal(await heading.isVisible(), true, `${label} ${base}: attention must render`);
@@ -95,6 +171,7 @@ async function exercise(directory, phase) {
         } else {
           await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen'}).waitFor();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
+          assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
           if(seeded)await page.getByRole('heading', {name:'Manuelles Laborprofil'}).waitFor();
           else await page.getByText('Noch kein lokales PilotSuite-Profil gespeichert.', {exact:true}).waitFor();
           await page.getByText('4 Habituszonen', {exact:true}).waitFor();
@@ -189,6 +266,7 @@ async function exercise(directory, phase) {
           }
           if(phase==='seeded') {
             const origin=zone.getByRole('button',{name:'Zur Zonendokumentation'});
+            assert.equal(await zone.locator('[data-ps-native-module="settings"]').getByRole('button',{name:'Lokale Zuordnungen prüfen und bearbeiten'}).count(),1);
             await origin.click();
             const detail=page.locator('#ps-structure-body');
             await detail.getByText('Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.').waitFor();

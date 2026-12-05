@@ -202,8 +202,20 @@ async function revokedOrigin(browser, command, moduleOnly = false) {
       await page.locator('#zone-cancel').click();
       let accepted;
       if (moduleOnly) {
-        await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Zonendokumentation'}).click();
-        await page.getByRole('button', {name:'Licht und Audio konfigurieren'}).click();
+        await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Habituszonen'}).click();
+        const localCard = page.locator('#ps-zone-grid article').filter({
+          has: page.getByRole('heading', {name:'Laborprofil Büro', exact:true}),
+        });
+        const open = localCard.getByRole('button', {name:'Zone öffnen', exact:true});
+        assert.equal(await open.getAttribute('data-ps-zone'), app.ids.office);
+        await open.focus();
+        await page.keyboard.press('Enter');
+        const detail = page.locator('#ps-structure-body');
+        await detail.getByRole('heading', {name:'Laborprofil Büro', exact:true}).waitFor();
+        assert.equal(new URL(page.url()).hash, '#ps-documentation');
+        const configure = detail.getByRole('button', {name:'Licht und Audio konfigurieren'});
+        await configure.focus();
+        await page.keyboard.press('Enter');
         await editor(page).waitFor();
         await page.locator('[data-ha-link="illuminance_source"]').selectOption('');
         await page.locator('#zone-links-save').click();
@@ -332,11 +344,17 @@ async function directOriginChecks(command, expectedReason) {
           await stale.getByRole('button', {name: editLabel}).waitFor();
           await visit(browser, app, width, async (page, writes) => {
             const office = await show(page, 'office');
+            const officeDocs = office.locator('details[data-ps-inline-zone-doc]');
+            await officeDocs.locator(':scope > summary').press('Enter');
+            assert.equal(await officeDocs.evaluate(el => el.open), true);
             await office.getByText('Automation · automation.office_light', {exact:true}).click();
             await page.getByText(/Objektlabel allein bindet keinen Lauf/).first().waitFor();
             await office.locator('.ps-habitus-physical > summary').click();
             await office.getByText(/Gerät · Laborgerät/).waitFor();
             const store = await show(page, 'store');
+            const storeDocs = store.locator('details[data-ps-inline-zone-doc]');
+            await storeDocs.locator(':scope > summary').press('Enter');
+            assert.equal(await storeDocs.evaluate(el => el.open), true);
             await store.getByText('Szene · scene.store_quiet', {exact:true}).waitFor();
             const conflict = await show(page, 'conflict');
             await conflict.getByText('Native Zuordnung mehrdeutig.').waitFor();

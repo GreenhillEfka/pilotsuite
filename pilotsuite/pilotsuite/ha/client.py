@@ -21,7 +21,7 @@ READ_COMMANDS = frozenset({
     'get_config', 'get_states', 'config/area_registry/list', 'config/device_registry/list',
     'config/entity_registry/list', 'config/entity_registry/get', 'config/label_registry/list',
     'history/history_during_period', 'recorder/get_statistics_metadata', 'recorder/statistics_during_period',
-    'search/related', 'automation/config', 'input_boolean/list', 'input_datetime/list',
+    'search/related', 'automation/config', 'script/config', 'input_boolean/list', 'input_datetime/list',
     'input_number/list', 'timer/list', 'input_select/list',
 })
 
@@ -181,16 +181,23 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
 
     async def automation_config(self, entity_id):
         """Read one explicitly selected automation; never use the edit REST API."""
+        return await self._rule_config(entity_id, 'automation')
+
+    async def script_config(self, entity_id):
+        """Read the config of one explicitly selected native script, not its trace."""
+        return await self._rule_config(entity_id, 'script')
+
+    async def _rule_config(self, entity_id, domain):
         import re
-        if not isinstance(entity_id, str) or len(entity_id) > 255 or not re.fullmatch(r'automation\.[a-z0-9_]+', entity_id):
-            raise HomeAssistantError('Invalid automation identity')
+        if not isinstance(entity_id, str) or len(entity_id) > 255 or not re.fullmatch(domain + r'\.[a-z0-9_]+', entity_id):
+            raise HomeAssistantError('Invalid native rule identity')
         await self.start()
         try:
             async with asyncio.timeout(20):
                 async with self._session.ws_connect(self._ws_url, heartbeat=30,
                                                     max_msg_size=128*1024) as socket:
                     await self._authenticate(socket)
-                    result = await self._command(socket, 1, {'type':'automation/config','entity_id':entity_id})
+                    result = await self._command(socket, 1, {'type':domain+'/config','entity_id':entity_id})
                     if not isinstance(result, dict) or not isinstance(result.get('config'), dict):
                         raise HomeAssistantError('Invalid automation configuration response')
                     return result['config']

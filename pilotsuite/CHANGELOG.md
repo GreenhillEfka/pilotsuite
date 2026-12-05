@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.102] - 2026-12-05
+
+- Habitus: Die Zonenübersicht zeigt gemeldete Zustände und belegte Zuordnungen. Zugeordnete Regeldefinitionen lassen sich auf Abruf lesen; die Anzeige belegt keine Ausführung.
+- 3D-Hirnkarte: Bestätigte Habituszonen, Geräte, Entitäten und belegte Gruppenbezüge erkunden. Die räumliche Anordnung ist symbolisch, kein Grundriss oder Livefeed.
+- Einzelzone → Konfiguration: Belegte Lux-Grenzwerte und Sollhelligkeit mit HA-Quelle und Hinweis auf Helfer oder Regelfestwert; keine Bearbeitung in PilotSuite.
+
 ## [0.1.0-alpha.101] - 2026-12-05
 
 - Der private Atlas-Anschluss kann auf ausdrückliche Konfiguration genau einen bestätigten Habitus-Helligkeitssensor lesend bereitstellen. Ohne exakte Zonenbindung bleiben die Daten gesperrt.

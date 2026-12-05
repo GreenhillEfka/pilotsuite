@@ -9,7 +9,7 @@ import stat
 from .habitus_guidance import _unique_object
 
 _SOURCE = 'light-dependency-evidence.json'
-_MAX_BYTES = 4096
+_MAX_BYTES = 128 * 1024
 _FIELDS = {'schema', 'zone_label', 'zone_anchor', 'helper', 'registry_id', 'automation',
            'revision', 'trace_sha256', 'uses', 'guards'}
 
@@ -33,6 +33,9 @@ def load_light_dependencies(data_dir, pin):
         doc = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object)
     except (OSError, ValueError, RecursionError):
         return None
+    if isinstance(doc, dict) and doc.get('schema') == 'pilotsuite-light-dependencies-v2':
+        from .zone_light_configuration import reviewed_source
+        return doc if reviewed_source(doc) is not None else None
     if not isinstance(doc, dict) or doc.keys() != _FIELDS:
         return None
     if (doc['schema'] != 'pilotsuite-light-dependencies-v1'

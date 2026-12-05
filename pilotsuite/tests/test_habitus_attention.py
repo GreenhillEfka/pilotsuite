@@ -167,14 +167,15 @@ class HabitusAttentionTest(unittest.TestCase):
 
 class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
     async def test_stock_inventory_over_loopback_withdraws_and_recovers_without_extra_reads(self):
-        anchor, sensor = 'binary_sensor.east', 'sensor.lux'
+        anchor, sensor, rule = 'binary_sensor.east', 'sensor.lux', 'automation.fixture'
         snapshot = {
             'get_config': {}, 'config/area_registry/list': [{'area_id': 'east', 'labels': ['east']}],
             'config/device_registry/list': [],
             'config/entity_registry/list': [entity(anchor, zone='east', area='east') |
-                                            {'labels': ['east', 'habitus_zone']}, entity(sensor, zone='east')],
+                                            {'labels': ['east', 'habitus_zone']}, entity(sensor, zone='east'),
+                                            entity(rule, zone='east')],
             'get_states': [reading(anchor, 'off', reported=OLD) | {'attributes': {'device_class': 'occupancy'}},
-                           reading(sensor, 'unavailable')],
+                           reading(sensor, 'unavailable'), reading(rule, 'off')],
             'config/label_registry/list': [{'label_id': key} for key in ('east', 'habitus_zone')],
         }
         commands = []
@@ -218,6 +219,10 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                     first = await client.get(path)
                     self.assertEqual((first.status, first.headers['Cache-Control']), (200, 'no-store'))
                     data = await first.json()
+                    self.assertEqual(data['items'][0]['member_coverage'], {
+                        'status': 'current', 'entities': 2, 'devices': 0, 'automations': 1, 'scripts': 0})
+                    self.assertEqual(data['native_objects'][0]['reading'],
+                                     {'kind': 'automation_enabled', 'state': 'off'})
                     self.assertEqual(data.get('attention'), {'status': 'current', 'items': [dict(
                         anchor_id=anchor, entity_id=sensor, reason='state_unavailable',
                         destination=dict(anchor_id=anchor, entity_id=sensor))]})
@@ -227,15 +232,25 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                     lost = await failure.json()
                     self.assertEqual(lost.get('attention'), {'status': 'unavailable', 'items': []})
                     self.assertEqual(lost['items'], [])
+                    self.assertEqual(lost['native_objects'], [])
                     source_online = True
                     snapshot['get_states'][1] = reading(sensor, '0', reported=OLD)
                     recovered = await client.get(path)
                     self.assertEqual(recovered.status, 200)
-                    self.assertEqual((await recovered.json()).get('attention'), {'status': 'current', 'items': []})
-                    self.assertEqual(commands, list(snapshot) * 2)
+                    readback = await recovered.json()
+                    self.assertEqual(readback.get('attention'), {'status': 'current', 'items': []})
+                    self.assertEqual(readback['native_objects'], data['native_objects'])
+                    fresh_sensor = next(row for row in readback['items'][0]['physical_inventory']['entities']
+                                        if row['id'] == sensor)
+                    self.assertEqual((fresh_sensor['reading_status'], fresh_sensor['reading']['state']), ('reported', '0'))
+                    # The locked/graph paths do not opt in. Each healthy public
+                    # inventory read attempts just the one bounded light-rule read.
+                    self.assertEqual(commands, (list(snapshot) + ['automation/config']) * 2)
                     # Preserve a valid legacy inventory even if there is not
                     # enough capacity for the new attention envelope itself.
                     legacy = {key: value for key, value in data.items() if key != 'attention'}
+                    legacy['items'] = [{k: v for k, v in zone.items() if k != 'light_configuration'}
+                                       for zone in data['items']]
                     ceiling = len(json.dumps(legacy).encode())
                     for spare in (0, 60):
                         snapshot['get_states'][1] = reading(sensor, 'unavailable')
@@ -244,8 +259,8 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(limited.status, 200)
                             self.assertLessEqual(len(await limited.read()), ceiling + spare)
                             limited_data = await limited.json()
-                            self.assertEqual(limited_data['items'], data['items'])
+                            self.assertEqual(limited_data['items'], legacy['items'])
                             self.assertEqual(limited_data.get('attention'),
                                              {'status': 'limit_exceeded', 'items': []} if spare else None)
-                    self.assertEqual(commands, list(snapshot) * 4)
+                    self.assertEqual(commands, (list(snapshot) + ['automation/config']) * 4)
                     self.assertEqual({p.name: p.read_bytes() for p in root.glob('*.sqlite*')}, before)
