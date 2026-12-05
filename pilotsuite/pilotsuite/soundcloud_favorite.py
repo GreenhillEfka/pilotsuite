@@ -49,20 +49,37 @@ class FavoriteEvidence:
             return 'Unbekannt · Katalog nicht belegt'
         return self.catalog.get(value, 'Veralteter Favorit')
 
+    def display_fields(self):
+        result = {field: self.display_value(getattr(self, field)) for field in
+                  ('room_choice', 'saved_room', 'central_choice', 'saved_central')}
+        return result | {'effective': self.effective()}
 
-def favorite_section(evidence: FavoriteEvidence | None):
+
+def _favorite_details(evidence: FavoriteEvidence | None, *, native=False):
     if evidence is None:
-        provenance = 'Kein aktueller gebundener Nachweis für den Arbeitsbereich.'
         room, saved, central, persisted = ('Unbekannt',) * 4
         effective = 'Unbekannt · kein aktueller gebundener Nachweis.'
     else:
-        provenance = 'Synthetische Favoritendaten · kein aktueller HA-Wert und kein Wiedergabenachweis.'
-        room, saved, central, persisted = (escape(evidence.display_value(value)) for value in (
-            evidence.room_choice, evidence.saved_room, evidence.central_choice, evidence.saved_central))
-        effective = escape(evidence.effective())
-    return ('<section aria-labelledby="soundcloud-favorite"><h2 id="soundcloud-favorite">Welcher Favorit gilt hier?</h2>'
-            f'<p><strong>Arbeitsbereich</strong> · {provenance}</p><dl>'
-            f'<dt>Raumwahl</dt><dd>{room}</dd><dt>Gespeicherter Raumwert</dt><dd>{saved}</dd>'
+        room, saved, central, persisted, effective = map(escape, evidence.display_fields().values())
+    if native:
+        room, saved, central, persisted, effective = (
+            f'<span data-ps-favorite="{key}">{value}</span>' for key, value in
+            zip(('room_choice', 'saved_room', 'central_choice', 'saved_central', 'effective'),
+                (room, saved, central, persisted, effective)))
+    return (f'<dl><dt>Raumwahl</dt><dd>{room}</dd><dt>Gespeicherter Raumwert</dt><dd>{saved}</dd>'
             f'<dt>Zentralstandard</dt><dd>Zentralwahl: {central}<br>Zentralwert gespeichert: {persisted}</dd>'
             f'<dt>Wirksame Auswahl</dt><dd>{effective}</dd></dl>'
-            '<p>Die Auswahl gilt nur im Favoritenzweig. Eine laufende Sonos-Quelle oder eine Schutzbedingung kann Vorrang haben.</p></section>')
+            '<p>Die Auswahl gilt nur im Favoritenzweig. Eine laufende Sonos-Quelle oder eine Schutzbedingung kann Vorrang haben.</p>')
+
+
+def favorite_section(evidence: FavoriteEvidence | None):
+    provenance = ('Kein aktueller gebundener Nachweis für den Arbeitsbereich.' if evidence is None else
+                  'Synthetische Favoritendaten · kein aktueller HA-Wert und kein Wiedergabenachweis.')
+    return ('<section aria-labelledby="soundcloud-favorite"><h2 id="soundcloud-favorite">Welcher Favorit gilt hier?</h2>'
+            f'<p><strong>Arbeitsbereich</strong> · {provenance}</p>{_favorite_details(evidence)}</section>')
+
+
+def unbound_zone_favorite_section():
+    """Inert native shell: without an admitted GET projection every field stays unknown."""
+    return ('<section aria-label="Sonos-Favorit"><h4>Sonos-Favorit · Welcher Favorit gilt hier?</h4>'
+            '<p>Nur lesend · Keine Aussage zur Wiedergabe.</p>' + _favorite_details(None, native=True) + '</section>')

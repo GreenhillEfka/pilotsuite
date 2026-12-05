@@ -462,6 +462,17 @@
   }
   const lightDependencies=productEvidence&&nativeReadings&&(row.light_configuration||fromHA&&nativeConfirmed)&&window.PilotSuiteLightDependencies?.render(row);
   if(lightDependencies)branch.append(lightDependencies);
+  if(productEvidence&&nativeReadings&&inventory.source_status==='current'){
+   const favorite=$('ps-zone-sonos-favorite')?.content.firstElementChild.cloneNode(true);
+   if(favorite){
+    const values=fromHA&&nativeConfirmed&&row.sonos_favorite;
+    for(const field of favorite.querySelectorAll('[data-ps-favorite]')){
+     const value=values?.[field.dataset.psFavorite];
+     if(typeof value==='string'&&value.length<=512)field.textContent=value;
+    }
+    placeNativeModules(branch,'zone',[['media',favorite,values?'content':'unavailable']]);
+   }
+  }
   if(productEvidence&&window.PilotSuiteLearningEntry){
    const host=E('div');window.PilotSuiteLearningEntry.mount(host,row,inventory);
    if(host.childElementCount)branch.append(host);

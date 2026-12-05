@@ -293,6 +293,7 @@ async def _habitus_guidance(request: web.Request) -> web.Response:
 async def _habitus_inventory(request: web.Request, *, projection_locked: bool = False) -> web.Response:
     from .core.habitus_inventory import LIVE_INVENTORY_RESPONSE_BUDGET, project_inventory
     from .core.habitus_snapshot import SNAPSHOT_SOURCE, load_habitus_snapshot
+    from .core.zone_sonos_favorite import load_binding, project_favorite
 
     service = request.app[SERVICE_KEY]
     headers = {'Cache-Control': 'no-store'}
@@ -313,18 +314,31 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
 
     # A stop already owns the projection lock before requesting a fresh snapshot.
     profiles = await _saved_habitus_profiles(service) if projection_locked else None
-    status, data, _ = await _live_habitus_inventory(
+    deadline = asyncio.get_running_loop().time() + 14
+    favorite = None
+    if settings.canonical_build and settings.zone_sonos_favorite_sha256 and not projection_locked:
+        favorite = await asyncio.to_thread(load_binding, settings.data_dir, settings.zone_sonos_favorite_sha256)
+    status, data, basis = await _live_habitus_inventory(
         service, profiles=profiles,
+        include_snapshot=favorite is not None,
         light_configuration=request.method == 'GET' and not projection_locked,
     )
     if status != 'current':
         return unavailable(status, 200 if status == 'label_missing' else 503)
     assert data is not None  # The current status always carries a projection.
+    if favorite is not None and basis is not None:
+        async def reread_inventory():
+            return await _live_habitus_inventory(service, include_snapshot=True)
+
+        lost = await project_favorite(favorite, data, basis[0], service.client, reread_inventory, deadline=deadline)
+        if lost is not None:
+            return unavailable(lost, 200 if lost == 'label_missing' else 503)
     response = web.json_response(data, headers=headers)
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
         for zone in data['items']:
             zone.pop('light_dependencies', None)
             zone.pop('light_configuration', None)
+            zone.pop('sonos_favorite', None)
         response = web.json_response(data, headers=headers)
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET and 'attention' in data:
         # An additive projection must never make the existing inventory unreadable.
