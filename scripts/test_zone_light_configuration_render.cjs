@@ -19,7 +19,7 @@ const panel = (state, entries = [], rules = []) => render({light_configuration: 
 
 test('current zero names native source and native helper path without an action', () => {
   const node = panel('branches_found', [{...entry, state: 'current', value: '0.00', helper: 'input_number.example'}]);
-  assert.equal(node?.children[0]?.textContent, 'Konfiguration · Helligkeitswerte');
+  assert.equal(node?.children[0]?.textContent, 'Konfiguration · Helligkeit und Präsenz');
   assert.match(node.text, /Lux-Grenzwert: 0\.00 lx · HA-Helper/);
   assert.match(node.text, /Home Assistant → Entitätendetails \(Mehr Informationen\): input_number\.example/);
   assert.match(node.text, /Keine Bearbeitung in PilotSuite/);
@@ -44,4 +44,18 @@ test('unavailable and changed bindings never display a supplied stale value or s
   const changed = panel('unproven', [], [{...entry, state: 'revision_changed'}]);
   assert.match(changed?.text ?? '', /Regelstand geändert/);
   assert.doesNotMatch(changed.text, /Home Assistant →/);
+});
+
+test('zone configuration describes the native follow-on without presenting a timer or model value as its setting', () => {
+  const node = render({
+    light_configuration: {state: 'unproven', entries: [], rules: []},
+    existing: {timer: {remaining_seconds: 987}},
+    presence: {grace_seconds: 654},
+  });
+  assert.match(node.text, /Präsenz und Nachlauf/);
+  assert.match(node.text, /Nachlaufwert: Nicht verfügbar/);
+  assert.match(node.text, /keine eindeutig zugeordnete HA-Automation mit belegtem Parameter/);
+  assert.match(node.text, /Restzeit eines laufenden Timers ist kein konfigurierter Nachlaufwert/);
+  assert.doesNotMatch(node.text, /987|654|Home Assistant →/);
+  assert.ok(!node.tags.some(tag => ['a', 'button', 'input', 'form'].includes(tag)));
 });
