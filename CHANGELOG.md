@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.109] - 2026-12-05
+
+- Habitus: Native Einzelzonen lassen sich direkt aus der Statusliste öffnen. Zugeordnete Geräte und Entitäten sind auch ohne lokales Zonenprofil sichtbar.
+- Der 3D-Drilldown öffnet die zugehörige Zone und Entität lesend. Nach einer HA-Neuverbindung gilt der Zustand erst nach abgeschlossenem Abgleich wieder als aktuell.
+
 ## [0.1.0-alpha.108] - 2026-12-05
 
 - Styx: Privater, standardmäßig deaktivierter Textagent für die native LiteLLM-Auswahl in Home Assistant. Kein Audio, keine KI-Werkzeuge oder HA-Serviceaufrufe und keine Änderung des Standardassistenten.

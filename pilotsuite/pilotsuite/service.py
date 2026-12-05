@@ -580,7 +580,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         await self.client.close()
         await self.audit.append("runtime.stop")
 
-    async def refresh(self, *, reason: str) -> dict[str, Any]:
+    async def refresh(self, *, reason: str, stream_resync: bool = False) -> dict[str, Any]:
         async with self._refresh_lock, self._projection_lock:
             try:
                 snapshot = await self.client.snapshot()
@@ -588,6 +588,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 self._connected = True
                 self._last_error = None
                 self._last_refresh_at = datetime.now(UTC).isoformat()
+                if stream_resync:
+                    self._stream_connected = True
                 await self._derive()
                 await self._shadow_tick_locked()
                 summary = await self.world.summary()
@@ -603,6 +605,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 return summary
             except Exception as exc:
                 self._connected = False
+                if stream_resync:
+                    self._stream_connected = False
                 self._last_error = str(exc)
                 await self._derive()
                 raise
@@ -833,13 +837,13 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         self.attribution.observe_service_event(event)
 
     async def _on_connection(self, connected: bool) -> None:
-        self._stream_connected = connected
+        self._stream_connected = False
         if not connected:
             self._shadow_views.clear()
             self._shadow_seen.clear()
         if connected:
-            # Resynchronize after subscription, including every reconnect.
-            await self.refresh(reason="stream_connected")
+            # A subscription acknowledgement must not certify the old world.
+            await self.refresh(reason="stream_connected", stream_resync=True)
             for zone_id in list(self._presence_runtime_enabled): await self._reconcile_presence_zone(zone_id,"stream_reconnect",restart=True)
         else:
             self.attribution.clear()

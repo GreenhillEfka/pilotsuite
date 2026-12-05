@@ -40,7 +40,7 @@ async function openCard() {
   let inventoryRead;
   const loaded = new Promise(resolve => { inventoryRead = resolve; });
   vm.runInNewContext(source, {document, location, window, AbortSignal, URLSearchParams,
-    BrainScene: class { setPage() {} }, fetch: async (url, options) => {
+    BrainScene: class { setScope() {} }, fetch: async (url, options) => {
       calls.push([url,options]);
       if (url === 'api/v1/brain/galaxy') {
         inventoryRead();

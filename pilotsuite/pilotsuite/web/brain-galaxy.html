@@ -10,20 +10,17 @@
   <script defer src="assets/brain-scene.js?v=__VERSION__"></script>
   <script defer src="assets/brain-galaxy.js?v=__VERSION__"></script>
 </head>
-<body class="house-chat">
+<body class="house-chat brain-galaxy">
   <header class="topbar"><div><p class="eyebrow">3D BRAIN</p><h1>Galaxie PilotSuite</h1></div><a href="./">Zur PilotSuite</a></header>
   <main>
     <section class="panel brain-panel" aria-labelledby="galaxy-title">
-      <h2 id="galaxy-title">Habituszonen</h2>
-      <p>Lesestand aus Home Assistant, kein Livefeed. Die räumliche Anordnung ist symbolisch.</p>
+      <h2 id="galaxy-title" tabindex="-1">Habituszonen</h2>
+      <nav id="brain-up" aria-label="Übergeordnete Ebene"></nav>
+      <p>Lesestand aus Home Assistant, kein Livefeed. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
+      <p id="brain-map-scope" tabindex="-1"></p>
       <!-- brain-camera -->
       <p id="brain-render-error" role="status" hidden>3D-Ansicht nicht verfügbar. Die Zonenliste bleibt nutzbar.</p>
-      <div id="brain-map-nav" aria-label="Regionen durchblättern" hidden>
-        <button class="secondary" id="brain-map-prev" type="button">Vorige Regionen</button>
-        <span id="brain-map-page" role="status"></span>
-        <button class="secondary" id="brain-map-next" type="button">Weitere Regionen</button>
-      </div>
-      <nav id="brain-zones" aria-label="Bestätigte Habituszonen"></nav>
+      <nav id="brain-zones" aria-label="Auswahl in dieser Ebene"></nav>
       <button class="secondary" id="brain-reload" type="button">HA-Stand neu lesen</button>
       <p id="brain-status" role="status">HA-Stand wird gelesen …</p>
       <div id="brain-detail"></div>

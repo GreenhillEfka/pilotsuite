@@ -10,7 +10,7 @@ const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwr
 
 async function main() {
   const dir = await mkdtemp(path.join(tmpdir(), 'ps-galaxy-'));
-  const proc = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'stock_entry_browser_fixture.py'), dir, 'galaxy'], {
+  const proc = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'brain_galaxy_browser_fixture.py'), dir], {
     env:{PATH:process.env.PATH, HOME:process.env.HOME, PYTHONPATH:path.join(__dirname, '..', 'pilotsuite'), PYTHONDONTWRITEBYTECODE:'1'},
     stdio:['pipe','pipe','inherit'],
   });
@@ -48,11 +48,40 @@ async function main() {
         assert.equal(inventory.status(),200);
         assert.equal(inventory.headers()['cache-control'],'no-store');
         const raw = await inventory.text();
+        const {zones} = JSON.parse(raw);
         for (const hidden of ['sensor.foreign_private','light.location_only','core-sensor.lux','light.ambiguous','light.disabled']) {
           assert.ok(!raw.includes(hidden),`Unadmitted identity ${hidden}`);
         }
-        const marker = page.getByRole('button',{name:'Region Laborbüro'});
-        await marker.press('Enter');
+        const map = page.locator('#brain-map-regions');
+        const activate = locator => screen === 'mobile' ? locator.tap() : locator.press('Enter');
+        assert.equal(zones.length,13);
+        assert.equal(await map.getByRole('button').count(),13, 'all admitted zones are reachable without paging');
+        assert.equal(await page.locator('.brain-structure').count(),13);
+        assert.equal(await page.locator('.brain-objects text').textContent(),'P');
+        await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
+        await heading('Laborzone 13').waitFor();
+        assert.equal(await page.locator('#brain-map-scope').evaluate(e => document.activeElement === e),true);
+        await activate(map.getByRole('button',{name:'Entität Laborsensor 13',exact:true}));
+        await heading('Laborsensor 13').waitFor();
+        await text('13 lx').waitFor();
+        await link('Zur Zone').press('Enter');
+        await link('Zur Galaxie').press('Enter');
+        await text('PilotSuite · Habituszonen').waitFor();
+        await activate(map.getByRole('button',{name:'Region Laborbüro',exact:true}));
+        await heading('Laborbüro').waitFor();
+        assert.equal(await map.getByRole('button',{name:'Region Laborbüro',exact:true}).count(),0,
+          'Selecting a zone must replace the zone markers with its own entities');
+        const expected = zones.find(zone => zone.name === 'Laborbüro').devices.flatMap(device =>
+          device.entities.map(entity => `Entität ${entity.name}`));
+        assert.deepEqual(await map.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),expected);
+        assert.equal(await page.locator('.brain-structure').count(),expected.length);
+        const luxMarker = map.getByRole('button',{name:'Entität Laborhelligkeit',exact:true});
+        await activate(luxMarker);
+        await heading('Laborhelligkeit').waitFor();
+        await text('0 lx').waitFor();
+        assert.equal(await map.getByRole('button').count(),0);
+        assert.equal(await page.locator('.brain-structure').count(),0);
+        await link('Zur Zone').press('Enter');
         await heading('Laborbüro').waitFor();
         await link('Laborgerät').press('Enter');
         await heading('Laborgerät').waitFor();

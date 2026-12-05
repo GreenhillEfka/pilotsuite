@@ -12,7 +12,8 @@ async function exercise(directory, phase) {
   const seeded=['seeded','fraction','mismatch'].includes(phase);
   const py = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'stock_entry_browser_fixture.py'), directory, phase], {
     env: {PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
-      PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: path.join(__dirname, '..', 'pilotsuite')},
+      PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: path.join(__dirname, '..', 'pilotsuite'),
+      PILOTSUITE_TEST_NATIVE_ZONE_ENTRY: process.argv.includes('--native-zone-entry')?'1':'0'},
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const exited = once(py, 'close');
@@ -175,6 +176,41 @@ async function exercise(directory, phase) {
           await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen'}).waitFor();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
+          if(process.argv.includes('--native-zone-entry')&&['fresh','seeded'].includes(phase)){
+            const office=page.locator('[data-anchor-id="binary_sensor.office_anchor"]');
+            const store=page.locator('[data-anchor-id="binary_sensor.store_anchor"]');
+            assert.equal(await office.getByRole('link',{name:'Zone öffnen',exact:true}).count(),1,'Native Einzelzone needs a visible entry even without a saved profile');
+            const entry=office.getByRole('link',{name:'Zone öffnen',exact:true});
+            await (opts.hasTouch?entry.tap():entry.click());
+            const officeHeading=page.getByRole('heading',{name:/^Einzelzone · (Laborbüro|Manuelles Laborprofil)$/});
+            await officeHeading.waitFor();
+            assert.equal(await office.evaluate(el=>el.open),true);
+            assert.equal(await store.isVisible(),false);
+            await office.getByText('Direkt markierte Leuchte · light.tagged',{exact:true}).waitFor();
+            await office.getByText('Laborgerät · office_native_device',{exact:true}).waitFor();
+            await office.locator('.ps-habitus-physical > summary').click();
+            const physical=office.locator('.ps-habitus-physical');
+            await physical.locator('[data-registry-device="office_native_device"] > summary').click();
+            await physical.locator('[data-registry-device="office_native_device"]').getByText(/Direkte HA-Zuordnung · HA-Geräteregistry/).waitFor();
+            await physical.locator('[data-registry-entity="sensor.inherited_native"] > summary').click();
+            await physical.locator('[data-registry-entity="sensor.inherited_native"]').getByText(/Geerbtes Gerätelabel/).waitFor();
+            await physical.locator('[data-registry-entity="light.annex"] > summary').click();
+            await physical.locator('[data-registry-entity="light.annex"]').getByText(/Nur HA-Bereichslage/).waitFor();
+            await page.reload();
+            await officeHeading.waitFor();
+            assert.equal(await store.isVisible(),false);
+            await page.getByRole('link',{name:'Alle Habituszonen',exact:true}).click();
+            await store.getByRole('link',{name:'Zone öffnen',exact:true}).click();
+            await page.getByRole('heading',{name:'Einzelzone · Laborlager',exact:true}).waitFor();
+            assert.equal(await office.isVisible(),false);
+            const missing=new URL(page.url());missing.searchParams.set('habitus_zone','binary_sensor.unknown_anchor');
+            await page.goto(missing.href);
+            await page.getByText(/Verlinkte Zone oder Entität nicht bestätigt/).waitFor();
+            assert.equal(await page.locator('.ps-habitus-branch').count(),0);
+            await page.getByRole('link',{name:'Alle Habituszonen',exact:true}).click();
+            assert(paths.every(row=>row.method==='GET'));
+            console.log(`native-zone-entry / ${base===root?'Root':'Ingress'} / ${label} / ${phase}: device provenance, two zones, reload`);
+          }
           if(seeded)await page.getByRole('heading', {name:'Manuelles Laborprofil'}).waitFor();
           else await page.getByText('Noch kein lokales PilotSuite-Profil gespeichert.', {exact:true}).waitFor();
           await page.getByText('4 Habituszonen', {exact:true}).waitFor();
@@ -212,7 +248,7 @@ async function exercise(directory, phase) {
           await conflict.locator('summary').first().click();
           await conflict.getByText('Native Zuordnung mehrdeutig.', {exact:true}).waitFor();
           assert.equal(await conflict.getByRole('region', {name:'Zonenübersicht'}).count(), 0);
-          if(!seeded)await zone.getByText('Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.', {exact:true}).waitFor();
+          if(!seeded)assert.equal(await zone.getByText('Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.', {exact:true}).count(),0);
           const inlineDoc=zone.locator('[data-ps-inline-zone-doc]');
           assert.equal(await inlineDoc.count(),1,`${phase}/${label}: confirmed native docs are inline`);
           assert.equal(await page.locator('.ps-nav a[href="#ps-documentation"]').count(),0);
