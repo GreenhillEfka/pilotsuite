@@ -41,7 +41,11 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>'
             '<a class="mode" href="chat">Mit Styx chatten</a>', 1)
     if canonical_build and not inventory_preview:
+        from .soundcloud_favorite import unbound_zone_favorite_section
+
         source = source.replace('</header>', '<a class="mode" href="brain">3D Brain</a></header>', 1)
+        source = source.replace('</body>', '<template id="ps-zone-sonos-favorite">'
+                                + unbound_zone_favorite_section() + '</template>\n  </body>', 1)
     inventory_attr = ' data-ps-operator-preview="true"' if inventory_preview else ''
     inspector_attr = ' data-ps-run-inspector="true"' if run_inspector else ''
     source = source.replace('<body>', f'<body data-ps-foundation="true"{inventory_attr}{inspector_attr}>'

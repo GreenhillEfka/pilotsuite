@@ -44,6 +44,27 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         service.settings = replace(service.settings, ingress_allowed_peers=('172.30.32.2',))
         self.assertEqual((await self.client.get(path, headers={'X-Forwarded-For':'172.30.32.2'})).status, 403)
 
+    async def test_stock_zone_favorite_uses_read_only_unknown_template(self):
+        service = self.app[SERVICE_KEY]
+        marker = '<template id="ps-zone-sonos-favorite">'
+        self.assertNotIn(marker, await (await self.client.get('/')).text())
+        service.settings = replace(service.settings, canonical_build=True)
+        with patch.object(service.client, 'snapshot', AsyncMock()) as snapshot:
+            response = await self.client.get('/?habitus_zone=binary_sensor.fixture')
+            self.assertEqual(response.status, 200)
+            html = await response.text()
+            snapshot.assert_not_awaited()
+        self.assertEqual(html.count(marker), 1)
+        template = html.split(marker, 1)[1].split('</template>', 1)[0]
+        for text in ('Sonos-Favorit', 'Welcher Favorit gilt hier?', 'Raumwahl', 'Gespeicherter Raumwert',
+                     'Zentralstandard', 'Wirksame Auswahl', 'kein aktueller gebundener Nachweis'):
+            self.assertIn(text, template)
+        self.assertEqual(template.count('Unbekannt'), 5)
+        for text in ('Arbeitsbereich', 'Synthetische Favoritendaten', 'Fokus &amp; Ruhe', '<input',
+                     '<button', '<form', '<a ', ' id='):
+            self.assertNotIn(text, template)
+        self.assertEqual((await self.client.post('/api/v1/habitus-inventory')).status, 405)
+
     async def test_habitus_endpoint_rejects_repeated_area_label_projection(self):
         service = self.app[SERVICE_KEY]
         service.settings = replace(service.settings, canonical_build=True)

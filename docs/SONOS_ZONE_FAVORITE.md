@@ -1,0 +1,24 @@
+# Read-only Sonos favorites in a native zone
+
+The existing canonical workspace inventory GET (`/api/v1/habitus-inventory`) can render native Sonos configuration for **one** reviewed zone. The room selection, stored room value, central selection and stored central value are separate. A local PilotSuite profile is not needed and never supplies a value. The W38 synthetic SoundCloud view is unchanged.
+
+## Owner's read binding
+
+Without a reviewed binding the existing panel stays present and says `Unbekannt`. An operator-supplied binding, if available for a particular installation, uses the same local digest-pin pattern as the native light evidence. Canonical runtime only: `PILOTSUITE_ZONE_SONOS_FAVORITE_SHA256` is the lowercase 64-hex digest of `zone-sonos-favorite-evidence.json` under the application's data directory. No defaults, producer, options entry, public household metadata or deployment change are supplied here. The file is metadata, not imported HA values or fallback configuration.
+
+Schema `pilotsuite-zone-sonos-favorite-v1` requires exactly:
+
+| Field | Reviewed native metadata |
+| --- | --- |
+| `zone`, `label` | Exact active `binary_sensor` anchor, plus the HA zone label ID. Exactly one native zone must confirm that label and anchor. |
+| `rules` | Three references in order: automation, controller script, executor script. Each carries its exact `revision` (lowercase SHA-256 of the current native config object encoded as UTF-8 by `json.dumps(config, sort_keys=True, separators=(',', ':'), allow_nan=False)`). |
+| `sources` | `room_choice` and `central_choice` (distinct `input_select` helpers), `saved` (the existing `input_text`), `player` (target Sonos player), `catalog` (Sonos favorites sensor for the reviewed household). The last two must still belong to the same Sonos HA config entry. |
+| `saved_keys` | Exact, distinct string keys `room` and `central` within the native saved helper's JSON state. Values are read separately; malformed/duplicate JSON supplies neither. |
+| `valid_until` | Timezone-aware ISO timestamp for expiry of the owner-reviewed role binding. |
+| `catalog_max_age_seconds` | Integer 1–86,400, based on the installation's catalog freshness evidence. The Sonos sensor's `last_reported` must qualify; an unavailable, stale or structurally unverified catalog yields no titles. The UI never triggers a refresh of the sensor. |
+
+Every reference includes the exact HA `entity_id` and its stable 32-hex core `registry_id`; do not populate it from a display name, an old export or the version tag. The owner must review the source roles and household against the native configuration (A33/#1359 semantics); these roles cannot be inferred by instances with merely similar names. The viewer reads only the existing registry/states and the existing automation/script configuration commands, with a bounded definition read on both sides of the second inventory snapshot. Only the server-projected display text goes into the existing zone renderer. A missing helper or unbound field does not fill itself from another field. Complete inventory source loss does not show a zone from cache.
+
+## Deliberate limit
+
+Matching HA configuration revisions are not a trace. The native reader does not establish the external Jinja file's installed revision or an executed branch. Stock therefore shows `Wirksame Auswahl: Unbekannt` even when configured values are readable; it does not promote the central standard after a stale room favorite. W38's first-FV-candidate-before-catalog-validation semantics are retained. The separate shutdown delay (#1360) is not evidence of this branch. No service call, playback, configuration write, or additional sensor is needed or included.

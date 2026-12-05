@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.105] - 2026-12-05
+
+- Einzelzone → Medien: Sonos-Raumfavorit und Zentralstandard werden lesend und getrennt angezeigt, sofern die nativen Quellen eindeutig belegt sind. Ohne Beleg bleibt der jeweilige Wert unbekannt; ohne Nachweis des nativen Laufzweigs bleibt die wirksame Auswahl unbekannt. Keine Wiedergabe oder Konfigurationsänderung.
+
 ## [0.1.0-alpha.104] - 2026-12-05
 
 - Einzelzone → Konfiguration: Präsenznachlauf wird ohne eindeutig belegte Bindung als nicht verfügbar gekennzeichnet. Die Restzeit eines Timers ist kein Regelparameter.
