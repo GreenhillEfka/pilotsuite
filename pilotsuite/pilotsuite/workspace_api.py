@@ -5,7 +5,7 @@ from pathlib import Path
 from aiohttp import web
 from . import VERSION
 
-ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js")
+ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 
 
@@ -39,6 +39,8 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<p>Wissensatlas: nicht verbunden. Die lokale Hilfe bleibt verfügbar. '
             'Home Assistant führt seine Regeln aus; PilotSuite ändert sie nicht.</p></details>'
             '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>', 1)
+    if canonical_build and not inventory_preview:
+        source = source.replace('</header>', '<a class="mode" href="brain">3D Brain</a></header>', 1)
     inventory_attr = ' data-ps-operator-preview="true"' if inventory_preview else ''
     inspector_attr = ' data-ps-run-inspector="true"' if run_inspector else ''
     source = source.replace('<body>', f'<body data-ps-foundation="true"{inventory_attr}{inspector_attr}>'
@@ -51,6 +53,7 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
     if canonical_build:
         source = source.replace('</body>', '<script src="assets/learning-entry.js" defer></script>\n  </body>')
         source = source.replace('</body>', '<script src="assets/light-dependencies.js" defer></script>\n  </body>')
+        source = source.replace('</body>', '<script src="assets/native-habitus-layout.js" defer></script>\n  </body>')
     source = source.replace('</body>', '<script src="assets/workspace.js" defer></script>\n  </body>')
     # A new app image must never combine fresh markup with an older cached editor.
     return re.sub(r'((?:src|href)="assets/[^"?]+\.(?:js|css))"',
@@ -63,4 +66,4 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         if name not in ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
-    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js}', asset)
+    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js}', asset)

@@ -13,7 +13,7 @@ FLOW = {'choose','if','repeat','parallel','sequence','delay','wait_template','wa
         'event','variables','stop'}
 
 
-def inspect_automation(config, draft, automation_id, previous_fingerprint=None):
+def inspect_automation(config, draft, automation_id, previous_fingerprint=None, *, visit_step=None):
     if not isinstance(config, dict): raise HomeAssistantError('Invalid automation configuration')
     # Validate work bounds before either hashing or walking nested structures.
     stack=[(config,0)]; nodes=0; has_template=False
@@ -86,6 +86,8 @@ def inspect_automation(config, draft, automation_id, previous_fingerprint=None):
                'source_references':sorted(refs & sources),'target_references':sorted(refs & targets),
                'other_reference_count':len(refs-sources-targets),'limitations':sorted(unknown)}
         sections[section].append(entry);warnings.update(unknown)
+        if visit_step is not None:
+            visit_step(value, section, entry)
         # Only known structural fields are traversed; data/payload/alias values never escape.
         for key,child_section in [('conditions','conditions'),('condition','conditions'),('if','conditions'),
                                   ('then','actions'),('else','actions'),('sequence','actions'),

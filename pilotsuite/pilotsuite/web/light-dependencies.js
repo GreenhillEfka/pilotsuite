@@ -6,8 +6,74 @@
     ambiguous: 'Die Helferquelle ist in der aktuellen HA-Registry mehrdeutig.',
     mismatch: 'Die aktuelle Helferidentität stimmt nicht mit dem Regelbeleg überein.'
   };
+  const states = {
+    unproven: 'Kein eindeutig belegter Helligkeits-Parameter in den lesbaren Regeln.',
+    ambiguous_zone: 'Native Zonenzuordnung nicht eindeutig bestätigt.',
+    unavailable: 'HA-Quelle nicht verfügbar.',
+    limit: 'Quellenlimit erreicht; Ergebnis nicht vollständig.',
+    missing_identity: 'Native Helper-Identität fehlt oder ist deaktiviert.',
+    ambiguous_helper: 'Native Helper-Identität ist mehrdeutig.',
+    identity_changed: 'Helper-Identität hat sich seit dem Regelbeleg geändert.',
+    unit_unconfirmed: 'Die native Einheit stimmt nicht mit der Verwendung überein.',
+    unknown_value: 'Home Assistant meldet keinen auswertbaren Wert.',
+    revision_changed: 'Regelstand geändert; diese Bindung ist neu zu belegen.'
+  };
+  function configuration(project) {
+    const section = document.createElement('details');
+    section.className = 'ps-habitus-object';
+    section.dataset.psLightConfiguration = '';
+    const add = (tag, text, into = section) => {
+      const el = document.createElement(tag); el.textContent = text; into.append(el); return el;
+    };
+    add('summary', 'Konfiguration · Helligkeitswerte');
+    add('p', 'Keine Bearbeitung in PilotSuite · Quelle: Home Assistant. Grenzwerte und Sollhelligkeit sind keine Messwerte.');
+    if (states[project.state]) add('p', states[project.state]);
+    if (!project.entries.length) {
+      add('p', 'Kein Konfigurationsweg für diese Zuordnung belegt.');
+    }
+    if (project.entries.length) {
+      const list = add('ul', '');
+      for (const entry of project.entries) {
+        const row = add('li', '', list);
+        const label = entry.unit === 'lx' ? 'Lux-Grenzwert' : entry.unit === '%' ? 'Sollhelligkeit' : 'Helligkeitswert';
+        const value = entry.state === 'current' || entry.state === 'fixed'
+          ? `${entry.value} ${entry.unit}${entry.state === 'fixed' ? ' · Festwert in der Regel' : ' · HA-Helper'}`
+          : states[entry.state];
+        add('strong', `${label}: ${value}`, row);
+        add('p', `${entry.automation} · ${entry.branch}${entry.helper ? ' · '+entry.helper : ''}`, row);
+        if (entry.state === 'current') {
+          add('p', `Home Assistant → Entitätendetails (Mehr Informationen): ${entry.helper}. Bearbeitung nur mit HA-Berechtigung.`, row);
+        } else if (entry.state === 'fixed') {
+          add('p', `Home Assistant → Automationen: ${entry.automation}. Der Wert steht in der Regelkonfiguration, nicht in einem Helfer.`, row);
+        } else {
+          add('p', 'Kein Konfigurationsweg für diese Zuordnung belegt.', row);
+        }
+        if (entry.source === 'reviewed_blueprint_input') add('p', 'Blueprint-Eingabe im aktuellen Regelstand; Zuordnung und Bedeutung aus geprüftem Regelbeleg.', row);
+        if (entry.scope === 'shared') add('p', `Gemeinsam verwendet: ${entry.affected_zones.join(', ')}`, row);
+        else if (entry.scope) add('p', 'Weitere Verbraucher nicht vollständig belegt.', row);
+      }
+    }
+    for (const rule of project.rules) {
+      if (rule.activation === 'off') add('p', `${rule.automation}: in HA ausgeschaltet. Diese Anzeige ist kein Laufbeleg.`);
+      if (states[rule.state]) add('p', `${rule.automation}: ${states[rule.state]}`);
+    }
+    return section;
+  }
   function render(row) {
     const note = row.light_dependencies;
+    const project = row.light_configuration;
+    if (project) {
+      const section = configuration(project);
+      if (note) {
+        const previous = render({light_dependencies: note});
+        if (previous) {
+          const blocks = document.createDocumentFragment();
+          blocks.append(section, previous);
+          return blocks;
+        }
+      }
+      return section;
+    }
     if (!note || (note.state !== 'confirmed' && !Object.hasOwn(gaps, note.state))) return null;
     const details = document.createElement('details');
     details.dataset.psLightDependencies = '';

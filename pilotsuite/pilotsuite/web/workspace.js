@@ -49,15 +49,30 @@
  inventoryButton.setAttribute('aria-controls',inventoryPanel.id);
  const inventoryStatus=E('p');inventoryStatus.setAttribute('role','status');
  const inventoryBody=E('div');inventoryPanel.append(E('h3',productEvidence?'In Home Assistant erkannte Habituszonen':'Hirnkarte · Habitus-Bestand'),inventoryStatus,inventoryBody,renderHabitusGuidance());
- let inventoryPending=false,inventoryRequested=false;
+ let inventoryPending=false,inventoryRequested=false,ruleRead=null;
+ function placeNativeModules(parent,surface,modules){
+  const slots=modules.filter(([,node])=>node).map(([role,node,kind='content'])=>({role,node,kind}));
+  const planner=window.PilotSuiteNativeHabitusLayout;
+  for(const entry of planner?.plan(surface,slots)??slots.map(slot=>({id:slot.role}))){
+   const node=slots.find(slot=>slot.role===entry.id).node;
+   node.dataset.psNativeModule=entry.id;
+   if(entry.collapsed&&node.tagName==='DETAILS')node.open=false;
+   parent.append(node);
+  }
+ }
  let graphReturn=null,inspectorDetails=null;
  const chatPath=document.querySelector('.topbar a[href="chat"]')?.getAttribute('href');
  const runInspectorAvailable=document.body.dataset.psRunInspector==='true';
- if(!operatorPreview)cockpit.append(inventoryButton,inventoryPanel);
+ if(productEvidence){
+  const atlas=E('div');atlas.append(inventoryButton,inventoryPanel);
+  placeNativeModules(cockpit,'overview',[['hero',connection],['atlas',atlas],['notices',incident]]);
+ }else if(!operatorPreview)cockpit.append(inventoryButton,inventoryPanel);
  if(productEvidence)cockpit.append(E('h3','Gespeicherte PilotSuite-Profile'));
  cockpit.append(cards);context.after(cockpit);
  async function readHabitusInventory(){
   if(inventoryPending)return;
+  ruleRead?.abort();
+  ruleRead=null;
   inventoryRequested=true;inventoryPending=true;inventoryButton.setAttribute('aria-disabled','true');inventoryPanel.hidden=false;
   inventoryBody.replaceChildren();inventoryStatus.textContent='Habitus-Bestand wird gelesen …';
   try {
@@ -77,9 +92,10 @@
    const native=renderNativeInventory(data.native_objects,data.items,snapshot);
    if(data.native_objects_status==='limit_exceeded')inventoryBody.append(E('p','Automationen, Szenen und Skripte: Bestand zu groß für diese Ansicht.','ps-warning'));
    const groups=new Map(), attentionTargets=new Map();
+   if(productEvidence&&nativeReadings)inventoryBody.append(E('h4','Statusliste · Alle Zonen'));
    for(const row of data.items){const key=row.floor_id||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
    for(const [floor,rows] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
-    const group=E('section','','ps-habitus-floor'),nodes=E('div','','ps-habitus-nodes');
+    const group=E('section','','ps-habitus-floor'),nodes=E('div','',productEvidence&&nativeReadings?'ps-habitus-nodes ps-habitus-status-list':'ps-habitus-nodes');
     group.append(E('h4',floor?`Etage ${floor}`:'Etage nicht zugeordnet'),nodes);
     for(const row of rows){
      const entities=new Map();
@@ -89,10 +105,19 @@
     }
     inventoryBody.append(group);
    }
-   if(data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
    if(productEvidence&&nativeReadings){
     const attention=renderHabitusAttention(data.attention,attentionTargets);
-    if(attention)inventoryBody.prepend(attention);
+    if(attention)inventoryBody.append(attention);
+   }
+   if(data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
+   const requested=new URLSearchParams(location.search),anchor=requested.get('habitus_zone');
+   if(productEvidence&&nativeReadings&&anchor){
+    const target=attentionTargets.get(anchor),entity=requested.get('habitus_entity');
+    const detail=entity&&target?.entities.get(entity)?.detail;
+    if(target?.row.native_anchor_valid&&target.row.area_labels.some(tag=>tag.status==='confirmed')&&(!entity||detail)){
+     target.branch.open=true;
+     if(detail)detail.open=true;
+    }else inventoryStatus.textContent+=' · Verlinkte Zone oder Entität nicht bestätigt.';
    }
   } catch(error) {inventoryBody.replaceChildren();inventoryStatus.textContent=error.sourceStatus==='limit_exceeded'?'HA-Bestand zu groß für diese Ansicht. Es wird keine unvollständige Zonenliste angezeigt.':error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';}
   finally {inventoryPending=false;inventoryButton.removeAttribute('aria-disabled');}
@@ -202,6 +227,7 @@
    node.append(summary,back);
    if(row.name!==row.entity_id)node.append(E('p',row.name));
    if(row.disabled)node.append(E('p','In der HA-Registry deaktiviert.'));
+   if(row.reading_status)node.append(E('p',`HA-Regelzustand: ${inventoryReading(row.reading,row.reading_status)} · kein Laufbeleg`));
    if(row.area_id)node.append(E('p',`HA-Bereich: ${row.area_name||row.area_id}${row.area_inherited?' (über Gerät)':''}.`,'ps-muted'));
    for(const [tags,source] of [[row.entity_labels,'Direktes Entitätslabel · HA-Entitätsregistry'],[row.device_labels,'Direktes Gerätelabel · HA-Geräteregistry']]){
     for(const tag of tags)node.append(E('small',`${source}: ${tag.name} (${tag.label_id}) · ${graphLabelStates[tag.status]}.`));
@@ -232,6 +258,11 @@
      group.append(E('p','Für diese Zone fehlt die bestätigte Funktionsrolle der Automation. Das Objektlabel allein bindet keinen Lauf.','ps-muted'));
     }
     node.append(group);
+    if(productEvidence&&!snapshot&&!row.disabled&&zone.native_anchor_valid&&zone.area_labels.some(tag=>tag.status==='confirmed')&&
+      zone.physical_inventory.status==='current'&&['automation','script'].includes(row.object_type)&&
+      edges.some(edge=>['native_membership','area_location','device_label_inheritance'].includes(edge.kind))){
+     group.append(renderRuleRelationships(id,row.entity_id));
+    }
     const jump=B(title,()=>{origin=jump;back.hidden=false;panel.open=true;node.open=true;summary.focus();});
     const kinds=new Set(edges.map(edge=>edge.kind));
     const context=kinds.has('native_membership')?'Direkte Mitgliedschaft':kinds.has('unresolved_label_context')?'Objektlabel (Zonenbezug nicht bestätigt)':kinds.has('device_label_inheritance')?'Gerätelabel-Kontext':kinds.has('area_location')?'Bereichslage (keine Mitgliedschaft)':'Gespeicherter Bezug';
@@ -289,13 +320,55 @@
   if(Object.hasOwn(names,reading.state))return names[reading.state];
   return reading.unit?`${reading.state} ${reading.unit}`:reading.state;
  }
+ function inventoryReading(reading,status){
+  const labels={unknown:'Unbekannt',unavailable:'Nicht verfügbar',missing:'Keine Meldung',unsupported:'Zustand nicht unterstützt'};
+  return labels[status]||projectedState(reading)||'Nicht belegt';
+ }
+ function habitusLink(label,anchor,entity){
+  const url=new URL(location.href);url.searchParams.set('habitus_zone',anchor);
+  if(entity)url.searchParams.set('habitus_entity',entity);else url.searchParams.delete('habitus_entity');
+  url.hash='ps-cockpit';const link=E('a',label);link.href=url.href;return link;
+ }
+ function renderRuleRelationships(anchor,id){
+  const result=E('div');result.setAttribute('role','status');
+  const button=B('Regelbeziehungen lesen',async()=>{
+   if(ruleRead){result.textContent='Ein Regelabruf läuft bereits. Danach erneut versuchen.';return;}
+   const request=new AbortController();ruleRead=request;
+   button.setAttribute('aria-disabled','true');result.textContent='Regeldefinition wird gelesen …';
+   try {
+    const query=new URLSearchParams({zone:anchor,rule:id});
+    const report=await json(`api/v1/habitus-rule-graph?${query}`,{cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(32000)])});
+    if(request.signal.aborted||!result.isConnected)return;
+    if(report.status!=='current'||report.zone!==anchor||report.rule!==id||!Array.isArray(report.steps))throw Error('Ungültiger Beleg');
+    result.replaceChildren(E('p','Struktur einer HA-Regel · kein Nachweis einer Ausführung.'));
+    if(!report.steps.length)result.append(E('p','Keine Schritte in der gelesenen Definition belegt.'));
+    const steps=E('ol','','ps-habitus-edges'),sections={trigger:'Auslöser',condition:'Bedingung / Schutz',action:'Aktion'};
+    const roles={trigger:'Auslöser',condition:'Bedingung / Schutz',target:'Ziel',parameter:'Parameter'};
+    const resolutions={registered:'Registriert',missing:'Fehlt',unregistered:'Nicht registriert',identity_missing:'Identität offen',ambiguous:'Mehrdeutig',disabled:'Deaktiviert',unverified:'Nicht bestätigt',dynamic:'Dynamisch · nicht aufgelöst',unresolved:'Nicht aufgelöst',literal:'Fester Wert'};
+    const availability={available:'Aktiviert',unavailable:'Deaktiviert',unknown:'Aktivierung offen'};
+    for(const step of report.steps){
+     const item=E('li');item.append(E('strong',`${sections[step.section]} · ${step.path} · ${availability[step.availability]}`));
+     if(step.service)item.append(E('small',step.service));
+     const refs=E('ul');for(const ref of step.references){
+      refs.append(E('li',[roles[ref.role],ref.helper?'Helper':ref.kind,ref.id||ref.slot,resolutions[ref.resolution]||'Nicht aufgelöst',ref.form==='template_literal'?'Template-Verweis · nicht ausgewertet':null].filter(Boolean).join(' · ')));
+     }
+     if(refs.childElementCount)item.append(refs);steps.append(item);
+    }
+    if(steps.childElementCount)result.append(steps);
+    if(report.limitations?.length)result.append(E('p','Grenzen: '+report.limitations.join(', '),'ps-muted'));
+   } catch(error) {
+    if(!request.signal.aborted&&result.isConnected)result.textContent=error.status===404?'Regelzuordnung nicht bestätigt (404).':error.status===409?'Regel oder Zuordnung hat sich beim Lesen geändert (409).':'Regeldefinition nicht verfügbar. Kein aktueller Beleg.';
+   } finally {if(ruleRead===request)ruleRead=null;button.removeAttribute('aria-disabled');}
+  });
+  const host=E('div');host.append(button,result);return host;
+ }
  function renderPhysicalInventory({status,devices,entities},savedTargets){
   if(status!=='current')return E('p','HA-Inventar nicht vollständig anzeigbar: Größenlimit überschritten. Geräte- und Entitätenzahl bleiben offen.','ps-muted');
   const inventory=E('details','','ps-habitus-physical');
   inventory.append(E('summary',`HA-Inventar · ${devices.length} Geräte · ${entities.length} Entitäten`),
    E('p','Standort und beobachtete Labels sind keine bestätigte Mitgliedschaft und keine Funktionsrolle.','ps-muted'));
   const sources={ha_device_registry:'HA-Geräteregistry',ha_entity_registry:'HA-Entitätsregistry'};
-  const kinds={area_location:'Nur HA-Bereichslage',label_context:'Direktes Label, Zonenbezug nicht bestätigt',inherited_label_context:'Geerbtes Gerätelabel, Zonenbezug nicht bestätigt',native_membership:'Direkte HA-Zuordnung',unresolved_label_context:'Direktes Label, Registry-Identität offen'};
+  const kinds={area_location:'Nur HA-Bereichslage',label_context:'Direktes Label, Zonenbezug nicht bestätigt',inherited_label_context:'Geerbtes Gerätelabel, Zonenbezug nicht bestätigt',native_membership:'Direkte HA-Zuordnung',unresolved_label_context:'Direktes Label, Registry-Identität offen',device_part:'Geräteteil · keine eigene Zonenmitgliedschaft'};
   const render=()=>{
   if(!inventory.open)return;
   inventory.removeEventListener('toggle',render);
@@ -321,7 +394,8 @@
      if(entry.device_id){
       node.append(E('small',`Gerätebezug · HA-Entitätsregistry: ${entry.device_id}`));
       if(deviceNodes.has(entry.device_id)){
-       const go=graphDestination(node,'Zurück zum Gerät'),jump=B(`${type} · ${name}`,()=>go(jump));
+       const state=entry.device_part_reading_status?` · ${inventoryReading(entry.device_part_reading,entry.device_part_reading_status)}`:'';
+       const go=graphDestination(node,'Zurück zum Gerät'),jump=B(`${type} · ${name}${state}`,()=>go(jump));
        if(!byDevice.has(entry.device_id))byDevice.set(entry.device_id,[]);
        byDevice.get(entry.device_id).push(jump);
       }
@@ -330,6 +404,7 @@
      if(saved){const jump=B('Gespeicherten Bezug öffnen',()=>saved(jump));node.append(jump);}
     }
     if(entry.disabled)node.append(E('small','In der HA-Registry deaktiviert.'));
+    if(entry.device_part_reading_status)node.append(E('small',`Gemeldet am Geräteteil: ${inventoryReading(entry.device_part_reading,entry.device_part_reading_status)}`));
     for(const edge of entry.relations)node.append(E('small',`${kinds[edge.kind]} · ${sources[edge.source]}${edge.label_id?' · '+edge.label_id:''}`));
     if(entry.direct_labels.length)item.append(E('small',`Direkte Labels: ${entry.direct_labels.map(tag=>tag.name===tag.id?tag.id:`${tag.name} (${tag.id})`).join(', ')}`));
     list.append(item);
@@ -355,9 +430,27 @@
   const summary=E('summary',`${row.name} · ${state}`);
   if(productEvidence){const direct=nativeLinks.filter(link=>link.dataset.haMembership==='confirmed').length;
    if(direct)summary.append(E('small',` · ${direct} direkte HA-${direct===1?'Zuordnung':'Zuordnungen'}`,'ps-muted'));}
+  if(productEvidence&&nativeReadings){
+   summary.classList.add('ps-habitus-status-row');
+   const counts=E('span','','ps-habitus-coverage');counts.setAttribute('aria-label','Direkt zugeordnete Mitglieder');
+   for(const [key,label] of [['devices','Geräte'],['entities','Entitäten'],['automations','Automationen'],['scripts','Skripte']]){
+    const count=nativeConfirmed?row.member_coverage?.[key]:null;
+    const cell=E('span',`${label}: ${Number.isSafeInteger(count)?count:'Offen'}`);cell.dataset.coverage=key;counts.append(cell);
+   }
+   summary.append(counts);
+  }
   branch.append(summary,E('p',`${row.area_name||(row.area_id?`HA-Bereich ${row.area_id}`:'HA-Bereich nicht zugeordnet')} · ${row.anchor_id}`,'ps-muted'),E('p',reasons[row.reason]));
   const fromHA=productEvidence&&nativeReadings&&row.physical_inventory.status==='current';
   const directlyAssigned=fromHA?row.physical_inventory.entities.filter(entry=>entry.relations.some(edge=>edge.kind==='native_membership')):[];
+  if(fromHA&&nativeConfirmed){
+   const readings=E('span','','ps-habitus-coverage');
+   for(const [label,kind] of [['Temperatur','temperature'],['Feuchte','humidity'],['Helligkeit','illuminance'],['Leistung','power']]){
+    const sources=directlyAssigned.filter(entry=>entry.id.startsWith('sensor.')&&entry.reading?.device_class===kind);
+    const value=sources.length===1?inventoryReading(sources[0].reading,sources[0].reading_status):sources.length?'Mehrdeutig':'Keine belegte Quelle';
+    readings.append(E('span',`${label}: ${value}`));
+   }
+   summary.append(readings);
+  }
   if(fromHA){const overview=renderZoneOverview(directlyAssigned);if(overview)branch.insertBefore(overview,summary.nextSibling);}
   if(fromHA&&row.light_tile){
    const light=E('section');light.setAttribute('aria-label','Licht');light.append(E('h4','Licht'));
@@ -367,7 +460,7 @@
    if(directlyAssigned.some(entry=>entry.id.startsWith('light.')))light.append(E('p','Keine exakte Lichtzahl belegt.','ps-muted'));
    if(light.childElementCount>1)branch.append(light);
   }
-  const lightDependencies=fromHA&&nativeConfirmed&&window.PilotSuiteLightDependencies?.render(row);
+  const lightDependencies=productEvidence&&nativeReadings&&(row.light_configuration||fromHA&&nativeConfirmed)&&window.PilotSuiteLightDependencies?.render(row);
   if(lightDependencies)branch.append(lightDependencies);
   if(productEvidence&&window.PilotSuiteLearningEntry){
    const host=E('div');window.PilotSuiteLearningEntry.mount(host,row,inventory);
@@ -382,6 +475,7 @@
    const links=E('div','','ps-habitus-links');
    const scope=row.status==='bound'&&row.zone_id&&Number.isSafeInteger(row.revision)
     ? '?'+new URLSearchParams({zone_id:row.zone_id,zone_revision:String(row.revision)}) : '';
+   if(fromHA&&nativeConfirmed)links.append(habitusLink('Direktlink zur Zone',row.anchor_id));
    for(const [label,path] of [['Laufinspektor','laufinspektor'],['Styx','styx']]){
     const link=E('a',label,'ps-habitus-jump');link.href=path+scope;links.append(link);
    }
@@ -408,6 +502,8 @@
       const detail=E('details','','ps-habitus-object');
       detail.append(E('summary',`Entitätsdetail: ${entry.name}`),E('p',`Gemeldet: ${value||'Nicht belegt'}`),
        E('p',`Quelle: Home Assistant · Lesestand: ${formatTime(inventory.observed_at)} · Keine Live-Anzeige`,'ps-muted'));
+      if(entry.reading_status)detail.append(E('p',`Lesebefund: ${inventoryReading(entry.reading,entry.reading_status)} · direkte HA-Zuordnung`,'ps-muted'));
+      detail.append(habitusLink('Direktlink zur Entität',row.anchor_id,entry.id));
       attentionEntities.set(entry.id,attentionEntities.has(entry.id)?null:{detail,name:entry.name});
       li.append(detail);
      }
@@ -422,6 +518,8 @@
    const doc=B('Zur Zonendokumentation',()=>openGraphDocumentation(row,doc));links.append(doc);
    if(productEvidence&&fromHA&&nativeConfirmed&&Number.isSafeInteger(row.revision)){
     const edit=B('Lokale Zuordnungen prüfen und bearbeiten',()=>openGraphEditor(row,edit));links.append(edit);
+    // Keep the existing zone-specific configuration owner and move its actual controls.
+    placeNativeModules(branch,'zone',[['settings',links,'link']]);
    }
    if(chatPath)links.append(graphTimeline(row));
    else if(!productEvidence)links.append(E('small','Styx ist in diesem Profil nicht geöffnet.','ps-muted'));
@@ -440,7 +538,8 @@
     node.append(E('p','Kein Lauf- oder Beobachtungsbeleg aus der Bestandslesung.','ps-muted'));
     li.append(node);edges.append(li);
    }
-   branch.append(links,E('h5','Geräte, Rollen und zugeordnete Objekte'),edges);
+   if(!links.dataset.psNativeModule)branch.append(links);
+   branch.append(E('h5','Geräte, Rollen und zugeordnete Objekte'),edges);
   }
   // Reuse the registry-backed entries from the existing documentation. Move, do not copy.
   const documented=fromHA&&nativeConfirmed&&inventory.native_objects_status!=='limit_exceeded'
@@ -455,6 +554,8 @@
   const contextLinks=nativeLinks.filter(link=>!documented.includes(link));
   if(contextLinks.length){const links=E('ul','','ps-habitus-edges');links.append(...contextLinks);branch.append(E('h5',documented.length?'Weitere Objektbezüge':'Automationen, Szenen und Skripte'),links);}
   if(row.unconfirmed_saved_references)branch.append(E('p',`${row.unconfirmed_saved_references} gespeicherte Verweise nicht bestätigt.`,'ps-warning'));
+  const settings=branch.querySelector('[data-ps-native-module="settings"]');
+  if(settings)(branch.querySelector(':scope > [aria-label="Zonenübersicht"]')||summary).after(settings);
   return branch;
  }
  const setup=$('zone-setup');setup.querySelector('h2').textContent='Bereiche, Mitglieder und Tags';

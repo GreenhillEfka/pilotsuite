@@ -1,0 +1,25 @@
+      <div id="brain-view" hidden>
+        <div class="brain-camera" role="group" aria-label="Kamera bedienen">
+          <button class="secondary" type="button" data-camera="ArrowLeft" aria-label="Nach links drehen">←</button>
+          <button class="secondary" type="button" data-camera="ArrowRight" aria-label="Nach rechts drehen">→</button>
+          <button class="secondary" type="button" data-camera="ArrowUp" aria-label="Nach oben drehen">↑</button>
+          <button class="secondary" type="button" data-camera="ArrowDown" aria-label="Nach unten drehen">↓</button>
+          <button class="secondary" type="button" data-camera="+" aria-label="Heranzoomen">+</button>
+          <button class="secondary" type="button" data-camera="-" aria-label="Herauszoomen">−</button>
+          <button class="secondary" type="button" data-camera="reset">Ansicht zurücksetzen</button>
+        </div>
+        <p id="brain-camera-help">Zum Drehen ziehen oder das Szenenfeld fokussieren und die Pfeiltasten nutzen. Zoomen mit zwei Fingern, +/− oder dem Mausrad im fokussierten Feld.</p>
+        <div class="brain-figure" tabindex="0" role="group" aria-label="Räumliche Ansicht" aria-describedby="brain-camera-help">
+          <svg class="brain-drawing" aria-hidden="true" focusable="false">
+            <defs>
+              <radialGradient id="brain-sphere" cx="32%" cy="25%" r="72%">
+                <stop stop-color="#728fbf"/>
+                <stop offset=".52" stop-color="#36537f"/>
+                <stop offset="1" stop-color="#182946"/>
+              </radialGradient>
+            </defs>
+            <g class="brain-objects"></g>
+          </svg>
+          <div id="brain-map-regions" role="group" aria-label="Regionen in der räumlichen Ansicht"></div>
+        </div>
+      </div>

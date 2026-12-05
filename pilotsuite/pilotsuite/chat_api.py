@@ -272,6 +272,7 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
+        text = text.replace('      <!-- brain-camera -->\n', (web_dir/'brain-camera.html').read_text(encoding='utf-8'))
         if synthetic_incidents is not None and synthetic_incidents.windows(request):
             link = ('<p><a href="chat/soundcloud">SoundCloud-Diagnose öffnen</a></p>' if synthetic_incidents.soundcloud
                     else '<p><a href="chat/incidents">Ereigniskette mit Belegen erklären</a></p>')

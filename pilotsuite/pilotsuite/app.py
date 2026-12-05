@@ -169,7 +169,11 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.on_cleanup.append(_cleanup)
     app.router.add_get("/", _index, name="pilot-workspace")
     if resolved.canonical_build:
+        from .brain_galaxy_api import register_brain_galaxy
+        register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
+                              shared_assets=resolved.chat_enabled or lab_scoped_styx)
         from .learning_entry_api import register_learning_entry
+        app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
@@ -309,7 +313,10 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
 
     # A stop already owns the projection lock before requesting a fresh snapshot.
     profiles = await _saved_habitus_profiles(service) if projection_locked else None
-    status, data, _ = await _live_habitus_inventory(service, profiles=profiles)
+    status, data, _ = await _live_habitus_inventory(
+        service, profiles=profiles,
+        light_configuration=request.method == 'GET' and not projection_locked,
+    )
     if status != 'current':
         return unavailable(status, 200 if status == 'label_missing' else 503)
     assert data is not None  # The current status always carries a projection.
@@ -317,6 +324,7 @@ async def _habitus_inventory(request: web.Request, *, projection_locked: bool = 
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET:
         for zone in data['items']:
             zone.pop('light_dependencies', None)
+            zone.pop('light_configuration', None)
         response = web.json_response(data, headers=headers)
     if (response.content_length or 0) > LIVE_INVENTORY_RESPONSE_BUDGET and 'attention' in data:
         # An additive projection must never make the existing inventory unreadable.
@@ -345,7 +353,21 @@ async def _saved_habitus_profiles(service):
     return saved, organization
 
 
-async def _live_habitus_inventory(service, *, profiles=None):
+async def _brain_galaxy_inventory(request):
+    from .core.brain_galaxy import project_galaxy
+
+    service = request.app[SERVICE_KEY]
+    if service.settings.ha_lab_inventory_sha256:
+        return 'unavailable', None
+    status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+    if status != 'current' or inventory is None or basis is None:
+        return status, None
+    snapshot, _ = basis
+    data = project_galaxy(inventory, snapshot, inventory['observed_at'])
+    return data['source_status'], data
+
+
+async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=False, light_configuration=False):
     from datetime import UTC, datetime
     from aiohttp import ClientError
     from .core.habitus_inventory import ANCHOR_LABEL, project_inventory
@@ -398,12 +420,84 @@ async def _live_habitus_inventory(service, *, profiles=None):
         current_states={row['entity_id']: row for row in snapshot['states']} if service.settings.canonical_build else None,
         temperature_unit=units.get('temperature') if isinstance(units, dict) else None)
     settings = service.settings
+    reviewed = ()
     if settings.canonical_build and settings.light_dependency_sha256 and data['source_status'] == 'current':
         from .core.light_dependencies import load_light_dependencies, project_light_dependencies
         evidence = await asyncio.to_thread(load_light_dependencies, settings.data_dir, settings.light_dependency_sha256)
-        if evidence is not None:
+        if evidence is not None and evidence['schema'] == 'pilotsuite-light-dependencies-v2':
+            reviewed = evidence['branches']
+        elif evidence is not None:
             project_light_dependencies(data, snapshot, evidence)
-    return data['source_status'], data, (snapshot['labels'], catalog)
+    if settings.canonical_build and light_configuration and data['source_status'] == 'current':
+        from .core.zone_light_configuration import project_zone_light_configuration
+        await project_zone_light_configuration(data, snapshot, service.client.automation_config, reviewed)
+    return data['source_status'], data, (snapshot if include_snapshot else snapshot['labels'], catalog)
+
+
+async def _habitus_rule_graph(request: web.Request) -> web.Response:
+    from .core.brain_galaxy import galaxy_member
+    from .core.habitus_rule_graph import SCHEMA, project_rule, reference_identities, rule_scope
+    from .core.organization import ENTITY
+
+    query = request.query
+    headers = {'Cache-Control': 'no-store'}
+
+    def reject(status, code):
+        return web.json_response({'schema': SCHEMA, 'status': status, 'steps': []}, status=code, headers=headers)
+
+    keys = set(query)
+    scoped = keys == {'zone', 'rule', 'zone_key', 'member_key'}
+    if len(query) != len(keys) or (not scoped and keys != {'zone', 'rule'}):
+        return reject('invalid_scope', 400)
+    if scoped and any(len(query[k]) != 64 or set(query[k]) - set('0123456789abcdef')
+                      for k in ('zone_key', 'member_key')):
+        return reject('invalid_scope', 400)
+    anchor, rule = query['zone'], query['rule']
+    if (any(len(value) > 160 or not ENTITY.fullmatch(value) for value in (anchor, rule))
+            or not anchor.startswith('binary_sensor.') or not rule.startswith(('automation.', 'script.'))):
+        return reject('invalid_scope', 400)
+    service = request.app[SERVICE_KEY]
+    if service.settings.ha_lab_inventory_sha256:
+        return reject('live_source_required', 503)
+    try:
+        async with asyncio.timeout(30):
+            status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+            if status != 'current' or inventory is None or basis is None:
+                return reject(status, 503)
+            snapshot, catalog = basis
+            admitted = rule_scope(inventory, catalog, anchor, rule)
+            if admitted is None:
+                return reject('binding_unverified', 404)
+            key, relations, zone = admitted
+            member = None
+            if scoped:
+                member = galaxy_member(inventory, snapshot, anchor, query['zone_key'], query['member_key'])
+                if member is None or 'native_membership' not in relations:
+                    return reject('binding_unverified', 404)
+            if zone['physical_inventory']['status'] != 'current':
+                return reject('limit_exceeded', 503)
+            config = await (service.client.automation_config(rule) if rule.startswith('automation.')
+                            else service.client.script_config(rule))
+            projection = project_rule(config, rule, zone, relations, inventory, catalog, snapshot)
+            status, inventory_after, basis_after = await _live_habitus_inventory(service, include_snapshot=True)
+            if status != 'current' or inventory_after is None or basis_after is None:
+                return reject(status, 503)
+            snapshot_after, catalog_after = basis_after
+            after = rule_scope(inventory_after, catalog_after, anchor, rule)
+            if after is None or after[0] != key or after[2]['physical_inventory']['status'] != 'current':
+                return reject('binding_changed', 409)
+            if scoped and galaxy_member(inventory_after, snapshot_after, anchor, query['zone_key'], query['member_key']) != member:
+                return reject('binding_changed', 409)
+            if (reference_identities(projection, catalog) != reference_identities(projection, catalog_after)
+                    or project_rule(config, rule, after[2], after[1], inventory_after, catalog_after, snapshot_after) != projection):
+                return reject('references_changed', 409)
+    except (HomeAssistantError, TimeoutError):
+        return reject('configuration_unavailable', 503)
+    if scoped:
+        return web.json_response({'status': 'current', 'roles': sorted({ref['role']
+            for step in projection['steps'] for ref in step['references']
+            if ref.get('id') == member and ref['resolution'] == 'registered' and ref['form'] != 'template_literal'})}, headers=headers)
+    return web.json_response(projection, headers=headers)
 
 
 async def _entity_catalog(request: web.Request) -> web.Response:

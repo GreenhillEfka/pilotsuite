@@ -88,6 +88,23 @@ async def serve(directory, phase):
     app = create_app(settings)
     service = app[SERVICE_KEY]
     snapshot = deepcopy(SNAPSHOT)
+    if phase == 'galaxy':
+        snapshot['entities'].append({'entity_id':'sensor.group_lux', 'name':'Labor-Sammelsensor',
+                                     'platform':'group', 'unique_id':'group-lux', 'labels':['office_zone']})
+        snapshot['states'].append({'entity_id':'sensor.group_lux', 'state':'0', 'attributes':{
+            'device_class':'illuminance', 'unit_of_measurement':'lx',
+            'entity_id':['sensor.lux', 'sensor.foreign_private', 'sensor.lux']}})
+        for row in snapshot['entities']:
+            row['id'] = 'core-' + row['entity_id']
+        snapshot['devices'].append({'id':'bench', 'name':'Laborgerät', 'area_id':'store', 'labels':[]})
+        for row in snapshot['entities']:
+            if row['entity_id'] in {'sensor.lux', 'light.tagged', 'sensor.humidity', 'light.location_only', 'binary_sensor.office_anchor', 'sensor.group_lux'}:
+                row['device_id'] = 'bench'
+        for row in snapshot['states']:
+            if row['entity_id'] == 'sensor.lux':
+                row['last_reported'] = '2026-01-02T03:04:05+00:00'
+            if row['entity_id'] == 'light.tagged':
+                row['state'] = 'unknown'
     if phase == 'fraction':
         next(row for row in snapshot['states'] if row['entity_id'] == 'sensor.lux')['state'] = '0.0001'
     label = 'office_zone'
@@ -96,6 +113,29 @@ async def serve(directory, phase):
         snapshot['labels'].append({'label_id': label, 'name': 'Anderes Profil'})
         next(row for row in snapshot['entities'] if row['entity_id'] == 'binary_sensor.office_anchor')['labels'].append(label)
     service.client.snapshot = AsyncMock(side_effect=lambda **_: deepcopy(snapshot))
+    if phase == 'galaxy':
+        service.client.automation_config = AsyncMock(return_value={
+            'triggers':[{'trigger':'numeric_state','entity_id':'sensor.lux','below':10}],
+            'actions':[{'action':'light.turn_on','target':{'entity_id':['light.tagged','light.location_only']}}],
+        })
+    if phase == 'status-list':
+        snapshot['devices'].append({'id':'office_device', 'name':'Laborgerät', 'area_id':'office', 'labels':['office_zone']})
+        snapshot['entities'].extend([
+            {'entity_id':'sensor.device_part', 'name':'Geräteteil', 'device_id':'office_device', 'platform':'demo', 'unique_id':'part', 'labels':[]},
+            {'entity_id':'sensor.missing', 'name':'Fehlende Meldung', 'platform':'demo', 'unique_id':'missing', 'labels':['office_zone']},
+            {'entity_id':'sensor.unknown', 'name':'Unbekannter Messwert', 'platform':'demo', 'unique_id':'unknown', 'labels':['office_zone']},
+            {'entity_id':'script.office_demo', 'name':'Laborskript', 'platform':'script', 'unique_id':'script', 'labels':['office_zone']},
+        ])
+        snapshot['states'].extend([
+            {'entity_id':'sensor.device_part', 'state':'0', 'attributes':{'device_class':'power','unit_of_measurement':'W'}},
+            {'entity_id':'sensor.unknown', 'state':'unknown', 'attributes':{}},
+            {'entity_id':'script.office_demo', 'state':'off', 'attributes':{}},
+        ])
+        service.client.automation_config = AsyncMock(return_value={
+            'triggers':[{'trigger':'numeric_state','entity_id':'sensor.lux','below':'input_number.missing'}],
+            'actions':[{'action':'light.turn_on','target':{'entity_id':['light.tagged','{{ states.target }}']}}],
+        })
+        service.client.script_config = AsyncMock(return_value={'sequence':[{'action':'light.turn_off','target':{'entity_id':'light.tagged'}}]})
     app_runner, proxy = web.AppRunner(app), None
     await app_runner.setup()
     try:
@@ -135,7 +175,7 @@ async def serve(directory, phase):
             port = await start_site(proxy, '127.0.0.1')
             print(json.dumps({'workspace': f'http://127.0.0.1:{port}{PREFIX}/',
                               'root': f'http://127.0.0.1:{backend}/'}), flush=True)
-            if phase == 'attention':
+            if phase in ('attention','status-list','galaxy'):
                 from pilotsuite.ha.client import HomeAssistantError
                 before = {p.name:p.read_bytes() for p in data.glob('*.sqlite*')}
                 while line := await asyncio.to_thread(sys.stdin.readline):
@@ -144,6 +184,22 @@ async def serve(directory, phase):
                         service.client.snapshot.side_effect = HomeAssistantError('synthetic source loss')
                     elif command == 'online':
                         service.client.snapshot.side_effect = lambda **_: deepcopy(snapshot)
+                    elif command == 'rule-counts' and phase == 'status-list':
+                        print(json.dumps({'automation': service.client.automation_config.await_count,
+                                          'script': service.client.script_config.await_count}), flush=True)
+                        continue
+                    elif phase == 'galaxy' and command in ('rename', 'replace'):
+                        copy = deepcopy(snapshot)
+                        for row in copy['entities']:
+                            if row['entity_id'] == 'sensor.lux':
+                                if command == 'rename':
+                                    row['entity_id'] = 'sensor.lux_renamed'
+                                    next(state for state in copy['states'] if state['entity_id'] == 'sensor.group_lux')['attributes']['entity_id'] = ['sensor.lux_renamed']
+                                else:
+                                    row['id'] = 'core-replacement'
+                        if command == 'rename':
+                            next(row for row in copy['states'] if row['entity_id'] == 'sensor.lux')['entity_id'] = 'sensor.lux_renamed'
+                        service.client.snapshot.side_effect = lambda **_: deepcopy(copy)
                     else:
                         raise ValueError(command)
                     print(json.dumps({'applied': command}), flush=True)

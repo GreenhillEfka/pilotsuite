@@ -81,7 +81,8 @@ def _object_type(entity_id):
     return 'entity'
 
 
-def _native_inventory(catalog, areas, items, labels, identities, *, stock_zones=False):
+def _native_inventory(catalog, areas, items, labels, identities, *, states=None):
+    stock_zones = states is not None
     known = {row['label_id']: row for row in labels}
     area_tags = {aid: sorted(set(area.get('labels', ())) - {ANCHOR_LABEL}) for aid, area in areas.items()}
     # Charge multiplicity before constructing tag claims or copying labels per anchor.
@@ -222,6 +223,13 @@ def _native_inventory(catalog, areas, items, labels, identities, *, stock_zones=
         projected = {'entity_id': eid, 'name': row.get('name') or eid, 'object_type': kind,
                      'status': status, 'disabled': bool(row.get('disabled')), 'area_id': area_id,
                      'area_name': areas.get(area_id, {}).get('name'), 'area_inherited': inherited_area}
+        if stock_zones and status == 'member' and kind in ('automation', 'script'):
+            record = states.get(eid)
+            state = (record or {}).get('state')
+            reading = {'state': state} if state in ('on', 'off', 'unknown', 'unavailable') else {}
+            if reading:
+                reading['kind'] = 'automation_enabled' if kind == 'automation' else 'script_state'
+            projected.update(reading=reading, reading_status=_reading_status(record, reading))
         charge(dict(projected, entity_labels=[], device_labels=[], zone_links=[]))
         result.append(dict(projected, entity_labels=explicit, device_labels=inherited, zone_links=links))
     return result
@@ -247,6 +255,7 @@ def _attach_physical_inventory(items, catalog, devices, known_labels, *, states=
                     and anchors_by_label[label_id] == {item['anchor_id']})):
                 by_label[label_id].append(item['anchor_id'])
     inventories = {item['anchor_id']: item['physical_inventory'] for item in items}
+    device_memberships = defaultdict(set)
     confirmed = {item['anchor_id']: {tag['label_id'] for tag in item['area_labels']
                                     if tag['status'] == 'confirmed'} for item in items}
     # Stock covers non-anchor areas too; retain a hard aggregate byte bound.
@@ -314,11 +323,26 @@ def _attach_physical_inventory(items, catalog, devices, known_labels, *, states=
                 for anchor_id in by_label.get(label_id, ()):
                     add(anchor_id, {'kind': direct_kind(anchor_id, label_id) if kind == 'label_context' else kind,
                                     'source': registry, 'label_id': label_id})
+        if states is not None and device_id:
+            for anchor_id in sorted(device_memberships[device_id]):
+                add(anchor_id, {'kind': 'device_part', 'source': 'ha_entity_registry'})
         for anchor_id, edges in relations.items():
             projected: dict[str, object] = dict(common, relations=edges)
-            if states is not None and not is_device and any(e['kind'] == 'native_membership' for e in edges):
-                projected['reading'] = _current_reading(states.get(ident), temperature_unit)
-                remaining -= _physical_json_size(projected['reading']) + len('reading') + 4
+            member = any(e['kind'] == 'native_membership' for e in edges)
+            if states is not None and is_device and member and not common['disabled']:
+                device_memberships[ident].add(anchor_id)
+            if states is not None and not is_device:
+                key = _identity_key(row)
+                part = (any(e['kind'] == 'device_part' for e in edges) and key is not None
+                        and identities is not None and identities[key] == 1 and not common['disabled'])
+                if member or part:
+                    record = states.get(ident)
+                    reading = _current_reading(record, temperature_unit)
+                    field = 'reading' if member else 'device_part_reading'
+                    status = 'reading_status' if member else 'device_part_reading_status'
+                    extra = {field: reading, status: _reading_status(record, reading)}
+                    projected.update(extra)
+                    remaining -= _physical_json_size(extra) + 2
                 if remaining < 0:
                     raise _PhysicalInventoryLimit
             inventories[anchor_id]['devices' if is_device else 'entities'].append(projected)
@@ -328,6 +352,15 @@ def _attach_physical_inventory(items, catalog, devices, known_labels, *, states=
     for row in sorted(catalog, key=lambda row: row['entity_id']):
         if row.get('in_registry') and _object_type(row['entity_id']) not in NATIVE_TYPES:
             attach(row, is_device=False)
+
+
+def _reading_status(record, reading):
+    if record is None:
+        return 'missing'
+    state = reading.get('state')
+    if state in ('unknown', 'unavailable'):
+        return state
+    return 'reported' if reading else 'unsupported'
 
 
 def _current_reading(record, temperature_unit):
@@ -500,7 +533,7 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
     result.update(total=len(anchor_ids), counts=counts)
     try:
         result['native_objects'] = _native_inventory(catalog, areas, result['items'], labels, identities,
-                                                     stock_zones=current_states is not None)
+                                                     states=current_states)
     except _AreaLabelLimit:
         if current_states is not None:
             result['attention']['status'] = 'limit_exceeded'
@@ -517,6 +550,23 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
         for item in result['items']:
             item['physical_inventory'] = {'status': 'limit_exceeded', 'devices': [], 'entities': []}
     if current_states is not None:
+        # Count membership edges, not labels, registry context, or duplicate references.
+        rule_counts = Counter((edge['anchor_id'], row['object_type'])
+                              for row in result['native_objects']
+                              for edge in {link['anchor_id']: link for link in row['zone_links']
+                                           if link['kind'] == 'native_membership'}.values())
+        for item in result['items']:
+            physical = item['physical_inventory']
+            physical_ok = physical['status'] == 'current'
+            rules_ok = result.get('native_objects_status') != 'limit_exceeded'
+            coverage: dict[str, str | int | None] = {
+                'status': 'current' if physical_ok and rules_ok else 'limit_exceeded'}
+            for cls in ('devices', 'entities'):
+                coverage[cls] = (sum(any(edge['kind'] == 'native_membership' for edge in row['relations'])
+                                     for row in physical[cls]) if physical_ok else None)
+            for domain, cls in (('automation', 'automations'), ('script', 'scripts')):
+                coverage[cls] = rule_counts[item['anchor_id'], domain] if rules_ok else None
+            item['member_coverage'] = coverage
         for item in result['items']:
             if not item.get('covered_area_ids') or item['physical_inventory']['status'] != 'current':
                 continue
