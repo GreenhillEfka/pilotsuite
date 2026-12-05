@@ -1,4 +1,5 @@
 """Deterministic snapshot-age contracts; no household connection or data."""
+import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -95,6 +96,48 @@ class FreshnessIntegrationTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = runtime_fixture.ZonePresenceRuntimeTests.asyncTearDown
     tick = runtime_fixture.ZonePresenceRuntimeTests.tick
     prepare_publisher = runtime_fixture.ZonePresenceRuntimeTests.prepare_publisher
+
+    async def test_reconnect_keeps_recent_old_world_offline_until_resynced(self):
+        now = datetime.fromtimestamp(self.now, UTC)
+        eid = runtime_fixture.MOTION
+        snapshot = deepcopy(self.world)
+        registry = next(row for row in snapshot['entities'] if row['entity_id'] == eid)
+        registry['id'] = 'test-core-registry-motion'
+        before = runtime_fixture.state(eid, 'off', self.now, {'device_class': 'motion'})
+        snapshot['states'] = [row for row in snapshot['states'] if row['entity_id'] != eid] + [before]
+        began, release = asyncio.Event(), asyncio.Event()
+
+        async def receive_snapshot():
+            began.set()
+            await release.wait()
+            return snapshot
+
+        with patch('pilotsuite.service.datetime', wraps=datetime) as clock, \
+                patch.object(self.service.client, 'snapshot', side_effect=receive_snapshot):
+            clock.now.return_value = now
+            self.service._connected = True
+            self.service._last_refresh_at = (now - timedelta(seconds=1)).isoformat()
+            await self.service._on_connection(False)
+            task = asyncio.create_task(self.service._on_connection(True))
+            try:
+                await asyncio.wait_for(began.wait(), 2)
+                response = await self.http.get('/health/ready')
+                self.assertEqual(503, response.status, await response.text())
+                response = await self.http.get('/api/v1/status')
+                status = await response.json()
+                self.assertFalse(status['home_assistant']['event_stream_connected'])
+                self.assertFalse(status['ready'])
+            finally:
+                release.set()
+                await task
+            response = await self.http.get('/health/ready')
+            self.assertEqual(200, response.status, await response.text())
+            after = runtime_fixture.state(eid, 'on', self.now + 1, {'device_class': 'motion'})
+            await self.service._on_state_change({'entity_id': eid, 'old_state': before, 'new_state': after})
+            scope = await self.service.world.scope((), (eid,))
+            row = next(row for row in scope['entities'] if row['entity_id'] == eid)
+            self.assertEqual('test-core-registry-motion', row['registry']['id'])
+            self.assertEqual('on', row['state']['state'])
 
     async def test_zone_evaluation_view_and_publisher_do_not_depend_on_shadow_method(self):
         with patch.object(self.service, '_shadow_fresh', side_effect=AssertionError('Legacy shadow dependency')):
