@@ -5,6 +5,7 @@
   const markers = $('brain-map-regions'), view = $('brain-view'), reload = $('brain-reload');
   const up = $('brain-up'), scopeLabel = $('brain-map-scope'), overview = $('galaxy-title');
   const element = (tag, text) => Object.assign(document.createElement(tag), {textContent:text});
+  const visibleName = value => value.trim().replace(/\s+/g, ' ');
   const route = keys => '#habitus' + (keys.length ? '/' + keys.join('/') : '');
   const keyPattern = /^[a-f0-9]{64}$/;
   let data, scene, pending = false, generation = 0, mapKey;
@@ -14,7 +15,7 @@
   function links(parent, items, path, active) {
     const list = element('ul', '');
     for (const item of items) {
-      const li = element('li', ''), link = element('a', item.name);
+      const li = element('li', ''), link = element('a', item.label ?? item.name);
       link.href = route(item.path || [...path,item.key]);
       if (item === active) link.setAttribute('aria-current','location');
       li.append(link); list.append(li);
@@ -26,16 +27,58 @@
     scopeLabel.textContent = scope?.name || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
     markers.replaceChildren(...items.map(item => {
-      const btn = element('button', item.name);
+      const label = item.label ?? item.name;
+      const btn = element('button', item.context ? '' : label);
       btn.className = 'secondary brain-region';
+      if (item.context) {
+        btn.classList.add('brain-region-context');
+        const name = element('span', `${item.name} · `);
+        const context = element('span', item.markerContext ?? item.context);
+        btn.append(name, context);
+      }
       btn.type = 'button';
-      btn.setAttribute('aria-label', `${kind} ${item.name}`);
-      btn.title = item.name;
+      btn.setAttribute('aria-label', `${kind} ${label}`);
+      btn.title = label;
       btn.addEventListener('click', () => { window.location.hash = route(item.path); });
       return btn;
     }));
     scene?.setScope(scope?.letter, key !== mapKey);
     mapKey = key;
+  }
+
+  function labelZoneMembers(members) {
+    const groups = new Map();
+    for (const member of members) {
+      const key = visibleName(member.name);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(member);
+    }
+    const assigned = new Set([...groups].filter(([, group]) => group.length === 1).map(([name]) => name));
+    // Reserve untouched names first; a generated label must not steal one.
+    for (const [, group] of [...groups].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      if (group.length < 2) continue;
+      const contexts = new Map();
+      for (const {deviceName} of group) contexts.set(deviceName, (contexts.get(deviceName) ?? 0) + 1);
+      const ids = new Set(group.map(member => member.entity_id));
+      for (const member of [...group].sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) {
+        const {deviceName, entity_id} = member;
+        const candidate = deviceName && contexts.get(deviceName) === 1 && !ids.has(deviceName) ? deviceName : entity_id;
+        const base = visibleName(member.name);
+        let context = candidate;
+        if (assigned.has(`${base} · ${context}`)) context = entity_id;
+        for (let n = 2; assigned.has(`${base} · ${context}`); n++) context = `${entity_id} (${n})`;
+        member.context = context;
+        member.label = `${member.name} · ${context}`;
+        assigned.add(`${base} · ${context}`);
+      }
+      // Use the differing suffix when named devices share a long prefix.
+      const words = group.map(item => item.context.split(' '));
+      let common = 0;
+      while (words.every(parts => parts.length > common + 1 && parts[common] === words[0][common])) common++;
+      if (common) {
+        group.forEach((item, index) => { item.markerContext = words[index].slice(common).join(' '); });
+      }
+    }
   }
 
   const states = {on:'Ein', off:'Aus', unknown:'Unbekannt', unavailable:'Nicht verfügbar', playing:'Wiedergabe', paused:'Pausiert'};
@@ -110,8 +153,13 @@
     }
     if (zone) {
       // Device segments stay in stable bookmarks; a device is not a required zoom level.
-      const members = (device && !entity ? [device] : zone.devices).flatMap(parent => parent.entities.map(member =>
-        ({...member, path:[zone.key,parent.key,member.key]})));
+      const members = (device && !entity ? [device] : zone.devices).flatMap(parent => {
+        const name = visibleName(parent.name);
+        // A confirmed assignment without a registry name still has only a placeholder.
+        const deviceName = parent.confirmed_device && name !== 'Unbenanntes HA-Gerät' ? name : '';
+        return parent.entities.map(member => ({...member, deviceName, path:[zone.key,parent.key,member.key]}));
+      });
+      if (!device) labelZoneMembers(members);
       draw(entity ? [] : members, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
         device ? {name:`Gerät · ${device.name}`,letter:'G'} : {name:`Habituszone · ${zone.name}`,letter:'Z'},
         'Entität', hash);

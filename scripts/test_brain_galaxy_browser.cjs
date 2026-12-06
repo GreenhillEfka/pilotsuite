@@ -25,6 +25,7 @@ async function main() {
     const {root,workspace} = await next();
     browser = await chromium.launch();
     for (const [mode, base] of [['root',root],['Ingress',workspace]]) for (const [screen, opts] of [['desktop',{viewport:{width:1440,height:960}}],['mobile',devices['iPhone 13']]]) {
+      if (process.env.PILOTSUITE_GALAXY_SCREEN && process.env.PILOTSUITE_GALAXY_SCREEN !== screen) continue;
       await command('online');
       const page = await browser.newPage({...opts, serviceWorkers:'block'});
       page.setDefaultTimeout(2800);
@@ -65,6 +66,72 @@ async function main() {
         await heading('Laborsensor 13').waitFor();
         await text('13 lx').waitFor();
         await link('Zur Zone').press('Enter');
+        const zone13 = zones.find(zone => zone.name === 'Laborzone 13');
+        const list = page.locator('#brain-zones');
+        const marker = label => map.getByRole('button',{name:`Entität ${label}`,exact:true});
+        const choice = label => list.getByRole('link',{name:label,exact:true});
+        await marker('Laborsensor 13').waitFor();
+        assert.equal(await marker('Laborsensor 13').textContent(),'Laborsensor 13');
+        assert.equal(await choice('Laborsensor 13').textContent(),'Laborsensor 13');
+        if (screen === 'mobile') {
+          for (const direction of ['Nord', 'Süd']) {
+            const name = `Durchschnittliche Temperatur im Technikraum · Zigbee Klimasensor Gebäude ${direction}`;
+            const node = marker(name);
+            const visible = await node.evaluate((button, word) => {
+              const walk = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) {
+                const text = walk.currentNode;
+                const start = text.data.lastIndexOf(word);
+                if (start < 0) continue;
+                const range = document.createRange(); range.setStart(text, start); range.setEnd(text, start + word.length);
+                const r = range.getBoundingClientRect(), b = button.getBoundingClientRect();
+                return r.width > 0 && r.left >= b.left && r.right <= b.right && r.top >= b.top && r.bottom <= b.bottom;
+              }
+              return false;
+            }, direction);
+            assert.ok(visible, `mobile: render ${direction} inside the marker`);
+          }
+        }
+        assert.deepEqual([await marker('Temperatur · Nord').count(), await choice('Temperatur · Nord').count()], [1,1],
+          'generated labels must not collide with literal names');
+        for (const [label, id, name, value] of [
+          ['Temperatur · sensor.temp_n','sensor.temp_n','Temperatur','21 °C'],
+          ['Temperatur · Süd','sensor.temp_s','Temperatur','22 °C'],
+          ['Feuchte · sensor.rh_a','sensor.rh_a','Feuchte','41 %'],
+          ['Feuchte · sensor.rh_b','sensor.rh_b','Feuchte','42 %'],
+          ['Leistung · sensor.power_a','sensor.power_a','Leistung','51 W'],
+          ['Leistung · sensor.power_b','sensor.power_b','Leistung','52 W'],
+        ]) {
+          const device = zone13.devices.find(d => d.entities.some(e => e.entity_id === id));
+          const entity = device.entities.find(e => e.entity_id === id);
+          const href = `#habitus/${zone13.key}/${device.key}/${entity.key}`;
+          const button = marker(label), entry = choice(label);
+          assert.deepEqual([await button.count(), await entry.count()],[1,1],
+            `${screen}: accessible map marker and list link for ${label}`);
+          assert.equal(await button.textContent(),label);
+          assert.equal(await entry.innerText(),label);
+          const [contentHeight, markerHeight] = await button.evaluate(e => [e.scrollHeight, e.clientHeight]);
+          assert.ok(contentHeight <= markerHeight,`${screen}: unclipped marker ${label} (${contentHeight} > ${markerHeight})`);
+          assert.equal(await entry.getAttribute('href'),href);
+          const checkTarget = async () => {
+            const card = page.locator('#brain-detail > section');
+            await card.getByText(id,{exact:true}).waitFor();
+            await card.getByText(value,{exact:true}).waitFor();
+            assert.equal(new URL(page.url()).hash,href);
+            const active = await card.getByRole('heading',{name,exact:true}).evaluate(e => e === document.activeElement);
+            assert.equal(active,true,`focus on ${id}'s card heading`);
+            await link('Zur Zone').press('Enter');
+            await page.waitForFunction(() => document.activeElement?.id === 'brain-map-scope');
+          };
+          await (screen === 'mobile' ? button.tap() : button.click());
+          await checkTarget();
+          for (let tabs = 0; tabs < 40 && !await entry.evaluate(e => e === document.activeElement); tabs++) {
+            await page.keyboard.press('Tab');
+          }
+          assert.equal(await entry.evaluate(e => e === document.activeElement),true,`Tab reaches ${label}`);
+          await page.keyboard.press('Enter');
+          await checkTarget();
+        }
         await link('Zur Galaxie').press('Enter');
         await text('PilotSuite · Habituszonen').waitFor();
         await activate(map.getByRole('button',{name:'Region Laborbüro',exact:true}));
