@@ -152,8 +152,15 @@ async function main() {
         await heading('Laborbüro').waitFor();
         await link('Laborgerät').press('Enter');
         await heading('Laborgerät').waitFor();
-        assert.equal(await link('Nur im Bereich').count(),0);
-        assert.equal(await link('Deaktivierte Leuchte').count(),0);
+        const deviceDetail=page.getByRole('region',{name:'Gerätedetail'});
+        await deviceDetail.getByText('Quelle: HA-Geräteregistry · Zustände werden pro Entität angezeigt.',{exact:true}).waitFor();
+        await deviceDetail.getByText('Bestätigte Entitäten dieses Geräts in der Zone',{exact:true}).waitFor();
+        assert.equal(await deviceDetail.getByRole('link',{name:'Nur im Bereich',exact:true}).count(),0);
+        assert.equal(await deviceDetail.getByRole('link',{name:'Deaktivierte Leuchte',exact:true}).count(),0);
+        await deviceDetail.getByRole('link',{name:'Laborhelligkeit',exact:true}).press('Enter');
+        await heading('Laborhelligkeit').waitFor();
+        await link('Zum Gerät').press('Enter');
+        await deviceDetail.getByRole('heading',{name:'Laborgerät',exact:true}).waitFor();
         for (const [entity, state] of [['Laborbüro','Aus'],['Laborfeuchte','Nicht verfügbar'],['Direkt markierte Leuchte','Unbekannt'],['Laborhelligkeit','0 lx']]) {
           if (entity === 'Laborbüro') {
             const member = page.locator('#brain-detail').getByRole('link',{name:entity,exact:true});
