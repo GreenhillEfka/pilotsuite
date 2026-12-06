@@ -831,6 +831,23 @@ async def passive_day(source, archive, zone_id, revision):
         # An unreadable frame is a source failure, not a successfully observed
         # run with a missing report. Do not publish the fast subset or its count.
         return {'status': 'source_interrupted'}
+    # Use only independently verified cases from this same bounded read. A
+    # shared view is stricter than a matching entity name: it pins the scope,
+    # signal, rule revision, target and relative observation window.
+    samples = list(zip(selected, findings, strict=True))
+    for ((view, run), finding) in samples:
+        if finding['status'] != 'deviation':
+            continue
+        refs = set(finding['source_refs'].values())
+        finding['counterexample'] = {'status': 'not_observed'}
+        for (other_view, other_run), other in reversed(samples):
+            if (other_view != view or other_run.run_id == run.run_id or other['status'] != 'matched'
+                    or other['expected'] != finding['expected']
+                    or not refs.isdisjoint(other['source_refs'].values())):
+                continue
+            finding['counterexample'] = {'status': 'matched', 'selected_at': other['selected_at'],
+                                         'reported_at': other['reported_at'], 'source_refs': other['source_refs']}
+            break
     counts = Counter(f['status'] for f in findings)
     return {'status': 'sampled', 'day_utc': day.isoformat(), 'cases': findings,
             'coverage': {'catalogued': len(findings), 'assessable': counts['matched'] + counts['deviation'],

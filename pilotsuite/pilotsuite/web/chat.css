@@ -56,6 +56,10 @@
   border-radius:.45rem; line-height:1.15; font-size:.78rem; min-height:44px;
   overflow:hidden; overflow-wrap:anywhere; padding:.15rem; background:#172944d9;
 }
+.brain-galaxy .brain-region-context { padding-block:0; }
+.brain-galaxy .brain-region-context > span {
+  display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
 .brain-galaxy .brain-structure { stroke:#98badf; stroke-width:1.5; }
 .brain-zone { fill:url(#brain-sphere); stroke:#86aad7; stroke-width:1.5; }
 .brain-zone.is-selected { stroke:#72e6bf; stroke-width:4; }
