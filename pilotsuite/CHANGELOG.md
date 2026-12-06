@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.111] - 2026-12-07
+
+- 3D Brain: Gerätedetails zeigen die in der Zone bestätigten Entitäten eines Geräts mit Quellenhinweis. Aus einem Entitätsdetail führt der Link „Zum Gerät“ zurück; die direkte Zonennavigation bleibt erhalten. Keine neuen Schaltaktionen.
+
 ## [0.1.0-alpha.110] - 2026-12-06
 
 - 3D Brain: Gleichnamige Entitäten einer Habituszone werden durch Gerätename oder Entitäts-ID unterschieden. Bestehende Ziele und Registry-Zuordnungen bleiben unverändert.

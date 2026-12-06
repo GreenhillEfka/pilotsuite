@@ -150,6 +150,11 @@
       const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zur Galaxie');
       back.href = route(zone && (device || keys.length > 1) ? [zone.key] : []);
       up.append(back);
+      if (entity && device.confirmed_device) {
+        const deviceBack = element('a','Zum Gerät');
+        deviceBack.href = route([zone.key,device.key]);
+        up.append(deviceBack);
+      }
     }
     if (zone) {
       // Device segments stay in stable bookmarks; a device is not a required zoom level.
@@ -178,8 +183,17 @@
       if (zone.devices.length) links(detail, zone.devices, [zone.key], device);
       else detail.append(element('p','Keine direkt bestätigten Entitäten für diese Zone.'));
       if (device) {
-        heading(device.name);
-        links(detail, device.entities, [zone.key,device.key], entity);
+        const section = element('section','');
+        section.setAttribute('aria-label', device.confirmed_device ? 'Gerätedetail' : 'Entitäten ohne bestätigtes Gerät');
+        const deviceHeading = element('h3',device.name);
+        deviceHeading.tabIndex = -1;
+        section.append(deviceHeading);
+        target = deviceHeading;
+        if (device.confirmed_device) section.append(
+          element('p','Quelle: HA-Geräteregistry · Zustände werden pro Entität angezeigt.'),
+          element('h4','Bestätigte Entitäten dieses Geräts in der Zone'));
+        links(section, device.entities, [zone.key,device.key], entity);
+        detail.append(section);
         if (entity) target = entityCard(entity, device, zone);
       }
     }
@@ -191,7 +205,7 @@
     } else {
       status.textContent = `${zones.length} bestätigte Habituszonen.` + (data.unverified_zone_count ?
         ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
-      if (focus) (entity ? target : zone ? scopeLabel : overview).focus();
+      if (focus) (device ? target : zone ? scopeLabel : overview).focus();
     }
   }
 
