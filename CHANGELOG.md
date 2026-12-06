@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.110] - 2026-12-06
+
+- 3D Brain: Gleichnamige Entitäten einer Habituszone werden durch Gerätename oder Entitäts-ID unterschieden. Bestehende Ziele und Registry-Zuordnungen bleiben unverändert.
+- Alltagsbrief: Zu einer belegten Abweichung kann ein separat belegter Gegenfall aus derselben Stichprobe angezeigt werden. Ohne belegten Gegenfall bleibt das Ergebnis ausdrücklich offen. Keine neuen Live-Quellen oder Schaltaktionen.
+
 ## [0.1.0-alpha.109] - 2026-12-05
 
 - Habitus: Native Einzelzonen lassen sich direkt aus der Statusliste öffnen. Zugeordnete Geräte und Entitäten sind auch ohne lokales Zonenprofil sichtbar.
