@@ -45,7 +45,43 @@ async function exercise(directory, phase) {
       try {
         await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
-        if(phase === 'status-list') {
+        if(process.argv.includes('--counterexample')) {
+          const card=page.locator('#ps-zone-grid article').filter({has:page.getByRole('heading',{name:'Manuelles Laborprofil',exact:true})});
+          const open=card.getByRole('button',{name:'Zone öffnen',exact:true});
+          const id=await open.getAttribute('data-ps-zone');
+          await open.press('Enter');
+          const brief=page.getByRole('region',{name:'Alltagsbrief'});
+          const read=brief.getByRole('button',{name:'Alltagsbrief lesen',exact:true});
+          const routeUrl=new URL(`api/v1/zones/${id}/daily-brief`,base).href;
+          const stamp='2026-11-20T10:05:04Z';
+          const refs={trigger:'test-trigger',trace:'test-trace',expectation:'test-soll',report:'test-meldung'};
+          const otherRefs={trigger:'anderer-ausloeser',trace:'andere-regelspur',expectation:'anderes-soll',report:'andere-meldung'};
+          const common={target:'light.tagged',expected:'off',selected_at:stamp,reported_at:stamp,source_refs:refs};
+          let scenario='matched';
+          await page.route(routeUrl,async route=>{
+            const response=await route.fetch();
+            if(!response.ok())return route.fulfill({response});
+            const data=await response.json();
+            const counterexample=scenario==='matched'?{status:'matched',reported_at:stamp,source_refs:otherRefs}:{status:'not_observed'};
+            data.passive=scenario==='interrupted'?{status:'source_interrupted'}:{status:'sampled',day_utc:'2026-11-20',
+              coverage:{catalogued:2,assessable:2,deviations:1},cases:[{...common,status:'deviation',reported:'on',counterexample},
+                {...common,status:'matched',reported:'off',source_refs:otherRefs}]};
+            await route.fulfill({response,json:data});
+          });
+          await read.press('Enter');
+          await brief.getByText('Abweichung belegt',{exact:true}).waitFor();
+          await brief.getByText(/^Gegenbeleg im selben Belegfenster:/).waitFor();
+          await brief.getByText('Quellen zum Gegenbeleg: Auslöser anderer-ausloeser · Regelspur andere-regelspur · Soll anderes-soll · Meldung andere-meldung.',{exact:true}).waitFor();
+          await brief.getByText('Meldung stimmt mit Soll überein',{exact:true}).waitFor();
+          scenario='not_observed';await read.press('Enter');
+          await brief.getByText('Kein Gegenbeleg in dieser Stichprobe.',{exact:true}).waitFor();
+          assert.equal(await brief.getByText(/^Gegenbeleg im selben Belegfenster:/).count(),0);
+          scenario='interrupted';await read.press('Enter');
+          await brief.getByText(/Belegquelle beim Lesen unterbrochen/).waitFor();
+          assert.equal(await brief.getByText(/Abweichung belegt|Gegenbeleg/).count(),0);
+          assert.deepEqual(errors,[]);
+          console.log(`counterexample / ${base===root?'Root':'Ingress'} / ${label}: passage, missing sample and withdrawal`);
+        } else if(phase === 'status-list') {
           const title=page.getByRole('heading',{name:'Statusliste · Alle Zonen'});
           await title.waitFor();
           const hint=page.getByRole('heading',{name:'Was braucht Aufmerksamkeit?'});

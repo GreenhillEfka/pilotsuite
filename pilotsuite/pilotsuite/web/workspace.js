@@ -1169,7 +1169,7 @@
   const state=value=>value==='on'?'an':'aus';
   for(const item of passive.cases){
    const row=E('li');
-   const title=item.status==='deviation'?'Abweichung belegt':item.status==='matched'?'Gegenfall: Meldung stimmt mit Soll überein':
+   const title=item.status==='deviation'?'Abweichung belegt':item.status==='matched'?'Meldung stimmt mit Soll überein':
     ({report_open:'Rückmeldung fehlt oder ist nicht eindeutig',report_stale:'Rückmeldung liegt außerhalb des Prüffensters',
       manual_priority:'Handvorrang – nicht beurteilbar',trace_open:'Regelspur fehlt oder ist nicht eindeutig',
       expectation_open:'Sollwert nicht eindeutig belegt',window_pending:'Prüffenster noch offen'})[item.reason]||'Quelle nicht prüfbar';
@@ -1180,6 +1180,14 @@
    }else{
     row.append(E('p',`Laufzeit: ${time(item.selected_at)} · kein Urteil zum Soll/Ist-Vergleich.`, 'ps-muted'));
     if(item.available_refs?.length)row.append(E('p',`Vorhandene Quellen: ${item.available_refs.join(' · ')}.`, 'ps-muted'));
+   }
+   if(item.status==='deviation'){
+    const counter=item.counterexample, refs=counter?.source_refs;
+    if(counter?.status==='matched'&&Number.isFinite(Date.parse(counter.reported_at))&&
+       ['trigger','trace','expectation','report'].every(key=>typeof refs?.[key]==='string'&&refs[key])){
+     row.append(E('p',`Gegenbeleg im selben Belegfenster: Die Meldung eines anderen Laufs stimmt mit dem Soll überein · ${time(counter.reported_at)}.`),
+      E('p',`Quellen zum Gegenbeleg: Auslöser ${refs.trigger} · Regelspur ${refs.trace} · Soll ${refs.expectation} · Meldung ${refs.report}.`,'ps-muted'));
+    }else if(counter?.status==='not_observed')row.append(E('p','Kein Gegenbeleg in dieser Stichprobe.','ps-muted'));
    }
    if(item.status==='deviation'&&typeof item.draft_pin==='string'&&/^[0-9a-f]{64}$/.test(item.draft_pin)){
     const choose=B('Als Beobachtungsentwurf prüfen',()=>selectCase(item,choose));

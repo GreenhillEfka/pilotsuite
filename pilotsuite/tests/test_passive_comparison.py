@@ -202,6 +202,53 @@ class PassiveComparisonTests(unittest.IsolatedAsyncioTestCase):
         for key in ('run_id', 'event_ref', 'passive_comparison'):
             self.assertNotIn(key, stale)
 
+    async def test_daily_deviation_links_only_an_independent_matching_case(self):
+        self.source.view = replace(self.source.view, as_of='2026-11-20T10:05:06Z')
+        self.source.reported = 'on'
+        counterpart = 'run-other'
+        case_mode = 'matched'
+
+        def edit(rows):
+            adjusted = []
+            for row in rows:
+                if row.run_id == counterpart:
+                    if row.kind == 'device_report':
+                        value = 'off' if case_mode == 'matched' else 'on'
+                        row = replace(row, data={**row.data, 'value': value})
+                    if row.kind == 'expected_device_report' and case_mode == 'different_expectation':
+                        row = replace(row, data={**row.data, 'value': 'on'})
+                    if row.kind == 'trace' and case_mode == 'missing_trace':
+                        continue
+                adjusted.append(row)
+            return adjusted
+
+        self.source.edit = edit
+        path = f'/api/v1/zones/{self.source.zone}/daily-brief'
+
+        async def sample():
+            response = await self.client.get(path)
+            self.assertEqual(200, response.status, await response.text())
+            return (await response.json())['passive']
+
+        result = await sample()
+        deviation, matched = result['cases']
+        self.assertEqual(('deviation', 'matched'), (deviation['status'], matched['status']))
+        self.assertEqual({'status': 'matched', 'selected_at': support.LATER,
+                          'reported_at': REPORT, 'source_refs': {
+                              'trigger': 'motion-other', 'trace': 'trace-run-other',
+                              'expectation': 'expected-run-other', 'report': 'reported-run-other'},
+                          }, deviation.get('counterexample'))
+        self.assertNotIn('counterexample', matched)
+        pin = deviation['draft_pin']
+        for case_mode, expected_status in (('different_expectation', 'matched'), ('missing_trace', 'not_checked')):
+            with self.subTest(case_mode=case_mode):
+                deviation, other = (await sample())['cases']
+                self.assertEqual(expected_status, other['status'])
+                self.assertEqual({'status': 'not_observed'}, deviation.get('counterexample'))
+                self.assertEqual(pin, deviation['draft_pin'])
+        for name in ('organization_set_name', 'call_bounded_service', 'helper_create_timer', 'helper_delete_timer'):
+            getattr(self.service.client, name).assert_not_awaited()
+
     async def test_daily_window_timeout_does_not_publish_already_read_run(self):
         completed = []
         read = self.source.read
