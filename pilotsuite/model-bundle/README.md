@@ -30,7 +30,8 @@ bash scripts/check_styx_app_start.sh pilotsuite:styx-check
 
 This is the same context and Dockerfile the Supervisor builds for the existing
 App. The check starts the built image with neither network nor model mounts and
-checks App health and Ollama's inventory, not generated answers. After updating
+checks App health, Ollama's inventory, and the packaged manifests and blob
+hashes against the source. It does not check generated answers. After updating
 the existing App, verify the installed version and open **Mit Styx chatten** via
 normal authenticated Ingress: both model options, German recommendations, and a
 real answer to a synthetic question such as `Was ist 2+2? Antworte nur mit einer

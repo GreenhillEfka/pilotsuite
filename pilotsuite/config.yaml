@@ -1,5 +1,5 @@
 name: PilotSuite
-version: 0.1.0-alpha.111
+version: 0.1.0-alpha.112
 slug: pilotsuite
 description: Habituszonen, Licht- und Audiokontext sowie nachvollziehbare Belege für Home Assistant.
 url: https://github.com/GreenhillEfka/pilotsuite
@@ -21,6 +21,9 @@ panel_title: PilotSuite
 panel_admin: true
 watchdog: http://[HOST]:[PORT:8099]/health
 backup: cold
+backup_exclude:
+  - styx-provider-secrets
+  - styx-provider-secrets/*
 tmpfs: true
 apparmor: true
 options:
@@ -53,3 +56,4 @@ schema:
   styx_assist_hermes_url: str?
   styx_assist_hermes_key: password?
   styx_litellm_key: password?
+  styx_litellm_shared_peer: str?

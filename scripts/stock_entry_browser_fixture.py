@@ -68,6 +68,7 @@ for entity, name, value, attrs in (
     ('sensor.power', 'Laborleistung', '0', {'device_class':'power','unit_of_measurement':'W'}),
     ('sensor.lux', 'Laborhelligkeit', '0', {'device_class':'illuminance','unit_of_measurement':'lx'}),
     ('sensor.energy', 'Laborenergie', '112', {'device_class':'energy','unit_of_measurement':'kWh'}),
+    ('input_number.read_only_limit', 'Laborgrenzwert', '0', {'unit_of_measurement':'lx'}),
     ('climate.office', 'Laborheizung', 'heat', {'temperature':20,'current_temperature':19,'temperature_unit':'°C'}),
     ('media_player.office', 'Laborplayer', 'paused', {}),
 ):

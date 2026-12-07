@@ -1,9 +1,28 @@
 .house-chat { background: var(--bg); }
 .house-chat .topbar, .house-chat main { width: min(795px, calc(100% - 2rem)); }
 .house-chat .topbar { min-height: 72px; gap: 1rem; }
+.house-chat[data-chat-product] .topbar { flex-wrap: wrap; overflow-wrap: anywhere; }
 .chat-panel { display: grid; gap: .75rem; }
 .chat-head, .chat-compose { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; }
 .chat-head h2 { margin-bottom: 0; }
+.chat-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.chat-actions > a, .styx-settings > a { display: inline-flex; align-items: center; min-height: 44px; }
+.styx-settings h2 { margin-top: .5rem; }
+.styx-settings h3 { margin-bottom: .35rem; }
+.styx-settings ul { padding-inline-start: 1.4rem; }
+.styx-settings fieldset { margin: 0 0 .75rem; }
+.styx-settings fieldset .selection-tools { margin-block: .35rem; }
+.styx-settings .selection-tools label { min-width: 0; }
+.styx-settings button { max-width: 100%; white-space: normal; }
+.styx-settings :is(a, button, input, select, h2):focus-visible,
+.chat-panel :is(a, button, input, h2):focus-visible { outline: 2px solid #a8eafa; outline-offset: 2px; }
+.styx-connections { border-top: 1px solid var(--line); margin-block-start: 1rem; padding-block-start: .7rem; overflow-wrap: anywhere; }
+.styx-connections h4 { margin: .85rem 0 .35rem; }
+.styx-connections input { display: block; width: 100%; min-width: 0; min-height: 44px; margin: .25rem 0 .6rem;
+  border: 1px solid var(--line); border-radius: .5rem; padding: .5rem; background: var(--bg); color: var(--text); font: inherit; }
+.styx-connection-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+#styx-openai-connect { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%;
+  border: 1px solid var(--line); border-radius: .7rem; padding: .5rem .75rem; background: var(--panel-soft); }
 .house-chat .secondary { color: var(--text); background: var(--panel-soft); border-color: var(--line); }
 .house-chat textarea { display: block; width: 100%; resize: vertical; min-height: 84px; padding: .75rem;
   border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); color: var(--text); font: inherit; margin: .45rem 0 .75rem; }
@@ -11,7 +30,7 @@
 #chat-log:empty { min-height: 2.5rem; border-bottom: 1px solid var(--line); }
 .chat-message { border: 1px solid var(--line); padding: .7rem .8rem; border-radius: .55rem; }
 .chat-message p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .4rem 0 0; line-height: 1.5; }
-.chat-message strong { color: var(--accent); font-size: .81rem; }
+.chat-message strong { color: var(--accent); font-size: .81rem; overflow-wrap: anywhere; }
 .chat-sources { font-size: .88rem; margin-top: .6rem; overflow-wrap: anywhere; }
 .chat-sources ol { padding-inline-start: 1.5rem; }
 .scoped-sources a { display:inline-flex; align-items:center; min-height:44px; color:var(--accent); }

@@ -213,6 +213,14 @@ async function exercise(directory, phase) {
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
           if(process.argv.includes('--native-zone-entry')&&['fresh','seeded'].includes(phase)){
+            const shortcuts=page.locator('details').filter({has:page.getByText('Belege und Wissen direkt öffnen',{exact:true})});
+            await shortcuts.getByText('Belege und Wissen direkt öffnen',{exact:true}).press('Enter');
+            for(const [name,target] of [['Laufinspektor','laufinspektor'],['Styx-Laufbelege','styx'],['Geprüfte PilotSuite-Quellen','belege/atlas']]){
+              const link=shortcuts.getByRole('link',{name,exact:true});
+              assert(await link.isVisible());
+              assert.equal(await link.getAttribute('href'),target);
+              assert.equal((await page.request.get(new URL(target,base).href)).status(),200);
+            }
             const office=page.locator('[data-anchor-id="binary_sensor.office_anchor"]');
             const store=page.locator('[data-anchor-id="binary_sensor.store_anchor"]');
             assert.equal(await office.getByRole('link',{name:'Zone öffnen',exact:true}).count(),1,'Native Einzelzone needs a visible entry even without a saved profile');
@@ -223,6 +231,12 @@ async function exercise(directory, phase) {
             assert.equal(await office.evaluate(el=>el.open),true);
             assert.equal(await store.isVisible(),false);
             await office.getByText('Direkt markierte Leuchte · light.tagged',{exact:true}).waitFor();
+            const areas=office.getByRole('region',{name:'Bestätigte HA-Teilbereiche'});
+            await areas.getByText('Labornebenraum',{exact:true}).waitFor();
+            assert.equal(await areas.getByText('Laborlager',{exact:true}).count(),0);
+            const helper=office.getByText('Entitätsdetail: Laborgrenzwert',{exact:true});
+            await helper.press('Enter');
+            await helper.locator('..').getByText('Lesebefund: 0 lx · direkte HA-Zuordnung',{exact:true}).waitFor();
             await office.getByText('Laborgerät · office_native_device',{exact:true}).waitFor();
             await office.locator('.ps-habitus-physical > summary').click();
             const physical=office.locator('.ps-habitus-physical');

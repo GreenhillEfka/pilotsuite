@@ -30,8 +30,12 @@ _MACHINE_ROUTES = {
     _CHAT_NAME: ('POST', LITELLM_CHAT),
 }
 _PEER = web.AppKey(_ROUTE_NAME, str)
+_LITE_PEER = web.AppKey('styx-litellm-peer', str)
+_LITE_SHARED = web.AppKey('styx-litellm-shared', bool)
 _PRIVATE_V4 = tuple(map(ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 _LIMITS = 'Kein Live-Zustand, kein Verlauf; ich habe nichts geschaltet oder geändert.'
+_DIALOG_NOTICE = ('Diese Antwort berücksichtigt nur deine aktuelle Frage. '
+                  'Wenn du dich auf etwas aus dem bisherigen Gespräch beziehst, nenne es bitte noch einmal.')
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -76,14 +80,35 @@ async def _hermes_focus(endpoint, key, model, text):
 
 def assist_peer(request):
     """Exempt only the exact machine route and configured TCP peer, not header claims."""
-    return (_MACHINE_ROUTES.get(request.match_info.route.name or '') == (request.method, request.rel_url.raw_path)
-            and request.remote is not None and request.remote == request.app.get(_PEER))
+    route = request.match_info.route.name
+    if _MACHINE_ROUTES.get(route or '') != (request.method, request.rel_url.raw_path):
+        return False
+    if route == _ROUTE_NAME:
+        peer = request.app.get(_PEER)
+    else:
+        peer = request.app.get(_LITE_PEER)
+        if request.app.get(_LITE_SHARED) and any(
+                name.lower().startswith(('x-forwarded-', 'x-ingress-')) or name.lower() == 'forwarded'
+                for name in request.headers):
+            return False
+    return peer is not None and request.remote == peer
 
 
 def _authorized(request, key):
     header = request.headers.get('Authorization', '')
     return (assist_peer(request) and len(request.headers.getall('Authorization', ())) == 1
             and header.isascii() and compare_digest(header, 'Bearer ' + key))
+
+
+def _configured_peer(value, ingress_peers):
+    if not isinstance(value, str):
+        return None
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return None
+    peer = str(address)
+    return peer if _private(address) and peer not in ingress_peers else None
 
 
 def register_styx_assist(app, settings, zones, context):
@@ -94,18 +119,19 @@ def register_styx_assist(app, settings, zones, context):
         lite_key = ''
     if key == '' and lite_key == '':
         return
+    peer = _configured_peer(options.get('styx_assist_peer'), settings.ingress_allowed_peers)
+    shared = 'styx_litellm_shared_peer' in options
+    lite_peer = (_configured_peer(options.get('styx_litellm_shared_peer'), settings.ingress_allowed_peers)
+                 if shared else peer)
+    # A transport declared shared cannot also identify the legacy Core bridge.
+    if shared and peer == lite_peer:
+        peer = None
     try:
-        peer_option = options.get('styx_assist_peer')
-        if not isinstance(peer_option, str):
-            raise ValueError()
-        peer_address = ip_address(peer_option)
-        peer = str(peer_address)
         zone_id = options.get('styx_assist_zone_id')
         revision = options.get('styx_assist_zone_revision')
         model = options.get('styx_assist_model')
         provider = options.get('styx_assist_provider', 'ollama_local')
         if ((key != '' and not _machine_key(key))
-                or not _private(peer_address) or peer in settings.ingress_allowed_peers
                 or not bounded(zone_id, 128) or type(revision) is not int or revision < 0
                 or not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._:/-]{1,96}', model)
                 or re.search(r'(?:[:-]|^)cloud(?:$|:)', model, re.I)):
@@ -133,9 +159,8 @@ def register_styx_assist(app, settings, zones, context):
     except ValueError:
         _LOGGER.warning('Styx Assist bridge disabled: invalid or conflicting options')
         return
-    if not key and not lite_key:
+    if not ((key and peer) or (lite_key and lite_peer)):
         return
-    app[_PEER] = peer
     lock = asyncio.Lock()
 
     async def scope():
@@ -197,9 +222,12 @@ def register_styx_assist(app, settings, zones, context):
             status, value = await answer(payload['text'])
             return reply(status, speech=value) if status == 200 else reply(status, error=value)
 
-    if key:
+    if key and peer:
+        app[_PEER] = peer
         app.router.add_post(ROUTE, ask, name=_ROUTE_NAME)
-    if lite_key:
+    if lite_key and lite_peer:
+        app[_LITE_PEER] = lite_peer
+        app[_LITE_SHARED] = shared
         _register_litellm(app, lite_key, lock, answer, reply)
 
 
@@ -207,6 +235,24 @@ def _register_litellm(app, key, lock, answer, reply):
     """Minimal non-streaming OpenAI dialect used by HA Core's LiteLLM client."""
     def error(status, code):
         return reply(status, error={'message': code, 'type': 'styx_request_error', 'code': code})
+
+    async def answer_while_connected(request, text):
+        # aiohttp handler cancellation stays off globally. Body EOF is not peer EOF.
+        transport = request.transport
+        if transport is None or transport.is_closing():
+            raise asyncio.CancelledError
+        work = asyncio.create_task(answer(text))
+        try:
+            while not transport.is_closing():
+                if work.done():
+                    return work.result()
+                await asyncio.wait((work,), timeout=0.05)
+            raise asyncio.CancelledError
+        except BaseException:
+            # Unwind the outbound request and join before releasing the route lock.
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+            raise
 
     async def handle(request):
         if not _authorized(request, key):
@@ -222,7 +268,10 @@ def _register_litellm(app, key, lock, answer, reply):
         if request.content_type != 'application/json':
             return error(400, 'request')
         if lock.locked():
-            return error(429, 'busy')
+            response = error(429, 'busy')
+            # Core's OpenAI SDK would otherwise retry this local rejection.
+            response.headers['x-should-retry'] = 'false'
+            return response
         async with lock:
             try:
                 async with asyncio.timeout(2):
@@ -245,9 +294,16 @@ def _register_litellm(app, key, lock, answer, reply):
                            or not isinstance(item['content'], str) for item in messages)
                     or messages[-1]['role'] != 'user' or not bounded(messages[-1]['content'], 500)):
                 return error(400, 'request')
-            status, value = await answer(messages[-1]['content'])
+            status, value = await answer_while_connected(request, messages[-1]['content'])
             if status != 200:
                 return error(status, value)
+            prior_user = False
+            for message in messages[:-1]:
+                if message['role'] == 'user':
+                    prior_user = bool(message['content'].strip())
+                elif message['role'] == 'assistant' and prior_user and message['content'].strip():
+                    value += f'\n\n{_DIALOG_NOTICE}'
+                    break
             return reply(200, id='chatcmpl-' + uuid4().hex, object='chat.completion', created=int(time()),
                          model=LITELLM_MODEL, choices=[dict(index=0, finish_reason='stop',
                              message={'role': 'assistant', 'content': value})])

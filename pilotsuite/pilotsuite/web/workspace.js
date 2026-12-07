@@ -482,6 +482,11 @@
    summary.append(readings);
   }
   if(fromHA){const overview=renderZoneOverview(directlyAssigned);if(overview)branch.insertBefore(overview,summary.nextSibling);}
+  if(productEvidence&&nativeReadings&&nativeConfirmed&&row.covered_subareas?.length){
+   const section=E('section'), list=E('ul');section.setAttribute('aria-label','Bestätigte HA-Teilbereiche');
+   for(const area of row.covered_subareas)list.append(E('li',area.name));
+   section.append(E('h4','Bestätigte HA-Teilbereiche'),list);branch.append(section);
+  }
   if(fromHA&&row.light_tile){
    const light=E('section');light.setAttribute('aria-label','Licht');light.append(E('h4','Licht'));
    const lux=row.light_tile.metrics?.illuminance;

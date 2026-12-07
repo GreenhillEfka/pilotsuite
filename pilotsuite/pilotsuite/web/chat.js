@@ -16,6 +16,42 @@ const choices = {local: [], cloud: []};
 let scopes = [];
 let history = [];
 let busy = false;
+const styxProviders = {ollama_local:'Ollama (lokal)', openai:'OpenAI', ollama_cloud:'Ollama Cloud'};
+const styxAvailability = {ready:'Bereit', not_configured:'Nicht konfiguriert', unavailable:'Nicht verfügbar'};
+const styxSettingsView = byId('styx-settings');
+const styxDialog = byId('chat-dialog');
+const styxSettingsForm = byId('styx-settings-form');
+const styxSettingsStatus = byId('styx-settings-status');
+const styxSettingsRetry = byId('styx-settings-retry');
+const styxSettingsSave = byId('styx-settings-save');
+const styxSettingsData = byId('styx-settings-data');
+const styxConnectionsStatus = byId('styx-connections-status');
+const styxConnectionsRetry = byId('styx-connections-retry');
+const styxOllamaForm = byId('styx-ollama-cloud-form');
+const styxOllamaEdit = byId('styx-ollama-cloud-edit');
+const styxOllamaKey = byId('styx-ollama-cloud-key');
+const styxOllamaModels = byId('styx-ollama-cloud-models');
+const styxOllamaSave = byId('styx-ollama-cloud-save');
+const styxOllamaRemove = byId('styx-ollama-cloud-remove');
+const styxOllamaStates = {
+  not_configured:'Kein Schlüssel gespeichert.',
+  saved:'Schlüssel gespeichert. Modellantwort nicht geprüft.',
+  owner_managed:'Auf dem Server verwaltet. Modellantwort nicht geprüft.',
+  storage_unavailable:'Schlüsselspeicher nicht verfügbar.',
+};
+const styxOpenAIStates = {
+  not_configured:'Nicht auf dem Server eingerichtet.',
+  owner_managed:'Auf dem Server verwaltet. Modellantwort nicht geprüft.',
+};
+const styxModelLimit = 24;
+let styxConnections = null;
+let styxConnectionsBusy = false;
+let styxConnectionWriting = false;
+const styxFields = ['primary', 'fallback'].map(name => ({name,
+  provider:byId(`styx-${name}-provider`), model:byId(`styx-${name}-model`)}));
+let styxSettings = null;
+let styxSettingsBusy = false;
+const styxCloud = route => Boolean(route && route.provider !== 'ollama_local');
 const map = byId('brain-map');
 const regions = byId('brain-zones');
 const signal = byId('brain-signal');
@@ -53,6 +89,23 @@ try { if (!productChat) scene = new BrainScene(brainView, mapRegions, brainRende
 catch { brainRendererUnavailable(); }
 
 function controls() {
+  if (productChat) {
+    const primary = styxSettings?.primary;
+    const withheld = styxSettings?.withheld?.primary === true;
+    model.required = Boolean(styxSettings && !primary && !withheld);
+    const locked = busy || styxSettingsBusy || styxConnectionWriting;
+    send.disabled = locked || !styxSettings || withheld || (!primary && !model.value)
+      || (styxCloud(primary) && !consent.checked);
+    for (const el of [mode, model, input, reset, consent]) el.disabled = locked;
+    form.setAttribute('aria-busy', String(busy));
+    updateStyxSettingsControls();
+    const connectionLocked = !window.isSecureContext || locked || styxConnectionsBusy;
+    for (const el of [styxOllamaKey, styxOllamaModels, styxOllamaSave]) el.disabled = connectionLocked || styxOllamaEdit.hidden;
+    styxOllamaRemove.disabled = connectionLocked || styxOllamaRemove.hidden;
+    styxConnectionsRetry.disabled = styxConnectionsBusy;
+    styxOllamaForm.setAttribute('aria-busy', String(styxConnectionWriting));
+    return;
+  }
   const replayLocked = busy || catalogInvalid;
   const scopedReady = evidenceView && (evidenceView.kind !== 'why' || runTime.value);
   model.required = !evidenceView;
@@ -100,6 +153,390 @@ function describeScope() {
       : productChat ? 'Nur die aktuelle Frage geht an das integrierte Modell. Keine Hausdaten, keine Steuerung.'
       : 'Allgemeine lokale Modellantwort ohne Hausbelege. Dieser Test liest und schaltet dein Haus nicht.';
 }
+const describeStyxRoute = route => `${styxProviders[route.provider]} · ${route.model}`;
+const styxWithheldPrimary = 'Gespeichertes Primärmodell nicht verfügbar. Bitte in den Styx-Einstellungen neu auswählen oder zurücksetzen.';
+
+function renderStyxRouting() {
+  const configured = byId('styx-configured');
+  const primary = styxSettings?.primary;
+  const fallback = styxSettings?.fallback;
+  const withheld = styxSettings?.withheld;
+  configured.hidden = !primary && !withheld?.primary;
+  configured.textContent = withheld?.primary ? styxWithheldPrimary : primary
+    ? `Konfiguriert: ${describeStyxRoute(primary)} · Fallback: ${fallback ? describeStyxRoute(fallback) : withheld?.fallback ? 'nicht verfügbar' : 'keiner'}` : '';
+  const previousModel = model.value;
+  const local = styxSettings?.providers.ollama_local;
+  const installed = local?.status === 'ready' ? local.models : [];
+  model.replaceChildren(...installed.map(name => new Option(name, name)));
+  if (installed.includes(previousModel)) model.value = previousModel;
+  if (!installed.length) model.add(new Option('Kein Modell verfügbar', ''));
+  byId('chat-model-picker').hidden = !styxSettings || Boolean(primary || withheld?.primary);
+  const suggestions = byId('model-suggestions');
+  if (suggestions) {
+    suggestions.hidden = true;
+    model.removeAttribute('aria-describedby');
+  }
+  const cloudRoute = styxCloud(primary) ? primary : styxCloud(fallback) ? fallback : null;
+  byId('cloud-choice').hidden = !cloudRoute;
+  const cloudLabel = byId('cloud-consent-text');
+  if (cloudRoute) cloudLabel.textContent = styxCloud(primary)
+    ? `Diese Nachricht für Online-Anbieter freigeben (${[primary, fallback].filter(styxCloud).map(describeStyxRoute).join(' → ')}).`
+    : `Online-Fallback für diese Nachricht erlauben: ${describeStyxRoute(cloudRoute)}.`;
+  byId('chat-privacy').textContent = 'Nur die aktuelle Nachricht wird an das gewählte Modell gesendet. Keine Hausdaten, keine Steuerung.';
+  controls();
+}
+
+function populateStyxModels(field, saved = '') {
+  const catalog = styxSettings.providers[field.provider.value];
+  const names = catalog?.models ?? [];
+  field.model.replaceChildren(new Option(catalog ? 'Modell wählen' : '–', ''),
+    ...names.map(name => new Option(name, name)));
+  if (saved && !names.includes(saved)) field.model.add(new Option(`${saved} (nicht gelistet)`, saved));
+  field.model.value = saved;
+}
+
+function renderStyxSettings() {
+  const list = (id, lines) => byId(id).replaceChildren(...lines.map(text => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+  if (!styxSettings) {
+    styxSettingsData.hidden = true;
+    list('styx-providers', []);
+    list('styx-recommendations', []);
+    for (const field of styxFields) {
+      field.provider.replaceChildren();
+      field.model.replaceChildren();
+    }
+    return;
+  }
+  const {providers, recommendations} = styxSettings;
+  list('styx-providers', Object.entries(styxProviders).map(([id, name]) => {
+    const state = providers[id].status;
+    const availability = id !== 'ollama_local' && state === 'ready'
+      ? 'Eingerichtet · Antwort noch nicht geprüft' : styxAvailability[state];
+    return `${name} · ${availability}`;
+  }));
+  list('styx-recommendations', recommendations.length
+    ? recommendations.map(({model, reason}) => `${model} – ${reason}`) : ['Keine Empfehlungen verfügbar.']);
+  for (const field of styxFields) {
+    const saved = styxSettings[field.name];
+    field.provider.replaceChildren(new Option(field.name === 'primary' ? 'Keiner · lokale Modellauswahl' : 'Keiner', ''),
+      ...Object.entries(styxProviders).map(([id, label]) => {
+        const option = new Option(label, id);
+        option.disabled = saved?.provider !== id && (providers[id].status !== 'ready' || !providers[id].models.length);
+        return option;
+      }));
+    field.provider.value = saved?.provider ?? '';
+    populateStyxModels(field, saved?.model);
+  }
+  styxSettingsData.hidden = false;
+}
+
+function updateStyxSettingsControls() {
+  const pending = styxSettingsBusy || styxConnectionWriting;
+  const locked = !styxSettings || pending || busy;
+  for (const {name, model, provider} of styxFields) {
+    const catalog = styxSettings?.providers[provider.value];
+    provider.disabled = locked || (name === 'fallback' && !styxFields[0].provider.value);
+    model.disabled = provider.disabled || catalog?.status !== 'ready';
+  }
+  styxSettingsRetry.disabled = busy || pending;
+  styxSettingsSave.disabled = locked || styxFields.some(field => field.provider.value && !field.model.value);
+  styxSettingsForm.setAttribute('aria-busy', String(styxSettingsBusy));
+}
+
+function validStyxSettings(value) {
+  const object = data => data !== null && typeof data === 'object' && !Array.isArray(data);
+  const text = field => typeof field === 'string' && Boolean(field.trim());
+  const validRoute = route => route === null || (object(route) && Object.hasOwn(styxProviders, route.provider) && text(route.model));
+  return object(value) && text(value.revision) && validRoute(value.primary) && validRoute(value.fallback) && (value.primary || !value.fallback)
+    && (value.withheld === undefined || (object(value.withheld)
+      && ['primary','fallback'].every(slot => typeof value.withheld[slot] === 'boolean' && (!value.withheld[slot] || value[slot] === null))))
+    && object(value.providers) && Object.keys(styxProviders).every(id => {
+      const state = value.providers[id];
+      return object(state) && Object.hasOwn(styxAvailability, state.status) && Array.isArray(state.models) && state.models.every(text);
+    }) && Array.isArray(value.recommendations) && value.recommendations.every(row => object(row) && text(row.model) && text(row.reason));
+}
+
+function invalidateStyxSettings(text) {
+  styxSettings = null;
+  consent.checked = false;
+  styxSettingsStatus.textContent = text;
+  styxSettingsRetry.hidden = false;
+}
+
+async function requestStyxSettings(payload, {afterConnectionWrite = false} = {}) {
+  if (styxSettingsBusy || busy || (styxConnectionWriting && !afterConnectionWrite)) return;
+  const saving = Boolean(payload);
+  const focus = document.activeElement;
+  styxSettingsBusy = true;
+  styxOllamaKey.value = '';
+  styxSettingsRetry.hidden = true;
+  consent.checked = false;
+  styxSettingsStatus.textContent = saving ? 'Einstellungen werden gespeichert …' : 'Einstellungen werden geladen …';
+  if (!saving) {
+    styxSettings = null;
+    renderStyxSettings();
+    renderStyxRouting();
+  } else controls();
+  try {
+    const options = {method:saving ? 'PUT' : 'GET', cache:'no-store', headers:{'X-PilotSuite-Chat':'1'}};
+    if (saving) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(payload);
+    }
+    const response = await fetch('api/v1/chat/settings', options);
+    const value = await response.json();
+    if (!response.ok || !validStyxSettings(value)) {
+      throw new Error(!response.ok && typeof value?.error === 'string' ? value.error : '');
+    }
+    styxSettings = value;
+    styxSettingsStatus.textContent = saving ? 'Einstellungen gespeichert.' : 'Einstellungen geladen.';
+    status.textContent = value.withheld?.primary ? styxWithheldPrimary
+      : value.primary || (value.providers.ollama_local.models.length && value.providers.ollama_local.status === 'ready')
+      ? 'Bereit für deine Nachricht.' : 'Kein lokales Chatmodell erreichbar.';
+  } catch (error) {
+    const reason = !afterConnectionWrite && error.message && !(error instanceof TypeError || error instanceof SyntaxError)
+      ? ` ${error.message}` : '';
+    invalidateStyxSettings(`${saving ? 'Speichern nicht bestätigt.' : 'Einstellungen nicht verfügbar.'}${reason} Bitte neu laden.`);
+    status.textContent = 'Styx-Einstellungen sind nicht bestätigt. Bitte in den Styx-Einstellungen neu laden.';
+  } finally {
+    styxSettingsBusy = false;
+    renderStyxSettings();
+    renderStyxRouting();
+    if (!styxSettingsView.hidden && (document.activeElement === document.body || document.activeElement === focus)) {
+      if (focus === styxSettingsRetry || focus === styxSettingsSave) {
+        (styxSettings ? styxSettingsSave : styxSettingsRetry).focus();
+      }
+    }
+  }
+}
+
+function renderStyxConnections() {
+  const cloud = styxConnections?.ollama_cloud;
+  const editable = window.isSecureContext && ['not_configured', 'saved'].includes(cloud?.status);
+  const removable = window.isSecureContext && cloud?.removable === true;
+  byId('styx-ollama-cloud-status').textContent = styxOllamaStates[cloud?.status] ?? '';
+  byId('styx-openai-status').textContent = styxOpenAIStates[styxConnections?.openai.status] ?? '';
+  const listed = byId('styx-ollama-cloud-listed');
+  listed.hidden = editable || !cloud?.models.length;
+  listed.textContent = listed.hidden ? '' : `Freigegebene Modell-IDs: ${cloud.models.join(', ')}`;
+  styxOllamaForm.hidden = !editable && !removable;
+  styxOllamaEdit.hidden = styxOllamaSave.hidden = !editable;
+  styxOllamaModels.value = editable ? cloud.models.join(', ') : '';
+  styxOllamaSave.textContent = cloud?.status === 'saved' ? 'Schlüssel ersetzen' : 'Schlüssel speichern';
+  styxOllamaRemove.hidden = !removable;
+  const help = byId('styx-ollama-cloud-remove-help');
+  help.hidden = !removable || editable;
+  help.textContent = help.hidden ? '' : cloud.status === 'owner_managed'
+    ? 'Entfernt nur den in Styx gespeicherten Schlüssel. Der auf dem Server verwaltete Zugang bleibt erhalten.'
+    : 'Entferne den in Styx gespeicherten Schlüssel, bevor du einen neuen speicherst.';
+}
+
+async function fetchStyxConnections(method = 'GET', body) {
+  const headers = {'X-PilotSuite-Chat':'1'};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch('api/v1/chat/connections', {
+    method, cache:'no-store', credentials:'same-origin', mode:'same-origin', redirect:'error', headers, body,
+  });
+  if (!response.ok) {
+    let cause = response.status;
+    if (method !== 'GET' && response.status === 503) {
+      const failure = await response.json().catch(() => null);
+      if (failure?.code === 'credentials_commit_uncertain') cause = 'credentials_commit_uncertain';
+    }
+    throw new Error('Connection request failed', {cause});
+  }
+  const value = await response.json();
+  const cloud = value?.ollama_cloud;
+  if (typeof cloud?.status !== 'string' || !Object.hasOwn(styxOllamaStates, cloud.status) || typeof cloud.removable !== 'boolean'
+    || !Array.isArray(cloud.models) || cloud.models.length > styxModelLimit
+    || !cloud.models.every(name => typeof name === 'string' && name.trim())
+    || typeof value.openai?.status !== 'string' || !Object.hasOwn(styxOpenAIStates, value.openai.status)) throw new Error();
+  return {ollama_cloud:{status:cloud.status, models:cloud.models, removable:cloud.removable}, openai:{status:value.openai.status}};
+}
+
+async function requestStyxConnections(method = 'GET', body) {
+  const writing = method !== 'GET';
+  if (styxConnectionsBusy || (writing && !window.isSecureContext)) return;
+  const focus = document.activeElement;
+  styxConnectionsBusy = true;
+  styxConnectionWriting = writing;
+  if (writing) consent.checked = false;
+  styxOllamaKey.value = '';
+  styxConnections = null;
+  styxConnectionsRetry.hidden = true;
+  styxConnectionsStatus.textContent = writing ? 'Änderung wird gespeichert …' : 'Verbindungsstatus wird geladen …';
+  renderStyxConnections();
+  controls();
+  let notice = '';
+  let preferencesRefresh;
+  try {
+    if (writing) {
+      try {
+        const request = fetchStyxConnections(method, body);
+        body = undefined;
+        const result = await request;
+        const deleting = method === 'DELETE';
+        const cloud = result.ollama_cloud;
+        if (deleting ? cloud.removable : cloud.status !== 'saved' || !cloud.removable) throw new Error();
+        notice = deleting ? 'Schlüssel entfernt. ' : 'Schlüssel gespeichert. ';
+      } catch (error) {
+        if (error.cause === 'credentials_commit_uncertain') {
+          notice = 'Änderung sichtbar, nach Neustart nicht bestätigt. ';
+        } else {
+          notice = method === 'PUT' && error.cause === 400
+            ? 'Änderung abgelehnt. Bitte Schlüssel und Modell-IDs prüfen. ' : 'Änderung nicht bestätigt. ';
+        }
+      }
+      preferencesRefresh = requestStyxSettings(undefined, {afterConnectionWrite: true});
+    }
+    styxConnections = await fetchStyxConnections();
+    notice += writing ? 'Verbindungsstatus neu geladen.' : 'Verbindungsstatus geladen.';
+  } catch {
+    notice += 'Verbindungsstatus nicht verfügbar. Bitte neu laden.';
+  } finally {
+    if (writing) {
+      await preferencesRefresh;
+      if (!styxSettings) notice += ' Styx-Einstellungen konnten nicht neu geladen werden.';
+    }
+    styxConnectionsRetry.hidden = Boolean(styxConnections && styxConnections.ollama_cloud.status !== 'storage_unavailable');
+    styxConnectionsBusy = false;
+    styxConnectionWriting = false;
+    renderStyxConnections();
+    controls();
+    styxConnectionsStatus.textContent = notice;
+    if (!styxSettingsView.hidden && (document.activeElement === document.body || document.activeElement === focus)
+      && (focus === styxConnectionsRetry || styxOllamaForm.contains(focus))) {
+      const next = !styxConnectionsRetry.hidden ? styxConnectionsRetry
+        : !styxOllamaKey.disabled ? (focus === styxOllamaSave ? styxOllamaSave : styxOllamaKey)
+        : !styxOllamaRemove.disabled ? styxOllamaRemove : styxConnectionsStatus;
+      next.focus();
+    }
+  }
+}
+
+if (productChat) {
+  byId('chat-eyebrow').textContent = 'STYX · DIALOG';
+  byId('styx-settings-link').hidden = false;
+  byId('styx-connections-https').hidden = window.isSecureContext;
+  for (const field of styxFields) {
+    field.provider.addEventListener('change', () => {
+      populateStyxModels(field);
+      if (field.name === 'primary' && !field.provider.value) {
+        styxFields[1].provider.value = '';
+        populateStyxModels(styxFields[1]);
+      }
+      updateStyxSettingsControls();
+    });
+    field.model.addEventListener('change', updateStyxSettingsControls);
+  }
+  styxSettingsForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (styxSettingsSave.disabled) return;
+    const payload = Object.fromEntries(styxFields.map(({name, provider, model}) =>
+      [name, provider.value ? {provider:provider.value, model:model.value} : null]));
+    requestStyxSettings(payload);
+  });
+  styxSettingsRetry.addEventListener('click', () => requestStyxSettings());
+  styxConnectionsRetry.addEventListener('click', () => requestStyxConnections());
+  styxOllamaForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const key = styxOllamaKey.value;
+    styxOllamaKey.value = '';
+    if (styxOllamaEdit.hidden || styxOllamaSave.disabled) return;
+    const models = styxOllamaModels.value.split(',').map(name => name.trim());
+    if (!key.trim() || key.length > styxOllamaKey.maxLength) {
+      styxConnectionsStatus.textContent = 'Bitte einen API-Schlüssel mit höchstens 512 Zeichen eingeben.';
+      styxOllamaKey.focus();
+    } else if (models.length > styxModelLimit || models.some(name => !name)) {
+      styxConnectionsStatus.textContent = 'Bitte 1 bis 24 exakte Modell-IDs eingeben, jeweils durch ein Komma getrennt.';
+      styxOllamaModels.focus();
+    } else {
+      requestStyxConnections('PUT', JSON.stringify({key, models}));
+    }
+  });
+  styxOllamaRemove.addEventListener('click', () => {
+    if (!styxOllamaRemove.hidden && !styxOllamaRemove.disabled) requestStyxConnections('DELETE');
+  });
+  const clearStyxOllamaKey = () => { styxOllamaKey.value = ''; };
+  byId('styx-openai-connect').addEventListener('click', clearStyxOllamaKey);
+  addEventListener('pagehide', clearStyxOllamaKey);
+  const syncStyxView = focus => {
+    clearStyxOllamaKey();
+    const settings = location.hash === '#styx-settings';
+    styxDialog.hidden = settings;
+    styxSettingsView.hidden = !settings;
+    if (focus || settings) byId(settings ? 'styx-settings-heading' : 'chat-heading').focus();
+    if (settings) {
+      requestStyxSettings();
+      requestStyxConnections();
+    }
+  };
+  addEventListener('hashchange', () => syncStyxView(true));
+  syncStyxView(false);
+  if (styxSettingsView.hidden) requestStyxSettings();
+}
+
+async function submitStyxTurn(text) {
+  const messages = [{role:'user', content:text}];
+  const managed = Boolean(styxSettings.primary);
+  const payload = managed ? {messages, cloud_consent:consent.checked, settings_revision:styxSettings.revision}
+    : {messages, mode:'local', model:model.value};
+  const noAnswer = 'Keine Antwort. Bitte erneut versuchen.';
+  consent.checked = false;
+  busy = true;
+  log.replaceChildren();
+  controls();
+  status.textContent = 'Antwort wird erzeugt …';
+  try {
+    const response = await fetch('api/v1/chat', {method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json','X-PilotSuite-Chat':'1'}, body:JSON.stringify(payload)});
+    const result = await response.json().catch(() => null);
+    if (response.status === 409) {
+      const error = typeof result?.error === 'string' ? result.error : 'Styx-Einstellungen wurden geändert.';
+      const message = `${error} Bitte in den Styx-Einstellungen neu laden.`;
+      invalidateStyxSettings(message);
+      renderStyxSettings();
+      renderStyxRouting();
+      status.textContent = message;
+      return;
+    }
+    if (!response.ok) {
+      status.textContent = typeof result?.error === 'string' ? result.error : noAnswer;
+      return;
+    }
+    const provider = result?.provider ?? (managed ? null : 'ollama_local');
+    const cloud = provider !== 'ollama_local';
+    if (typeof result?.answer !== 'string' || typeof result.model !== 'string' || !result.model.trim()
+        || !Object.hasOwn(styxProviders, provider) || result.mode !== (cloud ? 'cloud' : 'local')
+        || (cloud && !payload.cloud_consent) || (managed && ![null, 'provider_unavailable'].includes(result.fallback_reason))) {
+      status.textContent = noAnswer;
+      return;
+    }
+    append('Du', text);
+    append(`Styx · Verwendet: ${describeStyxRoute({provider, model:result.model})}`, result.answer);
+    if (result.fallback_reason === 'provider_unavailable') {
+      const reason = document.createElement('p');
+      reason.className = 'lede';
+      reason.textContent = 'Fallback verwendet: Primäranbieter nicht verfügbar.';
+      log.lastElementChild.append(reason);
+    }
+    input.value = '';
+    status.textContent = 'Antwort erhalten.';
+  } catch {
+    status.textContent = noAnswer;
+  } finally {
+    busy = false;
+    controls();
+    if (!styxDialog.hidden && [document.body, input].includes(document.activeElement)) {
+      (styxSettings ? input : byId('styx-settings-link')).focus();
+    }
+  }
+}
+
 function showEvidence(result) {
   const isSensor = row => ['sensor', 'state_change'].includes(row.kind);
   const sensor = result?.evidence.some(isSensor) ?? false;
@@ -620,12 +1057,12 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   const text = input.value.trim();
   if (send.disabled || !text) return;
+  if (productChat) return submitStyxTurn(text);
   const scoped = evidenceView;
   const scope = !scoped && !replay && mode.value === 'local' && archive.value ? scopes[Number(archive.value) - 1] : null;
-  const next = [...(productChat || scope || replay || scoped ? [] : history.slice(-10)), {role:'user', content:text}];
+  const next = [...(scope || replay || scoped ? [] : history.slice(-10)), {role:'user', content:text}];
   while (next.length > 1 && next.reduce((n, msg) => n + msg.content.length, 0) > 12000) next.splice(0, 2);
-  const payload = {mode:mode.value, model:model.value, messages:next};
-  if (!productChat) payload.cloud_consent = consent.checked;
+  const payload = {mode:mode.value, model:model.value, messages:next, cloud_consent:consent.checked};
   if (scope) {
     const {zone_id, area_id, as_of} = scope;
     payload.archive = {zone_id, area_id, as_of};
@@ -639,7 +1076,6 @@ form.addEventListener('submit', async event => {
   }
   consent.checked = false;
   busy = true;
-  if (productChat) log.replaceChildren();
   controls();
   status.textContent = 'Antwort wird erzeugt …';
   try {
@@ -695,7 +1131,7 @@ form.addEventListener('submit', async event => {
     append('Du', text);
     if (replay) showEvidence(result.brain);
     append(result.brain ? 'Styx · Wiedergabe (lokal)' : result.archive ? 'Styx · Archiv (lokal)'
-      : `${productChat ? 'Styx' : 'PilotSuite'} · ${result.model} · ${result.mode === 'cloud' ? 'Cloud' : 'lokal'}`,
+      : `PilotSuite · ${result.model} · ${result.mode === 'cloud' ? 'Cloud' : 'lokal'}`,
       result.answer, result.archive?.evidence);
     const replayStatus = result.brain?.status;
     if (replay && ['stale_zone', 'stale_rule', 'unknown_scope', 'ambiguous_scope'].includes(replayStatus)) {
@@ -705,7 +1141,7 @@ form.addEventListener('submit', async event => {
         : replayStatus === 'ambiguous_scope' ? 'Teilraum mehrfach zugeordnet.' : 'Wiedergabekontext veraltet.';
       brainStatus.textContent = `${reason} Habituszonen neu laden und erneut auswählen.`;
     }
-    if (!productChat && !scope && !replay) history = [...next, {role:'assistant', content:result.answer}];
+    if (!scope && !replay) history = [...next, {role:'assistant', content:result.answer}];
     input.value = '';
     status.textContent = 'Antwort erhalten.';
   } catch (err) {
@@ -716,14 +1152,9 @@ form.addEventListener('submit', async event => {
     (catalogInvalid ? brainReload : input).focus();
   }
 });
-(async () => {
+if (!productChat) (async () => {
   try {
     const response = await fetch('api/v1/chat/models', {cache:'no-store'});
-    if (productChat && response.status === 503) {
-      status.textContent = modelCatalogStatus = 'Das integrierte Modell ist gerade nicht erreichbar. Bitte neu laden.';
-      refreshChoices();
-      return;
-    }
     if (!response.ok) throw new Error('catalog');
     const result = await response.json();
     choices.local = result.local;

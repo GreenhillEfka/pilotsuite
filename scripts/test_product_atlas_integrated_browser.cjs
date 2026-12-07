@@ -99,7 +99,7 @@ async function journey(browser, fixture, control) {
     const retry = page.getByRole('button', {name: 'PilotSuite-Quellen erneut lesen', exact: true});
     const status = page.getByRole('status');
     const sources = page.getByRole('list', {name: 'Geprüfte Quellen im aktuellen Abschnitt'});
-    const label = 'public-guide · Revision 001 (benannt)';
+    const label = 'public-guide · Revision 001 (benannt) · Fundstelle: entry';
     const original = Buffer.from(fixture.original_hex, 'hex');
     const digest = createHash('sha256').update(original).digest('hex');
     assert.equal(fixture.reference.revision, '001');

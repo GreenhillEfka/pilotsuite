@@ -2,7 +2,9 @@
 # Build/start check only. User-facing inference is verified on the existing HA app.
 set -euo pipefail
 image=${1:?usage: bash scripts/check_styx_app_start.sh IMAGE}
-container=$(docker run --detach --platform linux/amd64 --network none "$image")
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+manifests="$repo/pilotsuite/model-bundle/manifests"
+container=$(docker run --detach --pull never --platform linux/amd64 --network none "$image")
 cleanup() {
   status=$?
   if (( status != 0 )); then docker logs --tail 40 "$container" >&2 || true; fi
@@ -11,7 +13,11 @@ cleanup() {
 trap cleanup EXIT
 
 docker exec "$container" python -c '
+import hashlib
 import json
+from pathlib import Path
+import re
+import sys
 from time import monotonic, sleep
 from urllib.request import build_opener, ProxyHandler
 
@@ -24,10 +30,32 @@ while True:
         with http.open("http://127.0.0.1:11434/api/tags", timeout=2) as res:
             names = {row["name"] for row in json.load(res)["models"]}
         assert names == {"qwen3:0.6b", "qwen2.5:1.5b"}, names
-        print("App healthy; packaged Ollama lists both pinned models with no external network.")
         break
     except OSError:
         if monotonic() >= deadline:
             raise
         sleep(0.5)
-'
+
+# Tags alone can succeed even if a cached image contains different GGUF bytes.
+root = Path("/opt/ollama-models")
+verified = {}
+for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b"), sys.argv[1:], strict=True):
+    manifest = (root / "manifests/registry.ollama.ai/library" / name).read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != expected:
+        raise ValueError(f"Packaged manifest does not match source: {name}")
+    data = json.loads(manifest)
+    for entry in [data["config"], *data["layers"]]:
+        digest, size = entry["digest"], entry["size"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid packaged blob digest: {digest}")
+        if digest not in verified:
+            blob = root / "blobs" / digest.replace(":", "-")
+            with blob.open("rb") as stream:
+                if "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Packaged blob digest mismatch: {name} {digest}")
+            verified[digest] = blob.stat().st_size
+        if verified[digest] != size:
+            raise ValueError(f"Packaged blob size mismatch: {name} {digest}")
+print(f"App healthy; Ollama lists both pinned models and {len(verified)} blobs match offline.")
+' "$(sha256sum "$manifests/qwen3/0.6b" | cut -d ' ' -f1)" \
+  "$(sha256sum "$manifests/qwen2.5/1.5b" | cut -d ' ' -f1)"

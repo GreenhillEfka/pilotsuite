@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.112] - 2026-12-07
+
+- Styx: Einstellungsreiter für Primär- und Fallback-Anbieter und Modell; private LiteLLM-Anbindung im bestehenden Add-on. Die Registrierung in Home Assistant erfordert eine separat autorisierte Verbindung.
+- 3D Brain: Hängende Leseabrufe lassen sich erneut starten; Fokus und Rückweg bleiben nachvollziehbar.
+- Habitus: Bestätigte Teilbereiche und Zahlenhelfer mit Wert und Einheit lesend anzeigen.
+- Belege und Wissen: Direkte Einstiege zu Laufbelegen und geprüften Atlas-Quellen; keine neue Gerätesteuerung.
+
 ## [0.1.0-alpha.111] - 2026-12-07
 
 - 3D Brain: Gerätedetails zeigen die in der Zone bestätigten Entitäten eines Geräts mit Quellenhinweis. Aus einem Entitätsdetail führt der Link „Zum Gerät“ zurück; die direkte Zonennavigation bleibt erhalten. Keine neuen Schaltaktionen.

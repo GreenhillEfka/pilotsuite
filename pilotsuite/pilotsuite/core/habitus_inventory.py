@@ -22,6 +22,7 @@ SENSOR_READINGS = {
     'illuminance': (('lx',), 0, 1_000_000),
     'power': (('W',), -10_000_000, 10_000_000),
 }
+NUMERIC_STATE = re.compile(r'[+-]?\d{1,8}(?:\.\d{1,6})?', re.ASCII)
 DOMAIN_STATES = {
     'binary_sensor': ('on', 'off'), 'light': ('on', 'off'), 'switch': ('on', 'off'),
     'input_boolean': ('on', 'off'),
@@ -136,6 +137,15 @@ def _native_inventory(catalog, areas, items, labels, identities, *, states=None)
                 if len(direct_claims[tag]) == 1 and tagged_anchors[tag] == {anchor}:
                     cover.update(areas_for[tag])
             item['covered_area_ids'] = sorted(cover)
+            item['covered_subareas'] = []
+            for area_id in item['covered_area_ids']:
+                if area_id == item['area_id']:
+                    continue
+                subarea = {'area_id': area_id, 'name': text_or_none(areas[area_id].get('name')) or area_id}
+                remaining_area_labels -= _physical_json_size(subarea) + 2
+                if remaining_area_labels < 0:
+                    raise _AreaLabelLimit
+                item['covered_subareas'].append(subarea)
             for area_id in cover - {item['area_id']}:
                 locations[area_id].append(item)
 
@@ -377,11 +387,17 @@ def _current_reading(record, temperature_unit):
         if contract is None or unit not in contract[0]:
             return {'state': state} if state in absent else {}
         _, low, high = contract
-        numeric = (isinstance(state, str) and re.fullmatch(r'[+-]?\d{1,8}(?:\.\d{1,6})?', state, re.ASCII)
+        numeric = (isinstance(state, str) and NUMERIC_STATE.fullmatch(state)
                    and low <= float(state) <= high)
         return {'state': state, 'device_class': kind, 'unit': unit} if numeric or state in absent else {}
     if state in absent:
         return {'state': state}
+    if domain in ('input_number', 'number'):
+        if not isinstance(state, str) or not NUMERIC_STATE.fullmatch(state):
+            return {}
+        unit = attrs.get('unit_of_measurement')
+        return ({'state': state, 'unit': unit} if isinstance(unit, str) and 0 < len(unit) <= 24 and unit.isprintable()
+                else {'state': state})
     if state not in DOMAIN_STATES.get(domain, ()):
         return {}
     reading['state'] = state

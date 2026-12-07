@@ -8,8 +8,27 @@
   const visibleName = value => value.trim().replace(/\s+/g, ' ');
   const route = keys => '#habitus' + (keys.length ? '/' + keys.join('/') : '');
   const keyPattern = /^[a-f0-9]{64}$/;
-  let data, scene, pending = false, generation = 0, mapKey;
-  const rendererUnavailable = () => { view.hidden = true; $('brain-render-error').hidden = false; };
+  const readDeadlineMs = 20_000; // Allows for the 12 s HA snapshot plus projection and Ingress.
+  let data, scene, pending = null, mapKey;
+  let fallbackList = zonesNav;
+  const markerRoutes = new WeakMap();
+  const rendererUnavailable = (lostFocus) => {
+    view.hidden = true;
+    const notice = $('brain-render-error');
+    notice.hidden = false;
+    if (!scene || !lostFocus) return;
+    const markerRoute = markerRoutes.get(lostFocus);
+    // A draw can fail while render() is still building the current scope's list.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active !== lostFocus && active !== document.body) return;
+      const choices = Array.from(fallbackList?.querySelectorAll('a[href]') ?? []);
+      const destination = choices.find(link => link.getAttribute('href') === markerRoute) ??
+        choices.find(link => link.getAttribute('aria-current') !== 'location') ?? choices[0];
+      if (destination) destination.focus();
+      else { notice.tabIndex = -1; notice.focus(); }
+    });
+  };
   try { scene = new BrainScene(view, markers, rendererUnavailable); } catch { rendererUnavailable(); }
 
   function links(parent, items, path, active) {
@@ -39,7 +58,9 @@
       btn.type = 'button';
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
-      btn.addEventListener('click', () => { window.location.hash = route(item.path); });
+      const href = route(item.path);
+      markerRoutes.set(btn, href);
+      btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
     }));
     scene?.setScope(scope?.letter, key !== mapKey);
@@ -81,6 +102,7 @@
     }
   }
 
+  let cancelRuleRead;
   const states = {on:'Ein', off:'Aus', unknown:'Unbekannt', unavailable:'Nicht verfügbar', playing:'Wiedergabe', paused:'Pausiert'};
   function entityCard(entity, device, zone) {
     const card = element('section', '');
@@ -109,23 +131,56 @@
       evidence.setAttribute('role','status');
       evidence.append(result, source);
       picker.addEventListener('change', () => { result.textContent = source.textContent = ''; });
+      let readingRule = false;
       check.addEventListener('click',async () => {
-        picker.disabled = check.disabled = true;
+        if (readingRule) return;
+        readingRule = true;
+        // Keep the trigger in the tab order; aria-disabled does not block activation.
+        check.setAttribute('aria-disabled','true');
+        picker.disabled = true;
         source.textContent = '';
         result.textContent = 'Regel wird gelesen …';
+        let timer, exited = false;
         try {
           const query = new URLSearchParams({zone:zone.anchor, rule:picker.value, zone_key:zone.key, member_key:entity.key});
-          const response = await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
-          if (!response.ok) throw Error();
-          const {status, roles} = await response.json();
+          const request = new AbortController();
+          const {signal} = request;
+          const deadline = new Promise((_, reject) => {
+            const stop = reason => {
+              reject(Error(reason));
+              request.abort();
+            };
+            timer = setTimeout(() => stop('Rule read deadline exceeded'), 32_000);
+            cancelRuleRead = () => {
+              exited = true;
+              clearTimeout(timer);
+              stop('Rule detail closed');
+            };
+          });
+          // Both exit and the shared deadline settle the read even if the transport ignores abort.
+          const {status, roles} = await Promise.race([deadline, (async () => {
+            const response = await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal});
+            if (signal.aborted || !response.ok) throw Error();
+            return response.json();
+          })()]);
+          if (exited) return;
           const labels = {trigger:'Auslöser', condition:'Bedingung / Schutz', target:'Ziel', parameter:'Parameter'};
           if (status !== 'current' || !Array.isArray(roles) || roles.some(role => !Object.hasOwn(labels, role))) throw Error();
           result.textContent = roles.length ? 'Belegter Regelbezug: '+roles.map(role=>labels[role]).join(', ') :
             'Kein statischer Bezug dieser Entität bestätigt. Dynamische oder nicht aufgelöste Bezüge bleiben offen.';
           // The scoped rule-graph endpoint reads the native automation/script definition, not the inventory or a trace.
           source.textContent = 'Quelle: Home Assistant · gespeicherte Regeldefinition';
-        } catch { result.textContent = 'Regelbezug nicht bestätigt oder Quelle nicht verfügbar.'; }
-        finally { picker.disabled = check.disabled = false; }
+        } catch {
+          if (!exited) result.textContent = 'Regelbezug nicht bestätigt oder Quelle nicht verfügbar.';
+        } finally {
+          if (!exited) {
+            clearTimeout(timer);
+            cancelRuleRead = undefined;
+            picker.disabled = false;
+            check.removeAttribute('aria-disabled');
+            readingRule = false;
+          }
+        }
       });
       card.append(label,check,evidence);
     }
@@ -134,6 +189,10 @@
   }
 
   function render(focus = false) {
+    // Rendering replaces the entity card, including on hashchange and pagehide.
+    const cancel = cancelRuleRead;
+    cancelRuleRead = undefined;
+    cancel?.();
     const hash = location.hash;
     const root = !hash || hash === route([]);
     const keys = hash.startsWith('#habitus/') ? hash.slice(9).split('/') : [];
@@ -145,6 +204,7 @@
     const device = zone && zone.devices.find(item => item.key === keys[1]);
     const entity = device && device.entities.find(item => item.key === keys[2]);
     zonesNav.replaceChildren(); detail.replaceChildren(); up.replaceChildren();
+    fallbackList = zonesNav;
     if (!data || data.source_status !== 'current') { draw([], null, '', ''); return; }
     if (!root) {
       const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zur Galaxie');
@@ -194,6 +254,7 @@
           element('h4','Bestätigte Entitäten dieses Geräts in der Zone'));
         links(section, device.entities, [zone.key,device.key], entity);
         detail.append(section);
+        fallbackList = section;
         if (entity) target = entityCard(entity, device, zone);
       }
     }
@@ -211,16 +272,24 @@
 
   async function load() {
     if (pending) return;
-    pending = true;
-    const request = ++generation;
+    const request = new AbortController();
+    pending = request;
     reload.setAttribute('aria-disabled','true'); // Keep keyboard focus while the GET is pending.
     data = undefined;
     render();
     status.textContent = 'HA-Stand wird gelesen …';
+    const canceled = new Promise((_, reject) => {
+      request.signal.addEventListener('abort', () => reject(request.signal.reason), {once:true});
+    });
+    const timer = setTimeout(() => request.abort(), readDeadlineMs);
     try {
-      const response = await fetch('api/v1/brain/galaxy', {cache:'no-store'});
-      const result = await response.json();
-      if (generation !== request) return;
+      // Fetch resolves at the headers; race the complete read even if the body outlives abort.
+      const {response, result} = await Promise.race([canceled, (async () => {
+        const response = await fetch('api/v1/brain/galaxy', {cache:'no-store',signal:request.signal});
+        if (request.signal.aborted) throw request.signal.reason;
+        return {response, result:await response.json()};
+      })()]);
+      if (pending !== request) return;
       if (!response.ok || result.source_status !== 'current') {
         status.textContent = ({label_missing:'Habitus-Rollenlabel nicht gefunden.',
           limit_exceeded:'HA-Bestand überschreitet das Leselimit. Kein Teilbestand angezeigt.'})[result.source_status] ||
@@ -230,15 +299,24 @@
       data = result;
       render(location.hash !== '' && document.activeElement === document.body);
     } catch {
-      if (generation === request) status.textContent = 'HA-Quelle nicht verfügbar. Kein früherer Stand angezeigt.';
+      if (pending !== request) return;
+      data = undefined;
+      render();
+      status.textContent = request.signal.aborted
+        ? 'HA-Quelle nicht verfügbar: Zeitlimit erreicht. Keine Teil- oder Altdaten angezeigt.'
+        : 'HA-Quelle nicht verfügbar. Kein früherer Stand angezeigt.';
     } finally {
-      if (generation === request) {pending = false; reload.removeAttribute('aria-disabled');}
+      clearTimeout(timer);
+      if (pending === request) {pending = null; reload.removeAttribute('aria-disabled');}
     }
   }
 
   window.addEventListener('hashchange', () => render(true));
   window.addEventListener('pagehide', () => {
-    generation++; pending = false; data = undefined; render(); reload.removeAttribute('aria-disabled');
+    const request = pending;
+    pending = null;
+    request?.abort();
+    data = undefined; render(); reload.removeAttribute('aria-disabled');
     status.textContent = 'HA-Stand für diese Ansicht neu lesen.';
   });
 
