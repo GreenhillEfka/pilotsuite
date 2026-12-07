@@ -159,11 +159,11 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
             raise ValueError('Native lab requires a test adapter and session authority, without HA credentials')
         register_native_lab(app, service, native_lab_adapter, native_lab_authority)
 
-    register_chat(app, resolved, WEB_DIR, service.context, recorder=brain_recorder, trace_reader=brain_trace_reader,
+    styx_settings = register_chat(app, resolved, WEB_DIR, service.context, recorder=brain_recorder, trace_reader=brain_trace_reader,
                   reviewed_areas=brain_reviewed_areas, evidence_source=brain_evidence_source,
                   synthetic_incidents=synthetic_incidents, scoped_only=lab_scoped_styx)
     register_local_knowledge(app, resolved)
-    register_styx_assist(app, resolved, service.zones, service.context)
+    register_styx_assist(app, resolved, service.zones, service.context, styx_settings=styx_settings)
     bind_native_publication(app, resolved)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

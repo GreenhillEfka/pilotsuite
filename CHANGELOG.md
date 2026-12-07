@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.113] - 2026-12-07
+
+- Styx: Expliziter lokaler Assist-Textmodus mit vorinstalliertem Qwen3 4B Instruct und gemeinsamer Modellauswahl. Der private Endpunkt bleibt standardmäßig deaktiviert.
+
 ## [0.1.0-alpha.112] - 2026-12-07
 
 - Styx: Einstellungsreiter für Primär- und Fallback-Anbieter und Modell; private LiteLLM-Anbindung im bestehenden Add-on. Die Registrierung in Home Assistant erfordert eine separat autorisierte Verbindung.

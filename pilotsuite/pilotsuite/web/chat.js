@@ -38,10 +38,12 @@ const styxOllamaStates = {
   saved:'Schlüssel gespeichert. Modellantwort nicht geprüft.',
   owner_managed:'Auf dem Server verwaltet. Modellantwort nicht geprüft.',
   storage_unavailable:'Schlüsselspeicher nicht verfügbar.',
+  binding_conflict:'Anschluss gesperrt: Zugangsdaten sind nicht getrennt.',
 };
 const styxOpenAIStates = {
   not_configured:'Nicht auf dem Server eingerichtet.',
   owner_managed:'Auf dem Server verwaltet. Modellantwort nicht geprüft.',
+  binding_conflict:'Anschluss gesperrt: Zugangsdaten sind nicht getrennt.',
 };
 const styxModelLimit = 24;
 let styxConnections = null;
@@ -52,6 +54,8 @@ const styxFields = ['primary', 'fallback'].map(name => ({name,
 let styxSettings = null;
 let styxSettingsBusy = false;
 const styxCloud = route => Boolean(route && route.provider !== 'ollama_local');
+const styxAppModel = route => route?.provider !== 'openai'
+  || styxSettings?.providers.openai.app_models?.includes(route.model) !== false;
 const map = byId('brain-map');
 const regions = byId('brain-zones');
 const signal = byId('brain-signal');
@@ -92,10 +96,9 @@ function controls() {
   if (productChat) {
     const primary = styxSettings?.primary;
     const withheld = styxSettings?.withheld?.primary === true;
-    model.required = Boolean(styxSettings && !primary && !withheld);
     const locked = busy || styxSettingsBusy || styxConnectionWriting;
-    send.disabled = locked || !styxSettings || withheld || (!primary && !model.value)
-      || (styxCloud(primary) && !consent.checked);
+    send.disabled = locked || !styxSettings || withheld || (!primary && !styxSettings.default_local_model)
+      || !styxAppModel(primary) || (styxCloud(primary) && !consent.checked);
     for (const el of [mode, model, input, reset, consent]) el.disabled = locked;
     form.setAttribute('aria-busy', String(busy));
     updateStyxSettingsControls();
@@ -155,32 +158,24 @@ function describeScope() {
 }
 const describeStyxRoute = route => `${styxProviders[route.provider]} · ${route.model}`;
 const styxWithheldPrimary = 'Gespeichertes Primärmodell nicht verfügbar. Bitte in den Styx-Einstellungen neu auswählen oder zurücksetzen.';
+const styxAppPrimaryBlocked = 'Das Primärmodell ist nicht für den App-Chat freigegeben.';
 
 function renderStyxRouting() {
   const configured = byId('styx-configured');
   const primary = styxSettings?.primary;
   const fallback = styxSettings?.fallback;
   const withheld = styxSettings?.withheld;
-  configured.hidden = !primary && !withheld?.primary;
+  const defaultModel = styxSettings?.default_local_model;
+  configured.hidden = !primary && !withheld?.primary && !defaultModel;
   configured.textContent = withheld?.primary ? styxWithheldPrimary : primary
-    ? `Konfiguriert: ${describeStyxRoute(primary)} · Fallback: ${fallback ? describeStyxRoute(fallback) : withheld?.fallback ? 'nicht verfügbar' : 'keiner'}` : '';
-  const previousModel = model.value;
-  const local = styxSettings?.providers.ollama_local;
-  const installed = local?.status === 'ready' ? local.models : [];
-  model.replaceChildren(...installed.map(name => new Option(name, name)));
-  if (installed.includes(previousModel)) model.value = previousModel;
-  if (!installed.length) model.add(new Option('Kein Modell verfügbar', ''));
-  byId('chat-model-picker').hidden = !styxSettings || Boolean(primary || withheld?.primary);
-  const suggestions = byId('model-suggestions');
-  if (suggestions) {
-    suggestions.hidden = true;
-    model.removeAttribute('aria-describedby');
-  }
-  const cloudRoute = styxCloud(primary) ? primary : styxCloud(fallback) ? fallback : null;
+    ? `Konfiguriert: ${describeStyxRoute(primary)} · Fallback: ${fallback ? describeStyxRoute(fallback) : withheld?.fallback ? 'nicht verfügbar' : 'keiner'}`
+    : defaultModel ? `Lokaler Standard: ${defaultModel} · ändern in den Styx-Einstellungen.` : '';
+  const cloudRoutes = styxAppModel(primary) ? [primary, fallback].filter(route => styxCloud(route) && styxAppModel(route)) : [];
+  const [cloudRoute] = cloudRoutes;
   byId('cloud-choice').hidden = !cloudRoute;
   const cloudLabel = byId('cloud-consent-text');
   if (cloudRoute) cloudLabel.textContent = styxCloud(primary)
-    ? `Diese Nachricht für Online-Anbieter freigeben (${[primary, fallback].filter(styxCloud).map(describeStyxRoute).join(' → ')}).`
+    ? `Diese Nachricht für Online-Anbieter freigeben (${cloudRoutes.map(describeStyxRoute).join(' → ')}).`
     : `Online-Fallback für diese Nachricht erlauben: ${describeStyxRoute(cloudRoute)}.`;
   byId('chat-privacy').textContent = 'Nur die aktuelle Nachricht wird an das gewählte Modell gesendet. Keine Hausdaten, keine Steuerung.';
   controls();
@@ -190,7 +185,13 @@ function populateStyxModels(field, saved = '') {
   const catalog = styxSettings.providers[field.provider.value];
   const names = catalog?.models ?? [];
   field.model.replaceChildren(new Option(catalog ? 'Modell wählen' : '–', ''),
-    ...names.map(name => new Option(name, name)));
+    ...names.map(name => {
+      const {app_models, assist_models} = catalog;
+      const app = app_models?.includes(name);
+      const assist = assist_models?.includes(name);
+      const scope = app === assist ? '' : assist ? ' (nur HA Assist)' : ' (nur App-Chat)';
+      return new Option(name + scope, name);
+    }));
   if (saved && !names.includes(saved)) field.model.add(new Option(`${saved} (nicht gelistet)`, saved));
   field.model.value = saved;
 }
@@ -213,9 +214,12 @@ function renderStyxSettings() {
   }
   const {providers, recommendations} = styxSettings;
   list('styx-providers', Object.entries(styxProviders).map(([id, name]) => {
-    const state = providers[id].status;
+    const {status: state, app_models, assist_models} = providers[id];
     const availability = id !== 'ollama_local' && state === 'ready'
-      ? 'Eingerichtet · Antwort noch nicht geprüft' : styxAvailability[state];
+      ? `${app_models?.length === 0 && assist_models?.length ? 'Nur für HA Assist freigegeben'
+        : assist_models?.length === 0 && app_models?.length && styxSettings.assist_text !== 'off'
+          ? 'Nur für App-Chat freigegeben' : 'Eingerichtet'} · Antwort noch nicht geprüft`
+      : styxAvailability[state];
     return `${name} · ${availability}`;
   }));
   list('styx-recommendations', recommendations.length
@@ -251,12 +255,15 @@ function validStyxSettings(value) {
   const object = data => data !== null && typeof data === 'object' && !Array.isArray(data);
   const text = field => typeof field === 'string' && Boolean(field.trim());
   const validRoute = route => route === null || (object(route) && Object.hasOwn(styxProviders, route.provider) && text(route.model));
-  return object(value) && text(value.revision) && validRoute(value.primary) && validRoute(value.fallback) && (value.primary || !value.fallback)
+  return object(value) && (value.default_local_model == null || text(value.default_local_model))
+    && text(value.revision) && validRoute(value.primary) && validRoute(value.fallback) && (value.primary || !value.fallback)
     && (value.withheld === undefined || (object(value.withheld)
       && ['primary','fallback'].every(slot => typeof value.withheld[slot] === 'boolean' && (!value.withheld[slot] || value[slot] === null))))
     && object(value.providers) && Object.keys(styxProviders).every(id => {
       const state = value.providers[id];
-      return object(state) && Object.hasOwn(styxAvailability, state.status) && Array.isArray(state.models) && state.models.every(text);
+      return object(state) && Object.hasOwn(styxAvailability, state.status) && Array.isArray(state.models) && state.models.every(text)
+        && (id !== 'openai' || (state.app_models === undefined && state.assist_models === undefined)
+          || [state.app_models, state.assist_models].every(models => Array.isArray(models) && models.every(model => state.models.includes(model))));
     }) && Array.isArray(value.recommendations) && value.recommendations.every(row => object(row) && text(row.model) && text(row.reason));
 }
 
@@ -293,9 +300,21 @@ async function requestStyxSettings(payload, {afterConnectionWrite = false} = {})
       throw new Error(!response.ok && typeof value?.error === 'string' ? value.error : '');
     }
     styxSettings = value;
-    styxSettingsStatus.textContent = saving ? 'Einstellungen gespeichert.' : 'Einstellungen geladen.';
+    const assistNotice = {
+      legacy_conflict: ' Alte Assist-Modellwerte weichen ab. Assist-Text bleibt gesperrt. Prüfe die gemeinsame Auswahl und bestätige sie mit Speichern; die bisherigen Werte bleiben unverändert.',
+      selection_required: ' Für Offline-Assist ein mitgeliefertes lokales Primärmodell ohne Fallback speichern. Für Online-Assist OpenAI als Primäranbieter und einen zulässigen lokalen Fallback wählen.',
+      offline_selection: value.withheld?.primary
+        ? ' Offline-Auswahl gespeichert, das lokale Primärmodell ist derzeit nicht verfügbar. Kein Fallback.'
+        : ' Offline-Auswahl gespeichert: lokales Modell ohne Cloud-Zugang und ohne Fallback. Die private Assist-Anbindung bleibt erforderlich.',
+      configured_selection: value.providers.openai.assist_models?.includes(value.primary?.model) === false
+        ? ' Gemeinsame Auswahl gespeichert; das Primärmodell ist nicht für HA Assist freigegeben.'
+        : ' App-Chat und Assist teilen diese Auswahl; Assist benötigt weiterhin eine eigene Textfreigabe.',
+    };
+    styxSettingsStatus.textContent = (saving ? 'Einstellungen gespeichert.' : 'Einstellungen geladen.')
+      + (Object.hasOwn(assistNotice, value.assist_text) ? assistNotice[value.assist_text] : '');
     status.textContent = value.withheld?.primary ? styxWithheldPrimary
-      : value.primary || (value.providers.ollama_local.models.length && value.providers.ollama_local.status === 'ready')
+      : !styxAppModel(value.primary) ? styxAppPrimaryBlocked
+      : value.primary || value.default_local_model
       ? 'Bereit für deine Nachricht.' : 'Kein lokales Chatmodell erreichbar.';
   } catch (error) {
     const reason = !afterConnectionWrite && error.message && !(error instanceof TypeError || error instanceof SyntaxError)
@@ -438,6 +457,7 @@ if (productChat) {
     if (styxSettingsSave.disabled) return;
     const payload = Object.fromEntries(styxFields.map(({name, provider, model}) =>
       [name, provider.value ? {provider:provider.value, model:model.value} : null]));
+    if (styxSettings.assist_text === 'legacy_conflict') payload.settings_revision = styxSettings.revision;
     requestStyxSettings(payload);
   });
   styxSettingsRetry.addEventListener('click', () => requestStyxSettings());
@@ -483,8 +503,8 @@ if (productChat) {
 async function submitStyxTurn(text) {
   const messages = [{role:'user', content:text}];
   const managed = Boolean(styxSettings.primary);
-  const payload = managed ? {messages, cloud_consent:consent.checked, settings_revision:styxSettings.revision}
-    : {messages, mode:'local', model:model.value};
+  const payload = {messages, cloud_consent:managed && consent.checked, settings_revision:styxSettings.revision};
+  if (!managed) payload.default_local_model = styxSettings.default_local_model;
   const noAnswer = 'Keine Antwort. Bitte erneut versuchen.';
   consent.checked = false;
   busy = true;

@@ -17,7 +17,7 @@ const prefix = '/api/hassio_ingress/disposable-styx/';
 const settingsPath = prefix + 'api/v1/chat/settings';
 const chatPath = prefix + 'api/v1/chat';
 const catalog = {
-  primary: null, fallback: null, revision: 'fixture-0',
+  primary: null, fallback: null, revision: 'fixture-0', default_local_model: 'installed:1',
   providers: {
     ollama_local: {status: 'ready', models: ['installed:1']},
     openai: {status: 'ready', models: ['cloud-fixture']},
@@ -32,6 +32,8 @@ async function run() {
   let revision = 0;
   let failRead = false;
   let loseWriteResponse = false;
+  let assistConflict = false;
+  let assistOnly = false;
   const content = {};
   for (const file of ['chat.html', 'brain-camera.html', 'chat.js', 'chat.css', 'styles.css']) {
     content[file] = await readFile(path.join(web, file), 'utf8');
@@ -39,7 +41,8 @@ async function run() {
   const html = content['chat.html'].replace('<body class="house-chat">', '<body class="house-chat" data-chat-product="true">')
     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
     .replace('  <script defer src="assets/brain-scene.js"></script>\n', '')
-    .replaceAll('<label>Anbieter<select', '<label hidden>Anbieter<select')
+    .replace('id="chat-model-picker"', 'id="chat-model-picker" hidden')
+    .replace('id="chat-model" required', 'id="chat-model"')
     .replace('      <!-- brain-camera -->\n', content['brain-camera.html']);
   const server = createServer(async (req, res) => {
     const respond = (status, type, body) => res.writeHead(status, {'Content-Type': type}).end(body);
@@ -59,10 +62,17 @@ async function run() {
     }
     if (req.url === settingsPath) {
       if (req.method === 'PUT') {
+        if (assistConflict && body.settings_revision !== (save.revision ?? catalog.revision)) {
+          return json({error: 'Einstellungen wurden geändert.'}, 409);
+        }
+        assistConflict = false;
         Object.assign(save, body, {revision: `fixture-${++revision}`});
         if (loseWriteResponse) return json({error: 'Bestätigung verloren.'}, 503);
       } else if (failRead) return json({error: 'Sicherer Lesefehler.'}, 503);
-      return json({...catalog, ...save});
+      const providers = assistOnly ? {...catalog.providers, openai: {
+        status: 'ready', models: ['cloud-fixture'], app_models: [], assist_models: ['cloud-fixture'],
+      }} : catalog.providers;
+      return json({...catalog, ...save, providers, assist_text: assistConflict ? 'legacy_conflict' : 'off'});
     }
     if (req.url === chatPath) {
       if (save.primary && body.settings_revision !== save.revision) return json({error: 'Einstellungen wurden geändert.'}, 409);
@@ -89,7 +99,8 @@ async function run() {
     assert.equal(await page.locator('body').getAttribute('data-chat-product'), 'true');
     const entry = page.getByRole('link', {name: 'Styx-Einstellungen'});
     assert.equal(await entry.count(), 1, 'Chat must link to the native Styx settings view');
-    await page.getByRole('combobox', {name: 'Modell', exact: true}).waitFor();
+    await shown('Lokaler Standard: installed:1 · ändern in den Styx-Einstellungen.');
+    assert.equal(await page.getByRole('combobox', {name: 'Modell', exact: true}).count(), 0);
     // Reach and activate the actual link using the keyboard.
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
@@ -245,11 +256,41 @@ async function run() {
     await saveButton.click();
     await shown('Einstellungen gespeichert.', {exact: true});
     await back.click();
-    const legacyModel = page.getByRole('region', {name:'PilotSuite-Dialog'}).getByRole('combobox', {name:'Modell', exact:true});
-    assert.equal(await legacyModel.inputValue(), 'installed:1');
+    const chat = page.getByRole('region', {name:'PilotSuite-Dialog'});
+    await shown('Lokaler Standard: installed:1 · ändern in den Styx-Einstellungen.');
+    assert.equal(await chat.getByRole('combobox', {name:'Modell', exact:true}).count(), 0);
     await turn('Standardauswahl lokal');
-    assert.deepEqual(post().body, {mode:'local', model:'installed:1', messages:[{role:'user', content:'Standardauswahl lokal'}]});
+    assert.deepEqual(post().body, {default_local_model:'installed:1', cloud_consent:false,
+      settings_revision:save.revision, messages:[{role:'user', content:'Standardauswahl lokal'}]});
     await shown('Verwendet: Ollama (lokal) · installed:1');
+
+    assistConflict = true;
+    assistOnly = true;
+    await entry.click();
+    await shown(/Alte Assist-Modellwerte weichen ab/);
+    await shown('OpenAI · Nur für HA Assist freigegeben · Antwort noch nicht geprüft', {exact: true});
+    const conflictRevision = save.revision;
+    await primaryProvider.selectOption('openai');
+    await primaryModel.selectOption('cloud-fixture');
+    await fallbackProvider.selectOption('ollama_local');
+    await fallbackModel.selectOption('installed:1');
+    await saveButton.click();
+    await shown('Einstellungen gespeichert.', {exact: true});
+    assert.deepEqual(requests.filter(x => x.method === 'PUT').at(-1).body, {
+      primary: {provider: 'openai', model: 'cloud-fixture'},
+      fallback: {provider: 'ollama_local', model: 'installed:1'}, settings_revision: conflictRevision,
+    });
+    await back.click();
+    await shown('Das Primärmodell ist nicht für den App-Chat freigegeben.');
+    assert.equal(await checkbox.count(), 0);
+    assert.equal(await send.isDisabled(), true);
+    const beforeBlockedSend = chatPosts();
+    await prompt.fill('App-Turn ohne Freigabe');
+    await prompt.press('Enter');
+    assert.equal(chatPosts(), beforeBlockedSend);
+    await open();
+    assert.equal(await primaryModel.inputValue(), 'cloud-fixture');
+    assert.equal(await fallbackModel.inputValue(), 'installed:1');
 
     assert.ok(requests.filter(x => x.url === settingsPath && x.method === 'GET').every(x => x.marker === '1'));
     assert.deepEqual(errors, []);

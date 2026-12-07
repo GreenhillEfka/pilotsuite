@@ -18,9 +18,10 @@ tag at build or start time, and needs no Ollama account or credentials.
 | --- | --- |
 | `qwen3:0.6b` | `6f76d4346c34ba89df6e137fb661b4bb4daf322c1151b6ef0dfda981070a851f` |
 | `qwen2.5:1.5b` | `f2b0a490f661d58f20c4b98e5797ecf55e6e96293a88b71e96e7cc389f658f7e` |
+| `qwen3:4b-instruct-2507-q4_K_M` (preferred for Offline Assist) | `0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0` |
 
 From the exact repository checkout (requires network during build and space
-for the approximately 1.4 GiB model bundle plus base and build cache):
+for the approximately 4 GB model bundle plus base and build cache):
 
 ```sh
 docker buildx build --platform linux/amd64 --load --build-arg BUILD_ARCH=amd64 \
@@ -33,7 +34,8 @@ App. The check starts the built image with neither network nor model mounts and
 checks App health, Ollama's inventory, and the packaged manifests and blob
 hashes against the source. It does not check generated answers. After updating
 the existing App, verify the installed version and open **Mit Styx chatten** via
-normal authenticated Ingress: both model options, German recommendations, and a
-real answer to a synthetic question such as `Was ist 2+2? Antworte nur mit einer
-Ziffer.` Verify that the reply identifies the selected local model. The isolated
-start check is not a substitute for this installed-App check.
+normal authenticated Ingress: verify the exact 4B model is selectable and save
+it as local primary without a fallback. Check a free-form synthetic question in
+German through the native Assist agent, cold and warm response time, startup
+time and memory pressure on the target. A reply from a smaller bundled model or
+an isolated start check is not a substitute for installed 4B acceptance.

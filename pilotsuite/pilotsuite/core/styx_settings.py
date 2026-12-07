@@ -8,12 +8,13 @@ import re
 import secrets
 import stat
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 
 from aiohttp import ClientConnectorError, ClientError, ClientSession, ClientTimeout, DummyCookieJar
 
-from ..bundled_ollama import PRODUCT_OLLAMA_URL
+from ..bundled_ollama import LOCAL_MODELS, OFFLINE_PRIMARY_MODELS, PREFERRED_OFFLINE_MODEL, PRODUCT_OLLAMA_URL
 from .chat_archive import bounded
 from .styx_model_redaction import MIN_CREDENTIAL_LENGTH, ModelRedaction
 
@@ -23,9 +24,9 @@ OPENAI_URL = 'https://api.openai.com/v1'
 CONNECTIONS_FILE = Path('/run/secrets/pilotsuite-styx-connections.json')
 PROVIDERS = ('ollama_local', 'openai', 'ollama_cloud')
 RECOMMENDATIONS = [
+    {'model':PREFERRED_OFFLINE_MODEL,'reason':'Bevorzugt für Offline-Assist; mitgeliefert, ca. 2,5 GB Modellgewichte, nicht RAM.'},
     {'model':'qwen3:0.6b','reason':'Textchat für kurze Fragen; ca. 523 MB Modellgewichte, nicht RAM.'},
     {'model':'qwen2.5:1.5b','reason':'Textchat für ausführlichere deutsche Fragen; ca. 986 MB Gewichte, nicht RAM.'},
-    {'model':'qwen3:4b','reason':'Optionaler Vergleichskandidat für mehr Speicher (ca. 2,5 GB Gewichte), nicht mitgeliefert.'},
     {'model':'qwen3:8b','reason':'Optionaler Vergleichskandidat für stärkere Hardware (ca. 5,2 GB Gewichte), nicht mitgeliefert.'},
 ]
 ERRORS = {
@@ -43,6 +44,8 @@ ERRORS = {
     'invalid_response': (502, 'Keine bestätigte vollständige Textantwort. Kein Anbieterwechsel.'),
     'preferences_unavailable': (503, 'Styx-Einstellungen konnten nicht sicher geladen oder gespeichert werden.'),
     'preferences_changed': (409, 'Styx-Einstellungen wurden geändert. Bitte neu laden und erneut entscheiden.'),
+    'assist_legacy_conflict': (409, 'Alte Assist-Modellwerte weichen von der gemeinsamen Auswahl ab.'),
+    'assist_selection_required': (409, 'Für Assist-Text ein mitgeliefertes lokales Ollama-Primärmodell ohne Fallback speichern oder OpenAI mit einem zulässigen lokalen Fallback wählen.'),
     'credentials_unavailable': (503, 'Geschützter Schlüsselspeicher ist nicht verfügbar.'),
     'credentials_managed': (409, 'Dieser Anschluss wird außerhalb des Reiters verwaltet.'),
     'credentials_commit_uncertain': (503, 'Die Änderung ist im laufenden Speicher sichtbar, aber nach einem Neustart nicht bestätigt. Status neu laden, nicht automatisch wiederholen.'),
@@ -98,6 +101,20 @@ def _model(value):
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}', value) is not None
 
 
+def _assist_public_version(model):
+    # Only the Assist OpenAI grant may describe a dated public model name.
+    # A generic long owner string, key-shaped prefix or opaque segment is not metadata.
+    match = re.fullmatch(r'([a-z][a-z0-9]{0,11}(?:-[a-z0-9][a-z0-9.]{0,11}){1,4})'
+                         r'-(20[0-9]{2}-[0-9]{2}-[0-9]{2})', model)
+    if not match or {'sk', 'sess', 'bearer', 'token', 'secret', 'key', 'apikey'} & set(match[1].split('-')):
+        return False
+    try:
+        date.fromisoformat(match[2])
+    except ValueError:
+        return False
+    return True
+
+
 def _remote_row(row):
     # Alias exclusions reused from the archived provider WIP.
     details = row.get('details')
@@ -105,6 +122,10 @@ def _remote_row(row):
             or (isinstance(details, dict) and any(details.get(field) for field in ('remote_model','remote_host')))
             or any(isinstance(row.get(k), str) and row[k].casefold().endswith((':cloud','-cloud'))
                    for k in ('name','model')))
+
+
+def _default_local(models):
+    return next((model for model in LOCAL_MODELS if model in models), None)
 
 
 def _selection(value):
@@ -125,13 +146,15 @@ class Binding:
     sensitive: tuple = field(default=(), repr=False)
     model_redaction: ModelRedaction = field(default_factory=ModelRedaction, repr=False)
     owner_providers: frozenset[str] = field(default_factory=frozenset)
+    public_assist_models: frozenset[str] = field(default_factory=frozenset, repr=False)
 
     def permits_model(self, model):
         return not any(key in model for key in self.sensitive) and not self.model_redaction.blocks(model)
 
     def permits_provider_model(self, provider, model):
         return (self.permits_model(model)
-                and (provider not in self.owner_providers or len(model) < MIN_CREDENTIAL_LENGTH))
+                and (provider not in self.owner_providers or len(model) < MIN_CREDENTIAL_LENGTH
+                     or provider == 'openai' and model in self.public_assist_models))
 
 
 class StyxSettings:
@@ -145,10 +168,46 @@ class StyxSettings:
         self.lock = asyncio.Lock()
         self.turn_slot = asyncio.Lock()
         self._revision_key = secrets.token_bytes(32)
+        self.assist_text_enabled = False
+        self._legacy_assist_models = None
+        self._assist_path = None
+        self._machine_keys = frozenset()
 
-    def _revision(self, preferences, connections):
+    def configure_assist_boundary(self, machine_keys, path):
+        self._machine_keys = frozenset(machine_keys)
+        self._assist_path = path
+
+    def _assist_owner(self):
+        return Binding() if self._assist_path is None else self._owner_connections(self._assist_path)
+
+    def configure_assist_text(self, options):
+        self.assist_text_enabled = True
+        keys = ('styx_litellm_openai_model', 'styx_litellm_ollama_model')
+        if any(key in options for key in keys):
+            values = tuple(options.get(key) for key in keys)
+            # Keep only well-formed references in memory; never publish old values.
+            self._legacy_assist_models = tuple(value if _model(value) else None for value in values)
+
+    def assist_selection_status(self, prefs):
+        if not self.assist_text_enabled:
+            return 'off'
+        primary, fallback = prefs['primary'], prefs['fallback']
+        cloud_pair = ((primary['model'], fallback['model'])
+                      if primary is not None and primary['provider'] == 'openai'
+                      and fallback is not None and fallback['provider'] == 'ollama_local'
+                      and fallback['model'] in LOCAL_MODELS else None)
+        if self._legacy_assist_models is not None and not prefs.get('assist_legacy_resolved'):
+            if cloud_pair != self._legacy_assist_models:
+                return 'legacy_conflict'
+        if (primary is not None and primary['provider'] == 'ollama_local'
+                and primary['model'] in OFFLINE_PRIMARY_MODELS and fallback is None):
+            return 'offline_selection'
+        return 'configured_selection' if cloud_pair is not None else 'selection_required'
+
+    def _revision(self, preferences, connections, assist):
         return hmac.digest(self._revision_key, json.dumps([preferences, connections.stamp, connections.records,
-                           connections.sensitive, connections.model_redaction.payload(), sorted(connections.owner_providers)],
+                           connections.sensitive, connections.model_redaction.payload(), sorted(connections.owner_providers),
+                           assist.stamp, assist.records.get('openai', ('', ()))[1]],
                            sort_keys=True).encode(),
                            'sha256').hex()
 
@@ -158,34 +217,38 @@ class StyxSettings:
             if not isinstance(result, dict):
                 raise ValueError()
             generation = result.pop('generation', None)
+            resolved = result.pop('assist_legacy_resolved', False)
+            if type(resolved) is not bool:
+                raise ValueError()
             if (not _preferences(result) or not isinstance(generation, str)
                     or re.fullmatch(r'[0-9a-f]{32}', generation) is None):
                 raise ValueError()
-            return result | {'generation':generation}
+            return result | {'generation':generation} | ({'assist_legacy_resolved': True} if resolved else {})
         except FileNotFoundError:
             return {'primary':None, 'fallback':None, 'generation':None}
         except (OSError, ValueError, RecursionError):
             raise ProviderError('preferences_unavailable') from None
 
-    def _owner_connections(self):
+    def _owner_connections(self, path=None):
+        path = CONNECTIONS_FILE if path is None else path
         # A transient owner overlay changes the parent namespace even after the
         # owner file disappears; do not make an older consent valid again.
         parent_stamp = ()
-        for depth, path in enumerate(CONNECTIONS_FILE.parents):
+        for depth, parent_path in enumerate(path.parents):
             try:
-                parent = path.stat()
+                parent = parent_path.stat()
             except OSError:
                 continue
             parent_stamp = (depth, *_file_stamp(parent))
             break
         try:
-            entry = _file_stamp(CONNECTIONS_FILE.lstat())
+            entry = _file_stamp(path.lstat())
         except OSError:
             return Binding(stamp=parent_stamp)
         fingerprint = (parent_stamp, entry)
         try:
-            data, stamp = _read(CONNECTIONS_FILE, 8192, with_stamp=True)
-            if stamp != entry or _file_stamp(CONNECTIONS_FILE.lstat()) != stamp:
+            data, stamp = _read(path, 8192, with_stamp=True)
+            if stamp != entry or _file_stamp(path.lstat()) != stamp:
                 return Binding(stamp=(fingerprint, 'changed'))
         except (OSError, ValueError, RecursionError):
             # Invalid permissions or contents never grant access, but their entry
@@ -355,7 +418,9 @@ class StyxSettings:
 
     def connections_view(self):
         owner = self._owner_connections()
-        binding, hidden = self._merge_connections(owner)
+        raw, hidden = self._merge_connections(owner)
+        binding, _ = self._scope_connections(raw)
+        collisions = raw.records.keys() - binding.records.keys()
         removable = False
         try:
             directory = self._cloud_dir()
@@ -367,15 +432,19 @@ class StyxSettings:
         except (OSError, ValueError):
             pass
         cloud = binding.records.get('ollama_cloud')
-        if 'ollama_cloud' in owner.records:
+        if 'ollama_cloud' in collisions:
+            state = 'binding_conflict'
+        elif 'ollama_cloud' in owner.records:
             state = 'owner_managed'
         elif hidden:
             state = 'storage_unavailable'
         else:
             state = 'saved' if cloud else 'not_configured'
-        models = cloud[1] if cloud else ()
+        models = [model for model in cloud[1] if binding.permits_provider_model('ollama_cloud', model)] if cloud else []
+        openai = ('binding_conflict' if 'openai' in collisions else
+                  'owner_managed' if 'openai' in owner.records else 'not_configured')
         return {'ollama_cloud':{'status':state,'models':list(models),'removable':removable},
-                'openai':{'status':'owner_managed' if 'openai' in owner.records else 'not_configured'}}
+                'openai':{'status':openai}}
 
     def _write_private_json(self, directory, name, payload):
         temporary = '.pending-' + secrets.token_hex(16)
@@ -400,7 +469,7 @@ class StyxSettings:
             owner = self._owner_connections()
             if not delete and 'ollama_cloud' in owner.records:
                 raise ProviderError('credentials_managed')
-            reserved = owner.sensitive
+            reserved = tuple(self._machine_keys | set(owner.sensitive) | set(self._assist_owner().sensitive))
             try:
                 saved, saved_stamp = self._saved_cloud(())
             except ProviderError:
@@ -468,13 +537,13 @@ class StyxSettings:
             except (OSError, ValueError, RecursionError):
                 raise ProviderError('credentials_unavailable') from None
             result = self.connections_view()
-            expected = ('not_configured','owner_managed','storage_unavailable') if delete else ('saved',)
+            expected = ('not_configured','owner_managed','storage_unavailable','binding_conflict') if delete else ('saved',)
             if result['ollama_cloud']['status'] not in expected or delete and result['ollama_cloud']['removable']:
                 raise ProviderError('credentials_unavailable')
             return result
 
     @staticmethod
-    async def _json(base, path, *, payload=None, key=None):
+    async def _json(base, path, *, payload=None, key=None, pre_dispatch_only=False):
         # Bounded non-streaming transport adapted from the previous provider worktree.
         async with ClientSession(timeout=ClientTimeout(total=25 if payload else 4, connect=3),
                                  trust_env=False, cookie_jar=DummyCookieJar()) as client:
@@ -484,7 +553,8 @@ class StyxSettings:
                         allow_redirects=False) as response:
                     if response.status != 200:
                         raise ProviderError({401:'auth_failed',403:'auth_failed',402:'budget_or_rate',
-                            429:'budget_or_rate',404:'model_unavailable',503:'provider_unavailable'
+                            429:'budget_or_rate',404:'model_unavailable',
+                            503:'invalid_response' if pre_dispatch_only else 'provider_unavailable'
                             }.get(response.status, 'invalid_response'))
                     raw = bytearray()
                     async for chunk in response.content.iter_chunked(8192):
@@ -512,29 +582,66 @@ class StyxSettings:
         return list(dict.fromkeys(name for row in tags if not _remote_row(row)
             and _model(name := row.get('name', row.get('model'))) and name not in blocked))[:100]
 
-    async def _catalog(self, local_running, connections):
+    def _settings_connections(self):
+        return self._scope_connections(self._connections())
+
+    def assist_connections(self):
+        return self._settings_connections()[1]
+
+    def _scope_connections(self, app):
+        owner = self._assist_owner()
+        app_reserved = self._machine_keys | set(owner.sensitive)
+        assist_reserved = self._machine_keys | set(app.sensitive)
+        sensitive = tuple(sorted(app_reserved | assist_reserved))
+        # Compare before filtering either scope: a key in both files cannot
+        # authorize either destination, even with no shared models.
+        app = replace(app, records={name: row for name, row in app.records.items() if row[0] not in app_reserved},
+                      stamp=(app.stamp, owner.stamp), sensitive=sensitive)
+        assist = Binding(stamp=owner.stamp, sensitive=sensitive, model_redaction=app.model_redaction)
+        if self.assist_text_enabled and set(owner.records) == {'openai'}:
+            key, models = owner.records['openai']
+            if key not in assist_reserved:
+                assist = replace(assist, owner_providers=frozenset({'openai'}),
+                                 public_assist_models=frozenset(m for m in models if _assist_public_version(m)))
+                models = tuple(m for m in models if assist.permits_provider_model('openai', m))
+                assist = replace(assist, records={'openai': (key, models)})
+        return app, assist
+
+    async def _catalog(self, local_running, connections, assist):
         try:
             local = await self._local_models(local_running)
             local = [m for m in local if connections.permits_model(m)]
             status = 'ready' if local else 'unavailable'
         except ProviderError:
             local, status = [], 'unavailable'
-        result = {'ollama_local':{'status':status,'models':local}}
-        for name in ('openai','ollama_cloud'):
-            models = connections.records.get(name, ('',()))[1]
-            result[name] = {'status':'ready' if models else 'not_configured','models':list(models)}
-        return result
+        def app_models(name):
+            return [model for model in connections.records.get(name, ('', ()))[1]
+                    if connections.permits_provider_model(name, model)]
+
+        def entry(models):
+            return {'status': 'ready' if models else 'not_configured', 'models': models}
+
+        app_openai = app_models('openai')
+        assist_openai = list(assist.records.get('openai', ('', ()))[1])
+        # The picker can select an admitted model from either scope. The turn
+        # handlers still verify their own fresh binding independently.
+        openai = entry(list(dict.fromkeys([*app_openai, *assist_openai])))
+        if self.assist_text_enabled:
+            openai.update(app_models=app_openai, assist_models=assist_openai)
+        return {'ollama_local': {'status': status, 'models': local},
+                'ollama_cloud': entry(app_models('ollama_cloud')),
+                'openai': openai}
 
     async def view(self, local_running):
         async with self.lock:
             prefs = self.read()
-            connections = self._connections()
-            providers = await self._catalog(local_running, connections)
-            if self._connections() != connections:
+            connections, assist = self._settings_connections()
+            providers = await self._catalog(local_running, connections, assist)
+            if self._settings_connections() != (connections, assist):
                 raise ProviderError('preferences_changed')
-            return self._view(prefs, connections, providers)
+            return self._view(prefs, connections, assist, providers)
 
-    def _view(self, prefs, connections, providers):
+    def _view(self, prefs, connections, assist, providers):
         # A restored preference is just a reference, never a trusted source of
         # model metadata. Resolve it against the current admitted catalog, even
         # if the provider is missing, invalid, or the choice has not changed.
@@ -543,30 +650,44 @@ class StyxSettings:
         if chosen['primary'] is None:
             chosen['fallback'] = None
         withheld = {slot:prefs[slot] is not None and chosen[slot] is None for slot in chosen}
-        return chosen | {'revision':self._revision(prefs, connections), 'providers':providers,
-                         'recommendations':RECOMMENDATIONS, 'withheld':withheld}
+        return chosen | {'revision':self._revision(prefs, connections, assist), 'providers':providers,
+                         'recommendations':RECOMMENDATIONS, 'withheld':withheld,
+                         'assist_text':self.assist_selection_status(prefs),
+                         'default_local_model':_default_local(providers['ollama_local']['models'])}
 
     @staticmethod
     def _selectable(selected, providers):
         return selected is None or selected['model'] in providers[selected['provider']]['models']
 
     async def save(self, payload, local_running):
+        if not isinstance(payload, dict):
+            raise ProviderError('invalid_request')
+        supplied = 'settings_revision' in payload
+        revision = payload.get('settings_revision')
+        payload = {key: value for key, value in payload.items() if key != 'settings_revision'}
         if not _preferences(payload):
             raise ProviderError('invalid_request')
         async with self.lock:
             if self.turn_slot.locked():
                 raise ProviderError('settings_busy')
-            self.read()  # Never overwrite an unreadable or invalid preferences file.
-            connections = self._connections()
-            providers = await self._catalog(local_running, connections)
-            if self._connections() != connections:
+            prefs = self.read()  # Never overwrite an unreadable or invalid preferences file.
+            connections, assist = self._settings_connections()
+            if supplied or self.assist_selection_status(prefs) == 'legacy_conflict':
+                if revision != self._revision(prefs, connections, assist):
+                    raise ProviderError('preferences_changed')
+            providers = await self._catalog(local_running, connections, assist)
+            if self._settings_connections() != (connections, assist):
                 raise ProviderError('preferences_changed')
             if self.turn_slot.locked():
                 raise ProviderError('settings_busy')
             if not all(self._selectable(selected, providers) for selected in payload.values()):
                 raise ProviderError('model_unavailable')
+            if self.read() != prefs:
+                raise ProviderError('preferences_changed')
             record = payload | {'generation':secrets.token_hex(16)}
-            view = self._view(record, connections, providers)
+            if prefs.get('assist_legacy_resolved') or self._legacy_assist_models is not None:
+                record['assist_legacy_resolved'] = True
+            view = self._view(record, connections, assist, providers)
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.path.parent,
@@ -585,28 +706,35 @@ class StyxSettings:
                 raise ProviderError('preferences_unavailable')
             return view
 
-    async def _text(self, selected, text, connections, local_running, prompt):
+    async def _text(self, selected, text, connections, local_running, prompt, *,
+                    check_current=None, pre_dispatch_only=False, default_local=False):
         provider, model = selected['provider'], selected['model']
         if not connections.permits_provider_model(provider, model):
             raise ProviderError('invalid_request')
         messages = [{'role':'system','content':prompt},{'role':'user','content':text}]
         body = {'model':model,'messages':messages,'stream':False,'options':{'num_predict':384}}
         if provider == 'ollama_local':
-            if model not in await self._local_models(local_running):
+            installed = await self._local_models(local_running)
+            if default_local and model != _default_local([m for m in installed if connections.permits_model(m)]):
+                raise ProviderError('preferences_changed')
+            if model not in installed:
                 raise ProviderError('model_unavailable')
+            if check_current:
+                check_current()
             if model in ('qwen3:0.6b','qwen3:8b'):
                 body['think'] = False
             data = await self._json(LOCAL_URL, '/api/chat', payload=body)
         else:
-            if self._connections() != connections:
-                raise ProviderError('preferences_changed')
+            if check_current:
+                check_current()
             key, allowed = connections.records.get(provider, ('',()))
             if not key:
                 raise ProviderError('provider_not_configured')
             if model not in allowed:
                 raise ProviderError('model_unavailable')
             if provider == 'openai':
-                data = await self._json(OPENAI_URL, '/responses', key=key, payload={'model':model,'input':text,
+                data = await self._json(OPENAI_URL, '/responses', key=key,
+                    pre_dispatch_only=pre_dispatch_only, payload={'model':model,'input':text,
                     'instructions':prompt,'store':False,'max_output_tokens':384})
             else:
                 data = await self._json(CLOUD_URL, '/chat', key=key, payload=body)
@@ -640,20 +768,15 @@ class StyxSettings:
             answer = answer.replace(key, '[Schlüssel entfernt]')
         return answer[:5000]
 
-    async def answer(self, payload, preferences, local_running, prompt):
-        if (not isinstance(payload, dict) or set(payload) != {'messages','cloud_consent','settings_revision'}
-                or type(payload['cloud_consent']) is not bool
-                or not isinstance(messages := payload['messages'], list) or len(messages) != 1
-                or not isinstance(msg := messages[0], dict) or set(msg) != {'role','content'}
-                or msg['role'] != 'user' or not bounded(msg['content'], 4000)):
-            raise ProviderError('invalid_request')
-        connections = self._connections()
-        if payload['settings_revision'] != self._revision(preferences, connections):
-            raise ProviderError('preferences_changed')
+    async def route_text(self, preferences, text, connections, local_running, prompt, *,
+                         read_connections, consent, pre_dispatch_only=False, default_model=None):
+        def check_current():
+            if self.read() != preferences or read_connections() != connections:
+                raise ProviderError('preferences_changed')
+
         primary, fallback = preferences['primary'], preferences['fallback']
         if primary is None:
-            raise ProviderError('invalid_request')
-        text, consent = msg['content'], payload['cloud_consent']
+            primary = {'provider': 'ollama_local', 'model': default_model}
         if any(key in text for key in connections.sensitive):
             raise ProviderError('invalid_request')
         if primary['provider'] != 'ollama_local' and not consent:
@@ -661,24 +784,50 @@ class StyxSettings:
         if self.turn_slot.locked():
             raise ProviderError('busy')
         async with self.turn_slot:
-            if self.read() != preferences:
-                raise ProviderError('preferences_changed')
+            check_current()
             selected, reason = primary, None
             try:
-                answer = await self._text(primary, text, connections, local_running, prompt)
+                answer = await self._text(primary, text, connections, local_running, prompt,
+                                          check_current=check_current, pre_dispatch_only=pre_dispatch_only,
+                                          default_local=default_model is not None)
             except ProviderError as exc:
                 if exc.code != 'provider_unavailable' or fallback is None:
                     raise
                 if fallback['provider'] != 'ollama_local' and not consent:
                     raise ProviderError('fallback_cloud_blocked') from None
-                if self.read() != preferences or self._connections() != connections:
-                    raise ProviderError('preferences_changed') from None
+                check_current()
                 selected, reason = fallback, exc.code
                 try:
-                    answer = await self._text(fallback, text, connections, local_running, prompt)
+                    answer = await self._text(fallback, text, connections, local_running, prompt,
+                                              check_current=check_current, pre_dispatch_only=pre_dispatch_only)
                 except ProviderError as fallback_error:
                     if fallback_error.code == 'preferences_changed':
                         raise
                     raise ProviderError('fallback_failed') from None
+            check_current()
         return {'answer':answer, **selected, 'fallback_reason':reason,
                 'mode':'local' if selected['provider'] == 'ollama_local' else 'cloud'}
+
+    async def answer(self, payload, preferences, local_running, prompt):
+        if (not isinstance(payload, dict) or set(payload) - {'messages','cloud_consent','settings_revision','default_local_model'}
+                or not {'messages','cloud_consent','settings_revision'} <= payload.keys()
+                or type(payload['cloud_consent']) is not bool
+                or not isinstance(messages := payload['messages'], list) or len(messages) != 1
+                or not isinstance(msg := messages[0], dict) or set(msg) != {'role','content'}
+                or msg['role'] != 'user' or not bounded(msg['content'], 4000)):
+            raise ProviderError('invalid_request')
+        def read_connections():
+            return self._settings_connections()[0]
+
+        connections, assist = self._settings_connections()
+        if payload['settings_revision'] != self._revision(preferences, connections, assist):
+            raise ProviderError('preferences_changed')
+        default = payload.get('default_local_model')
+        if preferences['primary'] is None:
+            if default not in LOCAL_MODELS or payload['cloud_consent']:
+                raise ProviderError('invalid_request')
+        elif 'default_local_model' in payload:
+            raise ProviderError('invalid_request')
+        return await self.route_text(preferences, msg['content'], connections, local_running, prompt,
+                                     read_connections=read_connections, consent=payload['cloud_consent'],
+                                     default_model=default)

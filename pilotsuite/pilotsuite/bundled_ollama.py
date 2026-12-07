@@ -15,6 +15,10 @@ OLLAMA = Path('/usr/bin/ollama')
 MODELS = Path('/opt/ollama-models')
 HOST = '127.0.0.1'
 PORT = 11434
+# Preserve the existing default, legacy choices and Assist cloud-fallback allowlist.
+LOCAL_MODELS = ('qwen3:0.6b', 'qwen2.5:1.5b')
+PREFERRED_OFFLINE_MODEL = 'qwen3:4b-instruct-2507-q4_K_M'
+OFFLINE_PRIMARY_MODELS = (PREFERRED_OFFLINE_MODEL, *LOCAL_MODELS)
 PRODUCT_OLLAMA_URL = f'http://{HOST}:{PORT}'
 PROCESS = web.AppKey('bundled_ollama', asyncio.subprocess.Process)
 

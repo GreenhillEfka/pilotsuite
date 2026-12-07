@@ -15,10 +15,9 @@ from pilotsuite.core.context import ContextStore
 from pilotsuite.core import scoped_chat_evidence
 from pilotsuite.core.passive_comparison import explain as explain_passive_comparison
 
-from pilotsuite.bundled_ollama import PRODUCT_OLLAMA_URL, bundled_running
+from pilotsuite.bundled_ollama import LOCAL_MODELS, PRODUCT_OLLAMA_URL, bundled_running
 
 CLOUD_ENDPOINT = 'https://ollama.com/api/chat'
-LOCAL_MODELS = ('qwen3:0.6b', 'qwen2.5:1.5b')
 NO_STORE = {'Cache-Control': 'no-store'}
 PROMPT = ('Du bist der lokale Hausassistent von PilotSuite. Antworte auf Deutsch, knapp und konkret. '
           'In dieser Entwicklungsfassung hast du keine Werkzeuge und keine Hausdaten. '
@@ -301,11 +300,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
             text = (text.replace('<body class="house-chat">', '<body class="house-chat" data-chat-product="true">')
                     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
                     .replace('  <script defer src="assets/brain-scene.js"></script>\n', '')
-                    .replace('<label>Anbieter<select', '<label hidden>Anbieter<select')
-                    .replace('<!-- model-suggestions -->', '<p class="lede" id="model-suggestions">'
-                             'Modellvorschläge: qwen3:0.6b für kurze Fragen; '
-                             'qwen2.5:1.5b für ausführlichere Antworten.</p>')
-                    .replace('id="chat-model" required', 'id="chat-model" aria-describedby="model-suggestions" required')
+                    .replace('id="chat-model-picker"', 'id="chat-model-picker" hidden')
+                    .replace('id="chat-model" required', 'id="chat-model"')
                     .replace('ENTWICKLUNG · LOKALER DIALOG', 'LOKALER DIALOG')
                     .replace('Lokale Modelle benötigen kein Cloudkonto. Dieser Test liest und schaltet dein Haus nicht.',
                              'Nur die aktuelle Frage geht an den gewählten Anbieter. Keine Hausdaten, keine Steuerung.'))
@@ -475,3 +471,4 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
         async def asset(request, path=web_dir/filename):
             return web.FileResponse(path, headers={'Cache-Control': 'no-cache'})
         app.router.add_get('/assets/'+filename, asset)
+    return styx_settings
