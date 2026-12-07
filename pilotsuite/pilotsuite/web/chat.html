@@ -81,14 +81,15 @@
     <section class="panel styx-settings" id="styx-settings" aria-labelledby="styx-settings-heading" hidden>
       <a href="#chat-dialog">Zurück zum Chat</a>
       <h2 id="styx-settings-heading" tabindex="-1">Styx-Einstellungen</h2>
-      <p class="lede">Der Primäranbieter wird zuerst genutzt. Ein Fallback wird nur genutzt, wenn der Primäranbieter nicht verfügbar ist. Online-Anbieter brauchen eine Freigabe pro Nachricht.</p>
+      <p class="lede">Der Primäranbieter wird zuerst genutzt. Ein Fallback wird nur bei zulässigem Ausfall genutzt. Im App-Chat brauchen Online-Anbieter eine Freigabe pro Nachricht; Home Assistant Assist hat eine eigene Freigabe.</p>
       <p id="styx-settings-status" role="status"></p>
       <button id="styx-settings-retry" class="secondary" type="button" hidden>Einstellungen neu laden</button>
       <div id="styx-settings-data" hidden>
         <h3>Anbieterstatus</h3>
         <ul id="styx-providers"></ul>
-        <p>Die Auswahl zeigt installierte lokale Modelle und freigegebene Online-Modelle.</p>
+        <p>Die Auswahl zeigt installierte lokale Modelle und freigegebene Online-Modelle. Speichern ändert keine Freigabe.</p>
         <h3>Modellempfehlungen für Ollama (lokal)</h3>
+        <p>Bereits mitgeliefert: <strong>qwen3:4b-instruct-2507-q4_K_M</strong> (empfohlen für Offline-Assist, ca. 2,5 GB Modellgewichte). Wähle es unter „Primär“ bei „Ollama (lokal)“ und speichere ohne Fallback. <a href="https://ollama.com/library/qwen3:4b-instruct-2507-q4_K_M" target="_blank" rel="noopener noreferrer">Offizieller Ollama-Download (extern)</a> – für PilotSuite ist kein separater Download oder Ollama-Setup in Home Assistant nötig.</p>
         <p>Empfehlungen werden nicht automatisch installiert oder ausgewählt.</p>
         <ul id="styx-recommendations"></ul>
         <form id="styx-settings-form">
@@ -111,6 +112,7 @@
       </div>
       <section class="styx-connections" aria-labelledby="styx-connections-heading">
         <h3 id="styx-connections-heading">Online-Zugänge</h3>
+        <p>Diese Verbindungsverwaltung gilt nur für den App-Chat, nicht für HA Assist.</p>
         <p id="styx-connections-status" role="status" tabindex="-1"></p>
         <button id="styx-connections-retry" class="secondary" type="button" hidden>Verbindungsstatus neu laden</button>
         <h4>Ollama Cloud</h4>

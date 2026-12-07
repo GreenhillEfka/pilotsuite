@@ -57,3 +57,4 @@ schema:
   styx_assist_hermes_key: password?
   styx_litellm_key: password?
   styx_litellm_shared_peer: str?
+  styx_litellm_mode: list(zone_focus|text)?

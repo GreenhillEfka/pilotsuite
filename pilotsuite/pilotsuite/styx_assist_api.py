@@ -6,15 +6,18 @@ import logging
 import re
 from hmac import compare_digest
 from ipaddress import ip_address, ip_network
+from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
-from .chat_api import HouseChat, NO_STORE, ProviderUnavailable
+from .bundled_ollama import bundled_running
+from .chat_api import HouseChat, NO_STORE, PRODUCT_PROMPT, ProviderUnavailable
 from .core.chat_archive import bounded
 from .core.settings import _read_options
+from .core.styx_settings import ProviderError, unique_fields
 
 ROUTE = '/api/v1/styx/assist'
 _ROUTE_NAME = 'styx-assist-machine'
@@ -22,6 +25,7 @@ LITELLM_MODEL = 'pilotsuite-styx'
 LITELLM_MODELS = '/api/v1/styx/openai/v1/models'
 LITELLM_INFO = '/api/v1/styx/openai/v1/model/info'
 LITELLM_CHAT = '/api/v1/styx/openai/v1/chat/completions'
+ASSIST_CONNECTIONS_FILE = Path('/run/secrets/pilotsuite-styx-assist-connections.json')
 _MODELS_NAME, _INFO_NAME, _CHAT_NAME = 'styx-litellm-models', 'styx-litellm-model-info', 'styx-litellm-chat'
 _MACHINE_ROUTES = {
     _ROUTE_NAME: ('POST', ROUTE),
@@ -111,10 +115,41 @@ def _configured_peer(value, ingress_peers):
     return peer if _private(address) and peer not in ingress_peers else None
 
 
-def register_styx_assist(app, settings, zones, context):
+def _text_answer(chat, app):
+    async def answer(text):
+        try:
+            preferences = chat.read()
+            status = chat.assist_selection_status(preferences)
+            if status not in ('configured_selection', 'offline_selection'):
+                raise ProviderError('assist_legacy_conflict' if status == 'legacy_conflict'
+                                    else 'assist_selection_required')
+            # Keep the existing secret redaction and binding rechecks for local text
+            # too. Only the OpenAI-primary route requires an outbound Assist grant.
+            cloud_primary = status == 'configured_selection'
+            connections = chat.assist_connections()
+            if cloud_primary and 'openai' not in connections.records:
+                raise ProviderError('provider_not_configured')
+            result = await chat.route_text(preferences, text, connections, bundled_running(app),
+                                           PRODUCT_PROMPT, read_connections=chat.assist_connections,
+                                           consent=cloud_primary, pre_dispatch_only=True)
+            value = result['answer']
+            if result['fallback_reason']:
+                value = 'Ollama-Fallback (lokal, OpenAI nicht erreichbar): ' + value
+            return 200, value
+        except ProviderError as exc:
+            return exc.status, exc.code
+
+    return answer
+
+
+def register_styx_assist(app, settings, zones, context, *, styx_settings=None):
     options = _read_options(settings.options_path)
     key = options.get('styx_assist_key', '')
     lite_key = options.get('styx_litellm_key', '')
+    broker_key = options.get('styx_assist_hermes_key')
+    if styx_settings is not None:
+        machine_keys = tuple(k for k in (key, lite_key, broker_key) if _machine_key(k))
+        styx_settings.configure_assist_boundary(machine_keys, ASSIST_CONNECTIONS_FILE)
     if not settings.canonical_build or not _machine_key(lite_key) or lite_key == key:
         lite_key = ''
     if key == '' and lite_key == '':
@@ -126,6 +161,23 @@ def register_styx_assist(app, settings, zones, context):
     # A transport declared shared cannot also identify the legacy Core bridge.
     if shared and peer == lite_peer:
         peer = None
+    lock = asyncio.Lock()
+    lite_mode = options.get('styx_litellm_mode', 'zone_focus')
+
+    def reply(status, **fields):
+        return web.json_response(fields, status=status, headers=NO_STORE)
+
+    if lite_mode == 'text' and lite_key and lite_peer and styx_settings is not None:
+        if lite_key != broker_key:
+            styx_settings.configure_assist_text(options)
+            app[_LITE_PEER] = lite_peer
+            app[_LITE_SHARED] = shared
+            _register_litellm(app, lite_key, lock, _text_answer(styx_settings, app),
+                              reply, no_retry=True)
+    if lite_mode != 'zone_focus':
+        lite_key = ''  # Never fall through to zoned or local-only inference.
+    if not ((key and peer) or (lite_key and lite_peer)):
+        return
     try:
         zone_id = options.get('styx_assist_zone_id')
         revision = options.get('styx_assist_zone_revision')
@@ -161,7 +213,6 @@ def register_styx_assist(app, settings, zones, context):
         return
     if not ((key and peer) or (lite_key and lite_peer)):
         return
-    lock = asyncio.Lock()
 
     async def scope():
         saved = await zones.list()
@@ -172,9 +223,6 @@ def register_styx_assist(app, settings, zones, context):
                           and other['zone_id'] != zone_id and area in other['area_ids'] for other in saved))
             return row['name'], areas, len(areas) != len(row['area_ids'])
         return None
-
-    def reply(status, **fields):
-        return web.json_response(fields, status=status, headers=NO_STORE)
 
     async def answer(text):
         before = await scope()
@@ -231,10 +279,13 @@ def register_styx_assist(app, settings, zones, context):
         _register_litellm(app, lite_key, lock, answer, reply)
 
 
-def _register_litellm(app, key, lock, answer, reply):
+def _register_litellm(app, key, lock, answer, reply, *, no_retry=False):
     """Minimal non-streaming OpenAI dialect used by HA Core's LiteLLM client."""
     def error(status, code):
-        return reply(status, error={'message': code, 'type': 'styx_request_error', 'code': code})
+        response = reply(status, error={'message': code, 'type': 'styx_request_error', 'code': code})
+        if no_retry or status == 429:
+            response.headers['x-should-retry'] = 'false'
+        return response
 
     async def answer_while_connected(request, text):
         # aiohttp handler cancellation stays off globally. Body EOF is not peer EOF.
@@ -268,10 +319,8 @@ def _register_litellm(app, key, lock, answer, reply):
         if request.content_type != 'application/json':
             return error(400, 'request')
         if lock.locked():
-            response = error(429, 'busy')
             # Core's OpenAI SDK would otherwise retry this local rejection.
-            response.headers['x-should-retry'] = 'false'
-            return response
+            return error(429, 'busy')
         async with lock:
             try:
                 async with asyncio.timeout(2):
@@ -279,7 +328,7 @@ def _register_litellm(app, key, lock, answer, reply):
                 return error(400, 'request')
             except asyncio.IncompleteReadError as exc:
                 try:
-                    payload = json.loads(exc.partial)
+                    payload = json.loads(exc.partial, object_pairs_hook=unique_fields)
                 except (ValueError, RecursionError):
                     return error(400, 'request')
             except TimeoutError:

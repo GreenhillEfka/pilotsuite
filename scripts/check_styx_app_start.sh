@@ -29,7 +29,7 @@ while True:
             assert res.status == 200
         with http.open("http://127.0.0.1:11434/api/tags", timeout=2) as res:
             names = {row["name"] for row in json.load(res)["models"]}
-        assert names == {"qwen3:0.6b", "qwen2.5:1.5b"}, names
+        assert names == {"qwen3:0.6b", "qwen2.5:1.5b", "qwen3:4b-instruct-2507-q4_K_M"}, names
         break
     except OSError:
         if monotonic() >= deadline:
@@ -39,7 +39,8 @@ while True:
 # Tags alone can succeed even if a cached image contains different GGUF bytes.
 root = Path("/opt/ollama-models")
 verified = {}
-for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b"), sys.argv[1:], strict=True):
+for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b", "qwen3/4b-instruct-2507-q4_K_M"),
+                          sys.argv[1:], strict=True):
     manifest = (root / "manifests/registry.ollama.ai/library" / name).read_bytes()
     if hashlib.sha256(manifest).hexdigest() != expected:
         raise ValueError(f"Packaged manifest does not match source: {name}")
@@ -56,6 +57,7 @@ for name, expected in zip(("qwen3/0.6b", "qwen2.5/1.5b"), sys.argv[1:], strict=T
             verified[digest] = blob.stat().st_size
         if verified[digest] != size:
             raise ValueError(f"Packaged blob size mismatch: {name} {digest}")
-print(f"App healthy; Ollama lists both pinned models and {len(verified)} blobs match offline.")
+print(f"App healthy; Ollama lists all pinned models and {len(verified)} blobs match offline.")
 ' "$(sha256sum "$manifests/qwen3/0.6b" | cut -d ' ' -f1)" \
-  "$(sha256sum "$manifests/qwen2.5/1.5b" | cut -d ' ' -f1)"
+  "$(sha256sum "$manifests/qwen2.5/1.5b" | cut -d ' ' -f1)" \
+  "$(sha256sum "$manifests/qwen3/4b-instruct-2507-q4_K_M" | cut -d ' ' -f1)"

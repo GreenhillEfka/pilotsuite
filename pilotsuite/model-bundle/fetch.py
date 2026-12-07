@@ -1,4 +1,4 @@
-"""Image build only: materialize the two previously verified Ollama packages."""
+"""Image build only: materialize the pinned Ollama packages."""
 
 import hashlib
 import json
@@ -9,6 +9,7 @@ from urllib.request import build_opener, ProxyHandler
 MANIFESTS = {
     ('qwen3', '0.6b'): '6f76d4346c34ba89df6e137fb661b4bb4daf322c1151b6ef0dfda981070a851f',
     ('qwen2.5', '1.5b'): 'f2b0a490f661d58f20c4b98e5797ecf55e6e96293a88b71e96e7cc389f658f7e',
+    ('qwen3', '4b-instruct-2507-q4_K_M'): '0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0',
 }
 
 
