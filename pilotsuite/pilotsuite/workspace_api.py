@@ -39,6 +39,9 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<p>Wissensatlas: nicht verbunden. Die lokale Hilfe bleibt verfügbar. '
             'Home Assistant führt seine Regeln aus; PilotSuite ändert sie nicht.</p></details>'
             '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>'
+            '<details><summary>Belege und Wissen direkt öffnen</summary>'
+            '<p><a href="laufinspektor">Laufinspektor</a> · <a href="styx">Styx-Laufbelege</a> · '
+            '<a href="belege/atlas">Geprüfte PilotSuite-Quellen</a></p></details>'
             '<a class="mode" href="chat">Mit Styx chatten</a>', 1)
     if canonical_build and not inventory_preview:
         from .soundcloud_favorite import unbound_zone_favorite_section

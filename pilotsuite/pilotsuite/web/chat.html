@@ -49,13 +49,17 @@
       </div>
       <p id="brain-status" role="status">Struktur wird geladen …</p>
     </section>
-    <section class="panel chat-panel" aria-label="PilotSuite-Dialog">
+    <section class="panel chat-panel" id="chat-dialog" aria-label="PilotSuite-Dialog">
       <div class="chat-head">
-        <div><p class="eyebrow">ENTWICKLUNG · LOKALER DIALOG</p><h2>Styx · Die Weltenverbinderin</h2></div>
-        <button class="secondary" id="chat-new" type="button">Neuer Chat</button>
+        <div><p class="eyebrow" id="chat-eyebrow">ENTWICKLUNG · LOKALER DIALOG</p><h2 id="chat-heading" tabindex="-1">Styx · Die Weltenverbinderin</h2></div>
+        <div class="chat-actions">
+          <a id="styx-settings-link" href="#styx-settings" hidden>Styx-Einstellungen</a>
+          <button class="secondary" id="chat-new" type="button">Neuer Chat</button>
+        </div>
       </div>
+      <p class="lede" id="styx-configured" role="status" hidden></p>
       <form id="chat-form">
-        <div class="selection-tools">
+        <div class="selection-tools" id="chat-model-picker">
           <label>Anbieter<select id="chat-mode"><option value="local">Lokal · Ollama</option><option value="cloud" disabled>Ollama Cloud</option></select></label>
           <label>Modell<select id="chat-model" required><option value="">Modelle laden …</option></select></label>
           <label id="chat-archive-choice" hidden>Archiv / Wissensbereich<select id="chat-archive">
@@ -69,10 +73,69 @@
         <label for="chat-prompt">Deine Nachricht</label>
         <textarea id="chat-prompt" rows="3" maxlength="2500" required placeholder="Was ist der Unterschied zwischen einem Präsenzsensor und einer Automation?"></textarea>
         <div class="chat-compose">
-          <label id="cloud-choice" hidden><input type="checkbox" id="cloud-consent"> Diesen Gesprächsverlauf an Ollama Cloud senden</label>
+          <label id="cloud-choice" hidden><input type="checkbox" id="cloud-consent"> <span id="cloud-consent-text">Diesen Gesprächsverlauf an Ollama Cloud senden</span></label>
           <button type="submit" id="chat-send" disabled>Senden</button>
         </div>
       </form>
+    </section>
+    <section class="panel styx-settings" id="styx-settings" aria-labelledby="styx-settings-heading" hidden>
+      <a href="#chat-dialog">Zurück zum Chat</a>
+      <h2 id="styx-settings-heading" tabindex="-1">Styx-Einstellungen</h2>
+      <p class="lede">Der Primäranbieter wird zuerst genutzt. Ein Fallback wird nur genutzt, wenn der Primäranbieter nicht verfügbar ist. Online-Anbieter brauchen eine Freigabe pro Nachricht.</p>
+      <p id="styx-settings-status" role="status"></p>
+      <button id="styx-settings-retry" class="secondary" type="button" hidden>Einstellungen neu laden</button>
+      <div id="styx-settings-data" hidden>
+        <h3>Anbieterstatus</h3>
+        <ul id="styx-providers"></ul>
+        <p>Die Auswahl zeigt installierte lokale Modelle und freigegebene Online-Modelle.</p>
+        <h3>Modellempfehlungen für Ollama (lokal)</h3>
+        <p>Empfehlungen werden nicht automatisch installiert oder ausgewählt.</p>
+        <ul id="styx-recommendations"></ul>
+        <form id="styx-settings-form">
+          <fieldset id="styx-primary">
+            <legend>Primär</legend>
+            <div class="selection-tools">
+              <label for="styx-primary-provider">Anbieter<select id="styx-primary-provider"></select></label>
+              <label>Modell<select id="styx-primary-model"></select></label>
+            </div>
+          </fieldset>
+          <fieldset id="styx-fallback">
+            <legend>Fallback</legend>
+            <div class="selection-tools">
+              <label for="styx-fallback-provider">Anbieter<select id="styx-fallback-provider"></select></label>
+              <label>Modell<select id="styx-fallback-model"></select></label>
+            </div>
+          </fieldset>
+          <button type="submit" id="styx-settings-save">Einstellungen speichern</button>
+        </form>
+      </div>
+      <section class="styx-connections" aria-labelledby="styx-connections-heading">
+        <h3 id="styx-connections-heading">Online-Zugänge</h3>
+        <p id="styx-connections-status" role="status" tabindex="-1"></p>
+        <button id="styx-connections-retry" class="secondary" type="button" hidden>Verbindungsstatus neu laden</button>
+        <h4>Ollama Cloud</h4>
+        <p id="styx-ollama-cloud-status"></p>
+        <p id="styx-ollama-cloud-listed" hidden></p>
+        <p id="styx-connections-https" hidden>Zum Speichern oder Entfernen eines Schlüssels ist HTTPS erforderlich.</p>
+        <form id="styx-ollama-cloud-form" novalidate hidden>
+          <div id="styx-ollama-cloud-edit">
+            <label for="styx-ollama-cloud-key">Ollama Cloud API-Schlüssel</label>
+            <input id="styx-ollama-cloud-key" type="password" autocomplete="new-password" maxlength="512" required>
+            <label for="styx-ollama-cloud-models">Freigegebene Modell-IDs</label>
+            <input id="styx-ollama-cloud-models" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="styx-ollama-cloud-models-help" required>
+            <p id="styx-ollama-cloud-models-help">Bis zu 24 exakte Modell-IDs, durch Kommas getrennt.</p>
+          </div>
+          <p id="styx-ollama-cloud-remove-help" hidden></p>
+          <div class="styx-connection-actions">
+            <button type="submit" id="styx-ollama-cloud-save">Schlüssel speichern</button>
+            <button type="button" class="secondary" id="styx-ollama-cloud-remove" aria-describedby="styx-ollama-cloud-remove-help" hidden>App-Schlüssel entfernen</button>
+          </div>
+        </form>
+        <h4>OpenAI</h4>
+        <p id="styx-openai-status"></p>
+        <a id="styx-openai-connect" href="https://platform.openai.com/settings/organization/api-keys" target="_blank" rel="noreferrer noopener" aria-describedby="styx-openai-help">Mit OpenAI verbinden</a>
+        <p id="styx-openai-help">Öffnet das OpenAI-Dashboard in einem neuen Tab. Projekt und API-Schlüssel richtest du dort ein. Die Freigabe für Styx erfolgt separat auf dem Server; es gibt keine OAuth-Rückleitung über Home Assistant Ingress.</p>
+      </section>
     </section>
   </main>
 </body>

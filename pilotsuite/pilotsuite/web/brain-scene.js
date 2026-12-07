@@ -113,9 +113,11 @@ class BrainScene {
     try {
       this.render();
     } catch {
+      const focused = document.activeElement;
+      const lostFocus = this.view.contains(focused) ? focused : null;
       this.observer.disconnect();
       this.view.hidden = true;
-      this.onFailure();
+      this.onFailure(lostFocus);
     }
   }
 

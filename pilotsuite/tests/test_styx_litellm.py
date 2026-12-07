@@ -1,3 +1,4 @@
+import asyncio
 import json
 import secrets
 import tempfile
@@ -5,7 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from aiohttp import web
+from aiohttp import ClientSession, TCPConnector, web
 from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 
@@ -14,6 +15,8 @@ from pilotsuite.core.settings import Settings
 
 BASE = '/api/v1/styx/openai/v1'
 MODEL = 'pilotsuite-styx'
+HISTORY_NOTICE = ('Diese Antwort berücksichtigt nur deine aktuelle Frage. '
+                  'Wenn du dich auf etwas aus dem bisherigen Gespräch beziehst, nenne es bitte noch einmal.')
 
 
 class StyxLiteLLMTests(unittest.IsolatedAsyncioTestCase):
@@ -25,13 +28,22 @@ class StyxLiteLLMTests(unittest.IsolatedAsyncioTestCase):
         self.broker_key = secrets.token_urlsafe(32)
         self.auth = {'Authorization': 'Bearer ' + self.key}
         self.calls = []
+        self.raw_calls = []
         self.focus = 'struktur'
+        self.broker_entered = asyncio.Event()
+        self.broker_release = asyncio.Event()
+        self.broker_release.set()
+        self.broker_status = 200
         broker = web.Application()
 
         async def infer(request):
             self.assertEqual(request.headers.get('Authorization'), 'Bearer ' + self.broker_key)
-            self.calls.append(await request.json())
-            return web.json_response({'model': 'gpt-6.2-sol', 'focus': self.focus})
+            raw = await request.read()
+            self.raw_calls.append(raw)
+            self.calls.append(json.loads(raw))
+            self.broker_entered.set()
+            await asyncio.wait_for(self.broker_release.wait(), 10)
+            return web.json_response({'model': 'gpt-6.2-sol', 'focus': self.focus}, status=self.broker_status)
 
         broker.router.add_post('/v1/styx/infer', infer)
         upstream = TestServer(broker)
@@ -85,6 +97,72 @@ class StyxLiteLLMTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Werkstatt', message['content'])
         self.assertEqual(self.calls, [{'text': self.prompt['messages'][-1]['content']}])
 
+    async def test_only_a_prior_user_assistant_exchange_adds_the_notice(self):
+        client = await self.client(self.options)
+        system, user, assistant, latest = self.prompt['messages']
+
+        async def completion(*history):
+            response = await client.post(BASE + '/chat/completions', headers=self.auth,
+                                         json=self.prompt | {'messages': [system, *history, latest]})
+            self.assertEqual(response.status, 200)
+            return (await response.json())['choices'][0]['message']['content']
+
+        fresh = await completion()
+        self.assertIn('Werkstatt', fresh)
+        self.assertNotIn(HISTORY_NOTICE, fresh)
+        for history in ((user,), (assistant,), (assistant, user),
+                        (user | {'content': ' '}, assistant), (user, assistant | {'content': ''})):
+            with self.subTest(history=history):
+                self.assertEqual(await completion(*history), fresh)
+        for history in ((user, assistant), (user, assistant, user, assistant)):
+            with self.subTest(history=history):
+                prior = await completion(*history)
+                self.assertEqual(prior, f'{fresh}\n\n{HISTORY_NOTICE}')
+                self.assertEqual(prior.count(HISTORY_NOTICE), 1)
+        self.assertEqual(self.calls, [{'text': latest['content']}] * 8)
+        self.assertEqual(self.raw_calls, [self.raw_calls[0]] * 8)
+
+    async def test_shared_gateway_auth_is_litellm_only(self):
+        native_key = secrets.token_urlsafe(32)
+        options = {k: v for k, v in self.options.items() if k != 'styx_assist_peer'}
+        client = await self.client(options | {'styx_litellm_shared_peer': '127.0.0.1',
+                                              'styx_assist_key': native_key})
+        for path in ('/models', '/model/info'):
+            self.assertEqual((await client.get(BASE + path, headers=self.auth)).status, 200)
+            for headers in ({}, {'Authorization': 'Bearer ' + native_key},
+                            {'Authorization': 'Bearer ' + self.broker_key},
+                            [('Authorization', self.auth['Authorization'])] * 2,
+                            self.auth | {'X-Forwarded-For': '127.0.0.1'},
+                            self.auth | {'X-Ingress-Path': '/fixture'}):
+                self.assertEqual((await client.get(BASE + path, headers=headers)).status, 403)
+        for path in ('/api/v1/zones', '/api/v1/status', '/', BASE + '//models'):
+            self.assertEqual((await client.get(path, headers=self.auth)).status, 403)
+        self.assertEqual((await client.post('/api/v1/styx/assist',
+            headers={'Authorization': 'Bearer ' + native_key}, json={'text': 'Hallo'})).status, 403)
+        self.assertEqual((await client.post(BASE + '/chat/completions', json=self.prompt)).status, 403)
+        for peer in ('127.0.0.2', '127.0.0.3'):  # Ingress and unrelated transport source.
+            async with ClientSession(connector=TCPConnector(local_addr=(peer, 0))) as other:
+                async with other.get(client.make_url(BASE + '/models'), headers=self.auth) as response:
+                    self.assertEqual(response.status, 403)
+        self.assertEqual(self.calls, [])
+        self.assertEqual((await client.post(BASE + '/chat/completions', headers=self.auth,
+                                           json=self.prompt)).status, 200)
+        self.assertEqual(self.calls, [{'text': self.prompt['messages'][-1]['content']}])
+
+    async def test_invalid_shared_peer_and_credential_reuse_do_not_fall_back(self):
+        for changes in ({'styx_litellm_shared_peer': '127.0.0.2'},
+                        {'styx_litellm_shared_peer': '0.0.0.0'},
+                        {'styx_litellm_shared_peer': '127.0.0.0/8'},
+                        {'styx_litellm_shared_peer': None},
+                        {'styx_litellm_key': self.broker_key},
+                        {'styx_assist_key': self.key}):
+            with self.subTest(fields=tuple(changes)):
+                client = await self.client(self.options | {'styx_litellm_shared_peer': '127.0.0.1'} | changes)
+                response = await client.get(BASE + '/models', headers=self.auth)
+                self.assertNotEqual(response.status, 200)
+                await client.close()
+        self.assertEqual(self.calls, [])
+
     async def test_tools_wrong_model_and_stream_fail_before_provider(self):
         client = await self.client(self.options)
         for overrides in ({'tools': []}, {'tool_choice': 'none'}, {'model': 'other'}, {'stream': True},
@@ -126,7 +204,50 @@ class StyxLiteLLMTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_failure_has_no_fallback(self):
         self.focus = 'invalid provider receipt'
         client = await self.client(self.options)
-        response = await client.post(BASE + '/chat/completions', headers=self.auth, json=self.prompt)
-        self.assertEqual(response.status, 503)
-        self.assertNotIn('choices', await response.json())
-        self.assertEqual(self.calls, [{'text': self.prompt['messages'][-1]['content']}])
+        for self.broker_status in (200, 502):
+            with self.subTest(broker_status=self.broker_status):
+                response = await client.post(BASE + '/chat/completions', headers=self.auth, json=self.prompt)
+                await self.assert_error_contract(response, 503, 'model')
+        self.assertEqual(self.calls, [{'text': self.prompt['messages'][-1]['content']}] * 2)
+
+    async def test_only_litellm_busy_disables_sdk_retry(self):
+        native_key = secrets.token_urlsafe(32)
+        client = await self.client(self.options | {'styx_assist_key': native_key})
+        path = BASE + '/chat/completions'
+        self.broker_release.clear()
+
+        async def hold_first_completion():
+            async with client.post(path, headers=self.auth, json=self.prompt) as response:
+                self.assertEqual(response.status, 200)
+                self.assertNotIn('x-should-retry', response.headers)
+                return await response.json()
+
+        first = asyncio.create_task(hold_first_completion())
+        try:
+            await asyncio.wait_for(self.broker_entered.wait(), 5)
+            async with client.post(path, headers=self.auth, json=self.prompt) as response:
+                await self.assert_error_contract(response, 429, 'busy')
+            async with client.post('/api/v1/styx/assist', headers={'Authorization': 'Bearer ' + native_key},
+                                   json={'text': 'Legacy'}) as response:
+                self.assertEqual(response.status, 429)
+                self.assertEqual(await response.json(), {'error': 'busy'})
+                self.assertNotIn('x-should-retry', response.headers)
+            async with client.post(path, json=self.prompt) as response:
+                await self.assert_error_contract(response, 403, 'denied')
+            async with ClientSession(connector=TCPConnector(local_addr=('127.0.0.2', 0))) as other_peer:
+                async with other_peer.post(client.make_url(path), headers=self.auth, json=self.prompt) as response:
+                    await self.assert_error_contract(response, 403, 'denied')
+            self.assertEqual(self.calls, [{'text': self.prompt['messages'][-1]['content']}])
+        finally:
+            self.broker_release.set()
+            result = await first
+        self.assertEqual(result['object'], 'chat.completion')
+
+    async def assert_error_contract(self, response, status, code):
+        self.assertEqual(response.status, status)
+        self.assertEqual(response.content_type, 'application/json')
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertNotIn('Retry-After', response.headers)
+        self.assertEqual(response.headers.getall('x-should-retry', []), ['false'] if status == 429 else [])
+        self.assertEqual(await response.json(), {
+            'error': {'message': code, 'type': 'styx_request_error', 'code': code}})

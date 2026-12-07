@@ -89,7 +89,7 @@ async def run(hass, root):
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(ClientSession())
         broker_url = await stack.enter_async_context(serve(broker))
-        settings.options_path.write_text(json.dumps(dict(styx_litellm_key=key, styx_assist_peer='127.0.0.1',
+        settings.options_path.write_text(json.dumps(dict(styx_litellm_key=key, styx_litellm_shared_peer='127.0.0.1',
             styx_assist_zone_id=zone['zone_id'], styx_assist_zone_revision=zone['revision'],
             styx_assist_provider='hermes_inference', styx_assist_model='gpt-6.2-sol',
             styx_assist_hermes_url=broker_url, styx_assist_hermes_key=broker_key)), encoding='utf-8')
@@ -109,7 +109,9 @@ async def run(hass, root):
         result = await flow.async_configure(entry_form['flow_id'], {'url': base, 'api_key': key})
         assert result['type'] == 'create_entry', (result['type'], result.get('errors'))
         assert result['result'].data['url'] == base + '/v1'
+        entry = result['result']
         await hass.async_block_till_done()
+        assert entry.state is config_entries.ConfigEntryState.LOADED
         sub = hass.config_entries.subentries
         form = await sub.async_init((result['result'].entry_id, 'conversation'),
                                     context={'source': config_entries.SOURCE_USER})
@@ -118,6 +120,7 @@ async def run(hass, root):
                                                                  'prompt': 'Fixture prompt; must not reach broker.'})
         assert agent_setup['type'] == 'create_entry', agent_setup.get('reason')
         await hass.async_block_till_done()
+        assert len(entry.subentries) == 1 and next(iter(entry.subentries.values())).subentry_type == 'conversation'
         agents = (await call(admin, 2, 'conversation/agent/list', language='de'))['agents']
         agent = next(row['id'] for row in agents if MODEL in row['name'])
         pipeline = await call(admin, 3, 'assist_pipeline/pipeline/create', name='Styx LiteLLM fixture',

@@ -279,6 +279,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
                   trace_reader=None, reviewed_areas=None, evidence_source=None, synthetic_incidents=None,
                   scoped_only=False):
     product = settings.canonical_build
+    from pilotsuite.core.styx_settings import ProviderError, StyxSettings, unique_fields
+    styx_settings = StyxSettings(settings.data_dir) if product else None
     if not product and not settings.chat_enabled and not scoped_only:
         return
     if product:
@@ -306,7 +308,7 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
                     .replace('id="chat-model" required', 'id="chat-model" aria-describedby="model-suggestions" required')
                     .replace('ENTWICKLUNG · LOKALER DIALOG', 'LOKALER DIALOG')
                     .replace('Lokale Modelle benötigen kein Cloudkonto. Dieser Test liest und schaltet dein Haus nicht.',
-                             'Nur die aktuelle Frage geht an das integrierte Modell. Keine Hausdaten, keine Steuerung.'))
+                             'Nur die aktuelle Frage geht an den gewählten Anbieter. Keine Hausdaten, keine Steuerung.'))
         text = text.replace('      <!-- brain-camera -->\n', (web_dir/'brain-camera.html').read_text(encoding='utf-8'))
         if synthetic_incidents is not None and synthetic_incidents.windows(request):
             link = ('<p><a href="chat/soundcloud">SoundCloud-Diagnose öffnen</a></p>' if synthetic_incidents.soundcloud
@@ -366,6 +368,60 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
                                   'zone_revision':payload['zone_revision'], 'synapse':'static'},
                                  status={'denied':403, 'unavailable':503}.get(state, 200), headers=NO_STORE)
 
+    async def provider_settings(request):
+        assert styx_settings is not None
+        local_running = bundled_running(request.app)
+        try:
+            if request.method == 'PUT':
+                if (request.headers.get('X-PilotSuite-Chat') != '1' or
+                        request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
+                    raise web.HTTPForbidden()
+                if request.content_type != 'application/json':
+                    raise web.HTTPUnsupportedMediaType()
+                if (request.charset or 'utf-8').lower() not in ('utf-8', 'utf8'):
+                    raise web.HTTPUnsupportedMediaType()
+                payload = await request.json(loads=lambda text: json.loads(text, object_pairs_hook=unique_fields))
+                result = await styx_settings.save(payload, local_running)
+            else:
+                result = await styx_settings.view(local_running)
+            return web.json_response(result, headers=NO_STORE)
+        except (ValueError, RecursionError):
+            exc = ProviderError('invalid_request')
+            return web.json_response(exc.public(), status=exc.status, headers=NO_STORE)
+        except ProviderError as exc:
+            return web.json_response(exc.public(), status=exc.status, headers=NO_STORE)
+
+    async def provider_connections(request):
+        assert styx_settings is not None
+        try:
+            if request.method == 'GET':
+                result = styx_settings.connections_view()
+            else:
+                if (request.headers.getall('X-PilotSuite-Chat', []) != ['1'] or
+                        request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin') or request.query):
+                    raise web.HTTPForbidden()
+                if request.method == 'PUT':
+                    if (request.content_type != 'application/json' or
+                            (request.charset or 'utf-8').lower() not in ('utf-8', 'utf8')):
+                        raise web.HTTPUnsupportedMediaType()
+                    try:
+                        async with asyncio.timeout(3):
+                            await request.content.readexactly(4097)
+                        raise ValueError()
+                    except asyncio.IncompleteReadError as exc:
+                        payload = json.loads(exc.partial.decode('utf-8'), object_pairs_hook=unique_fields)
+                else:
+                    if request.can_read_body:
+                        raise ValueError()
+                    payload = None
+                result = await styx_settings.change_cloud(payload, delete=request.method == 'DELETE')
+            return web.json_response(result, headers=NO_STORE)
+        except (ValueError, RecursionError, TimeoutError):
+            failure = ProviderError('invalid_request')
+            return web.json_response(failure.public(), status=failure.status, headers=NO_STORE)
+        except ProviderError as exc:
+            return web.json_response(exc.public(), status=exc.status, headers=NO_STORE)
+
     async def ask(request):
         if (request.headers.get('X-PilotSuite-Chat') != '1' or
                 request.headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
@@ -373,10 +429,20 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
         if request.content_type != 'application/json':
             raise web.HTTPUnsupportedMediaType()
         try:
-            payload = await request.json()
+            if styx_settings is not None:
+                if (request.charset or 'utf-8').lower() not in ('utf-8', 'utf8'):
+                    raise web.HTTPUnsupportedMediaType()
+                payload = await request.json(loads=lambda text: json.loads(text, object_pairs_hook=unique_fields))
+            else:
+                payload = await request.json()
         except (ValueError, RecursionError):
             return web.json_response({'error':'Ungültige Anfrage.'}, status=400, headers=NO_STORE)
         try:
+            if styx_settings is not None:
+                prefs = styx_settings.read()
+                if prefs['primary'] is not None or isinstance(payload, dict) and 'settings_revision' in payload:
+                    result = await styx_settings.answer(payload, prefs, bundled_running(request.app), PRODUCT_PROMPT)
+                    return web.json_response(result, headers=NO_STORE)
             if scoped_only and (not isinstance(payload, dict) or 'scoped_evidence' not in payload):
                 raise InvalidMessage('Im Labor ist Styx nur für gewählte synthetische Laufbelege verfügbar.')
             if product and not bundled_running(request.app):
@@ -384,6 +450,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
             result = await chat.answer(payload)
             status = 503 if result.get('evidence_view', {}).get('status') == 'unavailable' else 200
             return web.json_response(result, status=status, headers=NO_STORE)
+        except ProviderError as exc:
+            return web.json_response(exc.public(), status=exc.status, headers=NO_STORE)
         except InvalidMessage as exc:
             return web.json_response({'error':str(exc)}, status=400, headers=NO_STORE)
         except ProviderUnavailable:
@@ -392,6 +460,12 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     app.router.add_get('/chat', page)
     app.router.add_get('/api/v1/chat/models', models)
+    if styx_settings is not None:
+        app.router.add_get('/api/v1/chat/settings', provider_settings, allow_head=False)
+        app.router.add_put('/api/v1/chat/settings', provider_settings)
+        app.router.add_get('/api/v1/chat/connections', provider_connections, allow_head=False)
+        app.router.add_put('/api/v1/chat/connections', provider_connections)
+        app.router.add_delete('/api/v1/chat/connections', provider_connections)
     if not product:
         app.router.add_get('/api/v1/chat/brain', brain)
     if not scoped_only and not product:
