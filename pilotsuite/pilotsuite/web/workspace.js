@@ -74,6 +74,7 @@
   ruleRead?.abort();
   ruleRead=null;
   inventoryRequested=true;inventoryPending=true;inventoryButton.setAttribute('aria-disabled','true');inventoryPanel.hidden=false;
+  const lastRoom=inventoryBody.querySelector('.ps-rooms')?.dataset.chosen;
   inventoryBody.replaceChildren();inventoryStatus.textContent='Habitus-Bestand wird gelesen …';
   const requested=new URLSearchParams(location.search),anchor=requested.get('habitus_zone');
   const single=productEvidence&&requested.get('habitus_view')==='zone';
@@ -93,6 +94,7 @@
    if(snapshot)inventoryBody.append(E('p',`Labor-Snapshot · pseudonymisierte HA-Struktur · gelesen: ${formatTime(data.observed_at)}. Kein Live-Zugriff auf den Haushalt.`, 'ps-warning'),
     E('p','Stichzeitpunkt statt Live-Bestand. Die Projektion erfasst Anker und ausgewähltes Registry-Inventar; fehlende Objekte sind kein Beleg für deren Abwesenheit. Keine gespeicherten Rollen, Beobachtungen oder historischen Läufe.', 'ps-muted'));
    const nativeReadings=data.native_readings===true;
+   if(productEvidence&&nativeReadings&&!single&&window.PilotSuiteRooms)inventoryBody.append(window.PilotSuiteRooms.render(data,habitusLink,lastRoom));
    if(nativeReadings){const usable=data.items.filter(row=>row.covered_area_ids?.length).length;
     inventoryBody.append(E('p',`${usable} nativ zugeordnet · ${data.total-usable} nicht eindeutig bestätigt.`, 'ps-muted'));}
    if(!nativeReadings)inventoryBody.append(E('p',`${data.counts.bound} gebunden · ${data.counts.open} offen · ${data.counts.ambiguous} mehrdeutig · ${data.counts.unreadable} nicht prüfbar.`));
@@ -128,7 +130,10 @@
     if(target?.row.native_anchor_valid&&target.row.area_labels.some(tag=>tag.status==='confirmed')&&(!entity||detail)){
      if(single){
       const heading=E('h4',`Einzelzone · ${target.row.name}`);
-      inventoryBody.append(heading,target.branch);
+      inventoryBody.append(heading);
+      const attention=renderHabitusAttention(data.attention,attentionTargets,{anchor});
+      if(attention)inventoryBody.append(attention);
+      inventoryBody.append(target.branch);
       if(data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
      }
      target.branch.open=true;
@@ -138,7 +143,7 @@
   } catch(error) {inventoryBody.replaceChildren(...(back?[back]:[]));inventoryStatus.textContent=error.sourceStatus==='limit_exceeded'?'HA-Bestand zu groß für diese Ansicht. Es wird keine unvollständige Zonenliste angezeigt.':error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';}
   finally {inventoryPending=false;inventoryButton.removeAttribute('aria-disabled');}
  }
- function renderHabitusAttention(attention,targets){
+ function renderHabitusAttention(attention,targets,{anchor}={}){
   if(!attention)return null;
   const section=E('section');
   if(attention.status==='limit_exceeded'){
@@ -151,6 +156,7 @@
   const list=E('ul','','ps-habitus-edges'),jumps=new Map();
   for(const hint of attention.items){
    if(!hint||!Object.hasOwn(labels,hint.reason))continue;
+   if(anchor!==undefined&&hint.anchor_id!==anchor)continue;
    const zone=targets.get(hint.anchor_id),destination=hint.destination;
    const sameZone=zone?.row.native_anchor_valid&&zone.row.reason!=='saved_anchor_identity_mismatch'&&destination?.anchor_id===hint.anchor_id;
    const entity=sameZone&&destination.entity_id===hint.entity_id&&zone.entities.get(destination.entity_id);
@@ -390,11 +396,27 @@
   const render=()=>{
   if(!inventory.open)return;
   inventory.removeEventListener('toggle',render);
-  const byDevice=new Map(), deviceNodes=new Map();
+  const byDevice=new Map(), deviceNodes=new Map(), jumpRows=new Map();
   for(const [title,type,rows] of [['Geräte','Gerät',devices],['Entitäten','Entität',entities]]){
    if(!rows.length)continue;
    const group=E('section'),list=E('ul','','ps-habitus-edges');
-   group.append(E('h5',title),list);inventory.append(group);
+   const direct=[];
+   if(type==='Entität'){
+    const count=E('small','','ps-muted');count.setAttribute('role','status');
+    const filter=B('Nur Entitäten ohne bestätigte Direktzuordnung',()=>{
+     const active=filter.getAttribute('aria-pressed')!=='true';
+     filter.setAttribute('aria-pressed',String(active));
+     for(const item of direct){
+      item.hidden=active;
+      const jumpRow=jumpRows.get(item);
+      if(jumpRow)jumpRow.hidden=active;
+     }
+     count.textContent=active?`${rows.length-direct.length} von ${rows.length} Entitäten · Keine automatische Zuordnung.`:`Alle ${rows.length} Entitäten`;
+    });
+    filter.setAttribute('aria-pressed','false');
+    group.append(E('h5',title),filter,count,list);
+   }else group.append(E('h5',title),list);
+   inventory.append(group);
    for(const entry of rows){
     const item=E('li'),node=E('details','','ps-habitus-object');
     const name=entry.name===entry.id?entry.id:`${entry.name} · ${entry.id}`;
@@ -409,13 +431,14 @@
       E('small','Eine Hausregel oder ein beobachteter Lauf ist daraus nicht ableitbar.','ps-muted'));
     }else{
      node.dataset.registryEntity=entry.id;
+     if(entry.relations.some(edge=>edge.kind==='native_membership'))direct.push(item);
      if(entry.device_id){
       node.append(E('small',`Gerätebezug · HA-Entitätsregistry: ${entry.device_id}`));
       if(deviceNodes.has(entry.device_id)){
        const state=entry.device_part_reading_status?` · ${inventoryReading(entry.device_part_reading,entry.device_part_reading_status)}`:'';
        const go=graphDestination(node,'Zurück zum Gerät'),jump=B(`${type} · ${name}${state}`,()=>go(jump));
        if(!byDevice.has(entry.device_id))byDevice.set(entry.device_id,[]);
-       byDevice.get(entry.device_id).push(jump);
+       byDevice.get(entry.device_id).push({jump,targetRow:item});
       }
      }
      const saved=savedTargets.get(entry.id);
@@ -430,7 +453,7 @@
   }
   for(const [id,jumps] of byDevice){
    const list=E('ul','','ps-habitus-edges');
-   for(const jump of jumps){const item=E('li');item.append(jump,E('small','Gerätebezug · HA-Entitätsregistry'));list.append(item);}
+   for(const {jump,targetRow} of jumps){const item=E('li');jumpRows.set(targetRow,item);item.append(jump,E('small','Gerätebezug · HA-Entitätsregistry'));list.append(item);}
    deviceNodes.get(id).append(list);
   }
   };
@@ -549,6 +572,10 @@
       detail.append(E('summary',`Entitätsdetail: ${entry.name}`),E('p',`Gemeldet: ${value||'Nicht belegt'}`),
        E('p',`Quelle: Home Assistant · Lesestand: ${formatTime(inventory.observed_at)} · Keine Live-Anzeige`,'ps-muted'));
       if(entry.reading_status)detail.append(E('p',`Lesebefund: ${inventoryReading(entry.reading,entry.reading_status,entry.id.split('.')[0])} · direkte HA-Zuordnung`,'ps-muted'));
+      if(window.PilotSuiteRooms&&/^(light|switch|fan|media_player)\./.test(entry.id)){
+       const link=window.PilotSuiteRooms.control(row,entry);
+       detail.append(link||E('p','Schalten nicht verfügbar. '+window.PilotSuiteRooms.reason(entry)+'. „HA-Zonen erneut lesen“ aktualisiert den Stand und sendet keinen Schaltauftrag.'));
+      }
       detail.append(habitusLink('Direktlink zur Entität',row.anchor_id,entry.id));
       attentionEntities.set(entry.id,attentionEntities.has(entry.id)?null:{detail,name:entry.name});
       li.append(detail);

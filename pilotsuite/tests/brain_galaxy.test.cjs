@@ -28,7 +28,7 @@ function deferred() {
   return {promise, resolve};
 }
 
-async function openCard({hasTimeout = true} = {}) {
+async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading = {state:'0', unit:'lx'}} = {}) {
   const nodes = new Map(), events = {}, calls = [];
   const timers = new Map();
   let now = 0, nextTimer = 0;
@@ -47,7 +47,7 @@ async function openCard({hasTimeout = true} = {}) {
   const inventory = {source_status:'current', observed_at:'fixture read time', zones:[{
     key:zoneKey, anchor, name:'Fixture zone', rules:[rule], devices:[{
       key:'unassigned', name:'Fixture device', entities:[{key:memberKey, name:'Fixture entity',
-        entity_id:'sensor.fixture', reading:{state:'0', unit:'lx'}}],
+        entity_id:entityId, reading}],
     }],
   }]};
   const reply = (status, data) => ({ok:status === 200, status, json:async () => data});
@@ -96,6 +96,21 @@ async function openCard({hasTimeout = true} = {}) {
     },
   };
 }
+
+test('carries projected climate setpoint and current reading into the same drilldown', async () => {
+  const card = await openCard({entityId:'climate.fixture', reading:{state:'heat',
+    temperature_unit:'°C', temperature:21.5, current_temperature:0}});
+  assert(card.texts().includes('Heizung · Soll: 21,5 °C'));
+  assert(card.texts().includes('Heizung · Ist: 0 °C'));
+  assert.equal(card.calls.length, 1);
+  const partial = await openCard({entityId:'climate.fixture', reading:{state:'heat',
+    temperature_unit:'°F', current_temperature:64}});
+  assert(partial.texts().includes('Heizung · Ist: 64 °F'));
+  assert(!partial.texts().some(text => text.startsWith('Heizung · Soll:')));
+  const unavailable = await openCard({entityId:'climate.fixture', reading:{state:'unavailable'}});
+  assert(unavailable.texts().includes('Nicht verfügbar'));
+  assert(!unavailable.texts().some(text => text.startsWith('Heizung ·')));
+});
 
 function assertRuleRead([url, options]) {
   assert.equal(new URL(url, 'https://fixture.invalid/ingress/').pathname, '/ingress/api/v1/habitus-rule-graph');

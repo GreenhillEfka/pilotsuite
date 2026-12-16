@@ -28,7 +28,7 @@ async function exercise(directory, phase) {
     clearTimeout(timeout);
     browser = await chromium.launch();
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
-    const bases = ['attention','status-list'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
+    const bases = ['attention','status-list','control-read-only'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
     const ruleCounts=async()=>{
       const reply=once(lines,'line');py.stdin.write('rule-counts\n');return JSON.parse((await reply)[0]);
     };
@@ -81,6 +81,33 @@ async function exercise(directory, phase) {
           assert.equal(await brief.getByText(/Abweichung belegt|Gegenbeleg/).count(),0);
           assert.deepEqual(errors,[]);
           console.log(`counterexample / ${base===root?'Root':'Ingress'} / ${label}: passage, missing sample and withdrawal`);
+        } else if(phase === 'control-read-only') {
+          const inventoryUrl=new URL('api/v1/habitus-inventory',base).href;
+          const zone=page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
+          await zone.locator(':scope > summary').press('Enter');
+          const reads=()=>paths.filter(entry=>entry.url===inventoryUrl).length;
+          const before=reads();
+          assert.equal(before,1);
+          for(const [name,state] of [['Direkt markierte Leuchte','Aus'],['Laborsteckdose','Nicht verfügbar']]){
+            const opener=zone.getByText(`Entitätsdetail: ${name}`,{exact:true});
+            await opener.press('Enter');
+            const detail=opener.locator('..');
+            await detail.getByText(`Lesebefund: ${state} · direkte HA-Zuordnung`,{exact:true}).waitFor();
+            await detail.getByText(/^Schalten nicht verfügbar\./).waitFor();
+            assert.match(await detail.innerText(),/HA-Zonen erneut lesen.*keinen Schaltauftrag/s);
+            assert.equal(await detail.locator('button,input,form').evaluateAll(nodes=>nodes.every(node=>
+              node.tagName==='BUTTON' && node.textContent==='Zurück zum Hinweis' && node.hidden)),true);
+          }
+          const sensor=zone.getByText('Entitätsdetail: Laborgrenzwert',{exact:true});
+          await sensor.press('Enter');
+          assert.equal(await sensor.locator('..').getByText(/^Schalten nicht verfügbar\./).count(),0);
+          assert.equal(reads(),before,'opening read-only details must not trigger a retry or refresh');
+          const response=page.waitForResponse(r=>r.url()===inventoryUrl);
+          await page.getByRole('button',{name:'HA-Zonen erneut lesen',exact:true}).press('Enter');
+          assert.equal((await response).status(),200);
+          assert.equal(reads(),before+1);
+          assert(paths.every(x=>x.method==='GET'&&x.url.startsWith(base)));assert.deepEqual(errors,[]);
+          console.log(`control-read-only / ${base===root?'Root':'Ingress'} / ${label}: light and switch explicitly read-only; only one manual inventory GET`);
         } else if(phase === 'status-list') {
           const title=page.getByRole('heading',{name:'Statusliste · Alle Zonen'});
           await title.waitFor();
@@ -196,6 +223,43 @@ async function exercise(directory, phase) {
           assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
           assert.deepEqual(errors,[]);
           console.log(`attention / ${base===root?'Root':'Ingress'} / ${label}: detail, focus return, 503 withdrawal and recovery; three inventory GETs, zero writes`);
+          {
+            const openZone=async (anchor,entity)=>{
+              const url=new URL(base);
+              url.searchParams.set('habitus_view','zone');url.searchParams.set('habitus_zone',anchor);
+              if(entity)url.searchParams.set('habitus_entity',entity);
+              await page.goto(url.href);
+            };
+            await openZone('binary_sensor.office_anchor');
+            await page.getByRole('heading',{name:'Einzelzone · Laborbüro',exact:true}).waitFor();
+            assert.equal(await heading.isVisible(),true,'confirmed single-zone page must show its own attention hints');
+            assert.equal(await section.getByText(/Laborlager|Laborkonflikt/).count(),0);
+            const beforeJump=count();
+            await hint.focus();await page.keyboard.press('Enter');
+            await detail.getByText('Gemeldet: Offline',{exact:true}).waitFor();
+            assert(await detail.locator(':scope > summary').evaluate(e=>document.activeElement===e));
+            await detail.getByRole('button',{name:'Zurück zum Hinweis'}).press('Enter');
+            assert(await hint.evaluate(e=>document.activeElement===e));
+            assert.equal(count(),beforeJump);
+            await change('offline');
+            const zoneFailure=page.waitForResponse(r=>r.url()===inventoryUrl);
+            await refresh.click();assert.equal((await zoneFailure).status(),503);
+            await page.getByText('HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.').waitFor();
+            assert.equal(await heading.count(),0);assert.equal(await detail.count(),0);
+            await change('online');await refresh.click();await hint.waitFor();
+            assert.equal(count(),beforeJump+2);
+            await openZone('binary_sensor.store_anchor');
+            await page.getByRole('heading',{name:'Einzelzone · Laborlager',exact:true}).waitFor();
+            assert.equal(await heading.count(),0,'a different zone must not inherit another zone’s hint');
+            for(const [anchor,entity] of [['binary_sensor.conflict_anchor'],['binary_sensor.nonexistent'],['binary_sensor.office_anchor','sensor.nonexistent']]){
+              await openZone(anchor,entity);
+              await page.getByText(/Verlinkte Zone oder Entität nicht bestätigt/).waitFor();
+              assert.equal(await heading.count(),0,'an unconfirmed deep link must not show hints');
+            }
+            assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
+            assert.deepEqual(errors,[]);
+            console.log(`zone-attention / ${base===root?'Root':'Ingress'} / ${label}: scoped hint, exact jump and return focus, 503/recovery, empty and unconfirmed links; no extra GET or write`);
+          }
         } else if(process.argv.includes('--published')) {
           await page.getByText('Noch keine Zone. Mit „+ Neue Zone“ beginnen.').waitFor();
           assert.equal(await page.locator('#ps-habitus-inventory').isVisible(), false);
@@ -240,6 +304,36 @@ async function exercise(directory, phase) {
             await office.getByText('Laborgerät · office_native_device',{exact:true}).waitFor();
             await office.locator('.ps-habitus-physical > summary').click();
             const physical=office.locator('.ps-habitus-physical');
+            await physical.locator('[data-registry-entity="light.annex"] > summary').waitFor();
+            const gaps=physical.getByRole('button',{name:'Nur Entitäten ohne bestätigte Direktzuordnung',exact:true});
+            assert.equal(await gaps.count(),1,'Zuordnungsfilter fehlt');
+            const tagged=physical.locator('[data-registry-entity="light.tagged"] > summary');
+            assert.equal(await tagged.isVisible(),true);
+            await gaps.press('Enter');
+            assert.equal(await gaps.getAttribute('aria-pressed'),'true');
+            assert.equal(await tagged.isVisible(),false);
+            for(const id of ['sensor.inherited_native','light.annex'])assert.equal(await physical.locator(`[data-registry-entity="${id}"] > summary`).isVisible(),true);
+            const device=physical.locator('[data-registry-device="office_native_device"]');
+            await device.locator('summary').first().press('Enter');
+            const lamp=device.locator('button').filter({hasText:'light.tagged'});
+            const inherited=device.locator('button').filter({hasText:'sensor.inherited_native'});
+            assert.equal(await lamp.count(),1);
+            assert.equal(await lamp.isVisible(),false,'Kein Sprung zu ausgeblendeter Leuchte');
+            async function roundtrip(button,id){
+              await button.press('Enter');
+              const target=physical.locator(`[data-registry-entity="${id}"]`);
+              assert(await target.locator('summary').first().evaluate(el=>el===document.activeElement));
+              await target.getByRole('button',{name:'Zurück zum Gerät'}).press('Enter');
+              assert(await button.evaluate(el=>el===document.activeElement));
+            }
+            await roundtrip(inherited,'sensor.inherited_native');
+            assert.equal(await gaps.getAttribute('aria-pressed'),'true');
+            assert.equal(await lamp.isVisible(),false);
+            await gaps.press('Space');
+            assert.equal(await tagged.isVisible(),true);
+            await roundtrip(lamp,'light.tagged');
+            await device.locator('summary').first().press('Enter');
+            await physical.locator('[data-registry-entity="sensor.inherited_native"] > summary').press('Enter');
             await physical.locator('[data-registry-device="office_native_device"] > summary').click();
             await physical.locator('[data-registry-device="office_native_device"]').getByText(/Direkte HA-Zuordnung · HA-Geräteregistry/).waitFor();
             await physical.locator('[data-registry-entity="sensor.inherited_native"] > summary').click();

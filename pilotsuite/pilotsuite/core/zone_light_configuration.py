@@ -1,6 +1,7 @@
 """Bounded read-only projection of native light rule → parameter edges."""
 import asyncio
 from collections import Counter, defaultdict
+from fractions import Fraction
 from hashlib import sha256
 import json
 from math import isfinite
@@ -8,6 +9,8 @@ import re
 
 from aiohttp import ClientError
 from ..ha.client import HomeAssistantError
+from .zone_afterrun import project_afterrun
+from .blueprint_effect import read_effects, valid_pin
 
 MAX_RULES = 64
 MAX_REFERENCES = 24
@@ -53,8 +56,11 @@ def reviewed_source(doc):
         return None
     seen = set()
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {
+        if not isinstance(row, dict) or set(row) - {'effect'} != {
                 'anchor', 'label', 'automation', 'revision', 'branch', 'unit', 'helper_registry_id'}:
+            return None
+        if 'effect' in row and (not valid_pin(row['effect']) or row['unit'] != 'lx'
+                or not isinstance(row['branch'], str) or not row['branch'].startswith('/use_blueprint/input/')):
             return None
         for field, regex in (('anchor', r'binary_sensor\.[a-z0-9_]{1,128}'), ('label', r'[a-z0-9_]{1,128}'),
                              ('automation', RULE), ('revision', r'[a-f0-9]{64}'), ('branch', BRANCH)):
@@ -107,7 +113,21 @@ def _literal(value, *, percent):
     return None
 
 
-async def project_zone_light_configuration(inventory, snapshot, read_config, reviewed=()):
+def _lux_range(attributes, value, anchor, rule, branch, helper, stable, digest):
+    keys = ('min', 'max', 'step')
+    limits = [attributes.get(key) for key in keys]
+    if any(type(number) not in (int, float) or not abs(number) <= 10**12 for number in limits):
+        return None
+    minimum, maximum, step = (Fraction(str(number)) for number in limits)
+    current = Fraction(value)
+    if not (minimum < maximum and Fraction('0.000000001') <= step <= maximum - minimum
+            and minimum <= current <= maximum and (current - minimum) % step == 0):
+        return None
+    binding = revision([anchor, rule, branch, helper, stable, digest, 'lx', *limits])
+    return dict(zip(keys, limits), unit='lx', revision=digest, binding=binding)
+
+
+async def project_zone_light_configuration(inventory, snapshot, read_config, reviewed=(), *, blueprint_reader=None):
     """Join current HA values without persisting or exporting raw automation documents.
 
     reviewed contains exact owner-attested branch pointers, pinned to the current
@@ -219,6 +239,10 @@ async def project_zone_light_configuration(inventory, snapshot, read_config, rev
                     entry['state'] = 'unit_unconfirmed'
                 else:
                     entry.update(state='current', value=literal)
+                    if unit == 'lx':
+                        limits = _lux_range(record['attributes'], literal, anchor, eid, branch, helper, stable, digest)
+                        if limits is not None:
+                            entry['range'] = limits
             if branches and info['state'] == 'unproven':
                 info['state'] = 'branches_found'
         if payload['state'] != 'limit':
@@ -228,6 +252,26 @@ async def project_zone_light_configuration(inventory, snapshot, read_config, rev
                 payload['state'] = 'branches_found'
             elif any(r['state'] == 'unavailable' for r in payload['rules']):
                 payload['state'] = 'unavailable'
+    effects = await read_effects(reviewed, configs, blueprint_reader, revision)
+    project_afterrun(inventory, configs, states, revision, registry, effects, snapshot=snapshot)
+    for (anchor, eid), effect in effects.items():
+        if anchor not in zones:
+            continue
+        panel = zones[anchor]['light_configuration']
+        after = panel.get('afterrun', {})
+        verified = panel.pop('_verified_lux', None) or after.get('separation', {}).get('automation')
+        if isinstance(effect, str) or verified != eid:
+            panel['blueprint_blocked'] = effect if isinstance(effect, str) else after.get('blocked', 'effect_unknown')
+            for entry in panel['entries']:
+                if entry['automation'] == eid:
+                    entry.pop('range', None)
+                    entry['blueprint_blocked'] = panel['blueprint_blocked']
+        else:
+            # Bind a draft to the reviewed source as well as the saved instance.
+            for entry in panel['entries']:
+                if entry['automation'] == eid and 'range' in entry:
+                    limits = entry['range']
+                    limits['binding'] = revision([limits['binding'], effect[1]])
     for zone in zones.values():
         for entry in zone['light_configuration']['entries']:
             scope = reused.get(entry.pop('_identity', None), ())

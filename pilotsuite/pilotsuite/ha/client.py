@@ -18,6 +18,7 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024
 STABLE_STREAM_SECONDS = 60
 READ_COMMANDS = frozenset({
+    'get_panels',  # optional native panel discovery, never action authority
     'get_config', 'get_states', 'config/area_registry/list', 'config/device_registry/list',
     'config/entity_registry/list', 'config/entity_registry/get', 'config/label_registry/list',
     'history/history_during_period', 'recorder/get_statistics_metadata', 'recorder/statistics_during_period',
@@ -81,6 +82,13 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
             for key, command in commands:
                 result[key] = await self._command(socket, request_id, command)
                 request_id += 1
+            if include_labels and 'pilotsuite_single_action' in (result.get('config') or {}).get('components', []):
+                try:
+                    async with asyncio.timeout(2):
+                        panels = await self._command(socket, request_id, {'type':'get_panels'})
+                    result['zone_panel'] = isinstance(panels, dict) and 'pilotsuite-zone' in panels
+                except (HomeAssistantError, TimeoutError, ValueError):
+                    result['zone_panel'] = False
             return result
 
     async def history(self, entity_ids, start, end, *, statistics=False):

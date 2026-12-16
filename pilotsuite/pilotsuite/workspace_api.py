@@ -5,7 +5,7 @@ from pathlib import Path
 from aiohttp import web
 from . import VERSION
 
-ASSETS = ("workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
+ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 
 
@@ -61,6 +61,8 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
     if canonical_build:
         source = source.replace('</body>', '<script src="assets/learning-entry.js" defer></script>\n  </body>')
         source = source.replace('</body>', '<script src="assets/light-dependencies.js" defer></script>\n  </body>')
+        source = source.replace('</head>', '<link rel="stylesheet" href="assets/rooms.css"></head>')
+        source = source.replace('</body>', '<script src="assets/rooms.js" defer></script></body>')
         source = source.replace('</body>', '<script src="assets/native-habitus-layout.js" defer></script>\n  </body>')
     source = source.replace('</body>', '<script src="assets/workspace.js" defer></script>\n  </body>')
     # A new app image must never combine fresh markup with an older cached editor.
@@ -74,4 +76,4 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         if name not in ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
-    app.router.add_get('/assets/{name:workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js}', asset)
+    app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js}', asset)

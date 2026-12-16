@@ -113,8 +113,15 @@
       reading.state ? [reading.state, reading.unit].filter(Boolean).join(' ') : 'Zustand nicht belegt';
     card.append(heading, element('p', entity.entity_id), element('h4','Aktuell gemeldeter Zustand'),
       element('p',value), element('p', 'Quelle: Home Assistant · Inventar gelesen: ' + data.observed_at),
-      element('p',entity.last_reported ? 'HA zuletzt gemeldet: ' + entity.last_reported : 'HA-Meldezeit nicht belegt.'),
-      element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
+      element('p',entity.last_reported ? 'HA zuletzt gemeldet: ' + entity.last_reported : 'HA-Meldezeit nicht belegt.'));
+    if (entity.entity_id.startsWith('climate.') && ['°C','°F'].includes(reading.temperature_unit)
+        && !['unknown','unavailable'].includes(reading.state)) {
+      const format = new Intl.NumberFormat('de-DE', {maximumFractionDigits:6});
+      for (const [label, temperature] of [['Soll', reading.temperature], ['Ist', reading.current_temperature]]) {
+        if (Number.isFinite(temperature)) card.append(element('p', `Heizung · ${label}: ${format.format(temperature)} ${reading.temperature_unit}`));
+      }
+    }
+    card.append(element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
       element('h4','Verbindungen'), element('p','Direkte Zonenzuordnung · HA-Entitätsregistry'));
     if (device.confirmed_device) card.append(element('p','Gerätezuordnung · HA-Entitäts- und Geräteregistry'));
     for (const edge of entity.groups || []) {
@@ -318,6 +325,10 @@
     request?.abort();
     data = undefined; render(); reload.removeAttribute('aria-disabled');
     status.textContent = 'HA-Stand für diese Ansicht neu lesen.';
+  });
+  window.addEventListener('pageshow', event => {
+    // Only BFCache reuses the document whose inventory pagehide discarded.
+    if (event.persisted) load();
   });
 
   reload.addEventListener('click', load);

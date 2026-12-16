@@ -435,6 +435,9 @@ async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=Fa
         temperature_unit=units.get('temperature') if isinstance(units, dict) else None)
     settings = service.settings
     reviewed = ()
+    if settings.canonical_build and light_configuration and data['source_status'] == 'current':
+        from .core.room_controls import annotate
+        annotate(data, snapshot)
     if settings.canonical_build and settings.light_dependency_sha256 and data['source_status'] == 'current':
         from .core.light_dependencies import load_light_dependencies, project_light_dependencies
         evidence = await asyncio.to_thread(load_light_dependencies, settings.data_dir, settings.light_dependency_sha256)
@@ -444,7 +447,12 @@ async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=Fa
             project_light_dependencies(data, snapshot, evidence)
     if settings.canonical_build and light_configuration and data['source_status'] == 'current':
         from .core.zone_light_configuration import project_zone_light_configuration
-        await project_zone_light_configuration(data, snapshot, service.client.automation_config, reviewed)
+        # Server-owned capability only. The existing inventory contract is
+        # unchanged unless local, hash-pinned effect evidence is configured.
+        options = {}
+        if any('effect' in row for row in reviewed):
+            options['blueprint_reader'] = getattr(service, 'blueprint_reader', None)
+        await project_zone_light_configuration(data, snapshot, service.client.automation_config, reviewed, **options)
     return data['source_status'], data, (snapshot if include_snapshot else snapshot['labels'], catalog)
 
 
