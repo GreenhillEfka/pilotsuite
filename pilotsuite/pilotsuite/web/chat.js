@@ -528,6 +528,21 @@ async function submitStyxTurn(text) {
       status.textContent = typeof result?.error === 'string' ? result.error : noAnswer;
       return;
     }
+    if(result?.mode==='zone_review'&&typeof result.answer==='string'){
+      append('Du',text);append('Styx · Zonenauskunft',result.answer);
+      const button=document.createElement('button');button.type='button';button.textContent='Mit Home Assistant klären';
+      button.onclick=()=>{
+        const child=window.open('/pilotsuite-zone?dialog=1','_blank');
+        if(!child){status.textContent='Das HA-Fenster konnte nicht geöffnet werden. Keine Auskunft.';return}
+        const receive=event=>{
+          if(event.source!==child||event.origin!==location.origin||event.data!=='ps-dialog-ready')return;
+          removeEventListener('message',receive);
+          if(button.isConnected)child.postMessage({kind:'ps-dialog',question:text},location.origin);
+        };
+        addEventListener('message',receive);setTimeout(()=>removeEventListener('message',receive),60000);
+      };
+      log.lastElementChild.append(button);input.value='';status.textContent='Nur Auskunft im angemeldeten HA-Fenster. Keine Modellanfrage.';return;
+    }
     const provider = result?.provider ?? (managed ? null : 'ollama_local');
     const cloud = provider !== 'ollama_local';
     if (typeof result?.answer !== 'string' || typeof result.model !== 'string' || !result.model.trim()

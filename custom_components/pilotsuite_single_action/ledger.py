@@ -77,6 +77,9 @@ class Ledger:
     def decision(self, key):
         with self._connect('ro') as db:
             epoch = self._epoch(db)
+            if key[3] in ('set_minutes','set_brightness'):
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parameters'").fetchone():return None
+                return epoch if db.execute('SELECT 1 FROM parameters WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?',key).fetchone() else None
             row = db.execute('SELECT 1 FROM grants WHERE actor=? AND zone=? AND registry=?'
                              ' AND action=? AND revision=?', key).fetchone()
             return epoch if row else None
@@ -84,13 +87,18 @@ class Ledger:
     def change(self, verb, key):
         with self._connect('rw') as db:
             self._epoch(db)
-            if verb == 'grant':
+            if verb in ('grant','revoke') and key[3] in ('set_minutes','set_brightness'):
+                db.execute("CREATE TABLE IF NOT EXISTS parameters (actor TEXT NOT NULL, zone TEXT NOT NULL, registry TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('set_minutes','set_brightness')),revision TEXT NOT NULL, PRIMARY KEY(actor,zone,registry,action,revision)) STRICT")
+                db.execute(("INSERT OR IGNORE INTO parameters VALUES (?,?,?,?,?)" if verb=='grant' else "DELETE FROM parameters WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?"),key)
+            elif verb == 'grant':
                 db.execute('INSERT OR IGNORE INTO grants VALUES (?,?,?,?,?)', key)
             elif verb == 'revoke':
                 db.execute('DELETE FROM grants WHERE actor=? AND zone=? AND registry=?'
                            ' AND action=? AND revision=?', key)
             elif verb == 'stop':
                 db.execute('DELETE FROM grants')
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parameters'").fetchone():
+                    db.execute('DELETE FROM parameters')
             else:
                 raise ValueError('unknown decision operation')
             db.execute('UPDATE state SET epoch=epoch+1 WHERE singleton=1')

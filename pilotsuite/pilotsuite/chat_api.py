@@ -437,8 +437,14 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
             if styx_settings is not None:
                 prefs = styx_settings.read()
                 if prefs['primary'] is not None or isinstance(payload, dict) and 'settings_revision' in payload:
-                    result = await styx_settings.answer(payload, prefs, bundled_running(request.app), PRODUCT_PROMPT)
+                    result = await styx_settings.answer(payload, prefs, bundled_running(request.app), PRODUCT_PROMPT, room_review=True)
                     return web.json_response(result, headers=NO_STORE)
+                if isinstance(payload,dict) and set(payload)=={'mode','model','messages'}:
+                    mode,model,messages=_parse_messages(payload)
+                    if mode=='local' and model in LOCAL_MODELS and len(messages)==1:
+                        from .core.styx_zone_turn import zone_turn
+                        clarification=zone_turn(messages[0]['content'])
+                        if clarification:return web.json_response(clarification,headers=NO_STORE)
             if scoped_only and (not isinstance(payload, dict) or 'scoped_evidence' not in payload):
                 raise InvalidMessage('Im Labor ist Styx nur für gewählte synthetische Laufbelege verfügbar.')
             if product and not bundled_running(request.app):

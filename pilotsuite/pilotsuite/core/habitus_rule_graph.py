@@ -65,7 +65,7 @@ def rule_scope(inventory, catalog, anchor, entity_id):
     return scope_key, relations, zone
 
 
-def project_rule(config, entity_id, zone, relations, inventory, catalog, snapshot):
+def project_rule(config, entity_id, zone, relations, inventory, catalog, snapshot, *, explain=False):
     by_id, keys, duplicates = _index(catalog)
     indexes = {key: {row[field] for row in snapshot[collection]} for key, collection, field in (
         ('device','devices','id'), ('area','areas','area_id'), ('label','labels','label_id'))}
@@ -195,6 +195,23 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
         steps.append({'path': common['path'], 'section': role if role != 'target' else 'action',
                       'kind': common['kind'], 'availability': common['availability'], 'service': common['service'],
                       'references': refs})
+        # Project only a closed vocabulary of on/off conditions; never export
+        # arbitrary strings, aliases, trigger IDs, templates or payloads.
+        if not explain:
+            return
+        if common['kind']=='trigger' and role=='condition':
+            triggers=config.get('triggers',config.get('trigger'))
+            which=step.get('id')
+            if isinstance(triggers,list) and isinstance(which,str) and which:
+                matches=[n+1 for n,t in enumerate(triggers) if isinstance(t,dict) and t.get('id',str(n))==which]
+                if len(matches)==1:
+                    steps[-1]['trigger_number']=matches[0]
+        if common['kind']=='event' and step.get('event_type')=='timer.finished':
+            steps[-1]['state_hint']='Timer abgelaufen oder beendet'
+        if common['kind']=='state' and 'attribute' not in step:
+            key = 'to' if role=='trigger' else 'state' if role=='condition' else None
+            if key and step.get(key) in ('on','off'):
+                steps[-1]['state_hint'] = ('Wechsel auf ' if key=='to' else 'Zustand: ') + ('Ein' if step[key]=='on' else 'Aus')
 
     if entity_id.startswith('script.') and 'sequence' in config:
         config = {**config, 'actions': config['sequence']}

@@ -27,6 +27,8 @@ class _Pending:
     proof: str
     deadline: float
     observed: object = None
+    amount: int | None = None
+    undo: bool = False
 
 
 class Executor:
@@ -36,7 +38,9 @@ class Executor:
         self._fence = fence
         self._pending: dict[str, _Pending] = {}
 
-    async def prepare(self, connection, binding, action, *, observed=None):
+    async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False):
+        if ((amount is None and action not in ('turn_on','turn_off'))
+                or (amount is not None and action not in ('set_brightness','set_minutes'))):return None
         stamp = await self._source.prepare(connection, binding, action)
         if stamp is None:
             return None
@@ -48,7 +52,7 @@ class Executor:
         if actor not in self._pending and len(self._pending) >= MAX_PENDING:
             return None
         proof = token_urlsafe(24)
-        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed)
+        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed, amount, undo)
         return proof
 
     async def confirm(self, connection, proof, message):
@@ -71,6 +75,18 @@ class Executor:
                 async def submit(entry):
                     nonlocal ctx
                     state = self._hass.states.get(entry.entity_id)
+                    if request.amount is not None:
+                        from .parameters import command, MINUTES, whole
+                        if state is not request.observed or entry.entity_id!=request.binding.member_id:return None
+                        payload=command(self._hass,state,request.action,request.amount)
+                        if not payload or validate() is not True or monotonic()>=request.deadline:return None
+                        service,fields=payload
+                        ctx=connection.context(message)
+                        await self._hass.services.async_call(entry.domain,service,dict(fields,entity_id=entry.entity_id),blocking=True,context=ctx)
+                        result={'status':'submitted','context':ctx.id,'amount':request.amount}
+                        if request.action==MINUTES:
+                            result['minutes']=(request.binding,whole(state.state),request.undo)
+                        return result
                     if request.observed is not None:
                         from .native import capable
                         if (not state or state.last_updated != request.observed or entry.entity_id != request.binding.member_id

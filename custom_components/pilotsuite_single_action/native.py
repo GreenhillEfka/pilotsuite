@@ -12,7 +12,8 @@ from . import Binding, DOMAIN
 from .executor import Executor
 
 PANEL = 'pilotsuite-zone'
-DOMAINS = ('light','switch','media_player','fan')
+DOMAINS = ('light','switch','media_player','fan','input_number')
+from .parameters import DIM, MINUTES, brightness, limits, minutes_source, whole, command
 
 
 def current(hass, anchor, entity):
@@ -26,14 +27,14 @@ def current(hass, anchor, entity):
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
             astate.attributes.get('device_class') not in ('presence','occupancy') or not state
-            or state.state not in ('on','off','playing','paused','idle') or 'entity_id' in state.attributes
+            or (e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle')) or 'entity_id' in state.attributes
             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
         return None
     if astate.attributes.get('restored') or astate.attributes.get('assumed_state') or a.hidden_by:
         return None
     if e.domain=='media_player' and state.attributes.get('group_members') not in (None,[],[entity]):
         return None
-    if e.domain!='media_player' and state.state not in ('on','off'):
+    if e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
     if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
         return None
@@ -53,8 +54,14 @@ def current(hass, anchor, entity):
             or any((x.labels & target_labels)-{'habitus_zone',tag} for x in anchors)):
         return None
     features = state.attributes.get('supported_features',0)
-    if type(features) is not int or features<0:return None
+    if not isinstance(features,int) or isinstance(features,bool) or features<0:return None
+    features=int(features)
     data = [tag,area.id,sorted(area.labels),features,state.attributes.get('device_class'),state.name,astate.name]
+    if e.domain=='input_number':
+        if e.platform!='input_number' or not limits(state):return None
+        proof=minutes_source(hass,tag,anchor,entity)
+        if not proof:return None
+        data.extend([proof,limits(state)])
     for row in (a,e):
         data.append([row.id,row.entity_id,row.platform,row.unique_id,row.device_id,row.area_id,sorted(row.labels),
                      getattr(device(row),'area_id',None), sorted(getattr(device(row),'labels',()))])
@@ -65,7 +72,7 @@ def current(hass, anchor, entity):
 def capable(hass, state, action):
     domain = state.entity_id.split('.')[0]
     feature = {'media_player':(128,256),'fan':(32,16)}.get(domain)
-    return (action in ('turn_on','turn_off') and hass.services.has_service(domain,action)
+    return (domain!='input_number' and action in ('turn_on','turn_off') and hass.services.has_service(domain,action)
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
@@ -88,6 +95,7 @@ async def register(hass,source):
     peer=NativeBindings(hass)
     source.peer=peer
     executor=Executor(source,peer.fence)
+    reversals={}
     schema={vol.Required('anchor'):str,vol.Required('entity'):str}
     async def load(connection,msg):
         user=await source._principal(connection)
@@ -112,6 +120,22 @@ async def register(hass,source):
         reply={'revision':binding.revision,'entity':state.entity_id,'value':state.state,'context':state.context.id,
                'reported':state.last_updated.isoformat(),'action':action if allowed else None,
                'name':state.name,'zone':hass.states.get(binding.zone_id).name}
+        if state.domain == 'light' and state.state == 'on':
+            from homeassistant.components.light import brightness_supported
+            modes = state.attributes.get('supported_color_modes')
+            level = state.attributes.get('brightness')
+            if (isinstance(modes, (list, tuple, set, frozenset)) and modes
+                    and all(isinstance(m, str) for m in modes) and brightness_supported(set(modes))
+                    and type(level) is int and 0 <= level <= 255):
+                reply['brightness'] = level
+        kind=MINUTES if limits(state) else DIM if brightness(state) is not None else None
+        if kind and hass.services.has_service(state.domain,'turn_on' if kind==DIM else 'set_value') and await source.prepare(connection,binding,kind):
+            if not peer.valid(binding) or hass.states.get(state.entity_id) is not state:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            reply.update(parameter=kind,bounds=limits(state) or [1,100,1])
+            if kind==MINUTES:
+                record=reversals.get((user.id,binding))
+                if record and record[0] is state:reply['undo']=record[1]
         if user.is_admin:reply['registry_id']=binding.registry_id
         connection.send_result(msg['id'],reply)
 
@@ -129,14 +153,50 @@ async def register(hass,source):
                     connection.send_result(msg['id'],{'proof':proof});return
         connection.send_error(msg['id'],'unavailable','Refresh required')
 
+    @ws.websocket_command({'type':DOMAIN+'/parameter',**schema,vol.Required('revision'):str,
+                           vol.Required('reported'):str,vol.Required('action'):str,
+                           vol.Required('amount'):int,vol.Required('undo'):bool})
+    @ws.async_response
+    async def parameter(_hass,connection,msg):
+        found=await load(connection,msg)
+        if found:
+            user,binding,state=found
+            op=msg['action'];amount=msg['amount'];record=reversals.get((user.id,binding))
+            if (binding.revision==msg['revision'] and state.last_updated.isoformat()==msg['reported']
+                    and command(hass,state,op,amount) and (not msg['undo'] or
+                        (op==MINUTES and record and record[0] is state and record[1]==amount))):
+                proof=await executor.prepare(connection,binding,op,observed=state,amount=amount,undo=msg['undo'])
+                if proof:
+                    connection.send_result(msg['id'],{'proof':proof});return
+        connection.send_error(msg['id'],'unavailable','Refresh required')
+
     @ws.websocket_command({'type':DOMAIN+'/confirm',vol.Required('proof'):str})
     @ws.async_response
     async def confirm(_hass,connection,msg):
         receipt=await executor.confirm(connection,msg['proof'],msg)
+        if receipt and 'minutes' in receipt:
+            binding,original,undo=receipt.pop('minutes')
+            state=hass.states.get(binding.member_id)
+            key=connection.user.id,binding
+            reversals.pop(key,None)
+            if not undo and state and state.context.id==receipt['context'] and whole(state.state)==receipt['amount']:
+                if len(reversals)>=256:reversals.pop(next(iter(reversals)))
+                reversals[key]=(state,original)
         if receipt is None:connection.send_error(msg['id'],'refused','Refresh required')
         else:connection.send_result(msg['id'],receipt)
 
-    for command in (inspect,preview,confirm):ws.async_register_command(hass,command)
-    url='/pilotsuite-single-action/zone-v1.js'
+    @ws.websocket_command({'type':DOMAIN+'/dialog',vol.Required('question'):str,vol.Optional('selection'):str})
+    @ws.async_response
+    async def dialog(_hass,connection,msg):
+        from .dialog import answer
+        user=await source._principal(connection)
+        selection=msg.get('selection')
+        if (not user or not source._active() or not 1<=len(msg['question'])<=2500
+                or (selection is not None and len(selection)!=64)):
+            connection.send_error(msg['id'],'unavailable','No verified user scope');return
+        connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
+
+    for handler in (inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v3.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,require_admin=False)
