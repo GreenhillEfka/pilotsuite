@@ -43,3 +43,21 @@ Lokal und sparsam bleiben, Lernen getrennt widerrufbar halten und keine personen
 4. **Ausweitung nach Abnahme:** Weitere Zonen, Szenen und Vorschlagstypen mit demselben Vertrag, nicht mit eigenen parallelen Automatisierungs- oder Lernsystemen. Status jeder Etappe trennt Code/Tests, im Haus sichtbare Ansicht und tatsächlich beobachtete Ausführung.
 
 Bezüge: [Vision](VISION.md), [Roadmap](ROADMAP.md), [Architektur](ARCHITECTURE.md), [Lernen und Aktionen](LEARNING_AND_ACTIONS.md).
+
+## Konfigurierbare Fachmodule, gemeinsames Ereignismodell
+
+Ein Modul **interpretiert dieselben belegten Ereignisse** und liefert beobachtbaren Zustand, begründete Vorschläge oder Lückenhinweise. Es besitzt weder eine Kopie der Gerätewahrheit noch eine zweite Steuerung. Konfiguration pro Zone referenziert native Helfer und ihre Einheit/Quelle. Den Ausgangswert per Regelinspektion übernehmen; vorhandene Helfer nicht automatisch durch neue ersetzen.
+
+| Modul | Vertrag |
+| --- | --- |
+| Präsenz | Bewegungsflanken, verlässliche Präsenz, Tür- und manuelle Signale typisieren. Grundfrist, Stufen, Obergrenze und geschützte Nutzung getrennt behandeln. Nicht erkannt, bestätigt frei und unbekannt unterscheiden. |
+| Helligkeit | Messort, Einheit, Aktualität und Eigenlicht-Einfluss abbilden. Einen Solar-Ersatz als solchen kennzeichnen. Sollwerte, Schwellen, Bestätigungszeiten und Ruheband getrennt halten. |
+| Licht | Native Leuchtenbesitznahme, Startprofil, Übergang und Auslöser erklären. Lichtbedarf, Dimmstufe und Akzent nicht als eine einzige Einstellung behandeln. Prüfen, ob ein beobachteter Effekt überhaupt einer Automatik zugerechnet werden kann. |
+| Stimmung | Verifizierte Quellen wie Wetter oder eine manuelle Stimmungsauswahl von der gewünschten Atmosphäre unterscheiden. Ein sicherer Normalzustand und nachvollziehbare Vorrangregeln statt einer Mischung beliebiger Signale. In Soundcloud hat die laufende Gruppe Vorrang vor einem Stimmungsfavoriten. |
+| Anomalien | Zuerst Datenqualität, Sensor-/Quellenverlust und Regelverhalten auseinanderhalten. Eine wiederholt abweichende Laufzeit oder ein unerwarteter Eingriff braucht passende Vergleichsfälle, Kontext und Gegenbeispiele. Ein Lernvorschlag ist kein Alarm; saisonale Unterschiede, bewusstes Handeln und aktive Schutzregeln sind keine Fehler. |
+
+Historische Module, Tests und Dokumentation sind eine Fundgrube für Datenverträge und überprüfbare Algorithmen. Wiederverwendung erst nach Abgleich von Lizenz, Herkunft, Datenqualität und Überschneidungen. Kein alter Broker, keine zweite Konfigurationsdatenbank und kein eigener Aktorpfad nur deshalb übernehmen, weil er im Altcode vorhanden ist.
+
+## Release-Nachweis
+
+Ein Entwurf, ein Testlauf, ein veröffentlichtes Update und eine im Haus laufende Version sind vier verschiedene Zustände. Für einen Release mit geändertem App-Baum: neuen Versionsstand in den Release-Markern nachziehen, den tatsächlichen zuletzt veröffentlichten Commit feststellen, den Kandidaten dagegen prüfen und CI für genau diesen Commit verifizieren. Eine ältere gespeicherte Release-Quittung ist kein Beweis für den aktuellen Veröffentlichungspunkt. Hausinstallation ist ein separater Schritt: App-bezogene Sicherung, Rückweg und Übereinstimmung von Store-Version/Quelle prüfen, dann erst aktualisieren und die bewilligten Ingress- und Funktionenabnahmen separat dokumentieren.
