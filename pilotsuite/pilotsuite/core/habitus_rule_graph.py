@@ -1,5 +1,6 @@
 """Read-side native rule relationships: syntactic evidence, never runtime claims."""
 from collections import Counter
+import math
 import re
 
 from .habitus_inventory import _identity_key
@@ -10,6 +11,9 @@ from ..ha.client import HomeAssistantError
 SCHEMA = 'pilotsuite-native-rule-graph-v1'
 RELATIONS = {'native_membership', 'area_location', 'device_label_inheritance'}
 REF_ID = re.compile(r'[a-zA-Z0-9_-]{1,128}')
+CLOCK_TIME = re.compile(r'(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?')
+DURATION_UNITS = frozenset(('days', 'hours', 'minutes', 'seconds', 'milliseconds'))
+DURATION_CLOCK = re.compile(r'[0-9]+:[0-5][0-9](?::[0-5][0-9])?')
 SELECTORS = {'entity_id': 'entity', 'device_id': 'device', 'area_id': 'area',
              'label_id': 'label', 'floor_id': 'floor'}
 HELPERS = {'timer', 'schedule', 'counter', 'number'}
@@ -17,8 +21,10 @@ SCRIPT_SERVICES = {'script.turn_on', 'script.turn_off', 'script.toggle', 'script
 
 
 def _index(catalog):
-    return {row['entity_id']: row for row in catalog}, Counter(
-        key for row in catalog if (key := _identity_key(row)) is not None)
+    ids = Counter(row['entity_id'] for row in catalog)
+    return ({row['entity_id']: row for row in catalog},
+            Counter(key for row in catalog if (key := _identity_key(row)) is not None),
+            {eid for eid, count in ids.items() if count > 1})
 
 
 def _identity(row, keys):
@@ -27,8 +33,8 @@ def _identity(row, keys):
 
 
 def reference_identities(projection, catalog):
-    by_id, keys = _index(catalog)
-    return {ref['id']: _identity(by_id.get(ref['id'], {}), keys)
+    by_id, keys, duplicates = _index(catalog)
+    return {ref['id']: None if ref['id'] in duplicates else _identity(by_id.get(ref['id'], {}), keys)
             for step in projection['steps'] for ref in step['references']
             if ref['kind'] == 'entity' and ref['resolution'] == 'registered'}
 
@@ -44,7 +50,9 @@ def rule_scope(inventory, catalog, anchor, entity_id):
     if obj is None:
         return None
     relations = sorted({e['kind'] for e in obj['zone_links'] if e['anchor_id'] == anchor} & RELATIONS)
-    by_id, keys = _index(catalog)
+    by_id, keys, duplicates = _index(catalog)
+    if anchor in duplicates or entity_id in duplicates:
+        return None
     anchor_key = _identity(by_id.get(anchor, {}), keys)
     rule_key = _identity(by_id.get(entity_id, {}), keys)
     if not (anchor_key and rule_key and relations):
@@ -58,7 +66,7 @@ def rule_scope(inventory, catalog, anchor, entity_id):
 
 
 def project_rule(config, entity_id, zone, relations, inventory, catalog, snapshot):
-    by_id, keys = _index(catalog)
+    by_id, keys, duplicates = _index(catalog)
     indexes = {key: {row[field] for row in snapshot[collection]} for key, collection, field in (
         ('device','devices','id'), ('area','areas','area_id'), ('label','labels','label_id'))}
     scopes = {}
@@ -81,8 +89,15 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
         call = step.get('action', step.get('service')) if role == 'target' else None
         service = call if isinstance(call, str) and len(call) <= 160 and ENTITY.fullmatch(call) else None
 
-        def ref(kind, ident, use, slot, form='fixed'):
+        def append_reference(item):
             nonlocal count
+            if item not in refs:
+                count += 1
+                if count > 500:
+                    raise HomeAssistantError('Native rule relationship limit exceeded')
+                refs.append(item)
+
+        def ref(kind, ident, use, slot, form='fixed'):
             pattern = ENTITY if kind == 'entity' else REF_ID
             if not isinstance(ident, str) or len(ident) > 160 or not pattern.fullmatch(ident) or ident in ('all', 'none'):
                 item = {'kind': kind, 'role': use, 'resolution': 'dynamic' if isinstance(ident, str)
@@ -91,7 +106,8 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
                 row = by_id.get(ident)
                 if kind == 'entity':
                     identity = _identity_key(row or {})
-                    resolution = ('missing' if row is None else 'unregistered' if not row.get('in_registry') else
+                    resolution = ('ambiguous' if ident in duplicates else 'missing' if row is None else
+                                  'unregistered' if not row.get('in_registry') else
                                   'identity_missing' if identity is None else 'ambiguous' if keys[identity] != 1 else
                                   'disabled' if row.get('disabled') else 'registered')
                 else:
@@ -101,11 +117,7 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
                 domain = ident.partition('.')[0]
                 if kind == 'entity' and (domain.startswith('input_') or domain in HELPERS):
                     item['helper'] = True
-            if item not in refs:
-                count += 1
-                if count > 500:
-                    raise HomeAssistantError('Native rule relationship limit exceeded')
-                refs.append(item)
+            append_reference(item)
 
         def selectors(obj, prefix):
             if not isinstance(obj, dict):
@@ -136,7 +148,8 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
             if field in ('above','below','at') and isinstance(raw, str) and ENTITY.fullmatch(raw):
                 ref('entity', raw, 'parameter', field)
             elif any(s in str(raw) for s in ('{{', '{%')):
-                refs.append({'kind': 'parameter', 'role': 'parameter', 'resolution': 'dynamic', 'slot': field})
+                emit = append_reference if field.startswith('data.duration') else refs.append
+                emit({'kind': 'parameter', 'role': 'parameter', 'resolution': 'dynamic', 'slot': field})
                 # Lexical tokens are useful for navigation, never resolved as template output.
                 if isinstance(raw, str):
                     clean = re.sub(r'{#.*?#}', '', raw, flags=re.S)
@@ -147,10 +160,36 @@ def project_rule(config, entity_id, zone, relations, inventory, catalog, snapsho
                 refs.append({'kind': 'parameter', 'role': 'parameter', 'resolution': 'literal', 'slot': field})
         for field in ('above','below','at','for','delay','timeout','value_template','wait_template'):
             if field in step:
-                parameter(step[field], field)
+                raw = step[field]
+                if field == 'at' and role == 'trigger' and common['kind'] == 'time' and isinstance(raw, list):
+                    for index, value in enumerate(raw):
+                        slot = f'at[{index}]'
+                        if isinstance(value, str) and value.startswith('input_datetime.'):
+                            ref('entity', value, 'parameter', slot)
+                        else:
+                            # Do not evaluate templates, interpret mappings or return raw values.
+                            resolution = ('dynamic' if isinstance(value, str) and ('{{' in value or '{%' in value) else
+                                          'literal' if isinstance(value, str) and CLOCK_TIME.fullmatch(value) else 'unresolved')
+                            append_reference({'kind': 'parameter', 'role': 'parameter', 'resolution': resolution, 'slot': slot})
+                else:
+                    parameter(raw, field)
         data = step.get('data')
         if service == 'timer.start' and isinstance(data, dict) and 'duration' in data:
-            parameter(data['duration'], 'data.duration')
+            # Only the action override is evidence here, never a timer's runtime remainder.
+            duration = data['duration']
+            parts = (duration.items() if isinstance(duration, dict) and duration
+                     and DURATION_UNITS.issuperset(duration) else [(None, duration)])
+            for unit, value in parts:
+                slot = f'data.duration.{unit}' if unit else 'data.duration'
+                if isinstance(value, str) and ('{{' in value or '{%' in value):
+                    parameter(value, slot)
+                    continue
+                fixed = ((type(value) is int and value >= 0) or
+                         (type(value) is float and math.isfinite(value) and value >= 0) or
+                         (isinstance(value, str) and (re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value)
+                          or (not unit and DURATION_CLOCK.fullmatch(value)))))
+                append_reference({'kind': 'parameter', 'role': 'parameter', 'slot': slot,
+                                  'resolution': 'literal' if fixed else 'unresolved'})
         if any(r['resolution'] not in ('literal','registered') for r in refs):
             limitations.add('references_unresolved')
         steps.append({'path': common['path'], 'section': role if role != 'target' else 'action',

@@ -27,6 +27,8 @@ async function run(check, {insecure = false} = {}) {
   const html = content['chat.html'].replace('<body class="house-chat">', '<body class="house-chat" data-chat-product="true">')
     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
     .replace('  <script defer src="assets/brain-scene.js"></script>\n', '')
+    // Match canonical chat_api.py rendering, as in test_styx_settings_browser.cjs.
+    .replace('id="chat-model-picker"', 'id="chat-model-picker" hidden')
     .replaceAll('<label>Anbieter<select', '<label hidden>Anbieter<select')
     .replace('      <!-- brain-camera -->\n', content['brain-camera.html']);
   const state = {status: 'not_configured', models: [], openai: 'owner_managed', revision: 0, removable: false};

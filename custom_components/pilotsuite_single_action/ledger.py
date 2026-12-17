@@ -1,0 +1,97 @@
+"""Private, single-Core SQLite ledger. No HA or device API dependency."""
+from contextlib import closing, contextmanager
+import os
+import sqlite3
+
+FOREIGN = 'unknown decision store format'
+
+
+class Ledger:
+    def __init__(self, path):
+        self.path = path
+        self.fence = path.with_suffix('.unclean')
+
+    def _sync_directory(self):
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def begin_session(self):
+        """Persist a boot fence *before* this process can rely on any grants."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.fence, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            previous_unclean = True
+        else:
+            previous_unclean = False
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        self._sync_directory()
+        self.bootstrap()
+        return previous_unclean
+
+    def finish_session(self):
+        """Only called after the guarded writer has been cleanly disabled."""
+        self.fence.unlink()
+        self._sync_directory()
+
+    @contextmanager
+    def _connect(self, mode):
+        with closing(sqlite3.connect(f'{self.path.as_uri()}?mode={mode}', uri=True,
+                                     timeout=0.25, autocommit=False)) as db, db:
+            yield db
+
+    def bootstrap(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            with self._connect('ro') as db:
+                self._epoch(db)
+            return
+        os.close(fd)
+        with self._connect('rw') as db:
+            db.execute('CREATE TABLE state (singleton INTEGER PRIMARY KEY CHECK (singleton=1),'
+                       ' epoch INTEGER NOT NULL CHECK(epoch>=0)) STRICT')
+            db.execute('INSERT INTO state VALUES (1, 0)')
+            db.execute('CREATE TABLE grants (actor TEXT NOT NULL, zone TEXT NOT NULL,'
+                       ' registry TEXT NOT NULL, action TEXT NOT NULL'
+                       " CHECK(action IN ('turn_on', 'turn_off')), revision TEXT NOT NULL,"
+                       ' PRIMARY KEY (actor, zone, registry, action, revision)) STRICT')
+            db.execute('PRAGMA user_version=1')
+
+    @staticmethod
+    def _epoch(db):
+        if db.execute('PRAGMA user_version').fetchone() != (1,):
+            raise sqlite3.DatabaseError(FOREIGN)
+        row = db.execute('SELECT epoch FROM state WHERE singleton=1').fetchone()
+        if row is None or type(row[0]) is not int or row[0] < 0:
+            raise sqlite3.DatabaseError(FOREIGN)
+        return row[0]
+
+    def decision(self, key):
+        with self._connect('ro') as db:
+            epoch = self._epoch(db)
+            row = db.execute('SELECT 1 FROM grants WHERE actor=? AND zone=? AND registry=?'
+                             ' AND action=? AND revision=?', key).fetchone()
+            return epoch if row else None
+
+    def change(self, verb, key):
+        with self._connect('rw') as db:
+            self._epoch(db)
+            if verb == 'grant':
+                db.execute('INSERT OR IGNORE INTO grants VALUES (?,?,?,?,?)', key)
+            elif verb == 'revoke':
+                db.execute('DELETE FROM grants WHERE actor=? AND zone=? AND registry=?'
+                           ' AND action=? AND revision=?', key)
+            elif verb == 'stop':
+                db.execute('DELETE FROM grants')
+            else:
+                raise ValueError('unknown decision operation')
+            db.execute('UPDATE state SET epoch=epoch+1 WHERE singleton=1')
+            return self._epoch(db)

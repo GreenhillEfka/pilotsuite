@@ -7,6 +7,7 @@ const vm = require('node:vm');
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.textContent = ''; }
   append(...nodes) { this.children.push(...nodes); }
+
   get text() { return [this.textContent, ...this.children.map(n => n.text)].join('\n'); }
   get tags() { return [this.tag, ...this.children.flatMap(n => n.tags)]; }
 }
@@ -16,6 +17,26 @@ vm.runInNewContext(fs.readFileSync(`${__dirname}/../pilotsuite/pilotsuite/web/li
 const {render} = window.PilotSuiteLightDependencies;
 const entry = {automation: 'automation.example', branch: '/triggers/0/below', source: 'native_automation_branch', unit: 'lx'};
 const panel = (state, entries = [], rules = []) => render({light_configuration: {state, entries, rules}});
+
+test('a confirmed native value without range explains why a draft is locked', () => {
+  const node = panel('branches_found', [{...entry, state:'current', value:'0.00', helper:'input_number.example'}]);
+  assert.match(node.text, /Vorschau gesperrt: Nativer Wertebereich nicht belegt/);
+  assert.match(node.text, /0\.00 lx[\s\S]*automation\.example · \/triggers\/0\/below · input_number\.example/);
+  assert.ok(!node.tags.includes('input'));
+});
+
+test('fixed, dynamic and ambiguous Lux sources are not presented as editable', () => {
+  for (const [state, reason] of [
+    ['fixed', 'Festwert in der Regel; kein bearbeitbarer Helfer'],
+    ['unproven', 'Dynamische oder nicht eindeutig belegte Quelle'],
+    ['ambiguous_helper', 'Native Helper-Identität ist mehrdeutig'],
+  ]) {
+    const node = panel('branches_found', [{...entry, state, value:'70', helper:state==='fixed'?undefined:'input_number.example'}]);
+    assert.ok(node.text.includes(`Vorschau gesperrt: ${reason}`));
+    assert.ok(!node.tags.some(tag => ['button','input','form'].includes(tag)));
+    if (state !== 'fixed') assert.doesNotMatch(node.text, /70 lx/);
+  }
+});
 
 test('current zero names native source and native helper path without an action', () => {
   const node = panel('branches_found', [{...entry, state: 'current', value: '0.00', helper: 'input_number.example'}]);

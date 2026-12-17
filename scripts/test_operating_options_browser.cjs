@@ -83,7 +83,7 @@ async function run(directory, use) {
             const refresh = page.getByRole('button', {name:'Status neu lesen', exact:true});
             fail = true;
             await refresh.click();
-            await page.getByText('Synthetischer Ausfall', {exact:true}).waitFor();
+            await page.getByText('Aktueller Status nicht bestätigt. Synthetischer Ausfall', {exact:true}).waitFor();
             assert.deepEqual(await panel.locator('dd').allTextContents(), ['—', '—', '—']);
             assert.equal(await fs.readFile(options, 'utf8'), before);
             // A test-operator change to the startup input is not a browser write or a hot reload.

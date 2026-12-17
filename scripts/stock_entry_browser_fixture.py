@@ -89,7 +89,12 @@ async def serve(directory, phase):
     app = create_app(settings)
     service = app[SERVICE_KEY]
     snapshot = deepcopy(SNAPSHOT)
+    if phase == 'control-read-only':
+        snapshot['entities'].append({'entity_id':'switch.lab_socket', 'name':'Laborsteckdose',
+                                     'platform':'demo', 'unique_id':'socket-fixture', 'labels':['office_zone']})
+        snapshot['states'].append({'entity_id':'switch.lab_socket', 'state':'unavailable', 'attributes':{}})
     if os.environ.get('PILOTSUITE_TEST_NATIVE_ZONE_ENTRY') == '1':
+        next(row for row in snapshot['entities'] if row['entity_id']=='light.tagged')['device_id']='office_native_device'
         snapshot['devices'].append({'id':'office_native_device', 'name':'Laborgerät', 'area_id':'office', 'labels':['office_zone']})
         snapshot['entities'].append({'entity_id':'sensor.inherited_native', 'platform':'demo', 'unique_id':'inherited-native',
                                      'device_id':'office_native_device', 'labels':[]})

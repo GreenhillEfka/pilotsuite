@@ -29,7 +29,8 @@ async def serve(data):
         snapshot['states'].append({'entity_id':eid,'state':state,'attributes':attrs or {}})
 
     entity('sensor.lab_lux','demo',1,'22',{'device_class':'illuminance','unit_of_measurement':'lx'})
-    entity('input_number.lab_shared','input_number',2,'0.00',{'unit_of_measurement':'lx'})
+    ranged = {'unit_of_measurement':'lx','min':0,'max':100,'step':0.25}
+    entity('input_number.lab_shared','input_number',2,'0.00',dict(ranged))
     entity('input_number.lab_pct','input_number',3,'45.0',{'unit_of_measurement':'%'})
     entity('input_number.lab_unavailable','input_number',4,'unavailable',{'unit_of_measurement':'lx'})
     entity('input_number.lab_duplicate','input_number',5,'12',{'unit_of_measurement':'lx'})
@@ -91,7 +92,17 @@ async def serve(data):
             return {f.name:sha256(f.read_bytes()).hexdigest() for f in data.glob('*.sqlite*')}
         print(json.dumps({'url':f'http://127.0.0.1:{port}/','store':store()}),flush=True)
         while line := await asyncio.to_thread(sys.stdin.readline):
-            assert line.strip() == 'ledger'
+            command = line.strip()
+            if command in ('remove-range', 'restore-range'):
+                reading = next(r for r in snapshot['states'] if r['entity_id'] == 'input_number.lab_shared')
+                reading['attributes'] = dict(ranged) if command == 'restore-range' else {'unit_of_measurement':'lx'}
+                if command == 'restore-range':
+                    cfgs['automation.rule_9'].pop('description', None)
+                else:
+                    cfgs['automation.rule_9']['description'] = 'New unreviewed rule revision'
+                print(json.dumps({'applied': command}),flush=True)
+                continue
+            assert command == 'ledger'
             print(json.dumps({'calls':calls,'mutations':mutations,'store':store()}),flush=True)
     finally:
         await runner.cleanup()

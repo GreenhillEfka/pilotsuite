@@ -24,7 +24,7 @@ SENSOR_READINGS = {
 }
 NUMERIC_STATE = re.compile(r'[+-]?\d{1,8}(?:\.\d{1,6})?', re.ASCII)
 DOMAIN_STATES = {
-    'binary_sensor': ('on', 'off'), 'light': ('on', 'off'), 'switch': ('on', 'off'),
+    'fan': ('on', 'off'), 'binary_sensor': ('on', 'off'), 'light': ('on', 'off'), 'switch': ('on', 'off'),
     'input_boolean': ('on', 'off'),
     'timer': ('active', 'paused', 'idle'),
     'media_player': ('on', 'off', 'playing', 'paused', 'idle', 'standby', 'buffering'),
@@ -510,6 +510,7 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                 item.update(zone_id=zone['zone_id'], revision=zone['revision'], name=zone['name'])
                 item['edges'].append(edge('confirmed_role', ANCHOR_ROLE, eid))
                 gaps = 0
+                missing_minutes = False
                 # Use only explicit saved roles and links, never discover causality from names.
                 for kind, rows in (('confirmed_member', profile.get('members', {})),
                                    ('configured_reference', profile.get('ha_links', {}))):
@@ -540,9 +541,12 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                         current = confirms(saved_identity, allow_rename=True)
                         if role not in ROLES or target.split('.')[0] not in ROLES[role][1] or current is None:
                             gaps += 1
+                            missing_minutes |= role == 'presence_duration'
                             continue
                         item['edges'].append(edge('organization_role', ROLES[role][0], current['entity_id']))
                 item['unconfirmed_saved_references'] = gaps
+                if gaps == 1 and missing_minutes:
+                    item['only_duration_unconfirmed'] = True
         item.update(status=status, reason=reason)
         item['native_anchor_valid'] = reason not in ('invalid_anchor_role_or_identity', 'duplicate_registry_identity')
         counts[status] += 1

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.114] - 2026-12-16
+
+- Habituszonen mit Geräten, Teilbereichen, Zuständen und getrennten Vorschauen. Unklare Zuordnungen bleiben sichtbar, aber nicht bedienbar.
+- Optionaler nativer HA-Bestätigungsdialog für freigegebene Einzelgeräte. Ohne separat eingerichtete Core-Komponente bleibt die Übersicht lesend. Keine automatische Rechtevergabe.
+- Klima im 3D-Detail, Hinweise in der Einzelzone sowie robustere Wartungsquittungen, Lesegrenzen und Tastaturführung.
+
 ## [0.1.0-alpha.113] - 2026-12-07
 
 - Styx: Expliziter lokaler Assist-Textmodus mit vorinstalliertem Qwen3 4B Instruct und gemeinsamer Modellauswahl. Der private Endpunkt bleibt standardmäßig deaktiviert.

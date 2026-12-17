@@ -1,0 +1,104 @@
+"""Core-local single-target submission; only mounted with an opted-in binding peer.
+
+The caller must supply the authoritative binding fence. A point-read or an RPC
+reply is not a fence. The acquired guard must prevent changes to the exact
+binding through entry into native Core dispatch. The final validator is local,
+synchronous and fail closed. No client can register or supply this guard.
+"""
+from dataclasses import dataclass
+from secrets import compare_digest, token_urlsafe
+from time import monotonic
+
+from homeassistant.components.websocket_api.connection import ActiveConnection
+from homeassistant.const import STATE_OFF, STATE_ON
+
+from . import Binding, Decisions
+
+TTL = 10.0
+MAX_PENDING = 256
+
+
+@dataclass(frozen=True, slots=True)
+class _Pending:
+    connection: ActiveConnection
+    binding: Binding
+    action: str
+    stamp: object
+    proof: str
+    deadline: float
+    observed: object = None
+
+
+class Executor:
+    def __init__(self, source: Decisions, fence):
+        self._source = source
+        self._hass = source._hass
+        self._fence = fence
+        self._pending: dict[str, _Pending] = {}
+
+    async def prepare(self, connection, binding, action, *, observed=None):
+        stamp = await self._source.prepare(connection, binding, action)
+        if stamp is None:
+            return None
+        now = monotonic()
+        for actor, request in tuple(self._pending.items()):
+            if now >= request.deadline:
+                del self._pending[actor]
+        actor = stamp.key[0]
+        if actor not in self._pending and len(self._pending) >= MAX_PENDING:
+            return None
+        proof = token_urlsafe(24)
+        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed)
+        return proof
+
+    async def confirm(self, connection, proof, message):
+        if (not isinstance(connection, ActiveConnection) or connection.hass is not self._hass
+                or connection.user is None or type(proof) is not str or len(proof) != 32
+                or not proof.isascii()):
+            return None
+        actor = connection.user.id
+        request = self._pending.get(actor)
+        if (request is None or connection is not request.connection
+                or not compare_digest(proof, request.proof)):
+            return None
+        # No await before spend. Denials, cancellations and ambiguous sends cannot replay.
+        del self._pending[actor]
+        if monotonic() >= request.deadline:
+            return None
+        ctx = None
+        try:
+            async with self._fence(request.binding) as validate:
+                async def submit(entry):
+                    nonlocal ctx
+                    state = self._hass.states.get(entry.entity_id)
+                    if request.observed is not None:
+                        from .native import capable
+                        if (not state or state.last_updated != request.observed or entry.entity_id != request.binding.member_id
+                                or not capable(self._hass,state,request.action)):
+                            return None
+                    elif (state is None or state.state not in (STATE_ON, STATE_OFF)
+                            or entry.platform == 'group'):
+                        return None
+                    # Core registry, actual HA user and policy were just checked under
+                    # the policy lock. Do not yield after this last fence check.
+                    if validate() is not True or monotonic() >= request.deadline:
+                        return None
+                    desired = STATE_ON if request.action == 'turn_on' else STATE_OFF
+                    if state.state == desired:
+                        return {'status': 'already_at_target'}
+                    ctx = connection.context(message)
+                    # At the pinned Core, blocking=False enters native dispatch and
+                    # emits the contextual service event before yielding. Completion
+                    # is not an effect receipt: the caller must read the exact target.
+                    await self._hass.services.async_call(
+                        entry.domain, request.action, {'entity_id': entry.entity_id},
+                        blocking=False, context=ctx,
+                    )
+                    return {'status': 'submitted', 'context': ctx.id}
+
+                result = await self._source._confirm(connection, request.stamp, consume=submit)
+            return result
+        except Exception:
+            if ctx is not None:
+                return {'status': 'unknown', 'context': ctx.id}
+            return None

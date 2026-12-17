@@ -45,10 +45,19 @@ async def main():
                 service._connected=service._stream_connected=True
                 service._last_refresh_at=datetime.now(UTC).isoformat()
                 await service._derive()
+            seeded_points = []
+            if '--seed-preview-points' in sys.argv:
+                # Prepare existing points before listening: no Create request in a preview-only replay.
+                for label in ('Prüfpunkt A', 'Prüfpunkt B'):
+                    await service.plans.create_savepoint(label)
+                seeded_points = await service.plans.savepoints()
             site=web.TCPSite(runner,'127.0.0.1',0)
             await site.start()
             port=site._server.sockets[0].getsockname()[1]
-            print(json.dumps({'url':f'http://127.0.0.1:{port}/' + ('' if '--workspace' in sys.argv else '#ps-all'),'version':VERSION}),flush=True)
+            info = {'url':f'http://127.0.0.1:{port}/' + ('' if '--workspace' in sys.argv else '#ps-all'),'version':VERSION}
+            if '--seed-preview-points' in sys.argv:
+                info['savepoints'] = seeded_points
+            print(json.dumps(info),flush=True)
             while line := await asyncio.to_thread(sys.stdin.readline):
                 command=json.loads(line)
                 if command.get('action')=='change_zone':
