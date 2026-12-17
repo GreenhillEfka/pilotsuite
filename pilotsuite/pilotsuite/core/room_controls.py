@@ -14,12 +14,13 @@ def annotate(data, snapshot):
         for entry in zone.get('physical_inventory',{}).get('entities',[]):
             eid = entry['id']
             kind = eid.partition('.')[0]
-            if not direct(entry) or entry['disabled'] or kind not in ('switch','fan','light','media_player'):
+            if not direct(entry) or entry['disabled'] or kind not in ('switch','fan','light','media_player','input_number'):
                 continue
             source = registry.get(eid,{})
             attrs = states.get(eid,{}).get('attributes',{})
             state = (entry.get('reading') or entry.get('device_part_reading') or {}).get('state')
             features = attrs.get('supported_features',0)
+            if kind=='input_number' and (attrs.get('unit_of_measurement')!='min' or not any(link['kind']=='native_membership' for link in entry['relations'])):continue
             if counts[eid]!=1 or zone['status']=='ambiguous' or not zone.get('covered_area_ids'):
                 entry['review_reason']='Mehrfachbezug oder unbestätigte Zone'
             elif source.get('entity_category') or source.get('hidden_by') or source.get('platform') in ('group','template','switch_as_x') or 'entity_id' in attrs:

@@ -808,7 +808,7 @@ class StyxSettings:
         return {'answer':answer, **selected, 'fallback_reason':reason,
                 'mode':'local' if selected['provider'] == 'ollama_local' else 'cloud'}
 
-    async def answer(self, payload, preferences, local_running, prompt):
+    async def answer(self, payload, preferences, local_running, prompt, *, room_review=False):
         if (not isinstance(payload, dict) or set(payload) - {'messages','cloud_consent','settings_revision','default_local_model'}
                 or not {'messages','cloud_consent','settings_revision'} <= payload.keys()
                 or type(payload['cloud_consent']) is not bool
@@ -828,6 +828,10 @@ class StyxSettings:
                 raise ProviderError('invalid_request')
         elif 'default_local_model' in payload:
             raise ProviderError('invalid_request')
+        if room_review:
+            from .styx_zone_turn import zone_turn
+            clarification=zone_turn(msg['content'])
+            if clarification:return clarification
         return await self.route_text(preferences, msg['content'], connections, local_running, prompt,
                                      read_connections=read_connections, consent=payload['cloud_consent'],
                                      default_model=default)

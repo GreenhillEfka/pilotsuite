@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.115] - 2026-12-17
+
+- Habitus im Alltag bedienen: In der Zone sind Auslöser, Bedingungen, Helfer und Ziele der zugeordneten Regeln zusammen sichtbar. Ein fehlender Präsenzbeleg bedeutet nicht, dass die Zone leer ist.
+- Im nativen Home-Assistant-Panel lassen sich geeignete Leuchten dimmen und die gemeinsame Minutenbasis einer unterstützten direkten Regel ändern. Beide Aktionen erfordern eigene Freigaben und eine Bestätigung. Eine Rücknahme ist nur im selben Core-Prozess und bei unverändertem Wert möglich.
+- Nach einem Verbindungsabbruch bleibt der letzte Zustand als solcher erkennbar. Beim Wiederverbinden wird der Zustand neu gelesen, ohne den Befehl zu wiederholen.
+- Styx verweist bei erkannten Zonenfragen auf „Mit Home Assistant klären“. Erst „Auskunft prüfen“ im angemeldeten Panel liefert die persönliche Auskunft. Bei Mehrdeutigkeit fragt das Panel nach. Die Auskunft schaltet keine Geräte.
+- Die neuen Funktionen benötigen die zugehörige Core-Komponente. Das App-Update allein installiert sie nicht und erteilt keine Geräteberechtigungen.
+
 ## [0.1.0-alpha.114] - 2026-12-16
 
 - Habituszonen mit Geräten, Teilbereichen, Zuständen und getrennten Vorschauen. Unklare Zuordnungen bleiben sichtbar, aber nicht bedienbar.

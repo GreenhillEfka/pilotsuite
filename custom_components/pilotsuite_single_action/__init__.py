@@ -23,9 +23,10 @@ DOMAIN = 'pilotsuite_single_action'
 DATABASE = 'pilotsuite_single_action.sqlite3'
 BINDING_RESOLVER = f'{DOMAIN}.binding_resolver'
 ACTIONS = ('turn_on', 'turn_off')
+DECISIONS = ACTIONS + ('set_minutes', 'set_brightness')
 _DOMAINS = ('light', 'switch')
 _TEXT = re.compile(r'[A-Za-z0-9._:-]{1,160}')
-_MEMBER = re.compile(r'(light|switch|fan|media_player)\.[a-z0-9_]{1,248}')
+_MEMBER = re.compile(r'(light|switch|fan|media_player|input_number)\.[a-z0-9_]{1,248}')
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -149,7 +150,7 @@ class Decisions:
 
     async def _decision(self, connection, binding, action, stamp=None, *, consume=None):
         if (not self._active() or type(binding) is not Binding or not binding.valid()
-                or action not in ACTIONS or not isinstance(connection, ActiveConnection)
+                or action not in DECISIONS or not isinstance(connection, ActiveConnection)
                 or connection.hass is not self._hass or connection.user is None):
             return None
         key = self._key(connection.user.id, binding, action)
@@ -168,6 +169,9 @@ class Decisions:
                 user = await self._principal(connection)
                 if user is None or user.id != key[0] or not self._active():
                     return None
+                if action=='set_minutes':
+                    from .parameters import allowed_source
+                    if not allowed_source(self._hass,user,binding):return None
                 entry = self._registry_entry(binding.registry_id)
                 if (entry is None or (getattr(self.peer, 'domains', None) and not user.permissions.check_entity(binding.zone_id,POLICY_READ))
                         or not user.permissions.check_entity(entry.entity_id, POLICY_READ)
@@ -205,9 +209,13 @@ class Decisions:
             key = None
             if operation not in ('stop', 'reset_after_unclean'):
                 if (type(subject) is not str or not _TEXT.fullmatch(subject)
-                        or type(binding) is not Binding or not binding.valid() or action not in ACTIONS):
+                        or type(binding) is not Binding or not binding.valid() or action not in DECISIONS):
                     return None
                 if operation == 'grant':
+                    if action not in ACTIONS:
+                        if not getattr(self.peer,'domains',None) or not binding.member_id:return None
+                        domain='light.' if action=='set_brightness' else 'input_number.'
+                        if not binding.member_id.startswith(domain):return None
                     target = await self._hass.auth.async_get_user(subject)
                     if target is None or not target.is_active or target.system_generated:
                         return None
@@ -268,7 +276,7 @@ async def _reply(hass, connection, msg, operation, **scope):
     vol.Required('registry_id'): str,
     vol.Required('binding_revision'): str,
     vol.Optional('member_id'): str,
-    vol.Required('action'): vol.In(ACTIONS),
+    vol.Required('action'): vol.In(DECISIONS),
 })
 @ws.require_admin
 @ws.async_response

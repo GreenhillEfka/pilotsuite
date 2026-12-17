@@ -4,19 +4,77 @@ class PilotSuiteAction extends HTMLElement {
   set hass(hass){this.ha=hass;this.start()}
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){this.seq++;this.key=null}
+  disconnectedCallback(){this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  unwatch(){
+    if(!this.connection)return;
+    this.connection.removeEventListener('disconnected',this.lost);
+    this.connection.removeEventListener('ready',this.ready);
+    this.connection=null;
+  }
+  watch(connection){
+    if(connection===this.connection)return;
+    this.unwatch();this.connection=connection;this.key=null;
+    this.lost=()=>{
+      if(this.connection!==connection)return;
+      this.stopDialog();this.seq++;this.offline=true;
+      this.draw('Verbindung getrennt',this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
+    };
+    this.ready=()=>{
+      if(this.connection!==connection||!this.offline)return;
+      this.offline=false;if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
+    };
+    connection.addEventListener('disconnected',this.lost);
+    connection.addEventListener('ready',this.ready);
+    this.offline=!connection.connected;
+  }
   start(){
     if(!this.isConnected||!this.ha)return;
+    this.watch(this.ha.connection);
     const q=new URLSearchParams(location.search),anchor=q.get('zone'),entity=q.get('device');
+    if(q.get('dialog')==='1'){
+      const key='dialog:'+this.ha.user?.id;
+      if(this.key===key)return;
+      this.seq++;this.key=key;this.dialog=true;this.last=null;this.stopDialog();this.listen();return;
+    }
+    this.dialog=false;this.stopDialog();
     const key=JSON.stringify([anchor,entity,this.ha.user?.id]);
     if(this.key===key)return;
-    this.key=key;this.scope={anchor,entity};this.read();
+    this.last=null;this.key=key;this.scope={anchor,entity};
+    if(this.offline)this.lost();else this.read();
+  }
+  stopDialog(){
+    if(this.receive)removeEventListener('message',this.receive);
+    this.receive=null;
+  }
+  listen(){
+    this.draw('Styx · Zonenauskunft','Frage bitte aus dem App-Chat öffnen. Nur lesend, keine Geräteaufträge.');
+    if(!window.opener||this.offline)return;
+    this.receive=event=>{
+      if(event.origin!==location.origin||event.source!==window.opener||event.data?.kind!=='ps-dialog')return;
+      const question=event.data.question;
+      if(typeof question!=='string'||!question.trim()||question.length>2500)return;
+      this.stopDialog();window.opener=null;
+      const button=this.draw('Styx · Zonenauskunft',question);
+      button('Auskunft prüfen',()=>this.inquire(question));
+    };
+    addEventListener('message',this.receive);window.opener.postMessage('ps-dialog-ready',location.origin);
+  }
+  async inquire(question,selection){
+    const seq=++this.seq;this.draw('Styx','Aktuelle Zuordnung wird geprüft …');
+    try{
+      const result=await this.call('dialog',{question,...(selection?{selection}:{})});
+      if(this.seq!==seq||this.offline)return;
+      const button=this.draw('Styx · Zonenauskunft',result.answer);
+      this.shadowRoot.querySelector('p').dataset.verdict=result.code;
+      for(const row of result.choices)button(row.name,()=>this.inquire(question,row.selection));
+      button('Noch einmal prüfen',()=>this.inquire(question));
+    }catch{if(this.seq===seq)this.draw('Styx','Keine bestätigte Auskunft. Bitte HA-Anmeldung und Verbindung prüfen.')}
   }
   draw(title,text){
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
-    add('small','PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
+    add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
   }
   async call(op,data){let t;try{return await Promise.race([this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('timeout')),13000)})])}finally{clearTimeout(t)}}
@@ -24,20 +82,49 @@ class PilotSuiteAction extends HTMLElement {
     const seq=++this.seq;this.draw('Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     try{
       const d=await this.call('inspect',this.scope);if(seq!==this.seq)return;
-      const state=({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
-      const matched=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision&&d.value===(prior.action==='turn_on'?'on':'off');
+      const stateName=d.entity.startsWith('input_number.')?`${Number(d.value)} min`:({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
+      const level=d.brightness;
+      const state=d.value==='on'&&Number.isInteger(level)&&level>=0&&level<=255
+        ? `${stateName} · ${Math.round(level*100/255)} %` : stateName;
+      this.last=`${d.zone} · ${d.entity} · ${state}`;
+      const same=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision;
+      const numeric=prior?.amount!==undefined;
+      const matched=same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
+          Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
+          d.value===(prior.action==='turn_on'?'on':'off'));
+      const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
       const msg=receipt?(matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
-      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${msg}${d.action?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${d.action||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
       if(d.action&&!receipt)btn(d.action==='turn_on'?'Einschalten prüfen':'Ausschalten prüfen',()=>this.preview(d));
+      if(d.parameter&&!receipt){
+        const minutes=d.parameter==='set_minutes',unit=minutes?'min':'%';
+        const [min,max,step]=d.bounds;
+        const label=document.createElement('label'),input=document.createElement('input');
+        label.style.display='block';label.style.margin='16px 0 6px';
+        label.textContent=`${minutes?'Gemeinsame Minutenbasis':'Helligkeit'} · ${min}–${max} ${unit} · Schritt ${step} `;
+        Object.assign(input,{type:'number',min,max,step,required:true,value:minutes?Number(d.value):Math.round(level*100/255)});
+        input.style.cssText='font:inherit;width:6em;padding:12px;border-radius:8px;display:block;margin-top:8px';
+        label.append(input);this.shadowRoot.append(label);
+        const preview=amount=>this.preview({...d,action:d.parameter,amount,undo:false});
+        btn(minutes?'Minutenbasis prüfen':'Helligkeit prüfen',()=>{
+          if(input.reportValidity())preview(input.valueAsNumber);
+          else label.nextElementSibling.disabled=false;
+        });
+      }
+      if(Number.isInteger(d.undo)&&(!receipt||matched))btn('Rücknahme prüfen',()=>this.preview({...d,action:d.parameter,amount:d.undo,undo:true}));
       btn('Zustand neu lesen',()=>this.read());
     }catch{if(seq===this.seq)this.failure(receipt?'Wirkung unklar.':'Gerät offline, nicht zugeordnet oder nicht lesbar.')}
   }
-  failure(text){this.draw('Keine Bestätigung',text+' Es wird nichts automatisch wiederholt.')('Zustand neu lesen',()=>this.read())}
+  failure(text){this.last=null;this.draw('Keine Bestätigung',text+' Es wird nichts automatisch wiederholt.')('Zustand neu lesen',()=>this.read())}
   async preview(d){
     const seq=++this.seq;const {action,revision,reported}=d;
     try{
-      const {proof}=await this.call('preview',{...this.scope,action,revision,reported});if(seq!==this.seq)return;
-      const btn=this.draw('Aktion bestätigen',`${d.zone} · ${d.name} (${d.entity}) · ${action==='turn_on'?'Einschalten':'Ausschalten'}? Nur dieses Gerät. Gültig für 10 Sekunden.`);
+      const param=d.amount!==undefined;
+      const {proof}=await this.call(param?'parameter':'preview',{...this.scope,action,revision,reported,...(param?{amount:d.amount,undo:!!d.undo}:{})});if(seq!==this.seq)return;
+      const text=action==='set_minutes'?`${Number(d.value)} min → ${d.amount} min. Gemeinsame Basis für mehrere Regelzweige, keine feste Laufzeit`:
+        action==='set_brightness'?`${Math.round(d.brightness*100/255)} % → ${d.amount} % (${Math.round(d.amount*255/100)}/255)`:
+        action==='turn_on'?'Einschalten':'Ausschalten';
+      const btn=this.draw(d.undo?'Rücknahme bestätigen':'Aktion bestätigen',`${d.zone} · ${d.name} (${d.entity}) · ${text}. Nur dieses Ziel. Gültig für 10 Sekunden.`);
       btn('Jetzt bestätigen',async()=>{
         if(seq!==this.seq)return;const send=++this.seq;this.draw(d.name,'Bestätigung wird geprüft …');
         try{const receipt=await this.call('confirm',{proof});if(send===this.seq)await this.read(receipt,d)}

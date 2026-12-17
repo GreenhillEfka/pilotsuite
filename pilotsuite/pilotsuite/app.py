@@ -381,7 +381,7 @@ async def _brain_galaxy_inventory(request):
     return data['source_status'], data
 
 
-async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=False, light_configuration=False):
+async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=False, light_configuration=False, configuration_reader=None):
     from datetime import UTC, datetime
     from aiohttp import ClientError
     from .core.habitus_inventory import ANCHOR_LABEL, project_inventory
@@ -452,7 +452,7 @@ async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=Fa
         options = {}
         if any('effect' in row for row in reviewed):
             options['blueprint_reader'] = getattr(service, 'blueprint_reader', None)
-        await project_zone_light_configuration(data, snapshot, service.client.automation_config, reviewed, **options)
+        await project_zone_light_configuration(data, snapshot, configuration_reader or service.client.automation_config, reviewed, **options)
     return data['source_status'], data, (snapshot if include_snapshot else snapshot['labels'], catalog)
 
 
@@ -468,6 +468,26 @@ async def _habitus_rule_graph(request: web.Request) -> web.Response:
         return web.json_response({'schema': SCHEMA, 'status': status, 'steps': []}, status=code, headers=headers)
 
     keys = set(query)
+    if keys=={'zone','view'} and len(query)==2 and query['view']=='logic':
+        from .core.zone_logic import Changed, overview
+        from .core.habitus_inventory import LIVE_INVENTORY_RESPONSE_BUDGET
+        service=request.app[SERVICE_KEY]
+        anchor=query['zone']
+        if not (len(anchor)<=160 and anchor.startswith('binary_sensor.') and ENTITY.fullmatch(anchor)):
+            return reject('invalid_scope',400)
+        if not service.settings.canonical_build or service.settings.ha_lab_inventory_sha256:
+            return reject('live_source_required',503)
+        try:
+            async with asyncio.timeout(30):
+                payload=await overview(service,anchor,_live_habitus_inventory)
+                response=web.json_response(payload,headers=headers)
+                if response.content_length > LIVE_INVENTORY_RESPONSE_BUDGET:
+                    return reject('limit_exceeded',503)
+                return response
+        except Changed:
+            return reject('binding_changed',409)
+        except (HomeAssistantError,TimeoutError,ValueError,TypeError,RecursionError):
+            return reject('configuration_unavailable',503)
     scoped = keys == {'zone', 'rule', 'zone_key', 'member_key'}
     if len(query) != len(keys) or (not scoped and keys != {'zone', 'rule'}):
         return reject('invalid_scope', 400)
