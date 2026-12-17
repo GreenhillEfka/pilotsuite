@@ -1,6 +1,56 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const demo = $('brain-demo'), demoNext = $('brain-demo-next');
+  const demoStatus = $('brain-demo-status'), demoEvidence = $('brain-demo-evidence');
+  let demoGraph, demoCount = 0, demoScene, demoPending = false;
+  demoNext.addEventListener('click', async () => {
+    if (demoPending) return;
+    if (!demoGraph) {
+      demoPending = true;
+      demoNext.setAttribute('aria-disabled', 'true');
+      try {
+        const response = await fetch('api/v1/brain/decision-demo', {cache:'no-store', redirect:'error',
+          signal:AbortSignal.timeout(6000)});
+        if (!response.ok) throw Error();
+        const graph = await response.json();
+        if (graph.mode !== 'simulation' || graph.output_effect !== 'unconfirmed' ||
+            !brainDecisionEvidence(graph).events.length) throw Error();
+        demoGraph = graph;
+        const host = $('brain-demo-scene');
+        host.append($('brain-demo-camera').content.cloneNode(true));
+        const demoView = $('demo-brain-view');
+        const unavailable = () => {
+          demoView.hidden = true;
+          demoStatus.textContent = '3D-Ansicht nicht verfügbar. Die Belege bleiben lesbar.';
+        };
+        try {
+          demoScene = new BrainScene(demoView, $('demo-brain-map-regions'), unavailable);
+          demoScene.setReplay(true);
+        } catch { unavailable(); }
+      } catch {
+        demoStatus.textContent = 'Simulationsbeleg nicht verfügbar.';
+        return;
+      } finally {
+        demoPending = false;
+        demoNext.removeAttribute('aria-disabled');
+      }
+    }
+    demoCount = demoCount % demoGraph.events.length + 1;
+    const {events, neuron, synapse, output} = brainDecisionEvidence(demoGraph, demoCount);
+    demo.classList.toggle('has-sensor', neuron);
+    demo.classList.toggle('has-trace', synapse);
+    demo.classList.toggle('has-device', output);
+    const labels = {neuron:'Sensorimpuls (S)', synapse:'Regelzweig (R)', output_report:'Gerätemeldung (G)'};
+    demoEvidence.replaceChildren(...events.map(row => {
+      const item = document.createElement('li');
+      item.textContent = `${labels[row.kind]} · ${row.observed_at} · ${row.ref}: ${row.description}`;
+      return item;
+    }));
+    demoStatus.textContent = `Simulation · Beleg ${demoCount} von ${demoGraph.events.length}: ${labels[events.at(-1).kind]}`;
+    demoNext.textContent = demoCount === demoGraph.events.length ? 'Beispiel wiederholen' : 'Nächster Beleg';
+  });
+
   const zonesNav = $('brain-zones'), detail = $('brain-detail'), status = $('brain-status');
   const markers = $('brain-map-regions'), view = $('brain-view'), reload = $('brain-reload');
   const up = $('brain-up'), scopeLabel = $('brain-map-scope'), overview = $('galaxy-title');

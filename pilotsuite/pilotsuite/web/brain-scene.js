@@ -7,6 +7,18 @@ const BRAIN_SCOPE_HOME = Object.freeze({...BRAIN_CAMERA_HOME, yaw:0, pitch:0});
 const brainClamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const svgObject = name => document.createElementNS('http://www.w3.org/2000/svg', name);
 
+// Shared by the canonical replay and the archived evidence view. Structure alone
+// cannot illuminate a rule or connect a device report to that rule.
+function brainDecisionEvidence(graph, count = Infinity) {
+  const events = graph?.schema === 'pilotsuite-decision-graph/1' &&
+    Array.isArray(graph.events) ? graph.events.slice(0, count) : [];
+  const neuron = events.some(row => row.kind === 'neuron');
+  const synapse = neuron && events.some(row => row.kind === 'synapse') &&
+    Array.isArray(graph.edges) && graph.edges.some(edge =>
+      edge.kind === 'trace_attested_branch' && edge.from === 'neuron' && edge.to === 'synapse');
+  return {events, neuron, synapse, output:events.some(row => row.kind === 'output_report')};
+}
+
 function brainPerspective({yaw, pitch, distance}, width, height, focal = .96 * Math.min(width, height)) {
   const rad = Math.PI / 180;
   const cy = Math.cos(yaw * rad), sy = Math.sin(yaw * rad);

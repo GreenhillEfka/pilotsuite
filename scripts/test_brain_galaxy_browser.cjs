@@ -23,7 +23,7 @@ async function main() {
   const deadline = setTimeout(()=>proc.kill(), 100000);
   try {
     const {root,workspace} = await next();
-    browser = await chromium.launch();
+    browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
     for (const [mode, base] of [['root',root],['Ingress',workspace]]) for (const [screen, opts] of [['desktop',{viewport:{width:1440,height:960}}],['mobile',devices['iPhone 13']]]) {
       if (process.env.PILOTSUITE_GALAXY_SCREEN && process.env.PILOTSUITE_GALAXY_SCREEN !== screen) continue;
       await command('online');
@@ -212,6 +212,33 @@ async function main() {
         await heading('Laborhelligkeit').waitFor();
         assert.equal(page.url(), bookmark);
         assert.equal(reads.length,5);
+        const replay = page.getByRole('region',{name:'Entscheidungsgraph · Simulation'});
+        await replay.getByText('Laborbeispiel zur Präsenz. Keine Aufzeichnung aus deinem Haus und kein Live-Zustand.').waitFor();
+        const response = page.waitForResponse(r => r.url() === base+'api/v1/brain/decision-demo');
+        await activate(replay.getByRole('button',{name:'Beispiel starten'}));
+        const demo = await response;
+        assert.equal(demo.status(),200);
+        assert.equal(demo.headers()['cache-control'],'no-store');
+        const graph = await demo.json();
+        assert.equal(graph.mode,'simulation');
+        assert.equal(graph.output_effect,'unconfirmed');
+        const phases = [
+          ['Sensorimpuls (S)', 'has-sensor', /has-trace|has-device/],
+          ['Regelzweig (R)', 'has-trace', /has-device/],
+          ['Gerätemeldung (G)', 'has-device', /never-matches/],
+        ];
+        for (const [phase, expectedClass, forbidden] of phases) {
+          await replay.getByRole('status').filter({hasText:phase}).waitFor();
+          assert.match(await replay.getAttribute('class'),new RegExp(expectedClass));
+          assert.doesNotMatch(await replay.getAttribute('class'),forbidden);
+          if (phase !== 'Gerätemeldung (G)') await activate(replay.getByRole('button',{name:'Nächster Beleg'}));
+        }
+        assert.equal(await replay.locator('.brain-edge').count(),1,'device has no causal edge');
+        await activate(replay.getByRole('button',{name:'Beispiel wiederholen'}));
+        assert.doesNotMatch(await replay.getAttribute('class'),/has-trace|has-device/);
+        assert.equal(await replay.getByRole('listitem').count(),1);
+        assert.equal((await page.request.get(base+'api/v1/brain/decision-demo?mode=live')).status(),400);
+        assert.equal(await page.getByRole('link',{name:'Styx öffnen',exact:true}).getAttribute('href'),'styx');
         assert.deepEqual(writes,[]);
         assert.deepEqual(errors,[]);
         const denied = await page.request.get(base+'api/v1/brain/galaxy?entity_id=sensor.foreign_private');

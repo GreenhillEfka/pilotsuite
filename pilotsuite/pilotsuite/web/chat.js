@@ -574,9 +574,10 @@ async function submitStyxTurn(text) {
 
 function showEvidence(result) {
   const isSensor = row => ['sensor', 'state_change'].includes(row.kind);
-  const sensor = result?.evidence.some(isSensor) ?? false;
-  const trace = result?.synapse === 'trace_confirmed';
-  const device = result?.evidence.some(row => ['device', 'device_report'].includes(row.kind)) ?? false;
+  const view = result?.decision_graph ? brainDecisionEvidence(result.decision_graph) : null;
+  const sensor = view?.neuron ?? result?.evidence.some(isSensor) ?? false;
+  const trace = view?.synapse ?? (result?.synapse === 'trace_confirmed');
+  const device = view?.output ?? result?.evidence.some(row => ['device', 'device_report'].includes(row.kind)) ?? false;
   map.classList.toggle('has-sensor', sensor);
   map.classList.toggle('has-trace', trace);
   map.classList.toggle('has-device', device);

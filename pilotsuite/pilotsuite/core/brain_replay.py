@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .brain_decision_graph import project_decision_graph
 from .chat_archive import bounded
 from .selections import InvalidSelection
 
@@ -186,4 +187,5 @@ def replay_reply(scope, status, rows, model=None, focus=None, *, trace_status=No
         lines.append('Physische Gerätewirkung nicht belegt.')
     return {'mode': 'local', 'model': model, 'answer': '\n'.join([MODES[scope['mode']], *lines]),
             'brain': {**scope, 'status': status, 'synapse': 'trace_confirmed' if 'trace' in kinds else 'static',
-                      'trace_status': trace_status, 'evidence': rows}}
+                      'trace_status': trace_status, 'evidence': rows,
+                      'decision_graph': project_decision_graph(scope, rows if status == 'supported' else [])}}
