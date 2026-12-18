@@ -53,7 +53,7 @@ async function exercise(directory, phase) {
             const anchor='binary_sensor.synthetic_'+i,area='test_area_'+i, domain=layouts[i%layouts.length];
             const baseEntity=sample.physical_inventory.entities.find(e=>e.id==='light.tagged');
             const entities=[{...baseEntity,id:domain+'.test_'+i,name:'Testgerät '+i,area_id:area,
-              native_review:i%2===0,reading_status:'reported',reading:{state:i%2?'off':'on'}}];
+              native_review:i%2===0,review_reason:null,reading_status:'reported',reading:{state:i%2?'off':'on'}}];
             return {...sample,anchor_id:anchor,area_id:area,area_name:'Testzone '+i,name:'Testzone '+i,
               covered_area_ids:[area],covered_subareas:[],physical_inventory:{...sample.physical_inventory,entities,devices:[]}};
           });
