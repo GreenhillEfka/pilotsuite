@@ -9,6 +9,16 @@ spec.loader.exec_module(module)
 
 
 class SubroomTest(unittest.TestCase):
+    def test_only_exact_existing_scene_buttons(self):
+        def tap(action='scene.turn_on',**target):
+            return {'tap_action':{'action':'perform-action','perform_action':action,'target':target}}
+        views=[{'path':'zone','cards':[tap(entity_id='scene.mine'),tap(entity_id=['scene.all']),
+                                  tap('script.turn_on',entity_id='scene.untrusted'),tap(entity_id='scene.wide',area_id='zone')]},
+               {'path':'zone-config','cards':[tap(entity_id='scene.settings')]},
+               {'path':'zone-stranger','cards':[tap(entity_id='scene.somewhere')]}]
+        self.assertEqual(module.existing_scene_calls({'views':views},'habitus-zonen','zone'),
+                         [('zone','scene.mine'),('zone-config','scene.settings')])
+
     def test_summary_reads_existing_parent_values_only(self):
         doc={'views':[{'path':'zone','cards':[{'entity':'sensor.zone_temperatur'},
             {'entity':'sensor.remote_luftfeuchtigkeit'},{'entity':'sensor.zone_raumausleuchtung'}]},

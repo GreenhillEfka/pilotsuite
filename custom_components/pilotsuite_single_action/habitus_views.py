@@ -76,3 +76,37 @@ def zone_summary_refs(config,anchor_path):
                          if key in ('entity','entities','entity_id') and value in names)
     except ValueError:
         return frozenset()
+
+
+def existing_scene_calls(config,dashboard_path,anchor_path):
+    """Only an existing exact scene.turn_on button, never arbitrary dashboard actions."""
+    if not all(type(key) is str and PATH.fullmatch(key) for key in (dashboard_path,anchor_path)):
+        return []
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return []
+    paths={anchor_path,f'{anchor_path}-config'} | {row['path'] for row in subrooms(config,dashboard_path,anchor_path)}
+    found={}
+    for view in views:
+        key=view.get('path') if type(view) is dict else None
+        if type(key) is not str or key not in paths:continue
+        if key in found:return []
+        found[key]=view
+    if anchor_path not in found:return []
+    calls=set()
+    for path,view in found.items():
+        stack=[view]; budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return []
+            if type(node) is dict:
+                tap=node.get('tap_action')
+                if type(tap) is dict and tap.get('action')=='perform-action' and tap.get('perform_action')=='scene.turn_on':
+                    # Preserve only a single literal target; ignore additional scene arguments.
+                    target=tap.get('target',tap.get('data',{}))
+                    if (type(target) is dict and target.keys()=={'entity_id'} and not ('target' in tap and 'data' in tap)
+                            and type(entity:=target['entity_id']) is str and entity.startswith('scene.') and ENTITY.fullmatch(entity)):
+                        calls.add((path,entity))
+                        if len(calls)>64:return []
+                stack.extend(node.values())
+            elif type(node) is list:stack.extend(node)
+    return sorted(calls)

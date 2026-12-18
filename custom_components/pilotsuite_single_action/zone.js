@@ -160,9 +160,12 @@ class PilotSuiteAction extends HTMLElement {
       if(!active()||button.disabled)return;
       button.disabled=true;status.textContent='Szene und Freigabe werden geprüft …';
       try{
-        const preview=await this.call('scene_preview',{anchor,entity:row.entity,revision:row.revision});
+        const scope={anchor,entity:row.entity,revision:row.revision};
+        const existing=row.from_dashboard===true;
+        const preview=await this.call(existing?'scene_existing':'scene_preview',existing?{...scope,view:row.view,execute:false}:scope);
         if(!active())return;
-        status.textContent=`${preview.name}: ${preview.targets} Leuchten. Szene jetzt starten?`;
+        status.textContent=existing?`${preview.name}: vorhandene Home-Assistant-Szene. Einzelne Geräte nicht belegt. Jetzt starten?`:
+          `${preview.name}: ${preview.targets} Leuchten. Szene jetzt starten?`;
         const yes=document.createElement('button'),no=document.createElement('button');yes.type=no.type='button';
         yes.textContent='Szene bestätigen';no.textContent='Abbrechen';box.append(yes,no);
         const close=()=>{yes.remove();no.remove()};
@@ -170,7 +173,7 @@ class PilotSuiteAction extends HTMLElement {
         yes.onclick=async()=>{
           if(!active()||!yes.isConnected)return;
           close();status.textContent='Auftrag wird übergeben …';
-          try{const receipt=await this.call('confirm',{proof:preview.proof});if(active())status.textContent=
+          try{const receipt=await this.call(existing?'scene_existing':'confirm',existing?{...scope,view:row.view,execute:true}:{proof:preview.proof});if(active())status.textContent=
             receipt.status==='submitted'?'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.':'Status unklar. Kein erneuter Aufruf.';}
           catch{if(active())status.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.'}
         };

@@ -39,7 +39,8 @@ async function main() {
             {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
             vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
               actions:['start','return_to_base']}]:[],
-            scenes:i===0?[{entity:'scene.fixture',name:'Test-Lichtszene',revision:'scene-r1',targets:2}]:[],
+            scenes:i===0?[{entity:'scene.fixture',name:'Test-Lichtszene',revision:'scene-r1',targets:2},
+             {entity:'scene.existing',name:'Vorhandene Szene',revision:'scene-r2',from_dashboard:true,view:'zone0'}]:[],
             subrooms:i===0?[{path:'testzone-bad',name:'Test-Teilraum',entities:['light.fixture_0','sensor.room_fixture']}]:[],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
             sensors:{items:[{entity:'sensor.room_fixture',name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
@@ -59,6 +60,10 @@ async function main() {
             assertFixture(i===0&&req.entity==='scene.fixture'&&req.revision==='scene-r1');
             const proof='fixture-scene-'+log.length;proofs.set(proof,req.entity);
             return {proof,targets:2,name:'Test-Lichtszene'};
+          }
+          if(op==='scene_existing'){
+            assertFixture(i===0&&req.entity==='scene.existing'&&req.revision==='scene-r2'&&req.view==='zone0');
+            return req.execute?{status:'submitted'}:{name:'Vorhandene Szene'};
           }
           if(req.entity===helper){
             assertFixture(i===0);
@@ -179,6 +184,10 @@ async function main() {
       await page.getByText('Test-Lichtszene: 2 Leuchten. Szene jetzt starten?',{exact:true}).waitFor();
       await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
       await page.getByText(/Szenenaufruf übergeben. Gerätewirkung nicht bestätigt/).waitFor();
+      await page.getByRole('button',{name:'Szene starten: Vorhandene Szene',exact:true}).click();
+      await page.getByText(/Vorhandene Szene: vorhandene Home-Assistant-Szene. Einzelne Geräte nicht belegt/).waitFor();
+      await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
+      await page.waitForFunction(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length===2);
       assert.equal(page.url(),url);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
