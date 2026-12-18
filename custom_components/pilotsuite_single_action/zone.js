@@ -117,7 +117,7 @@ class PilotSuiteAction extends HTMLElement {
         const data=await this.call('workspace',{anchor});
         if(!data.thermostats?.some(r=>r.entity===row.entity&&r.revision===row.revision))throw Error('binding');
         const helpers=await window.loadCardHelpers?.();
-        if(!helpers)throw Error('frontend');
+        if(!helpers){await this.temperatureFallback(anchor,row,seq,slot,open);return;}
         const card=await helpers.createCardElement({type:'tile',entity:row.entity,name:row.name,
           tap_action:{action:'none'},icon_tap_action:{action:'none'},hold_action:{action:'none'},
           double_tap_action:{action:'none'},features:[{type:'target-temperature',style:'buttons'}]});
@@ -135,6 +135,30 @@ class PilotSuiteAction extends HTMLElement {
         slot.replaceChildren(open,message);
       }
     };
+  }
+  async temperatureFallback(anchor,row,seq,slot,open){
+    const scope={anchor,entity:row.entity,revision:row.revision};
+    const values=await this.call('temperature',scope);
+    const current=()=>seq===this.seq&&this.anchor===anchor&&slot.isConnected&&!this.offline;
+    if(!current())return;
+    if(!['min','max','value'].every(k=>Number.isFinite(values[k])))throw Error('bounds');
+    const label=document.createElement('label'),input=document.createElement('input');
+    const send=document.createElement('button'),close=document.createElement('button'),status=document.createElement('p');
+    status.setAttribute('role','status');
+    label.textContent='Solltemperatur · '+(this.ha.config?.unit_system?.temperature||'HA-Einheit')+' ';
+    Object.assign(input,{type:'number',step:'any',min:values.min,max:values.max,value:values.value,required:true});
+    label.append(input);
+    send.type=close.type='button';send.textContent='Solltemperatur übernehmen';close.textContent='Temperatureinstellung schließen';
+    close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+    send.onclick=async()=>{
+      if(!current()||send.disabled||!input.reportValidity())return;
+      send.disabled=true;input.disabled=true;
+      try{
+        const reply=await this.call('temperature',{...scope,temperature:input.valueAsNumber});
+        if(current())status.textContent=reply.status==='submitted'?'Auftrag an HA übergeben. Wirkung nicht bestätigt.':'Status unklar. Kein automatischer Neuversuch.';
+      }catch{if(current())status.textContent='Nicht bestätigt. Bitte Einstellung schließen und neu öffnen.'}
+    };
+    slot.replaceChildren(label,send,close,status);
   }
   async zoneEndStatus(anchor,slot,seq){
     try{
