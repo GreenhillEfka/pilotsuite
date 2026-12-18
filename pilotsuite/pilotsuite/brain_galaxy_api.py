@@ -47,8 +47,9 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
 
     async def live_signals(request):
         from .app import SERVICE_KEY
-        if (len(request.query) != 1
-                or not re.fullmatch(r'[a-f0-9]{64}', request.query.get('zone', ''))):
+        query = request.query
+        if (len(query) != len(set(query)) or set(query) not in ({'zone'}, {'zone', 'seen'})
+                or not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in query.values())):
             raise web.HTTPBadRequest(headers=NO_STORE)
         if gate.locked():
             raise web.HTTPTooManyRequests(headers=NO_STORE)
@@ -63,8 +64,24 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
             members = admitted(data, zone_key) if status == 'current' else {}
             if not ready() or not members:
                 return result('unavailable')
-            generation = service.brain_live_signals.generation
-            ticket = service.brain_live_signals.open(members)
+            stream = service.brain_live_signals
+            generation = stream.generation
+
+            async def latest_trace():
+                if read_playback_binding is None or not stream.recent_traces:
+                    return None
+                if all(key == query.get('seen') or datetime.now(UTC).timestamp() - received > 20
+                       for key, _, received in stream.recent_traces):
+                    return None
+                binding = await read_playback_binding(request, zone_key)
+                if binding is None or not ready() or stream.generation != generation:
+                    return None
+                return stream.last_trace(binding, datetime.now(UTC).timestamp(), query.get('seen'))
+
+            recorded = await latest_trace()
+            if recorded:
+                return result('trace_recorded', selection=recorded)
+            ticket = stream.open(members)
             if ticket is None:
                 return result('unavailable')
             try:
@@ -73,8 +90,13 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
                 return result('waiting' if ready() else 'unavailable')
             finally:
                 service.brain_live_signals.close(ticket)
-            if pulse is None or not ready():
+            if pulse is None or not ready() or stream.generation != generation:
                 return result('unavailable')
+            if pulse == ('trace_ready',):
+                recorded = await latest_trace()
+                if recorded:
+                    return result('trace_recorded', selection=recorded)
+                return result('waiting' if ready() and stream.generation == generation else 'unavailable')
             entity, key, observed = pulse
             status, data = await read_inventory(request)
             if (not ready() or service.brain_live_signals.generation != generation

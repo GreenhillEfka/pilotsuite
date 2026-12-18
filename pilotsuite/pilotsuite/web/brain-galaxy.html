@@ -24,6 +24,7 @@
       <button class="secondary" id="brain-reload" type="button">HA-Stand neu lesen</button>
       <button class="secondary" id="brain-live-toggle" type="button" aria-pressed="false">Live-Signale der Zone</button>
       <p id="brain-live-status" role="status"></p>
+      <ol id="brain-live-evidence" aria-label="Gerade bestätigte Regelspur"></ol>
       <p id="brain-status" role="status">HA-Stand wird gelesen …</p>
       <div id="brain-detail"></div>
     </section>
@@ -40,8 +41,8 @@
     </section>
     <section class="panel" aria-labelledby="brain-styx-link">
       <h2 id="brain-styx-link">Styx</h2>
-      <p>Frag Styx direkt unter dem Brain. Weder die aktuelle Zonenauswahl noch die Simulation wird automatisch übertragen.</p>
-      <iframe class="brain-styx-frame" src="chat#chat-dialog" title="Styx · Hauschat" loading="lazy"
+      <p>Frag Styx direkt unter dem Brain. Eine geprüfte Aufzeichnung kannst du ausdrücklich an Styx übergeben. Weder deine aktuelle Zonenauswahl noch die Simulation wird automatisch übertragen.</p>
+      <iframe class="brain-styx-frame" name="pilot-brain-styx" src="chat#chat-dialog" title="Styx · Hauschat" loading="lazy"
         referrerpolicy="no-referrer"></iframe>
       <p><a href="chat#chat-dialog">Hauschat separat öffnen</a> · <a href="styx">Styx öffnen</a> (einen belegten Lauf erklären)</p>
     </section>

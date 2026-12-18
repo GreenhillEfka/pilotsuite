@@ -1210,3 +1210,53 @@ if (!productChat) (async () => {
     status.textContent = modelCatalogStatus;
   }
 })();
+
+// Explicit Brain handoff. No event payload is sent to chat or to a provider;
+// the same narrow, authenticated Brain endpoint verifies both opaque keys again.
+if (productChat && byId('styx-native-record')) {
+  const panel = byId('styx-native-record');
+  const outcome = byId('styx-native-status'), rows = byId('styx-native-rows');
+  let pending;
+  async function explainNativeRecord() {
+    pending?.abort();
+    pending = null;
+    rows.replaceChildren();
+    outcome.textContent = '';
+    const match = /^#native-record\/([a-f0-9]{64})\/([a-f0-9]{64})$/.exec(location.hash);
+    panel.hidden = !match;
+    if (!match) return;
+    byId('styx-native-title').focus();
+    const ticket = pending = new AbortController();
+    const timeout = setTimeout(() => ticket.abort(), 27000);
+    outcome.textContent = 'Geprüfte Aufzeichnung wird gelesen …';
+    try {
+      const query = new URLSearchParams({zone:match[1], selection:match[2]});
+      const response = await fetch('api/v1/brain/reviewed-playback?'+query,
+        {cache:'no-store', redirect:'error', signal:ticket.signal});
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (pending !== ticket || ticket.signal.aborted) return;
+      if (data.status !== 'current' || data.graph?.mode !== 'recording') {
+        outcome.textContent = 'Keine für diese Zone gültige Aufzeichnung verfügbar.';
+        return;
+      }
+      const proof = brainDecisionEvidence(data.graph);
+      if (!proof.neuron) throw Error();
+      outcome.textContent = proof.synapse
+        ? 'Der Sensor meldete einen Zustandswechsel. Die Spur belegt den ausgeführten Regelzweig, aber keine physische Wirkung.'
+        : 'Der Sensor meldete einen Zustandswechsel. Welcher Regelzweig ausgeführt wurde, ist nicht belegt.';
+      const labels = {neuron:'Sensorimpuls', synapse:'Belegter Regelzweig', output_report:'Separate Gerätemeldung'};
+      rows.replaceChildren(...proof.events.map(row => {
+        const item = document.createElement('li');
+        item.textContent = `${labels[row.kind]} · ${row.observed_at}: ${row.description}`;
+        return item;
+      }));
+    } catch {
+      if (pending === ticket) outcome.textContent = 'Aufzeichnung derzeit nicht verfügbar.';
+    } finally { clearTimeout(timeout); }
+  }
+  addEventListener('hashchange', explainNativeRecord);
+  addEventListener('pagehide', () => {pending?.abort(); pending = null;});
+  addEventListener('pageshow', event => {if (event.persisted) explainNativeRecord();});
+  explainNativeRecord();
+}

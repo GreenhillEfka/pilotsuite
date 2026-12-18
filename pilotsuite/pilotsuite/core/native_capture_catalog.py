@@ -43,9 +43,10 @@ def scope_key(value):
 class ScopedCaptureArchive:
     """Check current native inventory independently before storing verified rows."""
 
-    def __init__(self, archive, bindings, admitted):
+    def __init__(self, archive, bindings, admitted, recorded=None):
         self._archive = archive
         self._admitted = admitted
+        self._recorded = recorded
         self._bindings = {scope_key(binding):binding for binding in bindings}
         if len(self._bindings) != len(bindings):
             raise ValueError('Ambiguous native capture scope')
@@ -54,4 +55,5 @@ class ScopedCaptureArchive:
         binding = self._bindings.get(scope_key(scope))
         if binding is None or not await self._admitted(binding):
             return
-        await self._archive.replace_brain_native_capture(scope, rows)
+        if await self._archive.replace_brain_native_capture(scope, rows) and self._recorded:
+            self._recorded(scope)

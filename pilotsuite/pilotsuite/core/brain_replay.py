@@ -100,8 +100,8 @@ class BrainReplayMixin:
         if (scope['mode'] != 'recording' or [row['kind'] for row in rows] != ['sensor', 'trace']
                 or rows[1]['source'] != 'ha-native:trace'):
             raise ValueError('Native capture requires separate signal and trace records')
-        await asyncio.to_thread(self._replace_brain_replay,
-                                json.dumps(dict(scope=scope, rows=rows, native_capture=True)))
+        return await asyncio.to_thread(self._replace_brain_replay,
+                                       json.dumps(dict(scope=scope, rows=rows, native_capture=True)))
 
     async def brain_native_trace(self, scope, original):
         def read():
@@ -163,6 +163,7 @@ class BrainReplayMixin:
             config[KEY] = [*events, event]
             db.execute('INSERT INTO zone_context VALUES (?,?) ON CONFLICT(zone_id) DO UPDATE SET config=excluded.config',
                        (scope['zone_id'], json.dumps(config)))
+            return True
 
     async def brain_replay_lookup(self, scope):
         return await asyncio.to_thread(self._brain_replay_lookup, scope)

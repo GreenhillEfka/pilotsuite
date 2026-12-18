@@ -102,7 +102,9 @@
     const graphRows = element('ol','');
     const stage = element('div',''), next = element('button','Nächster Beleg');
     next.type = 'button'; next.hidden = true;
-    panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows);
+    const explain = element('a','In Styx erklären');
+    explain.target = 'pilot-brain-styx'; explain.hidden = true;
+    panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows, explain);
     let shown, step = 0;
     function frame() {
       const room = brainDecisionEvidence(shown, step);
@@ -125,7 +127,7 @@
       const query = new URLSearchParams({zone:zone.key});
       if (selection) query.set('selection', selection);
       report.textContent = 'Geprüfte Belege werden geladen …';
-      graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true;
+      graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true; explain.hidden = true;
       for (const name of ['has-sensor','has-trace','has-device']) stage.classList.toggle(name,false);
       shown = null;
       try {
@@ -160,6 +162,8 @@
             catch {if (lens) lens.hidden = true;}
           }
           next.hidden = shown.events.length <= 1;
+          explain.href = 'chat#native-record/'+zone.key+'/'+selection;
+          explain.hidden = false;
           frame();
         }
       } catch {
@@ -556,11 +560,13 @@
 
   const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
   let liveRequest;
+  const liveEvidence = $('brain-live-evidence');
   const stopLive = () => {
     liveRequest?.abort();
     liveRequest = null;
     liveButton?.setAttribute('aria-pressed','false');
     if (liveStatus) liveStatus.textContent = '';
+    liveEvidence?.replaceChildren();
   };
   liveButton?.addEventListener('click', async () => {
     if (liveRequest) { stopLive(); return; }
@@ -576,8 +582,11 @@
     try {
       // Bounded opt-in view: stop at a hidden tab or after one minute.
       const deadline = Date.now() + 60000;
+      let seen;
       while (!request.signal.aborted && Date.now() < deadline) {
-        const response = await fetch('api/v1/brain/live-signals?'+new URLSearchParams({zone:key}),
+        const query = new URLSearchParams({zone:key});
+        if (seen) query.set('seen',seen);
+        const response = await fetch('api/v1/brain/live-signals?'+query,
           {cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(36000)])});
         if (!response.ok) throw Error();
         const result = await response.json();
@@ -589,6 +598,23 @@
             setTimeout(() => marker.removeAttribute('data-readback'),1800);
           }
           liveStatus.textContent = 'Sensorsignal beobachtet. Kein Regelablauf belegt.';
+        } else if (result.status === 'trace_recorded' && keyPattern.test(result.selection)) {
+          seen = result.selection;
+          const url = 'api/v1/brain/reviewed-playback?'+new URLSearchParams({zone:key,selection:seen});
+          const read = await fetch(url,{cache:'no-store',redirect:'error',
+            signal:AbortSignal.any([request.signal,AbortSignal.timeout(27_000)])});
+          if (!read.ok) throw Error();
+          const receipt = await read.json();
+          if (request.signal.aborted) return;
+          const graph = receipt.status === 'current' && receipt.graph?.mode === 'recording' ? receipt.graph : null;
+          const proof = graph && brainDecisionEvidence(graph);
+          if (proof?.synapse) {
+            liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
+            if (liveEvidence) {
+              liveEvidence.replaceChildren(...proof.events.map(row =>
+                element('li',`${row.kind === 'synapse' ? 'Regelzweig' : 'Sensorimpuls'} · ${row.observed_at}: ${row.description}`)));
+            }
+          }
         } else if (result.status !== 'waiting') throw Error();
       }
       stopLive();

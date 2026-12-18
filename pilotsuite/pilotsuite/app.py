@@ -289,7 +289,12 @@ async def _startup(app: web.Application) -> None:
             try:
                 async def admitted(binding):
                     return await _native_capture_admitted(service, binding)
-                archive = ScopedCaptureArchive(service.context, bindings, admitted)
+                def recorded(scope):
+                    from time import time
+                    now = time()
+                    if service._presence_inputs_fresh(now):
+                        service.brain_live_signals.recorded(scope, now)
+                archive = ScopedCaptureArchive(service.context, bindings, admitted, recorded)
                 service.native_capture = NativeCapture(service.client, archive, bindings, admitted=admitted)
             except (TypeError, ValueError):
                 pass
