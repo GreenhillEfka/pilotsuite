@@ -60,6 +60,8 @@ async def main():
         service = None
         try:
             info=await receive()
+            assert info.get('threshold_readback') is True
+            print('ok - HA helper saved without dispatch; entry condition and measured threshold trigger used the new value',flush=True)
             port=info['port'];token=info.pop('token');source_id=info['source']
             service = PilotSuiteService(Settings(app_dir, app_dir/'options.json',
                 golden_zone_area_ids=(info['area'],), supervisor_token=token,

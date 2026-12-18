@@ -15,7 +15,7 @@ from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant import loader
 from homeassistant.bootstrap import async_from_config_dict
 from homeassistant.const import __version__
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry, entity_registry
 
 PREFIX='PILOTSUITE_PROTOCOL:'
@@ -23,6 +23,39 @@ PREFIX='PILOTSUITE_PROTOCOL:'
 
 def reply(data):
     print(PREFIX+json.dumps(data),flush=True)
+
+
+def threshold_rules():
+    above_source='sensor.protocol_test_lux'
+    limit='input_number.protocol_test_lux_limit'
+    return [
+        {'id':'protocol_threshold_crossed','alias':'Disposable numeric threshold',
+         'triggers':[{'trigger':'numeric_state','entity_id':above_source,'below':limit}],
+         'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'crossing'}}]},
+        {'id':'protocol_threshold_condition','alias':'Disposable numeric condition',
+         'triggers':[{'trigger':'event','event_type':'pilot_protocol_entry'}],
+         'conditions':[{'condition':'numeric_state','entity_id':above_source,'below':limit}],
+         'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'entry'}}]},
+    ]
+
+
+async def check_threshold(hass, events):
+    sensor='sensor.protocol_test_lux'
+    limit='input_number.protocol_test_lux_limit'
+    hass.states.async_set(sensor,'45',{'unit_of_measurement':'lx','device_class':'illuminance'})
+    await hass.async_block_till_done()
+    hass.bus.async_fire('pilot_protocol_entry')
+    await hass.async_block_till_done()
+    assert events==[],'initial 45 lx is above 40 lx'
+    await hass.services.async_call('input_number','set_value',{'entity_id':limit,'value':50},blocking=True)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(limit).state)==50 and events==[],'helper readback is not a light action'
+    hass.bus.async_fire('pilot_protocol_entry')
+    await hass.async_block_till_done()
+    assert events==['entry'],'condition reads the updated helper on entry'
+    hass.states.async_set(sensor,'44',{'unit_of_measurement':'lx','device_class':'illuminance'})
+    await hass.async_block_till_done()
+    assert events==['entry','crossing'],'only measured-entity update starts the numeric trigger'
 
 
 async def main():
@@ -37,13 +70,22 @@ async def main():
                     'elevation':0,'time_zone':'UTC','unit_system':'metric'},
                 'http':{'server_host':'127.0.0.1','server_port':port},
                 'api':{},'websocket_api':{},'config':{},'input_boolean':{},
-                'input_datetime':{},'timer':{},'template':{}}
+                'input_datetime':{},'timer':{},'template':{},
+                'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
+                'automation':threshold_rules()}
         try:
             assert await async_from_config_dict(config,hass) is hass
             user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
             refresh=await hass.auth.async_create_refresh_token(user)
             token=hass.auth.async_create_access_token(refresh)
+            events=[]
+            @callback
+            def observed_branch(event):
+                events.append(event.data['path'])
+            hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
+            hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
             await hass.async_start();await hass.async_block_till_done()
+            await check_threshold(hass,events)
             area=area_registry.async_get(hass).async_create('Protocol Room')
             registry=entity_registry.async_get(hass)
             source=registry.async_get_or_create('binary_sensor','protocol_test','presence',
@@ -51,7 +93,8 @@ async def main():
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
             await hass.async_block_till_done()
-            reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__})
+            reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
+                   'threshold_readback':True})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
