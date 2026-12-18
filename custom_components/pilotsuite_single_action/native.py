@@ -349,12 +349,15 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         user,binding,state=found
         action='turn_on' if state.state=='off' else 'turn_off'
-        allowed=capable(hass,state,action) and bool(await source.prepare(connection,binding,action))
+        actions = []
+        for candidate in ('turn_on', 'turn_off'):
+            if capable(hass, state, candidate) and await source.prepare(connection, binding, candidate):
+                actions.append(candidate)
         latest=await load(connection,msg)
         if not latest or latest[1]!=binding or latest[2].last_updated!=state.last_updated:
             connection.send_error(msg['id'],'changed','Refresh required');return
         reply={'revision':binding.revision,'entity':state.entity_id,'value':state.state,'context':state.context.id,
-               'reported':state.last_updated.isoformat(),'action':action if allowed else None,
+               'reported':state.last_updated.isoformat(),'action':action if action in actions else None,'actions':actions,
                'name':state.name,'zone':hass.states.get(binding.zone_id).name}
         if state.domain == 'light' and 'entity_id' in state.attributes:
             reply['aggregate'] = True
@@ -383,9 +386,9 @@ async def register(hass,source):
         found=await load(connection,msg)
         if found:
             _,binding,state=found
-            action='turn_on' if state.state=='off' else 'turn_off'
+            action=msg['action']
             if (binding.revision==msg['revision'] and state.last_updated.isoformat()==msg['reported']
-                    and action==msg['action'] and capable(hass,state,action)):
+                    and capable(hass,state,action)):
                 proof=await executor.prepare(connection,binding,action,observed=state.last_updated)
                 if proof:
                     connection.send_result(msg['id'],{'proof':proof});return
