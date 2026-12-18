@@ -19,6 +19,16 @@ function brainDecisionEvidence(graph, count = Infinity) {
   return {events, neuron, synapse, output:events.some(row => row.kind === 'output_report')};
 }
 
+// A screen-space chevron stays readable while the camera rotates.
+function brainTraceDirection(sensor, branch) {
+  const dx=branch.x-sensor.x, dy=branch.y-sensor.y, span=Math.hypot(dx,dy);
+  const from=sensor.r+2, to=branch.r+2;
+  if (!(span>from+to+5)) return '';
+  const x=dx/span, y=dy/span, a=branch.x-x*to, b=branch.y-y*to;
+  const h=Math.min(10,(span-from-to)*.55), w=h*.55;
+  return `M${sensor.x+x*from} ${sensor.y+y*from} L${a} ${b} M${a-x*h-y*w} ${b-y*h+x*w} L${a} ${b} L${a-x*h+y*w} ${b-y*h-x*w}`;
+}
+
 function brainPerspective({yaw, pitch, distance}, width, height, focal = .96 * Math.min(width, height)) {
   const rad = Math.PI / 180;
   const cy = Math.cos(yaw * rad), sy = Math.sin(yaw * rad);
@@ -83,6 +93,12 @@ class BrainScene {
     this.draw();
   }
 
+  attestReplayPath(active) {
+    this.replayAttested = active === true;
+    if (!this.replayAttested) this.edge.remove();
+    this.draw();
+  }
+
   pulseLive(key, active, output = false) {
     for (const node of this.scope?.nodes ?? []) {
       if (node.button.getAttribute('data-brain-key') === key) {
@@ -91,9 +107,10 @@ class BrainScene {
     }
   }
 
-  setScope(letter, reset) {
+  setScope(letter, reset, structure = true) {
     this.layer.replaceChildren();
     this.scope = {
+      structure,
       anchor:letter ? this.sphere([0,0,0], .22, 'brain-zone', letter) : null,
       nodes:Array.from(this.regions.children, button => {
         const edge = svgObject('line');
@@ -163,22 +180,18 @@ class BrainScene {
     const stack = [...spheres];
     if (scoped) {
       const [anchor, ...children] = spheres;
-      for (const {edge,x,y} of children) {
+      for (const {edge,x,y} of this.scope.structure ? children : []) {
         edge.setAttribute('x1', anchor.x); edge.setAttribute('y1', anchor.y);
         edge.setAttribute('x2', x); edge.setAttribute('y2', y);
         stack.push({element:edge, depth:Infinity});
       }
-    } else if (this.replayVisible) {
+    } else if (this.replayVisible && this.replayAttested) {
       const [sensor, branch] = spheres.slice(this.zones.length);
-      const dx = branch.x - sensor.x, dy = branch.y - sensor.y;
-      const span = Math.hypot(dx, dy);
-      const from = sensor.r + 2, to = branch.r + 2;
-      this.edge.setAttribute('d', span > from + to ?
-        `M${sensor.x+dx*from/span} ${sensor.y+dy*from/span} L${branch.x-dx*to/span} ${branch.y-dy*to/span}` : '');
+      this.edge.setAttribute('d', brainTraceDirection(sensor, branch));
       stack.push({element:this.edge, depth:(sensor.depth + branch.depth) / 2});
     } else {
       this.edge.remove();
-      for (const item of this.objects) item.element.remove();
+      if (!this.replayVisible) for (const item of this.objects) item.element.remove();
     }
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);

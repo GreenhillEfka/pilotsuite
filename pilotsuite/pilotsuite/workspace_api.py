@@ -46,7 +46,12 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
     if canonical_build and not inventory_preview:
         from .soundcloud_favorite import unbound_zone_favorite_section
 
-        source = source.replace('</header>', '<a class="mode" href="brain">3D Brain</a></header>', 1)
+        source = source.replace('<div id="zone-tabs"',
+            '<section class="panel" id="logic-visualization" aria-labelledby="logic-visualization-title">'
+            '<h2 id="logic-visualization-title">Logikvisualisierung</h2>'
+            '<p>Beginne bei den Habitus-Zonen und öffne dann eine Zone für Geräte und Regelbelege.</p>'
+            '<a class="mode" href="brain">3D-Brain öffnen</a></section>'
+            '<div id="zone-tabs"', 1)
         source = source.replace('</body>', '<template id="ps-zone-sonos-favorite">'
                                 + unbound_zone_favorite_section() + '</template>\n  </body>', 1)
     inventory_attr = ' data-ps-operator-preview="true"' if inventory_preview else ''

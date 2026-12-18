@@ -42,6 +42,25 @@ async function exercise(directory, phase) {
         return req.method() === 'GET' && req.url().startsWith(base) ? route.continue() : route.abort();
       });
       page.on('pageerror', err => errors.push(err.message));
+      if(phase==='routine-review'){
+        await page.route(new URL('api/v1/habitus-inventory',base).href,async route=>{
+          const response=await route.fetch();
+          if(!response.ok())return route.fulfill({response});
+          const data=await response.json(),sample=data.items.find(z=>z.anchor_id==='binary_sensor.office_anchor');
+          assert(sample);
+          const layouts=['light','media_player','climate','cover','switch','fan','binary_sensor','sensor'];
+          const extras=Array.from({length:12},(_,i)=>{
+            const anchor='binary_sensor.synthetic_'+i,area='test_area_'+i, domain=layouts[i%layouts.length];
+            const baseEntity=sample.physical_inventory.entities.find(e=>e.id==='light.tagged');
+            const entities=[{...baseEntity,id:domain+'.test_'+i,name:'Testgerät '+i,area_id:area,
+              native_review:i%2===0,reading_status:'reported',reading:{state:i%2?'off':'on'}}];
+            return {...sample,anchor_id:anchor,area_id:area,area_name:'Testzone '+i,name:'Testzone '+i,
+              covered_area_ids:[area],covered_subareas:[],physical_inventory:{...sample.physical_inventory,entities,devices:[]}};
+          });
+          data.items=[sample,...extras];data.total=data.items.length;
+          await route.fulfill({response,json:data});
+        });
+      }
       try {
         await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
@@ -97,7 +116,12 @@ async function exercise(directory, phase) {
             }]}});
           });
           await page.locator('button[data-room="binary_sensor.office_anchor"]').press('Enter');
-          await page.getByRole('button',{name:'Was steuert diese Zone?',exact:true}).press('Enter');
+          const rooms=page.locator('.ps-rooms');
+          await rooms.getByText('Auf einen Blick',{exact:true}).waitFor();
+          await rooms.locator('[data-summary-member="light.tagged"]').waitFor();
+          assert.equal(await rooms.locator('a[href*="pilotsuite-zone"]').count(),0);
+          assert.equal(await rooms.locator('.ps-room-inventory').evaluate(e=>e.open),false);
+          await rooms.getByRole('button',{name:'Zonenlogik ansehen',exact:true}).press('Enter');
           await answer.press('Enter');
           await page.getByText('Morgen · Laborbüro → Direkt markierte Leuchte: Soll eine Routine geprüft werden? 4 frühere und 2 spätere bestätigte Tage.',{exact:true}).waitFor();
           assert.equal(count,1);
@@ -107,9 +131,29 @@ async function exercise(directory, phase) {
           fixture='changed';await answer.press('Enter');
           await page.getByText('Belegstand nicht bestätigt.',{exact:true}).waitFor();
           assert.equal(count,3);
+          await rooms.getByRole('button',{name:'Zurück zu den Geräten',exact:true}).press('Enter');
+          const restoreList=async()=>{
+            const back=rooms.getByRole('button',{name:'← Alle Zonen',exact:true});
+            if(await back.isVisible())await back.press('Enter');
+          };
+          for(let i=0;i<12;i++){
+            await restoreList();
+            const tile=rooms.locator('button[data-room="binary_sensor.synthetic_'+i+'"]');
+            await tile.press('Enter');
+            assert.equal(await rooms.getAttribute('data-chosen'),'binary_sensor.synthetic_'+i);
+            await rooms.getByRole('heading',{name:'Testzone '+i,exact:true}).waitFor();
+            await rooms.locator('[data-summary-member]').getByText('Testgerät '+i,{exact:true}).waitFor();
+            await rooms.getByText('Geräte und Messwerte im Detail',{exact:true}).press('Enter');
+            const row=rooms.locator('[data-member]').filter({hasText:'Testgerät '+i});
+            await row.waitFor();
+            assert.match(await row.innerText(),/Bedienung hier noch nicht verfügbar|Nur Anzeige|Native PilotSuite-Bedienung in HA nicht verfügbar/);
+            assert.equal(await row.locator('a').count(),0);
+          }
+          await restoreList();
           console.log(`routine-review / ${base===root?'Root':'Ingress'} / ${label}: positive, insufficient and revoked review, no writes`);
         } else if(phase === 'control-read-only') {
           const inventoryUrl=new URL('api/v1/habitus-inventory',base).href;
+          await page.getByText('Bestand und Diagnose',{exact:true}).press('Enter');
           const zone=page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
           await zone.locator(':scope > summary').press('Enter');
           const reads=()=>paths.filter(entry=>entry.url===inventoryUrl).length;
@@ -136,6 +180,10 @@ async function exercise(directory, phase) {
           assert(paths.every(x=>x.method==='GET'&&x.url.startsWith(base)));assert.deepEqual(errors,[]);
           console.log(`control-read-only / ${base===root?'Root':'Ingress'} / ${label}: light and switch explicitly read-only; only one manual inventory GET`);
         } else if(phase === 'status-list') {
+          const disclosure=page.locator('details[data-ps-inventory-secondary]>summary');
+          await disclosure.waitFor();
+          assert.equal(await disclosure.evaluate(el=>el.parentElement.open),false,'do not render a second zone overview by default');
+          await disclosure.press('Enter');
           const title=page.getByRole('heading',{name:'Statusliste · Alle Zonen'});
           await title.waitFor();
           const hint=page.getByRole('heading',{name:'Was braucht Aufmerksamkeit?'});
@@ -314,9 +362,15 @@ async function exercise(directory, phase) {
             }
             const office=page.locator('[data-anchor-id="binary_sensor.office_anchor"]');
             const store=page.locator('[data-anchor-id="binary_sensor.store_anchor"]');
-            assert.equal(await office.getByRole('link',{name:'Zone öffnen',exact:true}).count(),1,'Native Einzelzone needs a visible entry even without a saved profile');
-            const entry=office.getByRole('link',{name:'Zone öffnen',exact:true});
-            await (opts.hasTouch?entry.tap():entry.click());
+            const openPrimaryZoneDocument=async(id)=>{
+              const selector=page.locator('.ps-rooms');
+              await selector.locator(`button[data-room="binary_sensor.${id}_anchor"]`).click();
+              const entry=selector.getByRole('link',{name:'Zonendokumentation öffnen',exact:true});
+              await entry.waitFor();
+              assert.equal(await entry.count(),1,'Native Einzelzone needs one visible entry even without a saved profile');
+              await (opts.hasTouch?entry.tap():entry.click());
+            };
+            await openPrimaryZoneDocument('office');
             const officeHeading=page.getByRole('heading',{name:/^Einzelzone · (Laborbüro|Manuelles Laborprofil)$/});
             await officeHeading.waitFor();
             assert.equal(await office.evaluate(el=>el.open),true);
@@ -371,7 +425,7 @@ async function exercise(directory, phase) {
             await officeHeading.waitFor();
             assert.equal(await store.isVisible(),false);
             await page.getByRole('link',{name:'Alle Habituszonen',exact:true}).click();
-            await store.getByRole('link',{name:'Zone öffnen',exact:true}).click();
+            await openPrimaryZoneDocument('store');
             await page.getByRole('heading',{name:'Einzelzone · Laborlager',exact:true}).waitFor();
             assert.equal(await office.isVisible(),false);
             const missing=new URL(page.url());missing.searchParams.set('habitus_zone','binary_sensor.unknown_anchor');
@@ -385,6 +439,12 @@ async function exercise(directory, phase) {
           if(seeded)await page.getByRole('heading', {name:'Manuelles Laborprofil'}).waitFor();
           else await page.getByText('Noch kein lokales PilotSuite-Profil gespeichert.', {exact:true}).waitFor();
           await page.getByText('4 Habituszonen', {exact:true}).waitFor();
+          const diagnostics=page.locator('details[data-ps-inventory-secondary]>summary');
+          const revealDiagnostics=async()=>{
+            await page.getByText('4 Habituszonen',{exact:true}).waitFor();
+            if(await diagnostics.isVisible()&&!await diagnostics.evaluate(el=>el.parentElement.open))await diagnostics.press('Enter');
+          };
+          await revealDiagnostics();
           const zone = page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
           const open = zone.locator('summary').first();
           await open.getByText(/Aus Home Assistant zugeordnet/).waitFor();
@@ -488,6 +548,7 @@ async function exercise(directory, phase) {
             await detail.getByText('Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.').waitFor();
             assert.equal(new URL(page.url()).hash,'#ps-documentation');
             await page.goto(base+'#ps-cockpit');
+            await revealDiagnostics();
             await open.waitFor();
           }
           const inspector = zone.getByRole('link', {name:'Laufinspektor', exact:true});
@@ -508,6 +569,7 @@ async function exercise(directory, phase) {
           }
           await checkGap('Läufe für diese Zone laden');
           await page.getByRole('link',{name:'Zu den Habituszonen'}).click();
+          await revealDiagnostics();
           await open.click();
           await styx.click();
           await page.getByRole('heading', {name:'Styx · Lauf erklären'}).waitFor();

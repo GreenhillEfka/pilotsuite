@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.117] - 2026-12-18
+
+- Gemeinsamer Kandidat: PilotSuite-App und native HA-Begleitkomponente 0.1.2
+  (Bedienprotokoll 3). Die Installation eines Bestandteils ersetzt den anderen nicht.
+- Habitus-Zonen: vorhandene Aggregatwerte, Teilräume, Licht, Steckdosen,
+  Temperatur, Reinigungsroboter und bestehende Szenenaufrufe.
+- Übersicht: eine primäre Zonenliste und ein 3D-Brain-Einstieg. Statusliste
+  und Rohbestand sind Diagnose; gleiche Sensoren und Szenen stehen pro Ansicht nur einmal.
+- Native Admin-Freigabe: ausgewählte Zonen in einer Vorschau prüfen und
+  bestätigte Ein-/Aus-Aktionen für das eigene Konto gesammelt freigeben.
+- Brain und Styx: belegte Live-Regelspur und dieselbe Aufzeichnung im Hauschat;
+  Sensor-Kurzinfo und 24-Stunden-Recorder-Verlauf im Sensordetail.
+- Regelparameter: vorhandene eindeutig bestätigte Minuten-, Lux- und
+  Prozent-Helfer mit Freigabe und Rücklesung. Das Speichern eines Prozentziels
+  lässt die vorhandene Regel sofort neu auswerten, wenn sie so eingerichtet ist.
+  Die Regeln selbst bleiben unverändert.
+
 ## [0.1.0-alpha.116] - 2026-12-18
 
 - Habitus-Zonen: Abgleich zwischen nativen Zuordnungen und gespeicherten

@@ -1,0 +1,192 @@
+"""Read-only projection of explicit local Habitus dashboard navigation."""
+import re
+
+PATH=re.compile(r'[a-z0-9][a-z0-9_-]{0,95}')
+ENTITY=re.compile(r'(sensor|binary_sensor|climate|light|switch|scene|script|vacuum)\.[a-z0-9_]{1,128}')
+HELPER_REF=re.compile(r'(input_number|input_boolean)\.[a-z0-9_]{1,128}')
+
+
+def _walk(root):
+    stack=[('',root,0)]
+    visited=0
+    while stack:
+        key,row,level=stack.pop()
+        visited+=1
+        if visited>10000 or level>32:
+            raise ValueError('dashboard inventory exceeded')
+        if type(row) is dict:
+            if len(row)>512:raise ValueError('too many card fields')
+            stack.extend((k,v,level+1) for k,v in row.items())
+        elif type(row) is list:
+            if len(row)>512:raise ValueError('too many cards')
+            stack.extend((key,v,level+1) for v in row)
+        elif type(row) is str:
+            yield key,row
+
+
+def subrooms(config, dashboard_path, anchor_path):
+    """Use only parent navigation to exact existing local subviews.
+
+    A reference lists an entity, never confers read or control. Callers must
+    intersect it with native zone proof and permissions for the requesting user.
+    """
+    if not all(type(key) is str and PATH.fullmatch(key) for key in (dashboard_path,anchor_path)):
+        return []
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return []
+    indexed={}
+    for view in views:
+        if type(view) is not dict or type(path:=view.get('path')) is not str:continue
+        if path in indexed:return []
+        indexed[path]=view
+    parent=indexed.get(anchor_path)
+    if not parent:return []
+    prefix=f'/{dashboard_path}/'
+    try:
+        children=sorted({value[len(prefix):] for key,value in _walk(parent)
+                        if key=='navigation_path' and value.startswith(prefix+anchor_path+'-')
+                        and PATH.fullmatch(value[len(prefix):])
+                        and value[len(prefix):] in indexed})
+        if len(children)>32:return []
+        output=[]
+        for path in children:
+            child=indexed[path]
+            if path.endswith(('-geraete','-config','-diagnose','-dokumentation','-optionen','-auswertung-detail')):
+                continue
+            targets=sorted({value for key,value in _walk(child) if key in ('entity','entities','entity_id')
+                            and (ENTITY.fullmatch(value) or HELPER_REF.fullmatch(value))})
+            if len(targets)>256:return []
+            title=child.get('title')
+            output.append({'path':path,'name':title[:120] if type(title) is str else path,'references':targets})
+        return output
+    except ValueError:
+        return []
+
+
+def zone_summary_refs(config,anchor_path):
+    """Existing conventional summary entities on the exact Habitus zone view."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return frozenset()
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return frozenset()
+    found=[view for view in views if type(view) is dict and view.get('path')==anchor_path]
+    if len(found)!=1:return frozenset()
+    names={f'sensor.{anchor_path}_{suffix}' for suffix in
+           ('temperatur','luftfeuchtigkeit','raumausleuchtung','helligkeit','beleuchtungsstarke')}
+    try:
+        return frozenset(value for key,value in _walk(found[0])
+                         if key in ('entity','entities','entity_id') and value in names)
+    except ValueError:
+        return frozenset()
+
+
+def existing_scene_calls(config,dashboard_path,anchor_path):
+    """Only an existing exact scene.turn_on button, never arbitrary dashboard actions."""
+    if not all(type(key) is str and PATH.fullmatch(key) for key in (dashboard_path,anchor_path)):
+        return []
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return []
+    paths={anchor_path,f'{anchor_path}-config'} | {row['path'] for row in subrooms(config,dashboard_path,anchor_path)}
+    found={}
+    for view in views:
+        key=view.get('path') if type(view) is dict else None
+        if type(key) is not str or key not in paths:continue
+        if key in found:return []
+        found[key]=view
+    if anchor_path not in found:return []
+    calls=set()
+    for path,view in found.items():
+        stack=[view]; budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return []
+            if type(node) is dict:
+                tap=node.get('tap_action')
+                if type(tap) is dict and tap.get('action')=='perform-action' and tap.get('perform_action')=='scene.turn_on':
+                    # Preserve only a single literal target; ignore additional scene arguments.
+                    target=tap.get('target',tap.get('data',{}))
+                    if (type(target) is dict and target.keys()=={'entity_id'} and not ('target' in tap and 'data' in tap)
+                            and type(entity:=target['entity_id']) is str and entity.startswith('scene.') and ENTITY.fullmatch(entity)):
+                        calls.add((path,entity))
+                        if len(calls)>64:return []
+                stack.extend(node.values())
+            elif type(node) is list:stack.extend(node)
+    return sorted(calls)
+
+
+def _zone_end_visible(view,actor):
+    visible=view.get('visible')
+    return visible is None or (type(visible) is list and any(
+        type(item) is dict and item.get('user')==actor for item in visible))
+
+
+def existing_zone_end(config,anchor_path,actor):
+    """Use the exact zone view or its explicitly owned Lovelace subview.
+
+    Lovelace's literal back_path is the ownership link. Do not infer config
+    paths from names, suffixes, fragments, or links that merely lead there.
+    """
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return None
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return None
+    roots=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
+    if len(roots)!=1 or not _zone_end_visible(roots[0],actor):return None
+    options=[]
+    parent=f'/habitus-zonen/{anchor_path}'
+    for view in views:
+        if type(view) is not dict:continue
+        if view is not roots[0]:
+            path=view.get('path')
+            if (view.get('subview') is not True or view.get('back_path')!=parent
+                    or type(path) is not str or not PATH.fullmatch(path)):
+                continue
+            if sum(type(row) is dict and row.get('path')==path for row in views)!=1:return None
+        actions=_zone_end_actions(view)
+        if actions is None:return None
+        if actions:
+            options.append((view,actions))
+            if len(options)>1:return None
+    if len(options)!=1:return None
+    view,actions=options[0]
+    return next(iter(actions)) if len(actions)==1 and _zone_end_visible(view,actor) else None
+
+
+def _zone_end_actions(view):
+    stack=[(view,0)];candidates=set();budget=10000
+    while stack:
+        node,depth=stack.pop()
+        budget-=1
+        if budget<0 or depth>32:return None
+        if type(node) is list:
+            if len(node)>512:return None
+            stack.extend((v,depth+1) for v in node)
+        if type(node) is not dict:continue
+        if len(node)>512:return None
+        if ('visibility' in node or 'conditions' in node or node.get('type')=='conditional'
+                or (node is not view and 'visible' in node)):
+            continue
+        captions=[node.get(k) for k in ('name','label','primary')]
+        if any(type(s) is str and ' '.join(s.casefold().split())=='zone beenden' for s in captions):
+            tap=node.get('tap_action')
+            if type(tap) is not dict:return None
+            mode=tap.get('action')
+            if mode not in ('perform-action','call-service'):return None
+            key='perform_action' if mode=='perform-action' else 'service'
+            command=tap.get(key)
+            if set(tap)-{'action',key,'target','data','service_data','confirmation'}:
+                return None
+            arguments=[tap[k] for k in ('target','data','service_data') if k in tap and tap[k]!={}]
+            if type(command) is not str or not command.startswith('script.'):return None
+            if command=='script.turn_on':
+                if len(arguments)!=1 or type(args:=arguments[0]) is not dict or set(args)!={'entity_id'}:
+                    return None
+                entity=args['entity_id']
+            else:
+                if arguments:return None
+                entity=command
+            if (type(entity) is not str or not ENTITY.fullmatch(entity) or not entity.startswith('script.')
+                    or entity in ('script.turn_on','script.turn_off','script.reload','script.toggle')):
+                return None
+            candidates.add(entity)
+        # Recurse only into known card layout containers, never service data or templates.
+        stack.extend((node[k],depth+1) for k in ('cards','sections','card','elements') if k in node)
+    return candidates

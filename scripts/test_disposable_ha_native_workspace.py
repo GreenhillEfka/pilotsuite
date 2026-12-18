@@ -1,0 +1,131 @@
+"""Start the candidate companion in real disposable Core; never dispatch to equipment."""
+import asyncio
+import json
+import os
+from pathlib import Path
+from aiohttp import ClientSession
+
+
+async def main():
+    fixture=Path(__file__).with_name('disposable_ha_fixture.py')
+    child=await asyncio.create_subprocess_exec(os.environ['HA_PROTOCOL_PYTHON'],str(fixture),'--native-zones',
+        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE)
+    try:
+        async with asyncio.timeout(180):
+            while line:=await child.stdout.readline():
+                if line.startswith(b'PILOTSUITE_PROTOCOL:'):
+                    info=json.loads(line.partition(b':')[2]);break
+            else:
+                raise RuntimeError('No native companion startup receipt')
+        async with ClientSession() as session:
+            async with session.ws_connect(f"ws://127.0.0.1:{info['port']}/api/websocket") as socket:
+                assert (await socket.receive_json())['type']=='auth_required'
+                await socket.send_json({'type':'auth','access_token':info.pop('token')})
+                assert (await socket.receive_json())['type']=='auth_ok'
+                seq=0
+                async def read(kind, *, success=True, **fields):
+                    nonlocal seq
+                    seq+=1
+                    await socket.send_json({'id':seq,'type':kind,**fields})
+                    async with asyncio.timeout(10):
+                        while True:
+                            result=await socket.receive_json()
+                            if result.get('id')==seq:
+                                assert result.get('success') is success, (kind,result.get('error'))
+                                return result['result'] if success else result['error']
+                panels=await read('get_panels')
+                assert panels['pilotsuite-zone']['config']['pilotsuite_control_protocol']>=2
+                workspace='pilotsuite_single_action/workspace'
+                home=await read(workspace)
+                expected={row['anchor']:row['light'] for row in info['native']}
+                assert len(expected)==13 and {row['anchor'] for row in home['zones']}==set(expected)
+                for anchor,light in expected.items():
+                    zone=await read(workspace,anchor=anchor)
+                    assert [row['entity'] for row in zone['members'] if row['entity'].startswith('light.')]==[light]
+                    inspect=await read('pilotsuite_single_action/inspect',anchor=anchor,entity=light)
+                    assert inspect['value']=='off' and not inspect.get('actions')
+                lux=info['native_lux']
+                prefix='pilotsuite_single_action/'
+                scope={'anchor':lux['anchor'],'entity':lux['helper']}
+                before=await read(prefix+'inspect',**scope)
+                assert float(before['value'])==40 and before['unit']=='lx' and not before.get('parameter')
+                await read(prefix+'change',operation='grant',user_id=lux['user'],zone_id=lux['anchor'],
+                           registry_id=before['registry_id'],binding_revision=before['revision'],
+                           member_id=lux['helper'],action='set_lux')
+                ready=await read(prefix+'inspect',**scope)
+                assert ready['parameter']=='set_lux' and ready['rule_parameter']['entity']==lux['rule']
+                request={**scope,'revision':ready['revision'],'reported':ready['reported'],
+                         'action':'set_lux','amount':50,'undo':False}
+                proof=await read(prefix+'parameter',**request)
+                receipt=await read(prefix+'confirm',proof=proof['proof'])
+                after=await read(prefix+'inspect',**scope)
+                assert receipt['status']=='submitted' and receipt['context']==after['context']
+                assert float(after['value'])==50 and before['revision']==after['revision']
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert (await read(prefix+'parameter',success=False,**request))['code']=='unavailable'
+                for anchor,light in expected.items():
+                    assert (await read(prefix+'inspect',anchor=anchor,entity=light))['value']=='off'
+                async def fixture_command(operation):
+                    child.stdin.write((json.dumps({'operation':operation})+'\n').encode())
+                    await child.stdin.drain()
+                    async with asyncio.timeout(10):
+                        line=await child.stdout.readline()
+                        assert line.startswith(b'PILOTSUITE_PROTOCOL:')
+                        return json.loads(line.partition(b':')[2])
+                assert await fixture_command('native_lux_audit')=={'native_crossing':0}
+                print('ok - paired Core companion; 13 exact native zone memberships; Lux save/readback and stale rejection; no lighting dispatch',flush=True)
+                await read('input_number/create',name='Protocol Native Percentage',min=0,max=100,step=5,
+                           initial=40,unit_of_measurement='%')
+                percent=await fixture_command('link_native_percent')
+                scope={'anchor':lux['anchor'],'entity':percent['helper']}
+                before=await read(prefix+'inspect',**scope)
+                assert before['unit']=='%' and not before.get('parameter') and float(before['value'])==40
+                await read(prefix+'change',operation='grant',user_id=lux['user'],zone_id=lux['anchor'],
+                           registry_id=before['registry_id'],binding_revision=before['revision'],
+                           member_id=percent['helper'],action='set_percent')
+                ready=await read(prefix+'inspect',**scope)
+                assert ready['parameter']=='set_percent' and ready['rule_parameter']['entity']==percent['rule']
+                request={**scope,'revision':ready['revision'],'reported':ready['reported'],
+                         'action':'set_percent','amount':55,'undo':False}
+                assert (await read(prefix+'parameter',success=False,**{**request,'amount':53}))['code']=='unavailable'
+                proof=await read(prefix+'parameter',**request)
+                assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']}
+                receipt=await read(prefix+'confirm',proof=proof['proof'])
+                after=await read(prefix+'inspect',**scope)
+                assert receipt['status']=='submitted' and receipt['context']==after['context']
+                assert float(after['value'])==55 and before['revision']==after['revision']
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']+1}
+                print('ok - percentage helper save and readback immediately fired exactly one native fixture rule event',flush=True)
+                end=info['native_end']
+                before=await read(prefix+'end_status',anchor=end['anchor'])
+                assert before['available'] is False and before['entity']==end['script']
+                assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
+                grant=before['grant_binding']
+                decision={'user_id':end['user'],'zone_id':grant['zone'],'registry_id':grant['registry'],
+                          'binding_revision':grant['revision'],'member_id':grant['entity'],'action':'end_zone'}
+                await read(prefix+'change',operation='grant',**decision)
+                assert (await read(prefix+'end_status',anchor=end['anchor']))['available'] is True
+                proof=await read(prefix+'end_preview',anchor=end['anchor'])
+                assert proof['entity']==end['script']
+                assert await fixture_command('native_zone_end_audit')=={'end_events':0}
+                assert (await read(prefix+'confirm',proof=proof['proof']))['status']=='submitted'
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert await fixture_command('native_zone_end_audit')=={'end_events':1}
+                await read(prefix+'change',operation='revoke',**decision)
+                assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
+                print('ok - native zone-end role, no execution on preview, exact inert script once, and revoke enforced',flush=True)
+    finally:
+        if child.returncode is None:
+            child.stdin.write(b'{"operation":"stop"}\n')
+            await child.stdin.drain()
+            child.stdin.close()
+            try:
+                await asyncio.wait_for(child.wait(),30)
+            except TimeoutError:
+                child.terminate()
+                await child.wait()
+
+
+if __name__=='__main__':
+    asyncio.run(main())

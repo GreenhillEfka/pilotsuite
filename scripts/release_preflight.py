@@ -80,16 +80,40 @@ def check_source(root: Path, candidate: str, published: str) -> dict:
             "deployment_authorized": False}
 
 
+def inspect_companion(root: Path, candidate: dict, expected_version: str, expected_protocol: int) -> dict:
+    """Bind the companion shipped with the add-on to the exact candidate commit."""
+    ref = candidate["commit"]
+    path = "custom_components/pilotsuite_single_action"
+    manifest = json.loads(git(root, "show", f"{ref}:{path}/manifest.json"))
+    if (manifest.get("domain") != "pilotsuite_single_action"
+            or manifest.get("version") != expected_version
+            or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", expected_version)):
+        raise ValueError("companion manifest/version mismatch")
+    native = git(root, "show", f"{ref}:{path}/native.py")
+    advertised = re.findall(r"['\"]pilotsuite_control_protocol['\"]\s*:\s*([0-9]+)", native)
+    if expected_protocol < 1 or advertised != [str(expected_protocol)]:
+        raise ValueError("companion panel protocol mismatch")
+    return {"version": expected_version, "control_protocol": expected_protocol,
+            "tree": git(root, "rev-parse", f"{ref}:{path}")}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True, help="committed release candidate")
     parser.add_argument("--published", required=True, help="last published release commit, not installed version")
     parser.add_argument("--allow-unchanged", action="store_true",
                         help="CI only: allow an identical published app tree")
+    parser.add_argument("--companion-version", help="expected Core companion manifest version")
+    parser.add_argument("--control-protocol", type=int, help="expected native panel protocol")
     args = parser.parse_args()
+    if (args.companion_version is None) != (args.control_protocol is None):
+        parser.error("--companion-version and --control-protocol must be provided together")
     try:
         check = check_source if args.allow_unchanged else preflight
         result = check(ROOT, args.candidate, args.published)
+        if args.companion_version is not None:
+            result["companion"] = inspect_companion(
+                ROOT, result["candidate"], args.companion_version, args.control_protocol)
     except (ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Release source check failed: {exc}\n")
     print(json.dumps(result, indent=2))

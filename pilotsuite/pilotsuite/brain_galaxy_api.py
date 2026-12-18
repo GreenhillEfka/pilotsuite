@@ -2,6 +2,7 @@
 import asyncio
 import re
 from datetime import UTC, datetime
+from math import isfinite
 from aiohttp import web
 from . import VERSION
 from .core.brain_decision_graph import project_decision_graph
@@ -9,6 +10,41 @@ from .core.brain_replay import parse_replay, validate_replay_rows
 from .core.habitus_inventory import LIVE_INVENTORY_RESPONSE_BUDGET
 
 NO_STORE = {'Cache-Control': 'no-store'}
+HISTORY_UNITS={'temperature':{'°C','°F'},'humidity':{'%'},'illuminance':{'lx','lux'}}
+
+
+def numeric_history(rows, entity, unit, start, end):
+    """Keep exact Recorder points and explicit gaps, not attributes or contexts."""
+    if not isinstance(rows,list) or len(rows)>4000:return None
+    result={}
+    for row in rows:
+        if not isinstance(row,dict) or row.get('entity_id',entity)!=entity:continue
+        # Native Recorder WebSocket sends compressed states even when the
+        # minimal_response flag is false. Do not mix fields from two schemas.
+        if 's' in row and 'state' not in row:
+            when=row.get('lu',row.get('lc'))
+            raw,attrs=row['s'],row.get('a')
+            if type(when) not in (int,float) or not start<=when<=end:continue
+        else:
+            raw,attrs=row.get('state'),row.get('attributes')
+            stamp=row.get('last_updated') or row.get('last_changed')
+            try:
+                parsed=datetime.fromisoformat(stamp)
+                if parsed.tzinfo is None:continue
+                when=parsed.timestamp()
+            except (ValueError,TypeError,OverflowError,OSError):
+                continue
+            if not start<=when<=end:continue
+        reported_unit=attrs.get('unit_of_measurement') if isinstance(attrs,dict) else None
+        value=None
+        if type(raw) in (str,int,float) and reported_unit==unit:
+            try:
+                reading=float(raw)
+                if isfinite(reading) and abs(reading)<1e9:value=reading
+            except (TypeError,ValueError,OverflowError):
+                pass
+        result[when]=value if when not in result or result[when]==value else None
+    return [[timestamp,value] for timestamp,value in sorted(result.items())]
 
 
 def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
@@ -38,6 +74,46 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
     # Revalidate membership against native inventory only after a pulse. A disconnected
     # or unverified stream is not a new reading and never emits a route.
     gate = asyncio.Semaphore(2)
+    history_gate=asyncio.Semaphore(2)
+
+    def history_binding(data,zone_key,member_key):
+        zone=next((row for row in data.get('zones',()) if row.get('key')==zone_key),None)
+        matches=[row for device in (zone or {}).get('devices',()) for row in device.get('entities',())
+                 if row.get('key')==member_key]
+        if len(matches)!=1:return None
+        row=matches[0];reading=row.get('reading') or {}
+        entity=row.get('entity_id');kind=row.get('device_class') or reading.get('device_class');unit=reading.get('unit')
+        if (not isinstance(entity,str) or not entity.startswith('sensor.') or not isinstance(unit,str)
+                or unit not in HISTORY_UNITS.get(kind,())):return None
+        return entity,unit
+
+    async def sensor_history(request):
+        from .app import SERVICE_KEY
+        from .ha.client import HomeAssistantError
+        query=request.query
+        if (request.headers.get('X-PilotSuite-Brain')!='1'
+                or request.headers.get('Sec-Fetch-Site') not in (None,'same-origin')):
+            raise web.HTTPForbidden(headers=NO_STORE)
+        if len(query)!=2 or set(query)!={'zone','member'} or not all(re.fullmatch(r'[0-9a-f]{64}',v) for v in query.values()):
+            raise web.HTTPBadRequest(headers=NO_STORE)
+        if history_gate.locked():raise web.HTTPTooManyRequests(headers=NO_STORE)
+        result=lambda status,**extra:web.json_response({'status':status,**extra},headers=NO_STORE)
+        async with history_gate:
+            try:
+                async with asyncio.timeout(25):
+                    status,data=await read_inventory(request)
+                    binding=history_binding(data,query['zone'],query['member']) if status=='current' else None
+                    if not binding:return result('unavailable')
+                    entity,unit=binding
+                    end=datetime.now(UTC).timestamp();start=end-86400
+                    history=await request.app[SERVICE_KEY].client.history([entity],start,end)
+                    status,data=await read_inventory(request)
+                    if status!='current' or history_binding(data,query['zone'],query['member'])!=binding:
+                        return result('unavailable')
+                    points=numeric_history(history['records'].get(entity),entity,unit,start,end)
+                    return result('current',points=points,unit=unit,start=start,end=end) if points else result('unavailable')
+            except (HomeAssistantError,TimeoutError,KeyError,ValueError,TypeError):
+                return result('unavailable')
 
     def admitted(data, zone_key):
         zone = next((z for z in data.get('zones', ()) if z['key'] == zone_key), None)
@@ -159,6 +235,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
     app.router.add_get('/brain', page, allow_head=False)
     app.router.add_get('/api/v1/brain/reviewed-playback', reviewed_playback, allow_head=False)
     app.router.add_get('/api/v1/brain/live-signals', live_signals, allow_head=False)
+    app.router.add_get('/api/v1/brain/sensor-history', sensor_history, allow_head=False)
     app.router.add_get('/api/v1/brain/decision-demo', decision_demo, allow_head=False)
     app.router.add_get('/api/v1/brain/galaxy', inventory, allow_head=False)
     assets = ('brain-galaxy.js',) if shared_assets else ('brain-galaxy.js', 'chat.css', 'brain-scene.js')

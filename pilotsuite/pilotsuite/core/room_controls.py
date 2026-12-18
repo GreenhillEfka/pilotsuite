@@ -49,7 +49,7 @@ def annotate(data, snapshot):
             elif snapshot.get('zone_panel') is not True:
                 entry['review_reason']='Native PilotSuite-Bedienung in HA nicht verfügbar'
             elif ((kind=='input_boolean' or source.get('platform')=='group')
-                    and snapshot.get('zone_panel_protocol') != 2):
+                    and snapshot.get('zone_panel_protocol') not in (2,3)):
                 entry['review_reason']='Native Bedienkomponente für diese Aktion noch nicht kompatibel'
             else:
                 entry['native_review']=True

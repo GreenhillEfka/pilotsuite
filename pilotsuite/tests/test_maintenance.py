@@ -10,6 +10,32 @@ from pilotsuite import VERSION
 from pilotsuite.app import create_app,SERVICE_KEY
 from pilotsuite.core.settings import Settings
 from pilotsuite.core.maintenance import APP_SLUG,update_view,release_history
+from pilotsuite.styx_assist_api import assist_setup_summary
+
+
+class AssistSetupTests(unittest.TestCase):
+    def test_defaults_are_non_operational_and_preserve_missing_hermes(self):
+        summary = assist_setup_summary({})
+        self.assertEqual('ollama_local', summary['profile'])
+        self.assertFalse(summary['hermes_endpoint_valid'])
+        self.assertFalse(summary['hermes_key_present'])
+        self.assertFalse(summary['assist_bridge_key_present'])
+
+    def test_report_contains_no_endpoint_or_keys_and_rejects_reuse(self):
+        endpoint = 'https://192.168.0.140:4555'
+        secret = 'a' * 43
+        options = dict(styx_assist_provider='hermes_inference', styx_assist_hermes_url=endpoint,
+                       styx_assist_hermes_key=secret, styx_assist_key=secret)
+        summary = assist_setup_summary(options)
+        self.assertTrue(summary['hermes_endpoint_valid'])
+        self.assertTrue(summary['hermes_key_present'])
+        self.assertFalse(summary['hermes_key_distinct'])
+        self.assertNotIn(endpoint, repr(summary))
+        self.assertNotIn(secret, repr(summary))
+        options['styx_assist_hermes_key'] = 'b' * 43
+        self.assertTrue(assist_setup_summary(options)['hermes_key_distinct'])
+        options['styx_assist_hermes_url'] = 'http://192.168.0.140:4555'
+        self.assertFalse(assist_setup_summary(options)['hermes_endpoint_valid'])
 
 
 class UpdateViewTests(unittest.TestCase):

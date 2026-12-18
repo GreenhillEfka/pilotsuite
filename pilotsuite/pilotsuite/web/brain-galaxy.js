@@ -41,6 +41,7 @@
     demo.classList.toggle('has-sensor', neuron);
     demo.classList.toggle('has-trace', synapse);
     demo.classList.toggle('has-device', output);
+    demoScene?.attestReplayPath?.(synapse);
     const labels = {neuron:'Sensorimpuls (S)', synapse:'Regelzweig (R)', output_report:'Gerätemeldung (G)'};
     demoEvidence.replaceChildren(...events.map(row => {
       const item = document.createElement('li');
@@ -96,6 +97,10 @@
   function evidenceLane(container, proof) {
     const known = {neuron:proof.neuron,synapse:proof.synapse,output_report:proof.output};
     container.classList.add('brain-evidence-lane');
+    container.setAttribute?.('data-route', proof.synapse ? 'attested' : 'unconfirmed');
+    container.setAttribute?.('aria-label', proof.synapse
+      ? 'Belegter Ablauf vom Sensor zum Regelzweig. Gerätemeldung separat.'
+      : 'Einzelbelege ohne nachgewiesenen Regelpfad.');
     container.replaceChildren(...Object.entries(evidenceLabels).map(([kind,label]) => {
       const row = element('li','');
       row.dataset.kind = kind;
@@ -105,6 +110,16 @@
       if (recorded && known[kind]) row.append(element('p',recorded.description));
       return row;
     }));
+  }
+
+  function paintLiveRoute(host, scene, proof) {
+    // Never present a structural link, raw pulse or device report as a live edge.
+    const attested = proof?.neuron === true && proof?.synapse === true;
+    host.hidden = !attested;
+    host.classList.toggle('has-sensor', attested);
+    host.classList.toggle('has-trace', attested);
+    host.classList.toggle('has-device', attested && proof.output === true);
+    scene?.attestReplayPath?.(attested);
   }
 
   function reviewedPlayback(zone) {
@@ -120,12 +135,13 @@
     const explain = element('a','In Styx erklären');
     explain.target = 'pilot-brain-styx'; explain.hidden = true;
     panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows, explain);
-    let shown, step = 0;
+    let shown, reviewedScene, step = 0;
     function frame() {
       const room = brainDecisionEvidence(shown, step);
       stage.classList.toggle('has-sensor',room.neuron);
       stage.classList.toggle('has-trace',room.synapse);
       stage.classList.toggle('has-device',room.output);
+      reviewedScene?.attestReplayPath?.(room.synapse);
       evidenceLane(graphRows, room);
       next.textContent = step >= shown.events.length ? 'Aufzeichnung wiederholen' : 'Nächster Beleg';
       report.textContent = room.synapse
@@ -143,7 +159,7 @@
       report.textContent = 'Geprüfte Belege werden geladen …';
       graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true; explain.hidden = true;
       for (const name of ['has-sensor','has-trace','has-device']) stage.classList.toggle(name,false);
-      shown = null;
+      shown = null; reviewedScene = null;
       try {
         const response = await fetch('api/v1/brain/reviewed-playback?'+query,
           {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(27_000)});
@@ -172,7 +188,7 @@
           if (template?.content) {
             stage.append(template.content.cloneNode(true));
             const lens = $('reviewed-brain-view');
-            try { new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}).setReplay(true); }
+            try { reviewedScene = new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}); reviewedScene.setReplay(true); }
             catch {if (lens) lens.hidden = true;}
           }
           next.hidden = shown.events.length <= 1;
@@ -230,6 +246,8 @@
   }
 
   function draw(items, scope, kind, key) {
+    const hint=$('brain-sensor-hint');
+    if(hint){hint.hidden=true;hint.textContent='';}
     scopeLabel.textContent = scope?.name || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
     markers.replaceChildren(...items.map(item => {
@@ -249,13 +267,21 @@
       btn.type = 'button';
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
+      if(item.nodeType?.style==='input'&&hint){
+        const info=sensorHint(item);
+        const show=()=>{hint.textContent=info;hint.hidden=false;btn.setAttribute('aria-describedby','brain-sensor-hint');};
+        const hide=()=>{btn.removeAttribute('aria-describedby');hint.hidden=true;hint.textContent='';};
+        btn.addEventListener('focus',show);btn.addEventListener('blur',hide);
+        btn.addEventListener('pointerenter',show);btn.addEventListener('pointerleave',()=>{if(document.activeElement!==btn)hide();});
+        btn.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});
+      }
       const href = route(item.path);
       btn.setAttribute('data-brain-key', item.key);
       markerRoutes.set(btn, href);
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
     }));
-    scene?.setScope(scope?.letter, key !== mapKey);
+    scene?.setScope(scope?.letter, key !== mapKey, scope?.structure !== false);
     mapKey = key;
   }
 
@@ -295,7 +321,80 @@
   }
 
   let cancelRuleRead;
+  function zoneRuleTriggers(value,zone,rule) {
+    if(value?.status!=='current'||value.execution_proven!==false||value.rule!==rule||value.zone!==zone||!Array.isArray(value.steps))return null;
+    const labels={time:'Uhrzeit',time_pattern:'Zeitmuster',sun:'Sonnenstand',event:'Ereignis',
+      state:'Zustandswechsel',numeric_state:'Messwert',device:'Geräteereignis'};
+    return value.steps.filter(step=>step?.section==='trigger').slice(0,32)
+      .map(step=>Object.hasOwn(labels,step.kind)?labels[step.kind]:'Nicht aufgelöster Auslöser');
+  }
   const states = {on:'Ein', off:'Aus', unknown:'Unbekannt', unavailable:'Nicht verfügbar', playing:'Wiedergabe', paused:'Pausiert'};
+  function sensorHint(member) {
+    const row=member.reading??{};
+    const state=typeof row.state==='string'&&row.state?row.state:'unknown';
+    const value=Object.hasOwn(states,state)?states[state]:[state,row.unit].filter(Boolean).join(' ');
+    const reported=Number.isFinite(readTime(member.last_reported))?
+      'HA-Meldung: '+new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'}).format(new Date(member.last_reported)):
+      'Keine bestätigte Meldezeit';
+    return [member.label??member.name,value,reported,'Kein Nachweis einer Regelauslösung'].join(' · ');
+  }
+  function historySegments(points,start,end,min,max) {
+    const segments=[];
+    let active=[];
+    for(const [stamp,value] of points){
+      if(!Number.isFinite(value)||!Number.isFinite(stamp)||stamp<start||stamp>end){
+        if(active.length)segments.push(active);
+        active=[];continue;
+      }
+      active.push([12+(stamp-start)/(end-start)*296,108-(value-min)/(max-min)*96]);
+    }
+    if(active.length)segments.push(active);
+    return segments;
+  }
+  function historyCard(entity,zone) {
+    const section=element('section',''),label=element('h4','Verlauf'),message=element('p','');
+    const supported={temperature:['°C','°F'],humidity:['%'],illuminance:['lx','lux']};
+    const unit=entity.reading?.unit, kind=entity.device_class??entity.reading?.device_class;
+    section.append(label,message);message.setAttribute('role','status');
+    if(!entity.entity_id.startsWith('sensor.')||!supported[kind]?.includes(unit)){
+      message.textContent='Hier ist kein numerischer Verlauf verfügbar.';return section;
+    }
+    const open=element('button','Letzte 24 Stunden anzeigen');open.type='button';section.append(open);
+    open.addEventListener('click',async()=>{
+      if(open.disabled)return;
+      open.disabled=true;message.textContent='Aufgezeichnete Messwerte werden gelesen …';
+      section.querySelector('figure')?.remove();
+      try{
+        const q=new URLSearchParams({zone:zone.key,member:entity.key});
+        const response=await fetch('api/v1/brain/sensor-history?'+q,{cache:'no-store',redirect:'error',
+          headers:{'X-PilotSuite-Brain':'1'},signal:AbortSignal.timeout(28000)});
+        if(!response.ok)throw Error();
+        const d=await response.json();
+        if(!section.isConnected)return;
+        if(d.status!=='current'||d.unit!==unit||!Number.isFinite(d.start)||!Number.isFinite(d.end)||d.end<=d.start||
+           !Array.isArray(d.points)||d.points.length>4000||d.points.some(row=>!Array.isArray(row)||row.length!==2))throw Error();
+        const values=d.points.map(row=>row[1]).filter(Number.isFinite);
+        if(!values.length)throw Error();
+        const min=Math.min(...values),max=Math.max(...values),padding=max===min ? 0.5 : 0;
+        const fig=element('figure',''),caption=element('figcaption',
+          `${entity.name} · letzte 24 Stunden · ${values.length} Messpunkte · ${min}–${max} ${unit}`);
+        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+        svg.setAttribute('viewBox','0 0 320 120');svg.setAttribute('role','img');
+        svg.setAttribute('aria-label',caption.textContent);svg.setAttribute('class','brain-history-chart');
+        for(const points of historySegments(d.points,d.start,d.end,min-padding,max+padding)){
+          const mark=document.createElementNS(ns,points.length===1?'circle':'polyline');
+          if(points.length===1){mark.setAttribute('cx',points[0][0]);mark.setAttribute('cy',points[0][1]);mark.setAttribute('r','2.5');mark.setAttribute('fill','currentColor');}
+          else{mark.setAttribute('points',points.map(point=>point.join(',')).join(' '));mark.setAttribute('fill','none');mark.setAttribute('stroke','currentColor');mark.setAttribute('stroke-width','2');}
+          svg.append(mark);
+        }
+        const format=new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'});
+        const time=element('p',format.format(new Date(d.start*1000))+' bis '+format.format(new Date(d.end*1000)));
+        fig.append(svg,caption,time);section.append(fig);message.textContent='Home Assistant Recorder · Lücken werden nicht verbunden.';
+      }catch{if(section.isConnected)message.textContent='Kein bestätigter Verlauf für diesen Sensor verfügbar.';}
+      finally{if(section.isConnected)open.disabled=false;}
+    });
+    return section;
+  }
   function entityCard(entity, device, zone) {
     const card = element('section', '');
     const heading = element('h3', entity.name);
@@ -320,7 +419,7 @@
     card.append(element('p', nodeType(entity).heading));
     if (nodeType(entity).style === 'output') card.append(element('p','Gerätezustand, kein Nachweis einer Regelwirkung.'));
     if (readback.has(entity.key)) card.append(element('p','Zustandswechsel zwischen zwei frischen Leseständen; Ursache nicht belegt.'));
-    card.append(element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
+    card.append(historyCard(entity,zone),
       element('h4','Verbindungen'), element('p','Direkte Zonenzuordnung · HA-Entitätsregistry'));
     if (device.confirmed_device) card.append(element('p','Gerätezuordnung · HA-Entitäts- und Geräteregistry'));
     for (const edge of entity.groups || []) {
@@ -426,7 +525,7 @@
     fallbackList = zonesNav;
     if (!data || data.source_status !== 'current') { draw([], null, '', ''); return; }
     if (!root) {
-      const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zur Galaxie');
+      const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zu allen Zonen');
       back.href = route(zone && (device || keys.length > 1) ? [zone.key] : []);
       up.append(back);
       if (entity && device.confirmed_device) {
@@ -443,7 +542,14 @@
         const deviceName = parent.confirmed_device && name !== 'Unbenanntes HA-Gerät' ? name : '';
         return parent.entities.map(member => ({...member, deviceName, path:[zone.key,parent.key,member.key]}));
       });
-      if (!device) labelZoneMembers(members);
+      if (!device) {
+        const seen = new Set();
+        for (let i=0; i<members.length;) {
+          if (seen.has(members[i].key)) members.splice(i,1);
+          else seen.add(members[i++].key);
+        }
+        labelZoneMembers(members);
+      }
       for (const member of members) member.nodeType = nodeType(member);
       const groups = new Map();
       for (const member of members) {
@@ -460,7 +566,7 @@
         links(zonesNav, rows, []);
       }
     } else {
-      draw(zones.map(item => ({...item,path:[item.key]})), {name:'PilotSuite · Habituszonen',letter:'P'}, 'Region', route([]));
+      draw(zones.map(item => ({...item,path:[item.key]})), {name:'Alle Habitus-Zonen',letter:'P',structure:false}, 'Region', route([]));
       links(zonesNav, zones, []);
     }
     let target;
@@ -489,7 +595,27 @@
         const list = element('ul','');
         for (const row of nativeRules) {
           const notes = [row.disabled ? 'deaktiviert' : '', row.status === 'unresolved' ? 'Zuordnung offen' : ''].filter(Boolean);
-          list.append(element('li',[row.entity_id, ...notes].join(' · ')));
+          const item=element('li',[row.entity_id,...notes].join(' · '));
+          if(row.status==='confirmed'&&!row.disabled&&row.entity_id.startsWith('automation.')){
+            const button=element('button','Auslöser lesen'),message=element('p','');
+            button.type='button';message.setAttribute('role','status');
+            button.addEventListener('click',async()=>{
+              if(button.disabled)return;
+              button.disabled=true;message.textContent='Gespeicherte Auslöser werden gelesen …';
+              try{
+                const query=new URLSearchParams({zone:zone.anchor,rule:row.entity_id});
+                const response=await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
+                if(!response.ok)throw Error();
+                const kinds=zoneRuleTriggers(await response.json(),zone.anchor,row.entity_id);
+                if(!kinds)throw Error();
+                if(item.isConnected)message.textContent=kinds.length?
+                  'Gespeicherte Struktur · kein Ablaufbeleg: '+kinds.join(' · '):'Kein bestätigter Auslöser in der Definition.';
+              }catch{if(item.isConnected)message.textContent='Regelstruktur nicht bestätigt.';}
+              finally{button.disabled=false;}
+            });
+            item.append(button,message);
+          }
+          list.append(item);
         }
         detail.append(list);
       }
@@ -588,12 +714,44 @@
   const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
   let liveRequest;
   const liveEvidence = $('brain-live-evidence');
+  const liveRoute = $('brain-live-route');
+  const liveExplain = $('brain-live-explain');
+  function showLiveExplanation(link,zone,selection,proof) {
+    if(!link?.setAttribute)return;
+    const available=proof?.neuron===true&&proof?.synapse===true&&keyPattern.test(zone??'')&&keyPattern.test(selection??'');
+    link.hidden=!available;
+    if(available)link.setAttribute('href','chat#native-record/'+zone+'/'+selection);
+    else link.removeAttribute?.('href');
+  }
+  let liveScene, liveRouteUnavailable = false;
+  function showLiveRoute(proof) {
+    if (!liveRoute?.classList || liveRouteUnavailable) return;
+    if (proof?.synapse && !liveScene) {
+      const template = $('brain-reviewed-camera');
+      if (!template?.content) return;
+      const copy = template.content.cloneNode(true);
+      for (const node of copy.querySelectorAll('[id],[aria-describedby]')) {
+        const description = node.getAttribute('aria-describedby');
+        if (node.id) node.id = node.id.replace(/^reviewed-/, 'live-');
+        if (description) node.setAttribute('aria-describedby', description.replace(/^reviewed-/, 'live-'));
+      }
+      liveRoute.append(copy);
+      const unavailable = () => { liveRouteUnavailable = true; liveRoute.hidden = true; };
+      try {
+        liveScene = new BrainScene($('live-brain-view'), $('live-brain-map-regions'), unavailable);
+        liveScene.setReplay(true);
+      } catch { unavailable(); }
+    }
+    if (!liveRouteUnavailable) paintLiveRoute(liveRoute, liveScene, proof);
+  }
   const stopLive = () => {
     liveRequest?.abort();
     liveRequest = null;
     liveButton?.setAttribute('aria-pressed','false');
     if (liveStatus) liveStatus.textContent = '';
     liveEvidence?.replaceChildren();
+    showLiveRoute(null);
+    showLiveExplanation(liveExplain);
     for (const marker of markers.querySelectorAll?.('[data-live-input],[data-live-output]') ?? []) {
       scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false,marker.hasAttribute('data-live-output'));
       marker.removeAttribute('data-live-input');
@@ -623,6 +781,10 @@
         if (!response.ok) throw Error();
         const result = await response.json();
         if (request.signal.aborted) return;
+        if (result.status !== 'waiting') {
+          showLiveRoute(null);
+          showLiveExplanation(liveExplain);
+        }
         if (result.status === 'pulse' && keyPattern.test(result.key)) {
           const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
           if (marker) {
@@ -666,6 +828,8 @@
           const graph = receipt.status === 'current' && receipt.graph?.mode === 'recording' ? receipt.graph : null;
           const proof = graph && brainDecisionEvidence(graph);
           if (proof?.synapse) {
+            showLiveRoute(proof);
+            showLiveExplanation(liveExplain,key,seen,proof);
             liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
             if (liveEvidence) {
               evidenceLane(liveEvidence, proof);

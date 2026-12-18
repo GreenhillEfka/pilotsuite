@@ -49,7 +49,7 @@
  inventoryButton.setAttribute('aria-controls',inventoryPanel.id);
  const inventoryStatus=E('p');inventoryStatus.setAttribute('role','status');
  const inventoryBody=E('div');inventoryPanel.append(E('h3',productEvidence?'In Home Assistant erkannte Habituszonen':'Hirnkarte · Habitus-Bestand'),inventoryStatus,inventoryBody,renderHabitusGuidance());
- let inventoryPending=false,inventoryRequested=false,ruleRead=null;
+ let inventoryPending=false,inventoryRequested=false,inventoryDetailOpen=false,ruleRead=null;
  function placeNativeModules(parent,surface,modules){
   const slots=modules.filter(([,node])=>node).map(([role,node,kind='content'])=>({role,node,kind}));
   const planner=window.PilotSuiteNativeHabitusLayout;
@@ -75,6 +75,8 @@
   ruleRead=null;
   inventoryRequested=true;inventoryPending=true;inventoryButton.setAttribute('aria-disabled','true');inventoryPanel.hidden=false;
   const lastRoom=inventoryBody.querySelector('.ps-rooms')?.dataset.chosen;
+  const previousDetails=inventoryBody.querySelector('[data-ps-inventory-secondary]');
+  if(previousDetails)inventoryDetailOpen=previousDetails.open;
   inventoryBody.replaceChildren();inventoryStatus.textContent='Habitus-Bestand wird gelesen …';
   const requested=new URLSearchParams(location.search),anchor=requested.get('habitus_zone');
   const single=productEvidence&&requested.get('habitus_view')==='zone';
@@ -94,7 +96,8 @@
    if(snapshot)inventoryBody.append(E('p',`Labor-Snapshot · pseudonymisierte HA-Struktur · gelesen: ${formatTime(data.observed_at)}. Kein Live-Zugriff auf den Haushalt.`, 'ps-warning'),
     E('p','Stichzeitpunkt statt Live-Bestand. Die Projektion erfasst Anker und ausgewähltes Registry-Inventar; fehlende Objekte sind kein Beleg für deren Abwesenheit. Keine gespeicherten Rollen, Beobachtungen oder historischen Läufe.', 'ps-muted'));
    const nativeReadings=data.native_readings===true;
-   if(productEvidence&&nativeReadings&&!single&&window.PilotSuiteRooms)inventoryBody.append(window.PilotSuiteRooms.render(data,habitusLink,lastRoom));
+   const rooms=productEvidence&&nativeReadings&&!single&&window.PilotSuiteRooms;
+   if(rooms)inventoryBody.append(rooms.render(data,habitusLink,lastRoom));
    if(nativeReadings){const usable=data.items.filter(row=>row.covered_area_ids?.length).length;
     inventoryBody.append(E('p',`${usable} nativ zugeordnet · ${data.total-usable} nicht eindeutig bestätigt.`, 'ps-muted'));}
    if(!nativeReadings)inventoryBody.append(E('p',`${data.counts.bound} gebunden · ${data.counts.open} offen · ${data.counts.ambiguous} mehrdeutig · ${data.counts.unreadable} nicht prüfbar.`));
@@ -106,24 +109,32 @@
     :renderNativeInventory(data.native_objects,data.items,snapshot);
    if(data.native_objects_status==='limit_exceeded')inventoryBody.append(E('p','Automationen, Szenen und Skripte: Bestand zu groß für diese Ansicht.','ps-warning'));
    const groups=new Map(), attentionTargets=new Map();
-   if(productEvidence&&nativeReadings&&!single)inventoryBody.append(E('h4','Statusliste · Alle Zonen'));
+   const secondary=rooms?E('details'):null;
+   if(secondary){
+    secondary.dataset.psInventorySecondary='true';
+    secondary.append(E('summary','Bestand und Diagnose'));
+    secondary.open=Boolean(anchor)||inventoryDetailOpen;
+    inventoryBody.append(secondary);
+   }
+   const statusHost=secondary||inventoryBody;
+   if(productEvidence&&nativeReadings&&!single)statusHost.append(E('h4','Statusliste · Alle Zonen'));
    for(const row of data.items){if(single&&row.anchor_id!==anchor)continue;const key=row.floor_id||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
    for(const [floor,rows] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
     const group=E('section','','ps-habitus-floor'),nodes=E('div','',productEvidence&&nativeReadings?'ps-habitus-nodes ps-habitus-status-list':'ps-habitus-nodes');
     group.append(E('h4',floor?`Etage ${floor}`:'Etage nicht zugeordnet'),nodes);
     for(const row of rows){
      const entities=new Map();
-     const branch=renderHabitusBranch(row,native.byZone.get(row.anchor_id)||[],nativeReadings,data,entities,!single);
+     const branch=renderHabitusBranch(row,native.byZone.get(row.anchor_id)||[],nativeReadings,data,entities,!single&&!rooms);
      attentionTargets.set(row.anchor_id,attentionTargets.has(row.anchor_id)?null:{row,branch,entities});
      nodes.append(branch);
     }
-    if(!single)inventoryBody.append(group);
+    if(!single)statusHost.append(group);
    }
    if(productEvidence&&nativeReadings&&!single){
     const attention=renderHabitusAttention(data.attention,attentionTargets);
     if(attention)inventoryBody.append(attention);
    }
-   if(!single&&data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
+   if(!single&&data.native_objects_status!=='limit_exceeded')statusHost.append(native.panel);
    if(productEvidence&&nativeReadings&&anchor){
     const target=attentionTargets.get(anchor),entity=requested.get('habitus_entity');
     const detail=entity&&target?.entities.get(entity)?.detail;
@@ -134,7 +145,10 @@
       const attention=renderHabitusAttention(data.attention,attentionTargets,{anchor});
       if(attention)inventoryBody.append(attention);
       inventoryBody.append(target.branch);
-      if(data.native_objects_status!=='limit_exceeded')inventoryBody.append(native.panel);
+      if(data.native_objects_status!=='limit_exceeded'){
+       native.panel.firstElementChild.textContent=`Rohbestand · ${native.panel.firstElementChild.textContent}`;
+       inventoryBody.append(native.panel);
+      }
      }
      target.branch.open=true;
      if(detail)detail.open=true;
@@ -165,7 +179,11 @@
    const item=E('li');
    if(node){
     if(!jumps.has(node))jumps.set(node,graphDestination(node,'Zurück zum Hinweis',{atEnd:node===zone.branch}));
-    const link=B(text,()=>{zone.branch.open=true;jumps.get(node)(link);});item.append(link);
+    const link=B(text,()=>{
+     const secondary=zone.branch.closest('[data-ps-inventory-secondary]');
+     if(secondary)secondary.open=true;
+     zone.branch.open=true;jumps.get(node)(link);
+    });item.append(link);
    }else item.append(E('span',text));
    list.append(item);
   }

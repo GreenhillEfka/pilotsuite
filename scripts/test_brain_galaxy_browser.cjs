@@ -43,8 +43,10 @@ async function main() {
         await page.goto(base);
         const loaded = page.waitForResponse(r => r.url() === base+'api/v1/brain/galaxy');
         loaded.catch(() => {}); // On RED the missing entry may close the page first.
-        await link('3D Brain').press('Enter');
-        await heading('Galaxie PilotSuite').waitFor();
+        await heading('Logikvisualisierung').waitFor();
+        assert.equal(await link('3D-Brain öffnen').count(),1);
+        await link('3D-Brain öffnen').press('Enter');
+        await heading('Logikvisualisierung').waitFor();
         const inventory = await loaded;
         assert.equal(inventory.status(),200);
         assert.equal(inventory.headers()['cache-control'],'no-store');
@@ -65,7 +67,7 @@ async function main() {
           await page.goBack();
         }
         assert.equal(await map.getByRole('button').count(),15, 'all admitted anchors are reachable without paging');
-        assert.equal(await page.locator('.brain-structure').count(),15);
+        assert.equal(await page.locator('.brain-structure').count(),0, 'overview does not draw connections between zones');
         assert.equal(await page.locator('.brain-objects text').textContent(),'P');
         await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
         await heading('Laborzone 13').waitFor();
@@ -79,6 +81,12 @@ async function main() {
         const marker = label => map.getByRole('button',{name:`Entität ${label}`,exact:true});
         const choice = label => list.getByRole('link',{name:label,exact:true});
         await marker('Laborsensor 13').waitFor();
+        await marker('Laborsensor 13').focus();
+        const sensorHint=page.getByRole('tooltip');
+        await sensorHint.waitFor();
+        assert.match(await sensorHint.innerText(),/Laborsensor 13 · 13 lx · .*Kein Nachweis einer Regelauslösung/);
+        await page.keyboard.press('Escape');
+        await page.locator('#brain-sensor-hint').waitFor({state:'hidden'});
         assert.equal(await marker('Laborsensor 13').textContent(),'Laborsensor 13');
         assert.equal(await choice('Laborsensor 13').textContent(),'Laborsensor 13');
         if (screen === 'mobile') {
@@ -140,8 +148,8 @@ async function main() {
           await page.keyboard.press('Enter');
           await checkTarget();
         }
-        await link('Zur Galaxie').press('Enter');
-        await text('PilotSuite · Habituszonen').waitFor();
+        await link('Zu allen Zonen').press('Enter');
+        await text('Alle Habitus-Zonen').waitFor();
         await activate(map.getByRole('button',{name:'Region Laborbüro',exact:true}));
         await heading('Laborbüro').waitFor();
         assert.equal(await map.getByRole('button',{name:'Region Laborbüro',exact:true}).count(),0,
@@ -168,7 +176,10 @@ async function main() {
         await deviceDetail.getByText('Bestätigte Entitäten dieses Geräts in der Zone',{exact:true}).waitFor();
         assert.equal(await deviceDetail.getByRole('link',{name:'Nur im Bereich',exact:true}).count(),0);
         assert.equal(await deviceDetail.getByRole('link',{name:'Deaktivierte Leuchte',exact:true}).count(),0);
-        await deviceDetail.getByRole('link',{name:'Laborhelligkeit',exact:true}).press('Enter');
+        const sensorFromDevice=deviceDetail.getByRole('link',{name:'Laborhelligkeit',exact:true});
+        const sensorURL=new URL(await sensorFromDevice.getAttribute('href'),page.url()).href;
+        await activate(sensorFromDevice);
+        await page.waitForURL(sensorURL);
         await heading('Laborhelligkeit').waitFor();
         await link('Zum Gerät').press('Enter');
         await deviceDetail.getByRole('heading',{name:'Laborgerät',exact:true}).waitFor();
@@ -189,10 +200,25 @@ async function main() {
         await memberOf.waitFor();
         assert.equal(await memberOf.count(),1);
         assert.equal(await text('sensor.foreign_private').count(),0);
-        await text('Kein autorisierter Entitätsverlauf verbunden.').waitFor();
+        assert.equal(await heading('Laborhelligkeit').evaluate(e=>e===document.activeElement),true);
+        const historyButton=page.getByRole('button',{name:'Letzte 24 Stunden anzeigen'});
+        await historyButton.waitFor();
+        const lux=zones.find(z=>z.name==='Laborbüro').devices.flatMap(d=>d.entities).find(e=>e.name==='Laborhelligkeit');
+        await page.route('**/api/v1/brain/sensor-history?**',async req=>{
+          const query=new URL(req.request().url()).searchParams;
+          assert.equal(query.get('zone'),zones.find(z=>z.name==='Laborbüro').key);
+          assert.equal(query.get('member'),lux.key);
+          assert.equal(req.request().headers()['x-pilotsuite-brain'],'1');
+          await req.fulfill({json:{status:'current',start:100,end:86500,unit:'lx',points:[[100,20],[140,25],[160,null],[180,22]]}});
+        });
+        await historyButton.click();
+        const chart=page.locator('svg.brain-history-chart');
+        await chart.waitFor();
+        assert.equal(await chart.locator('polyline').count(),1);
+        assert.equal(await chart.locator('circle').count(),1);
+        await text('Home Assistant Recorder · Lücken werden nicht verbunden.').waitFor();
         assert.equal(reads.length,1);
         const bookmark = page.url();
-        assert.equal(await heading('Laborhelligkeit').evaluate(e=>e===document.activeElement),true);
         const ruleRead = page.waitForResponse(r=>r.url().includes('/api/v1/habitus-rule-graph?'));
         await page.getByRole('button',{name:'Regelbezug prüfen',exact:true}).press('Enter');
         const scoped = await ruleRead;
@@ -243,11 +269,19 @@ async function main() {
           await replay.getByRole('status').filter({hasText:phase}).waitFor();
           assert.match(await replay.getAttribute('class'),new RegExp(expectedClass));
           assert.doesNotMatch(await replay.getAttribute('class'),forbidden);
+          const edge = replay.locator('.brain-edge');
+          if (phase === 'Sensorimpuls (S)') {
+            assert.equal(await edge.count(),0,'sensor alone cannot draw a path');
+          } else {
+            assert.equal(await edge.count(),1,'only a single sensor-to-rule path is shown');
+            assert.match(await edge.getAttribute('d'),/^M.+L.+M.+L.+L/,'proved path has a direction arrow');
+          }
           if (phase !== 'Gerätemeldung (G)') await activate(replay.getByRole('button',{name:'Nächster Beleg'}));
         }
         assert.equal(await replay.locator('.brain-edge').count(),1,'device has no causal edge');
         await activate(replay.getByRole('button',{name:'Beispiel wiederholen'}));
         assert.doesNotMatch(await replay.getAttribute('class'),/has-trace|has-device/);
+        assert.equal(await replay.locator('.brain-edge').count(),0,'reset removes the proved path');
         assert.equal(await replay.getByRole('listitem').count(),1);
         assert.equal((await page.request.get(base+'api/v1/brain/decision-demo?mode=live')).status(),400);
         assert.equal(await page.getByRole('link',{name:'Styx öffnen',exact:true}).getAttribute('href'),'styx');

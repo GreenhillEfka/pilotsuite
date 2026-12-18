@@ -598,6 +598,7 @@ function showEvidence(result) {
     return item;
   }));
   scene?.setReplay(active);
+  scene?.attestReplayPath?.(view?.synapse === true);
 }
 function changeTime(draft = '') {
   replay = time.value === '' ? null : times[Number(time.value)] || null;

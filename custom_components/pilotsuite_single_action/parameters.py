@@ -2,10 +2,15 @@
 import re
 from homeassistant.components import automation, input_number, timer, light
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.auth.permissions.const import POLICY_READ
+from .lux_proof import declared_bound, grid
+from .percent_proof import ROLE as PERCENT_ROLE, consumer_proof, grid as percent_grid
 
 DIM = 'set_brightness'
 MINUTES = 'set_minutes'
+LUX = 'set_lux'
+PERCENT = 'set_percent'
 
 
 def whole(value):
@@ -36,6 +41,12 @@ def limits(state):
     return [lo,hi,step]
 
 
+def native_component(hass, domain):
+    # Input Number and Timer both use Core's registered EntityComponent. They
+    # do not publish their own DATA_INPUT_NUMBER/DATA_TIMER keys in Core.
+    return hass.data.get(DATA_INSTANCES,{}).get(domain)
+
+
 def minutes_source(hass, tag, anchor, helper):
     # Only the loaded, unambiguous three-trigger form. No discovery by name.
     reg=er.async_get(hass)
@@ -48,9 +59,9 @@ def minutes_source(hass, tag, anchor, helper):
             return [eid,row.id,row.platform,row.unique_id,row.area_id]
         return None
     source=hass.data.get(automation.DATA_COMPONENT)
-    numbers=hass.data.get(input_number.DATA_INPUT_NUMBER)
-    clocks=hass.data.get(timer.DATA_TIMER)
-    if not source or not clocks or not numbers or not numbers.component.get_entity(helper):return None
+    numbers=native_component(hass,input_number.DOMAIN)
+    clocks=native_component(hass,timer.DOMAIN)
+    if not source or not clocks or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber):return None
     rows=[row for row in reg.entities.values() if row.domain=='automation' and tag in row.labels]
     matches=[]
     for row in rows:
@@ -67,7 +78,7 @@ def minutes_source(hass, tag, anchor, helper):
         away,pulse,done=doc['triggers']
         motion=pulse['entity_id'];clock=done['event_data']['entity_id']
         if (not motion.startswith('binary_sensor.') or motion==anchor or not clock.startswith('timer.')
-                or not clocks.component.get_entity(clock) or not reg.async_get(clock) or reg.async_get(clock).platform!='timer'):return None
+                or not isinstance(clocks.get_entity(clock),timer.Timer) or not reg.async_get(clock) or reg.async_get(clock).platform!='timer'):return None
         ids=[t['id'] for t in (away,pulse,done)]
         if len(set(ids))!=3 or not all(isinstance(i,str) and i for i in ids):return None
         if (away!=dict(trigger='state',entity_id=anchor,to='off',id=ids[0]) or
@@ -91,12 +102,116 @@ def minutes_source(hass, tag, anchor, helper):
 
 
 def allowed_source(hass,user,binding):
+    return linked_rule(hass,user,binding) is not None
+
+
+def linked_rule(hass,user,binding):
+    """Use the same native, permission-checked proof for display and execution."""
     reg=er.async_get(hass)
     row=reg.async_get(binding.member_id)
-    if not row or row.domain!='input_number':return False
-    if len(row.labels)!=1:return False
+    if not row or row.domain!='input_number':return None
+    state=hass.states.get(binding.member_id)
+    if state is not None and percent_limits(state):
+        evidence=percent_source(hass,binding.zone_id,binding.member_id)
+        return evidence['owner'] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                                      for entity in evidence['consumers']) else None
+    if state is not None and lux_limits(state):
+        evidence=lux_source(hass,binding.zone_id,binding.member_id)
+        return evidence[0] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                             for entity in (evidence[0],evidence[1])) else None
+    if len(row.labels)!=1:return None
     result=minutes_source(hass,next(iter(row.labels)),binding.zone_id,binding.member_id)
-    return bool(result and all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]))
+    if not result or not all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]):return None
+    rule=result[1][0][0]
+    return rule if rule.startswith('automation.') else None
+
+
+def lux_limits(state):
+    if state.domain!='input_number':return None
+    found=grid(dict(state.attributes),state.state)
+    return list(found[:3]) if found else None
+
+
+def percent_limits(state):
+    return percent_grid(state.attributes,state.state) if state.domain=='input_number' else None
+
+
+def percent_source(hass, anchor, helper):
+    from homeassistant.helpers import area_registry as ar, label_registry as lr
+    registry=er.async_get(hass); areas=ar.async_get(hass); labels=lr.async_get(hass)
+    a,row=registry.async_get(anchor),registry.async_get(helper)
+    state=hass.states.get(helper)
+    numbers=native_component(hass,input_number.DOMAIN)
+    if (not a or not row or not state or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber)
+            or a.domain!='binary_sensor' or 'habitus_zone' not in a.labels or not a.area_id
+            or not row.area_id or row.area_id==a.area_id or row.platform!='input_number'
+            or row.disabled or row.hidden_by or not row.unique_id or not percent_limits(state)
+            or not {PERCENT_ROLE,'pilotsuite_control'}<=row.labels
+            or not all(labels.async_get_label(key) for key in (PERCENT_ROLE,'pilotsuite_control'))):return None
+    parent,room=areas.async_get_area(a.area_id),areas.async_get_area(row.area_id)
+    if not parent or not room:return None
+    tags={tag for tag in a.labels & parent.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1 or not tags<=room.labels or not tags<=row.labels:return None
+    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    if any(r.id!=a.id and (tags&r.labels or r.area_id==room.id or (r.labels&room.labels)-{'habitus_zone'})
+           for r in anchors):return None
+    if sum(r.domain=='input_number' and r.area_id==room.id and PERCENT_ROLE in r.labels
+           for r in registry.entities.values())!=1:return None
+    sources=[]
+    for domain in ('automation','script'):
+        component=native_component(hass,domain)
+        if not component:
+            if domain in hass.config.components:return None
+            continue
+        for item in component.entities:
+            entity=item.entity_id
+            entry=registry.async_get(entity)
+            actual=hass.states.get(entity)
+            owns=bool(entry and domain=='automation' and entry.area_id==room.id and tags<=entry.labels
+                      and not entry.hidden_by and not entry.disabled and actual and actual.state=='on')
+            identity=entry.id if entry and not entry.hidden_by and entry.platform==domain else None
+            sources.append((entity,identity,getattr(item,'unique_id',None),getattr(item,'raw_config',None),owns))
+            if len(sources)>2048:return None
+    evidence=consumer_proof(helper,sources)
+    if evidence:
+        evidence['scope']=[a.id,parent.id,row.id,room.id,sorted(room.labels),sorted(row.labels)]
+    return evidence
+
+
+def lux_source(hass, anchor, helper):
+    """One direct existing rule within the explicit zone; no creation or evaluation."""
+    from homeassistant.helpers import area_registry as ar, label_registry as lr
+    erq=er.async_get(hass)
+    a,row=erq.async_get(anchor),erq.async_get(helper)
+    numbers=native_component(hass,input_number.DOMAIN)
+    source=hass.data.get(automation.DATA_COMPONENT)
+    if not a or not row or not source or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber):return None
+    if row.platform!='input_number' or 'pilotsuite_control' not in row.labels or not a.area_id:return None
+    area=ar.async_get(hass).async_get_area(a.area_id)
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    if len(tags)!=1 or not tags<=row.labels or not labels.async_get_label('pilotsuite_control'):return None
+    tag=next(iter(tags))
+    candidates={}
+    for e in erq.entities.values():
+        if e.domain!='sensor' or tag not in e.labels or e.disabled or e.hidden_by or not e.unique_id:continue
+        state=hass.states.get(e.entity_id)
+        if (state and state.attributes.get('device_class')=='illuminance' and state.attributes.get('unit_of_measurement')=='lx'
+                and state.state not in ('unknown','unavailable') and not state.attributes.get('restored')):
+            candidates[e.entity_id]=e.id
+    matches=[]
+    for e in erq.entities.values():
+        if e.domain!='automation':continue
+        item=source.get_entity(e.entity_id)
+        doc=getattr(item,'raw_config',None)
+        if not isinstance(doc,dict) or helper not in str(doc):continue
+        state=hass.states.get(e.entity_id)
+        if (tag not in e.labels or not state or state.state!='on' or e.disabled or e.hidden_by
+                or e.platform!='automation' or not e.unique_id):return None
+        proof=declared_bound(doc,config_key=e.unique_id,helper=helper,sensors=set(candidates))
+        if not proof:return None
+        matches.append((e.entity_id,proof[3],e.id,candidates[proof[3]],*proof))
+    return matches[0] if len(matches)==1 else None
 
 
 def command(hass,state,action,amount):
@@ -105,8 +220,8 @@ def command(hass,state,action,amount):
         before=brightness(state)
         raw=(amount*255+50)//100
         if before is not None and before!=raw:return 'turn_on',{'brightness':raw}
-    if action==MINUTES and hass.services.has_service('input_number','set_value'):
-        bounds=limits(state)
+    if action in (MINUTES,LUX,PERCENT) and hass.services.has_service('input_number','set_value'):
+        bounds={MINUTES:limits,LUX:lux_limits,PERCENT:percent_limits}[action](state)
         if bounds and bounds[0]<=amount<=bounds[1] and (amount-bounds[0])%bounds[2]==0 and amount!=whole(state.state):
             return 'set_value',{'value':amount}
     return None

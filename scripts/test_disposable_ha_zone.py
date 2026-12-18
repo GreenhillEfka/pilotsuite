@@ -60,6 +60,8 @@ async def main():
         service = None
         try:
             info=await receive()
+            assert info.get('threshold_readback') is True
+            print('ok - HA helper saved without dispatch; entry condition and measured threshold trigger used the new value',flush=True)
             port=info['port'];token=info.pop('token');source_id=info['source']
             service = PilotSuiteService(Settings(app_dir, app_dir/'options.json',
                 golden_zone_area_ids=(info['area'],), supervisor_token=token,
@@ -237,4 +239,16 @@ async def main():
 
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    from test_disposable_ha_trace import main as trace_main
+    from test_disposable_ha_native_workspace import main as native_workspace_main
+    from test_disposable_brain_recorder import main as brain_recorder_main
+    problems=[]
+    for label,test in [('zone protocol',main),('native trace',trace_main),
+                       ('native workspace',native_workspace_main),('Brain Recorder',brain_recorder_main)]:
+        try:
+            asyncio.run(test())
+        except Exception as error:
+            error.add_note(label)
+            problems.append(error)
+    if problems:
+        raise ExceptionGroup('Disposable Core failed acceptance',problems)

@@ -39,8 +39,8 @@ class Executor:
         self._pending: dict[str, _Pending] = {}
 
     async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False):
-        if ((amount is None and action not in ('turn_on','turn_off'))
-                or (amount is not None and action not in ('set_brightness','set_minutes'))):return None
+        if ((amount is None and action not in ('turn_on','turn_off','end_zone'))
+                or (amount is not None and action not in ('set_brightness','set_minutes','set_lux','set_percent'))):return None
         stamp = await self._source.prepare(connection, binding, action)
         if stamp is None:
             return None
@@ -75,6 +75,25 @@ class Executor:
                 async def submit(entry):
                     nonlocal ctx
                     state = self._hass.states.get(entry.entity_id)
+                    if entry.domain=='scene':
+                        from .scene_scope import native_scene
+                        found=native_scene(self._hass,request.binding.zone_id,entry.entity_id,connection.user)
+                        if (request.action!='turn_on' or not found or found[0]!=request.binding or state is not request.observed
+                                or validate() is not True or monotonic()>=request.deadline):
+                            return None
+                        ctx=connection.context(message)
+                        await self._hass.services.async_call('scene','turn_on',{'entity_id':entry.entity_id},
+                                                            blocking=False,context=ctx)
+                        return {'status':'submitted','context':ctx.id}
+                    if request.action=='end_zone':
+                        if (entry.domain!='script' or not state or state is not request.observed
+                                or entry.entity_id!=request.binding.member_id
+                                or validate() is not True or monotonic()>=request.deadline):
+                            return None
+                        ctx=connection.context(message)
+                        await self._hass.services.async_call(
+                            'script',entry.entity_id.partition('.')[2],{},blocking=False,context=ctx)
+                        return {'status':'submitted','context':ctx.id}
                     if request.amount is not None:
                         from .parameters import command, MINUTES, whole
                         if state is not request.observed or entry.entity_id!=request.binding.member_id:return None
@@ -100,13 +119,19 @@ class Executor:
                     if validate() is not True or monotonic() >= request.deadline:
                         return None
                     desired = STATE_ON if request.action == 'turn_on' else STATE_OFF
-                    if state.state == desired:
+                    targets = entry.entity_id
+                    if entry.platform == 'group':
+                        from .native import group_targets
+                        closure=group_targets(self._hass,request.binding.zone_id,entry.entity_id,connection.user)
+                        if not closure or monotonic() >= request.deadline:
+                            return None
+                        targets=list(closure.leaves)
+                    elif state.state == desired:
                         return {'status': 'already_at_target'}
                     ctx = connection.context(message)
                     # At the pinned Core, blocking=False enters native dispatch and
                     # emits the contextual service event before yielding. Completion
                     # is not an effect receipt: the caller must read the exact target.
-                    targets = list(state.attributes['entity_id']) if entry.platform == 'group' else entry.entity_id
                     await self._hass.services.async_call(
                         entry.domain, request.action, {'entity_id': targets},
                         blocking=False, context=ctx,
