@@ -173,6 +173,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
                               shared_assets=True, read_playback_binding=_brain_playback_binding,
                               trace_reader=brain_trace_reader)
+        from .native_adoption import register_native_adoption
+        register_native_adoption(app, service, _live_habitus_inventory, _saved_habitus_profiles)
         from .learning_entry_api import register_learning_entry
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
         from .core.follow_on_scope import resolve_follow_on_scope

@@ -24,6 +24,9 @@ geprüfte Aufzeichnung erneut, ohne sie an ein Modell weiterzugeben.
 ## Bedienen und auswerten
 
 Die native HA-Ansicht bleibt für Freigaben und Ausführung zuständig.
+Ein bestätigter nativer Zonenanker kann nach separater Vorschau als lokales
+Beobachtungsprofil übernommen werden. Dazu werden weder HA-Einstellungen noch
+Lernfreigaben geändert. Alle gemeldeten nativen Zuordnungen bleiben lesbar.
 Lichtgruppen verwenden nur eindeutig zugeordnete, berechtigte, bestätigte
 Einzelleuchten. Boolesche Helfer brauchen eine ausdrückliche Zuordnung und
 die Kontrollkennzeichnung; ein nicht freigegebener Helfer bleibt lesbar.

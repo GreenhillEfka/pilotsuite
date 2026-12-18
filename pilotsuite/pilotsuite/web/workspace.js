@@ -626,6 +626,30 @@
   }
   const contextLinks=nativeLinks.filter(link=>!documented.includes(link));
   if(contextLinks.length){const links=E('ul','','ps-habitus-edges');links.append(...contextLinks);branch.append(E('h5',documented.length?'Weitere Objektbezüge':'Automationen, Szenen und Skripte'),links);}
+  if(productEvidence&&nativeConfirmed&&row.status==='open'&&row.reason==='saved_zone_label_not_confirmed'){
+   const info=E('p','');info.setAttribute('role','status');
+   let review=null;
+   const enroll=B('Lokales Profil aus HA-Zone vorbereiten',async()=>{
+    enroll.disabled=true;
+    try {
+     const response=await fetch('api/v1/habitus-native-profile',{method:'POST',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json','X-PilotSuite-Intent':'native-profile'},
+      body:JSON.stringify(review?{anchor:row.anchor_id,review}:{anchor:row.anchor_id})});
+     if(!response.ok)throw Error();
+     const saved=await response.json();
+     if(!enroll.isConnected)return;
+     if(saved.status==='review'&&typeof saved.review==='string'){
+      review=saved.review;enroll.textContent='Dieses lokale Profil speichern';
+      info.textContent=saved.name+' · '+saved.areas+' bestätigte Bereiche. Nur Anker und Zonenbindung, kein Lernen und keine HA-Änderung.';
+     }else if(saved.status==='enrolled'&&saved.home_changes===false){
+      info.textContent='Lokales Profil gespeichert. HA-Zuordnungen und Lernfreigaben unverändert.';
+      enroll.hidden=true;await readHabitusInventory();
+     }else throw Error();
+    }catch{review=null;info.textContent='Zonenbindung nicht bestätigt. Bitte HA-Stand neu lesen.';enroll.textContent='Lokales Profil aus HA-Zone vorbereiten';}
+    finally{enroll.disabled=false;}
+   });
+   branch.append(enroll,info);
+  }
   const reconciliation=row.membership_reconciliation;
   if(productEvidence&&reconciliation){
    const section=E('details','','ps-habitus-object');
