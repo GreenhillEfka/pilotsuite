@@ -81,6 +81,12 @@ async function main() {
         const marker = label => map.getByRole('button',{name:`Entität ${label}`,exact:true});
         const choice = label => list.getByRole('link',{name:label,exact:true});
         await marker('Laborsensor 13').waitFor();
+        await marker('Laborsensor 13').focus();
+        const sensorHint=page.getByRole('tooltip');
+        await sensorHint.waitFor();
+        assert.match(await sensorHint.innerText(),/Laborsensor 13 · 13 lx · .*Kein Nachweis einer Regelauslösung/);
+        await page.keyboard.press('Escape');
+        await page.locator('#brain-sensor-hint').waitFor({state:'hidden'});
         assert.equal(await marker('Laborsensor 13').textContent(),'Laborsensor 13');
         assert.equal(await choice('Laborsensor 13').textContent(),'Laborsensor 13');
         if (screen === 'mobile') {
@@ -191,10 +197,25 @@ async function main() {
         await memberOf.waitFor();
         assert.equal(await memberOf.count(),1);
         assert.equal(await text('sensor.foreign_private').count(),0);
-        await text('Kein autorisierter Entitätsverlauf verbunden.').waitFor();
+        assert.equal(await heading('Laborhelligkeit').evaluate(e=>e===document.activeElement),true);
+        const historyButton=page.getByRole('button',{name:'Letzte 24 Stunden anzeigen'});
+        await historyButton.waitFor();
+        const lux=zones.find(z=>z.name==='Laborbüro').devices.flatMap(d=>d.entities).find(e=>e.name==='Laborhelligkeit');
+        await page.route('**/api/v1/brain/sensor-history?**',async req=>{
+          const query=new URL(req.request().url()).searchParams;
+          assert.equal(query.get('zone'),zones.find(z=>z.name==='Laborbüro').key);
+          assert.equal(query.get('member'),lux.key);
+          assert.equal(req.request().headers()['x-pilotsuite-brain'],'1');
+          await req.fulfill({json:{status:'current',start:100,end:86500,unit:'lx',points:[[100,20],[140,25],[160,null],[180,22]]}});
+        });
+        await historyButton.click();
+        const chart=page.locator('svg.brain-history-chart');
+        await chart.waitFor();
+        assert.equal(await chart.locator('polyline').count(),1);
+        assert.equal(await chart.locator('circle').count(),1);
+        await text('Home Assistant Recorder · Lücken werden nicht verbunden.').waitFor();
         assert.equal(reads.length,1);
         const bookmark = page.url();
-        assert.equal(await heading('Laborhelligkeit').evaluate(e=>e===document.activeElement),true);
         const ruleRead = page.waitForResponse(r=>r.url().includes('/api/v1/habitus-rule-graph?'));
         await page.getByRole('button',{name:'Regelbezug prüfen',exact:true}).press('Enter');
         const scoped = await ruleRead;

@@ -86,6 +86,8 @@
 #brain-render-error:not([hidden]) ~ #brain-map-nav { display:none; }
 #brain-map-page { color:var(--muted); }
 .brain-region-number { font-size:.8em; color:var(--muted); margin-inline-end:.4rem; }
+.brain-sensor-hint { padding:.65rem .85rem; border:1px solid #8eb3e777; border-radius:.6rem; color:var(--text); overflow-wrap:anywhere; }
+.brain-history-chart { display:block; width:100%; max-height:16rem; color:#8ccaff; border:1px solid #8eb3e755; border-radius:.6rem; }
 .brain-edge { fill:none; stroke:#98badf; stroke-width:2.5; stroke-dasharray:5 7; stroke-linecap:round; }
 .brain-sensor, .brain-branch, .brain-device { fill:#172235; stroke:#b1c9e5; stroke-width:2; }
 .brain-drawing text { fill:#fff; paint-order:stroke; stroke:#172235; stroke-width:2.5;

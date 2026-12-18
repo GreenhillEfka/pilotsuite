@@ -246,6 +246,8 @@
   }
 
   function draw(items, scope, kind, key) {
+    const hint=$('brain-sensor-hint');
+    if(hint){hint.hidden=true;hint.textContent='';}
     scopeLabel.textContent = scope?.name || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
     markers.replaceChildren(...items.map(item => {
@@ -265,6 +267,14 @@
       btn.type = 'button';
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
+      if(item.nodeType?.style==='input'&&hint){
+        const info=sensorHint(item);
+        const show=()=>{hint.textContent=info;hint.hidden=false;btn.setAttribute('aria-describedby','brain-sensor-hint');};
+        const hide=()=>{btn.removeAttribute('aria-describedby');hint.hidden=true;hint.textContent='';};
+        btn.addEventListener('focus',show);btn.addEventListener('blur',hide);
+        btn.addEventListener('pointerenter',show);btn.addEventListener('pointerleave',()=>{if(document.activeElement!==btn)hide();});
+        btn.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});
+      }
       const href = route(item.path);
       btn.setAttribute('data-brain-key', item.key);
       markerRoutes.set(btn, href);
@@ -311,7 +321,80 @@
   }
 
   let cancelRuleRead;
+  function zoneRuleTriggers(value,zone,rule) {
+    if(value?.status!=='current'||value.execution_proven!==false||value.rule!==rule||value.zone!==zone||!Array.isArray(value.steps))return null;
+    const labels={time:'Uhrzeit',time_pattern:'Zeitmuster',sun:'Sonnenstand',event:'Ereignis',
+      state:'Zustandswechsel',numeric_state:'Messwert',device:'Geräteereignis'};
+    return value.steps.filter(step=>step?.section==='trigger').slice(0,32)
+      .map(step=>Object.hasOwn(labels,step.kind)?labels[step.kind]:'Nicht aufgelöster Auslöser');
+  }
   const states = {on:'Ein', off:'Aus', unknown:'Unbekannt', unavailable:'Nicht verfügbar', playing:'Wiedergabe', paused:'Pausiert'};
+  function sensorHint(member) {
+    const row=member.reading??{};
+    const state=typeof row.state==='string'&&row.state?row.state:'unknown';
+    const value=Object.hasOwn(states,state)?states[state]:[state,row.unit].filter(Boolean).join(' ');
+    const reported=Number.isFinite(readTime(member.last_reported))?
+      'HA-Meldung: '+new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'}).format(new Date(member.last_reported)):
+      'Keine bestätigte Meldezeit';
+    return [member.label??member.name,value,reported,'Kein Nachweis einer Regelauslösung'].join(' · ');
+  }
+  function historySegments(points,start,end,min,max) {
+    const segments=[];
+    let active=[];
+    for(const [stamp,value] of points){
+      if(!Number.isFinite(value)||!Number.isFinite(stamp)||stamp<start||stamp>end){
+        if(active.length)segments.push(active);
+        active=[];continue;
+      }
+      active.push([12+(stamp-start)/(end-start)*296,108-(value-min)/(max-min)*96]);
+    }
+    if(active.length)segments.push(active);
+    return segments;
+  }
+  function historyCard(entity,zone) {
+    const section=element('section',''),label=element('h4','Verlauf'),message=element('p','');
+    const supported={temperature:['°C','°F'],humidity:['%'],illuminance:['lx','lux']};
+    const unit=entity.reading?.unit, kind=entity.device_class??entity.reading?.device_class;
+    section.append(label,message);message.setAttribute('role','status');
+    if(!entity.entity_id.startsWith('sensor.')||!supported[kind]?.includes(unit)){
+      message.textContent='Hier ist kein numerischer Verlauf verfügbar.';return section;
+    }
+    const open=element('button','Letzte 24 Stunden anzeigen');open.type='button';section.append(open);
+    open.addEventListener('click',async()=>{
+      if(open.disabled)return;
+      open.disabled=true;message.textContent='Aufgezeichnete Messwerte werden gelesen …';
+      section.querySelector('figure')?.remove();
+      try{
+        const q=new URLSearchParams({zone:zone.key,member:entity.key});
+        const response=await fetch('api/v1/brain/sensor-history?'+q,{cache:'no-store',redirect:'error',
+          headers:{'X-PilotSuite-Brain':'1'},signal:AbortSignal.timeout(28000)});
+        if(!response.ok)throw Error();
+        const d=await response.json();
+        if(!section.isConnected)return;
+        if(d.status!=='current'||d.unit!==unit||!Number.isFinite(d.start)||!Number.isFinite(d.end)||d.end<=d.start||
+           !Array.isArray(d.points)||d.points.length>4000||d.points.some(row=>!Array.isArray(row)||row.length!==2))throw Error();
+        const values=d.points.map(row=>row[1]).filter(Number.isFinite);
+        if(!values.length)throw Error();
+        const min=Math.min(...values),max=Math.max(...values),padding=max===min ? 0.5 : 0;
+        const fig=element('figure',''),caption=element('figcaption',
+          `${entity.name} · letzte 24 Stunden · ${values.length} Messpunkte · ${min}–${max} ${unit}`);
+        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+        svg.setAttribute('viewBox','0 0 320 120');svg.setAttribute('role','img');
+        svg.setAttribute('aria-label',caption.textContent);svg.setAttribute('class','brain-history-chart');
+        for(const points of historySegments(d.points,d.start,d.end,min-padding,max+padding)){
+          const mark=document.createElementNS(ns,points.length===1?'circle':'polyline');
+          if(points.length===1){mark.setAttribute('cx',points[0][0]);mark.setAttribute('cy',points[0][1]);mark.setAttribute('r','2.5');mark.setAttribute('fill','currentColor');}
+          else{mark.setAttribute('points',points.map(point=>point.join(',')).join(' '));mark.setAttribute('fill','none');mark.setAttribute('stroke','currentColor');mark.setAttribute('stroke-width','2');}
+          svg.append(mark);
+        }
+        const format=new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short'});
+        const time=element('p',format.format(new Date(d.start*1000))+' bis '+format.format(new Date(d.end*1000)));
+        fig.append(svg,caption,time);section.append(fig);message.textContent='Home Assistant Recorder · Lücken werden nicht verbunden.';
+      }catch{if(section.isConnected)message.textContent='Kein bestätigter Verlauf für diesen Sensor verfügbar.';}
+      finally{if(section.isConnected)open.disabled=false;}
+    });
+    return section;
+  }
   function entityCard(entity, device, zone) {
     const card = element('section', '');
     const heading = element('h3', entity.name);
@@ -336,7 +419,7 @@
     card.append(element('p', nodeType(entity).heading));
     if (nodeType(entity).style === 'output') card.append(element('p','Gerätezustand, kein Nachweis einer Regelwirkung.'));
     if (readback.has(entity.key)) card.append(element('p','Zustandswechsel zwischen zwei frischen Leseständen; Ursache nicht belegt.'));
-    card.append(element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
+    card.append(historyCard(entity,zone),
       element('h4','Verbindungen'), element('p','Direkte Zonenzuordnung · HA-Entitätsregistry'));
     if (device.confirmed_device) card.append(element('p','Gerätezuordnung · HA-Entitäts- und Geräteregistry'));
     for (const edge of entity.groups || []) {
@@ -512,7 +595,27 @@
         const list = element('ul','');
         for (const row of nativeRules) {
           const notes = [row.disabled ? 'deaktiviert' : '', row.status === 'unresolved' ? 'Zuordnung offen' : ''].filter(Boolean);
-          list.append(element('li',[row.entity_id, ...notes].join(' · ')));
+          const item=element('li',[row.entity_id,...notes].join(' · '));
+          if(row.status==='confirmed'&&!row.disabled&&row.entity_id.startsWith('automation.')){
+            const button=element('button','Auslöser lesen'),message=element('p','');
+            button.type='button';message.setAttribute('role','status');
+            button.addEventListener('click',async()=>{
+              if(button.disabled)return;
+              button.disabled=true;message.textContent='Gespeicherte Auslöser werden gelesen …';
+              try{
+                const query=new URLSearchParams({zone:zone.anchor,rule:row.entity_id});
+                const response=await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
+                if(!response.ok)throw Error();
+                const kinds=zoneRuleTriggers(await response.json(),zone.anchor,row.entity_id);
+                if(!kinds)throw Error();
+                if(item.isConnected)message.textContent=kinds.length?
+                  'Gespeicherte Struktur · kein Ablaufbeleg: '+kinds.join(' · '):'Kein bestätigter Auslöser in der Definition.';
+              }catch{if(item.isConnected)message.textContent='Regelstruktur nicht bestätigt.';}
+              finally{button.disabled=false;}
+            });
+            item.append(button,message);
+          }
+          list.append(item);
         }
         detail.append(list);
       }

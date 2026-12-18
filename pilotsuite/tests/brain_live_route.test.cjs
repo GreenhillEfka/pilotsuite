@@ -37,3 +37,15 @@ test('Styx link carries only the very same proved zone and recording',()=>{
   show(link,zone,'wrong',proof);
   assert.equal(link.hidden,true);
 });
+
+test('zone inventory maps elapsed time and events to quiet structural trigger categories',()=>{
+  const start=source.indexOf('  function zoneRuleTriggers');
+  const end=source.indexOf('  const states',start);
+  const project=vm.runInNewContext(source.slice(start,end)+';zoneRuleTriggers',{});
+  const zone='binary_sensor.zone',rule='automation.schedule';
+  const doc={status:'current',zone,rule,execution_proven:false,steps:[{section:'trigger',kind:'time',value:'private schedule'},
+    {section:'trigger',kind:'event'},{section:'trigger',kind:'private event'},{section:'condition',kind:'state'}]};
+  assert.deepEqual(Array.from(project(doc,zone,rule)),['Uhrzeit','Ereignis','Nicht aufgelöster Auslöser']);
+  assert.equal(project({...doc,execution_proven:true},zone,rule),null);
+  assert.equal(project(doc,zone,'automation.other'),null);
+});
