@@ -92,6 +92,21 @@
     parent.append(list);
   }
 
+  const evidenceLabels = {neuron:'Sensorimpuls',synapse:'Ausgeführter Regelzweig',output_report:'Separate Geräterückmeldung'};
+  function evidenceLane(container, proof) {
+    const known = {neuron:proof.neuron,synapse:proof.synapse,output_report:proof.output};
+    container.classList.add('brain-evidence-lane');
+    container.replaceChildren(...Object.entries(evidenceLabels).map(([kind,label]) => {
+      const row = element('li','');
+      row.dataset.kind = kind;
+      row.dataset.proven = String(Boolean(known[kind]));
+      const recorded = proof.events.find(event => event.kind === kind);
+      row.append(element('strong',label),element('small',known[kind] ? 'Belegt' : 'Nicht belegt'));
+      if (recorded && known[kind]) row.append(element('p',recorded.description));
+      return row;
+    }));
+  }
+
   function reviewedPlayback(zone) {
     const panel = element('section','');
     const start = element('button','Geprüfte Aufzeichnungen laden');
@@ -111,8 +126,7 @@
       stage.classList.toggle('has-sensor',room.neuron);
       stage.classList.toggle('has-trace',room.synapse);
       stage.classList.toggle('has-device',room.output);
-      graphRows.replaceChildren(...room.events.map(row =>
-        element('li',`${{neuron:'Sensorimpuls',synapse:'Belegter Regelzweig',output_report:'Separate Gerätemeldung'}[row.kind]} · ${row.observed_at}: ${row.description}`)));
+      evidenceLane(graphRows, room);
       next.textContent = step >= shown.events.length ? 'Aufzeichnung wiederholen' : 'Nächster Beleg';
       report.textContent = room.synapse
         ? 'Aufzeichnung · Regelzweig belegt. Physische Wirkung nicht bestätigt.'
@@ -611,8 +625,7 @@
           if (proof?.synapse) {
             liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
             if (liveEvidence) {
-              liveEvidence.replaceChildren(...proof.events.map(row =>
-                element('li',`${row.kind === 'synapse' ? 'Regelzweig' : 'Sensorimpuls'} · ${row.observed_at}: ${row.description}`)));
+              evidenceLane(liveEvidence, proof);
             }
           }
         } else if (result.status !== 'waiting') throw Error();

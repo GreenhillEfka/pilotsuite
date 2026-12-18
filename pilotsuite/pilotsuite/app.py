@@ -199,7 +199,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
             return await service.routine_capture.reviews(anchor, authority) if service.routine_capture else []
         register_routine_review(app, data_dir=resolved.data_dir, pin=resolved.routine_review_sha256,
                                 read_authority=read_routine_authority, read_native=live_routine_reads,
-                                native_enabled=bool(resolved.routine_capture_sha256))
+                                native_enabled=bool(resolved.routine_capture_sha256), feedback_path=service.context.path)
 
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))

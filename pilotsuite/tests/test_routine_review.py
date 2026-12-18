@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +26,7 @@ class RoutineReviewTest(unittest.IsolatedAsyncioTestCase):
         raw = json.dumps(dict(schema='pilotsuite-reviewed-routines-v1', reviews=[row])).encode()
         self.file = Path(self.temp.name) / FILE
         self.file.write_bytes(raw)
+        sqlite3.connect(self.file.with_suffix(".sqlite")).close()
         self.reads = 0
 
         async def auth(anchor):
@@ -37,7 +39,7 @@ class RoutineReviewTest(unittest.IsolatedAsyncioTestCase):
 
         app = web.Application()
         register_routine_review(app, data_dir=self.temp.name, pin=sha256(raw).hexdigest(),
-                                read_authority=auth)
+                                read_authority=auth, feedback_path=self.file.with_suffix(".sqlite"))
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -50,7 +52,7 @@ class RoutineReviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(detail['execution_allowed'])
         self.assertEqual(detail['reviews'][0]['status'], 'reviewable')
         self.assertNotIn('opportunities', json.dumps(detail))
-        self.assertEqual((await self.client.post(self.path)).status, 405)
+        self.assertEqual((await self.client.post(self.path)).status, 403)
 
     async def test_scope_revoked_during_read_rejects(self):
         self.change = True
@@ -65,3 +67,23 @@ class RoutineReviewTest(unittest.IsolatedAsyncioTestCase):
         detail = await (await self.client.get(self.path)).json()
         self.assertEqual(detail['status'], 'scope_unreviewed')
         self.assertEqual(detail['reviews'], [])
+
+    async def test_feedback_roundtrip_and_stale_tab(self):
+        async def loaded():
+            return (await (await self.client.get(self.path)).json())['reviews'][0]
+        async def save(receipt, decision):
+            return await self.client.post(self.path,
+                headers={'X-PilotSuite-Intent':'routine-feedback','Sec-Fetch-Site':'same-origin'},
+                json=dict(receipt, decision=decision))
+        open_row = await loaded()
+        self.assertTrue(open_row['proactive_eligible'])
+        receipt = open_row['feedback']
+        self.assertEqual((await save(receipt,'rejected')).status, 200)
+        saved = await loaded()
+        self.assertEqual(saved['feedback']['decision'],'rejected')
+        self.assertFalse(saved['proactive_eligible'])
+        self.assertEqual((await save(receipt,'accepted')).status,409)
+        self.assertEqual((await save(saved['feedback'],'unset')).status,200)
+        self.assertTrue((await loaded())['proactive_eligible'])
+        self.authority = (*self.authority[:2],'b'*64,self.authority[3])
+        self.assertEqual((await save(saved['feedback'],'accepted')).status,409)

@@ -244,7 +244,9 @@ window.PilotSuiteRooms = (() => {
         const b=button(title(h),()=>helperView(h));b.dataset.helper=h.id;b.append(node('small',`${value(h)} · ${h.uses.length} ${h.uses.length===1?'Verwendung':'Verwendungen'}${h.reference_only?' · Template':''}`));helperList.append(b);tabs.set(h.id,b)
       }
       const routineStatus=node('p','');routineStatus.setAttribute('role','status');
+      const routineReceipts=node('div','');
       const routine=button('Neue Routinen prüfen',async()=>{
+        routineReceipts.replaceChildren();
         routine.disabled=true;routineStatus.textContent='Geprüfte Beobachtungen werden gelesen …';
         try{
           const query=new URLSearchParams({zone:z.anchor_id});
@@ -254,6 +256,34 @@ window.PilotSuiteRooms = (() => {
           const review=await response.json();
           if(!routine.isConnected||review.execution_allowed!==false)return;
           const items=(review.reviews||[]).filter(row=>row.status==='reviewable');
+          for(const row of (review.reviews||[]).filter(row=>row.feedback)){
+            let feedback=row.feedback;
+            const receipt=node('section','');
+            const title=node('p','');
+            const decisions={accepted:'Angenommen',rejected:'Abgelehnt',later:'Zurückgestellt',unset:'Offen'};
+            receipt.append(title);
+            function draw(){
+              title.textContent=lookup(row.output_id)+' · '+decisions[feedback.decision]+' · Keine Automation geändert.';
+              for(const [decision,label] of Object.entries({accepted:'Annehmen',rejected:'Ablehnen',later:'Später',unset:'Rückmeldung zurücknehmen'})){
+                if(decision===feedback.decision || (row.status!=='reviewable' && decision!=='unset'))continue;
+                const action=button(label,async()=>{
+                  for(const child of receipt.querySelectorAll('button'))child.disabled=true;
+                  try{
+                    const saved=await fetch('api/v1/habitus-routine-review?'+query,{method:'POST',cache:'no-store',
+                      redirect:'error',headers:{'Content-Type':'application/json','X-PilotSuite-Intent':'routine-feedback'},
+                      body:JSON.stringify({candidate:feedback.candidate,revision:feedback.revision,decision})});
+                    const body=await saved.json();
+                    if(!saved.ok || !body.feedback || body.execution_allowed!==false)throw Error();
+                    if(!receipt.isConnected)return;
+                    feedback=body.feedback;
+                    receipt.replaceChildren(title);draw();
+                  }catch{title.textContent='Rückmeldung nicht bestätigt. Bitte Vorschläge erneut lesen.';}
+                });
+                receipt.append(action);
+              }
+            }
+            draw();routineReceipts.append(receipt);
+          }
           routineStatus.textContent=items.length?items.map(row=>{
             const phase={morning:'Morgen',midday:'Mittag',afternoon:'Nachmittag',evening:'Abend',night:'Nacht'}[row.period]||'Tagesphase';
             return phase+' · '+lookup(row.input_id)+' → '+lookup(row.output_id)+': '+row.question+' '+row.cohorts.earlier.manual_on+' frühere und '+row.cohorts.later.manual_on+' spätere bestätigte Tage.';
@@ -261,7 +291,7 @@ window.PilotSuiteRooms = (() => {
         }catch{routineStatus.textContent='Belegstand nicht bestätigt.'}
         finally{routine.disabled=false}
       });
-      body.append(routine,routineStatus);
+      body.append(routine,routineStatus,routineReceipts);
       body.append(node('h6','Regeln und Skripte'),list);
       if(!rules.size)body.append(node('p','Keine direkt zugeordnete Regel bestätigt. Eine gemeinsame Bereichslage reicht nicht aus.'));
       if(helpers.size)body.append(node('h6','Helfer und Einstellungen'),helperList);

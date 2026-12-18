@@ -6,6 +6,9 @@ from hmac import compare_digest
 import json
 from pathlib import Path
 import re
+import sqlite3
+
+from .core.follow_on_feedback import DECISIONS, read_feedback, save_feedback
 
 from aiohttp import web, ClientError
 
@@ -61,13 +64,28 @@ def read_catalog(data_dir, pin, authority):
         return {'status': 'unavailable'}
 
 
-def register_routine_review(app, *, data_dir, pin, read_authority, read_native=None, native_enabled=False):
+def register_routine_review(app, *, data_dir, pin, read_authority, read_native=None, native_enabled=False, feedback_path=None):
     async def review(request):
         def reply(status, code=200, **details):
             return web.json_response({'status': status, 'execution_allowed': False, **details},
                                      status=code, headers={'Cache-Control': 'no-store'})
         if len(request.query) != 1 or set(request.query) != {'zone'} or not ANCHOR.fullmatch(request.query['zone']):
             return reply('invalid_selection', 400)
+        writing = request.method == 'POST'
+        payload = None
+        if writing:
+            if (request.headers.getall('X-PilotSuite-Intent', []) != ['routine-feedback']
+                    or request.headers.getall('Sec-Fetch-Site', []) not in ([], ['same-origin'])):
+                return reply('forbidden', 403)
+            try:
+                payload = await request.json(loads=lambda text: json.loads(text, object_pairs_hook=_unique_object))
+                if (type(payload) is not dict or set(payload) != {'candidate','revision','decision'}
+                        or not isinstance(payload['candidate'],str) or not PIN.fullmatch(payload['candidate'])
+                        or payload['decision'] not in DECISIONS or type(payload['revision']) is not int
+                        or not 0 <= payload['revision'] < 2**53):
+                    raise ValueError()
+            except (ValueError,TypeError,RecursionError):
+                return reply('invalid_feedback',400)
         pinned = isinstance(pin,str) and PIN.fullmatch(pin) is not None
         if not pinned and not native_enabled:
             return reply('disabled')
@@ -85,11 +103,33 @@ def register_routine_review(app, *, data_dir, pin, read_authority, read_native=N
                     pairs = {(row['input_id'],row['output_id'],row['period']) for row in native}
                     others = [row for row in result.get('reviews',()) if
                               (row['input_id'],row['output_id'],row['period']) not in pairs]
-                    return reply('current', reviews=native+others, source='native_observation')
-                return reply(**result, source='operator_reviewed_catalog')
+                    result = {'status':'current', 'reviews':native+others}
+                for row in result.get('reviews', ()):
+                    if feedback_path is None:
+                        continue
+                    family = sha256(json.dumps(['routine-v1', anchor, *auth[:3], row['input_id'],
+                                               row['output_id'],row['period']], separators=(',',':')).encode()).hexdigest()
+                    candidate = sha256(json.dumps([family,row,pin],sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                    row.pop('evidence_revision', None)
+                    feedback = await asyncio.to_thread(read_feedback,feedback_path,family)
+                    if writing and compare_digest(candidate,payload['candidate']):
+                        if row['status'] != 'reviewable' and payload['decision'] != 'unset':
+                            return reply('candidate_changed',409)
+                        saved = await asyncio.to_thread(save_feedback,feedback_path,family,
+                                                       payload['decision'],payload['revision'])
+                        if saved is None:
+                            return reply('feedback_changed',409)
+                        return reply('current',feedback={'candidate':candidate,**saved},proactive_eligible=False)
+                    if row['status'] == 'reviewable' or feedback['decision'] != 'unset':
+                        row['feedback'] = {'candidate':candidate,**feedback}
+                        row['proactive_eligible'] = row['status']=='reviewable' and feedback['decision']=='unset'
+                if writing:
+                    return reply('candidate_changed',409)
+                return reply(**result, source='native_observation' if native else 'operator_reviewed_catalog')
         except Changed:
             return reply('binding_changed', 409)
-        except (HomeAssistantError, ClientError, TimeoutError, ValueError, TypeError, RecursionError):
+        except (HomeAssistantError, ClientError, TimeoutError, ValueError, TypeError, RecursionError, OSError, sqlite3.Error):
             return reply('unavailable', 503)
 
     app.router.add_get('/api/v1/habitus-routine-review', review, allow_head=False)
+    app.router.add_post('/api/v1/habitus-routine-review', review)

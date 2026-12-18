@@ -12,7 +12,8 @@ from . import Binding, DOMAIN
 from .executor import Executor
 
 PANEL = 'pilotsuite-zone'
-DOMAINS = ('light','switch','media_player','fan','input_number')
+DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
+CONTROL_LABEL = 'pilotsuite_control'
 from .parameters import DIM, MINUTES, brightness, limits, minutes_source, whole, command
 
 
@@ -22,12 +23,12 @@ def current(hass, anchor, entity):
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
             or not e.unique_id or e.domain not in DOMAINS or e.entity_category is not None
-            or e.platform in ('group','template','switch_as_x') or e.hidden_by):
+            or e.platform in ('template','switch_as_x') or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
             astate.attributes.get('device_class') not in ('presence','occupancy') or not state
-            or (e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle')) or 'entity_id' in state.attributes
+            or (e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
         return None
     if astate.attributes.get('restored') or astate.attributes.get('assumed_state') or a.hidden_by:
@@ -53,6 +54,30 @@ def current(hass, anchor, entity):
     if ('habitus_zone' in target_labels or tag not in target_labels or any(x.id!=a.id and tag in x.labels for x in anchors)
             or any((x.labels & target_labels)-{'habitus_zone',tag} for x in anchors)):
         return None
+    if e.domain == 'input_boolean' and (e.platform != 'input_boolean' or tag not in e.labels
+            or CONTROL_LABEL not in e.labels or not labels.async_get_label(CONTROL_LABEL)):
+        return None
+    if e.platform == 'group':
+        if e.domain != 'light' or tag not in e.labels:
+            return None
+        members = state.attributes.get('entity_id')
+        if (not isinstance(members,(list,tuple)) or not 1 <= len(members) <= 32
+                or any(not isinstance(member,str) or not member.startswith('light.') for member in members)
+                or len(set(members)) != len(members)):
+            return None
+        proofs = []
+        for member in members:
+            leaf = registry.async_get(member)
+            if not leaf or leaf.platform == 'group' or tag not in leaf.labels:
+                return None
+            proof = current(hass, anchor, member)
+            if not proof:
+                return None
+            proofs.append([member,proof[0].revision])
+    elif 'entity_id' in state.attributes:
+        return None
+    else:
+        proofs = []
     features = state.attributes.get('supported_features',0)
     if not isinstance(features,int) or isinstance(features,bool) or features<0:return None
     features=int(features)
@@ -65,6 +90,7 @@ def current(hass, anchor, entity):
     for row in (a,e):
         data.append([row.id,row.entity_id,row.platform,row.unique_id,row.device_id,row.area_id,sorted(row.labels),
                      getattr(device(row),'area_id',None), sorted(getattr(device(row),'labels',()))])
+    data.append(proofs)
     revision = sha256(json.dumps(data,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,entity),state
 
@@ -84,6 +110,18 @@ class NativeBindings:
         result=current(self.hass,binding.zone_id,binding.member_id)
         return bool(result and result[0]==binding)
     async def matches(self,binding):return self.valid(binding)
+    def allows(self,user,binding):
+        state = self.hass.states.get(binding.member_id)
+        entry = er.async_get(self.hass).async_get(binding.member_id)
+        if not state or not entry:
+            return False
+        if entry.platform != 'group':
+            return True
+        members = state.attributes.get('entity_id')
+        return (isinstance(members,(list,tuple)) and bool(members)
+                and all(user.permissions.check_entity(member,POLICY_READ)
+                        and user.permissions.check_entity(member,POLICY_CONTROL) for member in members))
+
     @asynccontextmanager
     async def fence(self,binding):
         # Registry, state and dispatch share Core's event loop. Recheck synchronously
@@ -128,7 +166,7 @@ async def register(hass,source):
                     and all(isinstance(m, str) for m in modes) and brightness_supported(set(modes))
                     and type(level) is int and 0 <= level <= 255):
                 reply['brightness'] = level
-        kind=MINUTES if limits(state) else DIM if brightness(state) is not None else None
+        kind=MINUTES if limits(state) else DIM if 'entity_id' not in state.attributes and brightness(state) is not None else None
         if kind and hass.services.has_service(state.domain,'turn_on' if kind==DIM else 'set_value') and await source.prepare(connection,binding,kind):
             if not peer.valid(binding) or hass.states.get(state.entity_id) is not state:
                 connection.send_error(msg['id'],'changed','Refresh required');return

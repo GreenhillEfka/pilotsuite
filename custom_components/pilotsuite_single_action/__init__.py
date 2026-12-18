@@ -173,6 +173,9 @@ class Decisions:
                     from .parameters import allowed_source
                     if not allowed_source(self._hass,user,binding):return None
                 entry = self._registry_entry(binding.registry_id)
+                allow = getattr(self.peer, 'allows', None)
+                if (allow is not None and not allow(user,binding)):
+                    return None
                 if (entry is None or (getattr(self.peer, 'domains', None) and not user.permissions.check_entity(binding.zone_id,POLICY_READ))
                         or not user.permissions.check_entity(entry.entity_id, POLICY_READ)
                         or not user.permissions.check_entity(entry.entity_id, POLICY_CONTROL)):

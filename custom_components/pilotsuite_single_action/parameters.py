@@ -19,6 +19,7 @@ def whole(value):
 def brightness(state):
     if state.domain!='light' or state.state!='on':return None
     attrs=state.attributes
+    if 'entity_id' in attrs:return None
     modes=attrs.get('supported_color_modes')
     level=attrs.get('brightness')
     if (isinstance(modes,(list,tuple,set,frozenset)) and modes and

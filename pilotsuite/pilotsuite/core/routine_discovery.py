@@ -7,6 +7,8 @@ grant collection scope, infer failure from missing events, or generate HA action
 from dataclasses import dataclass
 from datetime import date
 import re
+from hashlib import sha256
+import json
 
 
 @dataclass(frozen=True)
@@ -77,5 +79,7 @@ def discover_routine(scope, opportunities, *, period, split_day, native_coverage
         return {**base, 'status': 'insufficient_evidence', 'cohorts': cohorts}
     if any(c['manual_on'] < 3 * c['observed_no_action'] for c in cohorts.values()):
         return {**base, 'status': 'mixed_evidence', 'cohorts': cohorts}
-    return {**base, 'status': 'reviewable', 'cohorts': cohorts,
+    digest = sha256(json.dumps([split_day.isoformat(),[(d.isoformat(),sorted(values))
+                    for d,values in sorted(days.items())]],separators=(',',':')).encode()).hexdigest()
+    return {**base, 'status': 'reviewable', 'cohorts': cohorts, 'evidence_revision':digest,
             'question': 'Soll bei diesem wiederkehrenden Lichtbedarf eine Routine geprüft werden?'}

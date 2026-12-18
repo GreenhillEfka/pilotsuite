@@ -111,3 +111,24 @@
 @media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-readback-pulse { animation:none; } }
 
 .brain-styx-frame { display:block; box-sizing:border-box; width:100%; min-height:36rem; border:1px solid #485b72; border-radius:.6rem; }
+
+/* Accessible fallback and legend adjacent to the rotatable 3D trace. */
+.brain-evidence-lane {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 12rem),1fr));
+  gap:.65rem; margin:.75rem 0; padding:0; list-style:none;
+}
+.brain-evidence-lane:empty { display:none; }
+.brain-evidence-lane > li {
+  border:1px dashed #7f94ac; border-inline-start-width:4px;
+  padding:.65rem .8rem; border-radius:.6rem; min-width:0; overflow-wrap:anywhere;
+}
+.brain-evidence-lane > li[data-proven="true"] { border-style:solid; }
+.brain-evidence-lane > li[data-kind="neuron"][data-proven="true"] { border-inline-start-color:#72e6bf; }
+.brain-evidence-lane > li[data-kind="synapse"][data-proven="true"] {
+  border-inline-start-color:#8ec9ff; animation:brain-path-arrival .7s ease-out;
+}
+.brain-evidence-lane > li[data-kind="output_report"][data-proven="true"] { border-inline-start-color:#f5bd76; }
+.brain-evidence-lane strong, .brain-evidence-lane small { display:block; }
+.brain-evidence-lane p { margin:.3rem 0 0; }
+@keyframes brain-path-arrival { from { background-color:#8ec9ff3a; } to { background-color:transparent; } }
+@media (prefers-reduced-motion: reduce) { .brain-evidence-lane > li[data-proven] { animation:none; } }
