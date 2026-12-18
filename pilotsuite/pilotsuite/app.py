@@ -659,7 +659,7 @@ async def _habitus_rule_graph(request: web.Request) -> web.Response:
     except (HomeAssistantError, TimeoutError, ValueError, TypeError, RecursionError):
         return reject('configuration_unavailable', 503)
     if scoped:
-        return web.json_response({'status': 'current', 'cross_zone':cross, 'roles': sorted({ref['role']
+        return web.json_response({'status': 'current', **({'cross_zone': cross} if cross else {}), 'roles': sorted({ref['role']
             for step in projection['steps'] for ref in step['references']
             if ref.get('id') == member and ref['resolution'] == 'registered' and ref['form'] != 'template_literal'})}, headers=headers)
     return web.json_response(projection, headers=headers)
