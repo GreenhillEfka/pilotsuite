@@ -176,7 +176,10 @@ async function main() {
         await deviceDetail.getByText('Bestätigte Entitäten dieses Geräts in der Zone',{exact:true}).waitFor();
         assert.equal(await deviceDetail.getByRole('link',{name:'Nur im Bereich',exact:true}).count(),0);
         assert.equal(await deviceDetail.getByRole('link',{name:'Deaktivierte Leuchte',exact:true}).count(),0);
-        await deviceDetail.getByRole('link',{name:'Laborhelligkeit',exact:true}).press('Enter');
+        const sensorFromDevice=deviceDetail.getByRole('link',{name:'Laborhelligkeit',exact:true});
+        const sensorURL=new URL(await sensorFromDevice.getAttribute('href'),page.url()).href;
+        await activate(sensorFromDevice);
+        await page.waitForURL(sensorURL);
         await heading('Laborhelligkeit').waitFor();
         await link('Zum Gerät').press('Enter');
         await deviceDetail.getByRole('heading',{name:'Laborgerät',exact:true}).waitFor();
