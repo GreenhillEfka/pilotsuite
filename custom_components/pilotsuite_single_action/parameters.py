@@ -2,6 +2,7 @@
 import re
 from homeassistant.components import automation, input_number, timer, light
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.auth.permissions.const import POLICY_READ
 from .lux_proof import declared_bound, grid
 
@@ -38,6 +39,12 @@ def limits(state):
     return [lo,hi,step]
 
 
+def native_component(hass, domain):
+    # Input Number and Timer both use Core's registered EntityComponent. They
+    # do not publish their own DATA_INPUT_NUMBER/DATA_TIMER keys in Core.
+    return hass.data.get(DATA_INSTANCES,{}).get(domain)
+
+
 def minutes_source(hass, tag, anchor, helper):
     # Only the loaded, unambiguous three-trigger form. No discovery by name.
     reg=er.async_get(hass)
@@ -50,9 +57,9 @@ def minutes_source(hass, tag, anchor, helper):
             return [eid,row.id,row.platform,row.unique_id,row.area_id]
         return None
     source=hass.data.get(automation.DATA_COMPONENT)
-    numbers=hass.data.get(input_number.DATA_INPUT_NUMBER)
-    clocks=hass.data.get(timer.DATA_TIMER)
-    if not source or not clocks or not numbers or not numbers.component.get_entity(helper):return None
+    numbers=native_component(hass,input_number.DOMAIN)
+    clocks=native_component(hass,timer.DOMAIN)
+    if not source or not clocks or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber):return None
     rows=[row for row in reg.entities.values() if row.domain=='automation' and tag in row.labels]
     matches=[]
     for row in rows:
@@ -69,7 +76,7 @@ def minutes_source(hass, tag, anchor, helper):
         away,pulse,done=doc['triggers']
         motion=pulse['entity_id'];clock=done['event_data']['entity_id']
         if (not motion.startswith('binary_sensor.') or motion==anchor or not clock.startswith('timer.')
-                or not clocks.component.get_entity(clock) or not reg.async_get(clock) or reg.async_get(clock).platform!='timer'):return None
+                or not isinstance(clocks.get_entity(clock),timer.Timer) or not reg.async_get(clock) or reg.async_get(clock).platform!='timer'):return None
         ids=[t['id'] for t in (away,pulse,done)]
         if len(set(ids))!=3 or not all(isinstance(i,str) and i for i in ids):return None
         if (away!=dict(trigger='state',entity_id=anchor,to='off',id=ids[0]) or
@@ -124,9 +131,9 @@ def lux_source(hass, anchor, helper):
     from homeassistant.helpers import area_registry as ar, label_registry as lr
     erq=er.async_get(hass)
     a,row=erq.async_get(anchor),erq.async_get(helper)
-    numbers=hass.data.get(input_number.DATA_INPUT_NUMBER)
+    numbers=native_component(hass,input_number.DOMAIN)
     source=hass.data.get(automation.DATA_COMPONENT)
-    if not a or not row or not source or not numbers or not numbers.component.get_entity(helper):return None
+    if not a or not row or not source or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber):return None
     if row.platform!='input_number' or 'pilotsuite_control' not in row.labels or not a.area_id:return None
     area=ar.async_get(hass).async_get_area(a.area_id)
     labels=lr.async_get(hass)

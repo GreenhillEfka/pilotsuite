@@ -112,6 +112,8 @@ async def main():
                 events.append(event.data['path'])
             hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
             hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
+            if native_test:
+                hass.states.async_set('sensor.protocol_native_lux','150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
             if native_test:
                 assert component in hass.config.components and component in hass.data,'native companion failed to load'
@@ -151,7 +153,6 @@ async def main():
                         registry.async_update_entity(lux.entity_id,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(rule,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(helper,area_id=native_area.id,labels={tag,grant_tag})
-                        hass.states.async_set(lux.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
                         native_lux={'anchor':anchor.entity_id,'helper':helper,'rule':rule,'user':user.id}
             await hass.async_block_till_done()
             received=[]

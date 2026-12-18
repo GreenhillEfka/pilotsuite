@@ -112,18 +112,44 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
     return sorted(calls)
 
 
+def _zone_end_visible(view,actor):
+    visible=view.get('visible')
+    return visible is None or (type(visible) is list and any(
+        type(item) is dict and item.get('user')==actor for item in visible))
+
+
 def existing_zone_end(config,anchor_path,actor):
-    """Recognize only a literal native action behind the existing zone-end button."""
+    """Use the exact zone view or its explicitly owned Lovelace subview.
+
+    Lovelace's literal back_path is the ownership link. Do not infer config
+    paths from names, suffixes, fragments, or links that merely lead there.
+    """
     if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return None
     views=config.get('views') if type(config) is dict else None
     if type(views) is not list or len(views)>256:return None
-    rows=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
-    if len(rows)!=1:return None
-    view=rows[0]
-    visible=view.get('visible')
-    if visible is not None and (type(visible) is not list or not any(
-            type(item) is dict and item.get('user')==actor for item in visible)):
-        return None
+    roots=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
+    if len(roots)!=1 or not _zone_end_visible(roots[0],actor):return None
+    options=[]
+    parent=f'/habitus-zonen/{anchor_path}'
+    for view in views:
+        if type(view) is not dict:continue
+        if view is not roots[0]:
+            path=view.get('path')
+            if (view.get('subview') is not True or view.get('back_path')!=parent
+                    or type(path) is not str or not PATH.fullmatch(path)):
+                continue
+            if sum(type(row) is dict and row.get('path')==path for row in views)!=1:return None
+        actions=_zone_end_actions(view)
+        if actions is None:return None
+        if actions:
+            options.append((view,actions))
+            if len(options)>1:return None
+    if len(options)!=1:return None
+    view,actions=options[0]
+    return next(iter(actions)) if len(actions)==1 and _zone_end_visible(view,actor) else None
+
+
+def _zone_end_actions(view):
     stack=[(view,0)];candidates=set();budget=10000
     while stack:
         node,depth=stack.pop()
@@ -162,4 +188,4 @@ def existing_zone_end(config,anchor_path,actor):
             candidates.add(entity)
         # Recurse only into known card layout containers, never service data or templates.
         stack.extend((node[k],depth+1) for k in ('cards','sections','card','elements') if k in node)
-    return next(iter(candidates)) if len(candidates)==1 else None
+    return candidates

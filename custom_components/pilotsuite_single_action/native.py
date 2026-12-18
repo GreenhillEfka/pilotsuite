@@ -4,8 +4,6 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from secrets import token_urlsafe
-from time import monotonic
 import probatio as vol
 from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
@@ -599,8 +597,6 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
 
-    dashboard_end_pending={}
-
     async def load_dashboard_end(connection,anchor):
         from homeassistant.components.lovelace.const import LOVELACE_DATA
         user=await source._principal(connection)
@@ -623,39 +619,24 @@ async def register(hass,source):
         entity=existing_zone_end(config,tag,user.id)
         found=dashboard_end_scope(hass,registry,user,anchor,entity) if entity else None
         if not found or found[0]!=tag:return None
-        return found[1],found[2],user
-
-    async def confirm_dashboard_end(connection,proof,msg):
-        request=dashboard_end_pending.get(proof)
-        if not request or request[0] is not connection:return None
-        # Spend synchronously before the first await: no retry on cancellation or unknown receipt.
-        del dashboard_end_pending[proof]
-        _,anchor,revision,observed,actor,deadline=request
-        if monotonic()>=deadline:return None
-        found=await load_dashboard_end(connection,anchor)
-        if (not found or found[0]!=revision or found[1] is not observed
-                or found[2].id!=actor or monotonic()>=deadline):return None
-        ctx=connection.context(msg)
-        try:
-            await hass.services.async_call('script',observed.entity_id.partition('.')[2],{},
-                                           blocking=False,context=ctx)
-        except Exception:return {'status':'unknown','context':ctx.id}
-        return {'status':'submitted','context':ctx.id}
+        return found[2]
 
     @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
     @ws.async_response
     async def end_status(_hass,connection,msg):
-        existing=await load_dashboard_end(connection,msg['anchor'])
-        if existing:
-            _,state,_=existing
-            connection.send_result(msg['id'],{'available':True,'name':state.name,'entity':state.entity_id,'from_dashboard':True});return
         found=await load_end(connection,msg['anchor'])
         if not found:
             user=await source._principal(connection)
             proposals=(shutdown(hass,msg['anchor'],review_user=user)
                        if user and source._active() and user.permissions.check_entity(msg['anchor'],POLICY_READ)
                        else None)
-            connection.send_result(msg['id'],{'available':False,'review_candidates':proposals or []});return
+            reply={'available':False,'review_candidates':proposals or []}
+            existing=await load_dashboard_end(connection,msg['anchor'])
+            if existing:
+                # Dashboard ownership is evidence for review, not a way around
+                # the same grant, revocation and stop as every native end action.
+                reply['dashboard_candidate']={'entity':existing.entity_id,'name':existing.name}
+            connection.send_result(msg['id'],reply);return
         binding,state=found
         granted=bool(await source.prepare(connection,binding,'end_zone'))
         if await load_end(connection,msg['anchor'])!=found:
@@ -670,17 +651,6 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/end_preview',vol.Required('anchor'):str})
     @ws.async_response
     async def end_preview(_hass,connection,msg):
-        existing=await load_dashboard_end(connection,msg['anchor'])
-        if existing:
-            revision,state,user=existing
-            now=monotonic()
-            for proof,row in tuple(dashboard_end_pending.items()):
-                if now>=row[-1] or user.id==row[-2]:del dashboard_end_pending[proof]
-            if len(dashboard_end_pending)>=256:
-                connection.send_error(msg['id'],'unavailable','Refresh required');return
-            proof='dashboard-end:'+token_urlsafe(24)
-            dashboard_end_pending[proof]=(connection,msg['anchor'],revision,state,user.id,now+10)
-            connection.send_result(msg['id'],{'proof':proof,'name':state.name,'entity':state.entity_id});return
         found=await load_end(connection,msg['anchor'])
         if found:
             binding,state=found
@@ -770,10 +740,7 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/confirm',vol.Required('proof'):str})
     @ws.async_response
     async def confirm(_hass,connection,msg):
-        proof=msg['proof']
-        receipt=(await confirm_dashboard_end(connection,proof,msg)
-                 if len(proof)==46 and proof.startswith('dashboard-end:')
-                 else await executor.confirm(connection,proof,msg))
+        receipt=await executor.confirm(connection,msg['proof'],msg)
         if receipt and 'minutes' in receipt:
             binding,original,undo=receipt.pop('minutes')
             state=hass.states.get(binding.member_id)
