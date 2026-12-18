@@ -4,6 +4,8 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
+from secrets import token_urlsafe
+from time import monotonic
 import probatio as vol
 from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
@@ -455,11 +457,42 @@ class NativeBindings:
         yield lambda: self.valid(binding)
 
 
+def ordinary_grant_rows(hass, peer, user, anchors):
+    """Return exact native candidates, never permission based on display labels."""
+    registry=er.async_get(hass)
+    overview=workspace_listing(hass,registry,user,None)
+    indexed={row['anchor']:row for row in overview['zones']} if overview else {}
+    if any(anchor not in indexed or indexed[anchor]['state']=='unknown' for anchor in anchors):
+        return None
+    rows={}
+    for anchor in anchors:
+        for entry in registry.entities.values():
+            entity=entry.entity_id
+            if (entry.domain not in ('light','switch') or
+                    not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+                continue
+            found=current(hass,anchor,entity)
+            if not found:continue
+            binding,state=found
+            if not peer.allows(user,binding):continue
+            for action in ('turn_on','turn_off'):
+                if not capable(hass,state,action):continue
+                key=(user.id,anchor,binding.registry_id,action,binding.revision)
+                rows[key]={'anchor':anchor,'zone':indexed[anchor]['name'],'entity':entity,
+                           'name':state.name,'action':action}
+                if len(rows)>512:return None
+    return rows
+
+
 async def register(hass,source):
     peer=NativeBindings(hass)
     source.peer=peer
     executor=Executor(source,peer.fence)
     reversals={}
+    grant_plans={}
+    async def self_admin(connection):
+        user=await source._principal(connection)
+        return user if user and user.is_admin and source._active() else None
     schema={vol.Required('anchor'):str,vol.Required('entity'):str}
     async def load(connection,msg):
         user=await source._principal(connection)
@@ -527,6 +560,64 @@ async def register(hass,source):
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
+
+    @ws.websocket_command({'type':DOMAIN+'/review_grants',vol.Required('anchors'):[str]})
+    @ws.require_admin
+    @ws.async_response
+    async def review_grants(_hass,connection,msg):
+        anchors=msg['anchors']
+        if (not 1<=len(anchors)<=13 or len(set(anchors))!=len(anchors)
+                or any(not anchor.startswith('binary_sensor.') or len(anchor)>128 for anchor in anchors)):
+            connection.send_error(msg['id'],'unavailable','Review unavailable');return
+        async with source._guard:
+            user=await self_admin(connection)
+            if not user:
+                connection.send_error(msg['id'],'unavailable','Review unavailable');return
+            rows=ordinary_grant_rows(hass,peer,user,anchors)
+            if not rows:
+                connection.send_error(msg['id'],'unavailable','No complete eligible scope');return
+            keys=tuple(sorted(rows))
+            try:
+                epoch,existing=await hass.async_add_executor_job(source._ledger.grant_snapshot,keys)
+            except Exception:
+                connection.send_error(msg['id'],'unavailable','Policy unavailable');return
+            latest=await self_admin(connection)
+            if not latest or latest.id!=user.id or ordinary_grant_rows(hass,peer,latest,anchors)!=rows:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            now=monotonic()
+            for token,plan in tuple(grant_plans.items()):
+                if plan[0]<=now or plan[1] is connection:grant_plans.pop(token)
+            if len(grant_plans)>=32:
+                connection.send_error(msg['id'],'unavailable','Review limit');return
+            if len(existing)==len(rows):
+                connection.send_result(msg['id'],{'rows':[{**rows[k],'existing':True} for k in keys]});return
+            token=token_urlsafe(24)
+            grant_plans[token]=(now+60,connection,connection.refresh_token_id,user.id,tuple(anchors),rows,epoch,existing)
+            connection.send_result(msg['id'],{'proof':token,'seconds':60,
+                'rows':[{**rows[k],'existing':k in existing} for k in keys]})
+
+    @ws.websocket_command({'type':DOMAIN+'/confirm_grants',vol.Required('proof'):str})
+    @ws.require_admin
+    @ws.async_response
+    async def confirm_grants(_hass,connection,msg):
+        token=msg['proof']
+        async with source._guard:
+            plan=grant_plans.get(token) if len(token)==32 else None
+            if not plan or plan[1] is not connection:
+                connection.send_error(msg['id'],'unavailable','Refresh required');return
+            expiry,_,refresh,actor,anchors,rows,epoch,existing=grant_plans.pop(token)
+            user=await self_admin(connection)
+            if (not user or user.id!=actor or connection.refresh_token_id!=refresh or expiry<=monotonic()
+                    or ordinary_grant_rows(hass,peer,user,anchors)!=rows):
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            keys=tuple(sorted(set(rows)-existing))
+            try:
+                written=await hass.async_add_executor_job(source._ledger.grant_batch,keys,epoch)
+            except Exception:
+                written=None
+            if written is None:
+                connection.send_error(msg['id'],'changed','Policy changed; review again');return
+            connection.send_result(msg['id'],{'status':'granted','actions':len(keys),'epoch':written})
 
     async def load_end(connection,anchor):
         user=await source._principal(connection)
@@ -806,7 +897,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v7.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
