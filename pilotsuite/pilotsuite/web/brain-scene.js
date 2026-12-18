@@ -83,10 +83,10 @@ class BrainScene {
     this.draw();
   }
 
-  pulseLive(key, active) {
+  pulseLive(key, active, output = false) {
     for (const node of this.scope?.nodes ?? []) {
       if (node.button.getAttribute('data-brain-key') === key) {
-        node.circle.classList.toggle('brain-live-input-pulse', active);
+        node.circle.classList.toggle(output ? 'brain-live-output-pulse' : 'brain-live-input-pulse', active);
       }
     }
   }

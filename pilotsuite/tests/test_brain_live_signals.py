@@ -44,3 +44,34 @@ class LiveSignalTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(stream.last_trace(binding,123))
         stream.disconnect()
         self.assertIsNone(stream.last_trace(binding,103))
+
+    async def test_device_pulse_requires_current_control_eligibility(self):
+        import asyncio
+        from pathlib import Path
+        from types import SimpleNamespace
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from pilotsuite.app import SERVICE_KEY
+        from pilotsuite.brain_galaxy_api import register_brain_galaxy
+        signals = LiveSignals()
+        zone, member = 'a'*64, 'b'*64
+        entry = {'entity_id':'light.fixture','key':member,'live_output':True}
+        async def inventory(request):
+            return 'current', {'zones':[{'key':zone,'devices':[{'entities':[entry.copy()]}]}]}
+        app = web.Application()
+        app[SERVICE_KEY] = SimpleNamespace(brain_live_signals=signals,_presence_inputs_fresh=lambda _ : True)
+        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True)
+        async with TestClient(TestServer(app)) as client:
+            for revoke in (False,True):
+                pending = asyncio.create_task(client.get('/api/v1/brain/live-signals',params={'zone':zone}))
+                async with asyncio.timeout(2):
+                    while not signals.listeners:
+                        await asyncio.sleep(.001)
+                entry['live_output'] = not revoke
+                now = datetime.now().astimezone()
+                signals.publish({'entity_id':'light.fixture','old_state':{'state':'off'},
+                                 'new_state':{'state':'on','last_changed':now.isoformat()}},
+                                 now.timestamp())
+                result = await (await pending).json()
+                self.assertEqual(result, {'status':'unavailable'} if revoke else
+                                 {'status':'device_pulse','key':member})

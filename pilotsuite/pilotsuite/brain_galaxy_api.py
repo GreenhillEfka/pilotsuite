@@ -43,7 +43,8 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
         zone = next((z for z in data.get('zones', ()) if z['key'] == zone_key), None)
         return {entity['entity_id']: entity['key'] for device in (zone or {}).get('devices', ())
                 for entity in device['entities']
-                if entity['entity_id'].startswith(('binary_sensor.', 'sensor.', 'event.'))}
+                if (entity['entity_id'].startswith(('binary_sensor.', 'sensor.', 'event.'))
+                    or entity.get('live_output') is True)}
 
     async def live_signals(request):
         from .app import SERVICE_KEY
@@ -103,7 +104,8 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
                     or not 0 <= datetime.now(UTC).timestamp() - observed <= 5
                     or status != 'current' or admitted(data, zone_key).get(entity) != key):
                 return result('unavailable')
-            return result('pulse', key=key)
+            category = 'pulse' if entity.startswith(('binary_sensor.', 'sensor.', 'event.')) else 'device_pulse'
+            return result(category, key=key)
 
     async def decision_demo(request):
         if request.query:

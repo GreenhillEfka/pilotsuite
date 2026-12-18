@@ -50,3 +50,19 @@ class GalaxyCoverageTest(unittest.TestCase):
         self.assertFalse(zone['rules'])
         self.assertEqual(zone['devices'][0]['entities'][0]['entity_id'], anchor)
         self.assertNotIn('private', repr(zone))
+
+    def test_cross_zone_links_require_fixed_unambiguous_membership(self):
+        from pilotsuite.core.brain_galaxy import cross_zone_references
+        def zone(key, members, *, status='current'):
+            return dict(key=key,name=key,coverage={'status':status},
+                        devices=[{'entities':[{'entity_id':m} for m in members]}])
+        galaxy = dict(source_status='current',zones=[zone('first',['light.a','light.shared']),
+            zone('second',['light.b','light.shared','light.template']),
+            zone('third',['light.unconfirmed'],status='anchor_only')])
+        def ref(eid, form='fixed', resolution='registered'):
+            return dict(id=eid,kind='entity',role='target',resolution=resolution,form=form)
+        projection = {'steps':[{'references':[ref('light.a'),ref('light.b'),ref('light.shared'),
+            ref('light.template','template_literal'),ref('light.unconfirmed'),ref('light.b',resolution='disabled')]}]}
+        self.assertEqual(cross_zone_references(projection,galaxy,'first'),
+                         [{'zone':'second','name':'second','role':'target'}])
+        self.assertEqual(cross_zone_references(projection,dict(galaxy,source_status='unavailable'),'first'),[])

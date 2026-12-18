@@ -136,3 +136,7 @@
 .brain-galaxy .brain-live-input-pulse { fill:#70c8ff; stroke:#d4efff; animation:brain-pulse .65s ease 2; }
 .brain-galaxy [data-live-input="observed"] { outline:2px solid #70c8ff; outline-offset:2px; }
 @media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-input-pulse { animation:none; } }
+
+.brain-galaxy .brain-live-output-pulse { fill:#f5bd76; stroke:#ffe3bf; animation:brain-pulse .65s ease 2; }
+.brain-galaxy [data-live-output="observed"] { outline:2px solid #f5bd76; outline-offset:2px; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-output-pulse { animation:none; } }

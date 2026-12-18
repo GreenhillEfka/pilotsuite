@@ -463,6 +463,8 @@ async def _brain_galaxy_inventory(request):
     if status != 'current' or inventory is None or basis is None:
         return status, None
     snapshot, _ = basis
+    from .core.room_controls import annotate
+    annotate(inventory, snapshot)  # Match native review eligibility; never grants permission.
     data = project_galaxy(inventory, snapshot, inventory['observed_at'])
     return data['source_status'], data
 
@@ -565,7 +567,7 @@ async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=Fa
 
 
 async def _habitus_rule_graph(request: web.Request) -> web.Response:
-    from .core.brain_galaxy import galaxy_member
+    from .core.brain_galaxy import galaxy_member, project_galaxy, cross_zone_references
     from .core.habitus_rule_graph import SCHEMA, project_rule, reference_identities, rule_scope
     from .core.organization import ENTITY
 
@@ -641,10 +643,23 @@ async def _habitus_rule_graph(request: web.Request) -> web.Response:
             if (reference_identities(projection, catalog) != reference_identities(projection, catalog_after)
                     or project_rule(config, rule, after[2], after[1], inventory_after, catalog_after, snapshot_after) != projection):
                 return reject('references_changed', 409)
-    except (HomeAssistantError, TimeoutError):
+            cross = []
+            if scoped:
+                def zone_refs(inv, snap):
+                    return cross_zone_references(projection, project_galaxy(inv,snap,inv['observed_at']), query['zone_key'])
+                cross = zone_refs(inventory,snapshot)
+                if cross != zone_refs(inventory_after,snapshot_after):
+                    return reject('references_changed',409)
+                if cross:
+                    from .core.zone_light_configuration import revision
+                    latest = await (service.client.automation_config(rule) if rule.startswith('automation.')
+                                    else service.client.script_config(rule))
+                    if revision(config) != revision(latest):
+                        return reject('references_changed',409)
+    except (HomeAssistantError, TimeoutError, ValueError, TypeError, RecursionError):
         return reject('configuration_unavailable', 503)
     if scoped:
-        return web.json_response({'status': 'current', 'roles': sorted({ref['role']
+        return web.json_response({'status': 'current', 'cross_zone':cross, 'roles': sorted({ref['role']
             for step in projection['steps'] for ref in step['references']
             if ref.get('id') == member and ref['resolution'] == 'registered' and ref['form'] != 'template_literal'})}, headers=headers)
     return web.json_response(projection, headers=headers)

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.116] - 2026-12-18
+
+- Habitus-Zonen: Abgleich zwischen nativen Zuordnungen und gespeicherten
+  Profilen, getrennt nach Helfern, Automationen, Skripten und Szenen.
+- 3D-Brain: blaue Sensoraktivität und orange Gerätemeldungen auch ohne
+  Regelpfad; grüne Regelzweige nur mit bestätigter Spur. Geprüfte
+  zonenübergreifende Struktur lässt sich im Brain nachverfolgen.
+- Styx: eine ausgewählte lokale Aufzeichnung direkt erklären, ohne externe
+  Modellanfrage und ohne Steuerung.
+- Routinebeobachtung: optional bestätigte direkte manuelle Lichtschaltungen
+  nach Tagen auswerten. Vorschläge lokal annehmen, ablehnen, zurückstellen
+  oder zurücknehmen, ohne dass dadurch eine Automation angelegt wird.
+- Native Bedienung: eng geprüfte Lichtgruppen und explizit freigegebene
+  boolesche Helfer über das native Home-Assistant-Panel; kompatibles
+  Begleitpaket erforderlich.
+
 ## [0.1.0-alpha.115] - 2026-12-17
 
 - Habitus im Alltag bedienen: In der Zone sind Auslöser, Bedingungen, Helfer und Ziele der zugeordneten Regeln zusammen sichtbar. Ein fehlender Präsenzbeleg bedeutet nicht, dass die Zone leer ist.

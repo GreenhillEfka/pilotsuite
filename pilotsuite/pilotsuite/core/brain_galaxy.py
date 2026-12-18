@@ -126,6 +126,8 @@ def project_galaxy(inventory, snapshot, observed_at):
             member = {'key':keys[eid], 'name':row['name'], 'entity_id':eid,
                       'domain':eid.split('.', 1)[0], 'roles':roles_by_id.get(eid, []),
                       'membership_source':'ha_entity_registry', 'reading':row['reading'], 'last_reported':_reported(states.get(eid, {}), read_at)}
+            if row.get('native_review') is True and member['domain'] in ('light', 'switch', 'fan', 'media_player'):
+                member['live_output'] = True
             grouped[device_key]['entities'].append(member)
             members[eid] = member
         if not _groups(members, entities, states):
@@ -170,3 +172,30 @@ def galaxy_member(inventory, snapshot, anchor, zone_key, member_key):
             return next((member['entity_id'] for device in zone['devices'] for member in device['entities']
                          if member['key'] == member_key), None)
     return None
+
+
+def cross_zone_references(projection, galaxy, source_key):
+    """Fixed references only: zone links describe rule structure, never a run."""
+    if galaxy.get('source_status') != 'current':
+        return []
+    owners, names = {}, {}
+    for zone in galaxy['zones']:
+        key = zone['key']
+        names[key] = zone['name']
+        if zone['coverage']['status'] == 'anchor_only':
+            continue
+        for device in zone['devices']:
+            for member in device['entities']:
+                owners.setdefault(member['entity_id'], set()).add(key)
+    results = set()
+    for step in projection['steps']:
+        for ref in step['references']:
+            if (ref['kind'] != 'entity' or ref['resolution'] != 'registered'
+                    or ref.get('form') != 'fixed' or ref['role'] not in ('trigger', 'condition', 'target')):
+                continue
+            keys = owners.get(ref.get('id'), set())
+            if len(keys) == 1:
+                key, = keys
+                if key != source_key:
+                    results.add((key, ref['role']))
+    return [{'zone':key, 'name':names[key], 'role':role} for key,role in sorted(results)[:64]]

@@ -333,10 +333,10 @@
       for (const id of zone.rules) picker.append(element('option',id));
       label.append(picker);
       const check = element('button','Regelbezug prüfen'), result = element('p','');
-      const evidence = element('div',''), source = element('p','');
+      const evidence = element('div',''), source = element('p',''), otherZones = element('ul','');
       evidence.setAttribute('role','status');
-      evidence.append(result, source);
-      picker.addEventListener('change', () => { result.textContent = source.textContent = ''; });
+      evidence.append(result, source, otherZones);
+      picker.addEventListener('change', () => { result.textContent = source.textContent = ''; otherZones.replaceChildren(); });
       let readingRule = false;
       check.addEventListener('click',async () => {
         if (readingRule) return;
@@ -344,7 +344,7 @@
         // Keep the trigger in the tab order; aria-disabled does not block activation.
         check.setAttribute('aria-disabled','true');
         picker.disabled = true;
-        source.textContent = '';
+        source.textContent = ''; otherZones.replaceChildren();
         result.textContent = 'Regel wird gelesen …';
         let timer, exited = false;
         try {
@@ -364,7 +364,7 @@
             };
           });
           // Both exit and the shared deadline settle the read even if the transport ignores abort.
-          const {status, roles} = await Promise.race([deadline, (async () => {
+          const {status, roles, cross_zone = []} = await Promise.race([deadline, (async () => {
             const response = await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal});
             if (signal.aborted || !response.ok) throw Error();
             return response.json();
@@ -376,6 +376,19 @@
             'Kein statischer Bezug dieser Entität bestätigt. Dynamische oder nicht aufgelöste Bezüge bleiben offen.';
           // The scoped rule-graph endpoint reads the native automation/script definition, not the inventory or a trace.
           source.textContent = 'Quelle: Home Assistant · gespeicherte Regeldefinition';
+          if (Array.isArray(cross_zone)) {
+            const links = cross_zone.filter(row => row && Object.hasOwn(labels,row.role) &&
+              typeof row.name === 'string' && keyPattern.test(row.zone) && row.zone !== zone.key);
+            if (links.length) {
+              otherZones.setAttribute('aria-label','Zonenübergreifende Regelstruktur, kein Ablaufbeleg');
+              const legend = element('li','Zonenübergreifende Regelstruktur · kein Ablaufbeleg');
+              legend.className = 'brain-cross-zone-legend';
+              otherZones.replaceChildren(legend,...links.map(row => {
+                const item = element('li',''), link = element('a',`${labels[row.role]} ↔ ${row.name}`);
+                link.href = route([row.zone]); item.append(link); return item;
+              }));
+            }
+          }
         } catch {
           if (!exited) result.textContent = 'Regelbezug nicht bestätigt oder Quelle nicht verfügbar.';
         } finally {
@@ -403,7 +416,7 @@
     const root = !hash || hash === route([]);
     const keys = hash.startsWith('#habitus/') ? hash.slice(9).split('/') : [];
     const valid = keys.length >= 1 && keys.length <= 3 && keyPattern.test(keys[0]) &&
-      (!keys[1] || keys[1] === 'unassigned' || keyPattern.test(keys[1])) &&
+      (!keys[1] || ['unassigned','anchor'].includes(keys[1]) || keyPattern.test(keys[1])) &&
       (keys.length !== 3 || keyPattern.test(keys[2]));
     const zones = data?.zones ?? [];
     const zone = valid ? zones.find(item => item.key === keys[0]) : null;
@@ -581,9 +594,10 @@
     liveButton?.setAttribute('aria-pressed','false');
     if (liveStatus) liveStatus.textContent = '';
     liveEvidence?.replaceChildren();
-    for (const marker of markers.querySelectorAll?.('[data-live-input]') ?? []) {
-      scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false);
+    for (const marker of markers.querySelectorAll?.('[data-live-input],[data-live-output]') ?? []) {
+      scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false,marker.hasAttribute('data-live-output'));
       marker.removeAttribute('data-live-input');
+      marker.removeAttribute('data-live-output');
     }
   };
   liveButton?.addEventListener('click', async () => {
@@ -596,7 +610,7 @@
     const request = new AbortController();
     liveRequest = request;
     liveButton.setAttribute('aria-pressed','true');
-    liveStatus.textContent = 'Warte auf Sensorsignale dieser Zone.';
+    liveStatus.textContent = 'Warte auf Sensor- und Gerätemeldungen dieser Zone.';
     try {
       // Bounded opt-in view: stop at a hidden tab or after one minute.
       const deadline = Date.now() + 60000;
@@ -625,6 +639,22 @@
                                        neuron:true,synapse:false,output:false});
           }
           liveStatus.textContent = 'Blauer Sensorimpuls beobachtet. Kein Regelablauf belegt.';
+        } else if (result.status === 'device_pulse' && keyPattern.test(result.key)) {
+          const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
+          if (marker) {
+            marker.setAttribute('data-live-output','observed');
+            scene?.pulseLive?.(result.key,true,true);
+            setTimeout(() => {
+              marker.removeAttribute('data-live-output');
+              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false,true);
+            },1800);
+          }
+          if (liveEvidence) {
+            const member = membership.get(result.key)?.member;
+            evidenceLane(liveEvidence,{events:[{kind:'output_report',description:member?.name || 'Zugeordnetes Gerät'}],
+                                       neuron:false,synapse:false,output:true});
+          }
+          liveStatus.textContent = 'Orange Gerätemeldung beobachtet. Auslöser und physische Wirkung sind nicht belegt.';
         } else if (result.status === 'trace_recorded' && keyPattern.test(result.selection)) {
           seen = result.selection;
           const url = 'api/v1/brain/reviewed-playback?'+new URLSearchParams({zone:key,selection:seen});
