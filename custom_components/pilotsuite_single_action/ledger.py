@@ -90,6 +90,48 @@ class Ledger:
                              ' AND action=? AND revision=?', key).fetchone()
             return epoch if row else None
 
+    def grant_snapshot(self, keys):
+        """Read one policy epoch and the exact existing ordinary grants."""
+        keys = self._ordinary_batch(keys)
+        with self._connect('ro') as db:
+            epoch = self._epoch(db)
+            present = frozenset(key for key in keys if db.execute(
+                'SELECT 1 FROM grants WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?',
+                key).fetchone())
+            return epoch, present
+
+    @staticmethod
+    def _ordinary_batch(keys):
+        if (type(keys) not in (tuple, list) or not 1 <= len(keys) <= 512
+                or any(type(key) is not tuple or len(key) != 5
+                       or any(type(part) is not str or not 1 <= len(part) <= 255 for part in key)
+                       or key[3] not in ('turn_on', 'turn_off') for key in keys)
+                or len({key[0] for key in keys}) != 1
+                or len({key[1] for key in keys}) > 13
+                or len(set(keys)) != len(keys)):
+            raise ValueError('invalid ordinary grant batch')
+        return tuple(keys)
+
+    def grant_batch(self, keys, expected_epoch):
+        """Insert an explicitly reviewed ordinary batch, or make no change.
+
+        Authorization and live binding checks belong to the caller. The
+        caller must hold the Decisions guard across validation and write.
+        """
+        keys = self._ordinary_batch(keys)
+        if type(expected_epoch) is not int or expected_epoch < 0:
+            raise ValueError('invalid grant epoch')
+        with self._connect('rw') as db:
+            if self._epoch(db) != expected_epoch:
+                return None
+            changed = db.execute(
+                'UPDATE state SET epoch=epoch+1 WHERE singleton=1 AND epoch=?',
+                (expected_epoch,)).rowcount
+            if changed != 1:
+                return None
+            db.executemany('INSERT INTO grants VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING', keys)
+            return self._epoch(db)
+
     def change(self, verb, key):
         with self._connect('rw') as db:
             self._epoch(db)
