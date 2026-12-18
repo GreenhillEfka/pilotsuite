@@ -188,11 +188,12 @@ class PilotSuiteAction extends HTMLElement {
       this.last=`${d.zone} · ${d.entity} · ${state}`;
       const same=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision;
       const numeric=prior?.amount!==undefined;
-      const matched=same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
+      const matched=!d.aggregate&&same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
           Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
           d.value===(prior.action==='turn_on'?'on':'off'));
       const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
-      const msg=receipt?(matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
+      const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
+        matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${d.action||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
       if(d.action&&!receipt)btn(d.action==='turn_on'?'Einschalten prüfen':'Ausschalten prüfen',()=>this.preview(d));
       if(d.parameter&&!receipt){

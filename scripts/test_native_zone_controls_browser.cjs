@@ -47,7 +47,7 @@ async function main() {
           }
           if(op==='inspect'){
             const value=states.get(entity)??'off';
-            return {entity,name,zone:zones[i].name,value,revision:'r1',reported:'fixture-time',
+            return {entity,name,zone:zones[i].name,value,revision:'r1',reported:'fixture-time',aggregate:i===1,
               context:`fixture-${value}`,action:i===12?null:value==='on'?'turn_off':'turn_on'};
           }
           throw Error('unexpected command');
@@ -80,6 +80,10 @@ async function main() {
           if(i===0){
             await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
             await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
+          }else if(i===1){
+            await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+            await page.getByText(/Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt/).waitFor();
+            assert.equal(await page.getByText(/Zustand im Auftragskontext bestätigt/).count(),0);
           }else{
             await page.getByRole('button',{name:'Abbrechen'}).click();
             await page.getByRole('button',{name:'Einschalten prüfen'}).waitFor();
@@ -90,7 +94,7 @@ async function main() {
       }
       const log=await page.evaluate(()=>window.fixture.log);
       assert.equal(new Set(log.filter(row=>row[0]==='inspect').map(row=>row[1])).size,13);
-      assert.equal(log.filter(row=>row[0]==='confirm').length,2);
+      assert.equal(log.filter(row=>row[0]==='confirm').length,3);
       assert.equal(new Set(log.filter(row=>row[0]==='end_preview').map(row=>row[1])).size,12);
       await page.getByRole('button',{name:/^Testzone 2 ·/}).click();
       await page.getByRole('button',{name:'Zone beenden',exact:true}).click();
@@ -105,7 +109,7 @@ async function main() {
       });
       await page.getByText(/Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt/).waitFor();
       assert.equal(await page.getByText(/Skriptaufruf übergeben/).count(),0);
-      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),3);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),4);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
     }

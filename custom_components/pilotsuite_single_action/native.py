@@ -332,6 +332,8 @@ async def register(hass,source):
         reply={'revision':binding.revision,'entity':state.entity_id,'value':state.state,'context':state.context.id,
                'reported':state.last_updated.isoformat(),'action':action if allowed else None,
                'name':state.name,'zone':hass.states.get(binding.zone_id).name}
+        if state.domain == 'light' and 'entity_id' in state.attributes:
+            reply['aggregate'] = True
         if state.domain == 'light' and state.state == 'on':
             from homeassistant.components.light import brightness_supported
             modes = state.attributes.get('supported_color_modes')
