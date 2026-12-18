@@ -73,6 +73,17 @@ class PilotSuiteAction extends HTMLElement {
         'Gerät wählen und Aktion direkt hier prüfen.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
       if(data.presence==='unknown')return;
+      const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit'};
+      const readings=(data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
+      if(readings.length){
+        const values=document.createElement('dl');values.setAttribute('aria-label','Zonenwerte');
+        for(const row of readings){
+          const label=document.createElement('dt'),value=document.createElement('dd');
+          label.textContent=readouts[row.kind];value.textContent=`${new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)} ${row.unit}`;
+          value.title=row.name;values.append(label,value);
+        }
+        this.shadowRoot.append(values);
+      }
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);

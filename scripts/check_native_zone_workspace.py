@@ -1,20 +1,22 @@
 """Run from repository root; no HA instance or device dependencies."""
 import ast
+from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace as N
 
 path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
-fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "workspace_listing")
+fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+       and node.name in ("workspace_listing", "workspace_readings")]
 namespace = {}
-exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"), namespace)
+exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
 
 
 def row(entity, *, anchor=False, disabled=False, hidden=False):
     entities[entity] = N(entity_id=entity, domain=entity.partition(".")[0],
                          labels={"habitus_zone"} if anchor else set(),
-                         disabled=disabled, hidden_by=hidden)
+                         disabled=disabled, hidden_by=hidden, area_id=entity)
 
 
 for i in range(13):
@@ -39,16 +41,27 @@ def current(_hass, anchor, entity):
     return None
 
 
-namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read")
+for i in range(13):
+    entity=f'binary_sensor.zone{i}'
+    entities[entity].labels.add(f'tag{i}')
+    row(f'sensor.temperature{i}')
+    entities[f'sensor.temperature{i}'].labels={f'tag{i}'}
+    states[f'sensor.temperature{i}']=N(name='Temperatur',state=str(20+i),
+        attributes={'device_class':'temperature','unit_of_measurement':'°C'})
+areas={f'binary_sensor.zone{i}':N(labels={f'tag{i}'}) for i in range(13)}
+namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read",isfinite=isfinite,
+    ar=N(async_get=lambda _:N(async_get_area=areas.get)),lr=N(async_get=lambda _:N(async_get_label=lambda k:True)))
 
 def read(anchor=None):
-    return namespace["workspace_listing"](N(states=states), N(entities=entities), user, anchor)
+    return namespace["workspace_listing"](N(states=states), N(entities=entities,async_get=entities.get), user, anchor)
 
 
 assert len(read()["zones"]) == 13
 for i in range(13):
     assert read(f"binary_sensor.zone{i}")["members"] == [
         {"entity": f"light.lamp{i}", "name": f"light.lamp{i}"}]
+    assert read(f"binary_sensor.zone{i}")["readings"] == [
+        {'kind':'temperature','name':'Temperatur','value':20+i,'unit':'°C'}]
 for forbidden in ("secret", "disabled", "hidden"):
     assert read("binary_sensor." + forbidden) is None
 assert all(entity not in ("light.private", "script.shutdown", "scene.accent")
@@ -59,4 +72,10 @@ assert len(read()['zones']) == 13
 assert next(z for z in read()['zones'] if z['anchor'] == 'binary_sensor.zone4')['state'] == 'unknown'
 assert read('binary_sensor.zone4')['members'] == []
 assert read('binary_sensor.zone4')['presence'] == 'unknown'
+states['sensor.temperature3'].state='nan'
+assert read('binary_sensor.zone3')['readings'] == []
+row('sensor.temperature_duplicate')
+entities['sensor.temperature_duplicate'].labels={'tag2'}
+states['sensor.temperature_duplicate']=N(name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
+assert read('binary_sensor.zone2')['readings'] == []
 print("PASS: 13 zone memberships, with unauthorized/disabled anchors and unproved targets excluded")

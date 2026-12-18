@@ -32,7 +32,8 @@ async function main() {
           const i=zones.findIndex(row=>row.anchor===req.anchor);
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
-          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name}]};
+          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name}],
+            readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
           if(op==='end_preview'){
             assertFixture(i!==12);
@@ -57,6 +58,7 @@ async function main() {
       const url=page.url();
       for (let i=0;i<13;i++) {
         await page.getByRole('button',{name:new RegExp(`^Testzone ${i+1} ·`)}).click();
+        await page.getByText(`${20+i} °C`,{exact:true}).waitFor();
         if(i===12){
           await page.getByText('Zone beenden: Zuordnung prüfen. Alte Abschaltregel',{exact:true}).waitFor();
           assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);

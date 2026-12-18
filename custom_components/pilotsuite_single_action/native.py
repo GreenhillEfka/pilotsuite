@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
+from math import isfinite
 from pathlib import Path
 import probatio as vol
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
@@ -161,6 +162,34 @@ def capable(hass, state, action):
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
+def workspace_readings(hass, registry, user, anchor):
+    a=registry.async_get(anchor)
+    if not a or not a.area_id:return []
+    area=ar.async_get(hass).async_get_area(a.area_id)
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    if len(tags)!=1:return []
+    tag,=tags
+    if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
+           for row in registry.entities.values()):return []
+    units={'temperature':{'°C','°F'},'humidity':{'%'},'illuminance':{'lx','lux'}}
+    readings={kind:[] for kind in units}
+    for row in registry.entities.values():
+        if (row.domain!='sensor' or row.disabled or row.hidden_by or tag not in row.labels
+                or not user.permissions.check_entity(row.entity_id,POLICY_READ)):continue
+        state=hass.states.get(row.entity_id)
+        if not state or state.attributes.get('assumed_state') or state.attributes.get('restored'):continue
+        kind=state.attributes.get('device_class');unit=state.attributes.get('unit_of_measurement')
+        if kind not in units or not isinstance(unit,str) or unit not in units[kind]:continue
+        try:
+            value=float(state.state)
+        except (ValueError,TypeError,OverflowError):continue
+        if not isfinite(value):continue
+        readings[kind].append({'kind':kind,'value':value,'unit':unit,'name':state.name})
+    # Do not silently choose one reference sensor when several qualify.
+    return [values[0] for values in readings.values() if len(values)==1]
+
+
 def workspace_listing(hass, registry, user, anchor):
     def readable(entity):
         return user.permissions.check_entity(entity,POLICY_READ)
@@ -189,6 +218,7 @@ def workspace_listing(hass, registry, user, anchor):
             if len(members)>128:
                 return None
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
+            'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 
 
