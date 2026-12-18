@@ -1,6 +1,7 @@
 """Private, read-only inventory of trusted Home Assistant rule definitions."""
 import json
 import re
+from .rule_thresholds import threshold_sources
 from .native_authoring import Definition, MAX_BYTES, NativeDraftBlocked, _constant, _mapping, basis
 from ..domain.automation_inspection import inspect_automation
 from ..ha.client import HomeAssistantError
@@ -65,4 +66,6 @@ def inventory(source, secret, zone_entities):
                  'outside_or_unassigned_references':sum(step['other_reference_count']
                     for rows in result['sections'].values() for step in rows),
                  'limitations':sorted(set(result['limitations']) | {'structural_occurrences_only'})}
+    if source.domain=='automation':
+        scope['numeric_thresholds']=threshold_sources(doc,zone_entities)
     return redact(revision=revision,scope=scope)

@@ -91,12 +91,18 @@ def minutes_source(hass, tag, anchor, helper):
 
 
 def allowed_source(hass,user,binding):
+    return linked_rule(hass,user,binding) is not None
+
+
+def linked_rule(hass,user,binding):
+    """Use the same native, permission-checked proof for display and execution."""
     reg=er.async_get(hass)
     row=reg.async_get(binding.member_id)
-    if not row or row.domain!='input_number':return False
-    if len(row.labels)!=1:return False
+    if not row or row.domain!='input_number' or len(row.labels)!=1:return None
     result=minutes_source(hass,next(iter(row.labels)),binding.zone_id,binding.member_id)
-    return bool(result and all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]))
+    if not result or not all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]):return None
+    rule=result[1][0][0]
+    return rule if rule.startswith('automation.') else None
 
 
 def command(hass,state,action,amount):

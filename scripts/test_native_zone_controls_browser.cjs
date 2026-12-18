@@ -18,12 +18,14 @@ async function main() {
         const log=[];
         const states=new Map();
         const proofs=new Map();
+        const helper='input_number.fixture_minutes';
         window.fixture={connection,log};
         const hass={connection,user:{id:'fixture'},async callWS(req) {
           const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
           if(op==='workspace'&&!req.anchor)return {zones};
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            if(entity===helper){states.set(helper,'9');return {status:'submitted',context:'fixture-helper',amount:9};}
             if(window.fixture.holdEnd&&entity.startsWith('script.')){
               return await new Promise(resolve=>{window.fixture.releaseEnd=()=>resolve({status:'submitted',context:'held-script'});});
             }
@@ -32,13 +34,21 @@ async function main() {
           const i=zones.findIndex(row=>row.anchor===req.anchor);
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
-          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name}],
+          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'}]:[])],
             readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
           if(op==='end_preview'){
             assertFixture(i!==12);
             const proof=`demo-end-${i}-${log.length}`;proofs.set(proof,`script.shutdown_${i}`);
             return {proof,entity:`script.shutdown_${i}`,name:`Abschaltregel ${i+1}`};
+          }
+          if(req.entity===helper){
+            assertFixture(i===0);
+            if(op==='inspect')return {entity:helper,name:'Test-Nachlauf',zone:zones[i].name,value:states.get(helper)??'5',
+              revision:'helper-r1',reported:'helper-time',parameter:'set_minutes',bounds:[1,15,1],
+              context:states.has(helper)?'fixture-helper':'before-helper',rule_parameter:{entity:'automation.fixture_0',label:'Test-Regel'}};
+            assertFixture(op==='parameter'&&req.action==='set_minutes'&&req.revision==='helper-r1'&&req.amount===9);
+            const proof='helper-preview';proofs.set(proof,helper);return {proof};
           }
           assertFixture(req.entity===entity);
           if(op==='preview'){
@@ -110,6 +120,16 @@ async function main() {
       await page.getByText(/Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt/).waitFor();
       assert.equal(await page.getByText(/Skriptaufruf übergeben/).count(),0);
       assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),4);
+      await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+      await page.getByRole('button',{name:/^Testzone 1 ·/}).click();
+      await page.getByText('Test-Nachlauf',{exact:true}).click();
+      await page.getByText(/Regel: Test-Regel. Der Wert liegt im vorhandenen Helfer/).waitFor();
+      await page.getByRole('spinbutton').fill('9');
+      await page.getByRole('button',{name:'Minutenbasis prüfen'}).click();
+      await page.getByText(/5 min → 9 min/).waitFor();
+      await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+      await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
+      assert.equal(page.url(),url);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
     }

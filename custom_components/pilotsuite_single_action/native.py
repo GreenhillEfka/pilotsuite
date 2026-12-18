@@ -16,7 +16,7 @@ from .light_closure import LightNode, verify_light_closure
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 CONTROL_LABEL = 'pilotsuite_control'
-from .parameters import DIM, MINUTES, brightness, limits, minutes_source, whole, command
+from .parameters import DIM, MINUTES, brightness, limits, linked_rule, minutes_source, whole, command
 
 
 def current(hass, anchor, entity, *, _shallow=False):
@@ -375,6 +375,11 @@ async def register(hass,source):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             reply.update(parameter=kind,bounds=limits(state) or [1,100,1])
             if kind==MINUTES:
+                rule=linked_rule(hass,user,binding)
+                rule_state=hass.states.get(rule) if rule else None
+                if not rule_state:
+                    connection.send_error(msg['id'],'changed','Refresh required');return
+                reply['rule_parameter']={'entity':rule,'label':rule_state.name}
                 record=reversals.get((user.id,binding))
                 if record and record[0] is state:reply['undo']=record[1]
         if user.is_admin:reply['registry_id']=binding.registry_id

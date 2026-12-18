@@ -192,10 +192,13 @@ class PilotSuiteAction extends HTMLElement {
           Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
           d.value===(prior.action==='turn_on'?'on':'off'));
       const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
+      const rule=d.rule_parameter;
+      const linked=rule&&typeof rule.label==='string'&&typeof rule.entity==='string'&&rule.entity.startsWith('automation.')
+        ?` Regel: ${rule.label}. Der Wert liegt im vorhandenen Helfer.`:'';
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
-        matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
+        matched?(prior.action==='set_minutes'?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
-      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
       if(!receipt)for(const [action,label] of [['turn_on','Einschalten prüfen'],['turn_off','Ausschalten prüfen']]){
         if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
       }
