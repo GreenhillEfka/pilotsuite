@@ -62,6 +62,11 @@ async def check_threshold(hass, events):
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
+        native_test = sys.argv[1:] == ['--native-zones']
+        component='pilotsuite_single_action'
+        if native_test:
+            src=Path(__file__).resolve().parents[1]/'custom_components'/component
+            shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
         hass=HomeAssistant(temp)
         # Match Core bootstrap: initialize loader caches after config_dir is set.
         loader.async_setup(hass)
@@ -75,11 +80,7 @@ async def main():
                 'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
                 'automation':threshold_rules()}
         trace_test = sys.argv[1:] == ['--trace-sentinel']
-        native_test = sys.argv[1:] == ['--native-zones']
         if native_test:
-            component='pilotsuite_single_action'
-            src=Path(__file__).resolve().parents[1]/'custom_components'/component
-            shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
             config[component]={'native_zones':True}
         if trace_test:
             config['automation'].append({
@@ -103,6 +104,8 @@ async def main():
             hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
             hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
             await hass.async_start();await hass.async_block_till_done()
+            if native_test:
+                assert component in hass.config.components and component in hass.data,'native companion failed to load'
             await check_threshold(hass,events)
             area=area_registry.async_get(hass).async_create('Protocol Room')
             registry=entity_registry.async_get(hass)
