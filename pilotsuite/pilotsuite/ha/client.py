@@ -87,6 +87,10 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                     async with asyncio.timeout(2):
                         panels = await self._command(socket, request_id, {'type':'get_panels'})
                     result['zone_panel'] = isinstance(panels, dict) and 'pilotsuite-zone' in panels
+                    panel = panels.get('pilotsuite-zone') if result['zone_panel'] else None
+                    config = panel.get('config') if isinstance(panel,dict) else None
+                    if isinstance(config,dict) and type(config.get('pilotsuite_control_protocol')) is int:
+                        result['zone_panel_protocol'] = config['pilotsuite_control_protocol']
                 except (HomeAssistantError, TimeoutError, ValueError):
                     result['zone_panel'] = False
             return result

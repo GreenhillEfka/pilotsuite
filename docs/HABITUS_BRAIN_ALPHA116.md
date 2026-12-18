@@ -31,7 +31,9 @@ Lichtgruppen verwenden nur eindeutig zugeordnete, berechtigte, bestätigte
 Einzelleuchten. Boolesche Helfer brauchen eine ausdrückliche Zuordnung und
 die Kontrollkennzeichnung; ein nicht freigegebener Helfer bleibt lesbar.
 Die erweiterten Aktionen setzen die dazu passende native Integration
-`pilotsuite_single_action` voraus; die App ersetzt diese nicht automatisch.
+`pilotsuite_single_action` 0.1.1 (Bedienprotokoll 2) voraus. Die App
+ersetzt diese nicht automatisch und bietet die erweiterten Aktionen mit
+einer älteren Begleitkomponente nicht an.
 
 Routine-Beobachtung ist optional und standardmäßig aus. Nur freigegebene
 Ein-/Ausgänge und der überprüfte Regelbestand gehören zur Auswertung. Eine

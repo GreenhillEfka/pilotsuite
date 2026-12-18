@@ -14,7 +14,7 @@ class NativeControlHints(TestCase):
                        'input_boolean' if e.startswith('input_boolean.') else 'hue'),
                        labels=['pilotsuite_control'] if e=='input_boolean.opt_in' else []) for e in ids]
         states = [dict(entity_id=e,state='off',attributes={'entity_id':list(lights[1:])} if e==lights[0] else {}) for e in ids]
-        return dict(items=[zone]),dict(entities=devices,states=states,zone_panel=True)
+        return dict(items=[zone]),dict(entities=devices,states=states,zone_panel=True,zone_panel_protocol=2)
 
     def test_only_direct_nonshared_group_and_explicit_boolean_are_linked(self):
         data,snapshot = self.fixtures()
@@ -35,3 +35,12 @@ class NativeControlHints(TestCase):
                 snapshot['states'][1]['state']='unavailable'
             annotate(data,snapshot)
             self.assertNotIn('native_review',zone['physical_inventory']['entities'][0])
+
+    def test_old_native_panel_does_not_advertise_new_group_or_boolean(self):
+        data,snapshot = self.fixtures()
+        snapshot.pop('zone_panel_protocol')
+        annotate(data,snapshot)
+        group,single,_,explicit,_ = data['items'][0]['physical_inventory']['entities']
+        self.assertNotIn('native_review',group)
+        self.assertNotIn('native_review',explicit)
+        self.assertTrue(single['native_review'])
