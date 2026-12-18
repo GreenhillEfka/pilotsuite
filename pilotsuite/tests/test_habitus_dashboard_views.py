@@ -9,6 +9,13 @@ spec.loader.exec_module(module)
 
 
 class SubroomTest(unittest.TestCase):
+    def test_summary_reads_existing_parent_values_only(self):
+        doc={'views':[{'path':'zone','cards':[{'entity':'sensor.zone_temperatur'},
+            {'entity':'sensor.remote_luftfeuchtigkeit'},{'entity':'sensor.zone_raumausleuchtung'}]},
+            {'path':'zone-child','cards':[{'entity':'sensor.zone_luftfeuchtigkeit'}]}]}
+        self.assertEqual(module.zone_summary_refs(doc,'zone'),
+                         {'sensor.zone_temperatur','sensor.zone_raumausleuchtung'})
+
     def test_explicit_child_only_no_commands_or_guessing(self):
         main={'path':'zone','cards':[
             {'tap_action':{'navigation_path':'/habitus-zonen/zone-side'}},

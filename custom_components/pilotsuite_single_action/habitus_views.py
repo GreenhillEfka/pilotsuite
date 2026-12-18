@@ -60,3 +60,19 @@ def subrooms(config, dashboard_path, anchor_path):
         return output
     except ValueError:
         return []
+
+
+def zone_summary_refs(config,anchor_path):
+    """Existing conventional summary entities on the exact Habitus zone view."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return frozenset()
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return frozenset()
+    found=[view for view in views if type(view) is dict and view.get('path')==anchor_path]
+    if len(found)!=1:return frozenset()
+    names={f'sensor.{anchor_path}_{suffix}' for suffix in
+           ('temperatur','luftfeuchtigkeit','raumausleuchtung','helligkeit','beleuchtungsstarke')}
+    try:
+        return frozenset(value for key,value in _walk(found[0])
+                         if key in ('entity','entities','entity_id') and value in names)
+    except ValueError:
+        return frozenset()

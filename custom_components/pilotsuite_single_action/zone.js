@@ -82,7 +82,8 @@ class PilotSuiteAction extends HTMLElement {
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
       const readings=(room?[]:data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
-        const values=document.createElement('dl');values.setAttribute('aria-label','Zonenwerte');
+        const values=document.createElement('dl');values.setAttribute('aria-label',
+          data.readings_origin==='existing_zone_summary'?'Zusammengefasste Zonenwerte':'Zonenwerte');
         for(const row of readings){
           const label=document.createElement('dt'),value=document.createElement('dd');
           label.textContent=readouts[row.kind];value.textContent=`${new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)} ${row.unit}`;

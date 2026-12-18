@@ -14,7 +14,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, la
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import subrooms
+from .habitus_views import subrooms, zone_summary_refs
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -200,7 +200,7 @@ def capable(hass, state, action):
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
-def workspace_readings(hass, registry, user, anchor):
+def workspace_readings(hass, registry, user, anchor, only=None):
     a=registry.async_get(anchor)
     if not a or not a.area_id:return []
     area=ar.async_get(hass).async_get_area(a.area_id)
@@ -214,6 +214,7 @@ def workspace_readings(hass, registry, user, anchor):
     readings={kind:[] for kind in units}
     for row in registry.entities.values():
         if (row.domain!='sensor' or row.disabled or row.hidden_by or tag not in row.labels
+                or only is not None and row.entity_id not in only
                 or not user.permissions.check_entity(row.entity_id,POLICY_READ)):continue
         state=hass.states.get(row.entity_id)
         if not state or state.attributes.get('assumed_state') or state.attributes.get('restored'):continue
@@ -265,19 +266,20 @@ async def existing_subrooms(hass,registry,anchor,listing):
     dashboard=data.dashboards.get(dashboard_path) if data else None
     a=registry.async_get(anchor)
     area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
-    if not dashboard or not area:return []
+    if not dashboard or not area:return [],None
     labels=lr.async_get(hass)
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
-    if len(tags)!=1:return []
+    if len(tags)!=1:return [],None
     try:
         config=await dashboard.async_json(False)
     except Exception:
-        return []
+        return [],None
     entities={row['entity'] for key in ('members','thermostats','vacuums') for row in listing.get(key,[])}
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
+    path=next(iter(tags))
     return [{'path':room['path'],'name':room['name'],
              'entities':sorted(entities.intersection(room['references']))}
-            for room in subrooms(config,dashboard_path,next(iter(tags)))]
+            for room in subrooms(config,dashboard_path,path)],zone_summary_refs(config,path)
 
 
 def workspace_listing(hass, registry, user, anchor):
@@ -410,11 +412,14 @@ async def register(hass,source):
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         if anchor:
-            rooms=await existing_subrooms(hass,registry,anchor,listing)
+            rooms,summary=await existing_subrooms(hass,registry,anchor,listing)
             latest=await source._principal(connection)
             if not latest or not source._active() or workspace_listing(hass,registry,latest,anchor)!=listing:
                 connection.send_error(msg['id'],'changed','Refresh required');return
             listing['subrooms']=rooms
+            if summary or rooms:
+                listing['readings']=workspace_readings(hass,registry,latest,anchor,summary)
+                listing['readings_origin']='existing_zone_summary'
         connection.send_result(msg['id'],listing)
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
