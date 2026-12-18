@@ -20,6 +20,7 @@ test('thermostat mounts inline only after exact fresh membership and supports a 
   const a=new panel(),row={entity:'climate.test',name:'Testthermostat',revision:'r1'};
   a.anchor='binary_sensor.test_zone';
   a.seq=1;
+  a.ha={config:{unit_system:{temperature:'°C'}}};
   let admitted=true,calls=[];
   a.call=async(op,scope)=>{calls.push({op,scope});
     if(op==='workspace')return {thermostats:admitted?[row]:[]};
