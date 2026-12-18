@@ -1,4 +1,7 @@
 configuration:
+  native_capture_sha256:
+    name: Native run recording checksum
+    description: Optional. Enables only the privately reviewed zone, sensor and rule bindings; blank disables recording.
   log_level:
     name: Log level
     description: Runtime log verbosity. Credentials are always redacted.

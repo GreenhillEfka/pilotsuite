@@ -14,6 +14,7 @@ class ReviewedPlaybackTests(IsolatedAsyncioTestCase):
                         timestamp=f'2026-01-01T00:00:{second:02}Z', text=kind)
         sensor, trace, device = (evidence(kind, i) for i,kind in enumerate(('sensor','trace','device')))
         archive = AsyncMock()
+        archive.brain_native_trace.return_value = None
         archive.brain_catalog.return_value = [dict(enabled=True,zone_id='sample',revision=1,signals=[
             scope,dict(scope, signal='binary_sensor.private'),dict(scope, mode='simulation')])]
         selected = await available_playbacks(archive, ('sample',1,{'sample_area'},{scope['signal']}))
@@ -41,6 +42,7 @@ class ReviewedPlaybackTests(IsolatedAsyncioTestCase):
                      mode='recording', signal='binary_sensor.sample', rule_revision='x',
                      timestamp='2026-01-01T00:00:00Z')
         archive = AsyncMock()
+        archive.brain_native_trace.return_value = None
         archive.brain_catalog.return_value = [dict(enabled=True,zone_id='sample',revision=1,signals=[scope])]
         archive.brain_replay_lookup.return_value = ('supported',[dict(kind='sensor',source='fixture.sensor',
             timestamp=scope['timestamp'],text='Synthetic witness')])

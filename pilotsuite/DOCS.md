@@ -341,3 +341,21 @@ Ein bestätigter Start speichert nur Einstellungen und den letzten Zwischenstand
 er bleibt nach App-Neustart aktiv, solange Quellenidentität und Revision passen.
 Stoppen entfernt nur diesen Betriebszustand. Quelländerungen setzen die Sitzung aus.
 Lernfreigaben, Rollen, Automationen und historische Belege bleiben unverändert.
+
+### Optionale native Laufaufzeichnung
+
+Standardmäßig aus. `native_capture_sha256` muss die Prüfsumme der privaten
+Datei `native-capture-bindings.json` aus dem App-Datenbereich sein. Der
+Katalog enthält ausschließlich vorab geprüfte Bindungen; keine Browser- oder
+Modellanfrage kann weitere hinzufügen. Schema: `pilotsuite-native-capture-v1`
+mit Array `bindings`; je Bindung `zone_id`, `zone_revision`, `area_id`,
+`signal`, `signal_platform`, `signal_unique_id`, `automation`, `config_id`,
+`rule_revision`, `action_path`. Keine personenbezogenen Live-Daten oder
+Hauskonfiguration im Repository speichern.
+
+Die App übernimmt einen frischen nativen Zustandswechsel nur dann als
+Aufzeichnung, wenn der konkrete HA-Trace denselben Auslöserkontext und
+den erwarteten Regelzweig belegt und die Zonenbindung vor und nach dem
+Trace-Abruf noch gilt. Bei fehlender Berechtigung, veralteter Bindung,
+fehlender oder mehrdeutiger Spur verwirft sie den Vorgang. Die Aufzeichnung
+ist kein Nachweis einer physischen Gerätewirkung und löst keine HA-Aktion aus.

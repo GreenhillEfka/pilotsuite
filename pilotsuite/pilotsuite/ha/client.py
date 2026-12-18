@@ -22,7 +22,7 @@ READ_COMMANDS = frozenset({
     'get_config', 'get_states', 'config/area_registry/list', 'config/device_registry/list',
     'config/entity_registry/list', 'config/entity_registry/get', 'config/label_registry/list',
     'history/history_during_period', 'recorder/get_statistics_metadata', 'recorder/statistics_during_period',
-    'search/related', 'trace/get', 'automation/config', 'script/config', 'input_boolean/list', 'input_datetime/list',
+    'search/related', 'trace/get', 'trace/list', 'automation/config', 'script/config', 'input_boolean/list', 'input_datetime/list',
     'input_number/list', 'timer/list', 'input_select/list',
 })
 
@@ -211,6 +211,26 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                     return result['config']
         except (TimeoutError, ClientError, RecursionError) as exc:
             raise HomeAssistantError('Automation details unavailable') from exc
+
+    async def _reviewed_trace_candidates(self, config_id):
+        """Bounded run IDs for one private, operator-reviewed automation."""
+        import re
+        if not isinstance(config_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', config_id):
+            return ()
+        await self.start()
+        async with asyncio.timeout(4), self._session.ws_connect(
+                self._ws_url, max_msg_size=256 * 1024) as socket:
+            await self._authenticate(socket)
+            rows = await self._command(socket, 1, {'type':'trace/list', 'domain':'automation',
+                                                 'item_id':config_id})
+            if not isinstance(rows, list) or len(rows) > 16:
+                return ()
+            return tuple(dict.fromkeys(run for row in rows
+                if isinstance(row, dict) and row.get('domain') == 'automation'
+                and row.get('item_id') == config_id and row.get('state') == 'stopped'
+                and not row.get('not_triggered') and not row.get('error')
+                and isinstance(run := row.get('run_id'), str)
+                and re.fullmatch(r'[a-f0-9]{32}', run)))
 
     async def _reviewed_trace_snapshot(self, link, origin):
         """One reviewed automation trace, through the existing Supervisor connection only."""

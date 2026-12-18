@@ -73,6 +73,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         self._refresh_lock = asyncio.Lock()
         from .core.brain_live_signals import LiveSignals
         self.brain_live_signals = LiveSignals()
+        self.native_capture = None
         self._projection_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[Any]] = []
         self._connected = False
@@ -574,6 +575,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         ]
 
     async def close(self) -> None:
+        if self.native_capture is not None:
+            self.native_capture.disconnect()
         self._stop.set()
         for task in self._tasks:
             task.cancel()
@@ -790,6 +793,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             now = datetime.now(UTC).timestamp()
             if self._presence_inputs_fresh(now):
                 self.brain_live_signals.publish(event_data, now)
+                if self.native_capture is not None:
+                    self.native_capture.offer(event_data)
             entity_id = event_data.get("entity_id")
             presence_zones=list(self._presence_runtime_enabled)
             old, new = event_data.get('old_state'), event_data.get('new_state')
@@ -843,6 +848,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
 
     async def _on_connection(self, connected: bool) -> None:
         self.brain_live_signals.disconnect()
+        if self.native_capture is not None:
+            self.native_capture.disconnect()
         self._stream_connected = False
         if not connected:
             self._shadow_views.clear()

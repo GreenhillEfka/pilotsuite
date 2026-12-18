@@ -94,6 +94,27 @@ class BrainReplayMixin:
         owned = json.dumps(dict(scope=parse_replay(scope), rows=validate_replay_rows(scope, rows)))
         await asyncio.to_thread(self._replace_brain_replay, owned)
 
+    async def replace_brain_native_capture(self, scope, rows):
+        """Only the internal, authority-checked native capture sink may call this."""
+        scope, rows = parse_replay(scope), validate_replay_rows(scope, rows)
+        if (scope['mode'] != 'recording' or [row['kind'] for row in rows] != ['sensor', 'trace']
+                or rows[1]['source'] != 'ha-native:trace'):
+            raise ValueError('Native capture requires separate signal and trace records')
+        await asyncio.to_thread(self._replace_brain_replay,
+                                json.dumps(dict(scope=scope, rows=rows, native_capture=True)))
+
+    async def brain_native_trace(self, scope, original):
+        def read():
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute('BEGIN')
+                if self._brain_scope(db, scope) != 'supported':
+                    return None
+                for item in self.read(db, scope['zone_id']).get(KEY, []):
+                    if item.get('native_capture') is True and item['scope'] == scope and item['rows'] == original:
+                        return next(row for row in original if row['kind'] == 'trace')
+            return None
+        return await asyncio.to_thread(read)
+
     @staticmethod
     def _brain_scope(db, scope):
         record = db.execute('''SELECT h.definition, COALESCE(z.revision, 0) FROM habitus_zones h
@@ -129,10 +150,16 @@ class BrainReplayMixin:
                 raise InvalidSelection('Wiedergabe liegt nicht in einer aktiven Zonenrevision.')
             config = self.read(db, scope['zone_id'])
             keys = ('area_id', 'zone_revision', 'signal', 'timestamp', 'mode')
-            events = [item for item in config.get(KEY, []) if item['scope']['zone_revision'] == scope['zone_revision']
-                      and any(item['scope'][k] != scope[k] for k in keys)]
+            events = [item for item in config.get(KEY, []) if item['scope']['zone_revision'] == scope['zone_revision']]
+            same_scope = lambda item: all(item['scope'][k] == scope[k] for k in keys)
+            if event.get('native_capture') and any(same_scope(item) for item in events):
+                return  # Do not replace manual review or overwrite a same-second event.
+            events = [item for item in events if not same_scope(item)]
             if len(events) >= 64:
-                raise InvalidSelection('Zu viele Wiedergabeereignisse in dieser Zone.')
+                native = [i for i, item in enumerate(events) if item.get('native_capture') is True]
+                if not event.get('native_capture') or not native:
+                    raise InvalidSelection('Zu viele Wiedergabeereignisse in dieser Zone.')
+                del events[min(native, key=lambda i: events[i]['scope']['timestamp'])]
             config[KEY] = [*events, event]
             db.execute('INSERT INTO zone_context VALUES (?,?) ON CONFLICT(zone_id) DO UPDATE SET config=excluded.config',
                        (scope['zone_id'], json.dumps(config)))

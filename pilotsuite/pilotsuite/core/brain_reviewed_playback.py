@@ -29,15 +29,18 @@ async def playback(archive, scope, trace_reader):
     if status != 'supported':
         return None
     rows = [row for row in original if row['kind'] != 'trace']
-    if trace_reader is not None:
-        verdict, trace = await trace_reader.read(scope)
-        if verdict == 'available' and isinstance(trace, dict) and trace.get('kind') == 'trace':
-            # Keep source, branch and separate device receipt distinct.
-            candidate = [rows[0], trace, *rows[1:]]
-            try:
-                rows = validate_replay_rows(scope, candidate)
-            except ValueError:
-                pass
+    trace = await archive.brain_native_trace(scope, original)
+    if trace is None and trace_reader is not None:
+        verdict, read = await trace_reader.read(scope)
+        if verdict == 'available':
+            trace = read
+    if isinstance(trace, dict) and trace.get('kind') == 'trace':
+        # Keep source, branch and separate device receipt distinct.
+        candidate = [rows[0], trace, *rows[1:]]
+        try:
+            rows = validate_replay_rows(scope, candidate)
+        except ValueError:
+            pass
     if (await archive.brain_replay_lookup(scope)) != (status, original):
         return None
     return project_decision_graph(scope, rows)

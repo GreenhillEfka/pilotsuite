@@ -277,7 +277,52 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
 
 
 async def _startup(app: web.Application) -> None:
-    await app[SERVICE_KEY].start()
+    service = app[SERVICE_KEY]
+    settings = service.settings
+    if (settings.canonical_build and settings.native_capture_sha256
+            and settings.supervisor_token and not settings.ha_lab_inventory_sha256):
+        from .core.native_capture import CaptureBinding, NativeCapture
+        from .core.native_capture_catalog import ScopedCaptureArchive, read_bindings
+        bindings = await asyncio.to_thread(read_bindings, settings.data_dir,
+                                           settings.native_capture_sha256, CaptureBinding)
+        if bindings:
+            try:
+                async def admitted(binding):
+                    return await _native_capture_admitted(service, binding)
+                archive = ScopedCaptureArchive(service.context, bindings, admitted)
+                service.native_capture = NativeCapture(service.client, archive, bindings, admitted=admitted)
+            except (TypeError, ValueError):
+                pass
+    await service.start()
+
+
+async def _native_capture_admitted(service, binding):
+    from time import time
+    from .core.habitus_rule_graph import rule_scope
+    if not service._presence_inputs_fresh(time()):
+        return False
+    epoch = service.brain_live_signals.generation
+    status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+    if (status != 'current' or not inventory or not basis or not service._presence_inputs_fresh(time())
+            or service.brain_live_signals.generation != epoch):
+        return False
+    snapshot, catalog = basis
+    zones = [zone for zone in inventory['items']
+             if zone.get('zone_id') == binding.zone_id and zone.get('revision') == binding.zone_revision
+             and zone.get('status') == 'bound']
+    if len(zones) != 1:
+        return False
+    zone, = zones
+    if binding.area_id not in {zone.get('area_id'), *zone.get('covered_area_ids', ())}:
+        return False
+    native = rule_scope(inventory, catalog, zone['anchor_id'], binding.automation)
+    if not native or 'native_membership' not in native[1]:
+        return False
+    return any(row['id'] == binding.signal and not row.get('disabled')
+               and any(edge['kind'] == 'native_membership' for edge in row['relations'])
+               for row in zone['physical_inventory']['entities']) and any(
+        row['entity_id'] == binding.automation and row.get('state') == 'on' for row in snapshot['states'])
+
 
 
 async def _selection_inventory(request: web.Request) -> web.Response:
