@@ -90,7 +90,7 @@
 .brain-sensor, .brain-branch, .brain-device { fill:#172235; stroke:#b1c9e5; stroke-width:2; }
 .brain-drawing text { fill:#fff; paint-order:stroke; stroke:#172235; stroke-width:2.5;
   text-anchor:middle; dominant-baseline:central; font-size:10px; font-weight:700; }
-.has-sensor .brain-sensor { fill:#72e6bf; animation:brain-pulse .6s ease 2; }
+.has-sensor .brain-sensor { fill:#70c8ff; animation:brain-pulse .6s ease 2; }
 .has-trace .brain-edge { stroke:#72e6bf; stroke-dasharray:none; animation:brain-pulse .6s ease 2; }
 .has-trace .brain-branch { fill:#72e6bf; }
 .has-device .brain-device { fill:#f5bd76; }
@@ -123,7 +123,7 @@
   padding:.65rem .8rem; border-radius:.6rem; min-width:0; overflow-wrap:anywhere;
 }
 .brain-evidence-lane > li[data-proven="true"] { border-style:solid; }
-.brain-evidence-lane > li[data-kind="neuron"][data-proven="true"] { border-inline-start-color:#72e6bf; }
+.brain-evidence-lane > li[data-kind="neuron"][data-proven="true"] { border-inline-start-color:#70c8ff; }
 .brain-evidence-lane > li[data-kind="synapse"][data-proven="true"] {
   border-inline-start-color:#8ec9ff; animation:brain-path-arrival .7s ease-out;
 }
@@ -132,3 +132,7 @@
 .brain-evidence-lane p { margin:.3rem 0 0; }
 @keyframes brain-path-arrival { from { background-color:#8ec9ff3a; } to { background-color:transparent; } }
 @media (prefers-reduced-motion: reduce) { .brain-evidence-lane > li[data-proven] { animation:none; } }
+
+.brain-galaxy .brain-live-input-pulse { fill:#70c8ff; stroke:#d4efff; animation:brain-pulse .65s ease 2; }
+.brain-galaxy [data-live-input="observed"] { outline:2px solid #70c8ff; outline-offset:2px; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-input-pulse { animation:none; } }

@@ -581,6 +581,10 @@
     liveButton?.setAttribute('aria-pressed','false');
     if (liveStatus) liveStatus.textContent = '';
     liveEvidence?.replaceChildren();
+    for (const marker of markers.querySelectorAll?.('[data-live-input]') ?? []) {
+      scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false);
+      marker.removeAttribute('data-live-input');
+    }
   };
   liveButton?.addEventListener('click', async () => {
     if (liveRequest) { stopLive(); return; }
@@ -608,10 +612,19 @@
         if (result.status === 'pulse' && keyPattern.test(result.key)) {
           const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
           if (marker) {
-            marker.setAttribute('data-readback','changed');
-            setTimeout(() => marker.removeAttribute('data-readback'),1800);
+            marker.setAttribute('data-live-input','observed');
+            scene?.pulseLive?.(result.key,true);
+            setTimeout(() => {
+              marker.removeAttribute('data-live-input');
+              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false);
+            },1800);
           }
-          liveStatus.textContent = 'Sensorsignal beobachtet. Kein Regelablauf belegt.';
+          if (liveEvidence) {
+            const member = membership.get(result.key)?.member;
+            evidenceLane(liveEvidence,{events:[{kind:'neuron',description:member?.name || 'Zugeordneter Sensor'}],
+                                       neuron:true,synapse:false,output:false});
+          }
+          liveStatus.textContent = 'Blauer Sensorimpuls beobachtet. Kein Regelablauf belegt.';
         } else if (result.status === 'trace_recorded' && keyPattern.test(result.selection)) {
           seen = result.selection;
           const url = 'api/v1/brain/reviewed-playback?'+new URLSearchParams({zone:key,selection:seen});
