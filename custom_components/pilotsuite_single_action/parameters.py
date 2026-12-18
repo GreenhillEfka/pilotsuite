@@ -3,9 +3,11 @@ import re
 from homeassistant.components import automation, input_number, timer, light
 from homeassistant.helpers import entity_registry as er
 from homeassistant.auth.permissions.const import POLICY_READ
+from .lux_proof import declared_bound, grid
 
 DIM = 'set_brightness'
 MINUTES = 'set_minutes'
+LUX = 'set_lux'
 
 
 def whole(value):
@@ -98,11 +100,59 @@ def linked_rule(hass,user,binding):
     """Use the same native, permission-checked proof for display and execution."""
     reg=er.async_get(hass)
     row=reg.async_get(binding.member_id)
-    if not row or row.domain!='input_number' or len(row.labels)!=1:return None
+    if not row or row.domain!='input_number':return None
+    state=hass.states.get(binding.member_id)
+    if state is not None and lux_limits(state):
+        evidence=lux_source(hass,binding.zone_id,binding.member_id)
+        return evidence[0] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                             for entity in (evidence[0],evidence[1])) else None
+    if len(row.labels)!=1:return None
     result=minutes_source(hass,next(iter(row.labels)),binding.zone_id,binding.member_id)
     if not result or not all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]):return None
     rule=result[1][0][0]
     return rule if rule.startswith('automation.') else None
+
+
+def lux_limits(state):
+    if state.domain!='input_number':return None
+    found=grid(dict(state.attributes),state.state)
+    return list(found[:3]) if found else None
+
+
+def lux_source(hass, anchor, helper):
+    """One direct existing rule within the explicit zone; no creation or evaluation."""
+    from homeassistant.helpers import area_registry as ar, label_registry as lr
+    erq=er.async_get(hass)
+    a,row=erq.async_get(anchor),erq.async_get(helper)
+    numbers=hass.data.get(input_number.DATA_INPUT_NUMBER)
+    source=hass.data.get(automation.DATA_COMPONENT)
+    if not a or not row or not source or not numbers or not numbers.component.get_entity(helper):return None
+    if row.platform!='input_number' or 'pilotsuite_control' not in row.labels or not a.area_id:return None
+    area=ar.async_get(hass).async_get_area(a.area_id)
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    if len(tags)!=1 or not tags<=row.labels or not labels.async_get_label('pilotsuite_control'):return None
+    tag=next(iter(tags))
+    candidates={}
+    for e in erq.entities.values():
+        if e.domain!='sensor' or tag not in e.labels or e.disabled or e.hidden_by or not e.unique_id:continue
+        state=hass.states.get(e.entity_id)
+        if (state and state.attributes.get('device_class')=='illuminance' and state.attributes.get('unit_of_measurement')=='lx'
+                and state.state not in ('unknown','unavailable') and not state.attributes.get('restored')):
+            candidates[e.entity_id]=e.id
+    matches=[]
+    for e in erq.entities.values():
+        if e.domain!='automation':continue
+        item=source.get_entity(e.entity_id)
+        doc=getattr(item,'raw_config',None)
+        if not isinstance(doc,dict) or helper not in str(doc):continue
+        state=hass.states.get(e.entity_id)
+        if (tag not in e.labels or not state or state.state!='on' or e.disabled or e.hidden_by
+                or e.platform!='automation' or not e.unique_id):return None
+        proof=declared_bound(doc,config_key=e.unique_id,helper=helper,sensors=set(candidates))
+        if not proof:return None
+        matches.append((e.entity_id,proof[3],e.id,candidates[proof[3]],*proof))
+    return matches[0] if len(matches)==1 else None
 
 
 def command(hass,state,action,amount):
@@ -111,8 +161,8 @@ def command(hass,state,action,amount):
         before=brightness(state)
         raw=(amount*255+50)//100
         if before is not None and before!=raw:return 'turn_on',{'brightness':raw}
-    if action==MINUTES and hass.services.has_service('input_number','set_value'):
-        bounds=limits(state)
+    if action in (MINUTES,LUX) and hass.services.has_service('input_number','set_value'):
+        bounds=limits(state) if action==MINUTES else lux_limits(state)
         if bounds and bounds[0]<=amount<=bounds[1] and (amount-bounds[0])%bounds[2]==0 and amount!=whole(state.state):
             return 'set_value',{'value':amount}
     return None

@@ -342,38 +342,39 @@ class PilotSuiteAction extends HTMLElement {
     const seq=++this.seq;this.draw('Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     try{
       const d=await this.call('inspect',this.scope);if(seq!==this.seq)return;
-      const stateName=d.entity.startsWith('input_number.')?`${Number(d.value)} min`:({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
+      const stateName=d.entity.startsWith('input_number.')?`${Number(d.value)} ${d.parameter==='set_lux'?'lx':'min'}`:({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
       const level=d.brightness;
       const state=d.value==='on'&&Number.isInteger(level)&&level>=0&&level<=255
         ? `${stateName} · ${Math.round(level*100/255)} %` : stateName;
       this.last=`${d.zone} · ${d.entity} · ${state}`;
       const same=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision;
       const numeric=prior?.amount!==undefined;
-      const matched=!d.aggregate&&same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
+      const changedHelper=['set_minutes','set_lux'].includes(prior?.action);
+      const matched=!d.aggregate&&same&&(numeric?receipt.amount===prior.amount&&(changedHelper?
           Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
           d.value===(prior.action==='turn_on'?'on':'off'));
-      const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
+      const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${changedHelper?(prior.action==='set_lux'?' lx':' min'):` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
       const rule=d.rule_parameter;
       const linked=rule&&typeof rule.label==='string'&&typeof rule.entity==='string'&&rule.entity.startsWith('automation.')
         ?` Regel: ${rule.label}. Der Wert liegt im vorhandenen Helfer.`:'';
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
-        matched?(prior.action==='set_minutes'?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
+        matched?(changedHelper?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
       const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
       if(!receipt)for(const [action,label] of [['turn_on','Einschalten prüfen'],['turn_off','Ausschalten prüfen']]){
         if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
       }
       if(d.parameter&&!receipt){
-        const minutes=d.parameter==='set_minutes',unit=minutes?'min':'%';
+        const minutes=d.parameter==='set_minutes',lux=d.parameter==='set_lux',unit=minutes?'min':lux?'lx':'%';
         const [min,max,step]=d.bounds;
         const label=document.createElement('label'),input=document.createElement('input');
         label.style.display='block';label.style.margin='16px 0 6px';
-        label.textContent=`${minutes?'Gemeinsame Minutenbasis':'Helligkeit'} · ${min}–${max} ${unit} · Schritt ${step} `;
-        Object.assign(input,{type:'number',min,max,step,required:true,value:minutes?Number(d.value):Math.round(level*100/255)});
+        label.textContent=`${minutes?'Gemeinsame Minutenbasis':lux?'Vorhandene Lux-Grenze':'Helligkeit'} · ${min}–${max} ${unit} · Schritt ${step} `;
+        Object.assign(input,{type:'number',min,max,step,required:true,value:minutes||lux?Number(d.value):Math.round(level*100/255)});
         input.style.cssText='font:inherit;width:6em;padding:12px;border-radius:8px;display:block;margin-top:8px';
         label.append(input);this.shadowRoot.append(label);
         const preview=amount=>this.preview({...d,action:d.parameter,amount,undo:false});
-        btn(minutes?'Minutenbasis prüfen':'Helligkeit prüfen',()=>{
+        btn(minutes?'Minutenbasis prüfen':lux?'Lux-Grenze prüfen':'Helligkeit prüfen',()=>{
           if(input.reportValidity())preview(input.valueAsNumber);
           else label.nextElementSibling.disabled=false;
         });
@@ -389,6 +390,7 @@ class PilotSuiteAction extends HTMLElement {
       const param=d.amount!==undefined;
       const {proof}=await this.call(param?'parameter':'preview',{...this.scope,action,revision,reported,...(param?{amount:d.amount,undo:!!d.undo}:{})});if(seq!==this.seq)return;
       const text=action==='set_minutes'?`${Number(d.value)} min → ${d.amount} min. Gemeinsame Basis für mehrere Regelzweige, keine feste Laufzeit`:
+        action==='set_lux'?`${Number(d.value)} lx → ${d.amount} lx. Vorhandener Helfer; keine unmittelbare Lichtaktion`:
         action==='set_brightness'?`${Math.round(d.brightness*100/255)} % → ${d.amount} % (${Math.round(d.amount*255/100)}/255)`:
         action==='turn_on'?'Einschalten':'Ausschalten';
       const btn=this.draw(d.undo?'Rücknahme bestätigen':'Aktion bestätigen',`${d.zone} · ${d.name} (${d.entity}) · ${text}. Nur dieses Ziel. Gültig für 10 Sekunden.`);

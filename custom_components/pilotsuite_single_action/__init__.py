@@ -23,7 +23,7 @@ DOMAIN = 'pilotsuite_single_action'
 DATABASE = 'pilotsuite_single_action.sqlite3'
 BINDING_RESOLVER = f'{DOMAIN}.binding_resolver'
 ACTIONS = ('turn_on', 'turn_off')
-DECISIONS = ACTIONS + ('set_minutes', 'set_brightness', 'end_zone')
+DECISIONS = ACTIONS + ('set_minutes', 'set_lux', 'set_brightness', 'end_zone')
 _DOMAINS = ('light', 'switch')
 _TEXT = re.compile(r'[A-Za-z0-9._:-]{1,160}')
 _MEMBER = re.compile(r'(light|switch|fan|media_player|input_number|input_boolean|script|scene)\.[a-z0-9_]{1,248}')
@@ -171,7 +171,7 @@ class Decisions:
                 user = await self._principal(connection)
                 if user is None or user.id != key[0] or not self._active():
                     return None
-                if action=='set_minutes':
+                if action in ('set_minutes','set_lux'):
                     from .parameters import allowed_source
                     if not allowed_source(self._hass,user,binding):return None
                 entry = self._registry_entry(binding.registry_id)
@@ -221,7 +221,7 @@ class Decisions:
                 if operation == 'grant':
                     if action not in ACTIONS:
                         if not getattr(self.peer,'domains',None) or not binding.member_id:return None
-                        domain={'set_brightness':'light.','set_minutes':'input_number.','end_zone':'script.'}[action]
+                        domain={'set_brightness':'light.','set_minutes':'input_number.','set_lux':'input_number.','end_zone':'script.'}[action]
                         if not binding.member_id.startswith(domain):return None
                     target = await self._hass.auth.async_get_user(subject)
                     if target is None or not target.is_active or target.system_generated:

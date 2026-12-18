@@ -40,7 +40,7 @@ class Executor:
 
     async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False):
         if ((amount is None and action not in ('turn_on','turn_off','end_zone'))
-                or (amount is not None and action not in ('set_brightness','set_minutes'))):return None
+                or (amount is not None and action not in ('set_brightness','set_minutes','set_lux'))):return None
         stamp = await self._source.prepare(connection, binding, action)
         if stamp is None:
             return None

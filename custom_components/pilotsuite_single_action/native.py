@@ -22,7 +22,7 @@ DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 CONTROL_LABEL = 'pilotsuite_control'
 VACUUM_ACTIONS = {'start':VacuumEntityFeature.START,'pause':VacuumEntityFeature.PAUSE,
                   'return_to_base':VacuumEntityFeature.RETURN_HOME}
-from .parameters import DIM, MINUTES, brightness, limits, linked_rule, minutes_source, whole, command
+from .parameters import DIM, MINUTES, LUX, brightness, limits, linked_rule, lux_limits, lux_source, minutes_source, whole, command
 
 
 def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False):
@@ -89,10 +89,11 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     features=int(features)
     data = [tag,area.id,sorted(area.labels),features,state.attributes.get('device_class'),state.name,astate.name]
     if e.domain=='input_number':
-        if e.platform!='input_number' or not limits(state):return None
-        proof=minutes_source(hass,tag,anchor,entity)
+        bounds=limits(state) or lux_limits(state)
+        if e.platform!='input_number' or not bounds:return None
+        proof=minutes_source(hass,tag,anchor,entity) if limits(state) else lux_source(hass,anchor,entity)
         if not proof:return None
-        data.extend([proof,limits(state)])
+        data.extend([proof,bounds])
     for row in (a,e):
         data.append([row.id,row.entity_id,row.platform,row.unique_id,row.device_id,row.area_id,sorted(row.labels),
                      getattr(device(row),'area_id',None), sorted(getattr(device(row),'labels',()))])
@@ -625,12 +626,12 @@ async def register(hass,source):
                     and all(isinstance(m, str) for m in modes) and brightness_supported(set(modes))
                     and type(level) is int and 0 <= level <= 255):
                 reply['brightness'] = level
-        kind=MINUTES if limits(state) else DIM if 'entity_id' not in state.attributes and brightness(state) is not None else None
+        kind=MINUTES if limits(state) else LUX if lux_limits(state) else DIM if 'entity_id' not in state.attributes and brightness(state) is not None else None
         if kind and hass.services.has_service(state.domain,'turn_on' if kind==DIM else 'set_value') and await source.prepare(connection,binding,kind):
             if not peer.valid(binding) or hass.states.get(state.entity_id) is not state:
                 connection.send_error(msg['id'],'changed','Refresh required');return
-            reply.update(parameter=kind,bounds=limits(state) or [1,100,1])
-            if kind==MINUTES:
+            reply.update(parameter=kind,bounds=limits(state) or lux_limits(state) or [1,100,1])
+            if kind in (MINUTES,LUX):
                 rule=linked_rule(hass,user,binding)
                 rule_state=hass.states.get(rule) if rule else None
                 if not rule_state:
@@ -699,6 +700,8 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,temperature,vacuum,scene_preview,scene_existing,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v6.js'
+    url='/pilotsuite-single-action/zone-v7.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
-    await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)
+    await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
+        sidebar_title='PilotSuite · Zonen',sidebar_icon='mdi:home-automation',
+        config={'pilotsuite_control_protocol': 3},require_admin=False)
