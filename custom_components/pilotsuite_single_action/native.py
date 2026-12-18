@@ -621,6 +621,49 @@ async def register(hass,source):
         if not found or found[0]!=tag:return None
         return found[2]
 
+    @ws.websocket_command({'type':DOMAIN+'/review_end_adoption',vol.Required('anchors'):[str]})
+    @ws.require_admin
+    @ws.async_response
+    async def review_end_adoption(_hass,connection,msg):
+        """Review existing shutdown actions for the current administrator only; never grant."""
+        actor=await source._principal(connection)
+        anchors=msg['anchors']
+        if (not actor or not actor.is_admin or not source._active() or not 1<=len(anchors)<=13
+                or len(set(anchors))!=len(anchors)
+                or any(not anchor.startswith('binary_sensor.') or len(anchor)>128 for anchor in anchors)):
+            connection.send_error(msg['id'],'unavailable','Review unavailable');return
+        rows=[]
+        for anchor in anchors:
+            existing=await load_dashboard_end(connection,anchor)
+            latest=await source._principal(connection)
+            if not latest or not latest.is_admin or latest.id!=actor.id or not source._active():
+                connection.send_error(msg['id'],'unavailable','Review unavailable');return
+            if not existing:
+                rows.append({'anchor':anchor,'status':'dashboard_action_not_verified'});continue
+            row={'anchor':anchor,'entity':existing.entity_id,'name':existing.name}
+            matching=shutdown(hass,anchor)
+            if not matching:
+                row['status']='explicit_role_not_verified'
+            elif matching[0].member_id!=existing.entity_id:
+                row['status']='dashboard_and_native_role_differ'
+            else:
+                binding,state=matching
+                granted=bool(await source.prepare(connection,binding,'end_zone'))
+                latest=await source._principal(connection)
+                if not latest or not latest.is_admin or latest.id!=actor.id or not source._active():
+                    connection.send_error(msg['id'],'unavailable','Review unavailable');return
+                if (shutdown(hass,anchor)!=matching or state is not existing
+                        or not latest.permissions.check_entity(anchor,POLICY_READ)
+                        or not all(latest.permissions.check_entity(existing.entity_id,p)
+                                   for p in (POLICY_READ,POLICY_CONTROL))):
+                    row['status']='review_stale'
+                else:
+                    row.update(status='grant_present' if granted else 'explicit_grant_required',
+                               binding={'zone_id':binding.zone_id,'registry_id':binding.registry_id,
+                                        'binding_revision':binding.revision,'member_id':binding.member_id})
+            rows.append(row)
+        connection.send_result(msg['id'],{'read_only':True,'rows':rows})
+
     @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
     @ws.async_response
     async def end_status(_hass,connection,msg):
@@ -763,7 +806,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,temperature,vacuum,scene_preview,scene_existing,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v7.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,

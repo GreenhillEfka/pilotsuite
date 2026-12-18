@@ -113,7 +113,12 @@ async def main():
             hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
             hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
             if native_test:
-                hass.states.async_set('sensor.protocol_native_lux','150',{'device_class':'illuminance','unit_of_measurement':'lx'})
+                # Claim the entity ID in the registry before setting its state;
+                # Core otherwise treats that ID as occupied by another entity.
+                lux=entity_registry.async_get(hass).async_get_or_create('sensor','protocol_test','protocol_native_lux',
+                                                                         suggested_object_id='protocol_native_lux')
+                assert lux.entity_id=='sensor.protocol_native_lux'
+                hass.states.async_set(lux.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
             if native_test:
                 assert component in hass.config.components and component in hass.data,'native companion failed to load'
@@ -147,9 +152,6 @@ async def main():
                         helper=registry.async_get_entity_id('input_number','input_number','protocol_native_lux')
                         rule=registry.async_get_entity_id('automation','automation','protocol_native_lux')
                         assert helper and rule
-                        lux=registry.async_get_or_create('sensor','protocol_test','protocol_native_lux',
-                                                         suggested_object_id='protocol_native_lux')
-                        assert lux.entity_id=='sensor.protocol_native_lux'
                         registry.async_update_entity(lux.entity_id,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(rule,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(helper,area_id=native_area.id,labels={tag,grant_tag})
