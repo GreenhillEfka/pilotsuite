@@ -135,8 +135,11 @@ window.PilotSuiteRooms = (() => {
         if(!r.steps){detail.append(node('p','Keine aktuelle Definition belegt.'));return}
         if(!script && r.state==='on'){
           const result=node('p','');result.setAttribute('role','status');
+          const actions=node('div',''), feedbackStatus=node('p','');
+          feedbackStatus.setAttribute('role','status');
           const inspect=button('Nachlaufvorschlag prüfen',async()=>{
             if(inspect.getAttribute('aria-disabled')==='true')return;
+            actions.replaceChildren();feedbackStatus.textContent='';
             inspect.setAttribute('aria-disabled','true');result.textContent='Geprüfte Belege werden gelesen …';
             try{
               const query=new URLSearchParams({zone:z.anchor_id,rule:r.rule});
@@ -151,11 +154,43 @@ window.PilotSuiteRooms = (() => {
               if(response.ok&&data.status==='review_candidate'&&data.executable===false&&
                  [data.current_seconds,data.candidate_seconds,data.holdout_count,data.holdout_dispatch_delta_seconds].every(Number.isFinite)){
                 result.textContent=`Vorschlag: ${data.candidate_seconds} statt ${data.current_seconds} Sekunden. In ${data.holdout_count} späteren Vergleichsfällen lag der modellierte Abschaltbefehl im Median ${data.holdout_dispatch_delta_seconds} Sekunden früher. Keine künftige Gerätereaktion vorhergesagt. Nichts geändert.`;
+                const choices={accepted:'Für spätere Prüfung merken',rejected:'Verwerfen',later:'Später entscheiden',unset:'Bewertung zurücknehmen'};
+                const showFeedback=(f)=>{
+                  actions.replaceChildren();
+                  if(!f||!/^[a-f0-9]{64}$/.test(f.candidate)||!Number.isSafeInteger(f.revision)||
+                     !Object.hasOwn(choices,f.decision))return;
+                  feedbackStatus.textContent=f.decision==='unset'?'Noch nicht bewertet.':
+                    'Aktuelle Bewertung: '+choices[f.decision]+'. Keine Hausregel geändert.';
+                  for(const [decision,label] of Object.entries(choices)){
+                    if(decision===f.decision)continue;
+                    actions.append(button(label,async()=>{
+                      for(const control of actions.children)control.disabled=true;
+                      inspect.setAttribute('aria-disabled','true');
+                      try{
+                        const saved=await fetch('api/v1/habitus-follow-on-review?'+query,{
+                          method:'POST',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(17000),
+                          headers:{'Content-Type':'application/json','X-PilotSuite-Intent':'follow-on-feedback'},
+                          body:JSON.stringify({candidate:f.candidate,revision:f.revision,decision})});
+                        const receipt=await saved.json();
+                        if(!actions.isConnected)return;
+                        if(saved.ok&&receipt.feedback?.candidate===f.candidate&&receipt.feedback?.decision===decision){
+                          showFeedback(receipt.feedback);
+                        }else{
+                          actions.replaceChildren();
+                          feedbackStatus.textContent='Bewertung nicht bestätigt. Bitte Vorschlag erneut prüfen.';
+                        }
+                      }catch{if(actions.isConnected){actions.replaceChildren();feedbackStatus.textContent=
+                        'Speicherung nicht bestätigt. Bitte Vorschlag erneut prüfen.';}}
+                      finally{inspect.removeAttribute('aria-disabled');}
+                    },'secondary'));
+                  }
+                };
+                showFeedback(data.feedback);
               }else result.textContent=statuses[data.status]||'Kein belastbarer Nachlaufvorschlag verfügbar.';
             }catch{if(result.isConnected)result.textContent='Nachlaufprüfung derzeit nicht erreichbar.';}
             finally{inspect.removeAttribute('aria-disabled');}
           },'secondary');
-          detail.append(inspect,result);
+          detail.append(inspect,result,feedbackStatus,actions);
         }
         const flow=node('ol','','ps-logic-flow');detail.append(flow);
         const kinds={state:'Zustand',numeric_state:'Zahlenwert',event:'Ereignis',trigger:'Je nach Auslöser',choose:'Auswahl',if:'Wenn',stop:'Ende',or:'Oder',and:'Und',not:'Nicht',template:'Vorlage',time:'Uhrzeit',sun:'Sonnenstand',delay:'Pause',unsupported:'Nicht aufgelöst',repeat:'Wiederholung',parallel:'Parallel'};

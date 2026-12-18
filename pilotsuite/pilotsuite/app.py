@@ -183,7 +183,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
             return await resolve_follow_on_scope(service, _live_habitus_inventory, anchor, rule)
 
         register_follow_on_review(app, data_dir=resolved.data_dir,
-                                  pin=resolved.follow_on_review_sha256, resolve_scope=read_follow_on_scope)
+                                  pin=resolved.follow_on_review_sha256, resolve_scope=read_follow_on_scope,
+                                  feedback_path=service.context.path)
 
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))

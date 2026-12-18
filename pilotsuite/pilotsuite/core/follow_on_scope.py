@@ -74,6 +74,11 @@ async def resolve_follow_on_scope(service, inventory_reader, anchor, rule):
                    for row in physical['entities']):
             return None
         identity = sha256(json.dumps(key, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
-        return Scope(zid, zrev, identity, revision(config)), seconds
+        states = {row.get('entity_id'): row for row in snapshot['states']}
+        witnesses = frozenset(row['id'] for row in physical['entities']
+            if row['id'] != anchor and ANCHOR.fullmatch(row['id']) and not row.get('disabled')
+            and any(edge['kind'] == 'native_membership' for edge in row['relations'])
+            and states.get(row['id'], {}).get('attributes', {}).get('device_class') in ('occupancy', 'presence'))
+        return Scope(zid, zrev, identity, revision(config)), seconds, (anchor, output, witnesses)
     except (HomeAssistantError, ClientError, TimeoutError, ValueError, TypeError, RecursionError):
         return None
