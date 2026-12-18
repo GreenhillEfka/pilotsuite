@@ -221,6 +221,7 @@ async function main() {
         assert.equal(demo.headers()['cache-control'],'no-store');
         const graph = await demo.json();
         assert.equal(graph.mode,'simulation');
+        assert.equal(graph.cluster.theme,'presence');
         assert.equal(graph.output_effect,'unconfirmed');
         const phases = [
           ['Sensorimpuls (S)', 'has-sensor', /has-trace|has-device/],

@@ -43,7 +43,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
             dict(kind='device', timestamp='2026-01-01T10:00:02Z', source='demo.device',
                  text='Der simulierte Gerätezustand meldet Ein. Keine physische Wirkung nachgewiesen.'),
         ])
-        return web.json_response(project_decision_graph(scope, rows), headers=NO_STORE)
+        return web.json_response(project_decision_graph(scope, rows, theme='presence'), headers=NO_STORE)
 
     app.router.add_get('/brain', page, allow_head=False)
     app.router.add_get('/api/v1/brain/decision-demo', decision_demo, allow_head=False)

@@ -12,6 +12,7 @@ class BrainDecisionGraphTest(unittest.TestCase):
         graph = project_decision_graph(scope, rows)
         self.assertEqual([row['kind'] for row in graph['events']], ['neuron', 'output_report'])
         self.assertEqual(graph['edges'], [])
+        self.assertEqual(graph['cluster']['theme'], 'unclassified')
         self.assertEqual(graph['output_effect'], 'unconfirmed')
         graph = project_decision_graph(scope, [*rows, dict(base, kind='trace', source='native.trace')])
         self.assertEqual(len(graph['edges']), 1)
