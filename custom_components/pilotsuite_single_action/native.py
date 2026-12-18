@@ -930,8 +930,12 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v8.js'
-    await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
+    url='/pilotsuite-single-action/zone-v9.js'
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-v1.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-scene-v1.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
+    ])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
-        sidebar_title='PilotSuite · Zonen',sidebar_icon='mdi:home-automation',
+        sidebar_title='PilotSuite',sidebar_icon='mdi:home-automation',
         config={'pilotsuite_control_protocol': 3},require_admin=False)

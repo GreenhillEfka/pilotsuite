@@ -2,14 +2,16 @@
 class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
   set hass(hass){
-    if(this.ha?.user?.id!==hass.user?.id)this.zoneMenuRows=null;
+    if(this.ha?.user?.id!==hass.user?.id){
+      this.zoneMenuRows=null;this.nativeView=null;this.room=null;
+    }
     this.ha=hass;this.start();
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -31,7 +33,7 @@ class PilotSuiteAction extends HTMLElement {
     this.ready=()=>{
       if(this.connection!==connection||!this.offline)return;
       this.offline=false;
-      if(this.workspace){this.showWorkspace();return}
+      if(this.workspace){this.openView(this.nativeView);return}
       if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
     };
     connection.addEventListener('disconnected',this.lost);
@@ -52,7 +54,7 @@ class PilotSuiteAction extends HTMLElement {
     if(this.workspace){
       const key=JSON.stringify(['workspace',anchor,this.ha.user?.id]);
       if(this.key===key)return;
-      this.last=null;this.key=key;this.anchor=anchor;
+      this.last=null;this.key=key;this.anchor=anchor;this.nativeView=null;
       if(this.offline)this.lost();else this.showWorkspace();return;
     }
     const key=JSON.stringify([anchor,entity,this.ha.user?.id]);
@@ -432,6 +434,43 @@ class PilotSuiteAction extends HTMLElement {
     };
     addEventListener('message',this.receive);window.opener.postMessage('ps-dialog-ready',location.origin);
   }
+  openView(id){
+    if(id==='styx'){this.showNativeStyx();return;}
+    if(id==='brain'){this.showNativeBrain();return;}
+    this.nativeView=null;this.showWorkspace();
+  }
+  async showNativeBrain(){
+    this.nativeView='brain';const seq=++this.seq;
+    this.draw('3D-Brain','Habituszonen werden gelesen …');
+    try{
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v1.js')]);
+      if(this.seq!==seq||this.offline)return;
+      this.draw('3D-Brain','Eine Zone auswählen, um ihre Geräte zu öffnen.');
+      const host=document.createElement('div');this.shadowRoot.append(host);
+      this.disposeBrain=ui.mountNativeBrain(host,data.zones,anchor=>{
+        if(this.seq!==seq||this.offline)return;
+        this.anchor=anchor;this.room=null;this.openView('zones');
+      });
+      this.zoneMenuRows=data.zones;
+    }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
+  }
+  showNativeStyx(){
+    this.nativeView='styx';this.seq++;
+    this.draw('Styx · Zonenauskunft','Fragen zu Zonen und Gerätestatus. Nur lesend.');
+    if(this.offline)return;
+    const form=document.createElement('form'),label=document.createElement('label'),input=document.createElement('input');
+    const submit=document.createElement('button');
+    label.textContent='Frage zur Zone';label.htmlFor='ps-native-question';
+    input.id=label.htmlFor;input.type='text';input.required=true;input.maxLength=2500;
+    submit.type='submit';submit.textContent='Auskunft prüfen';
+    form.append(label,input,submit);
+    form.onsubmit=event=>{
+      event.preventDefault();
+      const question=input.value.trim();
+      if(form.isConnected&&!this.offline&&question&&question.length<=2500)this.inquire(question);
+    };
+    this.shadowRoot.append(form);
+  }
   async inquire(question,selection){
     const seq=++this.seq;this.draw('Styx','Aktuelle Zuordnung wird geprüft …');
     try{
@@ -440,23 +479,38 @@ class PilotSuiteAction extends HTMLElement {
       const button=this.draw('Styx · Zonenauskunft',result.answer);
       this.shadowRoot.querySelector('p').dataset.verdict=result.code;
       for(const row of result.choices)button(row.name,()=>this.inquire(question,row.selection));
-      button('Noch einmal prüfen',()=>this.inquire(question));
+      if(this.nativeView==='styx')button('Neue Frage',()=>this.showNativeStyx());
+      else button('Noch einmal prüfen',()=>this.inquire(question));
     }catch{if(this.seq===seq)this.draw('Styx','Keine bestätigte Auskunft. Bitte HA-Anmeldung und Verbindung prüfen.')}
   }
   draw(title,text){
+    this.disposeBrain?.();this.disposeBrain=null;
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
     add('style',`.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.6rem;margin:1.15rem 0}.metric-grid>div{border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);border-radius:.9rem;padding:.65rem .8rem}.metric-grid dt{display:flex;align-items:center;gap:.45rem;font-size:.86rem}.metric-grid dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums}.dim-level{display:block;max-width:20rem;margin:1rem 0}.dim-level input{display:block;width:100%;height:44px;accent-color:var(--primary-color,#006c61);margin:0}.dim-level input:focus-visible{outline:3px solid #e6a439}.zone-menu{margin:.5rem 0 1rem}.zone-menu>summary{cursor:pointer;min-height:44px;display:list-item;padding:.5rem .3rem;font-weight:650}.zone-menu nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr));gap:.3rem}.zone-menu nav button{margin:0;min-height:44px;padding:.45rem .65rem;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#809a99);box-shadow:none}`);
     if(!this.embedded&&!this.dialog){
+      if(this.workspace&&!this.offline){
+        const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');
+        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Styx · Zonenauskunft','styx']]){
+          const item=document.createElement('button');item.type='button';item.textContent=caption;
+          item.setAttribute('aria-pressed',String((this.nativeView??'zones')===id));
+          item.onclick=()=>{
+            if(!item.isConnected||this.offline)return;
+            this.openView(id);
+          };
+          nav.append(item);
+        }
+        add('style','.shell-nav{display:flex;gap:.4rem;flex-wrap:wrap; margin-bottom:.8rem}.shell-nav button{margin:0;min-height:44px;padding:.45rem .65rem}.shell-nav button[aria-pressed=true]{background:var(--primary-color,#006c61);color:var(--text-primary-color,#fff)}form label,form input{display:block;width:100%;box-sizing:border-box}form input{padding:.65rem;font:inherit}');
+      }
       const apps=Object.values(this.ha?.panels??{}).filter(panel=>panel?.component_name==='app'&&
         typeof panel.config?.addon==='string'&&/^[a-z0-9]+_pilotsuite$/.test(panel.config.addon)&&panel.url_path===panel.config.addon);
       if(apps.length===1){
-        const back=add('a','← Zurück zu PilotSuite');
+        const back=add('a','PilotSuite-Add-on separat öffnen');
         back.href='/'+apps[0].url_path;back.rel='noreferrer';
         back.style.cssText='display:flex;align-items:center;min-height:44px;margin-block-end:6px;color:var(--primary-text-color,#153135);font-weight:650;text-underline-offset:3px';
       }
-      if(this.workspace&&this.anchor&&this.zoneMenuRows?.length&&!this.offline){
+      if(this.workspace&&!this.nativeView&&this.anchor&&this.zoneMenuRows?.length&&!this.offline){
         const menu=add('details','');menu.className='zone-menu';
         const opener=document.createElement('summary');opener.textContent='Habitus-Zonen wechseln';
         const nav=document.createElement('nav');nav.setAttribute('aria-label','Andere Habitus-Zone öffnen');

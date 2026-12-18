@@ -24,9 +24,16 @@ test('native redraws keep one safe return link, not inside embedded controls',()
     assert.equal(links[0].href,'/0d79c5e8_pilotsuite');
     assert.equal(links[0].rel,'noreferrer');
     assert.equal(links[0].target,undefined);
-    assert.match(links[0].textContent,/Zurück zu PilotSuite/);
+    assert.match(links[0].textContent,/PilotSuite-Add-on separat öffnen/);
   }
   a.embedded={anchor:'test',entity:'light.test'};
   a.draw('Gerät','Status');
   assert.equal(a.shadowRoot.children.filter(e=>e.tagName==='a').length,0);
+});
+
+
+test('native renderer is the canonical Brain renderer plus an ESM export',()=>{
+  const app=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/brain-scene.js'),'utf8');
+  const native=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/shared_brain_scene.js'),'utf8');
+  assert.equal(native,app+'\nexport {BrainScene};\n');
 });

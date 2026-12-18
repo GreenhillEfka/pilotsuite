@@ -17,7 +17,7 @@ ingress: true
 ingress_port: 8099
 ingress_stream: false
 panel_icon: mdi:brain
-panel_title: PilotSuite
+panel_title: PilotSuite Add-on
 panel_admin: true
 watchdog: http://[HOST]:[PORT:8099]/health
 backup: cold

@@ -135,7 +135,7 @@ async function main() {
         document.querySelector('ps-zone-action').hass=hass;
       });
       const url=page.url();
-      assert.equal(await page.getByRole('link',{name:/Zurück zu PilotSuite/}).getAttribute('href'),'/0d79c5e8_pilotsuite');
+      assert.equal(await page.getByRole('link',{name:/PilotSuite-Add-on separat öffnen/}).getAttribute('href'),'/0d79c5e8_pilotsuite');
       await page.getByRole('button',{name:/^Testzone 1 ·/}).click();
       await page.getByText('Habitus-Zonen wechseln',{exact:true}).click();
       await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:'Testzone 2',exact:true}).click();

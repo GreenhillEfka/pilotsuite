@@ -133,11 +133,17 @@ class BrainScene {
     this.edge = svgObject('path');
     this.edge.setAttribute('class', 'brain-edge');
     this.onFailure = onFailure;
+    this.lifetime = new AbortController();
     this.observer = new ResizeObserver(() => this.draw());
     this.observer.observe(this.stage);
     this.installControls();
     this.view.hidden = false;
     this.draw();
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    this.lifetime.abort();
   }
 
   sphere(world, radius, style, letter) {
@@ -417,10 +423,10 @@ class BrainScene {
       }
     });
     // Use document so a mouse released outside the stage before capture is also cleared.
-    document.addEventListener('pointerup', event => pointers.delete(event.pointerId));
+    document.addEventListener('pointerup', event => pointers.delete(event.pointerId), {signal:this.lifetime.signal});
     document.addEventListener('pointercancel', event => {
       if (pointers.delete(event.pointerId)) suppressClick = true;
-    });
+    }, {signal:this.lifetime.signal});
     stage.addEventListener('lostpointercapture', event => {
       if (event.target === stage && pointers.delete(event.pointerId)) suppressClick = true;
     });
