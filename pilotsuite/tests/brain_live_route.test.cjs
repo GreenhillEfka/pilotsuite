@@ -21,3 +21,19 @@ test('only an attested sensor-to-rule path opens live 3D and pulses never inheri
   paint(host,scene,null);
   assert.deepEqual(edges,[true,false,false,false]);
 });
+
+test('Styx link carries only the very same proved zone and recording',()=>{
+  const start=source.indexOf('  function showLiveExplanation');
+  const end=source.indexOf('  let liveScene',start);
+  const show=vm.runInNewContext(source.slice(start,end)+';showLiveExplanation',{keyPattern:/^[a-f0-9]{64}$/});
+  const attrs=new Map(),link={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)};
+  const zone='a'.repeat(64),recording='b'.repeat(64),proof={neuron:true,synapse:true};
+  show(link,zone,recording,proof);
+  assert.equal(link.hidden,false);
+  assert.equal(attrs.get('href'),`chat#native-record/${zone}/${recording}`);
+  show(link,zone,recording,{neuron:true,synapse:false});
+  assert.equal(link.hidden,true);
+  assert.equal(attrs.has('href'),false);
+  show(link,zone,'wrong',proof);
+  assert.equal(link.hidden,true);
+});

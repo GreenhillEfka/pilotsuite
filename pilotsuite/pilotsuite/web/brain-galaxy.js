@@ -612,6 +612,14 @@
   let liveRequest;
   const liveEvidence = $('brain-live-evidence');
   const liveRoute = $('brain-live-route');
+  const liveExplain = $('brain-live-explain');
+  function showLiveExplanation(link,zone,selection,proof) {
+    if(!link?.setAttribute)return;
+    const available=proof?.neuron===true&&proof?.synapse===true&&keyPattern.test(zone??'')&&keyPattern.test(selection??'');
+    link.hidden=!available;
+    if(available)link.setAttribute('href','chat#native-record/'+zone+'/'+selection);
+    else link.removeAttribute?.('href');
+  }
   let liveScene, liveRouteUnavailable = false;
   function showLiveRoute(proof) {
     if (!liveRoute?.classList || liveRouteUnavailable) return;
@@ -640,6 +648,7 @@
     if (liveStatus) liveStatus.textContent = '';
     liveEvidence?.replaceChildren();
     showLiveRoute(null);
+    showLiveExplanation(liveExplain);
     for (const marker of markers.querySelectorAll?.('[data-live-input],[data-live-output]') ?? []) {
       scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false,marker.hasAttribute('data-live-output'));
       marker.removeAttribute('data-live-input');
@@ -669,7 +678,10 @@
         if (!response.ok) throw Error();
         const result = await response.json();
         if (request.signal.aborted) return;
-        if (result.status !== 'waiting') showLiveRoute(null);
+        if (result.status !== 'waiting') {
+          showLiveRoute(null);
+          showLiveExplanation(liveExplain);
+        }
         if (result.status === 'pulse' && keyPattern.test(result.key)) {
           const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
           if (marker) {
@@ -714,6 +726,7 @@
           const proof = graph && brainDecisionEvidence(graph);
           if (proof?.synapse) {
             showLiveRoute(proof);
+            showLiveExplanation(liveExplain,key,seen,proof);
             liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
             if (liveEvidence) {
               evidenceLane(liveEvidence, proof);
