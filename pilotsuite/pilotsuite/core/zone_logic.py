@@ -82,7 +82,7 @@ def _helpers(graphs,zone,snapshot,project):
     return list(index.values())
 
 
-async def overview(service,anchor,inventory):
+async def overview(service,anchor,inventory,*,routine_authority=False):
     async def current(**kw):
         status,data,basis=await inventory(service,include_snapshot=True,**kw)
         if status!='current' or not data or not basis:
@@ -143,6 +143,25 @@ async def overview(service,anchor,inventory):
                 raise Changed
             graph.update(second)
         graphs.append(graph)
+    if routine_authority:
+        from .habitus_inventory import _identity_key
+        if z['status'] != 'bound' or type(z.get('revision')) is not int or not z.get('zone_id'):
+            return None
+        if any(not row['disabled'] and docs[eid] is None for eid,row in latest.items()):
+            return None
+        def admitted(zone_row, registry):
+            wanted={e['id'] for e in zone_row['physical_inventory']['entities']
+                    if not e.get('disabled') and e['id'].startswith(('binary_sensor.', 'light.'))
+                    and any(link['kind']=='native_membership' for link in e['relations'])}
+            return {r['entity_id']: _identity_key(r) for r in registry if r['entity_id'] in wanted}
+        previous, members=admitted(zone,catalog),admitted(z,cat)
+        if previous != members or not members or any(not identity for identity in members.values()):
+            return None
+        native=revision({'anchor':anchor, 'area':z['area_id'], 'covered':z.get('covered_area_ids'),
+                         'members':members, 'rules':{eid:[row['disabled'], row.get('reading',{}).get('state'),
+                                                          docs[eid],scopes[eid][0] if scopes[eid] else None]
+                                                   for eid,row in latest.items()}})
+        return z['zone_id'], z['revision'], native, frozenset(members)
     project=z.get('light_configuration') or {}
     helpers=_helpers(graphs,z,snap,project)
     return {'status':'current','zone':anchor,'name':z['name'],'observed':final['observed_at'],

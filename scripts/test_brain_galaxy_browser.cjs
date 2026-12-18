@@ -55,9 +55,17 @@ async function main() {
         }
         const map = page.locator('#brain-map-regions');
         const activate = locator => screen === 'mobile' ? locator.tap() : locator.press('Enter');
-        assert.equal(zones.length,13);
-        assert.equal(await map.getByRole('button').count(),13, 'all admitted zones are reachable without paging');
-        assert.equal(await page.locator('.brain-structure').count(),13);
+        assert.equal(zones.filter(zone => zone.coverage.status !== 'anchor_only').length,13);
+        const anchorOnly = zones.filter(zone => zone.coverage.status === 'anchor_only');
+        assert.equal(anchorOnly.length,2);
+        for (const zone of anchorOnly) {
+          assert.deepEqual(zone.native_assignments, []);
+          await activate(map.getByRole('button',{name:`Region ${zone.name}`,exact:true}));
+          await text('Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.').waitFor();
+          await page.goBack();
+        }
+        assert.equal(await map.getByRole('button').count(),15, 'all admitted anchors are reachable without paging');
+        assert.equal(await page.locator('.brain-structure').count(),15);
         assert.equal(await page.locator('.brain-objects text').textContent(),'P');
         await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
         await heading('Laborzone 13').waitFor();

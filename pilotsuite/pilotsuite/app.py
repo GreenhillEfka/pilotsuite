@@ -186,6 +186,17 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                                   pin=resolved.follow_on_review_sha256, resolve_scope=read_follow_on_scope,
                                   feedback_path=service.context.path)
 
+        from .routine_review import register_routine_review
+        from .core.zone_logic import overview as zone_logic_overview
+
+        async def read_routine_authority(anchor):
+            if resolved.ha_lab_inventory_sha256:
+                return None
+            return await zone_logic_overview(service, anchor, _live_habitus_inventory, routine_authority=True)
+
+        register_routine_review(app, data_dir=resolved.data_dir,
+                                pin=resolved.routine_review_sha256, read_authority=read_routine_authority)
+
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
         register_product_runs(app, service, read_catalog=read_reviewed_runs,

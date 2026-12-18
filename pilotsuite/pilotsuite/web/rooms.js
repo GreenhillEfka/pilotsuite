@@ -243,6 +243,25 @@ window.PilotSuiteRooms = (() => {
       for(const h of helpers.values()){
         const b=button(title(h),()=>helperView(h));b.dataset.helper=h.id;b.append(node('small',`${value(h)} · ${h.uses.length} ${h.uses.length===1?'Verwendung':'Verwendungen'}${h.reference_only?' · Template':''}`));helperList.append(b);tabs.set(h.id,b)
       }
+      const routineStatus=node('p','');routineStatus.setAttribute('role','status');
+      const routine=button('Neue Routinen prüfen',async()=>{
+        routine.disabled=true;routineStatus.textContent='Geprüfte Beobachtungen werden gelesen …';
+        try{
+          const query=new URLSearchParams({zone:z.anchor_id});
+          const response=await fetch('api/v1/habitus-routine-review?'+query,
+            {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
+          if(!response.ok)throw Error(response.status);
+          const review=await response.json();
+          if(!routine.isConnected||review.execution_allowed!==false)return;
+          const items=(review.reviews||[]).filter(row=>row.status==='reviewable');
+          routineStatus.textContent=items.length?items.map(row=>{
+            const phase={morning:'Morgen',midday:'Mittag',afternoon:'Nachmittag',evening:'Abend',night:'Nacht'}[row.period]||'Tagesphase';
+            return phase+' · '+lookup(row.input_id)+' → '+lookup(row.output_id)+': '+row.question+' '+row.cohorts.earlier.manual_on+' frühere und '+row.cohorts.later.manual_on+' spätere bestätigte Tage.';
+          }).join(' '):(review.status==='disabled'?'Keine geprüfte Datenquelle eingerichtet.':'Kein ausreichend belegter neuer Vorschlag.');
+        }catch{routineStatus.textContent='Belegstand nicht bestätigt.'}
+        finally{routine.disabled=false}
+      });
+      body.append(routine,routineStatus);
       body.append(node('h6','Regeln und Skripte'),list);
       if(!rules.size)body.append(node('p','Keine direkt zugeordnete Regel bestätigt. Eine gemeinsame Bereichslage reicht nicht aus.'));
       if(helpers.size)body.append(node('h6','Helfer und Einstellungen'),helperList);
