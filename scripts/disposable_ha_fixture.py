@@ -85,6 +85,8 @@ async def main():
             config.update(recorder={'commit_interval':0}, history={})
         if native_test:
             config[component]={'native_zones':True}
+            config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
+                'sequence':[{'event':'pilot_protocol_zone_end'}]}}
             config['input_number']['protocol_native_lux']={'name':'Native Lux fixture','min':0,'max':200,
                 'step':1,'initial':40,'unit_of_measurement':'lx'}
             config['automation'].append({'id':'protocol_native_lux','alias':'Disposable Native Lux',
@@ -115,10 +117,15 @@ async def main():
                 events.append(event.data['path'])
             hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
             percent_events=[]
+            end_events=[]
             @callback
             def observed_percent(event):
                 percent_events.append(event.context.id)
             hass.bus.async_listen('pilot_protocol_percent_changed',observed_percent)
+            @callback
+            def observed_end(event):
+                end_events.append(event.context.id)
+            hass.bus.async_listen('pilot_protocol_zone_end',observed_end)
             hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
             if native_test:
                 # Claim the entity ID in the registry before setting its state;
@@ -139,6 +146,7 @@ async def main():
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
             native=[]
             native_lux={}
+            native_end={}
             if native_test:
                 labels=label_registry.async_get(hass)
                 ancestor=labels.async_create('Habitus Zone').label_id
@@ -164,6 +172,12 @@ async def main():
                         registry.async_update_entity(rule,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(helper,area_id=native_area.id,labels={tag,grant_tag})
                         native_lux={'anchor':anchor.entity_id,'helper':helper,'rule':rule,'user':user.id}
+                        end_tag=labels.async_create('PilotSuite Zone End').label_id
+                        assert end_tag=='pilotsuite_zone_end'
+                        end_script=registry.async_get_entity_id('script','script','protocol_zone_end_sentinel')
+                        assert end_script=='script.protocol_zone_end_sentinel'
+                        registry.async_update_entity(end_script,area_id=native_area.id,labels={tag,grant_tag,end_tag})
+                        native_end={'anchor':anchor.entity_id,'script':end_script,'user':user.id}
             await hass.async_block_till_done()
             received=[]
             if trace_test:
@@ -183,7 +197,7 @@ async def main():
                     await hass.async_block_till_done()
                     await get_instance(hass).async_block_till_done()
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
-                   'threshold_readback':True,'native':native,'native_lux':native_lux,
+                   'threshold_readback':True,'native':native,'native_lux':native_lux,'native_end':native_end,
                    **({'temperature':temperature.entity_id} if history_test else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
@@ -208,6 +222,9 @@ async def main():
                 if native_test and data=={'operation':'native_percent_audit'}:
                     await hass.async_block_till_done()
                     reply({'percent_events':len(percent_events)});continue
+                if native_test and data=={'operation':'native_zone_end_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'end_events':len(end_events)});continue
                 if set(data)!={'operation','value'} or data['operation']!='source' or data['value'] not in ('on','off','unavailable',None):
                     raise ValueError('Unsupported disposable fixture operation')
                 if data['value'] is not None:

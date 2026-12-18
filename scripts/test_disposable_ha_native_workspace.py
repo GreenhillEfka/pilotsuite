@@ -97,6 +97,24 @@ async def main():
                 assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
                 assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']+1}
                 print('ok - percentage helper save and readback immediately fired exactly one native fixture rule event',flush=True)
+                end=info['native_end']
+                before=await read(prefix+'end_status',anchor=end['anchor'])
+                assert before['available'] is False and before['entity']==end['script']
+                assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
+                grant=before['grant_binding']
+                decision={'user_id':end['user'],'zone_id':grant['zone'],'registry_id':grant['registry'],
+                          'binding_revision':grant['revision'],'member_id':grant['entity'],'action':'end_zone'}
+                await read(prefix+'change',operation='grant',**decision)
+                assert (await read(prefix+'end_status',anchor=end['anchor']))['available'] is True
+                proof=await read(prefix+'end_preview',anchor=end['anchor'])
+                assert proof['entity']==end['script']
+                assert await fixture_command('native_zone_end_audit')=={'end_events':0}
+                assert (await read(prefix+'confirm',proof=proof['proof']))['status']=='submitted'
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert await fixture_command('native_zone_end_audit')=={'end_events':1}
+                await read(prefix+'change',operation='revoke',**decision)
+                assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
+                print('ok - native zone-end role, no execution on preview, exact inert script once, and revoke enforced',flush=True)
     finally:
         if child.returncode is None:
             child.stdin.write(b'{"operation":"stop"}\n')
