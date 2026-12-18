@@ -105,6 +105,13 @@ async function run(browser, width, ingress, fixture, canonical) {
     await start();
     await update.getByText(canonical ? 'Update nicht bestätigt' : 'Update verfügbar: 0.1.0-alpha.999', { exact: true }).waitFor();
     assert.equal(await notice.isVisible(), false, 'installed release does not repeat on reload');
+    const workspace = page.getByRole('navigation', { name: 'PilotSuite starten' });
+    const controlEntry = workspace.getByRole('link', { name: 'Habitus-Zonen bedienen' });
+    const brainEntry = workspace.getByRole('link', { name: '3D-Brain öffnen' });
+    assert.equal(await controlEntry.isVisible(), true);
+    assert.equal(await brainEntry.isVisible(), true);
+    assert.deepEqual(await controlEntry.evaluate(link => [new URL(link.href).pathname, link.target]), ['/pilotsuite-zone', '_top']);
+    assert.equal(await brainEntry.evaluate(link => new URL(link.href).pathname), prefix + '/brain');
     if (!ingress && canonical && width === 1280) {
       // Same document and real status loop: a fresh read can arrive after the initial notes request.
       await page.evaluate(() => { window.releaseDocumentMarker = true; });

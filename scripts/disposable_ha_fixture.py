@@ -80,8 +80,17 @@ async def main():
                 'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
                 'automation':threshold_rules()}
         trace_test = sys.argv[1:] == ['--trace-sentinel']
+        history_test = sys.argv[1:] == ['--brain-recorder']
+        if history_test:
+            config.update(recorder={'commit_interval':0}, history={})
         if native_test:
             config[component]={'native_zones':True}
+            config['input_number']['protocol_native_lux']={'name':'Native Lux fixture','min':0,'max':200,
+                'step':1,'initial':40,'unit_of_measurement':'lx'}
+            config['automation'].append({'id':'protocol_native_lux','alias':'Disposable Native Lux',
+                'triggers':[{'trigger':'numeric_state','entity_id':'sensor.protocol_native_lux',
+                             'below':'input_number.protocol_native_lux'}],
+                'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'native-crossing'}}]})
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -114,6 +123,7 @@ async def main():
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
             native=[]
+            native_lux={}
             if native_test:
                 labels=label_registry.async_get(hass)
                 ancestor=labels.async_create('Habitus Zone').label_id
@@ -129,6 +139,20 @@ async def main():
                     hass.states.async_set(anchor.entity_id,'on',{'device_class':'occupancy'})
                     hass.states.async_set(light.entity_id,'off',{'supported_features':0})
                     native.append({'anchor':anchor.entity_id,'light':light.entity_id})
+                    if number==0:
+                        grant_tag=labels.async_create('PilotSuite Control').label_id
+                        assert grant_tag=='pilotsuite_control'
+                        helper=registry.async_get_entity_id('input_number','input_number','protocol_native_lux')
+                        rule=registry.async_get_entity_id('automation','automation','protocol_native_lux')
+                        assert helper and rule
+                        lux=registry.async_get_or_create('sensor','protocol_test','protocol_native_lux',
+                                                         suggested_object_id='protocol_native_lux')
+                        assert lux.entity_id=='sensor.protocol_native_lux'
+                        registry.async_update_entity(lux.entity_id,area_id=native_area.id,labels={tag})
+                        registry.async_update_entity(rule,area_id=native_area.id,labels={tag})
+                        registry.async_update_entity(helper,area_id=native_area.id,labels={tag,grant_tag})
+                        hass.states.async_set(lux.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
+                        native_lux={'anchor':anchor.entity_id,'helper':helper,'rule':rule,'user':user.id}
             await hass.async_block_till_done()
             received=[]
             if trace_test:
@@ -136,12 +160,27 @@ async def main():
                 def observed_trace(event):
                     received.append(event.event_type)
                 hass.bus.async_listen('pilot_trace_fixture_sentinel',observed_trace)
+            temperature = None
+            if history_test:
+                from homeassistant.components.recorder import get_instance
+                temperature = registry.async_get_or_create('sensor','protocol_test','temperature',
+                    suggested_object_id='protocol_temperature')
+                registry.async_update_entity(temperature.entity_id,area_id=area.id)
+                for value in ('17.25','unavailable','18.75'):
+                    hass.states.async_set(temperature.entity_id,value,{'device_class':'temperature',
+                        'unit_of_measurement':'°C','private_fixture_marker':'must not be exposed'})
+                    await hass.async_block_till_done()
+                    await get_instance(hass).async_block_till_done()
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
-                   'threshold_readback':True,'native':native})
+                   'threshold_readback':True,'native':native,'native_lux':native_lux,
+                   **({'temperature':temperature.entity_id} if history_test else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if native_test and data=={'operation':'native_lux_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'native_crossing':events.count('native-crossing')});continue
                 if set(data)!={'operation','value'} or data['operation']!='source' or data['value'] not in ('on','off','unavailable',None):
                     raise ValueError('Unsupported disposable fixture operation')
                 if data['value'] is not None:

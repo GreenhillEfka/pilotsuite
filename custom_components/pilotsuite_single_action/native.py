@@ -4,6 +4,8 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
+from secrets import token_urlsafe
+from time import monotonic
 import probatio as vol
 from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
@@ -14,7 +16,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, la
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import existing_scene_calls, subrooms, zone_summary_refs
+from .habitus_views import existing_scene_calls, existing_zone_end, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
 
 PANEL = 'pilotsuite-zone'
@@ -193,6 +195,37 @@ def shutdown(hass, anchor, *, review_user=None):
         [r.id,r.entity_id,r.unique_id,r.platform,r.device_id,r.area_id,sorted(r.labels)] for r in (a,e)]]
     revision=sha256(json.dumps(evidence,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,e.entity_id),st
+
+
+def dashboard_end_scope(hass,registry,user,anchor,entity):
+    """Reuse the existing dashboard action, without a second authorization ledger."""
+    a,e=registry.async_get(anchor),registry.async_get(entity)
+    if (not a or a.entity_id!=anchor or a.domain!='binary_sensor' or a.disabled or a.hidden_by
+            or not a.unique_id or 'habitus_zone' not in a.labels or not a.area_id
+            or not e or e.entity_id!=entity or e.domain!='script' or e.platform!='script'
+            or e.disabled or e.hidden_by or not e.unique_id or e.entity_category is not None
+            or e.device_id is not None or not {'habitus_bedienung',}<=e.labels
+            or not user.permissions.check_entity(anchor,POLICY_READ)
+            or not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+        return None
+    labels=lr.async_get(hass)
+    area=ar.async_get(hass).async_get_area(a.area_id)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    if len(tags)!=1 or not labels.async_get_label('habitus_bedienung'):return None
+    tag,=tags
+    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    if (tag not in e.labels or e.area_id not in (None,area.id) or 'habitus_zone' in e.labels
+            or any(r.id!=a.id and tag in r.labels for r in anchors)
+            or any((r.labels & e.labels)-{'habitus_zone',tag} for r in anchors)):
+        return None
+    state=hass.states.get(entity)
+    slug=entity.partition('.')[2]
+    if (not state or state.state!='off' or state.attributes.get('assumed_state')
+            or state.attributes.get('restored') or not slug or slug in ('turn_on','turn_off','toggle','reload')
+            or not hass.services.has_service('script',slug)):
+        return None
+    evidence=[anchor,a.id,a.unique_id,area.id,tag,entity,e.id,e.unique_id,sorted(e.labels)]
+    return tag,sha256(json.dumps(evidence,separators=(',',':')).encode()).hexdigest(),state
 
 
 def capable(hass, state, action):
@@ -566,9 +599,56 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
 
+    dashboard_end_pending={}
+
+    async def load_dashboard_end(connection,anchor):
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+        user=await source._principal(connection)
+        registry=er.async_get(hass)
+        a=registry.async_get(anchor)
+        if (not user or not source._active() or not a or not a.area_id
+                or not user.permissions.check_entity(anchor,POLICY_READ)):return None
+        area=ar.async_get(hass).async_get_area(a.area_id)
+        tags=(a.labels & area.labels)-{'habitus_zone'} if area else set()
+        if len(tags)!=1:return None
+        tag,=tags
+        data=hass.data.get(LOVELACE_DATA)
+        dashboard=data.dashboards.get('habitus-zonen') if data else None
+        options=getattr(dashboard,'config',{}) or {}
+        if not dashboard or (options.get('require_admin') and not user.is_admin):return None
+        try: config=await dashboard.async_json(False)
+        except Exception:return None
+        user=await source._principal(connection)
+        if not user or not source._active() or (options.get('require_admin') and not user.is_admin):return None
+        entity=existing_zone_end(config,tag,user.id)
+        found=dashboard_end_scope(hass,registry,user,anchor,entity) if entity else None
+        if not found or found[0]!=tag:return None
+        return found[1],found[2],user
+
+    async def confirm_dashboard_end(connection,proof,msg):
+        request=dashboard_end_pending.get(proof)
+        if not request or request[0] is not connection:return None
+        # Spend synchronously before the first await: no retry on cancellation or unknown receipt.
+        del dashboard_end_pending[proof]
+        _,anchor,revision,observed,actor,deadline=request
+        if monotonic()>=deadline:return None
+        found=await load_dashboard_end(connection,anchor)
+        if (not found or found[0]!=revision or found[1] is not observed
+                or found[2].id!=actor or monotonic()>=deadline):return None
+        ctx=connection.context(msg)
+        try:
+            await hass.services.async_call('script',observed.entity_id.partition('.')[2],{},
+                                           blocking=False,context=ctx)
+        except Exception:return {'status':'unknown','context':ctx.id}
+        return {'status':'submitted','context':ctx.id}
+
     @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
     @ws.async_response
     async def end_status(_hass,connection,msg):
+        existing=await load_dashboard_end(connection,msg['anchor'])
+        if existing:
+            _,state,_=existing
+            connection.send_result(msg['id'],{'available':True,'name':state.name,'entity':state.entity_id,'from_dashboard':True});return
         found=await load_end(connection,msg['anchor'])
         if not found:
             user=await source._principal(connection)
@@ -590,6 +670,17 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/end_preview',vol.Required('anchor'):str})
     @ws.async_response
     async def end_preview(_hass,connection,msg):
+        existing=await load_dashboard_end(connection,msg['anchor'])
+        if existing:
+            revision,state,user=existing
+            now=monotonic()
+            for proof,row in tuple(dashboard_end_pending.items()):
+                if now>=row[-1] or user.id==row[-2]:del dashboard_end_pending[proof]
+            if len(dashboard_end_pending)>=256:
+                connection.send_error(msg['id'],'unavailable','Refresh required');return
+            proof='dashboard-end:'+token_urlsafe(24)
+            dashboard_end_pending[proof]=(connection,msg['anchor'],revision,state,user.id,now+10)
+            connection.send_result(msg['id'],{'proof':proof,'name':state.name,'entity':state.entity_id});return
         found=await load_end(connection,msg['anchor'])
         if found:
             binding,state=found
@@ -616,6 +707,9 @@ async def register(hass,source):
         reply={'revision':binding.revision,'entity':state.entity_id,'value':state.state,'context':state.context.id,
                'reported':state.last_updated.isoformat(),'action':action if action in actions else None,'actions':actions,
                'name':state.name,'zone':hass.states.get(binding.zone_id).name}
+        unit = state.attributes.get('unit_of_measurement')
+        if state.domain == 'input_number' and unit in ('min','lx','%'):
+            reply['unit'] = unit
         if state.domain == 'light' and 'entity_id' in state.attributes:
             reply['aggregate'] = True
         if state.domain == 'light' and state.state == 'on':
@@ -676,7 +770,10 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/confirm',vol.Required('proof'):str})
     @ws.async_response
     async def confirm(_hass,connection,msg):
-        receipt=await executor.confirm(connection,msg['proof'],msg)
+        proof=msg['proof']
+        receipt=(await confirm_dashboard_end(connection,proof,msg)
+                 if len(proof)==46 and proof.startswith('dashboard-end:')
+                 else await executor.confirm(connection,proof,msg))
         if receipt and 'minutes' in receipt:
             binding,original,undo=receipt.pop('minutes')
             state=hass.states.get(binding.member_id)

@@ -23,7 +23,7 @@ async def main():
                 await socket.send_json({'type':'auth','access_token':info.pop('token')})
                 assert (await socket.receive_json())['type']=='auth_ok'
                 seq=0
-                async def read(kind, **fields):
+                async def read(kind, *, success=True, **fields):
                     nonlocal seq
                     seq+=1
                     await socket.send_json({'id':seq,'type':kind,**fields})
@@ -31,8 +31,8 @@ async def main():
                         while True:
                             result=await socket.receive_json()
                             if result.get('id')==seq:
-                                assert result.get('success') is True, (kind,result.get('error'))
-                                return result['result']
+                                assert result.get('success') is success, (kind,result.get('error'))
+                                return result['result'] if success else result['error']
                 panels=await read('get_panels')
                 assert panels['pilotsuite-zone']['config']['pilotsuite_control_protocol']>=2
                 workspace='pilotsuite_single_action/workspace'
@@ -41,10 +41,36 @@ async def main():
                 assert len(expected)==13 and {row['anchor'] for row in home['zones']}==set(expected)
                 for anchor,light in expected.items():
                     zone=await read(workspace,anchor=anchor)
-                    assert [row['entity'] for row in zone['members']]==[light]
+                    assert [row['entity'] for row in zone['members'] if row['entity'].startswith('light.')]==[light]
                     inspect=await read('pilotsuite_single_action/inspect',anchor=anchor,entity=light)
                     assert inspect['value']=='off' and not inspect.get('actions')
-        print('ok - paired Core companion, normal HA session and 13 exact native zone memberships; nothing dispatched',flush=True)
+                lux=info['native_lux']
+                prefix='pilotsuite_single_action/'
+                scope={'anchor':lux['anchor'],'entity':lux['helper']}
+                before=await read(prefix+'inspect',**scope)
+                assert float(before['value'])==40 and before['unit']=='lx' and not before.get('parameter')
+                await read(prefix+'change',operation='grant',user_id=lux['user'],zone_id=lux['anchor'],
+                           registry_id=before['registry_id'],binding_revision=before['revision'],
+                           member_id=lux['helper'],action='set_lux')
+                ready=await read(prefix+'inspect',**scope)
+                assert ready['parameter']=='set_lux' and ready['rule_parameter']['entity']==lux['rule']
+                request={**scope,'revision':ready['revision'],'reported':ready['reported'],
+                         'action':'set_lux','amount':50,'undo':False}
+                proof=await read(prefix+'parameter',**request)
+                receipt=await read(prefix+'confirm',proof=proof['proof'])
+                after=await read(prefix+'inspect',**scope)
+                assert receipt['status']=='submitted' and receipt['context']==after['context']
+                assert float(after['value'])==50 and before['revision']==after['revision']
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert (await read(prefix+'parameter',success=False,**request))['code']=='unavailable'
+                for anchor,light in expected.items():
+                    assert (await read(prefix+'inspect',anchor=anchor,entity=light))['value']=='off'
+                child.stdin.write(b'{"operation":"native_lux_audit"}\n')
+                await child.stdin.drain()
+                async with asyncio.timeout(10):
+                    line=await child.stdout.readline()
+                    assert line.startswith(b'PILOTSUITE_PROTOCOL:') and json.loads(line.partition(b':')[2])=={'native_crossing':0}
+        print('ok - paired Core companion; 13 exact native zone memberships; Lux save/readback and stale rejection; no lighting dispatch',flush=True)
     finally:
         if child.returncode is None:
             child.stdin.write(b'{"operation":"stop"}\n')

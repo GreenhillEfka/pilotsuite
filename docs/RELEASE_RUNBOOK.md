@@ -52,6 +52,39 @@ Source association for the normal Store workflow:
 Store metadata alone is not a cryptographic source proof. Do not invent one.
 Alpha.16's concrete association and limitation remain in Git history.
 
+### Paired app and native Home Assistant component
+
+If the native zone panel protocol changes, the app and `pilotsuite_single_action` are
+one release, even though Home Assistant installs them independently. Run the
+source check with `--companion-version` and `--control-protocol`, record the
+component tree as well as the app tree, and verify both artifacts against the
+same tested commit. App Store availability does not prove that the matching
+component is installed. Do not call a partial installation a combined release.
+
+Before publishing a combined release, record a result for each user-facing path:
+
+- **Zones and scenes:** open the authenticated zone panel; verify all Habitus
+  zones, aggregate summaries and the existing subroom links. Check that the
+  real target bindings and permissions match the existing controls, scenes and
+  zone-end actions. Test dispatch and feedback on disposable HA only. A scene
+  call being accepted is not proof the physical scene was applied.
+- **Brain and Styx:** use a real automation trace in disposable HA to verify
+  correct trigger, executed branch, and the same receipt in Styx. An unmatched
+  sensor or device event must not light a confirmed edge. Test an authorized,
+  selected sensor against real Recorder data, including the no-data state.
+- **Automation parameters:** from the panel, confirm a scoped write to an
+  existing helper in disposable HA, reread the saved value, and verify that a
+  stale proposal fails without a write. Editing a helper does not directly
+  dispatch an actuator. Report unsupported values honestly; do not describe
+  parameter editing as arbitrary automation editing.
+
+The app-only backup below does not contain the native component or its storage.
+Before paired deployment, independently back up and verify the component and
+its state and establish a rollback for both parts. Any required Core restart
+needs its own authorized scope. Verify the panel was loaded with the expected
+protocol as well as the app version; check runtime and navigation without
+targeting real devices. No test scene or test actuator call in the household.
+
 ## 3. Scoped backup: create, then verify through the native API
 
 With auto_update enabled, complete a scoped backup before publishing a new version;

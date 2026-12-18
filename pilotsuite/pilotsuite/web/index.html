@@ -19,7 +19,7 @@
           <span id="app-release-announcement" class="app-release-sr" role="status"></span>
         </div>
       </div>
-      <div class="mode"><span class="dot"></span> Beobachten · keine Steuerung</div>
+      <div class="mode"><span class="dot"></span> Keine automatische Steuerung</div>
       <!-- optional-chat -->
       <dialog id="app-release-notice" aria-labelledby="app-release-title" aria-modal="false">
         <h2 id="app-release-title">Was ist neu?</h2>
@@ -36,8 +36,8 @@
       <section class="hero">
         <div>
           <p class="eyebrow">DEINE HABITUS-ZONEN</p>
-          <h2>Deine Zonen, Werte und Gewohnheiten.</h2>
-          <p class="lede">Zone wählen, Quellen prüfen, Zusammenhänge verstehen. PilotSuite nutzt deine Home-Assistant-Daten. Lernen aktivierst du je Zone selbst.</p>
+          <h2>Deine Zonen bedienen und verstehen</h2>
+          <p class="lede">Geräte, Szenen und freigegebene Einstellungen findest du in der Zonenbedienung. Im 3D-Brain siehst du, was im Haus passiert ist. Lernen aktivierst du je Zone selbst.</p>
         </div>
         <button id="refresh" type="button">Jetzt abgleichen</button>
       </section>
@@ -74,7 +74,10 @@
       <p id="edit-status" class="edit-status" role="status" hidden></p>
       <section id="zone-overview" tabindex="-1" class="panel zone-navigation" aria-label="Habitus-Zonen">
         <div class="selection-tools"><h2>Habitus-Zonen</h2><button id="zone-new" type="button">+ Neue Zone</button></div>
-        <p><a href="/pilotsuite-zone" target="_top">Zonen und Geräte bedienen</a> · <a href="brain">3D-Brain und Sensorverläufe</a></p>
+        <nav class="ps-zone-nav" aria-label="PilotSuite starten">
+          <a href="/pilotsuite-zone" target="_top">Habitus-Zonen bedienen</a>
+          <a href="brain">3D-Brain öffnen</a>
+        </nav>
         <div id="zone-tabs" role="tablist" aria-label="Zone auswählen"></div>
         <div id="zone-heading" class="selection-tools">
           <h2 id="active-zone-name">Zone laden …</h2>

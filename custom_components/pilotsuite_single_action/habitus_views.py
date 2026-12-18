@@ -110,3 +110,56 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
                 stack.extend(node.values())
             elif type(node) is list:stack.extend(node)
     return sorted(calls)
+
+
+def existing_zone_end(config,anchor_path,actor):
+    """Recognize only a literal native action behind the existing zone-end button."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return None
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return None
+    rows=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
+    if len(rows)!=1:return None
+    view=rows[0]
+    visible=view.get('visible')
+    if visible is not None and (type(visible) is not list or not any(
+            type(item) is dict and item.get('user')==actor for item in visible)):
+        return None
+    stack=[(view,0)];candidates=set();budget=10000
+    while stack:
+        node,depth=stack.pop()
+        budget-=1
+        if budget<0 or depth>32:return None
+        if type(node) is list:
+            if len(node)>512:return None
+            stack.extend((v,depth+1) for v in node)
+        if type(node) is not dict:continue
+        if len(node)>512:return None
+        if ('visibility' in node or 'conditions' in node or node.get('type')=='conditional'
+                or (node is not view and 'visible' in node)):
+            continue
+        captions=[node.get(k) for k in ('name','label','primary')]
+        if any(type(s) is str and ' '.join(s.casefold().split())=='zone beenden' for s in captions):
+            tap=node.get('tap_action')
+            if type(tap) is not dict:return None
+            mode=tap.get('action')
+            if mode not in ('perform-action','call-service'):return None
+            key='perform_action' if mode=='perform-action' else 'service'
+            command=tap.get(key)
+            if set(tap)-{'action',key,'target','data','service_data','confirmation'}:
+                return None
+            arguments=[tap[k] for k in ('target','data','service_data') if k in tap and tap[k]!={}]
+            if type(command) is not str or not command.startswith('script.'):return None
+            if command=='script.turn_on':
+                if len(arguments)!=1 or type(args:=arguments[0]) is not dict or set(args)!={'entity_id'}:
+                    return None
+                entity=args['entity_id']
+            else:
+                if arguments:return None
+                entity=command
+            if (type(entity) is not str or not ENTITY.fullmatch(entity) or not entity.startswith('script.')
+                    or entity in ('script.turn_on','script.turn_off','script.reload','script.toggle')):
+                return None
+            candidates.add(entity)
+        # Recurse only into known card layout containers, never service data or templates.
+        stack.extend((node[k],depth+1) for k in ('cards','sections','card','elements') if k in node)
+    return next(iter(candidates)) if len(candidates)==1 else None

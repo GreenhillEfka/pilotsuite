@@ -244,3 +244,5 @@ if __name__ == '__main__':
     asyncio.run(trace_main())
     from test_disposable_ha_native_workspace import main as native_workspace_main
     asyncio.run(native_workspace_main())
+    from test_disposable_brain_recorder import main as brain_recorder_main
+    asyncio.run(brain_recorder_main())

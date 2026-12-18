@@ -342,7 +342,7 @@ class PilotSuiteAction extends HTMLElement {
     const seq=++this.seq;this.draw('Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     try{
       const d=await this.call('inspect',this.scope);if(seq!==this.seq)return;
-      const stateName=d.entity.startsWith('input_number.')?`${Number(d.value)} ${d.parameter==='set_lux'?'lx':'min'}`:({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
+      const stateName=d.entity.startsWith('input_number.')?[d.value,d.unit].filter(Boolean).join(' '):({on:'Ein',off:'Aus',playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit'})[d.value]||d.value;
       const level=d.brightness;
       const state=d.value==='on'&&Number.isInteger(level)&&level>=0&&level<=255
         ? `${stateName} · ${Math.round(level*100/255)} %` : stateName;
@@ -390,7 +390,7 @@ class PilotSuiteAction extends HTMLElement {
       const param=d.amount!==undefined;
       const {proof}=await this.call(param?'parameter':'preview',{...this.scope,action,revision,reported,...(param?{amount:d.amount,undo:!!d.undo}:{})});if(seq!==this.seq)return;
       const text=action==='set_minutes'?`${Number(d.value)} min → ${d.amount} min. Gemeinsame Basis für mehrere Regelzweige, keine feste Laufzeit`:
-        action==='set_lux'?`${Number(d.value)} lx → ${d.amount} lx. Vorhandener Helfer; keine unmittelbare Lichtaktion`:
+        action==='set_lux'?`${Number(d.value)} lx → ${d.amount} lx. Setzt nur den vorhandenen Helferwert; Automationen können darauf reagieren`:
         action==='set_brightness'?`${Math.round(d.brightness*100/255)} % → ${d.amount} % (${Math.round(d.amount*255/100)}/255)`:
         action==='turn_on'?'Einschalten':'Ausschalten';
       const btn=this.draw(d.undo?'Rücknahme bestätigen':'Aktion bestätigen',`${d.zone} · ${d.name} (${d.entity}) · ${text}. Nur dieses Ziel. Gültig für 10 Sekunden.`);
