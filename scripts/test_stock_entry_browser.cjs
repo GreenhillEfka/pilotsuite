@@ -42,6 +42,25 @@ async function exercise(directory, phase) {
         return req.method() === 'GET' && req.url().startsWith(base) ? route.continue() : route.abort();
       });
       page.on('pageerror', err => errors.push(err.message));
+      if(phase==='routine-review'){
+        await page.route(new URL('api/v1/habitus-inventory',base).href,async route=>{
+          const response=await route.fetch();
+          if(!response.ok())return route.fulfill({response});
+          const data=await response.json(),sample=data.items.find(z=>z.anchor_id==='binary_sensor.office_anchor');
+          assert(sample);
+          const layouts=['light','media_player','climate','cover','switch','fan','binary_sensor','sensor'];
+          const extras=Array.from({length:12},(_,i)=>{
+            const anchor='binary_sensor.synthetic_'+i,area='test_area_'+i, domain=layouts[i%layouts.length];
+            const baseEntity=sample.physical_inventory.entities.find(e=>e.id==='light.tagged');
+            const entities=[{...baseEntity,id:domain+'.test_'+i,name:'Testgerät '+i,area_id:area,
+              native_review:i%2===0,reading_status:'reported',reading:{state:i%2?'off':'on'}}];
+            return {...sample,anchor_id:anchor,area_id:area,area_name:'Testzone '+i,name:'Testzone '+i,
+              covered_area_ids:[area],covered_subareas:[],physical_inventory:{...sample.physical_inventory,entities,devices:[]}};
+          });
+          data.items=[sample,...extras];data.total=data.items.length;
+          await route.fulfill({response,json:data});
+        });
+      }
       try {
         await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
@@ -112,6 +131,25 @@ async function exercise(directory, phase) {
           fixture='changed';await answer.press('Enter');
           await page.getByText('Belegstand nicht bestätigt.',{exact:true}).waitFor();
           assert.equal(count,3);
+          await rooms.getByRole('button',{name:'Zurück zu den Geräten',exact:true}).press('Enter');
+          const restoreList=async()=>{
+            const back=rooms.getByRole('button',{name:'← Alle Zonen',exact:true});
+            if(await back.isVisible())await back.press('Enter');
+          };
+          for(let i=0;i<12;i++){
+            await restoreList();
+            const tile=rooms.locator('button[data-room="binary_sensor.synthetic_'+i+'"]');
+            await tile.press('Enter');
+            assert.equal(await rooms.getAttribute('data-chosen'),'binary_sensor.synthetic_'+i);
+            await rooms.getByRole('heading',{name:'Testzone '+i,exact:true}).waitFor();
+            await rooms.locator('[data-summary-member]').getByText('Testgerät '+i,{exact:true}).waitFor();
+            await rooms.getByText('Geräte und Messwerte im Detail',{exact:true}).press('Enter');
+            const row=rooms.locator('[data-member]').filter({hasText:'Testgerät '+i});
+            await row.waitFor();
+            assert.match(await row.innerText(),/Bedienung hier noch nicht verfügbar|Nur Anzeige/);
+            assert.equal(await row.locator('a').count(),0);
+          }
+          await restoreList();
           console.log(`routine-review / ${base===root?'Root':'Ingress'} / ${label}: positive, insufficient and revoked review, no writes`);
         } else if(phase === 'control-read-only') {
           const inventoryUrl=new URL('api/v1/habitus-inventory',base).href;
