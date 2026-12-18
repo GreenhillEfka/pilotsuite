@@ -154,7 +154,7 @@
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
       const href = route(item.path);
-      btn.dataset.brainKey = item.key;
+      btn.setAttribute('data-brain-key', item.key);
       markerRoutes.set(btn, href);
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
