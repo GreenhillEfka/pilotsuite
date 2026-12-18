@@ -244,9 +244,35 @@ def workspace_listing(hass, registry, user, anchor):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
+    lighting=lighting_preferences(hass,registry,anchor,members)
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
             'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
+            'lighting_preferences':lighting,
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
+
+
+def lighting_preferences(hass,registry,anchor,members):
+    """Role labels locate existing verified helpers, and never confer write access."""
+    roles={'dynamic':'pilotsuite_light_dynamic','mood':'pilotsuite_light_mood'}
+    role_ids=frozenset(roles.values())
+    labels=lr.async_get(hass)
+    candidates={key:[] for key in roles}
+    a=registry.async_get(anchor)
+    area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+    tags=(a.labels & area.labels)-{'habitus_zone'} if area else set()
+    if len(tags)!=1:return {key:None for key in roles}
+    allowed={item['entity']:item for item in members}
+    for row in registry.entities.values():
+        if row.domain!='input_boolean' or not tags <= row.labels:continue
+        state=hass.states.get(row.entity_id)
+        found=row.labels & role_ids
+        for key,label in roles.items():
+            if label in found and labels.async_get_label(label):
+                member=allowed.get(row.entity_id)
+                candidates[key].append(dict(member,state=state.state) if len(found)==1 and member and state
+                                       and state.state in ('on','off') else None)
+    return {key:group[0] if len(group)==1 else None
+            for key,group in candidates.items()}
 
 
 class NativeBindings:

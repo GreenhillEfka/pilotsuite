@@ -88,19 +88,35 @@ class PilotSuiteAction extends HTMLElement {
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);
       this.zoneEndStatus(anchorForEnd,endSlot,seq);
-      if(!data.members.length){
-        const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
-      }
-      for(const row of data.members){
+      const controlRow=(parent,row,caption)=>{
         const details=document.createElement('details'),summary=document.createElement('summary');
-        summary.textContent=row.name;details.append(summary);this.shadowRoot.append(details);
+        summary.textContent=caption;details.append(summary);parent.append(details);
         details.addEventListener('toggle',()=>{
           if(!details.open){details.querySelector('ps-zone-action')?.remove();return}
           if(!details.isConnected||details.querySelector('ps-zone-action'))return;
           const control=document.createElement('ps-zone-action');
           control.embedded={anchor,entity:row.entity};control.hass=this.ha;details.append(control);
         });
+      };
+      const shown=new Set();
+      if(data.lighting_preferences){
+        const panel=document.createElement('section'), heading=document.createElement('h2');
+        heading.textContent='Lichtsteuerung';panel.append(heading);this.shadowRoot.append(panel);
+        for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
+          const row=data.lighting_preferences[role];
+          if(row?.entity?.startsWith('input_boolean.')&&['on','off'].includes(row.state)&&!shown.has(row.entity)){
+            shown.add(row.entity);
+            controlRow(panel,row,`${label} · ${row.state==='on'?'Ein':'Aus'}`);
+          }else{
+            const notice=document.createElement('p');notice.textContent=`${label}: kein eindeutig zugeordneter Helfer.`;
+            panel.append(notice);
+          }
+        }
       }
+      if(!data.members.length){
+        const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
+      }
+      for(const row of data.members)if(!shown.has(row.entity))controlRow(this.shadowRoot,row,row.name);
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
   }
   async zoneEndStatus(anchor,slot,seq){

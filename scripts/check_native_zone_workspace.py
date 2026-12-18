@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
 fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-       and node.name in ("workspace_listing", "workspace_readings")]
+       and node.name in ("workspace_listing", "workspace_readings", "lighting_preferences")]
 namespace = {}
 exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
@@ -78,4 +78,20 @@ row('sensor.temperature_duplicate')
 entities['sensor.temperature_duplicate'].labels={'tag2'}
 states['sensor.temperature_duplicate']=N(name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 assert read('binary_sensor.zone2')['readings'] == []
+lighting=namespace['lighting_preferences']
+reg=N(entities=entities,async_get=entities.get)
+for i in range(13):
+    dynamic,mood=f'input_boolean.dynamic_{i}',f'input_boolean.mood_{i}'
+    for entity,role in ((dynamic,'dynamic'),(mood,'mood')):
+        row(entity)
+        entities[entity].labels={f'tag{i}',f'pilotsuite_light_{role}'}
+        states[entity]=N(state='off' if i in (0,12) else 'on')
+    anchor=f'binary_sensor.zone{i}'
+    admitted=[{'entity':item,'name':item} for item in (dynamic,mood)]
+    resolved=lighting(N(states=states),reg,anchor,admitted)
+    assert resolved['dynamic']['entity']==dynamic and resolved['mood']['entity']==mood
+    assert resolved['dynamic']['state']==('off' if i in (0,12) else 'on')
+    assert lighting(N(states=states),reg,anchor,[])=={'dynamic':None,'mood':None}
+    entities[mood].labels.add('pilotsuite_light_dynamic')
+    assert lighting(N(states=states),reg,anchor,admitted)=={'dynamic':None,'mood':None}
 print("PASS: 13 zone memberships, with unauthorized/disabled anchors and unproved targets excluded")
