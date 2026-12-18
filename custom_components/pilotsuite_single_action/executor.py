@@ -75,6 +75,16 @@ class Executor:
                 async def submit(entry):
                     nonlocal ctx
                     state = self._hass.states.get(entry.entity_id)
+                    if entry.domain=='scene':
+                        from .scene_scope import native_scene
+                        found=native_scene(self._hass,request.binding.zone_id,entry.entity_id,connection.user)
+                        if (request.action!='turn_on' or not found or found[0]!=request.binding or state is not request.observed
+                                or validate() is not True or monotonic()>=request.deadline):
+                            return None
+                        ctx=connection.context(message)
+                        await self._hass.services.async_call('scene','turn_on',{'entity_id':entry.entity_id},
+                                                            blocking=False,context=ctx)
+                        return {'status':'submitted','context':ctx.id}
                     if request.action=='end_zone':
                         if (entry.domain!='script' or not state or state is not request.observed
                                 or entry.entity_id!=request.binding.member_id

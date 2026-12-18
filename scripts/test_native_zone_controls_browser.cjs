@@ -25,6 +25,7 @@ async function main() {
           if(op==='workspace'&&!req.anchor)return {zones};
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            if(entity.startsWith('scene.'))return {status:'submitted',context:'fixture-scene'};
             if(entity===helper){states.set(helper,'9');return {status:'submitted',context:'fixture-helper',amount:9};}
             if(window.fixture.holdEnd&&entity.startsWith('script.')){
               return await new Promise(resolve=>{window.fixture.releaseEnd=()=>resolve({status:'submitted',context:'held-script'});});
@@ -38,6 +39,7 @@ async function main() {
             {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
             vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
               actions:['start','return_to_base']}]:[],
+            scenes:i===0?[{entity:'scene.fixture',name:'Test-Lichtszene',revision:'scene-r1',targets:2}]:[],
             subrooms:i===0?[{path:'testzone-bad',name:'Test-Teilraum',entities:['light.fixture_0','sensor.room_fixture']}]:[],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
             sensors:{items:[{entity:'sensor.room_fixture',name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
@@ -52,6 +54,11 @@ async function main() {
           if(op==='vacuum'){
             assertFixture(i===0&&req.entity==='vacuum.fixture'&&req.revision==='vacuum-r1'&&req.action==='return_to_base');
             return {status:'submitted'};
+          }
+          if(op==='scene_preview'){
+            assertFixture(i===0&&req.entity==='scene.fixture'&&req.revision==='scene-r1');
+            const proof='fixture-scene-'+log.length;proofs.set(proof,req.entity);
+            return {proof,targets:2,name:'Test-Lichtszene'};
           }
           if(req.entity===helper){
             assertFixture(i===0);
@@ -168,6 +175,10 @@ async function main() {
       assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);
       await page.getByRole('button',{name:'Zur ganzen Zone',exact:true}).click();
       await page.getByText('Test-Steckdose',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Szene starten: Test-Lichtszene',exact:true}).click();
+      await page.getByText('Test-Lichtszene: 2 Leuchten. Szene jetzt starten?',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
+      await page.getByText(/Szenenaufruf übergeben. Gerätewirkung nicht bestätigt/).waitFor();
       assert.equal(page.url(),url);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);

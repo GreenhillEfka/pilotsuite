@@ -50,6 +50,7 @@ for i in range(13):
         attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 areas={f'binary_sensor.zone{i}':N(labels={f'tag{i}'}) for i in range(13)}
 namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read",isfinite=isfinite,
+    SCENE_LABEL='pilotsuite_zone_scene',native_scene=lambda *args:None,
     ar=N(async_get=lambda _:N(async_get_area=areas.get)),lr=N(async_get=lambda _:N(async_get_label=lambda k:True)))
 
 def read(anchor=None):

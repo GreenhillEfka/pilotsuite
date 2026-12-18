@@ -26,7 +26,7 @@ ACTIONS = ('turn_on', 'turn_off')
 DECISIONS = ACTIONS + ('set_minutes', 'set_brightness', 'end_zone')
 _DOMAINS = ('light', 'switch')
 _TEXT = re.compile(r'[A-Za-z0-9._:-]{1,160}')
-_MEMBER = re.compile(r'(light|switch|fan|media_player|input_number|input_boolean|script)\.[a-z0-9_]{1,248}')
+_MEMBER = re.compile(r'(light|switch|fan|media_player|input_number|input_boolean|script|scene)\.[a-z0-9_]{1,248}')
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -154,6 +154,7 @@ class Decisions:
                 or connection.hass is not self._hass or connection.user is None):
             return None
         if (binding.member_id or '').startswith('script.') != (action == 'end_zone'):return None
+        if (binding.member_id or '').startswith('scene.') and action!='turn_on':return None
         key = self._key(connection.user.id, binding, action)
         async with self._guard:
             try:
@@ -216,6 +217,7 @@ class Decisions:
                         or type(binding) is not Binding or not binding.valid() or action not in DECISIONS):
                     return None
                 if (binding.member_id or '').startswith('script.') != (action == 'end_zone'):return None
+                if (binding.member_id or '').startswith('scene.') and action!='turn_on':return None
                 if operation == 'grant':
                     if action not in ACTIONS:
                         if not getattr(self.peer,'domains',None) or not binding.member_id:return None

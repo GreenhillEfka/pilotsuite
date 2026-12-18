@@ -65,6 +65,6 @@ sel = [node for node in parsed.body if (isinstance(node, ast.Assign)
 actual = {'dataclass': dataclass, 're': re}
 exec(compile(ast.Module(body=sel,type_ignores=[]),str(init),'exec'),actual)
 assert actual['Binding']('binary_sensor.anchor0','registry:script.existing0','revision','script.existing0').valid()
-assert not actual['Binding']('binary_sensor.anchor0','registry:scene.demo','revision','scene.demo').valid()
+assert not actual['Binding']('binary_sensor.anchor0','registry:automation.demo','revision','automation.demo').valid()
 
 print('PASS: 13 preview and reviewed bindings; visibility, duplicate, rebinding, cross-zone, already running and stale service gates')

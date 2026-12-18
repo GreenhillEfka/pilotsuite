@@ -110,6 +110,7 @@ class PilotSuiteAction extends HTMLElement {
       if(data.presence==='unknown')return;
       for(const row of (data.thermostats??[]).filter(inRoom))this.mountThermostat(anchor,row,seq);
       for(const row of (data.vacuums??[]).filter(inRoom))this.mountVacuum(anchor,row,seq);
+      for(const row of (data.scenes??[]).filter(inRoom))this.mountScene(anchor,row,seq);
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       if(!room){this.shadowRoot.append(endSlot);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
@@ -150,6 +151,33 @@ class PilotSuiteAction extends HTMLElement {
         for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name)}
       }
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  mountScene(anchor,row,seq){
+    const box=document.createElement('section'),button=document.createElement('button'),status=document.createElement('p');
+    button.type='button';button.textContent='Szene starten: '+row.name;status.setAttribute('role','status');
+    const active=()=>seq===this.seq&&!this.offline&&box.isConnected;
+    button.onclick=async()=>{
+      if(!active()||button.disabled)return;
+      button.disabled=true;status.textContent='Szene und Freigabe werden geprüft …';
+      try{
+        const preview=await this.call('scene_preview',{anchor,entity:row.entity,revision:row.revision});
+        if(!active())return;
+        status.textContent=`${preview.name}: ${preview.targets} Leuchten. Szene jetzt starten?`;
+        const yes=document.createElement('button'),no=document.createElement('button');yes.type=no.type='button';
+        yes.textContent='Szene bestätigen';no.textContent='Abbrechen';box.append(yes,no);
+        const close=()=>{yes.remove();no.remove()};
+        no.onclick=()=>{close();button.disabled=false;status.textContent='Nicht ausgeführt.'};
+        yes.onclick=async()=>{
+          if(!active()||!yes.isConnected)return;
+          close();status.textContent='Auftrag wird übergeben …';
+          try{const receipt=await this.call('confirm',{proof:preview.proof});if(active())status.textContent=
+            receipt.status==='submitted'?'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.':'Status unklar. Kein erneuter Aufruf.';}
+          catch{if(active())status.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.'}
+        };
+        setTimeout(()=>{if(active()&&yes.isConnected){close();button.disabled=false;status.textContent='Vorschau abgelaufen.'}},10000);
+      }catch{if(active()){button.disabled=false;status.textContent='Szene nicht freigegeben oder Zuordnung geändert.'}}
+    };
+    box.append(button,status);this.shadowRoot.append(box);
   }
   mountVacuum(anchor,row,seq){
     const labels={start:'Reinigung starten',pause:'Pausieren',return_to_base:'Zur Ladestation'};

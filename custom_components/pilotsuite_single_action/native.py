@@ -15,6 +15,7 @@ from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
 from .habitus_views import subrooms, zone_summary_refs
+from .scene_scope import SCENE_LABEL, native_scene
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -274,7 +275,7 @@ async def existing_subrooms(hass,registry,anchor,listing):
         config=await dashboard.async_json(False)
     except Exception:
         return [],None
-    entities={row['entity'] for key in ('members','thermostats','vacuums') for row in listing.get(key,[])}
+    entities={row['entity'] for key in ('members','thermostats','vacuums','scenes') for row in listing.get(key,[])}
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
     path=next(iter(tags))
     return [{'path':room['path'],'name':room['name'],
@@ -306,7 +307,12 @@ def workspace_listing(hass, registry, user, anchor):
     members=[]
     thermostats=[]
     vacuums=[]
+    scenes=[]
     for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
+        if row.domain=='scene' and SCENE_LABEL in row.labels and (target:=native_scene(hass,anchor,row.entity_id,user)):
+            binding,state,leaves=target
+            scenes.append({'entity':row.entity_id,'name':state.name,'revision':binding.revision,'targets':len(leaves)})
+            if len(scenes)>32:return None
         if (row.domain=='vacuum' and readable(row.entity_id)
                 and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
                 and (target:=current(hass,anchor,row.entity_id,_stock_vacuum=True))):
@@ -332,6 +338,7 @@ def workspace_listing(hass, registry, user, anchor):
             'lighting_preferences':lighting,
             'thermostats':sorted(thermostats,key=lambda row:(row['name'].casefold(),row['entity'])),
             'vacuums':sorted(vacuums,key=lambda row:(row['name'].casefold(),row['entity'])),
+            'scenes':sorted(scenes,key=lambda row:(row['name'].casefold(),row['entity'])),
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 
 
@@ -360,15 +367,19 @@ def lighting_preferences(hass,registry,anchor,members):
 
 
 class NativeBindings:
-    domains = (*DOMAINS,'script')
+    domains = (*DOMAINS,'script','scene')
     def __init__(self,hass):self.hass=hass
     def valid(self,binding):
         if not binding.member_id:return False
         result=(shutdown(self.hass,binding.zone_id) if binding.member_id.startswith('script.')
+                else native_scene(self.hass,binding.zone_id,binding.member_id) if binding.member_id.startswith('scene.')
                 else current(self.hass,binding.zone_id,binding.member_id))
         return bool(result and result[0]==binding)
     async def matches(self,binding):return self.valid(binding)
     def allows(self,user,binding):
+        if binding.member_id.startswith('scene.'):
+            found=native_scene(self.hass,binding.zone_id,binding.member_id,user)
+            return bool(found and found[0]==binding)
         state = self.hass.states.get(binding.member_id)
         entry = er.async_get(self.hass).async_get(binding.member_id)
         if not state or not entry:
@@ -483,6 +494,21 @@ async def register(hass,source):
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
+
+    @ws.websocket_command({'type':DOMAIN+'/scene_preview',**schema,vol.Required('revision'):str})
+    @ws.async_response
+    async def scene_preview(_hass,connection,msg):
+        user=await source._principal(connection)
+        entity=msg['entity']
+        if not user or not source._active() or not entity.startswith('scene.'):
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        found=native_scene(hass,msg['anchor'],entity,user)
+        if not found or found[0].revision!=msg['revision']:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        proof=await executor.prepare(connection,found[0],'turn_on',observed=found[1])
+        if not proof:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        connection.send_result(msg['id'],{'proof':proof,'targets':len(found[2]),'name':found[1].name})
 
     @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
     @ws.async_response
@@ -617,7 +643,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,temperature,vacuum,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,temperature,vacuum,scene_preview,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v6.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)
