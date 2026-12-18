@@ -103,3 +103,5 @@
 @keyframes brain-pulse { 50% { opacity:.5; stroke-width:6; } }
 @media (prefers-reduced-motion: reduce) { .brain-panel :is(.brain-edge, .brain-sensor) { animation:none; } }
 @media (max-width: 480px) { .house-chat main { padding-top: .8rem; } .chat-panel { padding: .9rem; } }
+
+.brain-styx-frame { display:block; box-sizing:border-box; width:100%; min-height:36rem; border:1px solid #485b72; border-radius:.6rem; }
