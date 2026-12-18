@@ -12,8 +12,8 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     replaceChildren(){this.children=[]}
     setAttribute(){}
     addEventListener(name,fn){this[name]=fn}
-    querySelector(tag){return this.children.find(e=>e.tagName===tag)}
-    querySelectorAll(tag){return this.children.filter(e=>e.tagName===tag)}
+    querySelector(tag){return this.querySelectorAll(tag)[0]}
+    querySelectorAll(tag){return this.children.flatMap(e=>[...(e.tagName===tag?[e]:[]),...e.querySelectorAll(tag)])}
   }
   const document={createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
@@ -41,7 +41,9 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     await dashboard.showWorkspace();
     byText(dashboard.shadowRoot,row.name+' · '+(row.state==='on'?'anwesend':'nicht anwesend')).onclick();
     await pending();
-    const details=dashboard.shadowRoot.querySelector('details');
+    const details=dashboard.shadowRoot.querySelectorAll('details')
+      .find(node=>node.querySelector('summary')?.textContent===row.name);
+    assert.ok(details,`Expected exact device in ${row.name}`);
     details.open=true;details.toggle();
     await pending();
     const device=details.children.find(e=>e instanceof implementation);
