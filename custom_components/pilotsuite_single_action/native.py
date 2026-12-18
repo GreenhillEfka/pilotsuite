@@ -19,25 +19,28 @@ CONTROL_LABEL = 'pilotsuite_control'
 from .parameters import DIM, MINUTES, brightness, limits, minutes_source, whole, command
 
 
-def current(hass, anchor, entity, *, _shallow=False):
+def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False):
+    climate = _stock_climate and entity.startswith('climate.')
     registry = er.async_get(hass)
     a, e = registry.async_get(anchor), registry.async_get(entity)
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
-            or not e.unique_id or e.domain not in DOMAINS or e.entity_category is not None
+            or not e.unique_id or (e.domain not in DOMAINS and not climate) or e.entity_category is not None
             or e.platform in ('template','switch_as_x') or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
             astate.attributes.get('device_class') not in ('presence','occupancy') or not state
-            or (e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
+            or (not climate and e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
         return None
     if astate.attributes.get('restored') or astate.attributes.get('assumed_state') or a.hidden_by:
         return None
     if e.domain=='media_player' and state.attributes.get('group_members') not in (None,[],[entity]):
         return None
-    if e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
+    if climate and state.state not in ('off','heat','cool','heat_cool','auto','dry','fan_only'):
+        return None
+    if not climate and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
     if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
         return None
@@ -46,6 +49,7 @@ def current(hass, anchor, entity, *, _shallow=False):
     for row in (a,e):
         if row.device_id and (not device(row) or device(row).disabled_by):return None
     area = ar.async_get(hass).async_get_area(a.area_id or getattr(device(a),'area_id',None))
+    if climate and (not area or (e.area_id or getattr(device(e),'area_id',None)) != area.id):return None
     if not area or not lr.async_get(hass).async_get_label('habitus_zone'):return None
     labels = lr.async_get(hass)
     tags = {t for t in a.labels & area.labels if t!='habitus_zone' and labels.async_get_label(t)}
@@ -239,13 +243,21 @@ def workspace_listing(hass, registry, user, anchor):
         zones=[{'anchor':key,**state} for key,state in anchors.items()]
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
     members=[]
+    thermostats=[]
     for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
+        if (row.domain=='climate' and readable(row.entity_id)
+                and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
+                and (target:=current(hass,anchor,row.entity_id,_stock_climate=True))
+                and target[1].attributes.get('supported_features',0) & 3):
+            thermostats.append({'entity':row.entity_id,'name':target[1].name,'revision':target[0].revision})
+            if len(thermostats)>32:return None
         if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id)):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
             'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
+            'thermostats':sorted(thermostats,key=lambda row:(row['name'].casefold(),row['entity'])),
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 
 
