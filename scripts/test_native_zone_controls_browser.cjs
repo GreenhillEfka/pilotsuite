@@ -36,8 +36,11 @@ async function main() {
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
           if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'},
             {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
+            vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
+              actions:['start','return_to_base']}]:[],
+            subrooms:i===0?[{path:'testzone-bad',name:'Test-Teilraum',entities:['light.fixture_0','sensor.room_fixture']}]:[],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
-            sensors:{items:[{name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
+            sensors:{items:[{entity:'sensor.room_fixture',name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
             readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'},
               {kind:'coverage',value:40+i,unit:'%',name:'Fixture-Ausleuchtung'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
@@ -45,6 +48,10 @@ async function main() {
             assertFixture(i!==12);
             const proof=`demo-end-${i}-${log.length}`;proofs.set(proof,`script.shutdown_${i}`);
             return {proof,entity:`script.shutdown_${i}`,name:`Abschaltregel ${i+1}`};
+          }
+          if(op==='vacuum'){
+            assertFixture(i===0&&req.entity==='vacuum.fixture'&&req.revision==='vacuum-r1'&&req.action==='return_to_base');
+            return {status:'submitted'};
           }
           if(req.entity===helper){
             assertFixture(i===0);
@@ -144,6 +151,23 @@ async function main() {
       await page.getByText(/5 min → 9 min/).waitFor();
       await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
       await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Pausieren',exact:true}).count(),0);
+      await page.getByRole('button',{name:'Reinigung starten',exact:true}).click();
+      await page.getByText(/Test-Sauger: Reinigung starten/).waitFor();
+      await page.getByRole('button',{name:'Abbrechen',exact:true}).click();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='vacuum').length),0);
+      await page.getByRole('button',{name:'Zur Ladestation',exact:true}).click();
+      await page.getByRole('button',{name:'Jetzt bestätigen',exact:true}).click();
+      await page.getByText(/Auftrag übergeben. Ausführung nicht bestätigt/).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='vacuum').length),1);
+      await page.getByRole('button',{name:'Test-Teilraum',exact:true}).click();
+      await page.getByRole('heading',{name:'Test-Teilraum',exact:true}).waitFor();
+      await page.getByText('Zonensensor 1',{exact:true}).waitFor();
+      await page.getByText('Leuchte 1',{exact:true}).waitFor();
+      assert.equal(await page.getByText('Test-Steckdose',{exact:true}).count(),0);
+      assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);
+      await page.getByRole('button',{name:'Zur ganzen Zone',exact:true}).click();
+      await page.getByText('Test-Steckdose',{exact:true}).waitFor();
       assert.equal(page.url(),url);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);

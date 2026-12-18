@@ -8,31 +8,37 @@ import probatio as vol
 from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws, panel_custom
+from homeassistant.components.vacuum.const import VacuumEntityFeature
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
+from .habitus_views import subrooms
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 CONTROL_LABEL = 'pilotsuite_control'
+VACUUM_ACTIONS = {'start':VacuumEntityFeature.START,'pause':VacuumEntityFeature.PAUSE,
+                  'return_to_base':VacuumEntityFeature.RETURN_HOME}
 from .parameters import DIM, MINUTES, brightness, limits, linked_rule, minutes_source, whole, command
 
 
-def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False):
+def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False):
     climate = _stock_climate and entity.startswith('climate.')
+    vacuum = _stock_vacuum and entity.startswith('vacuum.')
+    stock = climate or vacuum
     registry = er.async_get(hass)
     a, e = registry.async_get(anchor), registry.async_get(entity)
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
-            or not e.unique_id or (e.domain not in DOMAINS and not climate) or e.entity_category is not None
+            or not e.unique_id or (e.domain not in DOMAINS and not stock) or e.entity_category is not None
             or e.platform in ('template','switch_as_x') or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
             astate.attributes.get('device_class') not in ('presence','occupancy') or not state
-            or (not climate and e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
+            or (not stock and e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
         return None
     if astate.attributes.get('restored') or astate.attributes.get('assumed_state') or a.hidden_by:
@@ -41,7 +47,8 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False):
         return None
     if climate and state.state not in ('off','heat','cool','heat_cool','auto','dry','fan_only'):
         return None
-    if not climate and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
+    if vacuum and state.state not in ('docked','idle','cleaning','paused','returning','error'):return None
+    if not stock and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
     if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
         return None
@@ -50,7 +57,6 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False):
     for row in (a,e):
         if row.device_id and (not device(row) or device(row).disabled_by):return None
     area = ar.async_get(hass).async_get_area(a.area_id or getattr(device(a),'area_id',None))
-    if climate and (not area or (e.area_id or getattr(device(e),'area_id',None)) != area.id):return None
     if not area or not lr.async_get(hass).async_get_label('habitus_zone'):return None
     labels = lr.async_get(hass)
     tags = {t for t in a.labels & area.labels if t!='habitus_zone' and labels.async_get_label(t)}
@@ -245,10 +251,33 @@ def workspace_sensors(hass, registry, user, anchor):
         value=state.state if state and not attrs.get('assumed_state') and not attrs.get('restored') else 'unknown'
         unit=attrs.get('unit_of_measurement')
         name=state.name if state else row.entity_id
-        items.append({'name':name[:120],'state':value[:96] if isinstance(value,str) else 'unknown',
+        items.append({'entity':row.entity_id,'name':name[:120],'state':value[:96] if isinstance(value,str) else 'unknown',
                       'unit':unit[:16] if isinstance(unit,str) else None})
         if len(items)>128:return {'items':[],'truncated':True}
     return {'items':sorted(items,key=lambda item:item['name'].casefold()),'truncated':False}
+
+
+async def existing_subrooms(hass,registry,anchor,listing):
+    """Use the existing local dashboard; never copy or execute its card actions."""
+    from homeassistant.components.lovelace.const import LOVELACE_DATA
+    dashboard_path='habitus-zonen'
+    data=hass.data.get(LOVELACE_DATA)
+    dashboard=data.dashboards.get(dashboard_path) if data else None
+    a=registry.async_get(anchor)
+    area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+    if not dashboard or not area:return []
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1:return []
+    try:
+        config=await dashboard.async_json(False)
+    except Exception:
+        return []
+    entities={row['entity'] for key in ('members','thermostats','vacuums') for row in listing.get(key,[])}
+    entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
+    return [{'path':room['path'],'name':room['name'],
+             'entities':sorted(entities.intersection(room['references']))}
+            for room in subrooms(config,dashboard_path,next(iter(tags)))]
 
 
 def workspace_listing(hass, registry, user, anchor):
@@ -274,7 +303,16 @@ def workspace_listing(hass, registry, user, anchor):
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
     members=[]
     thermostats=[]
+    vacuums=[]
     for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
+        if (row.domain=='vacuum' and readable(row.entity_id)
+                and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
+                and (target:=current(hass,anchor,row.entity_id,_stock_vacuum=True))):
+            binding,state=target
+            features=state.attributes.get('supported_features',0)
+            actions=[op for op,feature in VACUUM_ACTIONS.items() if features & feature and hass.services.has_service('vacuum',op)]
+            vacuums.append({'entity':row.entity_id,'name':state.name,'state':state.state,'revision':binding.revision,'actions':actions})
+            if len(vacuums)>32:return None
         if (row.domain=='climate' and readable(row.entity_id)
                 and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
                 and (target:=current(hass,anchor,row.entity_id,_stock_climate=True))
@@ -291,6 +329,7 @@ def workspace_listing(hass, registry, user, anchor):
             'sensors':workspace_sensors(hass,registry,user,anchor),
             'lighting_preferences':lighting,
             'thermostats':sorted(thermostats,key=lambda row:(row['name'].casefold(),row['entity'])),
+            'vacuums':sorted(vacuums,key=lambda row:(row['name'].casefold(),row['entity'])),
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 
 
@@ -365,9 +404,17 @@ async def register(hass,source):
         user=await source._principal(connection)
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
-        listing=workspace_listing(hass,er.async_get(hass),user,msg.get('anchor'))
+        registry=er.async_get(hass)
+        anchor=msg.get('anchor')
+        listing=workspace_listing(hass,registry,user,anchor)
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        if anchor:
+            rooms=await existing_subrooms(hass,registry,anchor,listing)
+            latest=await source._principal(connection)
+            if not latest or not source._active() or workspace_listing(hass,registry,latest,anchor)!=listing:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            listing['subrooms']=rooms
         connection.send_result(msg['id'],listing)
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
@@ -410,6 +457,27 @@ async def register(hass,source):
         found=shutdown(hass,anchor)
         if not found or not user.permissions.check_entity(found[0].member_id,POLICY_READ):return None
         return found
+
+    @ws.websocket_command({'type':DOMAIN+'/vacuum',**schema,vol.Required('revision'):str,vol.Required('action'):str})
+    @ws.async_response
+    async def vacuum(_hass,connection,msg):
+        user=await source._principal(connection)
+        entity,action=msg['entity'],msg['action']
+        feature=VACUUM_ACTIONS.get(action)
+        if (not user or not source._active() or not entity.startswith('vacuum.') or not feature
+                or not user.permissions.check_entity(msg['anchor'],POLICY_READ)
+                or not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        found=current(hass,msg['anchor'],entity,_stock_vacuum=True)
+        if (not found or found[0].revision!=msg['revision']
+                or not found[1].attributes.get('supported_features',0)&feature
+                or not hass.services.has_service('vacuum',action)):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        try:
+            await hass.services.async_call('vacuum',action,{'entity_id':entity},blocking=True,context=Context(user_id=user.id))
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+        connection.send_result(msg['id'],{'status':'submitted'})
 
     @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
     @ws.async_response
@@ -544,7 +612,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,temperature,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,temperature,vacuum,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v6.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)

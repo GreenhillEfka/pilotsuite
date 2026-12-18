@@ -66,15 +66,21 @@ class PilotSuiteAction extends HTMLElement {
       if(seq!==this.seq||this.offline)return;
       if(!anchor){
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
-        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.showWorkspace()});
+        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
         return;
       }
+      const room=(data.subrooms??[]).find(row=>row.path===this.room);
+      if(this.room&&!room)this.room=null;
+      const allowed=room?new Set(room.entities):null;
+      const inRoom=row=>!allowed||allowed.has(row.entity);
       const notice=this.endOutcomeUnknown?' Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt.':'';
-      const button=this.draw(data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
+      const button=this.draw(room?.name||data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
         'Gerät wählen und Aktion direkt hier prüfen.')+notice);
-      button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
+      button('Alle Zonen',()=>{this.anchor=null;this.room=null;this.showWorkspace()});
+      if(room)button('Zur ganzen Zone',()=>{this.room=null;this.showWorkspace()});
+      else for(const child of data.subrooms??[])button(child.name,()=>{this.room=child.path;this.showWorkspace()});
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
-      const readings=(data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
+      const readings=(room?[]:data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
         const values=document.createElement('dl');values.setAttribute('aria-label','Zonenwerte');
         for(const row of readings){
@@ -84,12 +90,14 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.shadowRoot.append(values);
       }
-      if(data.sensors?.items?.length||data.sensors?.truncated){
+      const visibleSensors=(data.sensors?.items??[]).filter(inRoom);
+      if(visibleSensors.length||data.sensors?.truncated){
         const detail=document.createElement('details'),summary=document.createElement('summary');
         summary.textContent='Alle Sensorwerte';detail.append(summary);this.shadowRoot.append(detail);
         const list=document.createElement('dl');detail.append(list);
         if(data.sensors.truncated){const note=document.createElement('p');note.textContent='Zu viele zugeordnete Sensoren für eine vollständige Anzeige.';detail.append(note);}
-        for(const row of data.sensors.items){
+        if(room)detail.open=true;
+        for(const row of visibleSensors){
           const label=document.createElement('dt'),value=document.createElement('dd');
           label.textContent=row.name;
           const readings={unknown:'Nicht bestätigt',unavailable:'Nicht verfügbar',on:'Ein',off:'Aus'};
@@ -99,11 +107,11 @@ class PilotSuiteAction extends HTMLElement {
         }
       }
       if(data.presence==='unknown')return;
-      for(const row of data.thermostats??[])this.mountThermostat(anchor,row,seq);
+      for(const row of (data.thermostats??[]).filter(inRoom))this.mountThermostat(anchor,row,seq);
+      for(const row of (data.vacuums??[]).filter(inRoom))this.mountVacuum(anchor,row,seq);
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
-      this.shadowRoot.append(endSlot);
-      this.zoneEndStatus(anchorForEnd,endSlot,seq);
+      if(!room){this.shadowRoot.append(endSlot);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
       const controlRow=(parent,row,caption)=>{
         const details=document.createElement('details'),summary=document.createElement('summary');
         summary.textContent=caption;details.append(summary);parent.append(details);
@@ -115,7 +123,7 @@ class PilotSuiteAction extends HTMLElement {
         });
       };
       const shown=new Set();
-      if(data.lighting_preferences){
+      if(data.lighting_preferences&&!room){
         const panel=document.createElement('section'), heading=document.createElement('h2');
         heading.textContent='Lichtsteuerung';panel.append(heading);this.shadowRoot.append(panel);
         for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
@@ -129,18 +137,45 @@ class PilotSuiteAction extends HTMLElement {
           }
         }
       }
-      if(!data.members.length){
+      if(!data.members.some(inRoom)){
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
       }
       const groups=[['Licht',row=>row.entity.startsWith('light.')],['Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
       for(const [caption,include] of groups){
-        const rows=data.members.filter(row=>!shown.has(row.entity)&&include(row));
+        const rows=data.members.filter(row=>inRoom(row)&&!shown.has(row.entity)&&include(row));
         if(!rows.length)continue;
         const section=document.createElement('section'), heading=document.createElement('h2');
         heading.textContent=caption;section.append(heading);this.shadowRoot.append(section);
         for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name)}
       }
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  mountVacuum(anchor,row,seq){
+    const labels={start:'Reinigung starten',pause:'Pausieren',return_to_base:'Zur Ladestation'};
+    const states={docked:'An der Ladestation',idle:'Bereit',cleaning:'Reinigt',paused:'Pausiert',returning:'Fährt zur Ladestation',error:'Fehler'};
+    const box=document.createElement('section'),title=document.createElement('h2'),status=document.createElement('p');
+    title.textContent=row.name;status.textContent=states[row.state]||'Status unbekannt';status.setAttribute('role','status');
+    box.append(title,status);this.shadowRoot.append(box);
+    const menu=document.createElement('div');box.append(menu);
+    const actionButton=(label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;menu.append(b);return b};
+    const showActions=()=>{
+      menu.replaceChildren();
+      for(const action of row.actions??[])if(Object.hasOwn(labels,action))actionButton(labels[action],()=>{
+        menu.replaceChildren();status.textContent=`${row.name}: ${labels[action]}?`;
+        actionButton('Jetzt bestätigen',async()=>{
+          if(seq!==this.seq||this.offline||!box.isConnected)return;
+          menu.replaceChildren();status.textContent='Auftrag wird übergeben …';
+          try{
+            const result=await this.call('vacuum',{anchor,entity:row.entity,revision:row.revision,action});
+            if(seq!==this.seq||this.offline||!box.isConnected)return;
+            status.textContent=result.status==='submitted'?'Auftrag übergeben. Ausführung nicht bestätigt.':'Status unklar. Kein erneuter Auftrag.';
+          }catch{if(seq===this.seq&&box.isConnected)status.textContent='Auftrag nicht bestätigt. Er wird nicht automatisch wiederholt.'}
+          if(seq===this.seq&&box.isConnected)actionButton('Gerätestatus neu lesen',()=>this.showWorkspace());
+        });
+        actionButton('Abbrechen',()=>{status.textContent=states[row.state]||'Status unbekannt';showActions()});
+      });
+    };
+    showActions();
   }
   mountThermostat(anchor,row,seq){
     if(!/^climate\.[a-z0-9_]+$/.test(row.entity))return;
