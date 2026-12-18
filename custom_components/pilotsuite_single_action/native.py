@@ -164,23 +164,32 @@ def capable(hass, state, action):
 def workspace_listing(hass, registry, user, anchor):
     def readable(entity):
         return user.permissions.check_entity(entity,POLICY_READ)
-    anchors={row.entity_id:state for row in registry.entities.values()
-             if row.domain=='binary_sensor' and 'habitus_zone' in row.labels and not row.disabled
-             and not row.hidden_by and readable(row.entity_id)
-             and (state:=hass.states.get(row.entity_id))
-             and state.state in ('on','off') and state.attributes.get('device_class') in ('occupancy','presence')}
+    anchors={}
+    for row in registry.entities.values():
+        if (row.domain!='binary_sensor' or 'habitus_zone' not in row.labels or row.disabled
+                or row.hidden_by or not readable(row.entity_id)):
+            continue
+        state=hass.states.get(row.entity_id)
+        caps=state.attributes if state else {}
+        if (caps.get('device_class') or getattr(row,'device_class',None)
+                or getattr(row,'original_device_class',None)) not in ('occupancy','presence'):
+            continue
+        value=state.state if state and state.state in ('on','off') and not (
+            caps.get('restored') or caps.get('assumed_state')) else 'unknown'
+        anchors[row.entity_id]={'name':state.name if state else row.entity_id,'state':value}
     if len(anchors)>128 or (anchor is not None and anchor not in anchors):
         return None
     if anchor is None:
-        zones=[{'anchor':key,'name':state.name,'state':state.state} for key,state in anchors.items()]
+        zones=[{'anchor':key,**state} for key,state in anchors.items()]
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
     members=[]
-    for row in registry.entities.values():
+    for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
         if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id)):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
-    return {'zone':anchors[anchor].name,'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
+    return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
+            'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 
 
 class NativeBindings:

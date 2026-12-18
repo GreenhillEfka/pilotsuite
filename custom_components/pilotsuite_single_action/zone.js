@@ -19,8 +19,11 @@ class PilotSuiteAction extends HTMLElement {
     this.unwatch();this.connection=connection;this.key=null;
     this.lost=()=>{
       if(this.connection!==connection)return;
+      if(this.endInFlight)this.endOutcomeUnknown=true;
+      this.endInFlight=false;
       this.stopDialog();this.seq++;this.offline=true;
-      this.draw('Verbindung getrennt',this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
+      this.draw('Verbindung getrennt',this.endOutcomeUnknown?'Voriger Skriptaufruf nicht bestätigt. Kein erneuter Aufruf.':
+        this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
     };
     this.ready=()=>{
       if(this.connection!==connection||!this.offline)return;
@@ -62,11 +65,14 @@ class PilotSuiteAction extends HTMLElement {
       if(seq!==this.seq||this.offline)return;
       if(!anchor){
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
-        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':'nicht anwesend'}`,()=>{this.anchor=row.anchor;this.showWorkspace()});
+        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.showWorkspace()});
         return;
       }
-      const button=this.draw(data.zone,'Gerät wählen und Aktion direkt hier prüfen.');
+      const notice=this.endOutcomeUnknown?' Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt.':'';
+      const button=this.draw(data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
+        'Gerät wählen und Aktion direkt hier prüfen.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
+      if(data.presence==='unknown')return;
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);
@@ -111,12 +117,14 @@ class PilotSuiteAction extends HTMLElement {
       const buttons=this.draw('Zone beenden',`Bestehendes Home-Assistant-Skript: ${data.name} (${data.entity}). Gültig für 10 Sekunden.`);
       buttons('Jetzt bestätigen',async()=>{
         if(seq!==this.seq||this.offline)return;
-        const send=++this.seq;this.draw('Zone beenden','Auftrag wird geprüft …');
+        const send=++this.seq;this.endInFlight=true;this.endOutcomeUnknown=false;this.draw('Zone beenden','Auftrag wird geprüft …');
         try{
           const reply=await this.call('confirm',{proof:data.proof});
           if(send!==this.seq)return;
+          this.endInFlight=false;
           this.draw('Zone beenden',reply.status==='submitted'?'Skriptaufruf übergeben. Ausführung und Wirkung nicht bestätigt.':'Auftragsstatus nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace());
-        }catch{if(send===this.seq)this.draw('Zone beenden','Auftrag nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace())}
+        }catch{if(send===this.seq){this.endInFlight=false;this.endOutcomeUnknown=true;
+          this.draw('Zone beenden','Auftrag nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace())}}
       });
       buttons('Abbrechen',()=>this.showWorkspace());
       setTimeout(()=>{if(seq===this.seq)this.showWorkspace()},10000);

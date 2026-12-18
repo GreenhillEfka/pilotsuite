@@ -24,6 +24,9 @@ async function main() {
           if(op==='workspace'&&!req.anchor)return {zones};
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            if(window.fixture.holdEnd&&entity.startsWith('script.')){
+              return await new Promise(resolve=>{window.fixture.releaseEnd=()=>resolve({status:'submitted',context:'held-script'});});
+            }
             states.set(entity,'on');return {status:'submitted',context:'fixture-on'};
           }
           const i=zones.findIndex(row=>row.anchor===req.anchor);
@@ -88,11 +91,19 @@ async function main() {
       assert.equal(log.filter(row=>row[0]==='confirm').length,2);
       assert.equal(new Set(log.filter(row=>row[0]==='end_preview').map(row=>row[1])).size,12);
       await page.getByRole('button',{name:/^Testzone 2 ·/}).click();
-      await page.getByText('Leuchte 2',{exact:true}).click();
-      await page.getByRole('button',{name:'Einschalten prüfen'}).click();
+      await page.getByRole('button',{name:'Zone beenden',exact:true}).click();
+      await page.evaluate(()=>{window.fixture.holdEnd=true});
+      await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+      await page.waitForFunction(()=>typeof window.fixture.releaseEnd==='function');
       await page.evaluate(()=>window.fixture.connection.dispatchEvent(new Event('disconnected')));
       await page.getByRole('heading',{name:'Verbindung getrennt'}).waitFor();
       assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
+      await page.evaluate(()=>{
+        window.fixture.connection.dispatchEvent(new Event('ready'));window.fixture.releaseEnd();
+      });
+      await page.getByText(/Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt/).waitFor();
+      assert.equal(await page.getByText(/Skriptaufruf übergeben/).count(),0);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),3);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
     }

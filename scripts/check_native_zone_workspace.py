@@ -54,4 +54,9 @@ for forbidden in ("secret", "disabled", "hidden"):
 assert all(entity not in ("light.private", "script.shutdown", "scene.accent")
            for _, entity in seen)
 assert any(entity == "light.group" for _, entity in seen)  # current() rejects it.
+states['binary_sensor.zone4'].state = 'unavailable'
+assert len(read()['zones']) == 13
+assert next(z for z in read()['zones'] if z['anchor'] == 'binary_sensor.zone4')['state'] == 'unknown'
+assert read('binary_sensor.zone4')['members'] == []
+assert read('binary_sensor.zone4')['presence'] == 'unknown'
 print("PASS: 13 zone memberships, with unauthorized/disabled anchors and unproved targets excluded")
