@@ -1,0 +1,110 @@
+"""Run from repository root; no HA instance or device dependencies."""
+import ast
+from math import isfinite
+from pathlib import Path
+from types import SimpleNamespace as N
+
+path = Path("custom_components/pilotsuite_single_action/native.py")
+tree = ast.parse(path.read_text())
+fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+       and node.name in ("workspace_listing", "workspace_readings", "workspace_sensors", "lighting_preferences")]
+namespace = {}
+exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
+entities = {}
+
+
+def row(entity, *, anchor=False, disabled=False, hidden=False):
+    entities[entity] = N(entity_id=entity, domain=entity.partition(".")[0],
+                         labels={"habitus_zone"} if anchor else set(),
+                         disabled=disabled, hidden_by=hidden, area_id=entity)
+
+
+for i in range(13):
+    row(f"binary_sensor.zone{i}", anchor=True)
+    row(f"light.lamp{i}")
+row("binary_sensor.secret", anchor=True)
+row("binary_sensor.disabled", anchor=True, disabled=True)
+row("binary_sensor.hidden", anchor=True, hidden=True)
+row("light.private")
+row("light.group")
+row("script.shutdown")
+row("scene.accent")
+states = {entity: N(name=entity, state="on", attributes={"device_class": "occupancy"}) for entity in entities}
+user = N(permissions=N(check_entity=lambda entity, policy: not entity.endswith(("secret", "private"))))
+seen = []
+
+
+def current(_hass, anchor, entity):
+    seen.append((anchor, entity))
+    if anchor.removeprefix("binary_sensor.zone") == entity.removeprefix("light.lamp"):
+        return None, states[entity]
+    return None
+
+
+for i in range(13):
+    entity=f'binary_sensor.zone{i}'
+    entities[entity].labels.add(f'tag{i}')
+    row(f'sensor.temperature{i}')
+    entities[f'sensor.temperature{i}'].labels={f'tag{i}'}
+    states[f'sensor.temperature{i}']=N(name='Temperatur',state=str(20+i),
+        attributes={'device_class':'temperature','unit_of_measurement':'°C'})
+areas={f'binary_sensor.zone{i}':N(labels={f'tag{i}'}) for i in range(13)}
+namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read",isfinite=isfinite,
+    SCENE_LABEL='pilotsuite_zone_scene',native_scene=lambda *args:None,
+    ar=N(async_get=lambda _:N(async_get_area=areas.get)),lr=N(async_get=lambda _:N(async_get_label=lambda k:True)))
+
+def read(anchor=None):
+    return namespace["workspace_listing"](N(states=states), N(entities=entities,async_get=entities.get), user, anchor)
+
+
+assert len(read()["zones"]) == 13
+for i in range(13):
+    assert read(f"binary_sensor.zone{i}")["members"] == [
+        {"entity": f"light.lamp{i}", "name": f"light.lamp{i}"}]
+    assert read(f"binary_sensor.zone{i}")["readings"] == [
+        {'kind':'temperature','name':'Temperatur','value':20+i,'unit':'°C'}]
+for forbidden in ("secret", "disabled", "hidden"):
+    assert read("binary_sensor." + forbidden) is None
+assert all(entity not in ("light.private", "script.shutdown", "scene.accent")
+           for _, entity in seen)
+assert any(entity == "light.group" for _, entity in seen)  # current() rejects it.
+states['binary_sensor.zone4'].state = 'unavailable'
+assert len(read()['zones']) == 13
+assert next(z for z in read()['zones'] if z['anchor'] == 'binary_sensor.zone4')['state'] == 'unknown'
+assert read('binary_sensor.zone4')['members'] == []
+assert read('binary_sensor.zone4')['presence'] == 'unknown'
+states['sensor.temperature3'].state='nan'
+assert read('binary_sensor.zone3')['readings'] == []
+row('sensor.temperature_duplicate')
+entities['sensor.temperature_duplicate'].labels={'tag2'}
+states['sensor.temperature_duplicate']=N(name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
+assert read('binary_sensor.zone2')['readings'] == []
+assert len(read('binary_sensor.zone2')['sensors']['items'])==2
+row('sensor.private')
+entities['sensor.private'].labels={'tag2'}
+states['sensor.private']=N(name='Unsichtbar',state='99',attributes={})
+assert all(item['name']!='Unsichtbar' for item in read('binary_sensor.zone2')['sensors']['items'])
+assert read('binary_sensor.zone4')['sensors']['items'][0]['state']=='24'
+row('sensor.test_raumausleuchtung')
+entities['sensor.test_raumausleuchtung'].labels={'tag0'}
+states['sensor.test_raumausleuchtung']=N(name='Ausleuchtung',state='40',attributes={'unit_of_measurement':'%'})
+assert {'kind':'coverage','name':'Ausleuchtung','value':40,'unit':'%'} in read('binary_sensor.zone0')['readings']
+states['sensor.test_raumausleuchtung'].attributes['unit_of_measurement']='lx'
+assert not any(item['kind']=='coverage' for item in read('binary_sensor.zone0')['readings'])
+lighting=namespace['lighting_preferences']
+reg=N(entities=entities,async_get=entities.get)
+for i in range(13):
+    dynamic,mood=f'input_boolean.dynamic_{i}',f'input_boolean.mood_{i}'
+    for entity,role in ((dynamic,'dynamic'),(mood,'mood')):
+        row(entity)
+        entities[entity].labels={f'tag{i}',f'pilotsuite_light_{role}'}
+        states[entity]=N(state='off' if i in (0,12) else 'on')
+    anchor=f'binary_sensor.zone{i}'
+    admitted=[{'entity':item,'name':item} for item in (dynamic,mood)]
+    resolved=lighting(N(states=states),reg,anchor,admitted)
+    assert resolved['dynamic']['entity']==dynamic and resolved['mood']['entity']==mood
+    assert resolved['dynamic']['state']==('off' if i in (0,12) else 'on')
+    assert lighting(N(states=states),reg,anchor,[])=={'dynamic':None,'mood':None}
+    entities[mood].labels.add('pilotsuite_light_dynamic')
+    assert lighting(N(states=states),reg,anchor,admitted)=={'dynamic':None,'mood':None}
+print("PASS: 13 zone memberships, with unauthorized/disabled anchors and unproved targets excluded")

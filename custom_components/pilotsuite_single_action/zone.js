@@ -1,7 +1,11 @@
 /* Native Home Assistant panel: only hass.callWS, never app/service credentials. */
 class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
-  set hass(hass){this.ha=hass;this.start()}
+  set hass(hass){
+    this.ha=hass;this.start();
+    for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
+    for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
+  }
   set route(route){this.start()}
   connectedCallback(){this.start()}
   disconnectedCallback(){this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
@@ -16,12 +20,17 @@ class PilotSuiteAction extends HTMLElement {
     this.unwatch();this.connection=connection;this.key=null;
     this.lost=()=>{
       if(this.connection!==connection)return;
+      if(this.endInFlight)this.endOutcomeUnknown=true;
+      this.endInFlight=false;
       this.stopDialog();this.seq++;this.offline=true;
-      this.draw('Verbindung getrennt',this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
+      this.draw('Verbindung getrennt',this.endOutcomeUnknown?'Voriger Skriptaufruf nicht bestätigt. Kein erneuter Aufruf.':
+        this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
     };
     this.ready=()=>{
       if(this.connection!==connection||!this.offline)return;
-      this.offline=false;if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
+      this.offline=false;
+      if(this.workspace){this.showWorkspace();return}
+      if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
     };
     connection.addEventListener('disconnected',this.lost);
     connection.addEventListener('ready',this.ready);
@@ -30,17 +39,268 @@ class PilotSuiteAction extends HTMLElement {
   start(){
     if(!this.isConnected||!this.ha)return;
     this.watch(this.ha.connection);
-    const q=new URLSearchParams(location.search),anchor=q.get('zone'),entity=q.get('device');
-    if(q.get('dialog')==='1'){
+    const q=new URLSearchParams(location.search),anchor=this.embedded?.anchor??q.get('zone'),entity=this.embedded?.entity??q.get('device');
+    if(!this.embedded&&q.get('dialog')==='1'){
       const key='dialog:'+this.ha.user?.id;
       if(this.key===key)return;
-      this.seq++;this.key=key;this.dialog=true;this.last=null;this.stopDialog();this.listen();return;
+      this.seq++;this.key=key;this.dialog=true;this.workspace=false;this.last=null;this.stopDialog();this.listen();return;
     }
     this.dialog=false;this.stopDialog();
+    this.workspace=!entity;
+    if(this.workspace){
+      const key=JSON.stringify(['workspace',anchor,this.ha.user?.id]);
+      if(this.key===key)return;
+      this.last=null;this.key=key;this.anchor=anchor;
+      if(this.offline)this.lost();else this.showWorkspace();return;
+    }
     const key=JSON.stringify([anchor,entity,this.ha.user?.id]);
     if(this.key===key)return;
     this.last=null;this.key=key;this.scope={anchor,entity};
     if(this.offline)this.lost();else this.read();
+  }
+  async showWorkspace(){
+    const seq=++this.seq,anchor=this.anchor;
+    this.draw('Habitus-Zonen','Zonen und Geräte werden geprüft …');
+    try{
+      const data=await this.call('workspace',anchor?{anchor}:{});
+      if(seq!==this.seq||this.offline)return;
+      if(!anchor){
+        const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
+        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
+        return;
+      }
+      const room=(data.subrooms??[]).find(row=>row.path===this.room);
+      if(this.room&&!room)this.room=null;
+      const allowed=room?new Set(room.entities):null;
+      const inRoom=row=>!allowed||allowed.has(row.entity);
+      const notice=this.endOutcomeUnknown?' Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt.':'';
+      const button=this.draw(room?.name||data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
+        'Gerät wählen und Aktion direkt hier prüfen.')+notice);
+      button('Alle Zonen',()=>{this.anchor=null;this.room=null;this.showWorkspace()});
+      if(room)button('Zur ganzen Zone',()=>{this.room=null;this.showWorkspace()});
+      else for(const child of data.subrooms??[])button(child.name,()=>{this.room=child.path;this.showWorkspace()});
+      const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
+      const readings=(room?[]:data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
+      if(readings.length){
+        const values=document.createElement('dl');values.setAttribute('aria-label',
+          data.readings_origin==='existing_zone_summary'?'Zusammengefasste Zonenwerte':'Zonenwerte');
+        for(const row of readings){
+          const label=document.createElement('dt'),value=document.createElement('dd');
+          label.textContent=readouts[row.kind];value.textContent=`${new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)} ${row.unit}`;
+          value.title=row.name;values.append(label,value);
+        }
+        this.shadowRoot.append(values);
+      }
+      const visibleSensors=(data.sensors?.items??[]).filter(inRoom);
+      if(visibleSensors.length||data.sensors?.truncated){
+        const detail=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent='Alle Sensorwerte';detail.append(summary);this.shadowRoot.append(detail);
+        const list=document.createElement('dl');detail.append(list);
+        if(data.sensors.truncated){const note=document.createElement('p');note.textContent='Zu viele zugeordnete Sensoren für eine vollständige Anzeige.';detail.append(note);}
+        if(room)detail.open=true;
+        for(const row of visibleSensors){
+          const label=document.createElement('dt'),value=document.createElement('dd');
+          label.textContent=row.name;
+          const readings={unknown:'Nicht bestätigt',unavailable:'Nicht verfügbar',on:'Ein',off:'Aus'};
+          value.textContent=Object.hasOwn(readings,row.state)?readings[row.state]:
+            row.state+(row.unit?' '+row.unit:'');
+          list.append(label,value);
+        }
+      }
+      if(data.presence==='unknown')return;
+      for(const row of (data.thermostats??[]).filter(inRoom))this.mountThermostat(anchor,row,seq);
+      for(const row of (data.vacuums??[]).filter(inRoom))this.mountVacuum(anchor,row,seq);
+      for(const row of (data.scenes??[]).filter(inRoom))this.mountScene(anchor,row,seq);
+      const anchorForEnd=this.anchor;
+      const endSlot=document.createElement('section');
+      if(!room){this.shadowRoot.append(endSlot);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
+      const controlRow=(parent,row,caption)=>{
+        const details=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent=caption;details.append(summary);parent.append(details);
+        details.addEventListener('toggle',()=>{
+          if(!details.open){details.querySelector('ps-zone-action')?.remove();return}
+          if(!details.isConnected||details.querySelector('ps-zone-action'))return;
+          const control=document.createElement('ps-zone-action');
+          control.embedded={anchor,entity:row.entity};control.hass=this.ha;details.append(control);
+        });
+      };
+      const shown=new Set();
+      if(data.lighting_preferences&&!room){
+        const panel=document.createElement('section'), heading=document.createElement('h2');
+        heading.textContent='Lichtsteuerung';panel.append(heading);this.shadowRoot.append(panel);
+        for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
+          const row=data.lighting_preferences[role];
+          if(row?.entity?.startsWith('input_boolean.')&&['on','off'].includes(row.state)&&!shown.has(row.entity)){
+            shown.add(row.entity);
+            controlRow(panel,row,`${label} · ${row.state==='on'?'Ein':'Aus'}`);
+          }else{
+            const notice=document.createElement('p');notice.textContent=`${label}: kein eindeutig zugeordneter Helfer.`;
+            panel.append(notice);
+          }
+        }
+      }
+      if(!data.members.some(inRoom)){
+        const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
+      }
+      const groups=[['Licht',row=>row.entity.startsWith('light.')],['Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
+      for(const [caption,include] of groups){
+        const rows=data.members.filter(row=>inRoom(row)&&!shown.has(row.entity)&&include(row));
+        if(!rows.length)continue;
+        const section=document.createElement('section'), heading=document.createElement('h2');
+        heading.textContent=caption;section.append(heading);this.shadowRoot.append(section);
+        for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name)}
+      }
+    }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  mountScene(anchor,row,seq){
+    const box=document.createElement('section'),button=document.createElement('button'),status=document.createElement('p');
+    button.type='button';button.textContent='Szene starten: '+row.name;status.setAttribute('role','status');
+    const active=()=>seq===this.seq&&!this.offline&&box.isConnected;
+    button.onclick=async()=>{
+      if(!active()||button.disabled)return;
+      button.disabled=true;status.textContent='Szene und Freigabe werden geprüft …';
+      try{
+        const scope={anchor,entity:row.entity,revision:row.revision};
+        const existing=row.from_dashboard===true;
+        const preview=await this.call(existing?'scene_existing':'scene_preview',existing?{...scope,view:row.view,execute:false}:scope);
+        if(!active())return;
+        status.textContent=existing?`${preview.name}: vorhandene Home-Assistant-Szene. Einzelne Geräte nicht belegt. Jetzt starten?`:
+          `${preview.name}: ${preview.targets} Leuchten. Szene jetzt starten?`;
+        const yes=document.createElement('button'),no=document.createElement('button');yes.type=no.type='button';
+        yes.textContent='Szene bestätigen';no.textContent='Abbrechen';box.append(yes,no);
+        const close=()=>{yes.remove();no.remove()};
+        no.onclick=()=>{close();button.disabled=false;status.textContent='Nicht ausgeführt.'};
+        yes.onclick=async()=>{
+          if(!active()||!yes.isConnected)return;
+          close();status.textContent='Auftrag wird übergeben …';
+          try{const receipt=await this.call(existing?'scene_existing':'confirm',existing?{...scope,view:row.view,execute:true}:{proof:preview.proof});if(active())status.textContent=
+            receipt.status==='submitted'?'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.':'Status unklar. Kein erneuter Aufruf.';}
+          catch{if(active())status.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.'}
+        };
+        setTimeout(()=>{if(active()&&yes.isConnected){close();button.disabled=false;status.textContent='Vorschau abgelaufen.'}},10000);
+      }catch{if(active()){button.disabled=false;status.textContent='Szene nicht freigegeben oder Zuordnung geändert.'}}
+    };
+    box.append(button,status);this.shadowRoot.append(box);
+  }
+  mountVacuum(anchor,row,seq){
+    const labels={start:'Reinigung starten',pause:'Pausieren',return_to_base:'Zur Ladestation'};
+    const states={docked:'An der Ladestation',idle:'Bereit',cleaning:'Reinigt',paused:'Pausiert',returning:'Fährt zur Ladestation',error:'Fehler'};
+    const box=document.createElement('section'),title=document.createElement('h2'),status=document.createElement('p');
+    title.textContent=row.name;status.textContent=states[row.state]||'Status unbekannt';status.setAttribute('role','status');
+    box.append(title,status);this.shadowRoot.append(box);
+    const menu=document.createElement('div');box.append(menu);
+    const actionButton=(label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;menu.append(b);return b};
+    const showActions=()=>{
+      menu.replaceChildren();
+      for(const action of row.actions??[])if(Object.hasOwn(labels,action))actionButton(labels[action],()=>{
+        menu.replaceChildren();status.textContent=`${row.name}: ${labels[action]}?`;
+        actionButton('Jetzt bestätigen',async()=>{
+          if(seq!==this.seq||this.offline||!box.isConnected)return;
+          menu.replaceChildren();status.textContent='Auftrag wird übergeben …';
+          try{
+            const result=await this.call('vacuum',{anchor,entity:row.entity,revision:row.revision,action});
+            if(seq!==this.seq||this.offline||!box.isConnected)return;
+            status.textContent=result.status==='submitted'?'Auftrag übergeben. Ausführung nicht bestätigt.':'Status unklar. Kein erneuter Auftrag.';
+          }catch{if(seq===this.seq&&box.isConnected)status.textContent='Auftrag nicht bestätigt. Er wird nicht automatisch wiederholt.'}
+          if(seq===this.seq&&box.isConnected)actionButton('Gerätestatus neu lesen',()=>this.showWorkspace());
+        });
+        actionButton('Abbrechen',()=>{status.textContent=states[row.state]||'Status unbekannt';showActions()});
+      });
+    };
+    showActions();
+  }
+  mountThermostat(anchor,row,seq){
+    if(!/^climate\.[a-z0-9_]+$/.test(row.entity))return;
+    const slot=document.createElement('section'),open=document.createElement('button');
+    open.type='button';open.textContent=row.name+' · Solltemperatur';
+    slot.append(open);this.shadowRoot.append(slot);
+    open.onclick=async()=>{
+      if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+      open.disabled=true;
+      try{
+        const data=await this.call('workspace',{anchor});
+        if(!data.thermostats?.some(r=>r.entity===row.entity&&r.revision===row.revision))throw Error('binding');
+        const helpers=await window.loadCardHelpers?.();
+        if(!helpers){await this.temperatureFallback(anchor,row,seq,slot,open);return;}
+        const card=await helpers.createCardElement({type:'tile',entity:row.entity,name:row.name,
+          tap_action:{action:'none'},icon_tap_action:{action:'none'},hold_action:{action:'none'},
+          double_tap_action:{action:'none'},features:[{type:'target-temperature',style:'buttons'}]});
+        if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+        if(!card||card.localName==='hui-error-card')throw Error('frontend');
+        card.dataset.psThermostat=row.entity;card.hass=this.ha;
+        const close=document.createElement('button');close.type='button';close.textContent='Temperatureinstellung schließen';
+        close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+        slot.replaceChildren(card,close);
+      }catch{
+        if(seq!==this.seq||!slot.isConnected)return;
+        open.disabled=false;
+        const message=document.createElement('p');message.setAttribute('role','status');
+        message.textContent='Solltemperatur nicht bedienbar: Zuordnung, Freigabe oder HA-Karte nicht verfügbar.';
+        slot.replaceChildren(open,message);
+      }
+    };
+  }
+  async temperatureFallback(anchor,row,seq,slot,open){
+    const scope={anchor,entity:row.entity,revision:row.revision};
+    const values=await this.call('temperature',scope);
+    const current=()=>seq===this.seq&&this.anchor===anchor&&slot.isConnected&&!this.offline;
+    if(!current())return;
+    if(!['min','max','value'].every(k=>Number.isFinite(values[k])))throw Error('bounds');
+    const label=document.createElement('label'),input=document.createElement('input');
+    const send=document.createElement('button'),close=document.createElement('button'),status=document.createElement('p');
+    status.setAttribute('role','status');
+    label.textContent='Solltemperatur · '+(this.ha.config?.unit_system?.temperature||'HA-Einheit')+' ';
+    Object.assign(input,{type:'number',step:'any',min:values.min,max:values.max,value:values.value,required:true});
+    label.append(input);
+    send.type=close.type='button';send.textContent='Solltemperatur übernehmen';close.textContent='Temperatureinstellung schließen';
+    close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+    send.onclick=async()=>{
+      if(!current()||send.disabled||!input.reportValidity())return;
+      send.disabled=true;input.disabled=true;
+      try{
+        const reply=await this.call('temperature',{...scope,temperature:input.valueAsNumber});
+        if(current())status.textContent=reply.status==='submitted'?'Auftrag an HA übergeben. Wirkung nicht bestätigt.':'Status unklar. Kein automatischer Neuversuch.';
+      }catch{if(current())status.textContent='Nicht bestätigt. Bitte Einstellung schließen und neu öffnen.'}
+    };
+    slot.replaceChildren(label,send,close,status);
+  }
+  async zoneEndStatus(anchor,slot,seq){
+    try{
+      const data=await this.call('end_status',{anchor});
+      if(seq!==this.seq||this.offline||!slot.isConnected)return;
+      if(data.available){
+        const button=document.createElement('button');button.textContent='Zone beenden';
+        button.onclick=()=>{button.disabled=true;this.zoneEndPreview(anchor)};
+        slot.append(button);return;
+      }
+      const reason=document.createElement('p');
+      const candidates=data.review_candidates||[];
+      reason.textContent=data.name?'Zone beenden: Keine Ausführungsfreigabe.':
+        candidates.length?'Zone beenden: Zuordnung prüfen. '+candidates.map(r=>r.name).join(', '):
+        'Zone beenden: Kein bestätigtes Skript.';
+      slot.append(reason);
+    }catch{if(seq===this.seq&&slot.isConnected)slot.textContent='Zone beenden: Status nicht bestätigt.'}
+  }
+  async zoneEndPreview(anchor){
+    const seq=++this.seq;this.draw('Zone beenden','Zuordnung und Freigabe werden erneut geprüft …');
+    try{
+      const data=await this.call('end_preview',{anchor});
+      if(seq!==this.seq||this.offline)return;
+      const buttons=this.draw('Zone beenden',`Bestehendes Home-Assistant-Skript: ${data.name} (${data.entity}). Gültig für 10 Sekunden.`);
+      buttons('Jetzt bestätigen',async()=>{
+        if(seq!==this.seq||this.offline)return;
+        const send=++this.seq;this.endInFlight=true;this.endOutcomeUnknown=false;this.draw('Zone beenden','Auftrag wird geprüft …');
+        try{
+          const reply=await this.call('confirm',{proof:data.proof});
+          if(send!==this.seq)return;
+          this.endInFlight=false;
+          this.draw('Zone beenden',reply.status==='submitted'?'Skriptaufruf übergeben. Ausführung und Wirkung nicht bestätigt.':'Auftragsstatus nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace());
+        }catch{if(send===this.seq){this.endInFlight=false;this.endOutcomeUnknown=true;
+          this.draw('Zone beenden','Auftrag nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace())}}
+      });
+      buttons('Abbrechen',()=>this.showWorkspace());
+      setTimeout(()=>{if(seq===this.seq)this.showWorkspace()},10000);
+    }catch{if(seq===this.seq)this.draw('Zone beenden','Nicht freigegeben oder Zuordnung geändert.')('Zurück zur Zone',()=>this.showWorkspace())}
   }
   stopDialog(){
     if(this.receive)removeEventListener('message',this.receive);
@@ -74,7 +334,7 @@ class PilotSuiteAction extends HTMLElement {
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
-    add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
+    add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':this.workspace?'PILOTSUITE  /  HABITUS-ZONEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
   }
   async call(op,data){let t;try{return await Promise.race([this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('timeout')),13000)})])}finally{clearTimeout(t)}}
@@ -89,13 +349,20 @@ class PilotSuiteAction extends HTMLElement {
       this.last=`${d.zone} · ${d.entity} · ${state}`;
       const same=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision;
       const numeric=prior?.amount!==undefined;
-      const matched=same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
+      const matched=!d.aggregate&&same&&(numeric?receipt.amount===prior.amount&&(prior.action==='set_minutes'?
           Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
           d.value===(prior.action==='turn_on'?'on':'off'));
       const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
-      const msg=receipt?(matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
-      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${d.action||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
-      if(d.action&&!receipt)btn(d.action==='turn_on'?'Einschalten prüfen':'Ausschalten prüfen',()=>this.preview(d));
+      const rule=d.rule_parameter;
+      const linked=rule&&typeof rule.label==='string'&&typeof rule.entity==='string'&&rule.entity.startsWith('automation.')
+        ?` Regel: ${rule.label}. Der Wert liegt im vorhandenen Helfer.`:'';
+      const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
+        matched?(prior.action==='set_minutes'?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
+      const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
+      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      if(!receipt)for(const [action,label] of [['turn_on','Einschalten prüfen'],['turn_off','Ausschalten prüfen']]){
+        if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
+      }
       if(d.parameter&&!receipt){
         const minutes=d.parameter==='set_minutes',unit=minutes?'min':'%';
         const [min,max,step]=d.bounds;

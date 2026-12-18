@@ -23,10 +23,10 @@ DOMAIN = 'pilotsuite_single_action'
 DATABASE = 'pilotsuite_single_action.sqlite3'
 BINDING_RESOLVER = f'{DOMAIN}.binding_resolver'
 ACTIONS = ('turn_on', 'turn_off')
-DECISIONS = ACTIONS + ('set_minutes', 'set_brightness')
+DECISIONS = ACTIONS + ('set_minutes', 'set_brightness', 'end_zone')
 _DOMAINS = ('light', 'switch')
 _TEXT = re.compile(r'[A-Za-z0-9._:-]{1,160}')
-_MEMBER = re.compile(r'(light|switch|fan|media_player|input_number)\.[a-z0-9_]{1,248}')
+_MEMBER = re.compile(r'(light|switch|fan|media_player|input_number|input_boolean|script|scene)\.[a-z0-9_]{1,248}')
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -153,6 +153,8 @@ class Decisions:
                 or action not in DECISIONS or not isinstance(connection, ActiveConnection)
                 or connection.hass is not self._hass or connection.user is None):
             return None
+        if (binding.member_id or '').startswith('script.') != (action == 'end_zone'):return None
+        if (binding.member_id or '').startswith('scene.') and action!='turn_on':return None
         key = self._key(connection.user.id, binding, action)
         async with self._guard:
             try:
@@ -214,10 +216,12 @@ class Decisions:
                 if (type(subject) is not str or not _TEXT.fullmatch(subject)
                         or type(binding) is not Binding or not binding.valid() or action not in DECISIONS):
                     return None
+                if (binding.member_id or '').startswith('script.') != (action == 'end_zone'):return None
+                if (binding.member_id or '').startswith('scene.') and action!='turn_on':return None
                 if operation == 'grant':
                     if action not in ACTIONS:
                         if not getattr(self.peer,'domains',None) or not binding.member_id:return None
-                        domain='light.' if action=='set_brightness' else 'input_number.'
+                        domain={'set_brightness':'light.','set_minutes':'input_number.','end_zone':'script.'}[action]
                         if not binding.member_id.startswith(domain):return None
                     target = await self._hass.auth.async_get_user(subject)
                     if target is None or not target.is_active or target.system_generated:

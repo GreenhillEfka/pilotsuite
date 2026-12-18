@@ -77,6 +77,9 @@ class Ledger:
     def decision(self, key):
         with self._connect('ro') as db:
             epoch = self._epoch(db)
+            if key[3]=='end_zone':
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shutdown_grants'").fetchone():return None
+                return epoch if db.execute('SELECT 1 FROM shutdown_grants WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?',key).fetchone() else None
             if key[3] in ('set_minutes','set_brightness'):
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parameters'").fetchone():return None
                 return epoch if db.execute('SELECT 1 FROM parameters WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?',key).fetchone() else None
@@ -87,7 +90,10 @@ class Ledger:
     def change(self, verb, key):
         with self._connect('rw') as db:
             self._epoch(db)
-            if verb in ('grant','revoke') and key[3] in ('set_minutes','set_brightness'):
+            if verb in ('grant','revoke') and key[3]=='end_zone':
+                db.execute("CREATE TABLE IF NOT EXISTS shutdown_grants (actor TEXT NOT NULL, zone TEXT NOT NULL, registry TEXT NOT NULL, action TEXT NOT NULL CHECK(action='end_zone'),revision TEXT NOT NULL, PRIMARY KEY(actor,zone,registry,action,revision)) STRICT")
+                db.execute(("INSERT OR IGNORE INTO shutdown_grants VALUES (?,?,?,?,?)" if verb=='grant' else "DELETE FROM shutdown_grants WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?"),key)
+            elif verb in ('grant','revoke') and key[3] in ('set_minutes','set_brightness'):
                 db.execute("CREATE TABLE IF NOT EXISTS parameters (actor TEXT NOT NULL, zone TEXT NOT NULL, registry TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('set_minutes','set_brightness')),revision TEXT NOT NULL, PRIMARY KEY(actor,zone,registry,action,revision)) STRICT")
                 db.execute(("INSERT OR IGNORE INTO parameters VALUES (?,?,?,?,?)" if verb=='grant' else "DELETE FROM parameters WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?"),key)
             elif verb == 'grant':
@@ -97,6 +103,8 @@ class Ledger:
                            ' AND action=? AND revision=?', key)
             elif verb == 'stop':
                 db.execute('DELETE FROM grants')
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shutdown_grants'").fetchone():
+                    db.execute('DELETE FROM shutdown_grants')
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parameters'").fetchone():
                     db.execute('DELETE FROM parameters')
             else:
