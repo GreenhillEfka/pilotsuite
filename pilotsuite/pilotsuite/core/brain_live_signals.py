@@ -6,6 +6,7 @@ from datetime import datetime
 class LiveSignals:
     def __init__(self):
         self.listeners = {}
+        self.generation = 0
 
     def open(self, members):
         if not members or len(members) > 1024 or len(self.listeners) >= 4:
@@ -20,6 +21,7 @@ class LiveSignals:
             ticket.cancel()
 
     def disconnect(self):
+        self.generation += 1
         for ticket in self.listeners:
             if not ticket.done():
                 ticket.set_result(None)
