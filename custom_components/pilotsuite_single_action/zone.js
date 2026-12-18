@@ -194,8 +194,11 @@ class PilotSuiteAction extends HTMLElement {
       const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${prior.action==='set_minutes'?' min':` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
         matched?'Zustand im Auftragskontext bestätigt. ':'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
-      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${d.action||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
-      if(d.action&&!receipt)btn(d.action==='turn_on'?'Einschalten prüfen':'Ausschalten prüfen',()=>this.preview(d));
+      const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
+      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}. ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      if(!receipt)for(const [action,label] of [['turn_on','Einschalten prüfen'],['turn_off','Ausschalten prüfen']]){
+        if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
+      }
       if(d.parameter&&!receipt){
         const minutes=d.parameter==='set_minutes',unit=minutes?'min':'%';
         const [min,max,step]=d.bounds;

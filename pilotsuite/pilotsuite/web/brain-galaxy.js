@@ -112,6 +112,16 @@
     }));
   }
 
+  function paintLiveRoute(host, scene, proof) {
+    // Never present a structural link, raw pulse or device report as a live edge.
+    const attested = proof?.neuron === true && proof?.synapse === true;
+    host.hidden = !attested;
+    host.classList.toggle('has-sensor', attested);
+    host.classList.toggle('has-trace', attested);
+    host.classList.toggle('has-device', attested && proof.output === true);
+    scene?.attestReplayPath?.(attested);
+  }
+
   function reviewedPlayback(zone) {
     const panel = element('section','');
     const start = element('button','Geprüfte Aufzeichnungen laden');
@@ -601,12 +611,35 @@
   const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
   let liveRequest;
   const liveEvidence = $('brain-live-evidence');
+  const liveRoute = $('brain-live-route');
+  let liveScene, liveRouteUnavailable = false;
+  function showLiveRoute(proof) {
+    if (!liveRoute?.classList || liveRouteUnavailable) return;
+    if (proof?.synapse && !liveScene) {
+      const template = $('brain-reviewed-camera');
+      if (!template?.content) return;
+      const copy = template.content.cloneNode(true);
+      for (const node of copy.querySelectorAll('[id],[aria-describedby]')) {
+        const description = node.getAttribute('aria-describedby');
+        if (node.id) node.id = node.id.replace(/^reviewed-/, 'live-');
+        if (description) node.setAttribute('aria-describedby', description.replace(/^reviewed-/, 'live-'));
+      }
+      liveRoute.append(copy);
+      const unavailable = () => { liveRouteUnavailable = true; liveRoute.hidden = true; };
+      try {
+        liveScene = new BrainScene($('live-brain-view'), $('live-brain-map-regions'), unavailable);
+        liveScene.setReplay(true);
+      } catch { unavailable(); }
+    }
+    if (!liveRouteUnavailable) paintLiveRoute(liveRoute, liveScene, proof);
+  }
   const stopLive = () => {
     liveRequest?.abort();
     liveRequest = null;
     liveButton?.setAttribute('aria-pressed','false');
     if (liveStatus) liveStatus.textContent = '';
     liveEvidence?.replaceChildren();
+    showLiveRoute(null);
     for (const marker of markers.querySelectorAll?.('[data-live-input],[data-live-output]') ?? []) {
       scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false,marker.hasAttribute('data-live-output'));
       marker.removeAttribute('data-live-input');
@@ -636,6 +669,7 @@
         if (!response.ok) throw Error();
         const result = await response.json();
         if (request.signal.aborted) return;
+        if (result.status !== 'waiting') showLiveRoute(null);
         if (result.status === 'pulse' && keyPattern.test(result.key)) {
           const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
           if (marker) {
@@ -679,6 +713,7 @@
           const graph = receipt.status === 'current' && receipt.graph?.mode === 'recording' ? receipt.graph : null;
           const proof = graph && brainDecisionEvidence(graph);
           if (proof?.synapse) {
+            showLiveRoute(proof);
             liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
             if (liveEvidence) {
               evidenceLane(liveEvidence, proof);

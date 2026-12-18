@@ -1,0 +1,23 @@
+'use strict';
+const {readFileSync}=require('node:fs');
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const source=readFileSync(process.env.BRAIN_JS || __dirname+'/../pilotsuite/web/brain-galaxy.js','utf8');
+const code=source.slice(source.indexOf('  function paintLiveRoute'),source.indexOf('  function reviewedPlayback'));
+const paint=vm.runInNewContext(code+'\n;paintLiveRoute',{});
+test('only an attested sensor-to-rule path opens live 3D and pulses never inherit it',()=>{
+  const flags=new Map(),edges=[];
+  const host={classList:{toggle:(key,flag)=>flags.set(key,flag)}};
+  const scene={attestReplayPath:value=>edges.push(value)};
+  paint(host,scene,{neuron:true,synapse:true,output:false});
+  assert.equal(host.hidden,false);
+  assert.equal(flags.get('has-trace'),true);
+  assert.equal(flags.get('has-device'),false);
+  paint(host,scene,{neuron:false,synapse:false,output:true});
+  assert.equal(host.hidden,true);
+  paint(host,scene,{neuron:true,synapse:false,output:false});
+  assert.equal(host.hidden,true);
+  paint(host,scene,null);
+  assert.deepEqual(edges,[true,false,false,false]);
+});
