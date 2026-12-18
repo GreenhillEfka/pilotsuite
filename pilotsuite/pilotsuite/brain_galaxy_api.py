@@ -60,6 +60,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
             members = admitted(data, zone_key) if status == 'current' else {}
             if not ready() or not members:
                 return result('unavailable')
+            generation = service.brain_live_signals.generation
             ticket = service.brain_live_signals.open(members)
             if ticket is None:
                 return result('unavailable')
@@ -73,7 +74,8 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
                 return result('unavailable')
             entity, key = pulse
             status, data = await read_inventory(request)
-            if not ready() or status != 'current' or admitted(data, zone_key).get(entity) != key:
+            if (not ready() or service.brain_live_signals.generation != generation
+                    or status != 'current' or admitted(data, zone_key).get(entity) != key):
                 return result('unavailable')
             return result('pulse', key=key)
 
