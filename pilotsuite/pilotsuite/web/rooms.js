@@ -38,6 +38,10 @@ window.PilotSuiteRooms = (() => {
       active?.removeAttribute('aria-current');active=button;button.setAttribute('aria-current','true');host.dataset.chosen=z.anchor_id;
       main.replaceChildren();const back=node('button','← Alle Zonen','ps-room-back');back.type='button';back.onclick=()=>{dispose?.();dispose=null;main.replaceChildren();delete host.dataset.chosen;button.removeAttribute('aria-current');active=null;showPlaceholder();button.focus()};main.append(back);
       const head=node('header','','ps-room-detail-head');head.append(node('h3',z.name));main.append(head);
+      if(z.native_anchor_valid&&z.status!=='ambiguous'&&z.area_labels?.some(tag=>tag.status==='confirmed')&&typeof linkTo==='function'){
+        const documentLink=linkTo('Zonendokumentation öffnen',z.anchor_id,null,true);
+        documentLink.classList.add('ps-native-zone-link');head.append(documentLink);
+      }
       const p=z.physical_inventory;
       if(!z.native_anchor_valid||!z.covered_area_ids?.length||z.status==='ambiguous')main.append(node('p','Zuordnung unklar. Bitte Anker und Zonenlabel in HA prüfen.'));
       else if(p?.status!=='current')main.append(node('p','Gerätebestand nicht vollständig lesbar. Bitte neu lesen.'));

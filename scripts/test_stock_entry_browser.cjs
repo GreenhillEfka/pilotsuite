@@ -362,9 +362,15 @@ async function exercise(directory, phase) {
             }
             const office=page.locator('[data-anchor-id="binary_sensor.office_anchor"]');
             const store=page.locator('[data-anchor-id="binary_sensor.store_anchor"]');
-            assert.equal(await office.getByRole('link',{name:'Zone öffnen',exact:true}).count(),1,'Native Einzelzone needs a visible entry even without a saved profile');
-            const entry=office.getByRole('link',{name:'Zone öffnen',exact:true});
-            await (opts.hasTouch?entry.tap():entry.click());
+            const openPrimaryZoneDocument=async(id)=>{
+              const selector=page.locator('.ps-rooms');
+              await selector.locator(`button[data-room="binary_sensor.${id}_anchor"]`).click();
+              const entry=selector.getByRole('link',{name:'Zonendokumentation öffnen',exact:true});
+              await entry.waitFor();
+              assert.equal(await entry.count(),1,'Native Einzelzone needs one visible entry even without a saved profile');
+              await (opts.hasTouch?entry.tap():entry.click());
+            };
+            await openPrimaryZoneDocument('office');
             const officeHeading=page.getByRole('heading',{name:/^Einzelzone · (Laborbüro|Manuelles Laborprofil)$/});
             await officeHeading.waitFor();
             assert.equal(await office.evaluate(el=>el.open),true);
@@ -419,7 +425,7 @@ async function exercise(directory, phase) {
             await officeHeading.waitFor();
             assert.equal(await store.isVisible(),false);
             await page.getByRole('link',{name:'Alle Habituszonen',exact:true}).click();
-            await store.getByRole('link',{name:'Zone öffnen',exact:true}).click();
+            await openPrimaryZoneDocument('store');
             await page.getByRole('heading',{name:'Einzelzone · Laborlager',exact:true}).waitFor();
             assert.equal(await office.isVisible(),false);
             const missing=new URL(page.url());missing.searchParams.set('habitus_zone','binary_sensor.unknown_anchor');
@@ -433,6 +439,12 @@ async function exercise(directory, phase) {
           if(seeded)await page.getByRole('heading', {name:'Manuelles Laborprofil'}).waitFor();
           else await page.getByText('Noch kein lokales PilotSuite-Profil gespeichert.', {exact:true}).waitFor();
           await page.getByText('4 Habituszonen', {exact:true}).waitFor();
+          const diagnostics=page.locator('details[data-ps-inventory-secondary]>summary');
+          const revealDiagnostics=async()=>{
+            await page.getByText('4 Habituszonen',{exact:true}).waitFor();
+            if(await diagnostics.isVisible()&&!await diagnostics.evaluate(el=>el.parentElement.open))await diagnostics.press('Enter');
+          };
+          await revealDiagnostics();
           const zone = page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
           const open = zone.locator('summary').first();
           await open.getByText(/Aus Home Assistant zugeordnet/).waitFor();
@@ -536,6 +548,7 @@ async function exercise(directory, phase) {
             await detail.getByText('Quelle der Zuordnung: gespeicherte Mitglieder aus dem Zonen-Editor.').waitFor();
             assert.equal(new URL(page.url()).hash,'#ps-documentation');
             await page.goto(base+'#ps-cockpit');
+            await revealDiagnostics();
             await open.waitFor();
           }
           const inspector = zone.getByRole('link', {name:'Laufinspektor', exact:true});
@@ -556,6 +569,7 @@ async function exercise(directory, phase) {
           }
           await checkGap('Läufe für diese Zone laden');
           await page.getByRole('link',{name:'Zu den Habituszonen'}).click();
+          await revealDiagnostics();
           await open.click();
           await styx.click();
           await page.getByRole('heading', {name:'Styx · Lauf erklären'}).waitFor();
