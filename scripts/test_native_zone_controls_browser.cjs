@@ -30,6 +30,12 @@ async function main() {
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
           if(op==='workspace')return {zone:zones[i].name,members:[{entity,name}]};
+          if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
+          if(op==='end_preview'){
+            assertFixture(i!==12);
+            const proof=`demo-end-${i}-${log.length}`;proofs.set(proof,`script.shutdown_${i}`);
+            return {proof,entity:`script.shutdown_${i}`,name:`Abschaltregel ${i+1}`};
+          }
           assertFixture(req.entity===entity);
           if(op==='preview'){
             assertFixture(req.action==='turn_on'&&req.revision==='r1');
@@ -48,6 +54,18 @@ async function main() {
       const url=page.url();
       for (let i=0;i<13;i++) {
         await page.getByRole('button',{name:new RegExp(`^Testzone ${i+1} ·`)}).click();
+        if(i===12){
+          await page.getByText('Zone beenden: Zuordnung prüfen. Alte Abschaltregel',{exact:true}).waitFor();
+          assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);
+        }else{
+          await page.getByRole('button',{name:'Zone beenden',exact:true}).click();
+          await page.getByText(new RegExp(`Bestehendes Home-Assistant-Skript: Abschaltregel ${i+1}`)).waitFor();
+          if(i===0){
+            await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+            await page.getByText(/Skriptaufruf übergeben. Ausführung und Wirkung nicht bestätigt/).waitFor();
+            await page.getByRole('button',{name:'Zurück zur Zone'}).click();
+          }else await page.getByRole('button',{name:'Abbrechen'}).click();
+        }
         await page.getByText(`Leuchte ${i+1}`,{exact:true}).click();
         if(i===12){
           await page.getByText(/Keine Freigabe oder passende Funktion/).waitFor();
@@ -67,7 +85,8 @@ async function main() {
       }
       const log=await page.evaluate(()=>window.fixture.log);
       assert.equal(new Set(log.filter(row=>row[0]==='inspect').map(row=>row[1])).size,13);
-      assert.equal(log.filter(row=>row[0]==='confirm').length,1);
+      assert.equal(log.filter(row=>row[0]==='confirm').length,2);
+      assert.equal(new Set(log.filter(row=>row[0]==='end_preview').map(row=>row[1])).size,12);
       await page.getByRole('button',{name:/^Testzone 2 ·/}).click();
       await page.getByText('Leuchte 2',{exact:true}).click();
       await page.getByRole('button',{name:'Einschalten prüfen'}).click();

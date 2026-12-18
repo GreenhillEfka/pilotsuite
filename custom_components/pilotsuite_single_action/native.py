@@ -95,6 +95,65 @@ def current(hass, anchor, entity):
     return Binding(anchor,e.id,revision,entity),state
 
 
+END_LABEL = 'pilotsuite_zone_end'
+
+
+def shutdown(hass, anchor, *, review_user=None):
+    """Native reviewed role; generic zone/control labels are not a shutdown role."""
+    registry=er.async_get(hass)
+    labels=lr.async_get(hass)
+    a=registry.async_get(anchor)
+    if (not a or a.entity_id!=anchor or a.domain!='binary_sensor' or a.disabled
+            or a.hidden_by or not a.unique_id or 'habitus_zone' not in a.labels
+            or not labels.async_get_label('habitus_zone')):
+        return None
+    ast=hass.states.get(anchor)
+    if (not ast or ast.state not in ('on','off')
+            or ast.attributes.get('device_class') not in ('occupancy','presence')
+            or ast.attributes.get('restored') or ast.attributes.get('assumed_state')):
+        return None
+    devices=dr.async_get(hass)
+    dev=devices.async_get(a.device_id) if a.device_id else None
+    if a.device_id and (not dev or dev.disabled_by):return None
+    area=ar.async_get(hass).async_get_area(a.area_id or getattr(dev,'area_id',None))
+    if not area:return None
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1:return None
+    tag,=tags
+    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    if any(r.id!=a.id and tag in r.labels for r in anchors):return None
+    if review_user is not None:
+        candidates=[r for r in registry.entities.values()
+                    if r.domain=='script' and r.platform=='script' and tag in r.labels
+                    and bool({CONTROL_LABEL,'habitus_bedienung'} & r.labels) and not r.disabled and not r.hidden_by
+                    and review_user.permissions.check_entity(r.entity_id,POLICY_READ)]
+        if len(candidates)>32:return []
+        return [{'entity':r.entity_id,'name':state.name,'role':END_LABEL in r.labels}
+                for r in candidates if (state:=hass.states.get(r.entity_id))]
+    if not all(labels.async_get_label(k) for k in (END_LABEL,CONTROL_LABEL)):return None
+    candidates=[r for r in registry.entities.values()
+                if r.domain=='script' and tag in r.labels and END_LABEL in r.labels]
+    # Check ambiguity before access/availability filters; a hidden duplicate is still a conflict.
+    if len(candidates)!=1:return None
+    e,=candidates
+    if (e.platform!='script' or e.disabled or e.hidden_by or e.entity_category is not None
+            or e.device_id is not None or not e.unique_id or CONTROL_LABEL not in e.labels
+            or 'habitus_zone' in e.labels or e.area_id not in (None,area.id)
+            or any((r.labels & e.labels)-{'habitus_zone',tag} for r in anchors)):
+        return None
+    st=hass.states.get(e.entity_id)
+    service=e.entity_id.partition('.')[2]
+    # Reserved generic script services cannot ever be selected as a native entity action.
+    if (not service or service in ('turn_on','turn_off','toggle','reload')
+            or not st or st.state!='off' or st.attributes.get('restored')
+            or st.attributes.get('assumed_state') or not hass.services.has_service('script',service)):
+        return None
+    evidence=[area.id,sorted(area.labels),tag,END_LABEL,[
+        [r.id,r.entity_id,r.unique_id,r.platform,r.device_id,r.area_id,sorted(r.labels)] for r in (a,e)]]
+    revision=sha256(json.dumps(evidence,separators=(',',':')).encode()).hexdigest()
+    return Binding(anchor,e.id,revision,e.entity_id),st
+
+
 def capable(hass, state, action):
     domain = state.entity_id.split('.')[0]
     feature = {'media_player':(128,256),'fan':(32,16)}.get(domain)
@@ -125,11 +184,12 @@ def workspace_listing(hass, registry, user, anchor):
 
 
 class NativeBindings:
-    domains = DOMAINS
+    domains = (*DOMAINS,'script')
     def __init__(self,hass):self.hass=hass
     def valid(self,binding):
         if not binding.member_id:return False
-        result=current(self.hass,binding.zone_id,binding.member_id)
+        result=(shutdown(self.hass,binding.zone_id) if binding.member_id.startswith('script.')
+                else current(self.hass,binding.zone_id,binding.member_id))
         return bool(result and result[0]==binding)
     async def matches(self,binding):return self.valid(binding)
     def allows(self,user,binding):
@@ -177,6 +237,46 @@ async def register(hass,source):
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         connection.send_result(msg['id'],listing)
+
+    async def load_end(connection,anchor):
+        user=await source._principal(connection)
+        if not user or not source._active() or not user.permissions.check_entity(anchor,POLICY_READ):
+            return None
+        found=shutdown(hass,anchor)
+        if not found or not user.permissions.check_entity(found[0].member_id,POLICY_READ):return None
+        return found
+
+    @ws.websocket_command({'type':DOMAIN+'/end_status',vol.Required('anchor'):str})
+    @ws.async_response
+    async def end_status(_hass,connection,msg):
+        found=await load_end(connection,msg['anchor'])
+        if not found:
+            user=await source._principal(connection)
+            proposals=(shutdown(hass,msg['anchor'],review_user=user)
+                       if user and source._active() and user.permissions.check_entity(msg['anchor'],POLICY_READ)
+                       else None)
+            connection.send_result(msg['id'],{'available':False,'review_candidates':proposals or []});return
+        binding,state=found
+        granted=bool(await source.prepare(connection,binding,'end_zone'))
+        if await load_end(connection,msg['anchor'])!=found:
+            connection.send_result(msg['id'],{'available':False});return
+        reply={'available':granted,'name':state.name,'entity':state.entity_id}
+        user=await source._principal(connection)
+        if user and user.is_admin and user.permissions.check_entity(binding.member_id,POLICY_READ):
+            reply['grant_binding']={'zone':binding.zone_id,'registry':binding.registry_id,
+                                    'revision':binding.revision,'entity':binding.member_id}
+        connection.send_result(msg['id'],reply)
+
+    @ws.websocket_command({'type':DOMAIN+'/end_preview',vol.Required('anchor'):str})
+    @ws.async_response
+    async def end_preview(_hass,connection,msg):
+        found=await load_end(connection,msg['anchor'])
+        if found:
+            binding,state=found
+            proof=await executor.prepare(connection,binding,'end_zone',observed=state)
+            if proof:
+                connection.send_result(msg['id'],{'proof':proof,'name':state.name,'entity':state.entity_id});return
+        connection.send_error(msg['id'],'unavailable','Refresh required')
 
     @ws.websocket_command({'type':DOMAIN+'/inspect',**schema})
     @ws.async_response
@@ -269,7 +369,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v5.js'
+    for handler in (workspace,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v6.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)

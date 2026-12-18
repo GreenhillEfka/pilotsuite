@@ -39,7 +39,7 @@ class Executor:
         self._pending: dict[str, _Pending] = {}
 
     async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False):
-        if ((amount is None and action not in ('turn_on','turn_off'))
+        if ((amount is None and action not in ('turn_on','turn_off','end_zone'))
                 or (amount is not None and action not in ('set_brightness','set_minutes'))):return None
         stamp = await self._source.prepare(connection, binding, action)
         if stamp is None:
@@ -75,6 +75,15 @@ class Executor:
                 async def submit(entry):
                     nonlocal ctx
                     state = self._hass.states.get(entry.entity_id)
+                    if request.action=='end_zone':
+                        if (entry.domain!='script' or not state or state is not request.observed
+                                or entry.entity_id!=request.binding.member_id
+                                or validate() is not True or monotonic()>=request.deadline):
+                            return None
+                        ctx=connection.context(message)
+                        await self._hass.services.async_call(
+                            'script',entry.entity_id.partition('.')[2],{},blocking=False,context=ctx)
+                        return {'status':'submitted','context':ctx.id}
                     if request.amount is not None:
                         from .parameters import command, MINUTES, whole
                         if state is not request.observed or entry.entity_id!=request.binding.member_id:return None

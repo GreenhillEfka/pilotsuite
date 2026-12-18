@@ -67,6 +67,10 @@ class PilotSuiteAction extends HTMLElement {
       }
       const button=this.draw(data.zone,'Gerät wählen und Aktion direkt hier prüfen.');
       button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
+      const anchorForEnd=this.anchor;
+      const endSlot=document.createElement('section');
+      this.shadowRoot.append(endSlot);
+      this.zoneEndStatus(anchorForEnd,endSlot,seq);
       if(!data.members.length){
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
       }
@@ -81,6 +85,42 @@ class PilotSuiteAction extends HTMLElement {
         });
       }
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  async zoneEndStatus(anchor,slot,seq){
+    try{
+      const data=await this.call('end_status',{anchor});
+      if(seq!==this.seq||this.offline||!slot.isConnected)return;
+      if(data.available){
+        const button=document.createElement('button');button.textContent='Zone beenden';
+        button.onclick=()=>{button.disabled=true;this.zoneEndPreview(anchor)};
+        slot.append(button);return;
+      }
+      const reason=document.createElement('p');
+      const candidates=data.review_candidates||[];
+      reason.textContent=data.name?'Zone beenden: Keine Ausführungsfreigabe.':
+        candidates.length?'Zone beenden: Zuordnung prüfen. '+candidates.map(r=>r.name).join(', '):
+        'Zone beenden: Kein bestätigtes Skript.';
+      slot.append(reason);
+    }catch{if(seq===this.seq&&slot.isConnected)slot.textContent='Zone beenden: Status nicht bestätigt.'}
+  }
+  async zoneEndPreview(anchor){
+    const seq=++this.seq;this.draw('Zone beenden','Zuordnung und Freigabe werden erneut geprüft …');
+    try{
+      const data=await this.call('end_preview',{anchor});
+      if(seq!==this.seq||this.offline)return;
+      const buttons=this.draw('Zone beenden',`Bestehendes Home-Assistant-Skript: ${data.name} (${data.entity}). Gültig für 10 Sekunden.`);
+      buttons('Jetzt bestätigen',async()=>{
+        if(seq!==this.seq||this.offline)return;
+        const send=++this.seq;this.draw('Zone beenden','Auftrag wird geprüft …');
+        try{
+          const reply=await this.call('confirm',{proof:data.proof});
+          if(send!==this.seq)return;
+          this.draw('Zone beenden',reply.status==='submitted'?'Skriptaufruf übergeben. Ausführung und Wirkung nicht bestätigt.':'Auftragsstatus nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace());
+        }catch{if(send===this.seq)this.draw('Zone beenden','Auftrag nicht bestätigt. Kein erneuter Aufruf.')('Zurück zur Zone',()=>this.showWorkspace())}
+      });
+      buttons('Abbrechen',()=>this.showWorkspace());
+      setTimeout(()=>{if(seq===this.seq)this.showWorkspace()},10000);
+    }catch{if(seq===this.seq)this.draw('Zone beenden','Nicht freigegeben oder Zuordnung geändert.')('Zurück zur Zone',()=>this.showWorkspace())}
   }
   stopDialog(){
     if(this.receive)removeEventListener('message',this.receive);
