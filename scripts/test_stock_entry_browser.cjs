@@ -97,7 +97,12 @@ async function exercise(directory, phase) {
             }]}});
           });
           await page.locator('button[data-room="binary_sensor.office_anchor"]').press('Enter');
-          await page.getByRole('button',{name:'Was steuert diese Zone?',exact:true}).press('Enter');
+          const rooms=page.locator('.ps-rooms');
+          await rooms.getByText('Auf einen Blick',{exact:true}).waitFor();
+          await rooms.locator('[data-summary-member="light.tagged"]').waitFor();
+          assert.equal(await rooms.locator('a[href*="pilotsuite-zone"]').count(),0);
+          assert.equal(await rooms.locator('.ps-room-inventory').evaluate(e=>e.open),false);
+          await rooms.getByRole('button',{name:'Zonenlogik ansehen',exact:true}).press('Enter');
           await answer.press('Enter');
           await page.getByText('Morgen · Laborbüro → Direkt markierte Leuchte: Soll eine Routine geprüft werden? 4 frühere und 2 spätere bestätigte Tage.',{exact:true}).waitFor();
           assert.equal(count,1);
