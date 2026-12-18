@@ -36,6 +36,7 @@ async function main() {
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
           if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'}]:[])],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
+            sensors:{items:[{name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
             readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
           if(op==='end_preview'){
@@ -72,6 +73,9 @@ async function main() {
         await page.getByText(`${20+i} °C`,{exact:true}).waitFor();
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
         await page.getByText('Stimmungslicht: kein eindeutig zugeordneter Helfer.',{exact:true}).waitFor();
+        await page.getByText('Alle Sensorwerte',{exact:true}).click();
+        await page.getByText('Zonensensor '+(i+1),{exact:true}).waitFor();
+        await page.getByText(i===12?'Nicht verfügbar':`${40+i} lx`,{exact:true}).waitFor();
         if(i===12){
           await page.getByText('Zone beenden: Zuordnung prüfen. Alte Abschaltregel',{exact:true}).waitFor();
           assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);

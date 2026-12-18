@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
 fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-       and node.name in ("workspace_listing", "workspace_readings", "lighting_preferences")]
+       and node.name in ("workspace_listing", "workspace_readings", "workspace_sensors", "lighting_preferences")]
 namespace = {}
 exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
@@ -78,6 +78,12 @@ row('sensor.temperature_duplicate')
 entities['sensor.temperature_duplicate'].labels={'tag2'}
 states['sensor.temperature_duplicate']=N(name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 assert read('binary_sensor.zone2')['readings'] == []
+assert len(read('binary_sensor.zone2')['sensors']['items'])==2
+row('sensor.private')
+entities['sensor.private'].labels={'tag2'}
+states['sensor.private']=N(name='Unsichtbar',state='99',attributes={})
+assert all(item['name']!='Unsichtbar' for item in read('binary_sensor.zone2')['sensors']['items'])
+assert read('binary_sensor.zone4')['sensors']['items'][0]['state']=='24'
 lighting=namespace['lighting_preferences']
 reg=N(entities=entities,async_get=entities.get)
 for i in range(13):

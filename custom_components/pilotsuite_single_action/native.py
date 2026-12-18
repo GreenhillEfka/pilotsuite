@@ -217,6 +217,32 @@ def workspace_readings(hass, registry, user, anchor):
     return [values[0] for values in readings.values() if len(values)==1]
 
 
+def workspace_sensors(hass, registry, user, anchor):
+    """All readable, explicitly assigned zone sensors, without raw attributes."""
+    a=registry.async_get(anchor)
+    area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    if len(tags)!=1:return {'items':[],'truncated':False}
+    tag,=tags
+    if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
+           for row in registry.entities.values()):return {'items':[],'truncated':False}
+    items=[]
+    for row in registry.entities.values():
+        if (row.entity_id==anchor or row.domain not in ('sensor','binary_sensor') or row.disabled or row.hidden_by
+                or tag not in row.labels or not user.permissions.check_entity(row.entity_id,POLICY_READ)):
+            continue
+        state=hass.states.get(row.entity_id)
+        attrs=state.attributes if state else {}
+        value=state.state if state and not attrs.get('assumed_state') and not attrs.get('restored') else 'unknown'
+        unit=attrs.get('unit_of_measurement')
+        name=state.name if state else row.entity_id
+        items.append({'name':name[:120],'state':value[:96] if isinstance(value,str) else 'unknown',
+                      'unit':unit[:16] if isinstance(unit,str) else None})
+        if len(items)>128:return {'items':[],'truncated':True}
+    return {'items':sorted(items,key=lambda item:item['name'].casefold()),'truncated':False}
+
+
 def workspace_listing(hass, registry, user, anchor):
     def readable(entity):
         return user.permissions.check_entity(entity,POLICY_READ)
@@ -247,6 +273,7 @@ def workspace_listing(hass, registry, user, anchor):
     lighting=lighting_preferences(hass,registry,anchor,members)
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
             'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
+            'sensors':workspace_sensors(hass,registry,user,anchor),
             'lighting_preferences':lighting,
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
 

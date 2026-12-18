@@ -72,7 +72,6 @@ class PilotSuiteAction extends HTMLElement {
       const button=this.draw(data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
         'Gerät wählen und Aktion direkt hier prüfen.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
-      if(data.presence==='unknown')return;
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit'};
       const readings=(data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
@@ -84,6 +83,21 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.shadowRoot.append(values);
       }
+      if(data.sensors?.items?.length||data.sensors?.truncated){
+        const detail=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent='Alle Sensorwerte';detail.append(summary);this.shadowRoot.append(detail);
+        const list=document.createElement('dl');detail.append(list);
+        if(data.sensors.truncated){const note=document.createElement('p');note.textContent='Zu viele zugeordnete Sensoren für eine vollständige Anzeige.';detail.append(note);}
+        for(const row of data.sensors.items){
+          const label=document.createElement('dt'),value=document.createElement('dd');
+          label.textContent=row.name;
+          const readings={unknown:'Nicht bestätigt',unavailable:'Nicht verfügbar',on:'Ein',off:'Aus'};
+          value.textContent=Object.hasOwn(readings,row.state)?readings[row.state]:
+            row.state+(row.unit?' '+row.unit:'');
+          list.append(label,value);
+        }
+      }
+      if(data.presence==='unknown')return;
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);
