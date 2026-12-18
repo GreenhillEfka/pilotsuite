@@ -1,4 +1,7 @@
 """Canonical Ingress only; never mounted on the independent Atlas listener."""
+import asyncio
+import re
+from datetime import UTC, datetime
 from aiohttp import web
 from . import VERSION
 from .core.brain_decision_graph import project_decision_graph
@@ -29,6 +32,51 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
             return web.json_response({'source_status':'limit_exceeded', 'zones':[]}, status=503, headers=NO_STORE)
         return response
 
+    # Revalidate membership against native inventory only after a pulse. A disconnected
+    # or unverified stream is not a new reading and never emits a route.
+    gate = asyncio.Semaphore(2)
+
+    def admitted(data, zone_key):
+        zone = next((z for z in data.get('zones', ()) if z['key'] == zone_key), None)
+        return {entity['entity_id']: entity['key'] for device in (zone or {}).get('devices', ())
+                for entity in device['entities']
+                if entity['entity_id'].startswith(('binary_sensor.', 'sensor.', 'event.'))}
+
+    async def live_signals(request):
+        from .app import SERVICE_KEY
+        if (len(request.query) != 1
+                or not re.fullmatch(r'[a-f0-9]{64}', request.query.get('zone', ''))):
+            raise web.HTTPBadRequest(headers=NO_STORE)
+        if gate.locked():
+            raise web.HTTPTooManyRequests(headers=NO_STORE)
+        service = request.app[SERVICE_KEY]
+        ready = lambda: service._presence_inputs_fresh(datetime.now(UTC).timestamp())
+        result = lambda status, **extra: web.json_response({'status':status, **extra}, headers=NO_STORE)
+        async with gate:
+            if not ready():
+                return result('unavailable')
+            zone_key = request.query['zone']
+            status, data = await read_inventory(request)
+            members = admitted(data, zone_key) if status == 'current' else {}
+            if not ready() or not members:
+                return result('unavailable')
+            ticket = service.brain_live_signals.open(members)
+            if ticket is None:
+                return result('unavailable')
+            try:
+                pulse = await asyncio.wait_for(ticket, timeout=8)
+            except TimeoutError:
+                return result('waiting' if ready() else 'unavailable')
+            finally:
+                service.brain_live_signals.close(ticket)
+            if pulse is None or not ready():
+                return result('unavailable')
+            entity, key = pulse
+            status, data = await read_inventory(request)
+            if not ready() or status != 'current' or admitted(data, zone_key).get(entity) != key:
+                return result('unavailable')
+            return result('pulse', key=key)
+
     async def decision_demo(request):
         if request.query:
             raise web.HTTPBadRequest(headers=NO_STORE)
@@ -46,6 +94,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
         return web.json_response(project_decision_graph(scope, rows, theme='presence'), headers=NO_STORE)
 
     app.router.add_get('/brain', page, allow_head=False)
+    app.router.add_get('/api/v1/brain/live-signals', live_signals, allow_head=False)
     app.router.add_get('/api/v1/brain/decision-demo', decision_demo, allow_head=False)
     app.router.add_get('/api/v1/brain/galaxy', inventory, allow_head=False)
     assets = ('brain-galaxy.js',) if shared_assets else ('brain-galaxy.js', 'chat.css', 'brain-scene.js')
