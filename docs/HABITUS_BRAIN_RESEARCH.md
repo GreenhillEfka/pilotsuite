@@ -1,0 +1,42 @@
+# Habitus Brain: Forschungsabgleich und überprüfbare Differenzierung
+
+Begleitdokument zum [Produktvertrag](HABITUS_BRAIN_PRODUCT_CONTRACT.md). Ziel ist eine durchgängige PilotSuite-Architektur, kein Neuheitsnachweis. Vergleich basiert auf öffentlich dokumentierten Funktionen und dem jeweils geprüften Quellcode, nicht auf behaupteter Messung aller Haushaltsinstallationen.
+
+## Stand der Technik: Wo die Einzelteile schon existieren
+
+| Referenz | Nachweis und Grenze | Konsequenz für PilotSuite |
+| --- | --- | --- |
+| [Home Assistant: Traces](https://www.home-assistant.io/docs/automation/testing), [Daten- und Kontextmodell](https://contributors.home-assistant.io/data/reference/data-model/), [Trigger-Kontext](https://www.home-assistant.io/docs/automation/trigger-data/) | Native Runs liefern Auslöser, Bedingungen, Pfad und Aktionen. Kontext kann Ursachen verbinden; manuelles Ausführen hat ggf. keinen Auslöser, fehlende Traces sind möglich und die Traces je Regel sind begrenzt. | Vorhandene native Belege anbinden, keine zweite Ausführung. Eine beobachtete Zustandsänderung ist keine automatische Kausalzuordnung. |
+| [Automation Advisor / Jarvis](https://github.com/hone1er/ha-automation-advisor), [Replay-Code](https://raw.githubusercontent.com/hone1er/ha-automation-advisor/main/custom_components/automation_advisor/backtest.py) | Konkreter HA-Vergleich: plant aus Historie, berücksichtigt manuelle Korrekturen und schlägt Varianten für Zeitfenster und Nachläufe vor. Der geprüfte Replay-Code unterstützt keine beliebigen Template-Bedingungen oder numerischen Schwellen aus Helfern; Szenen/Skripte werden nicht als nachgewiesene Zustandswirkung gezählt. Seine Abwesenheitsnäherung ist nicht gleich bestätigter Zonenabgang. | Nicht bloß Empfehlungen oder „was wäre wenn“ als neu verkaufen. Native, ausgewählte Helfer mit Version und Schutzregeln auswerten, unsupported/unklar sichtbar lassen und Kandidaten auf demselben Testkorpus vergleichen. |
+| [CASAS](https://pmc.ncbi.nlm.nih.gov/articles/PMC3886862/) und [Baudisch et al.: erklärbare Sequenzanomalien](https://link.springer.com/article/10.1007/s13218-022-00775-5) | Sensorepisoden, Musterlernen und Erklärungen für Abweichungen sind etablierte Forschung. Ein Aktivitätslabel oder Abweichungsscore ist kein Beweis, warum eine native Regel gehandelt hat. | Erst zugelassene Rohquellen zu Zonenepisoden zusammenführen, dann mehrere Auswertungsmodule auf derselben Evidenz aufbauen. |
+| [AutoTap](https://2019.icse-conferences.org/details/icse-2019-Technical-Papers/13/AutoTap-Synthesizing-and-Repairing-Trigger-Action-Programs-Using-LTL-Properties), [Trace2TAP/TapDebug](https://knowledge.uchicago.edu/records/jxfce-5wn31) | Entwurf und Reparatur von Regeln anhand von Anforderungen, früherem Verhalten und Rückmeldung sind erprobt. Eine formale oder aus Logs gewonnene Regel beweist weder reale Gerätewirkung noch Akzeptanz im einzelnen Haushalt. | Ein Vorschlag enthält Vorbedingungen, nützliches Verhalten, Gegenbeispiele und eine sichere Vergleichsbasis; er ist kein impliziter Schreibauftrag. |
+| [HAWatcher](https://cs.gmu.edu/~zeng/papers/2021-usenix-sec-hawatcher.pdf), [SenseAudit](https://cisr.encs.concordia.ca/papers/WiSec_24_SenseAudit.pdf) | Semantische Gerätebeziehungen und Ereignisbelege stützen technische Anomalieerkennung und die Prüfung von Gerätewirkung. Forschungsresultate für Integrität sind nicht direkt ein Maß für Komfort oder Nutzerpräferenz. | Geräte-/Quellengesundheit, Regel-/Sollabweichung und mögliche Routineänderung getrennt führen und unterschiedlich kommunizieren. |
+
+## Konsolidierte Hypothese
+
+Die Differenzierung ist **eine überprüfbare Kette vom bestehenden Haus zur Verbesserung**, nicht eine einzelne UI oder ein neues Sprachmodell. Derselbe versionierte Evidenzgraph dient der Live-/Replay-Ansicht im Brain, dem Gespräch mit Styx, der Diagnose und der Bewertung eines Vorschlags. Es gibt keinen getrennten Graph für Show und Lernen und keinen zweiten Schaltausführer.
+
+- Struktur (deklarierte Verbindung), beobachteter Eingang, belegter Run, ausgesandter Befehl, Gerätewirkung und bewusste Korrektur sind unterschiedliche Kanten-/Belegarten. Eine zeitliche Korrelation darf als Hypothese erscheinen; sie darf niemals eine belegte Synapse animieren. Nicht zuordenbare Bedienung heißt **unbekannt**, nicht automatisch „manuell“.
+- Ausgangsregel, Version und Entscheidung werden eingefroren. Ausgewählte, natürlich beobachtete Nutzungsphasen prüfen sowohl überschüssigen Nachlauf als auch zu frühes Abschalten. Eine in derselben Historie optimierte Frist muss später auf separaten Tagen oder im stillen Schattenlauf bestehen.
+- Regeländerungen sind Eingriffe: Eine früher ausgeschaltete Lampe verändert den gemessenen Luxverlauf, und ein anderer Musikstart verändert die verfügbaren Gruppen. Ab dem ersten abweichenden Eingriff ist die aufgezeichnete Zukunft nicht automatisch ein gültiges Gegenfaktum. Nur unabhängig belegte Eingänge weiterverwenden; andernfalls Vorhersageband, Teilreplay oder „nicht simulierbar“ ausgeben. Kein errechneter Gewinn ohne Nenner, Gegenbeispiele und Unsicherheit.
+- Vorhandene Automation ist die konkrete Vergleichsregel, nicht ein leeres Haus. Ein Optimierungsvorschlag sollte bevorzugt einen existierenden Helfer ändern, etwa die Grundzeit einer Präsenzstufe, statt ein weiteres konkurrierendes Ausschaltprogramm zu erzeugen. Vorschläge referenzieren vorab exakte Zone, Regelrevision, Helfer, Umfang und Rückweg.
+
+## Übertragung auf reale Regeltypen
+
+| Regeltyp | Benötigter Beleg | Vorschlag, den das Modell unterlassen muss |
+| --- | --- | --- |
+| Passage vs. längerer Aufenthalt | Bestätigte Präsenzphase, Sensorart, tatsächliche Frei-Meldung, Stufe und Frist, manuelle Sperre | Kurze Frist aus „kein Signal“ ableiten, wenn noch jemand still sitzen kann oder ein geschützter Zustand gilt. |
+| Einschalten nach Lux / Sonnenzeit | Messort, Frische, Ersatzgrund, eigener Lampenbeitrag, ggf. abweichender Kontrollwert | Die von der Regel selbst veränderte Lux-Kurve beim Replay als unabhängigen Tageslichtverlauf behandeln. |
+| Szenen und Wetterakzent | Herkunft der Bedienung, aktive Szene, Regelfreigabe, gültiger Wetterstatus, Zielgerät | Nach einer Wolke die laufende Szene umstellen oder bei fehlenden Regenwerten einen sicheren Zustand vortäuschen. |
+| Musikwolke | Quelle und Zielgruppe, aktiver Stream, erlaubter Fallback, Ruhezeit, Besitz der Wiedergabe | Eine fremde Gruppe stoppen oder ein neues Stück starten, obwohl ein Beitritt vorgesehen ist. |
+| Explizites Zonenende | Geschützte Sonderregel, aktueller Auftrag, ausgewählte Ziele, Gerät gemeldet aus/offen/unbekannt | Aus einem akzeptierten Ausschaltbefehl auf den Zustand jedes einzelnen Geräts schließen. |
+
+## Bewertungsplan statt Innovationsbehauptung
+
+1. **Innen- und Außenfälle:** Mindestens zwei unterschiedliche Sensortypen und Teilräume in isolierten Fixtures; danach autorisierte natürliche Belege. Enthält fehlende Quelle, falschen Kontext, Recovery/Snapshot, Abgang mit manueller Übersteuerung und legitime Ausnahme.
+2. **Vergleichsbasis:** Bestehende native Regel, einfache feste Schwellen-/Zeitheuristik und ein vergleichbares offenes Replay auf demselben Korpus. Keine Vergleichswerte aus unterschiedlichen Datensätzen vermischen.
+3. **Zuerst Korrektheit:** Anteil zuordenbarer Episoden, getrennt von Erfolgsquote; falsche Kausalpfade, unerwünschtes Abschalten bei belegter Anwesenheit und unerlaubte Änderungen als eigene Gegenmetriken. Unbekannte Episoden sind weder Treffer noch Fehler des Geräts.
+4. **Dann Nutzen:** unnötige Lichtminuten pro bestätigtem Abgang; nur bei bekannter angemessener Leistungsbasis eine Energiespanne; angenommene, abgeänderte, abgelehnte und stumm ignorierte Fragen je angebotener Chance; zusätzliche Benachrichtigungen nicht als Erfolg zählen.
+5. **Negativproben für Vertrauen:** Event ohne passende Quelle animiert keinen Pfad, gleicher Kontext mit widersprüchlichem Ergebnis bleibt ungeklärt, Geräte- und Quellenausfall ist keine neue Gewohnheit, keine neue native Aktion ohne passende Freigabe. Beispielzahlen sind Zieldefinitionen, bis unabhängig gemessen.
+
+Die nächste sinnvolle Produktabnahme ist ein belegter vollständiger Kreis in einer ausgewählten Zone: native Regel und mehrdeutiger Vorfall sichtbar machen; eine kleine, belegte und rücknehmbare Änderung vorschlagen; die menschliche Antwort erfassen; anschließend Wirkung und Gegenbeispiele in einem zurückgehaltenen Zeitraum vergleichen.
