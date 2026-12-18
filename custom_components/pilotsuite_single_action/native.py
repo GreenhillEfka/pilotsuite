@@ -17,8 +17,9 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, la
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import existing_scene_calls, existing_zone_end, subrooms, zone_summary_refs
+from .habitus_views import existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
+from .switch_wrapper import wrapper_proof
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -38,7 +39,7 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
             or not e.unique_id or (e.domain not in DOMAINS and not stock) or e.entity_category is not None
-            or e.platform in ('template','switch_as_x') or e.hidden_by):
+            or e.platform=='template' or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
@@ -75,7 +76,11 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if e.domain == 'input_boolean' and (e.platform != 'input_boolean' or tag not in e.labels
             or CONTROL_LABEL not in e.labels or not labels.async_get_label(CONTROL_LABEL)):
         return None
-    if e.platform == 'group':
+    if e.platform=='switch_as_x':
+        wrapper=wrapper_proof(hass,e,tag)
+        if wrapper is None:return None
+        proofs=[wrapper]
+    elif e.platform == 'group':
         if e.domain != 'light' or tag not in e.labels:
             return None
         proofs = []
@@ -126,6 +131,8 @@ def group_targets(hass, anchor, entity, user=None):
             return None
         row = registry.async_get(member)
         if not row or row.domain != 'light' or not tags <= row.labels:
+            return None
+        if row.platform=='switch_as_x' and wrapper_proof(hass,row,next(iter(tags)),user) is None:
             return None
         result = current(hass,anchor,member,_shallow=True)
         if not result:
@@ -308,10 +315,8 @@ async def existing_subrooms(hass,registry,anchor,listing,user):
     labels=lr.async_get(hass)
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
     if len(tags)!=1:return [],None,[]
-    try:
-        config=await dashboard.async_json(False)
-    except Exception:
-        return [],None,[]
+    config=await structured_dashboard(dashboard,user)
+    if config is None:return [],None,[]
     entities={row['entity'] for key in ('members','thermostats','vacuums','scenes') for row in listing.get(key,[])}
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
     path=next(iter(tags))
@@ -449,6 +454,14 @@ class NativeBindings:
         entry = er.async_get(self.hass).async_get(binding.member_id)
         if not state or not entry:
             return False
+        if entry.platform=='switch_as_x':
+            registry=er.async_get(self.hass)
+            a=registry.async_get(binding.zone_id)
+            devices=dr.async_get(self.hass)
+            dev=devices.async_get(a.device_id) if a and a.device_id else None
+            area=ar.async_get(self.hass).async_get_area(a.area_id or getattr(dev,'area_id',None)) if a else None
+            tags=(a.labels & area.labels)-{'habitus_zone'} if area else set()
+            return len(tags)==1 and bool(wrapper_proof(self.hass,entry,next(iter(tags)),user))
         if entry.platform != 'group':
             return True
         return bool(group_targets(self.hass,binding.zone_id,binding.member_id,user))
@@ -478,8 +491,10 @@ def ordinary_grant_rows(hass, peer, user, anchors):
             if not found:continue
             binding,state=found
             if not peer.allows(user,binding):continue
-            for action in ('turn_on','turn_off'):
-                if not capable(hass,state,action):continue
+            actions=[op for op in ('turn_on','turn_off') if capable(hass,state,op)]
+            if entry.domain=='light' and brightness(state) is not None and hass.services.has_service('light','turn_on'):
+                actions.append(DIM)
+            for action in actions:
                 key=(user.id,anchor,binding.registry_id,action,binding.revision)
                 rows[key]={'anchor':anchor,'zone':indexed[anchor]['name'],'entity':entity,
                            'name':state.name,'action':action}
@@ -521,7 +536,8 @@ async def register(hass,source):
         if anchor:
             rooms,summary,scenes=await existing_subrooms(hass,registry,anchor,listing,user)
             latest=await source._principal(connection)
-            if not latest or not source._active() or workspace_listing(hass,registry,latest,anchor)!=listing:
+            if (not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active()
+                    or workspace_listing(hass,registry,latest,anchor)!=listing):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             listing['subrooms']=rooms
             native_entries={row['entity'] for row in listing['scenes']}
@@ -716,8 +732,8 @@ async def register(hass,source):
         dashboard=data.dashboards.get('habitus-zonen') if data else None
         options=getattr(dashboard,'config',{}) or {}
         if not dashboard or (options.get('require_admin') and not user.is_admin):return None
-        try: config=await dashboard.async_json(False)
-        except Exception:return None
+        config=await structured_dashboard(dashboard,user)
+        if config is None:return None
         user=await source._principal(connection)
         if not user or not source._active() or (options.get('require_admin') and not user.is_admin):return None
         entity=existing_zone_end(config,tag,user.id)
@@ -773,11 +789,7 @@ async def register(hass,source):
     async def end_status(_hass,connection,msg):
         found=await load_end(connection,msg['anchor'])
         if not found:
-            user=await source._principal(connection)
-            proposals=(shutdown(hass,msg['anchor'],review_user=user)
-                       if user and source._active() and user.permissions.check_entity(msg['anchor'],POLICY_READ)
-                       else None)
-            reply={'available':False,'review_candidates':proposals or []}
+            reply={'available':False}
             existing=await load_dashboard_end(connection,msg['anchor'])
             if existing:
                 # Dashboard ownership is evidence for review, not a way around
@@ -918,7 +930,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v7.js'
+    url='/pilotsuite-single-action/zone-v8.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
         sidebar_title='PilotSuite · Zonen',sidebar_icon='mdi:home-automation',

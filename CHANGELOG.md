@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.118] - 2026-12-18
+
+- Gemeinsamer Korrekturkandidat mit HA-Begleitkomponente 0.1.3 (Bedienprotokoll 3).
+- Native Zonenansicht: Zonenwechsel, Messwert-Karten, sichtbare Licht- und Steckdosenbedienung sowie Dimmer für bereits freigegebene dimmbare Einzelleuchten. Freigaben und Lichtautomatik stehen getrennt von der täglichen Bedienung.
+- Vorhandene Lovelace-Zonen: Home Assistant liefert geparste Dashboard-Daten für Teilräume, Aggregatsensoren und exakt benannte Aktionen. Mehrdeutige Zuordnungen bleiben gesperrt.
+- 3D-Brain: korrigierter Live-Abruf, drehbare Zonencluster, stufenweiser Zoom und Richtungspfeil ausschließlich für belegte Regelpfade. Die Simulation ist getrennt von der echten Karte.
+- PilotSuite-Menü: Einstellungen neben den Arbeitsbereichen, Bestandsvorschau ohne Überschreiben und getrennte Diagnose. Die erweiterte Supervisor-Konfiguration behält ihre gespeicherten Werte.
+- Prüfstand: automatisierte Geräte- und Menütests in Chromium und WebKit, zusätzlich native Home-Assistant-Protokolltests. Eine getrennte Weiterleitung aus der Add-on-Oberfläche ist keine Bedienung im selben Panel.
+
 ## [0.1.0-alpha.117] - 2026-12-18
 
 - Gemeinsamer Kandidat: PilotSuite-App und native HA-Begleitkomponente 0.1.2

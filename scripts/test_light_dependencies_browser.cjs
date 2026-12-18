@@ -47,7 +47,9 @@ const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwr
    await docs.locator(':scope > summary').press('Enter');
    assert.equal(await docs.getByRole('button',{name:'Automation · automation.office_light',exact:true}).isVisible(),true);
    assert.equal(await neighbor.locator('[data-ps-inline-zone-doc]').count(),0);
-   assert.equal(await page.locator('.ps-nav a[href="#ps-documentation"]').count(),0);
+   const ruleNav=page.locator('.ps-nav a[href="#ps-documentation"]');
+   assert.equal(await ruleNav.count(),1);
+   assert.equal((await ruleNav.textContent()).trim(),'Automationen & Szenen');
    assert.equal(body.items.find(z=>z.anchor_id==='binary_sensor.office_anchor').light_dependencies.state,'confirmed');
    const summary=note.locator('summary');await summary.focus();await page.keyboard.press('Enter');
    const content=await note.innerText();

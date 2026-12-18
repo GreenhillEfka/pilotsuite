@@ -60,6 +60,7 @@ async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading
     setTimeout(cb, ms) { const id = ++nextTimer; timers.set(id, {at:now + ms, cb}); return id; },
     clearTimeout(id) { timers.delete(id); },
     BrainScene: class { setScope() {} }, fetch: async (url, options) => {
+      if (url.startsWith('api/v1/brain/live-signals?')) return reply(503, {status:'unavailable'});
       calls.push([url,options]);
       if (url === 'api/v1/brain/galaxy') {
         inventoryRead();

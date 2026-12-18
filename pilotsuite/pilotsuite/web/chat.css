@@ -151,3 +151,21 @@
 .brain-legend [data-kind="structure"] {--swatch:#a0a9b5;border-inline-start-style:dashed;}
 
 .brain-evidence-lane[data-route="attested"] > [data-kind="synapse"] strong::before {content:"→ ";color:#72e6bf;}
+
+/* Only the receipt-gated live diagram gets this bright directional path. */
+#brain-live-route.has-trace .brain-edge {
+  stroke:#84ffd1; stroke-width:5; filter:drop-shadow(0 0 3px #55e8b3);
+}
+.brain-galaxy .brain-live-input-pulse { stroke-width:4; filter:drop-shadow(0 0 4px #70c8ff); }
+.brain-galaxy .brain-live-output-pulse { stroke-width:4; filter:drop-shadow(0 0 4px #f5bd76); }
+.brain-live-summary { border-inline-start:3px solid #70c8ff; padding-inline-start:.85rem; margin-block:.65rem; }
+
+/* Symbolic anatomy: placemarks are spatial and unrelated to floorplan or causality. */
+.brain-cortex{fill:#294361;fill-opacity:.82;stroke:#8daccc;stroke-width:1.55}
+.brain-cerebellum{fill:#182b45;stroke:#7897b8;stroke-width:1.15}
+.brain-fold,.brain-lobe-boundary{fill:none;stroke:#acc7df;stroke-opacity:.56;stroke-width:1.1;stroke-linecap:round;stroke-linejoin:round}
+.brain-lobe-boundary{stroke-width:1.6;stroke-opacity:.8}
+.brain-galaxy .brain-region-spatial{background:transparent;font-size:0;color:transparent;border-radius:50%}
+.brain-region-spatial::after{content:attr(data-brain-marker);display:grid;place-items:center;position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:23px;height:23px;border:1px solid #add8f4;border-radius:50%;background:#223956;color:#f7fbff;font-size:.73rem;text-shadow:none}
+.brain-region-spatial:hover::after,.brain-region-spatial:focus-visible::after{background:#d7efff;color:#142235}
+.brain-cortex-rim{fill:#294361;fill-opacity:.86;stroke:#7594b3;stroke-opacity:.55;stroke-width:.7}

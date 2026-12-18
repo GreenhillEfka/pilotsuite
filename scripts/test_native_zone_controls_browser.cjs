@@ -1,10 +1,11 @@
 // Actual native panel JS with an isolated, in-browser HA frontend fixture.
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+const {chromium, webkit, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 
 async function main() {
-  const browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
+  const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
+  const browser = await (isWebKit?webkit:chromium).launch(!isWebKit&&process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
   try {
     for (const [label, opts] of [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]]) {
       const page = await browser.newPage(opts);
@@ -22,7 +23,9 @@ async function main() {
         const percent='input_number.fixture_target_percent';
         let percentGranted=false;
         window.fixture={connection,log};
-        const hass={connection,user:{id:'fixture',is_admin:true},async callWS(req) {
+        let dimmed=false;
+        const hass={connection,user:{id:'fixture',is_admin:true},panels:{pilot:{component_name:'app',
+          config:{addon:'0d79c5e8_pilotsuite'},url_path:'0d79c5e8_pilotsuite'}},async callWS(req) {
           const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
           if(op==='workspace'&&!req.anchor)return {zones};
           if(op==='review_grants'){
@@ -40,13 +43,18 @@ async function main() {
           }
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            if(req.proof==='fixture-dim'){
+              assertFixture(entity==='light.fixture_2'&&!dimmed);dimmed=true;
+              return {status:'submitted',context:'fixture-dimmed',amount:60};
+            }
             if(entity.startsWith('scene.'))return {status:'submitted',context:'fixture-scene'};
             if(entity===helper){states.set(helper,'9');return {status:'submitted',context:'fixture-helper',amount:9};}
             if(entity===percent){states.set(percent,'55');return {status:'submitted',context:'fixture-percent',amount:55};}
             if(window.fixture.holdEnd&&entity.startsWith('script.')){
               return await new Promise(resolve=>{window.fixture.releaseEnd=()=>resolve({status:'submitted',context:'held-script'});});
             }
-            states.set(entity,'on');return {status:'submitted',context:'fixture-on'};
+            if(entity==='light.fixture_10')throw Object.assign(Error('revoked'),{code:'refused'});
+            states.set(entity,'on');return {status:'submitted',context:entity==='light.fixture_11'?'wrong-context':'fixture-on'};
           }
           const i=zones.findIndex(row=>row.anchor===req.anchor);
           assertFixture(i>=0);
@@ -84,6 +92,11 @@ async function main() {
             assertFixture(i===0&&req.entity==='scene.existing'&&req.revision==='scene-r2'&&req.view==='zone0');
             return req.execute?{status:'submitted'}:{name:'Vorhandene Szene'};
           }
+          if(req.entity==='switch.test_outlet'){
+            assertFixture(i===0&&op==='inspect');
+            return {entity:req.entity,name:'Test-Steckdose',zone:zones[i].name,value:'off',
+              revision:'outlet-r1',reported:'outlet-time',actions:[]};
+          }
           if(req.entity===helper){
             assertFixture(i===0);
             if(op==='inspect')return {entity:helper,name:'Test-Nachlauf',zone:zones[i].name,value:states.get(helper)??'5',
@@ -102,6 +115,10 @@ async function main() {
             const proof='percent-preview';proofs.set(proof,percent);return {proof};
           }
           assertFixture(req.entity===entity);
+          if(op==='parameter'){
+            assertFixture(i===2&&req.action==='set_brightness'&&req.revision==='r1'&&req.amount===60&&states.get(entity)==='on');
+            proofs.set('fixture-dim',entity);return {proof:'fixture-dim'};
+          }
           if(op==='preview'){
             assertFixture(req.action==='turn_on'&&req.revision==='r1');
             const proof=`demo-${i}-${log.length}`;proofs.set(proof,entity);return {proof};
@@ -109,7 +126,8 @@ async function main() {
           if(op==='inspect'){
             const value=states.get(entity)??'off';
             return {entity,name,zone:zones[i].name,value,revision:'r1',reported:'fixture-time',aggregate:i===1,
-              context:`fixture-${value}`,action:i===12?null:value==='on'?'turn_off':'turn_on'};
+              context:i===2&&dimmed?'fixture-dimmed':`fixture-${value}`,action:i===12?null:value==='on'?'turn_off':'turn_on',
+              ...(i===2&&value==='on'?{brightness:dimmed?153:128,parameter:'set_brightness',bounds:[1,100,1]}:{})};
           }
           throw Error('unexpected command');
         }};
@@ -117,6 +135,14 @@ async function main() {
         document.querySelector('ps-zone-action').hass=hass;
       });
       const url=page.url();
+      assert.equal(await page.getByRole('link',{name:/Zurück zu PilotSuite/}).getAttribute('href'),'/0d79c5e8_pilotsuite');
+      await page.getByRole('button',{name:/^Testzone 1 ·/}).click();
+      await page.getByText('Habitus-Zonen wechseln',{exact:true}).click();
+      await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:'Testzone 2',exact:true}).click();
+      await page.getByRole('heading',{name:'Testzone 2',exact:true}).waitFor();
+      assert.equal(page.url(),url,'changing zone stays inside the same native panel');
+      assert.equal(page.context().pages().length,1,'no separate window or panel is opened');
+      await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
       for (let i=0;i<13;i++) {
         await page.getByRole('button',{name:new RegExp(`^Testzone ${i+1} ·`)}).click();
         await page.getByText(`${20+i} °C`,{exact:true}).waitFor();
@@ -126,8 +152,10 @@ async function main() {
           await page.getByRole('heading',{name:'Steckdosen',exact:true}).waitFor();
           await page.getByText('Test-Steckdose',{exact:true}).waitFor();
         }
+        await page.getByText('Lichtautomatik einstellen',{exact:true}).click();
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
         await page.getByText('Stimmungslicht: kein eindeutig zugeordneter Helfer.',{exact:true}).waitFor();
+        await page.getByText('Lichtautomatik einstellen',{exact:true}).click();
         await page.getByText(i===0?'Weitere Sensorwerte':'Alle Sensorwerte',{exact:true}).click();
         if(i===0){
           assert.equal(await page.getByText('Schon in der Übersicht',{exact:true}).count(),0);
@@ -136,7 +164,8 @@ async function main() {
         await page.getByText('Zonensensor '+(i+1),{exact:true}).waitFor();
         await page.getByText(i===12?'Nicht verfügbar':`${40+i} lx`,{exact:true}).waitFor();
         if(i===12){
-          await page.getByText('Zone beenden: Zuordnung prüfen. Alte Abschaltregel',{exact:true}).waitFor();
+          await page.getByText('Zone beenden: Kein bestätigtes Skript.',{exact:true}).waitFor();
+          assert.equal(await page.getByText('Alte Abschaltregel').count(),0);
           assert.equal(await page.getByRole('button',{name:'Zone beenden',exact:true}).count(),0);
         }else{
           await page.getByRole('button',{name:'Zone beenden',exact:true}).click();
@@ -147,30 +176,38 @@ async function main() {
             await page.getByRole('button',{name:'Zurück zur Zone'}).click();
           }else await page.getByRole('button',{name:'Abbrechen'}).click();
         }
-        await page.getByText(`Leuchte ${i+1}`,{exact:true}).click();
+        await page.getByRole("heading",{name:`Leuchte ${i+1}`,exact:true}).waitFor();
         if(i===12){
-          await page.getByText(/Keine Freigabe oder passende Funktion/).waitFor();
-          assert.equal(await page.getByRole('button',{name:'Einschalten prüfen'}).count(),0);
+          await page.getByText(/Nur lesen/).waitFor();
+          assert.equal(await page.getByRole('button',{name:'Einschalten'}).count(),0);
         }else{
-          await page.getByRole('button',{name:'Einschalten prüfen'}).click();
-          if(i===0){
-            await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
-            await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
-          }else if(i===1){
-            await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+          await page.getByRole('button',{name:'Einschalten'}).click();
+          if(i===1){
             await page.getByText(/Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt/).waitFor();
             assert.equal(await page.getByText(/Zustand im Auftragskontext bestätigt/).count(),0);
+          }else if(i===10){
+            await page.getByText(/Abgelehnt oder veraltet/).waitFor();
+          }else if(i===11){
+            await page.getByText(/Wirkung nicht bestätigt/).waitFor();
           }else{
-            await page.getByRole('button',{name:'Abbrechen'}).click();
-            await page.getByRole('button',{name:'Einschalten prüfen'}).waitFor();
+            await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
           }
+          assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
+          const slider=page.getByRole('slider',{name:'Helligkeit'});
+          if(i===2){
+            await slider.fill('60');
+            await page.getByText(/Zustand im Auftragskontext bestätigt.*|Auftrag angenommen.*Soll 60/).waitFor();
+            await page.getByText('60 %',{exact:true}).waitFor();
+            assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
+          }else assert.equal(await slider.count(),0);
         }
         assert.equal(page.url(),url);
         await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
       }
       const log=await page.evaluate(()=>window.fixture.log);
       assert.equal(new Set(log.filter(row=>row[0]==='inspect').map(row=>row[1])).size,13);
-      assert.equal(log.filter(row=>row[0]==='confirm').length,3);
+      assert.equal(log.filter(row=>row[0]==='confirm').length,14);
+      assert.equal(log.filter(row=>row[0]==='parameter'&&row[2]==='light.fixture_2').length,1);
       assert.equal(new Set(log.filter(row=>row[0]==='end_preview').map(row=>row[1])).size,12);
       await page.getByRole('button',{name:/^Testzone 2 ·/}).click();
       await page.getByRole('button',{name:'Zone beenden',exact:true}).click();
@@ -185,7 +222,7 @@ async function main() {
       });
       await page.getByText(/Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt/).waitFor();
       assert.equal(await page.getByText(/Skriptaufruf übergeben/).count(),0);
-      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),4);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),15);
       await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
       await page.getByRole('button',{name:/^Testzone 1 ·/}).click();
       await page.getByText('Test-Nachlauf',{exact:true}).click();
@@ -205,7 +242,7 @@ async function main() {
       await percentControl.getByRole('spinbutton').fill('55');
       await percentControl.getByRole('button',{name:'Ausleuchtungsziel prüfen'}).click();
       await percentControl.getByText(/40 % → 55 %. Die bestehende Lichtregel kann sofort neu auswerten/).waitFor();
-      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),5);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),16);
       await percentControl.getByRole('button',{name:'Wert speichern'}).click();
       await percentControl.getByText(/55 %. Helferwert aus Home Assistant bestätigt/).waitFor();
       assert.equal(await page.getByRole('button',{name:'Pausieren',exact:true}).count(),0);
@@ -234,6 +271,7 @@ async function main() {
       await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
       await page.waitForFunction(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length===2);
       await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+      await page.getByText('Einrichtung und Freigaben',{exact:true}).click();
       await page.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).click();
       await page.getByRole('checkbox',{name:'Testzone 1',exact:true}).check();
       await page.getByRole('checkbox',{name:'Testzone 2',exact:true}).check();
@@ -247,7 +285,7 @@ async function main() {
       assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),previousDeviceActions);
       assert.equal(page.url(),url);
       await page.close();
-      console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
+      console.log(`${isWebKit?'WebKit':'Chromium'} / ${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
     }
   } finally { await browser.close(); }
 }

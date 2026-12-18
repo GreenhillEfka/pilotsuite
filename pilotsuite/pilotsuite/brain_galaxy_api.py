@@ -47,7 +47,7 @@ def numeric_history(rows, entity, unit, start, end):
     return [[timestamp,value] for timestamp,value in sorted(result.items())]
 
 
-def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
+def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets, service_key,
                           read_playback_binding=None, trace_reader=None):
     async def page(_request):
         page_html = (web_dir / 'brain-galaxy.html').read_text(encoding='utf-8')
@@ -88,7 +88,6 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
         return entity,unit
 
     async def sensor_history(request):
-        from .app import SERVICE_KEY
         from .ha.client import HomeAssistantError
         query=request.query
         if (request.headers.get('X-PilotSuite-Brain')!='1'
@@ -106,7 +105,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
                     if not binding:return result('unavailable')
                     entity,unit=binding
                     end=datetime.now(UTC).timestamp();start=end-86400
-                    history=await request.app[SERVICE_KEY].client.history([entity],start,end)
+                    history=await request.app[service_key].client.history([entity],start,end)
                     status,data=await read_inventory(request)
                     if status!='current' or history_binding(data,query['zone'],query['member'])!=binding:
                         return result('unavailable')
@@ -123,14 +122,13 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
                     or entity.get('live_output') is True)}
 
     async def live_signals(request):
-        from .app import SERVICE_KEY
         query = request.query
         if (len(query) != len(set(query)) or set(query) not in ({'zone'}, {'zone', 'seen'})
                 or not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in query.values())):
             raise web.HTTPBadRequest(headers=NO_STORE)
         if gate.locked():
             raise web.HTTPTooManyRequests(headers=NO_STORE)
-        service = request.app[SERVICE_KEY]
+        service = request.app[service_key]
         ready = lambda: service._presence_inputs_fresh(datetime.now(UTC).timestamp())
         result = lambda status, **extra: web.json_response({'status':status, **extra}, headers=NO_STORE)
         async with gate:
@@ -200,7 +198,6 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
         return web.json_response(project_decision_graph(scope, rows, theme='presence'), headers=NO_STORE)
 
     async def reviewed_playback(request):
-        from .app import SERVICE_KEY
         from .core.brain_reviewed_playback import available_playbacks, playback
         query = request.query
         if (len(query) != len(set(query)) or set(query) not in ({'zone'}, {'zone', 'selection'})
@@ -217,7 +214,7 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
                 binding = await read_playback_binding(request, query['zone'])
                 if binding is None:
                     return response('binding_unverified')
-                archive = request.app[SERVICE_KEY].context
+                archive = request.app[service_key].context
                 admitted = await available_playbacks(archive, binding)
                 key = query.get('selection')
                 if key is None:

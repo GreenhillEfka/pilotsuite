@@ -44,6 +44,27 @@ async function main() {
         const loaded = page.waitForResponse(r => r.url() === base+'api/v1/brain/galaxy');
         loaded.catch(() => {}); // On RED the missing entry may close the page first.
         await heading('Logikvisualisierung').waitFor();
+        const sidebar = page.locator('#ps-sidebar');
+        const toggle = page.locator('.ps-menu-toggle');
+        if (screen === 'mobile') {
+          assert.equal(await sidebar.isVisible(),false);
+          await toggle.tap();
+          await sidebar.waitFor();
+          await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).focus();
+          await page.keyboard.press('Escape');
+          assert.equal(await sidebar.isVisible(),false);
+          assert.equal(await toggle.evaluate(node => node === document.activeElement),true);
+          await toggle.tap();
+        } else {
+          assert.equal(await sidebar.isVisible(),true);
+          await sidebar.getByRole('button',{name:'Menü schließen'}).click();
+          assert.equal(await sidebar.isVisible(),false);
+          await toggle.click();
+        }
+        assert.equal(await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).getAttribute('aria-current'),'page');
+        for (const [label, href] of [['Automationen & Szenen','#ps-documentation'],['Styx','chat'],['Einstellungen','#ps-config'],['Diagnose','maintenance']]) {
+          assert.equal(await sidebar.getByRole('link',{name:label,exact:true}).getAttribute('href'),href);
+        }
         assert.equal(await link('3D-Brain öffnen').count(),1);
         await link('3D-Brain öffnen').press('Enter');
         await heading('Logikvisualisierung').waitFor();
@@ -56,21 +77,79 @@ async function main() {
           assert.ok(!raw.includes(hidden),`Unadmitted identity ${hidden}`);
         }
         const map = page.locator('#brain-map-regions');
+        const outline = page.locator('#brain-view .brain-cortex');
+        await outline.first().waitFor();
+        assert.equal(await outline.count(),2,'two projected hemispheres');
+        assert.equal(await page.locator('#brain-view .brain-lobe-boundary').count(),2);
+        assert.equal(await page.locator('#brain-view .brain-fold').count(),12);
+        const geometry = () => outline.evaluateAll(paths => paths.map(path => path.getAttribute('d')).join(''));
+        const initial = await geometry();
+        assert.match(initial,/Q.+Z/,'closed smoothed contour');
+        const touch = await map.locator('button:not([hidden])').first().boundingBox();
+        assert.ok(touch.width >= 44 && touch.height >= 44);
+        await page.locator('#brain-view [data-camera="ArrowRight"]').click();
+        assert.notEqual(await geometry(),initial,'rotate changes projected brain geometry');
+        await page.locator('#brain-view [data-camera="reset"]').click();
+        assert.equal(await geometry(),initial,'reset restores geometry and stable placement');
+        const region = name => page.locator('#brain-zones').getByRole('link',{name,exact:true});
         const activate = locator => screen === 'mobile' ? locator.tap() : locator.press('Enter');
         assert.equal(zones.filter(zone => zone.coverage.status !== 'anchor_only').length,13);
         const anchorOnly = zones.filter(zone => zone.coverage.status === 'anchor_only');
         assert.equal(anchorOnly.length,2);
         for (const zone of anchorOnly) {
           assert.deepEqual(zone.native_assignments, []);
-          await activate(map.getByRole('button',{name:`Region ${zone.name}`,exact:true}));
+          await region(zone.name).click();
           await text('Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.').waitFor();
           await page.goBack();
         }
-        assert.equal(await map.getByRole('button').count(),15, 'all admitted anchors are reachable without paging');
+        assert.equal(await map.locator('button').count(),15, 'all anchors get a 3D placement');
+        assert.equal(await page.locator('#brain-zones a').count(),15,'supporting list preserves access to occluded zones');
         assert.equal(await page.locator('.brain-structure').count(),0, 'overview does not draw connections between zones');
-        assert.equal(await page.locator('.brain-objects text').textContent(),'P');
+        const liveZone = zones.find(zone => zone.name === 'Laborzone 13');
+        const liveSensor = liveZone.devices.flatMap(device => device.entities).find(entity => entity.entity_id.startsWith('sensor.'));
+        let fixtureLiveRequests = 0;
+        let releaseFailure, releaseTrace;
+        const showTrace = new Promise(resolve => { releaseTrace = resolve; });
+        const selection = 'a'.repeat(64);
+        const traceUrl = url => url.pathname.endsWith('/api/v1/brain/reviewed-playback') &&
+          url.searchParams.get('selection') === selection;
+        await page.route(traceUrl, route => route.fulfill({json:{status:'current', graph:{
+          mode:'recording', schema:'pilotsuite-decision-graph/1', events:[
+            {kind:'neuron', description:'Fixture sensor'}, {kind:'synapse', description:'Fixture rule'}],
+          edges:[{kind:'trace_attested_branch',from:'neuron',to:'synapse'}],
+        }}}));
+        const showFailure = new Promise(resolve => { releaseFailure = resolve; });
+        const liveUrl = url => url.pathname.endsWith('/api/v1/brain/live-signals') &&
+          url.searchParams.get('zone') === liveZone.key;
+        await page.route(liveUrl, async route => {
+          fixtureLiveRequests++;
+          if (fixtureLiveRequests === 1) return route.fulfill({json:{status:'pulse', key:liveSensor.key}});
+          if (fixtureLiveRequests === 2) {
+            await showTrace;
+            return route.fulfill({json:{status:'trace_recorded',selection}});
+          }
+          await showFailure;
+          return route.fulfill({status:500, json:{error:'fixture_no_backend'}});
+        });
         await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
         await heading('Laborzone 13').waitFor();
+        await text('Blauer Sensorimpuls beobachtet. Kein Regelablauf belegt.').waitFor();
+        const liveStatus = page.locator('#brain-live-status');
+        const viewport = page.viewportSize();
+        const liveBox = await liveStatus.boundingBox();
+        assert.ok(liveBox.y < viewport.height, 'live status precedes the camera');
+        assert.equal(await page.locator('#brain-live-route').isVisible(), false, 'pulse alone is not a causal path');
+        assert.equal(await page.getByRole('button',{name:'Beispiel starten'}).isVisible(),false);
+        releaseTrace();
+        const liveEdge = page.locator('#brain-live-route .brain-edge');
+        await page.locator('#brain-live-route').waitFor();
+        assert.equal(await liveEdge.count(),1);
+        assert.match(await liveEdge.getAttribute('d'),/^M.+L.+M.+L.+L/,'live receipt draws the directional synapse');
+        assert.ok(await liveEdge.evaluate(node => parseFloat(getComputedStyle(node).strokeWidth) >= 5));
+        releaseFailure();
+        await text('Live-Verbindung nicht verfügbar. Ob es Aktivität gab, ist unbekannt.').waitFor();
+        await page.unroute(liveUrl);
+        await page.unroute(traceUrl);
         assert.equal(await page.locator('#brain-map-scope').evaluate(e => document.activeElement === e),true);
         await activate(map.getByRole('button',{name:'Entität Laborsensor 13',exact:true}));
         await heading('Laborsensor 13').waitFor();
@@ -249,7 +328,9 @@ async function main() {
         await heading('Laborhelligkeit').waitFor();
         assert.equal(page.url(), bookmark);
         assert.equal(reads.length,5);
-        const replay = page.getByRole('region',{name:'Entscheidungsgraph · Simulation'});
+        const replay = page.locator('#brain-demo');
+        assert.equal(await replay.getByRole('button',{name:'Beispiel starten'}).isVisible(),false);
+        await replay.locator('summary').click();
         await replay.getByText('Laborbeispiel zur Präsenz. Keine Aufzeichnung aus deinem Haus und kein Live-Zustand.').waitFor();
         const response = page.waitForResponse(r => r.url() === base+'api/v1/brain/decision-demo');
         await activate(replay.getByRole('button',{name:'Beispiel starten'}));
@@ -298,6 +379,49 @@ async function main() {
         const denied = await page.request.get(base+'api/v1/brain/galaxy?entity_id=sensor.foreign_private');
         assert.equal(denied.status(),400);
         assert.deepEqual(await denied.json(),{source_status:'invalid_selection',zones:[]});
+        await page.getByRole('link',{name:'Zur Übersicht',exact:true}).click();
+        await page.waitForURL(base+'#ps-cockpit');
+        await page.locator('#ps-view-title').waitFor();
+        assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.outerHTML.slice(0,200)),'ps-view-title');
+        if(screen === 'mobile') {
+          assert.equal(await sidebar.isVisible(),false);
+          await toggle.tap();
+        }
+        await sidebar.getByRole('link',{name:'Einstellungen',exact:true}).click();
+        await heading('Einstellungen').waitFor();
+        const settings = page.getByRole('region',{name:'Einstellungen in PilotSuite'});
+        assert.equal(await settings.getByRole('link',{name:'Styx-Einstellungen'}).getAttribute('href'),'chat#styx-settings');
+        assert.equal(await settings.getByRole('link',{name:'Diagnose und Sicherungen'}).getAttribute('href'),'maintenance');
+        if(screen === 'mobile') assert.equal(await sidebar.isVisible(),false);
+        await page.goBack();
+        await heading('Habituszonen').waitFor();
+
+        await page.goto(base+'brain');
+        await page.locator('#brain-view .brain-cortex').first().waitFor();
+        await text('Ebene 1 · Zonen im 3D-Brain').waitFor();
+        const spatial = map.locator('button:not([hidden])').first();
+        const chosenKey = await spatial.getAttribute('data-brain-key');
+        if (screen === 'mobile') {
+          const cdp = await page.context().newCDPSession(page);
+          await spatial.scrollIntoViewIfNeeded();
+          const hit = await spatial.boundingBox();
+          const stage = await page.locator('#brain-view .brain-figure').boundingBox();
+          const x = hit.x+hit.width/2, y = hit.y+hit.height/2, dir = x < stage.x+stage.width/2 ? 1 : -1;
+          const touches = delta => [{id:1,x,y},{id:2,x:x+dir*delta,y}];
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:touches(34)});
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:touches(70)});
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+          await cdp.detach();
+        } else {
+          await spatial.press('+');
+        }
+        await page.waitForURL(base+'brain#habitus/'+chosenKey);
+        await text('Ebene 2 · Geräte, Sensoren und Regeln der Zone').waitFor();
+        await page.locator('#brain-view [data-camera="-"]').click();
+        await page.waitForURL(base+'brain#habitus');
+        await text('Ebene 1 · Zonen im 3D-Brain').waitFor();
+        await page.evaluate(() => window.scrollTo(0,0));
+
         console.log(`${mode} ${screen}: PASS, ${reads.length} reads, no writes`);
       } finally {await page.close();}
     }

@@ -2,6 +2,7 @@
 class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
   set hass(hass){
+    if(this.ha?.user?.id!==hass.user?.id)this.zoneMenuRows=null;
     this.ha=hass;this.start();
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
@@ -17,9 +18,10 @@ class PilotSuiteAction extends HTMLElement {
   }
   watch(connection){
     if(connection===this.connection)return;
-    this.unwatch();this.connection=connection;this.key=null;
+    this.unwatch();this.connection=connection;this.key=null;this.zoneMenuRows=null;
     this.lost=()=>{
       if(this.connection!==connection)return;
+      this.zoneMenuRows=null;
       if(this.endInFlight)this.endOutcomeUnknown=true;
       this.endInFlight=false;
       this.stopDialog();this.seq++;this.offline=true;
@@ -65,9 +67,16 @@ class PilotSuiteAction extends HTMLElement {
       const data=await this.call('workspace',anchor?{anchor}:{});
       if(seq!==this.seq||this.offline)return;
       if(!anchor){
+        this.zoneMenuRows=data.zones;
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
-        if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
         for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
+        if(this.ha.user?.is_admin&&data.zones.length){
+          const setup=document.createElement('details'), label=document.createElement('summary'), review=document.createElement('button');
+          setup.className='zone-menu';label.textContent='Einrichtung und Freigaben';review.type='button';
+          review.textContent='Licht und Steckdosen: Freigaben prüfen';
+          review.onclick=()=>{if(review.isConnected&&!this.offline)this.showGrantReview(data.zones);};
+          setup.append(label,review);this.shadowRoot.append(setup);
+        }
         return;
       }
       const room=(data.subrooms??[]).find(row=>row.path===this.room);
@@ -76,19 +85,23 @@ class PilotSuiteAction extends HTMLElement {
       const inRoom=row=>!allowed||allowed.has(row.entity);
       const notice=this.endOutcomeUnknown?' Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt.':'';
       const button=this.draw(room?.name||data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
-        'Gerät wählen und Aktion direkt hier prüfen.')+notice);
+        'Messwerte und Geräte dieser Zone.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.room=null;this.showWorkspace()});
       if(room)button('Zur ganzen Zone',()=>{this.room=null;this.showWorkspace()});
       else for(const child of data.subrooms??[])button(child.name,()=>{this.room=child.path;this.showWorkspace()});
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
+      const readingIcon={temperature:'🌡',humidity:'💧',illuminance:'☀',coverage:'◐'};
       const readings=(room?[]:data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
-        const values=document.createElement('dl');values.setAttribute('aria-label',
+        const values=document.createElement('dl');values.className='metric-grid';values.setAttribute('aria-label',
           data.readings_origin==='existing_zone_summary'?'Zusammengefasste Zonenwerte':'Zonenwerte');
         for(const row of readings){
-          const label=document.createElement('dt'),value=document.createElement('dd');
-          label.textContent=readouts[row.kind];value.textContent=`${new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)} ${row.unit}`;
-          value.title=row.name;values.append(label,value);
+          const card=document.createElement('div'), label=document.createElement('dt'),value=document.createElement('dd'),
+            icon=document.createElement('span'),caption=document.createElement('span');
+          icon.textContent=readingIcon[row.kind];icon.setAttribute('aria-hidden','true');
+          caption.textContent=readouts[row.kind];label.append(icon,caption);
+          value.textContent=`${new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)} ${row.unit}`;
+          value.title=row.name;card.append(label,value);values.append(card);
         }
         this.shadowRoot.append(values);
       }
@@ -136,9 +149,10 @@ class PilotSuiteAction extends HTMLElement {
         });
       };
       const shown=new Set();
+      let lightSetup;
       if(data.lighting_preferences&&!room){
-        const panel=document.createElement('section'), heading=document.createElement('h2');
-        heading.textContent='Lichtsteuerung';panel.append(heading);this.shadowRoot.append(panel);
+        const panel=document.createElement('details'), heading=document.createElement('summary');
+        panel.className='zone-menu';heading.textContent='Lichtautomatik einstellen';panel.append(heading);lightSetup=panel;
         for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
           const row=data.lighting_preferences[role];
           if(row?.entity?.startsWith('input_boolean.')&&['on','off'].includes(row.state)&&!shown.has(row.entity)){
@@ -154,13 +168,35 @@ class PilotSuiteAction extends HTMLElement {
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
       }
       const groups=[['Licht',row=>row.entity.startsWith('light.')],['Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
+      let inlineBudget=8;
       for(const [caption,include] of groups){
         const rows=data.members.filter(row=>inRoom(row)&&!shown.has(row.entity)&&include(row));
         if(!rows.length)continue;
         const section=document.createElement('section'), heading=document.createElement('h2');
         heading.textContent=caption;section.append(heading);this.shadowRoot.append(section);
-        for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name)}
+        if(caption==='Weitere Bedienung'){
+          for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name);}
+          continue;
+        }
+        for(const row of rows)shown.add(row.entity);
+        const queue=rows.slice();
+        const more=document.createElement('button');
+        const mount=(count)=>{
+          if(seq!==this.seq||this.offline||!section.isConnected)return 0;
+          const batch=queue.splice(0,count);
+          for(const row of batch){
+            const control=document.createElement('ps-zone-action');
+            control.embedded={anchor,entity:row.entity,inline:true};
+            control.hass=this.ha;section.insertBefore(control,more);
+          }
+          more.hidden=queue.length===0;
+          more.textContent=`Weitere Geräte anzeigen (${queue.length})`;
+          return batch.length;
+        };
+        more.type='button';more.onclick=()=>mount(8);section.append(more);
+        inlineBudget-=mount(caption==='Licht'?Math.min(6,inlineBudget):inlineBudget);
       }
+      if(lightSetup)this.shadowRoot.append(lightSetup);
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
   }
   mountScene(anchor,row,seq){
@@ -300,7 +336,7 @@ class PilotSuiteAction extends HTMLElement {
         const rows=document.createElement('ul');
         for(const row of data.rows){
           const line=document.createElement('li');
-          line.textContent=row.zone+' · '+row.name+' ('+row.entity+') · '+(row.action==='turn_on'?'Ein':'Aus')+
+          line.textContent=row.zone+' · '+row.name+' ('+row.entity+') · '+(row.action==='turn_on'?'Ein':row.action==='set_brightness'?'Helligkeit einstellen':'Aus')+
             (row.existing?' · schon freigegeben':' · neu');
           rows.append(line);
         }
@@ -332,10 +368,8 @@ class PilotSuiteAction extends HTMLElement {
         slot.append(button);return;
       }
       const reason=document.createElement('p');
-      const candidates=data.review_candidates||[];
       reason.textContent=data.name?'Zone beenden: Keine Ausführungsfreigabe.':
         data.dashboard_candidate?.name?'Zone beenden: '+data.dashboard_candidate.name+' im Habitus-Dashboard gefunden. Die PilotSuite-Abschaltrolle fehlt.':
-        candidates.length?'Zone beenden: Zuordnung prüfen. '+candidates.map(r=>r.name).join(', '):
         'Zone beenden: Kein bestätigtes Skript.';
       slot.append(reason);
       const b=data.grant_binding;
@@ -413,6 +447,33 @@ class PilotSuiteAction extends HTMLElement {
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
+    add('style',`.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.6rem;margin:1.15rem 0}.metric-grid>div{border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);border-radius:.9rem;padding:.65rem .8rem}.metric-grid dt{display:flex;align-items:center;gap:.45rem;font-size:.86rem}.metric-grid dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums}.dim-level{display:block;max-width:20rem;margin:1rem 0}.dim-level input{display:block;width:100%;height:44px;accent-color:var(--primary-color,#006c61);margin:0}.dim-level input:focus-visible{outline:3px solid #e6a439}.zone-menu{margin:.5rem 0 1rem}.zone-menu>summary{cursor:pointer;min-height:44px;display:list-item;padding:.5rem .3rem;font-weight:650}.zone-menu nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr));gap:.3rem}.zone-menu nav button{margin:0;min-height:44px;padding:.45rem .65rem;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#809a99);box-shadow:none}`);
+    if(!this.embedded&&!this.dialog){
+      const apps=Object.values(this.ha?.panels??{}).filter(panel=>panel?.component_name==='app'&&
+        typeof panel.config?.addon==='string'&&/^[a-z0-9]+_pilotsuite$/.test(panel.config.addon)&&panel.url_path===panel.config.addon);
+      if(apps.length===1){
+        const back=add('a','← Zurück zu PilotSuite');
+        back.href='/'+apps[0].url_path;back.rel='noreferrer';
+        back.style.cssText='display:flex;align-items:center;min-height:44px;margin-block-end:6px;color:var(--primary-text-color,#153135);font-weight:650;text-underline-offset:3px';
+      }
+      if(this.workspace&&this.anchor&&this.zoneMenuRows?.length&&!this.offline){
+        const menu=add('details','');menu.className='zone-menu';
+        const opener=document.createElement('summary');opener.textContent='Habitus-Zonen wechseln';
+        const nav=document.createElement('nav');nav.setAttribute('aria-label','Andere Habitus-Zone öffnen');
+        menu.append(opener,nav);
+        for(const row of this.zoneMenuRows){
+          if(row.anchor===this.anchor)continue;
+          const item=document.createElement('button');item.type='button';item.textContent=row.name;
+          item.onclick=()=>{if(item.isConnected&&!this.offline){this.anchor=row.anchor;this.room=null;this.showWorkspace();}};
+          nav.append(item);
+        }
+      }
+    }
+    if(this.embedded?.inline){
+      add('style',':host{padding:.65rem .8rem;margin:.5rem 0;border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem;background:var(--card-background-color,#fff)}h2{font-size:1rem;margin:0}p{margin:.25rem 0}button{min-height:44px;margin:6px 6px 0 0;padding:8px 14px}');
+      add('h2',title); add('p',text).setAttribute('role','status');
+      return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn();}};
+    }
     add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':this.workspace?'PILOTSUITE  /  HABITUS-ZONEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
   }
@@ -440,11 +501,31 @@ class PilotSuiteAction extends HTMLElement {
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
         matched?(changedHelper?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
-      const btn=this.draw(d.name,`${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
-      if(!receipt)for(const [action,label] of [['turn_on','Einschalten prüfen'],['turn_off','Ausschalten prüfen']]){
-        if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
+      const btn=this.draw(d.name,this.embedded?.inline?
+        `${state}.${!actions.length&&!d.parameter?' Nur lesen.':''} ${msg}`:
+        `${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      const everyday=/^(light|switch)\./.test(d.entity);
+      if(!receipt||everyday&&matched)for(const [action,label] of [['turn_on','Einschalten'],['turn_off','Ausschalten']]){
+        if(actions.includes(action)){
+          const ordinary=/^(light|switch)\./.test(d.entity);
+          btn(label+(ordinary?'':' prüfen'),()=>this[ordinary?'ordinary':'preview']({...d,action}));
+        }
       }
-      if(d.parameter&&!receipt){
+      if(d.parameter==='set_brightness'&&(!receipt||matched)){
+        const [min,max,step]=d.bounds;
+        const label=document.createElement('label'), output=document.createElement('span'), input=document.createElement('input');
+        label.className='dim-level';label.textContent='Helligkeit · ';
+        Object.assign(input,{type:'range',min,max,step,value:Math.round(level*100/255)});
+        input.setAttribute('aria-label','Helligkeit');
+        const show=()=>{output.textContent=`${input.valueAsNumber} %`;};
+        show();input.addEventListener('input',show);
+        input.addEventListener('change',()=>{
+          if(!input.isConnected||input.disabled||seq!==this.seq||this.offline||!input.checkValidity()||
+             input.valueAsNumber===Math.round(level*100/255))return;
+          input.disabled=true;this.ordinary({...d,action:'set_brightness',amount:input.valueAsNumber});
+        });
+        label.append(output,input);this.shadowRoot.append(label);
+      }else if(d.parameter&&!receipt){
         const minutes=d.parameter==='set_minutes',lux=d.parameter==='set_lux',percent=d.parameter==='set_percent',unit=helperUnits[d.parameter]||'%';
         const [min,max,step]=d.bounds;
         const label=document.createElement('label'),input=document.createElement('input');
@@ -453,8 +534,8 @@ class PilotSuiteAction extends HTMLElement {
         Object.assign(input,{type:'number',min,max,step,required:true,value:minutes||lux||percent?Number(d.value):Math.round(level*100/255)});
         input.style.cssText='font:inherit;width:6em;padding:12px;border-radius:8px;display:block;margin-top:8px';
         label.append(input);this.shadowRoot.append(label);
-        const preview=amount=>this.preview({...d,action:d.parameter,amount,undo:false});
-        btn(minutes?'Minutenbasis prüfen':lux?'Lux-Grenze prüfen':percent?'Ausleuchtungsziel prüfen':'Helligkeit prüfen',()=>{
+        const preview=amount=>this[d.parameter==='set_brightness'?'ordinary':'preview']({...d,action:d.parameter,amount,undo:false});
+        btn(minutes?'Minutenbasis prüfen':lux?'Lux-Grenze prüfen':percent?'Ausleuchtungsziel prüfen':'Helligkeit einstellen',()=>{
           if(input.reportValidity())preview(input.valueAsNumber);
           else label.nextElementSibling.disabled=false;
         });
@@ -483,6 +564,22 @@ class PilotSuiteAction extends HTMLElement {
       }catch{if(send===this.seq)this.failure('Freigabe abgelehnt oder nicht bestätigt.')}
     });
     button('Abbrechen',()=>this.read());
+  }
+  async ordinary(d){
+    const seq=++this.seq,scope=this.scope,{action,revision,reported}=d;
+    if(this.offline||!['turn_on','turn_off','set_brightness'].includes(action)
+        || !/^(light|switch)\./.test(scope.entity)|| (action==='set_brightness'&&!scope.entity.startsWith('light.')))return;
+    this.draw(d.name,'Befehl wird geprüft …');
+    try{
+      const dim=action==='set_brightness';
+      const {proof}=await this.call(dim?'parameter':'preview',{...scope,action,revision,reported,
+        ...(dim?{amount:d.amount,undo:false}:{})});
+      if(seq!==this.seq||this.offline||scope!==this.scope)return;
+      const receipt=await this.call('confirm',{proof});
+      if(seq===this.seq)await this.read(receipt,d);
+    }catch(err){
+      if(seq===this.seq)this.failure(err.code==='refused'?'Abgelehnt oder veraltet.':'Auftragsstatus unklar.');
+    }
   }
   async preview(d){
     const seq=++this.seq;const {action,revision,reported}=d;

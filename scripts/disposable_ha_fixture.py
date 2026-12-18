@@ -62,11 +62,19 @@ async def check_threshold(hass, events):
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
-        native_test = sys.argv[1:] == ['--native-zones']
+        browser_test = sys.argv[1:] == ['--native-browser']
+        native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
             src=Path(__file__).resolve().parents[1]/'custom_components'/component
             shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        if browser_test:
+            # Network interface discovery is blocked in some isolated CI sandboxes.
+            # The frontend acceptance needs only the configured loopback server.
+            from homeassistant.components.network import network
+            async def no_external_adapters():
+                return []
+            network.async_load_adapters=no_external_adapters
         hass=HomeAssistant(temp)
         # Match Core bootstrap: initialize loader caches after config_dir is set.
         loader.async_setup(hass)
@@ -83,6 +91,8 @@ async def main():
         history_test = sys.argv[1:] == ['--brain-recorder']
         if history_test:
             config.update(recorder={'commit_interval':0}, history={})
+        if browser_test:
+            config['frontend']={}
         if native_test:
             config[component]={'native_zones':True}
             config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
@@ -110,6 +120,19 @@ async def main():
             else:
                 user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
                 refresh=await hass.auth.async_create_refresh_token(user)
+            browser=None
+            if browser_test:
+                from secrets import token_urlsafe
+                provider=next(p for p in hass.auth.auth_providers if p.type=='homeassistant')
+                username='isolated-webkit'
+                password=token_urlsafe(24)
+                await provider.async_add_auth(username,password)
+                credential=await provider.async_get_or_create_credentials({'username':username})
+                await hass.auth.async_link_user(user,credential)
+                # The disposable lab does not test onboarding, only native credential login.
+                if (onboarding:=hass.data.get('onboarding')) is not None:
+                    onboarding.onboarded=True
+                browser={'username':username,'password':password}
             token=hass.auth.async_create_access_token(refresh)
             events=[]
             @callback
@@ -135,6 +158,14 @@ async def main():
                 assert lux.entity_id=='sensor.protocol_native_lux'
                 hass.states.async_set(lux.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
+            if browser_test:
+                # The ephemeral loopback port is deliberate; avoid the unrelated
+                # native HTTP migration confirmation overlay in this UI fixture.
+                from homeassistant.components.http.config import async_get_and_load_store
+                http_store=await async_get_and_load_store(hass)
+                if http_store.pending is not None:
+                    await http_store.async_promote_pending()
+
             if native_test:
                 assert component in hass.config.components and component in hass.data,'native companion failed to load'
             await check_threshold(hass,events)
@@ -179,6 +210,20 @@ async def main():
                         registry.async_update_entity(end_script,area_id=native_area.id,labels={tag,grant_tag,end_tag})
                         native_end={'anchor':anchor.entity_id,'script':end_script,'user':user.id}
             await hass.async_block_till_done()
+            native_light_calls=[]
+            if browser_test:
+                from custom_components.pilotsuite_single_action.native import current
+                anchor, light=native[0]['anchor'],native[0]['light']
+                async def inert_light_on(call):
+                    assert dict(call.data)=={'entity_id':light},'Unexpected non-fixture command'
+                    native_light_calls.append(call.context.id)
+                    hass.states.async_set(light,'on',{'supported_features':0},context=call.context)
+                # Replace only the isolated Core service; no real light entities are loaded.
+                hass.services.async_remove('light','turn_on')
+                hass.services.async_register('light','turn_on',inert_light_on)
+                binding,_=current(hass,anchor,light)
+                decisions=hass.data[component]
+                await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,binding,'turn_on'))
             received=[]
             if trace_test:
                 @callback
@@ -197,12 +242,18 @@ async def main():
                     await hass.async_block_till_done()
                     await get_instance(hass).async_block_till_done()
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
-                   'threshold_readback':True,'native':native,'native_lux':native_lux,'native_end':native_end,
+                   'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
                    **({'temperature':temperature.entity_id} if history_test else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if browser_test and data=={'operation':'native_light_audit'}:
+                    await hass.async_block_till_done()
+                    dummy=hass.states.get(native[0]['light'])
+                    reply({'native_light_calls':len(native_light_calls),'matching_readback':
+                           len(native_light_calls)==1 and dummy.state=='on' and dummy.context.id==native_light_calls[0]})
+                    continue
                 if native_test and data=={'operation':'native_lux_audit'}:
                     await hass.async_block_till_done()
                     reply({'native_crossing':events.count('native-crossing')});continue

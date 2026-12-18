@@ -6,6 +6,19 @@ ENTITY=re.compile(r'(sensor|binary_sensor|climate|light|switch|scene|script|vacu
 HELPER_REF=re.compile(r'(input_number|input_boolean)\.[a-z0-9_]{1,128}')
 
 
+async def structured_dashboard(dashboard, user):
+    """Read parsed Lovelace configuration; async_json returns a wire fragment."""
+    def readable():
+        options=getattr(dashboard,'config',None) or {}
+        return user is not None and (not options.get('require_admin') or user.is_admin)
+    if not dashboard or not readable():return None
+    try:
+        config=await dashboard.async_load(False)
+    except Exception:
+        return None
+    return config if type(config) is dict and readable() else None
+
+
 def _walk(root):
     stack=[('',root,0)]
     visited=0

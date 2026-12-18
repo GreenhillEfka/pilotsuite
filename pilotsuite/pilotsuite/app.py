@@ -171,7 +171,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     if resolved.canonical_build:
         from .brain_galaxy_api import register_brain_galaxy
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
-                              shared_assets=True, read_playback_binding=_brain_playback_binding,
+                              shared_assets=True, service_key=SERVICE_KEY, read_playback_binding=_brain_playback_binding,
                               trace_reader=brain_trace_reader)
         from .native_adoption import register_native_adoption
         register_native_adoption(app, service, _live_habitus_inventory, _saved_habitus_profiles)

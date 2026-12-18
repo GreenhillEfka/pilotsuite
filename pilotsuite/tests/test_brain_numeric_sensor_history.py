@@ -53,7 +53,7 @@ class BrainHistoryRouteTests(unittest.IsolatedAsyncioTestCase):
                                        'attributes':{'unit_of_measurement':units[entity]}}]}}
         app=Application()
         app[SERVICE_KEY]=SimpleNamespace(client=SimpleNamespace(history=history))
-        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True)
+        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True, service_key=SERVICE_KEY)
         async with TestClient(TestServer(app)) as client:
             headers={'X-PilotSuite-Brain':'1'}
             for i,(zone,member,entity,_kind,unit) in enumerate(fixtures):
@@ -84,7 +84,7 @@ class BrainHistoryRouteTests(unittest.IsolatedAsyncioTestCase):
                 'attributes':{'unit_of_measurement':'°C'}}]}}
         app=Application()
         app[SERVICE_KEY]=SimpleNamespace(client=SimpleNamespace(history=history))
-        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True)
+        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True, service_key=SERVICE_KEY)
         url=f'/api/v1/brain/sensor-history?zone={zone}&member='
         async with TestClient(TestServer(app)) as client:
             response=await client.get(url+member)
