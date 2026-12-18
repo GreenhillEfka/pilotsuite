@@ -851,6 +851,13 @@ async def register(hass,source):
                 record=reversals.get((user.id,binding))
                 if record and record[0] is state:reply['undo']=record[1]
         if user.is_admin:reply['registry_id']=binding.registry_id
+        if (user.is_admin and not reply.get('parameter') and kind in (MINUTES,LUX,PERCENT)
+                and user.permissions.check_entity(state.entity_id,POLICY_CONTROL)
+                and hass.services.has_service('input_number','set_value')):
+            owner=linked_rule(hass,user,binding)
+            rule_state=hass.states.get(owner) if owner else None
+            if rule_state:
+                reply['review_parameter']={'action':kind,'rule':rule_state.name}
         connection.send_result(msg['id'],reply)
 
     @ws.websocket_command({'type':DOMAIN+'/preview',**schema,vol.Required('revision'):str,vol.Required('reported'):str,vol.Required('action'):str})

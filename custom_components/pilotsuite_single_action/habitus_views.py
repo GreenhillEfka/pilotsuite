@@ -3,6 +3,7 @@ import re
 
 PATH=re.compile(r'[a-z0-9][a-z0-9_-]{0,95}')
 ENTITY=re.compile(r'(sensor|binary_sensor|climate|light|switch|scene|script|vacuum)\.[a-z0-9_]{1,128}')
+HELPER_REF=re.compile(r'(input_number|input_boolean)\.[a-z0-9_]{1,128}')
 
 
 def _walk(root):
@@ -52,8 +53,8 @@ def subrooms(config, dashboard_path, anchor_path):
             child=indexed[path]
             if path.endswith(('-geraete','-config','-diagnose','-dokumentation','-optionen','-auswertung-detail')):
                 continue
-            targets=sorted({value for key,value in _walk(child)
-                            if key in ('entity','entities','entity_id') and ENTITY.fullmatch(value)})
+            targets=sorted({value for key,value in _walk(child) if key in ('entity','entities','entity_id')
+                            and (ENTITY.fullmatch(value) or HELPER_REF.fullmatch(value))})
             if len(targets)>256:return []
             title=child.get('title')
             output.append({'path':path,'name':title[:120] if type(title) is str else path,'references':targets})

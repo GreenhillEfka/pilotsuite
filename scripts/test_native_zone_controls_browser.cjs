@@ -20,10 +20,24 @@ async function main() {
         const proofs=new Map();
         const helper='input_number.fixture_minutes';
         const percent='input_number.fixture_target_percent';
+        let percentGranted=false;
         window.fixture={connection,log};
-        const hass={connection,user:{id:'fixture'},async callWS(req) {
+        const hass={connection,user:{id:'fixture',is_admin:true},async callWS(req) {
           const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
           if(op==='workspace'&&!req.anchor)return {zones};
+          if(op==='review_grants'){
+            assertFixture(JSON.stringify(req.anchors)===JSON.stringify([zones[0].anchor,zones[1].anchor]));
+            return {proof:'fixture-batch',rows:zones.slice(0,2).map((z,j)=>({anchor:z.anchor,zone:z.name,
+              entity:`light.fixture_${j}`,name:`Leuchte ${j+1}`,action:'turn_on',existing:j===0}))};
+          }
+          if(op==='confirm_grants'){
+            assertFixture(req.proof==='fixture-batch');return {status:'granted',actions:1};
+          }
+          if(op==='change'){
+            assertFixture(req.operation==='grant'&&req.user_id==='fixture'&&req.zone_id===zones[0].anchor&&
+              req.member_id===percent&&req.binding_revision==='percent-r1'&&req.registry_id==='registry-percent'&&req.action==='set_percent');
+            percentGranted=true;return {grant_epoch:1};
+          }
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
             if(entity.startsWith('scene.'))return {status:'submitted',context:'fixture-scene'};
@@ -79,7 +93,8 @@ async function main() {
           if(req.entity===percent){
             assertFixture(i===0);
             if(op==='inspect')return {entity:percent,name:'Test-Ausleuchtungsziel',zone:zones[i].name,value:states.get(percent)??'40',
-              revision:'percent-r1',reported:'percent-time',parameter:'set_percent',unit:'%',bounds:[0,100,5],
+              revision:'percent-r1',reported:'percent-time',registry_id:'registry-percent',unit:'%',bounds:[0,100,5],
+              ...(percentGranted?{parameter:'set_percent'}:{review_parameter:{action:'set_percent',rule:'Test-Regel'}}),
               context:states.has(percent)?'fixture-percent':'before-percent',rule_parameter:{entity:'automation.fixture_0',label:'Test-Regel'}};
             assertFixture(op==='parameter'&&req.action==='set_percent'&&req.revision==='percent-r1'&&req.amount===55);
             const proof='percent-preview';proofs.set(proof,percent);return {proof};
@@ -176,6 +191,11 @@ async function main() {
       await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
       await page.getByText('Test-Ausleuchtungsziel',{exact:true}).click();
       const percentControl=page.locator('ps-zone-action ps-zone-action').filter({hasText:'input_number.fixture_target_percent'});
+      await percentControl.getByRole('button',{name:'Helfer für mich freigeben'}).click();
+      await page.getByText(/Der aktuelle Wert ändert sich dadurch nicht/).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='change').length),0);
+      await page.getByRole('button',{name:'Freigabe bestätigen',exact:true}).click();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='change').length),1);
       await percentControl.getByRole('spinbutton').fill('55');
       await percentControl.getByRole('button',{name:'Ausleuchtungsziel prüfen'}).click();
       await percentControl.getByText(/40 % → 55 %. Die bestehende Lichtregel kann sofort neu auswerten/).waitFor();
@@ -207,6 +227,18 @@ async function main() {
       await page.getByText(/Vorhandene Szene: vorhandene Home-Assistant-Szene. Einzelne Geräte nicht belegt/).waitFor();
       await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
       await page.waitForFunction(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length===2);
+      await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+      await page.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).click();
+      await page.getByRole('checkbox',{name:'Testzone 1',exact:true}).check();
+      await page.getByRole('checkbox',{name:'Testzone 2',exact:true}).check();
+      await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
+      await page.getByText('Testzone 1 · Leuchte 1 (light.fixture_0) · Ein · schon freigegeben',{exact:true}).waitFor();
+      await page.getByText('Testzone 2 · Leuchte 2 (light.fixture_1) · Ein · neu',{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm_grants').length),0);
+      const previousDeviceActions=await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length);
+      await page.getByRole('button',{name:'1 Aktion für mein Konto freigeben',exact:true}).click();
+      await page.getByText('1 Aktion freigegeben. Keine Geräte geschaltet.',{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),previousDeviceActions);
       assert.equal(page.url(),url);
       await page.close();
       console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);

@@ -296,7 +296,8 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.shadowRoot.append(rows);
         const count=data.rows.filter(row=>!row.existing).length;
-        if(data.proof&&count)show(count+' Aktionen für mein Konto freigeben',async()=>{
+        const actionCount=count===1?'1 Aktion':count+' Aktionen';
+        if(data.proof&&count)show(actionCount+' für mein Konto freigeben',async()=>{
           if(!current())return;
           const submit=++this.seq;
           this.draw('Freigaben speichern','Geprüfte Auswahl wird bestätigt. Keine Geräte werden geschaltet.');
@@ -304,7 +305,7 @@ class PilotSuiteAction extends HTMLElement {
             const reply=await this.call('confirm_grants',{proof:data.proof});
             if(submit!==this.seq||this.offline)return;
             if(reply.status!=='granted'||reply.actions!==count)throw Error('unconfirmed');
-            this.draw('Freigaben gespeichert',reply.actions+' Aktionen freigegeben. Keine Geräte geschaltet.')('Zurück zu allen Zonen',()=>this.showWorkspace());
+            this.draw('Freigaben gespeichert',actionCount+' freigegeben. Keine Geräte geschaltet.')('Zurück zu allen Zonen',()=>this.showWorkspace());
           }catch{if(submit===this.seq&&!this.offline)this.draw('Freigabe nicht bestätigt','Bitte neu prüfen. Kein automatischer Neuversuch.')('Erneut prüfen',()=>this.showGrantReview(zones));}
         });
         show(data.proof?'Abbrechen':'Zurück',()=>this.showGrantReview(zones));
@@ -323,10 +324,31 @@ class PilotSuiteAction extends HTMLElement {
       const reason=document.createElement('p');
       const candidates=data.review_candidates||[];
       reason.textContent=data.name?'Zone beenden: Keine Ausführungsfreigabe.':
+        data.dashboard_candidate?.name?'Zone beenden: '+data.dashboard_candidate.name+' im Habitus-Dashboard gefunden. Die PilotSuite-Abschaltrolle fehlt.':
         candidates.length?'Zone beenden: Zuordnung prüfen. '+candidates.map(r=>r.name).join(', '):
         'Zone beenden: Kein bestätigtes Skript.';
       slot.append(reason);
+      const b=data.grant_binding;
+      if(this.ha.user?.is_admin&&b?.zone===anchor&&b.entity?.startsWith('script.')&&
+          typeof b.registry==='string'&&typeof b.revision==='string'){
+        const button=document.createElement('button');button.textContent='Abschaltskript für mich freigeben';
+        button.onclick=()=>this.previewEndGrant(anchor,b,data.name);slot.append(button);
+      }
     }catch{if(seq===this.seq&&slot.isConnected)slot.textContent='Zone beenden: Status nicht bestätigt.'}
+  }
+  previewEndGrant(anchor,b,name){
+    const seq=++this.seq,user=this.ha.user?.id;
+    const button=this.draw('Abschaltskript freigeben',`${name} (${b.entity}). Nur für dein Konto. Das Skript wird jetzt nicht gestartet.`);
+    button('Freigabe bestätigen',async()=>{
+      if(seq!==this.seq||this.offline||!this.ha.user?.is_admin||this.ha.user.id!==user)return;
+      const send=++this.seq;this.draw('Abschaltskript','Freigabe wird geprüft …');
+      try{
+        await this.call('change',{operation:'grant',user_id:user,zone_id:anchor,member_id:b.entity,
+          registry_id:b.registry,binding_revision:b.revision,action:'end_zone'});
+        if(send===this.seq)this.showWorkspace();
+      }catch{if(send===this.seq)this.draw('Freigabe nicht bestätigt','Es wird nichts automatisch wiederholt.')('Zurück zur Zone',()=>this.showWorkspace())}
+    });
+    button('Abbrechen',()=>this.showWorkspace());
   }
   async zoneEndPreview(anchor){
     const seq=++this.seq;this.draw('Zone beenden','Zuordnung und Freigabe werden erneut geprüft …');
@@ -428,10 +450,30 @@ class PilotSuiteAction extends HTMLElement {
         });
       }
       if(Number.isInteger(d.undo)&&(!receipt||matched))btn('Rücknahme prüfen',()=>this.preview({...d,action:d.parameter,amount:d.undo,undo:true}));
+      const review=d.review_parameter;
+      if(!receipt&&!d.parameter&&this.ha.user?.is_admin&&d.entity.startsWith('input_number.')&&
+          typeof d.registry_id==='string'&&typeof review?.rule==='string'&&Object.hasOwn(helperUnits,review.action)){
+        btn('Helfer für mich freigeben',()=>this.previewParameterGrant(d,review));
+      }
       btn('Zustand neu lesen',()=>this.read());
     }catch{if(seq===this.seq)this.failure(receipt?'Wirkung unklar.':'Gerät offline, nicht zugeordnet oder nicht lesbar.')}
   }
   failure(text){this.last=null;this.draw('Keine Bestätigung',text+' Es wird nichts automatisch wiederholt.')('Zustand neu lesen',()=>this.read())}
+  previewParameterGrant(d,review){
+    const seq=++this.seq;
+    const user=this.ha.user?.id,scope=this.scope;
+    const button=this.draw('Helfer freigeben',`${d.zone} · ${d.name} · Regel: ${review.rule}. Nur für dein Konto. Der aktuelle Wert ändert sich dadurch nicht.`);
+    button('Freigabe bestätigen',async()=>{
+      if(seq!==this.seq||this.offline||!this.ha.user?.is_admin||this.ha.user.id!==user)return;
+      const send=++this.seq;this.draw(d.name,'Freigabe wird geprüft …');
+      try{
+        await this.call('change',{operation:'grant',user_id:user,zone_id:scope.anchor,member_id:scope.entity,
+          registry_id:d.registry_id,binding_revision:d.revision,action:review.action});
+        if(send===this.seq)await this.read();
+      }catch{if(send===this.seq)this.failure('Freigabe abgelehnt oder nicht bestätigt.')}
+    });
+    button('Abbrechen',()=>this.read());
+  }
   async preview(d){
     const seq=++this.seq;const {action,revision,reported}=d;
     try{
