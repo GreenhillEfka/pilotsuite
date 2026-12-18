@@ -1,0 +1,46 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+test('thermostat mounts inline only after exact fresh membership and supports a cold route',async()=>{
+  let panel,configured;
+  class N{
+    constructor(tag){this.localName=tag;this.children=[];this.isConnected=true;this.dataset={};}
+    attachShadow(){this.shadowRoot=new N('shadow')}
+    append(...x){this.children.push(...x)}
+    replaceChildren(...x){this.children=x}
+    setAttribute(){}
+  }
+  const haWindow={};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
+    HTMLElement:N,document:{createElement:t=>new N(t)},window:haWindow,
+    customElements:{get(){},define(_,element){panel=element}}
+  });
+  const a=new panel(),row={entity:'climate.test',name:'Testthermostat',revision:'r1'};
+  a.anchor='binary_sensor.test_zone';
+  a.seq=1;
+  let admitted=true,calls=[];
+  a.call=async(op,scope)=>{calls.push({op,scope});
+    if(op==='workspace')return {thermostats:admitted?[row]:[]};
+    assert.equal(op,'temperature');assert.equal(scope.entity,row.entity);assert.equal(scope.anchor,a.anchor);
+    assert.equal(Object.hasOwn(scope,'temperature'),false);
+    return {min:8,max:28,value:20};
+  };
+  a.mountThermostat(a.anchor,row,1);
+  const slot=a.shadowRoot.children[0];
+  await slot.children[0].onclick();
+  assert.equal(slot.children[0].localName,'label');
+  assert.equal(slot.children[0].children[0].value,20);
+  assert.equal(slot.children[1].textContent,'Solltemperatur übernehmen');
+  haWindow.loadCardHelpers=async()=>({createCardElement:opts=>{configured=opts;return new N('hui-tile-card')}});
+  a.mountThermostat(a.anchor,row,1);
+  await a.shadowRoot.children[1].children[0].onclick();
+  assert.equal(configured.entity,row.entity);
+  assert.equal(configured.features[0].type,'target-temperature');
+  admitted=false;
+  a.mountThermostat(a.anchor,row,1);
+  await a.shadowRoot.children[2].children[0].onclick();
+  assert.match(a.shadowRoot.children[2].children[1].textContent,/nicht bedienbar/);
+  assert.equal(calls.filter(c=>c.op==='temperature').length,1);
+});
