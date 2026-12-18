@@ -92,10 +92,13 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.shadowRoot.append(values);
       }
-      const visibleSensors=(data.sensors?.items??[]).filter(inRoom);
+      const summaryIds=new Set(readings.map(row=>row.entity).filter(Boolean));
+      const assignedSensors=(data.sensors?.items??[]).filter(inRoom);
+      const visibleSensors=assignedSensors.filter(row=>!summaryIds.has(row.entity));
       if(visibleSensors.length||data.sensors?.truncated){
         const detail=document.createElement('details'),summary=document.createElement('summary');
-        summary.textContent='Alle Sensorwerte';detail.append(summary);this.shadowRoot.append(detail);
+        summary.textContent=assignedSensors.length>visibleSensors.length?'Weitere Sensorwerte':'Alle Sensorwerte';
+        detail.append(summary);this.shadowRoot.append(detail);
         const list=document.createElement('dl');detail.append(list);
         if(data.sensors.truncated){const note=document.createElement('p');note.textContent='Zu viele zugeordnete Sensoren für eine vollständige Anzeige.';detail.append(note);}
         if(room)detail.open=true;
@@ -111,7 +114,14 @@ class PilotSuiteAction extends HTMLElement {
       if(data.presence==='unknown')return;
       for(const row of (data.thermostats??[]).filter(inRoom))this.mountThermostat(anchor,row,seq);
       for(const row of (data.vacuums??[]).filter(inRoom))this.mountVacuum(anchor,row,seq);
-      for(const row of (data.scenes??[]).filter(inRoom))this.mountScene(anchor,row,seq);
+      const sceneIds=new Set();
+      const scenes=(data.scenes??[]).filter(inRoom);
+      // When the same scene is referenced by two views, prefer the copy
+      // belonging to the currently opened subroom, then show it only once.
+      if(room)scenes.sort((a,b)=>Number(b.view===room.path)-Number(a.view===room.path));
+      for(const row of scenes)if(!sceneIds.has(row.entity)){
+        sceneIds.add(row.entity);this.mountScene(anchor,row,seq);
+      }
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       if(!room){this.shadowRoot.append(endSlot);this.zoneEndStatus(anchorForEnd,endSlot,seq)}

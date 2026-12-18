@@ -265,7 +265,7 @@ def workspace_readings(hass, registry, user, anchor, only=None):
             value=float(state.state)
         except (ValueError,TypeError,OverflowError):continue
         if not isfinite(value) or kind=='coverage' and not 0<=value<=100:continue
-        readings[kind].append({'kind':kind,'value':value,'unit':unit,'name':state.name})
+        readings[kind].append({'entity':row.entity_id,'kind':kind,'value':value,'unit':unit,'name':state.name})
     # Do not silently choose one reference sensor when several qualify.
     return [values[0] for values in readings.values() if len(values)==1]
 

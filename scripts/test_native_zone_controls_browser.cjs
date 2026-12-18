@@ -57,11 +57,13 @@ async function main() {
             vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
               actions:['start','return_to_base']}]:[],
             scenes:i===0?[{entity:'scene.fixture',name:'Test-Lichtszene',revision:'scene-r1',targets:2},
-             {entity:'scene.existing',name:'Vorhandene Szene',revision:'scene-r2',from_dashboard:true,view:'zone0'}]:[],
+             {entity:'scene.existing',name:'Vorhandene Szene',revision:'scene-r2',from_dashboard:true,view:'zone0'},
+             {entity:'scene.existing',name:'Vorhandene Szene',revision:'scene-r3',from_dashboard:true,view:'testzone-bad'}]:[],
             subrooms:i===0?[{path:'testzone-bad',name:'Test-Teilraum',entities:['light.fixture_0','sensor.room_fixture']}]:[],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
-            sensors:{items:[{entity:'sensor.room_fixture',name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
-            readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'},
+            sensors:{items:[{entity:'sensor.room_fixture',name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'},
+              ...(i===0?[{entity:'sensor.summary_temperature',name:'Schon in der Übersicht',state:'20',unit:'°C'}]:[])],truncated:false},
+            readings:[{entity:i===0?'sensor.summary_temperature':undefined,kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'},
               {kind:'coverage',value:40+i,unit:'%',name:'Fixture-Ausleuchtung'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
           if(op==='end_preview'){
@@ -126,7 +128,11 @@ async function main() {
         }
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
         await page.getByText('Stimmungslicht: kein eindeutig zugeordneter Helfer.',{exact:true}).waitFor();
-        await page.getByText('Alle Sensorwerte',{exact:true}).click();
+        await page.getByText(i===0?'Weitere Sensorwerte':'Alle Sensorwerte',{exact:true}).click();
+        if(i===0){
+          assert.equal(await page.getByText('Schon in der Übersicht',{exact:true}).count(),0);
+          assert.equal(await page.getByRole('button',{name:'Szene starten: Vorhandene Szene',exact:true}).count(),1);
+        }
         await page.getByText('Zonensensor '+(i+1),{exact:true}).waitFor();
         await page.getByText(i===12?'Nicht verfügbar':`${40+i} lx`,{exact:true}).waitFor();
         if(i===12){

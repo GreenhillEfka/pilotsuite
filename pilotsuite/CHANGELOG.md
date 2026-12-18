@@ -8,6 +8,8 @@
   (Bedienprotokoll 3). Die Installation eines Bestandteils ersetzt den anderen nicht.
 - Habitus-Zonen: vorhandene Aggregatwerte, Teilräume, Licht, Steckdosen,
   Temperatur, Reinigungsroboter und bestehende Szenenaufrufe.
+- Übersicht: eine primäre Zonenliste und ein 3D-Brain-Einstieg. Statusliste
+  und Rohbestand sind Diagnose; gleiche Sensoren und Szenen stehen pro Ansicht nur einmal.
 - Native Admin-Freigabe: ausgewählte Zonen in einer Vorschau prüfen und
   bestätigte Ein-/Aus-Aktionen für das eigene Konto gesammelt freigeben.
 - Brain und Styx: belegte Live-Regelspur und dieselbe Aufzeichnung im Hauschat;

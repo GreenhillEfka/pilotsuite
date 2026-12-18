@@ -153,6 +153,7 @@ async function exercise(directory, phase) {
           console.log(`routine-review / ${base===root?'Root':'Ingress'} / ${label}: positive, insufficient and revoked review, no writes`);
         } else if(phase === 'control-read-only') {
           const inventoryUrl=new URL('api/v1/habitus-inventory',base).href;
+          await page.getByText('Bestand und Diagnose',{exact:true}).press('Enter');
           const zone=page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
           await zone.locator(':scope > summary').press('Enter');
           const reads=()=>paths.filter(entry=>entry.url===inventoryUrl).length;
@@ -179,6 +180,10 @@ async function exercise(directory, phase) {
           assert(paths.every(x=>x.method==='GET'&&x.url.startsWith(base)));assert.deepEqual(errors,[]);
           console.log(`control-read-only / ${base===root?'Root':'Ingress'} / ${label}: light and switch explicitly read-only; only one manual inventory GET`);
         } else if(phase === 'status-list') {
+          const disclosure=page.locator('details[data-ps-inventory-secondary]>summary');
+          await disclosure.waitFor();
+          assert.equal(await disclosure.evaluate(el=>el.parentElement.open),false,'do not render a second zone overview by default');
+          await disclosure.press('Enter');
           const title=page.getByRole('heading',{name:'Statusliste · Alle Zonen'});
           await title.waitFor();
           const hint=page.getByRole('heading',{name:'Was braucht Aufmerksamkeit?'});
