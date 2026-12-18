@@ -2,6 +2,7 @@
 import json
 import re
 from .rule_thresholds import threshold_sources
+from .light_rule_evidence import switch_evidence
 from .native_authoring import Definition, MAX_BYTES, NativeDraftBlocked, _constant, _mapping, basis
 from ..domain.automation_inspection import inspect_automation
 from ..ha.client import HomeAssistantError
@@ -68,4 +69,5 @@ def inventory(source, secret, zone_entities):
                  'limitations':sorted(set(result['limitations']) | {'structural_occurrences_only'})}
     if source.domain=='automation':
         scope['numeric_thresholds']=threshold_sources(doc,zone_entities)
+        scope['switch_references']=switch_evidence(doc,zone_entities)
     return redact(revision=revision,scope=scope)
