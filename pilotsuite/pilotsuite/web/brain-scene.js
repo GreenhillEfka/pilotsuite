@@ -19,6 +19,16 @@ function brainDecisionEvidence(graph, count = Infinity) {
   return {events, neuron, synapse, output:events.some(row => row.kind === 'output_report')};
 }
 
+// A screen-space chevron stays readable while the camera rotates.
+function brainTraceDirection(sensor, branch) {
+  const dx=branch.x-sensor.x, dy=branch.y-sensor.y, span=Math.hypot(dx,dy);
+  const from=sensor.r+2, to=branch.r+2;
+  if (!(span>from+to+5)) return '';
+  const x=dx/span, y=dy/span, a=branch.x-x*to, b=branch.y-y*to;
+  const h=Math.min(10,(span-from-to)*.55), w=h*.55;
+  return `M${sensor.x+x*from} ${sensor.y+y*from} L${a} ${b} M${a-x*h-y*w} ${b-y*h+x*w} L${a} ${b} L${a-x*h+y*w} ${b-y*h-x*w}`;
+}
+
 function brainPerspective({yaw, pitch, distance}, width, height, focal = .96 * Math.min(width, height)) {
   const rad = Math.PI / 180;
   const cy = Math.cos(yaw * rad), sy = Math.sin(yaw * rad);
@@ -80,6 +90,12 @@ class BrainScene {
 
   setReplay(visible) {
     this.replayVisible = visible;
+    this.draw();
+  }
+
+  attestReplayPath(active) {
+    this.replayAttested = active === true;
+    if (!this.replayAttested) this.edge.remove();
     this.draw();
   }
 
@@ -169,17 +185,13 @@ class BrainScene {
         edge.setAttribute('x2', x); edge.setAttribute('y2', y);
         stack.push({element:edge, depth:Infinity});
       }
-    } else if (this.replayVisible) {
+    } else if (this.replayVisible && this.replayAttested) {
       const [sensor, branch] = spheres.slice(this.zones.length);
-      const dx = branch.x - sensor.x, dy = branch.y - sensor.y;
-      const span = Math.hypot(dx, dy);
-      const from = sensor.r + 2, to = branch.r + 2;
-      this.edge.setAttribute('d', span > from + to ?
-        `M${sensor.x+dx*from/span} ${sensor.y+dy*from/span} L${branch.x-dx*to/span} ${branch.y-dy*to/span}` : '');
+      this.edge.setAttribute('d', brainTraceDirection(sensor, branch));
       stack.push({element:this.edge, depth:(sensor.depth + branch.depth) / 2});
     } else {
       this.edge.remove();
-      for (const item of this.objects) item.element.remove();
+      if (!this.replayVisible) for (const item of this.objects) item.element.remove();
     }
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);

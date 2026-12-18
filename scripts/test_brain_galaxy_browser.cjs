@@ -245,11 +245,19 @@ async function main() {
           await replay.getByRole('status').filter({hasText:phase}).waitFor();
           assert.match(await replay.getAttribute('class'),new RegExp(expectedClass));
           assert.doesNotMatch(await replay.getAttribute('class'),forbidden);
+          const edge = replay.locator('.brain-edge');
+          if (phase === 'Sensorimpuls (S)') {
+            assert.equal(await edge.count(),0,'sensor alone cannot draw a path');
+          } else {
+            assert.equal(await edge.count(),1,'only a single sensor-to-rule path is shown');
+            assert.match(await edge.getAttribute('d'),/^M.+L.+M.+L.+L/,'proved path has a direction arrow');
+          }
           if (phase !== 'Gerätemeldung (G)') await activate(replay.getByRole('button',{name:'Nächster Beleg'}));
         }
         assert.equal(await replay.locator('.brain-edge').count(),1,'device has no causal edge');
         await activate(replay.getByRole('button',{name:'Beispiel wiederholen'}));
         assert.doesNotMatch(await replay.getAttribute('class'),/has-trace|has-device/);
+        assert.equal(await replay.locator('.brain-edge').count(),0,'reset removes the proved path');
         assert.equal(await replay.getByRole('listitem').count(),1);
         assert.equal((await page.request.get(base+'api/v1/brain/decision-demo?mode=live')).status(),400);
         assert.equal(await page.getByRole('link',{name:'Styx öffnen',exact:true}).getAttribute('href'),'styx');

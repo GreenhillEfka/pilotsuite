@@ -147,3 +147,5 @@
 .brain-legend [data-kind="trace"] {--swatch:#72e6bf;}
 .brain-legend [data-kind="output"] {--swatch:#f5bd76;}
 .brain-legend [data-kind="structure"] {--swatch:#a0a9b5;border-inline-start-style:dashed;}
+
+.brain-evidence-lane[data-route="attested"] > [data-kind="synapse"] strong::before {content:"→ ";color:#72e6bf;}

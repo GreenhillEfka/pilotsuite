@@ -41,6 +41,7 @@
     demo.classList.toggle('has-sensor', neuron);
     demo.classList.toggle('has-trace', synapse);
     demo.classList.toggle('has-device', output);
+    demoScene?.attestReplayPath?.(synapse);
     const labels = {neuron:'Sensorimpuls (S)', synapse:'Regelzweig (R)', output_report:'Gerätemeldung (G)'};
     demoEvidence.replaceChildren(...events.map(row => {
       const item = document.createElement('li');
@@ -96,6 +97,10 @@
   function evidenceLane(container, proof) {
     const known = {neuron:proof.neuron,synapse:proof.synapse,output_report:proof.output};
     container.classList.add('brain-evidence-lane');
+    container.setAttribute?.('data-route', proof.synapse ? 'attested' : 'unconfirmed');
+    container.setAttribute?.('aria-label', proof.synapse
+      ? 'Belegter Ablauf vom Sensor zum Regelzweig. Gerätemeldung separat.'
+      : 'Einzelbelege ohne nachgewiesenen Regelpfad.');
     container.replaceChildren(...Object.entries(evidenceLabels).map(([kind,label]) => {
       const row = element('li','');
       row.dataset.kind = kind;
@@ -120,12 +125,13 @@
     const explain = element('a','In Styx erklären');
     explain.target = 'pilot-brain-styx'; explain.hidden = true;
     panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows, explain);
-    let shown, step = 0;
+    let shown, reviewedScene, step = 0;
     function frame() {
       const room = brainDecisionEvidence(shown, step);
       stage.classList.toggle('has-sensor',room.neuron);
       stage.classList.toggle('has-trace',room.synapse);
       stage.classList.toggle('has-device',room.output);
+      reviewedScene?.attestReplayPath?.(room.synapse);
       evidenceLane(graphRows, room);
       next.textContent = step >= shown.events.length ? 'Aufzeichnung wiederholen' : 'Nächster Beleg';
       report.textContent = room.synapse
@@ -143,7 +149,7 @@
       report.textContent = 'Geprüfte Belege werden geladen …';
       graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true; explain.hidden = true;
       for (const name of ['has-sensor','has-trace','has-device']) stage.classList.toggle(name,false);
-      shown = null;
+      shown = null; reviewedScene = null;
       try {
         const response = await fetch('api/v1/brain/reviewed-playback?'+query,
           {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(27_000)});
@@ -172,7 +178,7 @@
           if (template?.content) {
             stage.append(template.content.cloneNode(true));
             const lens = $('reviewed-brain-view');
-            try { new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}).setReplay(true); }
+            try { reviewedScene = new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}); reviewedScene.setReplay(true); }
             catch {if (lens) lens.hidden = true;}
           }
           next.hidden = shown.events.length <= 1;

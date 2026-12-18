@@ -19,3 +19,5 @@ Das ist eine überprüfbare Produktthese, kein Nachweis von Marktführerschaft.
 4. **Gleiche Belege für Vorschläge:** Änderung zunächst an vorhandenen Verläufen prüfen. Unsicherheit, Ausschlussfälle und fehlende Daten zeigen. Erst dann fragt Styx; Ablehnung oder „später“ ist ebenso leicht wie Zustimmung.
 
 Die Abnahme zählt bestätigte Zonen einzeln, nicht nur sichtbare Kacheln: Auswahl, Zustände, zugelassene Steuerziele, gesperrte Ziele, Auftrag und Rückmeldung. Für eine neue Ausgabe auf Desktop und Mobilgeräten prüfen, dass dabei dieselbe Ansicht sichtbar bleibt und die Regeln und Zustände getrennt nachvollziehbar sind. Ein Test mit synthetischen Zonen belegt Schnittstelle und Verhalten, nicht den Zustand einer bestimmten Hausinstallation.
+
+In der Wiedergabe markiert eine gerichtete Kante ausschließlich den belegten Weg vom Sensor zum ausgeführten Regelzweig. Eine Geräterückmeldung bleibt unabhängig. Die Belegliste benennt dieselbe Unterscheidung ohne 3D.
