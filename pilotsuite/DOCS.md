@@ -359,3 +359,21 @@ den erwarteten Regelzweig belegt und die Zonenbindung vor und nach dem
 Trace-Abruf noch gilt. Bei fehlender Berechtigung, veralteter Bindung,
 fehlender oder mehrdeutiger Spur verwirft sie den Vorgang. Die Aufzeichnung
 ist kein Nachweis einer physischen Gerätewirkung und löst keine HA-Aktion aus.
+
+### Optionale Beobachtung für neue Routinen
+
+Standardmäßig aus. `routine_capture_sha256` pinnt die private Datei
+`routine-capture-bindings.json` im App-Datenbereich. Schema
+`pilotsuite-routine-capture-v1`; Einträge enthalten `anchor`, `scope`
+(`zone_id`, `zone_revision`, `input_id`, `output_id`, `native_revision`),
+`timezone`, `period`, `split_day` und `coverage: reviewed_uncovered`. Die
+Abwesenheit einer vorhandenen Routine muss vorab geprüft sein. Änderungen
+am Bestand machen die frühere Bindung ungültig.
+
+Nach einem bestätigten Betreten startet ein kurzes Beobachtungsfenster,
+wenn das Licht nachweislich aus ist. Ein manueller Start zählt nur bei
+einer direkten Benutzeraktion mit passendem HA-Kontext und tatsächlich
+gemeldetem Lichtwechsel; indirekte und unbekannte Fälle zählen nicht. Die
+App speichert keine Benutzer- oder Ereigniskennung, nur Tagesdatum,
+vorgegebene Tagesphase und begrenzte Ergebnisdaten. Kein Vorschlag startet
+eine Automation. Ergebnisse stehen unter „Neue Routinen prüfen“.

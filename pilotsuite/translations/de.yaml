@@ -1,4 +1,7 @@
 configuration:
+  routine_capture_sha256:
+    name: Prüfsumme für Routinebeobachtung
+    description: Optional. Nur die privat geprüften Zonen und Eingangs-/Ausgangspaare.
   native_capture_sha256:
     name: Prüfsumme für native Laufaufzeichnungen
     description: Optional. Nur die privat geprüften Zonen-, Sensor- und Regelbindungen; leer bedeutet aus.

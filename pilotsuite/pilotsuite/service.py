@@ -74,6 +74,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         from .core.brain_live_signals import LiveSignals
         self.brain_live_signals = LiveSignals()
         self.native_capture = None
+        self.routine_capture = None
         self._projection_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[Any]] = []
         self._connected = False
@@ -572,9 +573,12 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             asyncio.create_task(self._shadow_loop()),
             asyncio.create_task(self._zone_presence_loop()),
             asyncio.create_task(self._zone_history_loop()),
+            *([asyncio.create_task(self._routine_capture_loop())] if self.routine_capture is not None else []),
         ]
 
     async def close(self) -> None:
+        if self.routine_capture is not None:
+            await self.routine_capture.disconnected(datetime.now(UTC).timestamp())
         if self.native_capture is not None:
             self.native_capture.disconnect()
         self._stop.set()
@@ -795,6 +799,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 self.brain_live_signals.publish(event_data, now)
                 if self.native_capture is not None:
                     self.native_capture.offer(event_data)
+                if self.routine_capture is not None:
+                    await self.routine_capture.state(event_data, now)
             entity_id = event_data.get("entity_id")
             presence_zones=list(self._presence_runtime_enabled)
             old, new = event_data.get('old_state'), event_data.get('new_state')
@@ -841,6 +847,9 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
     async def _on_service_call(self, event: dict[str, Any]) -> None:
         # Context correlation is useful only for zones with explicit active
         # learning consent. No service data or identifiers are persisted.
+        now = datetime.now(UTC).timestamp()
+        if self.routine_capture is not None and self._presence_inputs_fresh(now):
+            await self.routine_capture.service(event,now)
         if not self._learning_sources:
             self.attribution.clear()
             return
@@ -851,18 +860,34 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         if self.native_capture is not None:
             self.native_capture.disconnect()
         self._stream_connected = False
+        if self.routine_capture is not None:
+            await self.routine_capture.disconnected(datetime.now(UTC).timestamp())
         if not connected:
             self._shadow_views.clear()
             self._shadow_seen.clear()
         if connected:
             # A subscription acknowledgement must not certify the old world.
             await self.refresh(reason="stream_connected", stream_resync=True)
+            if self.routine_capture is not None and self._stream_connected:
+                async def states():
+                    snap = await self.client.snapshot()
+                    return {row['entity_id']:row.get('state') for row in snap.get('states', ())}
+                await self.routine_capture.connected(states)
             for zone_id in list(self._presence_runtime_enabled): await self._reconcile_presence_zone(zone_id,"stream_reconnect",restart=True)
         else:
             self.attribution.clear()
             async with self._projection_lock:
                 await self._derive()
                 await self._shadow_tick_locked()
+
+    async def _routine_capture_loop(self) -> None:
+        while not self._stop.is_set():
+            await asyncio.sleep(2)
+            now = datetime.now(UTC).timestamp()
+            if self._presence_inputs_fresh(now):
+                await self.routine_capture.expire(now)
+            elif self.routine_capture.observers:
+                await self.routine_capture.disconnected(now)
 
     async def _refresh_loop(self) -> None:
         while not self._stop.is_set():

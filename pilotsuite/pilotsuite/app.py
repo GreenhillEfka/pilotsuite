@@ -195,8 +195,11 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                 return None
             return await zone_logic_overview(service, anchor, _live_habitus_inventory, routine_authority=True)
 
-        register_routine_review(app, data_dir=resolved.data_dir,
-                                pin=resolved.routine_review_sha256, read_authority=read_routine_authority)
+        async def live_routine_reads(anchor, authority):
+            return await service.routine_capture.reviews(anchor, authority) if service.routine_capture else []
+        register_routine_review(app, data_dir=resolved.data_dir, pin=resolved.routine_review_sha256,
+                                read_authority=read_routine_authority, read_native=live_routine_reads,
+                                native_enabled=bool(resolved.routine_capture_sha256))
 
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
@@ -298,6 +301,15 @@ async def _startup(app: web.Application) -> None:
                 service.native_capture = NativeCapture(service.client, archive, bindings, admitted=admitted)
             except (TypeError, ValueError):
                 pass
+    if (settings.canonical_build and settings.routine_capture_sha256
+            and settings.supervisor_token and not settings.ha_lab_inventory_sha256):
+        from .core.routine_capture_runtime import RoutineCaptureRuntime, read_routine_bindings
+        from .core.zone_logic import overview
+        reviewed = await asyncio.to_thread(read_routine_bindings, settings.data_dir,settings.routine_capture_sha256)
+        if reviewed:
+            async def current(anchor):
+                return await overview(service,anchor,_live_habitus_inventory,routine_authority=True)
+            service.routine_capture = RoutineCaptureRuntime(service.context, reviewed, current)
     await service.start()
 
 

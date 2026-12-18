@@ -61,6 +61,7 @@ class Settings:
     product_atlas_manifest_sha256: str = ''
     product_atlas_current_scope: str = ''
     native_capture_sha256: str = ''
+    routine_capture_sha256: str = ''
     routine_review_sha256: str = ''
     follow_on_review_sha256: str = ''
     product_run_catalog_sha256: str = ''
@@ -125,6 +126,8 @@ class Settings:
                 if canonical and isinstance(options.get('product_atlas_current_scope', ''), str) else ''),
             native_capture_sha256=(options.get('native_capture_sha256', '')
                 if canonical and isinstance(options.get('native_capture_sha256', ''), str) else ''),
+            routine_capture_sha256=(options.get('routine_capture_sha256', '')
+                if canonical and isinstance(options.get('routine_capture_sha256', ''), str) else ''),
             routine_review_sha256=(options.get('routine_review_sha256', '')
                 if canonical and isinstance(options.get('routine_review_sha256', ''), str) else ''),
             follow_on_review_sha256=(options.get('follow_on_review_sha256', '')

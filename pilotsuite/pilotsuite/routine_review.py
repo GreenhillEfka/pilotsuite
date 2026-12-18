@@ -61,14 +61,15 @@ def read_catalog(data_dir, pin, authority):
         return {'status': 'unavailable'}
 
 
-def register_routine_review(app, *, data_dir, pin, read_authority):
+def register_routine_review(app, *, data_dir, pin, read_authority, read_native=None, native_enabled=False):
     async def review(request):
         def reply(status, code=200, **details):
             return web.json_response({'status': status, 'execution_allowed': False, **details},
                                      status=code, headers={'Cache-Control': 'no-store'})
         if len(request.query) != 1 or set(request.query) != {'zone'} or not ANCHOR.fullmatch(request.query['zone']):
             return reply('invalid_selection', 400)
-        if not isinstance(pin, str) or not PIN.fullmatch(pin):
+        pinned = isinstance(pin,str) and PIN.fullmatch(pin) is not None
+        if not pinned and not native_enabled:
             return reply('disabled')
         try:
             async with asyncio.timeout(30):
@@ -76,9 +77,15 @@ def register_routine_review(app, *, data_dir, pin, read_authority):
                 auth = await read_authority(anchor)
                 if auth is None:
                     return reply('binding_unverified', 404)
-                result = await asyncio.to_thread(read_catalog, data_dir, pin, auth)
+                result = await asyncio.to_thread(read_catalog, data_dir, pin, auth) if pinned else {'status':'scope_unreviewed'}
+                native = await read_native(anchor,auth) if native_enabled and read_native else []
                 if auth != await read_authority(anchor):
                     return reply('binding_changed', 409)
+                if native:
+                    pairs = {(row['input_id'],row['output_id'],row['period']) for row in native}
+                    others = [row for row in result.get('reviews',()) if
+                              (row['input_id'],row['output_id'],row['period']) not in pairs]
+                    return reply('current', reviews=native+others, source='native_observation')
                 return reply(**result, source='operator_reviewed_catalog')
         except Changed:
             return reply('binding_changed', 409)
