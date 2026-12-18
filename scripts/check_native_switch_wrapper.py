@@ -27,6 +27,8 @@ h=N(config_entries=N(async_get_entry=lambda _: ce),states=entries,
 user=N(permissions=N(check_entity=lambda *_: True))
 with patch.object(m.er,'async_get',return_value=reg), patch.object(m.er,'async_validate_entity_id',side_effect=lambda _, eid: eid), patch.object(m.dr,'async_get',return_value=N(async_get=lambda _:device)), patch.object(m.ar,'async_get',return_value=N(async_get_area=lambda _:room)):
     assert m.wrapper_proof(h,r,'zone',user)[2]=='physical'
+    with patch.object(m,'SWITCH_DATA',None):
+        assert m.wrapper_proof(h,r,'zone',user) is None
     for obj,key,bad in ((r.options['switch_as_x'],'invert',True), (ce.options,'entity_id','switch.bogus'),
                         (ce.options,'target_domain','fan'),(room,'labels',{'foreign'}),
                         (b,'platform','group'),(entries[target],'state','unknown')):

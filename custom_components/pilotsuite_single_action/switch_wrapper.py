@@ -1,10 +1,16 @@
 """Private live proof for direct, non-inverted Z-Wave light wrappers."""
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
-from homeassistant.components.light.const import DATA_COMPONENT as LIGHT_DATA
-from homeassistant.components.switch.const import DATA_COMPONENT as SWITCH_DATA
+from homeassistant.components.light import const as light_const
+from homeassistant.components.switch import const as switch_const
 from homeassistant.components.switch_as_x.light import LightSwitch
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+
+# Older Core releases lack typed keys. Leave this optional wrapper capability
+# unavailable there rather than preventing the entire companion from starting.
+LIGHT_DATA=getattr(light_const,'DATA_COMPONENT',None)
+SWITCH_DATA=getattr(switch_const,'DATA_COMPONENT',None)
 
 
 def wrapper_proof(hass, row, tag, user=None):
@@ -44,6 +50,7 @@ def wrapper_proof(hass, row, tag, user=None):
         flags=backing.labels | dev.labels | room.labels
         if any('habitus_zone' in a.labels and (a.labels & flags)-{'habitus_zone',tag}
                for a in registry.entities.values()):return None
+        if LIGHT_DATA is None or SWITCH_DATA is None:return None
         light=hass.data[LIGHT_DATA].get_entity(row.entity_id)
         switch=hass.data[SWITCH_DATA].get_entity(target)
         wrapper_state=hass.states.get(row.entity_id)
