@@ -232,7 +232,7 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                 and isinstance(run := row.get('run_id'), str)
                 and re.fullmatch(r'[a-f0-9]{32}', run)))
 
-    async def _reviewed_trace_snapshot(self, link, origin):
+    async def _reviewed_trace_snapshot(self, link, origin, output=None):
         """One reviewed automation trace, through the existing Supervisor connection only."""
         import re
         from ..core.brain_trace_origin import _identity, attest_source
@@ -275,6 +275,9 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                 return verdict, None
             from ..core.brain_mcp import _instant
             action_at = _instant(raw['trace'][link.action_path][0]['timestamp'])
+            if output:
+                from ..core.brain_device_receipt import direct_light_action
+                action_at = action_at, direct_light_action(raw, link.action_path, output)
             del raw
             verdict, _ = await current(5)
             return verdict, action_at if verdict == 'attested' else None

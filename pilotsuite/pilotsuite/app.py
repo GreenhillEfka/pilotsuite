@@ -337,6 +337,17 @@ async def _native_capture_admitted(service, binding):
     native = rule_scope(inventory, catalog, zone['anchor_id'], binding.automation)
     if not native or 'native_membership' not in native[1]:
         return False
+    if binding.output:
+        owners = {item['anchor_id'] for item in inventory['items']
+                  for row in item['physical_inventory']['entities']
+                  if row['id'] == binding.output and not row.get('disabled')
+                  and any(edge['kind']=='native_membership' for edge in row['relations'])}
+        if owners != {zone['anchor_id']} or not any(
+                row['entity_id']==binding.output and row.get('platform') not in ('group','template','switch_as_x')
+                and row.get('disabled_by') is None for row in snapshot['entities']) or not any(
+                row['entity_id']==binding.output and 'entity_id' not in row.get('attributes',{})
+                and row.get('state') in ('on','off') for row in snapshot['states']):
+            return False
     return any(row['id'] == binding.signal and not row.get('disabled')
                and any(edge['kind'] == 'native_membership' for edge in row['relations'])
                for row in zone['physical_inventory']['entities']) and any(

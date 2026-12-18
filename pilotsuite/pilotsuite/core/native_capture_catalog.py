@@ -27,7 +27,7 @@ def read_bindings(data_dir, pin, binding_type):
         allowed = {field.name for field in fields(binding_type)}
         found = []
         for row in data['bindings']:
-            if type(row) is not dict or set(row) != allowed:
+            if type(row) is not dict or set(row) not in (allowed, allowed - {'output'}):
                 return ()
             found.append(binding_type(**row))
         return tuple(found)

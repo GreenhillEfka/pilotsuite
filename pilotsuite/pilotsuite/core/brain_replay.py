@@ -97,8 +97,9 @@ class BrainReplayMixin:
     async def replace_brain_native_capture(self, scope, rows):
         """Only the internal, authority-checked native capture sink may call this."""
         scope, rows = parse_replay(scope), validate_replay_rows(scope, rows)
-        if (scope['mode'] != 'recording' or [row['kind'] for row in rows] != ['sensor', 'trace']
-                or rows[1]['source'] != 'ha-native:trace'):
+        if (scope['mode'] != 'recording' or [row['kind'] for row in rows] not in
+                (['sensor', 'trace'], ['sensor', 'trace', 'device']) or rows[1]['source'] != 'ha-native:trace'
+                or (len(rows)==3 and rows[2]['source'] != 'ha-native:device')):
             raise ValueError('Native capture requires separate signal and trace records')
         return await asyncio.to_thread(self._replace_brain_replay,
                                        json.dumps(dict(scope=scope, rows=rows, native_capture=True)))

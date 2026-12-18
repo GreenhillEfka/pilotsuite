@@ -196,7 +196,7 @@ class SupervisorTraceSource:
             owned = links._links[key]
             self._bindings[key] = (owned, origin)
 
-    async def read(self, scope):
+    async def read(self, scope, output=None):
         from datetime import timedelta
         try:
             binding = self._bindings.get(_scope_key(scope))
@@ -206,15 +206,17 @@ class SupervisorTraceSource:
             return 'denied', None
         link, origin = binding
         try:
-            verdict, action = await self._client._reviewed_trace_snapshot(link, origin)
+            verdict, action = await (self._client._reviewed_trace_snapshot(link, origin, output)
+                                     if output else self._client._reviewed_trace_snapshot(link, origin))
             if verdict != 'attested':
                 return verdict, None
+            if output:
+                action, device = action
             start = timestamp(link.scope['timestamp'])
             if not start <= action <= start + timedelta(minutes=5):
                 return 'incomplete_trace', None
-            return 'available', {
-                'kind':'trace', 'timestamp':action.isoformat(timespec='seconds').replace('+00:00','Z'),
-                'source':'ha-native:trace', 'text':link.caption,
-            }
+            row = {'kind':'trace', 'timestamp':action.isoformat(timespec='seconds').replace('+00:00','Z'),
+                   'source':'ha-native:trace', 'text':link.caption}
+            return 'available', (row, device) if output else row
         except Exception:
             return 'unavailable', None
