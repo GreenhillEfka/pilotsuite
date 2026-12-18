@@ -26,6 +26,38 @@ class BrainHistoryTests(unittest.TestCase):
 
 
 class BrainHistoryRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_history_route_for_all_13_zones_never_reads_neighbour(self):
+        fixtures=[]
+        for i in range(13):
+            kind,unit=(('temperature','°C'),('humidity','%'),('illuminance','lx'))[i%3]
+            fixtures.append((f'{i+1:064x}',f'{i+100:064x}',f'sensor.fixture_{i}',kind,unit))
+        zones=[{'key':zone,'devices':[{'entities':[{'key':member,'entity_id':entity,'device_class':kind,
+                'reading':{'unit':unit}}]}]} for zone,member,entity,kind,unit in fixtures]
+        units={row[2]:row[4] for row in fixtures}
+        calls=[]
+        async def inventory(_request):return 'current',{'zones':zones}
+        async def history(ids,start,end):
+            self.assertEqual(len(ids),1)
+            entity=ids[0];calls.append(entity)
+            return {'records':{entity:[{'entity_id':entity,'state':'21','last_updated':datetime.fromtimestamp(end,UTC).isoformat(),
+                                       'attributes':{'unit_of_measurement':units[entity]}}]}}
+        app=Application()
+        app[SERVICE_KEY]=SimpleNamespace(client=SimpleNamespace(history=history))
+        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True)
+        async with TestClient(TestServer(app)) as client:
+            headers={'X-PilotSuite-Brain':'1'}
+            for i,(zone,member,entity,_kind,unit) in enumerate(fixtures):
+                url=f'/api/v1/brain/sensor-history?zone={zone}&member='
+                response=await client.get(url+fixtures[(i+1)%13][1],headers=headers)
+                self.assertEqual(await response.json(),{'status':'unavailable'})
+                response=await client.get(url+member,headers=headers)
+                result=await response.json()
+                self.assertEqual(result['status'],'current')
+                self.assertEqual(result['unit'],unit)
+                self.assertEqual(result['points'][0][1],21)
+                self.assertEqual(calls[-1],entity)
+        self.assertEqual(calls,[row[2] for row in fixtures])
+
     async def test_only_admitted_numeric_member_is_queried_and_revocation_hides_points(self):
         zone, member = 'a'*64, 'b'*64
         sensor='sensor.test_temperature'
