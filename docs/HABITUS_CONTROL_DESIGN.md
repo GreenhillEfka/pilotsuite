@@ -21,3 +21,5 @@ Das ist eine überprüfbare Produktthese, kein Nachweis von Marktführerschaft.
 Die Abnahme zählt bestätigte Zonen einzeln, nicht nur sichtbare Kacheln: Auswahl, Zustände, zugelassene Steuerziele, gesperrte Ziele, Auftrag und Rückmeldung. Für eine neue Ausgabe auf Desktop und Mobilgeräten prüfen, dass dabei dieselbe Ansicht sichtbar bleibt und die Regeln und Zustände getrennt nachvollziehbar sind. Ein Test mit synthetischen Zonen belegt Schnittstelle und Verhalten, nicht den Zustand einer bestimmten Hausinstallation.
 
 In der Wiedergabe markiert eine gerichtete Kante ausschließlich den belegten Weg vom Sensor zum ausgeführten Regelzweig. Eine Geräterückmeldung bleibt unabhängig. Die Belegliste benennt dieselbe Unterscheidung ohne 3D.
+
+Für verschachtelte Lichtgruppen prüft die native Begleitkomponente vorhandene Mitglieder bis zu den konkreten Leuchten. Ein fremdes, fehlendes oder nicht freigegebenes Mitglied sperrt den Auftrag. Die erste Anbindung deckt Ein/Aus ab; Dimmen verschachtelter Gruppen und die bestätigte Einzelwirkung sind noch keine Freigabekriterien, die dieser Entwurf erfüllt.

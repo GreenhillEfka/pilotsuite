@@ -1,8 +1,12 @@
 """Pure fixture: no Home Assistant instance or device calls."""
 from dataclasses import replace
+import ast
+from hashlib import sha256
 import importlib.util
+import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace as N
 import unittest
 
 path = Path(__file__).resolve().parents[2].joinpath(
@@ -12,6 +16,47 @@ module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 Node, verify = module.LightNode, module.verify_light_closure
+
+
+class CoreAdapterTest(unittest.TestCase):
+    def test_native_registry_reachability_and_user_permissions(self):
+        rows, states = {}, {}
+        anchor, group = 'binary_sensor.zone', 'light.zone'
+        inner, a, b = 'light.inner', 'light.a', 'light.b'
+        for entity in (anchor, group, inner, a, b):
+            domain = entity.partition('.')[0]
+            rows[entity] = N(entity_id=entity,id=entity,domain=domain,unique_id=entity,disabled=False,
+                entity_category=None,platform='group' if entity in (group,inner) else domain,
+                hidden_by=None,device_id=None,area_id='zone',labels={'zone','habitus_zone'} if entity==anchor else {'zone'})
+            attrs = {'device_class':'occupancy'} if entity==anchor else {}
+            states[entity] = N(state='on' if entity in (group,a) else 'off',attributes=attrs,name=entity)
+        states[group].attributes['entity_id']=[inner,b]
+        states[inner].attributes['entity_id']=[a]
+        reg=N(entities=rows,async_get=rows.get)
+        local=N(states=states)
+        native=path.with_name('native.py')
+        nodes=[f for f in ast.parse(native.read_text()).body if isinstance(f,ast.FunctionDef)
+               and f.name in ('current','group_targets')]
+        env=dict(er=N(async_get=lambda _:reg),dr=N(async_get=lambda _:N(async_get=lambda _:None)),
+            lr=N(async_get=lambda _:N(async_get_label=lambda _:True)),
+            ar=N(async_get=lambda _:N(async_get_area=lambda _:N(id='zone',labels={'zone'}))),
+            Binding=lambda zone,registry,rev,entity:N(zone_id=zone,registry_id=registry,revision=rev,member_id=entity),
+            LightNode=Node,verify_light_closure=verify,
+            sha256=sha256,json=json,DOMAINS=('light',),POLICY_READ='read',POLICY_CONTROL='control')
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(native),'exec'),env)
+        resolve=env['group_targets']; current=env['current']
+        allowed=N(permissions=N(check_entity=lambda *_:True))
+        self.assertEqual(resolve(local,anchor,group,allowed).leaves,(a,b))
+        before=current(local,anchor,group)[0]
+        states[a].state='off'
+        self.assertEqual(current(local,anchor,group)[0],before)
+        denied=N(permissions=N(check_entity=lambda e,p:not (e==b and p=='control')))
+        self.assertIsNone(resolve(local,anchor,group,denied))
+        rows[b].labels={'elsewhere'}
+        self.assertIsNone(current(local,anchor,group))
+        rows[b].labels={'zone'}
+        states[inner].attributes['entity_id']=[group]
+        self.assertIsNone(resolve(local,anchor,group,allowed))
 
 
 def node(name, kind, zone, *, members=(), device=None):

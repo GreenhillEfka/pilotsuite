@@ -11,6 +11,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
 from . import Binding, DOMAIN
 from .executor import Executor
+from .light_closure import LightNode, verify_light_closure
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -18,7 +19,7 @@ CONTROL_LABEL = 'pilotsuite_control'
 from .parameters import DIM, MINUTES, brightness, limits, minutes_source, whole, command
 
 
-def current(hass, anchor, entity):
+def current(hass, anchor, entity, *, _shallow=False):
     registry = er.async_get(hass)
     a, e = registry.async_get(anchor), registry.async_get(entity)
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
@@ -61,20 +62,12 @@ def current(hass, anchor, entity):
     if e.platform == 'group':
         if e.domain != 'light' or tag not in e.labels:
             return None
-        members = state.attributes.get('entity_id')
-        if (not isinstance(members,(list,tuple)) or not 1 <= len(members) <= 32
-                or any(not isinstance(member,str) or not member.startswith('light.') for member in members)
-                or len(set(members)) != len(members)):
-            return None
         proofs = []
-        for member in members:
-            leaf = registry.async_get(member)
-            if not leaf or leaf.platform == 'group' or tag not in leaf.labels:
+        if not _shallow:
+            closure = group_targets(hass,anchor,entity)
+            if not closure:
                 return None
-            proof = current(hass, anchor, member)
-            if not proof:
-                return None
-            proofs.append([member,proof[0].revision])
+            proofs.append(closure.revision)
     elif 'entity_id' in state.attributes:
         return None
     else:
@@ -94,6 +87,40 @@ def current(hass, anchor, entity):
     data.append(proofs)
     revision = sha256(json.dumps(data,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,entity),state
+
+
+def group_targets(hass, anchor, entity, user=None):
+    """Use exactly the existing zone tag and native group membership, never names."""
+    registry = er.async_get(hass)
+    a = registry.async_get(anchor)
+    if not a:
+        return None
+    devices = dr.async_get(hass)
+    device = devices.async_get(a.device_id) if a.device_id else None
+    area = ar.async_get(hass).async_get_area(a.area_id or getattr(device,'area_id',None))
+    labels = lr.async_get(hass)
+    tags = frozenset(t for t in (a.labels & area.labels) if t != 'habitus_zone' and labels.async_get_label(t)) if area else frozenset()
+    if len(tags) != 1:
+        return None
+
+    def resolve(member):
+        if user is not None and not user.permissions.check_entity(member,POLICY_READ):
+            return None
+        row = registry.async_get(member)
+        if not row or row.domain != 'light' or not tags <= row.labels:
+            return None
+        result = current(hass,anchor,member,_shallow=True)
+        if not result:
+            return None
+        proof,state = result
+        group = row.platform == 'group'
+        members = state.attributes.get('entity_id') if group else ()
+        if not isinstance(members,(list,tuple)):
+            return None
+        return LightNode(member,row.id,proof.revision,'group' if group else 'light',tags,state.state,tuple(members),row.device_id)
+
+    return verify_light_closure(entity,tags,resolve,lambda _: True,
+        lambda node: user is None or user.permissions.check_entity(node.entity_id,POLICY_CONTROL))
 
 
 END_LABEL = 'pilotsuite_zone_end'
@@ -238,10 +265,7 @@ class NativeBindings:
             return False
         if entry.platform != 'group':
             return True
-        members = state.attributes.get('entity_id')
-        return (isinstance(members,(list,tuple)) and bool(members)
-                and all(user.permissions.check_entity(member,POLICY_READ)
-                        and user.permissions.check_entity(member,POLICY_CONTROL) for member in members))
+        return bool(group_targets(self.hass,binding.zone_id,binding.member_id,user))
 
     @asynccontextmanager
     async def fence(self,binding):

@@ -115,6 +115,8 @@ async function confirmRestoreWithKeyboard(page){
     console.log('ok 3 - real restore pauses zones and creates verified prior-state savepoint');
 
     const reviewButtons=page.getByRole('button',{name:'Wiederherstellung prüfen',exact:true});
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).filter(button =>
+      button.textContent.trim() === 'Wiederherstellung prüfen' && button.getClientRects().length).length === 2);
     assert.equal(await reviewButtons.count(),2);
     const review=page.locator('#restore-review'), confirm=page.locator('#restore-confirm');
     const cancel=page.locator('#restore-cancel'), apply=page.locator('#restore-apply');
