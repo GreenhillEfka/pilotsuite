@@ -5,6 +5,7 @@ import json
 from math import isfinite
 from pathlib import Path
 import probatio as vol
+from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws, panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -313,6 +314,39 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         connection.send_result(msg['id'],listing)
 
+    @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
+                           vol.Optional('temperature'):vol.Any(float,int)})
+    @ws.async_response
+    async def temperature(_hass,connection,msg):
+        user=await source._principal(connection)
+        entity=msg['entity']
+        if (not user or not source._active() or not entity.startswith('climate.')
+                or not user.permissions.check_entity(msg['anchor'],POLICY_READ)
+                or not user.permissions.check_entity(entity,POLICY_READ)
+                or not user.permissions.check_entity(entity,POLICY_CONTROL)):
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        found=current(hass,msg['anchor'],entity,_stock_climate=True)
+        if not found or found[0].revision!=msg['revision']:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        state=found[1]
+        attrs=state.attributes
+        minimum,maximum,value=(attrs.get(key) for key in ('min_temp','max_temp','temperature'))
+        if (not attrs.get('supported_features',0)&1 or not hass.services.has_service('climate','set_temperature')
+                or not all(type(v) in (float,int) and isfinite(v) for v in (minimum,maximum,value))
+                or not minimum<=value<=maximum):
+            connection.send_error(msg['id'],'unavailable','No single setpoint');return
+        if 'temperature' not in msg:
+            connection.send_result(msg['id'],{'min':minimum,'max':maximum,'value':value});return
+        target=msg['temperature']
+        if type(target) not in (float,int) or not isfinite(target) or not minimum<=target<=maximum:
+            connection.send_error(msg['id'],'unavailable','Outside current bounds');return
+        try:
+            await hass.services.async_call('climate','set_temperature',{'entity_id':entity,'temperature':target},
+                                           blocking=True,context=Context(user_id=user.id))
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+        connection.send_result(msg['id'],{'status':'submitted'})
+
     async def load_end(connection,anchor):
         user=await source._principal(connection)
         if not user or not source._active() or not user.permissions.check_entity(anchor,POLICY_READ):
@@ -449,7 +483,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,temperature,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v6.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)
