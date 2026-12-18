@@ -331,6 +331,6 @@ test('Hashwechsel im selben Dokument rendert nur die neue Ebene, ohne weiteren G
   assert.equal(page.location.hash, zoneRoute);
   assert.equal(page.$('map-scope').textContent, 'Habituszone · Testzone');
   assert(![...page.$('detail').walk()].some(el => el.attrs.get('aria-label') === 'Gerätedetail'));
-  assert.deepEqual(page.$('up').children.map(el => [el.textContent, el.href]), [['Zur Galaxie', '#habitus']]);
+  assert.deepEqual(page.$('up').children.map(el => [el.textContent, el.href]), [['Zu allen Zonen', '#habitus']]);
   assert.equal(page.calls.length, 1);
 });
