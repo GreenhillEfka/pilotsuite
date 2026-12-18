@@ -4,6 +4,7 @@ class PilotSuiteAction extends HTMLElement {
   set hass(hass){
     this.ha=hass;this.start();
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
+    for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
@@ -98,6 +99,7 @@ class PilotSuiteAction extends HTMLElement {
         }
       }
       if(data.presence==='unknown')return;
+      for(const row of data.thermostats??[])this.mountThermostat(anchor,row,seq);
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);
@@ -132,6 +134,61 @@ class PilotSuiteAction extends HTMLElement {
       }
       for(const row of data.members)if(!shown.has(row.entity))controlRow(this.shadowRoot,row,row.name);
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  mountThermostat(anchor,row,seq){
+    if(!/^climate\.[a-z0-9_]+$/.test(row.entity))return;
+    const slot=document.createElement('section'),open=document.createElement('button');
+    open.type='button';open.textContent=row.name+' · Solltemperatur';
+    slot.append(open);this.shadowRoot.append(slot);
+    open.onclick=async()=>{
+      if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+      open.disabled=true;
+      try{
+        const data=await this.call('workspace',{anchor});
+        if(!data.thermostats?.some(r=>r.entity===row.entity&&r.revision===row.revision))throw Error('binding');
+        const helpers=await window.loadCardHelpers?.();
+        if(!helpers){await this.temperatureFallback(anchor,row,seq,slot,open);return;}
+        const card=await helpers.createCardElement({type:'tile',entity:row.entity,name:row.name,
+          tap_action:{action:'none'},icon_tap_action:{action:'none'},hold_action:{action:'none'},
+          double_tap_action:{action:'none'},features:[{type:'target-temperature',style:'buttons'}]});
+        if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+        if(!card||card.localName==='hui-error-card')throw Error('frontend');
+        card.dataset.psThermostat=row.entity;card.hass=this.ha;
+        const close=document.createElement('button');close.type='button';close.textContent='Temperatureinstellung schließen';
+        close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+        slot.replaceChildren(card,close);
+      }catch{
+        if(seq!==this.seq||!slot.isConnected)return;
+        open.disabled=false;
+        const message=document.createElement('p');message.setAttribute('role','status');
+        message.textContent='Solltemperatur nicht bedienbar: Zuordnung, Freigabe oder HA-Karte nicht verfügbar.';
+        slot.replaceChildren(open,message);
+      }
+    };
+  }
+  async temperatureFallback(anchor,row,seq,slot,open){
+    const scope={anchor,entity:row.entity,revision:row.revision};
+    const values=await this.call('temperature',scope);
+    const current=()=>seq===this.seq&&this.anchor===anchor&&slot.isConnected&&!this.offline;
+    if(!current())return;
+    if(!['min','max','value'].every(k=>Number.isFinite(values[k])))throw Error('bounds');
+    const label=document.createElement('label'),input=document.createElement('input');
+    const send=document.createElement('button'),close=document.createElement('button'),status=document.createElement('p');
+    status.setAttribute('role','status');
+    label.textContent='Solltemperatur · '+(this.ha.config?.unit_system?.temperature||'HA-Einheit')+' ';
+    Object.assign(input,{type:'number',step:'any',min:values.min,max:values.max,value:values.value,required:true});
+    label.append(input);
+    send.type=close.type='button';send.textContent='Solltemperatur übernehmen';close.textContent='Temperatureinstellung schließen';
+    close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+    send.onclick=async()=>{
+      if(!current()||send.disabled||!input.reportValidity())return;
+      send.disabled=true;input.disabled=true;
+      try{
+        const reply=await this.call('temperature',{...scope,temperature:input.valueAsNumber});
+        if(current())status.textContent=reply.status==='submitted'?'Auftrag an HA übergeben. Wirkung nicht bestätigt.':'Status unklar. Kein automatischer Neuversuch.';
+      }catch{if(current())status.textContent='Nicht bestätigt. Bitte Einstellung schließen und neu öffnen.'}
+    };
+    slot.replaceChildren(label,send,close,status);
   }
   async zoneEndStatus(anchor,slot,seq){
     try{
