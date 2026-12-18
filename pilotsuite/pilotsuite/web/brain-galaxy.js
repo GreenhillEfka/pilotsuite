@@ -154,6 +154,7 @@
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
       const href = route(item.path);
+      btn.setAttribute('data-brain-key', item.key);
       markerRoutes.set(btn, href);
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
@@ -457,8 +458,9 @@
     }
   }
 
-  window.addEventListener('hashchange', () => { generation++; readback = new Set(); render(true); });
+  window.addEventListener('hashchange', () => { stopLive(); generation++; readback = new Set(); render(true); });
   window.addEventListener('pagehide', () => {
+    stopLive();
     const request = pending;
     pending = null;
     request?.abort();
@@ -469,6 +471,56 @@
     // Only BFCache reuses the document whose inventory pagehide discarded.
     if (event.persisted) load();
   });
+
+  const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
+  let liveRequest;
+  const stopLive = () => {
+    liveRequest?.abort();
+    liveRequest = null;
+    liveButton?.setAttribute('aria-pressed','false');
+    if (liveStatus) liveStatus.textContent = '';
+  };
+  liveButton?.addEventListener('click', async () => {
+    if (liveRequest) { stopLive(); return; }
+    const key = window.location.hash.split('/')[1];
+    if (!keyPattern.test(key ?? '') || !data?.zones.some(z => z.key === key)) {
+      liveStatus.textContent = 'Wähle zuerst eine bestätigte Habituszone.';
+      return;
+    }
+    const request = new AbortController();
+    liveRequest = request;
+    liveButton.setAttribute('aria-pressed','true');
+    liveStatus.textContent = 'Warte auf Sensorsignale dieser Zone.';
+    try {
+      // Bounded opt-in view: stop at a hidden tab or after one minute.
+      const deadline = Date.now() + 60000;
+      while (!request.signal.aborted && Date.now() < deadline) {
+        const response = await fetch('api/v1/brain/live-signals?'+new URLSearchParams({zone:key}),
+          {cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(36000)])});
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (request.signal.aborted) return;
+        if (result.status === 'pulse' && keyPattern.test(result.key)) {
+          const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
+          if (marker) {
+            marker.setAttribute('data-readback','changed');
+            setTimeout(() => marker.removeAttribute('data-readback'),1800);
+          }
+          liveStatus.textContent = 'Sensorsignal beobachtet. Kein Regelablauf belegt.';
+        } else if (result.status !== 'waiting') throw Error();
+      }
+      stopLive();
+      liveStatus.textContent = 'Live-Sicht beendet.';
+    } catch {
+      if (!request.signal.aborted) {
+        stopLive();
+        liveStatus.textContent = 'Live-Signale derzeit nicht verfügbar.';
+      }
+    }
+  });
+  if (liveButton) {
+    document.addEventListener('visibilitychange',() => { if (document.hidden) stopLive(); });
+  }
 
   reload.addEventListener('click', load);
   load();

@@ -11,6 +11,9 @@ configuration:
   audit_retention:
     name: Audit-Aufbewahrung
     description: Maximale Anzahl gespeicherter PilotSuite-Auditereignisse.
+  follow_on_review_sha256:
+    name: Prüfsumme der geprüften Nachlaufbelege
+    description: Optional. Nur lokale, geprüfte Episoden; leer bedeutet aus. Keine Schaltung.
   product_run_catalog_sha256:
     name: Prüfsumme des freigegebenen Laufkatalogs
     description: Optional. Nur geprüfte lokale Laufbelege; leer bedeutet aus.

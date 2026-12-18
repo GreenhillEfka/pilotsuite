@@ -37,6 +37,7 @@ async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading
     has: (target, key) => key !== 'timeout' && Reflect.has(target, key),
   });
   const document = {
+    addEventListener() {},
     createElement: tag => new Element(tag),
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); },
     body: new Element('body'),

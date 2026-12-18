@@ -60,6 +60,7 @@ class Settings:
     canonical_build: bool = False
     product_atlas_manifest_sha256: str = ''
     product_atlas_current_scope: str = ''
+    follow_on_review_sha256: str = ''
     product_run_catalog_sha256: str = ''
     product_run_instance_id: str = ''
     atlas_editorial_sha256: str = ''
@@ -120,6 +121,8 @@ class Settings:
                 if canonical and isinstance(options.get('product_atlas_manifest_sha256', ''), str) else ''),
             product_atlas_current_scope=(options.get('product_atlas_current_scope', '')
                 if canonical and isinstance(options.get('product_atlas_current_scope', ''), str) else ''),
+            follow_on_review_sha256=(options.get('follow_on_review_sha256', '')
+                if canonical and isinstance(options.get('follow_on_review_sha256', ''), str) else ''),
             product_run_catalog_sha256=(options.get('product_run_catalog_sha256', '')
                 if canonical and isinstance(options.get('product_run_catalog_sha256', ''), str) else ''),
             product_run_instance_id=(options.get('product_run_instance_id', '')

@@ -16,12 +16,14 @@
     <section class="panel brain-panel" aria-labelledby="galaxy-title">
       <h2 id="galaxy-title" tabindex="-1">Habituszonen</h2>
       <nav id="brain-up" aria-label="Übergeordnete Ebene"></nav>
-      <p>Lesestand aus Home Assistant, kein Livefeed. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
+      <p>Lesestand aus Home Assistant. Live-Signale einer Zone lassen sich kurzzeitig zuschalten. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
       <p id="brain-map-scope" tabindex="-1"></p>
       <!-- brain-camera -->
       <p id="brain-render-error" role="status" hidden>3D-Ansicht nicht verfügbar. Die Zonenliste bleibt nutzbar.</p>
       <nav id="brain-zones" aria-label="Auswahl in dieser Ebene"></nav>
       <button class="secondary" id="brain-reload" type="button">HA-Stand neu lesen</button>
+      <button class="secondary" id="brain-live-toggle" type="button" aria-pressed="false">Live-Signale der Zone</button>
+      <p id="brain-live-status" role="status"></p>
       <p id="brain-status" role="status">HA-Stand wird gelesen …</p>
       <div id="brain-detail"></div>
     </section>

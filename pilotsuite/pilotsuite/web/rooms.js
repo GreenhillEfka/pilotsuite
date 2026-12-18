@@ -133,6 +133,30 @@ window.PilotSuiteRooms = (() => {
         select(r.rule,focus);const script=r.rule.startsWith('script.');
         detail.append(node('small',`${script?'SKRIPT':'AUTOMATION'} · ${state(r)}`),node('h5',r.name));
         if(!r.steps){detail.append(node('p','Keine aktuelle Definition belegt.'));return}
+        if(!script && r.state==='on'){
+          const result=node('p','');result.setAttribute('role','status');
+          const inspect=button('Nachlaufvorschlag prüfen',async()=>{
+            if(inspect.getAttribute('aria-disabled')==='true')return;
+            inspect.setAttribute('aria-disabled','true');result.textContent='Geprüfte Belege werden gelesen …';
+            try{
+              const query=new URLSearchParams({zone:z.anchor_id,rule:r.rule});
+              const response=await fetch('api/v1/habitus-follow-on-review?'+query,
+                {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(17000)});
+              const data=await response.json();
+              if(!result.isConnected)return;
+              const statuses={disabled:'Keine lokalen Nachlaufbelege freigegeben.',
+                binding_unverified:'Für diese Regel ist keine feste, direkt belegte Nachlaufzeit bestätigt.',
+                binding_changed:'Die Regel oder Zuordnung hat sich geändert. Bitte neu lesen.',
+                scope_unreviewed:'Für diese Regelrevision liegen keine passenden geprüften Episoden vor.'};
+              if(response.ok&&data.status==='review_candidate'&&data.executable===false&&
+                 [data.current_seconds,data.candidate_seconds,data.holdout_count,data.holdout_dispatch_delta_seconds].every(Number.isFinite)){
+                result.textContent=`Vorschlag: ${data.candidate_seconds} statt ${data.current_seconds} Sekunden. In ${data.holdout_count} späteren Vergleichsfällen lag der modellierte Abschaltbefehl im Median ${data.holdout_dispatch_delta_seconds} Sekunden früher. Keine künftige Gerätereaktion vorhergesagt. Nichts geändert.`;
+              }else result.textContent=statuses[data.status]||'Kein belastbarer Nachlaufvorschlag verfügbar.';
+            }catch{if(result.isConnected)result.textContent='Nachlaufprüfung derzeit nicht erreichbar.';}
+            finally{inspect.removeAttribute('aria-disabled');}
+          },'secondary');
+          detail.append(inspect,result);
+        }
         const flow=node('ol','','ps-logic-flow');detail.append(flow);
         const kinds={state:'Zustand',numeric_state:'Zahlenwert',event:'Ereignis',trigger:'Je nach Auslöser',choose:'Auswahl',if:'Wenn',stop:'Ende',or:'Oder',and:'Und',not:'Nicht',template:'Vorlage',time:'Uhrzeit',sun:'Sonnenstand',delay:'Pause',unsupported:'Nicht aufgelöst',repeat:'Wiederholung',parallel:'Parallel'};
         const services={'timer.start':'Timer starten','light.turn_on':'Licht einschalten','light.turn_off':'Licht ausschalten','script.*':'Skript aufrufen'};
