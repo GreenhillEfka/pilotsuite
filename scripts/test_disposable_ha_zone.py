@@ -240,3 +240,5 @@ async def main():
 
 if __name__ == '__main__':
     asyncio.run(main())
+    from test_disposable_ha_trace import main as trace_main
+    asyncio.run(trace_main())

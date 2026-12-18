@@ -73,6 +73,13 @@ async def main():
                 'input_datetime':{},'timer':{},'template':{},
                 'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
                 'automation':threshold_rules()}
+        trace_test = sys.argv[1:] == ['--trace-sentinel']
+        if trace_test:
+            config['automation'].append({
+                'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
+                'triggers':[{'trigger':'state','entity_id':'binary_sensor.protocol_presence','from':'off','to':'on'}],
+                'actions':[{'event':'pilot_trace_fixture_sentinel','event_data':{'raw_marker':'discard-this-fixture-marker'}}],
+            })
         try:
             assert await async_from_config_dict(config,hass) is hass
             user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
@@ -93,6 +100,12 @@ async def main():
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
             await hass.async_block_till_done()
+            received=[]
+            if trace_test:
+                @callback
+                def observed_trace(event):
+                    received.append(event.event_type)
+                hass.bus.async_listen('pilot_trace_fixture_sentinel',observed_trace)
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True})
             while line:=await asyncio.to_thread(sys.stdin.readline):
@@ -104,7 +117,7 @@ async def main():
                 if data['value'] is not None:
                     hass.states.async_set(source.entity_id,data['value'],{'device_class':'occupancy'})
                 await hass.async_block_till_done()
-                reply({'settled':True})
+                reply({'settled':True,**({'sentinel_count':len(received)} if trace_test else {})})
         finally:
             await hass.async_stop()
 
