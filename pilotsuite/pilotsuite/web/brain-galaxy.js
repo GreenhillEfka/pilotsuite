@@ -92,6 +92,84 @@
     parent.append(list);
   }
 
+  function reviewedPlayback(zone) {
+    const panel = element('section','');
+    const start = element('button','Geprüfte Aufzeichnungen laden');
+    start.type = 'button';
+    const report = element('p','');
+    report.setAttribute('role','status');
+    const list = element('ul','');
+    const graphRows = element('ol','');
+    const stage = element('div',''), next = element('button','Nächster Beleg');
+    next.type = 'button'; next.hidden = true;
+    panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows);
+    let shown, step = 0;
+    function frame() {
+      const room = brainDecisionEvidence(shown, step);
+      stage.classList.toggle('has-sensor',room.neuron);
+      stage.classList.toggle('has-trace',room.synapse);
+      stage.classList.toggle('has-device',room.output);
+      graphRows.replaceChildren(...room.events.map(row =>
+        element('li',`${{neuron:'Sensorimpuls',synapse:'Belegter Regelzweig',output_report:'Separate Gerätemeldung'}[row.kind]} · ${row.observed_at}: ${row.description}`)));
+      next.textContent = step >= shown.events.length ? 'Aufzeichnung wiederholen' : 'Nächster Beleg';
+      report.textContent = room.synapse
+        ? 'Aufzeichnung · Regelzweig belegt. Physische Wirkung nicht bestätigt.'
+        : 'Aufzeichnung · bisher kein belegter Regelzweig angezeigt.';
+    }
+    next.addEventListener('click',() => {
+      if (shown) {step = step % shown.events.length + 1; frame();}
+    });
+    let generation = 0;
+    async function read(selection) {
+      const current = ++generation;
+      const query = new URLSearchParams({zone:zone.key});
+      if (selection) query.set('selection', selection);
+      report.textContent = 'Geprüfte Belege werden geladen …';
+      graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true;
+      for (const name of ['has-sensor','has-trace','has-device']) stage.classList.toggle(name,false);
+      shown = null;
+      try {
+        const response = await fetch('api/v1/brain/reviewed-playback?'+query,
+          {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(27_000)});
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (current !== generation || !panel.isConnected) return;
+        if (result.status !== 'current') {
+          report.textContent = 'Keine für diese aktuelle Zone belegte Aufzeichnung verfügbar.';
+          return;
+        }
+        if (!selection) {
+          list.replaceChildren(...(result.runs ?? []).filter(row => keyPattern.test(row.key)).map(row => {
+            const item = element('li',''), button = element('button',row.observed_at);
+            button.type = 'button';
+            button.addEventListener('click',() => read(row.key));
+            item.append(button); return item;
+          }));
+          report.textContent = list.children.length ? 'Zeitpunkt auswählen. Keine Live-Anzeige.' : 'Keine geprüften Aufzeichnungen vorhanden.';
+        } else {
+          const graph = result.graph;
+          if (graph?.mode !== 'recording') throw Error();
+          const proof = brainDecisionEvidence(graph);
+          if (!proof.events.length) throw Error();
+          shown = graph; step = 1;
+          const template = $('brain-reviewed-camera');
+          if (template?.content) {
+            stage.append(template.content.cloneNode(true));
+            const lens = $('reviewed-brain-view');
+            try { new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}).setReplay(true); }
+            catch {if (lens) lens.hidden = true;}
+          }
+          next.hidden = shown.events.length <= 1;
+          frame();
+        }
+      } catch {
+        if (generation === current && panel.isConnected) report.textContent = 'Aufzeichnung derzeit nicht verfügbar.';
+      }
+    }
+    start.addEventListener('click',() => read());
+    return panel;
+  }
+
   const sensorTypes = {motion:'Bewegung', occupancy:'Anwesenheit', presence:'Anwesenheit',
     illuminance:'Helligkeit', door:'Türkontakt', window:'Fensterkontakt', temperature:'Temperatur',
     humidity:'Feuchte', power:'Leistung', sound:'Geräusch'};
@@ -371,6 +449,7 @@
           detail.append(element('p', `${coverage.confirmed_native_object_count} bestätigte und ${coverage.unresolved_native_object_count} offene Regel- oder Szenenzuordnungen in den geprüften Quellen.`));
         }
       }
+      if (coverage?.status === 'current') detail.append(reviewedPlayback(zone));
       const nativeRules = zone.native_assignments ??
         [...(zone.rules ?? []), ...(zone.scenes ?? [])].map(entity_id => ({entity_id,status:'confirmed'}));
       if (nativeRules.length) {

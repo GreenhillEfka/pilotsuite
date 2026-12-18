@@ -171,7 +171,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     if resolved.canonical_build:
         from .brain_galaxy_api import register_brain_galaxy
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
-                              shared_assets=True)
+                              shared_assets=True, read_playback_binding=_brain_playback_binding,
+                              trace_reader=brain_trace_reader)
         from .learning_entry_api import register_learning_entry
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
         from .core.follow_on_scope import resolve_follow_on_scope
@@ -402,6 +403,28 @@ async def _brain_galaxy_inventory(request):
     snapshot, _ = basis
     data = project_galaxy(inventory, snapshot, inventory['observed_at'])
     return data['source_status'], data
+
+
+async def _brain_playback_binding(request, zone_key):
+    from .core.brain_galaxy import project_galaxy
+    service = request.app[SERVICE_KEY]
+    if service.settings.ha_lab_inventory_sha256:
+        return None
+    status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+    if status != 'current' or not inventory or not basis:
+        return None
+    snapshot, _ = basis
+    galaxy = project_galaxy(inventory, snapshot, inventory['observed_at'])
+    row = next((z for z in galaxy['zones'] if z['key'] == zone_key), None)
+    if row is None or row['coverage']['status'] != 'current':
+        return None
+    zone = next((z for z in inventory['items'] if z['anchor_id'] == row['anchor']), None)
+    if zone is None or zone.get('status') != 'bound' or type(zone.get('revision')) is not int:
+        return None
+    areas = frozenset(a for a in [zone.get('area_id'), *zone.get('covered_area_ids', ())] if a)
+    members = frozenset(entity['entity_id'] for device in row['devices'] for entity in device['entities']
+                        if entity['entity_id'].startswith(('binary_sensor.', 'sensor.')))
+    return zone['zone_id'], zone['revision'], areas, members
 
 
 async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=False, light_configuration=False, configuration_reader=None):

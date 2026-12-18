@@ -11,13 +11,16 @@ from .core.habitus_inventory import LIVE_INVENTORY_RESPONSE_BUDGET
 NO_STORE = {'Cache-Control': 'no-store'}
 
 
-def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
+def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets,
+                          read_playback_binding=None, trace_reader=None):
     async def page(_request):
         page_html = (web_dir / 'brain-galaxy.html').read_text(encoding='utf-8')
         scene = (web_dir / 'brain-camera.html').read_text(encoding='utf-8')
         demo_scene = scene.replace('id="brain-', 'id="demo-brain-').replace('aria-describedby="brain-', 'aria-describedby="demo-brain-')
+        reviewed_scene = scene.replace('id="brain-', 'id="reviewed-brain-').replace('aria-describedby="brain-', 'aria-describedby="reviewed-brain-')
         return web.Response(text=page_html.replace('<!-- brain-camera -->', scene)
-                            .replace('<!-- demo-camera -->', demo_scene).replace('__VERSION__', VERSION),
+                            .replace('<!-- demo-camera -->', demo_scene)
+                            .replace('<!-- reviewed-camera -->', reviewed_scene).replace('__VERSION__', VERSION),
                             content_type='text/html', headers=NO_STORE)
 
     async def inventory(request):
@@ -96,7 +99,41 @@ def register_brain_galaxy(app, web_dir, read_inventory, *, shared_assets):
         ])
         return web.json_response(project_decision_graph(scope, rows, theme='presence'), headers=NO_STORE)
 
+    async def reviewed_playback(request):
+        from .app import SERVICE_KEY
+        from .core.brain_reviewed_playback import available_playbacks, playback
+        query = request.query
+        if (len(query) != len(set(query)) or set(query) not in ({'zone'}, {'zone', 'selection'})
+                or not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in query.values())):
+            raise web.HTTPBadRequest(headers=NO_STORE)
+        def response(status, **extra):
+            return web.json_response({'status':status, **extra}, headers=NO_STORE)
+        if read_playback_binding is None:
+            return response('unavailable')
+        if gate.locked():
+            raise web.HTTPTooManyRequests(headers=NO_STORE)
+        try:
+            async with gate, asyncio.timeout(25):
+                binding = await read_playback_binding(request, query['zone'])
+                if binding is None:
+                    return response('binding_unverified')
+                archive = request.app[SERVICE_KEY].context
+                admitted = await available_playbacks(archive, binding)
+                key = query.get('selection')
+                if key is None:
+                    return response('current', runs=[{'key':k, 'observed_at':v['timestamp']} for k,v in admitted.items()])
+                scope = admitted.get(key)
+                if scope is None:
+                    return response('no_evidence')
+                graph = await playback(archive, scope, trace_reader)
+                if graph is None or binding != await read_playback_binding(request, query['zone']):
+                    return response('binding_changed')
+                return response('current', graph=graph)
+        except (TimeoutError, ValueError, OSError):
+            return response('unavailable')
+
     app.router.add_get('/brain', page, allow_head=False)
+    app.router.add_get('/api/v1/brain/reviewed-playback', reviewed_playback, allow_head=False)
     app.router.add_get('/api/v1/brain/live-signals', live_signals, allow_head=False)
     app.router.add_get('/api/v1/brain/decision-demo', decision_demo, allow_head=False)
     app.router.add_get('/api/v1/brain/galaxy', inventory, allow_head=False)

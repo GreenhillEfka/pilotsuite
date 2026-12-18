@@ -42,6 +42,51 @@ class TraceOriginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attest_source(link, expected, registry, distinct), 'incomplete_trace')
         self.assertEqual(attest_source(link, expected, registry, None), 'unavailable')
 
+        from contextlib import asynccontextmanager
+        from pilotsuite.ha.client import HomeAssistantClient
+        from pilotsuite.core.brain_trace_origin import SupervisorTraceSource
+
+        calls = []
+        client = HomeAssistantClient('http://supervisor/core/api/websocket', 'fixture', read_only=True)
+
+        @asynccontextmanager
+        async def socket(url, **kwargs):
+            self.assertEqual(url, 'http://supervisor/core/api/websocket')
+            yield object()
+
+        async def auth(_):
+            pass
+
+        async def command(_, seq, req):
+            calls.append(req)
+            if seq == 7 and self.changed:
+                return {**registry, 'unique_id':'replacement'}
+            if req['type'] == 'trace/get':
+                return raw
+            if req['type'] == 'automation/config':
+                return {'config':cfg}
+            if req['entity_id'] == signal:
+                return registry
+            return dict(entity_id=link.automation, unique_id=link.config_id,
+                        platform='automation', disabled_by=None)
+
+        client._session = SimpleNamespace(closed=False, ws_connect=socket)
+        client._authenticate = auth
+        client._command = command
+        source = SupervisorTraceSource(client, [(link, expected)])
+        self.changed = False
+        self.assertEqual(await source.read({**scope, 'area_id':'unrelated'}), ('denied', None))
+        self.assertEqual(calls, [])
+        status, receipt = await source.read(scope)
+        self.assertEqual(status, 'available')
+        self.assertEqual(receipt, dict(kind='trace', timestamp=scope['timestamp'],
+            source='ha-native:trace', text=link.caption))
+        self.assertEqual([x for x in calls if x['type'] == 'trace/get'], [
+            {'type':'trace/get','domain':'automation','item_id':link.config_id,'run_id':link.run_id}])
+        self.assertEqual(len(calls), 7)
+        self.changed = True
+        self.assertEqual(await source.read(scope), ('identity_mismatch', None))
+
     async def test_missing_source_attestation_cannot_request_the_formatted_trace(self):
         from pilotsuite.core.brain_mcp import ScopedRuleTrace
 
