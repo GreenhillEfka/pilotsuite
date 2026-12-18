@@ -66,6 +66,7 @@ class PilotSuiteAction extends HTMLElement {
       if(seq!==this.seq||this.offline)return;
       if(!anchor){
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
+        if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
         for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
         return;
       }
@@ -264,6 +265,52 @@ class PilotSuiteAction extends HTMLElement {
     };
     slot.replaceChildren(label,send,close,status);
   }
+  showGrantReview(zones){
+    const seq=++this.seq;
+    const buttons=this.draw('Freigaben prüfen','Nur für dein angemeldetes HA-Admin-Konto. Die Prüfung schaltet nichts.');
+    const current=()=>seq===this.seq&&this.isConnected&&!this.offline;
+    buttons('Zurück zu allen Zonen',()=>this.showWorkspace());
+    const list=document.createElement('fieldset'),legend=document.createElement('legend'),form=[];
+    legend.textContent='Habitus-Zonen auswählen';list.append(legend);
+    for(const row of zones){
+      const label=document.createElement('label'),check=document.createElement('input');
+      label.style.display='block';check.type='checkbox';check.value=row.anchor;check.disabled=row.state==='unknown';
+      label.append(check,document.createTextNode(' '+row.name));list.append(label);form.push(check);
+    }
+    const status=document.createElement('p');status.setAttribute('role','status');
+    this.shadowRoot.append(list,status);
+    const review=buttons('Auswahl prüfen',async()=>{
+      const anchors=form.filter(e=>e.checked&&!e.disabled).map(e=>e.value);
+      if(!anchors.length||anchors.length>13){status.textContent='Bitte 1 bis 13 Zonen auswählen.';review.disabled=false;return;}
+      try{
+        const data=await this.call('review_grants',{anchors});
+        if(!current())return;
+        if(!Array.isArray(data.rows)||!data.rows.length)throw Error('scope');
+        const show=this.draw('Geprüfte Einzelaktionen','Nur bestätigte Leuchten und Steckdosen der gewählten Zonen. Andere Geräte bleiben unverändert.');
+        const rows=document.createElement('ul');
+        for(const row of data.rows){
+          const line=document.createElement('li');
+          line.textContent=row.zone+' · '+row.name+' ('+row.entity+') · '+(row.action==='turn_on'?'Ein':'Aus')+
+            (row.existing?' · schon freigegeben':' · neu');
+          rows.append(line);
+        }
+        this.shadowRoot.append(rows);
+        const count=data.rows.filter(row=>!row.existing).length;
+        if(data.proof&&count)show(count+' Aktionen für mein Konto freigeben',async()=>{
+          if(!current())return;
+          const submit=++this.seq;
+          this.draw('Freigaben speichern','Geprüfte Auswahl wird bestätigt. Keine Geräte werden geschaltet.');
+          try{
+            const reply=await this.call('confirm_grants',{proof:data.proof});
+            if(submit!==this.seq||this.offline)return;
+            if(reply.status!=='granted'||reply.actions!==count)throw Error('unconfirmed');
+            this.draw('Freigaben gespeichert',reply.actions+' Aktionen freigegeben. Keine Geräte geschaltet.')('Zurück zu allen Zonen',()=>this.showWorkspace());
+          }catch{if(submit===this.seq&&!this.offline)this.draw('Freigabe nicht bestätigt','Bitte neu prüfen. Kein automatischer Neuversuch.')('Erneut prüfen',()=>this.showGrantReview(zones));}
+        });
+        show(data.proof?'Abbrechen':'Zurück',()=>this.showGrantReview(zones));
+      }catch{if(current()){status.textContent='Keine vollständige Prüfung möglich. Bitte Auswahl und Verbindung prüfen.';review.disabled=false;}}
+    });
+  }
   async zoneEndStatus(anchor,slot,seq){
     try{
       const data=await this.call('end_status',{anchor});
@@ -349,11 +396,12 @@ class PilotSuiteAction extends HTMLElement {
       this.last=`${d.zone} · ${d.entity} · ${state}`;
       const same=receipt&&receipt.status==='submitted'&&receipt.context&&d.context===receipt.context&&d.revision===prior.revision;
       const numeric=prior?.amount!==undefined;
-      const changedHelper=['set_minutes','set_lux'].includes(prior?.action);
+      const helperUnits={set_minutes:'min',set_lux:'lx',set_percent:'%'};
+      const changedHelper=Object.hasOwn(helperUnits,prior?.action);
       const matched=!d.aggregate&&same&&(numeric?receipt.amount===prior.amount&&(changedHelper?
           Number(d.value)===prior.amount:d.value==='on'&&level===Math.round(prior.amount*255/100)):
           d.value===(prior.action==='turn_on'?'on':'off'));
-      const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${changedHelper?(prior.action==='set_lux'?' lx':' min'):` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
+      const target=numeric?`${receipt?.status==='submitted'?'Auftrag angenommen. ':'Auftrag unklar. '}Soll ${prior.amount}${changedHelper?` ${helperUnits[prior.action]}`:` % (${Math.round(prior.amount*255/100)}/255)`}. `:'';
       const rule=d.rule_parameter;
       const linked=rule&&typeof rule.label==='string'&&typeof rule.entity==='string'&&rule.entity.startsWith('automation.')
         ?` Regel: ${rule.label}. Der Wert liegt im vorhandenen Helfer.`:'';
@@ -365,16 +413,16 @@ class PilotSuiteAction extends HTMLElement {
         if(actions.includes(action))btn(label,()=>this.preview({...d,action}));
       }
       if(d.parameter&&!receipt){
-        const minutes=d.parameter==='set_minutes',lux=d.parameter==='set_lux',unit=minutes?'min':lux?'lx':'%';
+        const minutes=d.parameter==='set_minutes',lux=d.parameter==='set_lux',percent=d.parameter==='set_percent',unit=helperUnits[d.parameter]||'%';
         const [min,max,step]=d.bounds;
         const label=document.createElement('label'),input=document.createElement('input');
         label.style.display='block';label.style.margin='16px 0 6px';
-        label.textContent=`${minutes?'Gemeinsame Minutenbasis':lux?'Vorhandene Lux-Grenze':'Helligkeit'} · ${min}–${max} ${unit} · Schritt ${step} `;
-        Object.assign(input,{type:'number',min,max,step,required:true,value:minutes||lux?Number(d.value):Math.round(level*100/255)});
+        label.textContent=`${minutes?'Gemeinsame Minutenbasis':lux?'Vorhandene Lux-Grenze':percent?'Ausleuchtungsziel':'Helligkeit'} · ${min}–${max} ${unit} · Schritt ${step} `;
+        Object.assign(input,{type:'number',min,max,step,required:true,value:minutes||lux||percent?Number(d.value):Math.round(level*100/255)});
         input.style.cssText='font:inherit;width:6em;padding:12px;border-radius:8px;display:block;margin-top:8px';
         label.append(input);this.shadowRoot.append(label);
         const preview=amount=>this.preview({...d,action:d.parameter,amount,undo:false});
-        btn(minutes?'Minutenbasis prüfen':lux?'Lux-Grenze prüfen':'Helligkeit prüfen',()=>{
+        btn(minutes?'Minutenbasis prüfen':lux?'Lux-Grenze prüfen':percent?'Ausleuchtungsziel prüfen':'Helligkeit prüfen',()=>{
           if(input.reportValidity())preview(input.valueAsNumber);
           else label.nextElementSibling.disabled=false;
         });
@@ -391,10 +439,11 @@ class PilotSuiteAction extends HTMLElement {
       const {proof}=await this.call(param?'parameter':'preview',{...this.scope,action,revision,reported,...(param?{amount:d.amount,undo:!!d.undo}:{})});if(seq!==this.seq)return;
       const text=action==='set_minutes'?`${Number(d.value)} min → ${d.amount} min. Gemeinsame Basis für mehrere Regelzweige, keine feste Laufzeit`:
         action==='set_lux'?`${Number(d.value)} lx → ${d.amount} lx. Setzt nur den vorhandenen Helferwert; Automationen können darauf reagieren`:
+        action==='set_percent'?`${Number(d.value)} % → ${d.amount} %. Die bestehende Lichtregel kann sofort neu auswerten`:
         action==='set_brightness'?`${Math.round(d.brightness*100/255)} % → ${d.amount} % (${Math.round(d.amount*255/100)}/255)`:
         action==='turn_on'?'Einschalten':'Ausschalten';
       const btn=this.draw(d.undo?'Rücknahme bestätigen':'Aktion bestätigen',`${d.zone} · ${d.name} (${d.entity}) · ${text}. Nur dieses Ziel. Gültig für 10 Sekunden.`);
-      btn('Jetzt bestätigen',async()=>{
+      btn(action==='set_percent'?'Wert speichern':'Jetzt bestätigen',async()=>{
         if(seq!==this.seq)return;const send=++this.seq;this.draw(d.name,'Bestätigung wird geprüft …');
         try{const receipt=await this.call('confirm',{proof});if(send===this.seq)await this.read(receipt,d)}
         catch(err){if(send===this.seq)this.failure(err.code==='refused'?'Abgelehnt oder veraltet.':'Auftragsstatus unklar.')}

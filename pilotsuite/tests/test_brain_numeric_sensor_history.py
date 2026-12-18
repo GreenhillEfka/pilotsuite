@@ -24,6 +24,16 @@ class BrainHistoryTests(unittest.TestCase):
         self.assertEqual(numeric_history(conflicting,'sensor.test_temperature','°C',0,100),[[40,None]])
         self.assertIsNone(numeric_history(conflicting*1500,'sensor.test_temperature','°C',0,100))
 
+    def test_native_websocket_compressed_rows(self):
+        rows=[{'s':'17.25','lu':31.2,'a':{'unit_of_measurement':'°C','secret':'discard'}},
+              {'s':'unavailable','lc':33.0},
+              {'s':'18.75','lu':34.1,'a':{'unit_of_measurement':'°C'}},
+              {'s':'42','lu':35,'a':{'unit_of_measurement':'°C'},'entity_id':'sensor.foreign'},
+              {'s':'40','lu':36,'a':{'unit_of_measurement':'°F'}},
+              {'s':'39','lu':37,'attributes':{'unit_of_measurement':'°C'}}]
+        self.assertEqual(numeric_history(rows,'sensor.test_temperature','°C',30,70),
+                         [[31.2,17.25],[33.0,None],[34.1,18.75],[36,None],[37,None]])
+
 
 class BrainHistoryRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_same_history_route_for_all_13_zones_never_reads_neighbour(self):

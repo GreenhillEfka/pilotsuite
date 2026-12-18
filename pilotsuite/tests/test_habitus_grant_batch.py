@@ -43,3 +43,15 @@ class TestGrantBatch(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.ledger.grant_batch((self.on, self.off), 0)
         self.assertEqual(self.ledger.grant_snapshot((self.on, self.off)), (0, frozenset()))
+
+    def test_discard_preserves_preexisting_ordinary_and_percent_grants(self):
+        percent=('admin','zone','helper','set_percent','revision')
+        self.assertEqual(self.ledger.change('grant',percent),1)
+        self.assertEqual(self.ledger.change('grant',self.on),2)
+        self.assertEqual(self.ledger.grant_batch((self.off,),2),3)
+        self.assertIsNone(self.ledger.discard_batch((self.off,),2))
+        self.assertEqual(self.ledger.discard_batch((self.off,),3),4)
+        self.assertEqual(self.ledger.grant_snapshot((self.on,self.off)),(4,frozenset({self.on})))
+        self.assertEqual(self.ledger.decision(percent),4)
+        self.ledger.change('stop',None)
+        self.assertIsNone(self.ledger.decision(percent))

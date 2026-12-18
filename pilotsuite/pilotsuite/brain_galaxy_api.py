@@ -19,18 +19,24 @@ def numeric_history(rows, entity, unit, start, end):
     result={}
     for row in rows:
         if not isinstance(row,dict) or row.get('entity_id',entity)!=entity:continue
-        stamp=row.get('last_updated') or row.get('last_changed')
-        try:
-            parsed=datetime.fromisoformat(stamp)
-            if parsed.tzinfo is None:continue
-            when=parsed.timestamp()
-        except (ValueError,TypeError,OverflowError,OSError):
-            continue
-        if not start<=when<=end:continue
-        attrs=row.get('attributes')
+        # Native Recorder WebSocket sends compressed states even when the
+        # minimal_response flag is false. Do not mix fields from two schemas.
+        if 's' in row and 'state' not in row:
+            when=row.get('lu',row.get('lc'))
+            raw,attrs=row['s'],row.get('a')
+            if type(when) not in (int,float) or not start<=when<=end:continue
+        else:
+            raw,attrs=row.get('state'),row.get('attributes')
+            stamp=row.get('last_updated') or row.get('last_changed')
+            try:
+                parsed=datetime.fromisoformat(stamp)
+                if parsed.tzinfo is None:continue
+                when=parsed.timestamp()
+            except (ValueError,TypeError,OverflowError,OSError):
+                continue
+            if not start<=when<=end:continue
         reported_unit=attrs.get('unit_of_measurement') if isinstance(attrs,dict) else None
         value=None
-        raw=row.get('state')
         if type(raw) in (str,int,float) and reported_unit==unit:
             try:
                 reading=float(raw)

@@ -5,10 +5,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.auth.permissions.const import POLICY_READ
 from .lux_proof import declared_bound, grid
+from .percent_proof import ROLE as PERCENT_ROLE, consumer_proof, grid as percent_grid
 
 DIM = 'set_brightness'
 MINUTES = 'set_minutes'
 LUX = 'set_lux'
+PERCENT = 'set_percent'
 
 
 def whole(value):
@@ -109,6 +111,10 @@ def linked_rule(hass,user,binding):
     row=reg.async_get(binding.member_id)
     if not row or row.domain!='input_number':return None
     state=hass.states.get(binding.member_id)
+    if state is not None and percent_limits(state):
+        evidence=percent_source(hass,binding.zone_id,binding.member_id)
+        return evidence['owner'] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                                      for entity in evidence['consumers']) else None
     if state is not None and lux_limits(state):
         evidence=lux_source(hass,binding.zone_id,binding.member_id)
         return evidence[0] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
@@ -124,6 +130,52 @@ def lux_limits(state):
     if state.domain!='input_number':return None
     found=grid(dict(state.attributes),state.state)
     return list(found[:3]) if found else None
+
+
+def percent_limits(state):
+    return percent_grid(state.attributes,state.state) if state.domain=='input_number' else None
+
+
+def percent_source(hass, anchor, helper):
+    from homeassistant.helpers import area_registry as ar, label_registry as lr
+    registry=er.async_get(hass); areas=ar.async_get(hass); labels=lr.async_get(hass)
+    a,row=registry.async_get(anchor),registry.async_get(helper)
+    state=hass.states.get(helper)
+    numbers=native_component(hass,input_number.DOMAIN)
+    if (not a or not row or not state or not numbers or not isinstance(numbers.get_entity(helper),input_number.InputNumber)
+            or a.domain!='binary_sensor' or 'habitus_zone' not in a.labels or not a.area_id
+            or not row.area_id or row.area_id==a.area_id or row.platform!='input_number'
+            or row.disabled or row.hidden_by or not row.unique_id or not percent_limits(state)
+            or not {PERCENT_ROLE,'pilotsuite_control'}<=row.labels
+            or not all(labels.async_get_label(key) for key in (PERCENT_ROLE,'pilotsuite_control'))):return None
+    parent,room=areas.async_get_area(a.area_id),areas.async_get_area(row.area_id)
+    if not parent or not room:return None
+    tags={tag for tag in a.labels & parent.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1 or not tags<=room.labels or not tags<=row.labels:return None
+    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    if any(r.id!=a.id and (tags&r.labels or r.area_id==room.id or (r.labels&room.labels)-{'habitus_zone'})
+           for r in anchors):return None
+    if sum(r.domain=='input_number' and r.area_id==room.id and PERCENT_ROLE in r.labels
+           for r in registry.entities.values())!=1:return None
+    sources=[]
+    for domain in ('automation','script'):
+        component=native_component(hass,domain)
+        if not component:
+            if domain in hass.config.components:return None
+            continue
+        for item in component.entities:
+            entity=item.entity_id
+            entry=registry.async_get(entity)
+            actual=hass.states.get(entity)
+            owns=bool(entry and domain=='automation' and entry.area_id==room.id and tags<=entry.labels
+                      and not entry.hidden_by and not entry.disabled and actual and actual.state=='on')
+            identity=entry.id if entry and not entry.hidden_by and entry.platform==domain else None
+            sources.append((entity,identity,getattr(item,'unique_id',None),getattr(item,'raw_config',None),owns))
+            if len(sources)>2048:return None
+    evidence=consumer_proof(helper,sources)
+    if evidence:
+        evidence['scope']=[a.id,parent.id,row.id,room.id,sorted(room.labels),sorted(row.labels)]
+    return evidence
 
 
 def lux_source(hass, anchor, helper):
@@ -168,8 +220,8 @@ def command(hass,state,action,amount):
         before=brightness(state)
         raw=(amount*255+50)//100
         if before is not None and before!=raw:return 'turn_on',{'brightness':raw}
-    if action in (MINUTES,LUX) and hass.services.has_service('input_number','set_value'):
-        bounds=limits(state) if action==MINUTES else lux_limits(state)
+    if action in (MINUTES,LUX,PERCENT) and hass.services.has_service('input_number','set_value'):
+        bounds={MINUTES:limits,LUX:lux_limits,PERCENT:percent_limits}[action](state)
         if bounds and bounds[0]<=amount<=bounds[1] and (amount-bounds[0])%bounds[2]==0 and amount!=whole(state.state):
             return 'set_value',{'value':amount}
     return None

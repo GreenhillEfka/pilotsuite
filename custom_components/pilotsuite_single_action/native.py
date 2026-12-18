@@ -1,9 +1,12 @@
 """Core-owned direct memberships only. No app RPCs, credentials or grants inferred from labels."""
 from contextlib import asynccontextmanager
+import asyncio
 from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
+from secrets import token_urlsafe
+from time import monotonic
 import probatio as vol
 from homeassistant.core import Context
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
@@ -22,7 +25,8 @@ DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 CONTROL_LABEL = 'pilotsuite_control'
 VACUUM_ACTIONS = {'start':VacuumEntityFeature.START,'pause':VacuumEntityFeature.PAUSE,
                   'return_to_base':VacuumEntityFeature.RETURN_HOME}
-from .parameters import DIM, MINUTES, LUX, brightness, limits, linked_rule, lux_limits, lux_source, minutes_source, whole, command
+from .parameters import (DIM, MINUTES, LUX, PERCENT, brightness, limits, linked_rule,
+                         lux_limits, lux_source, minutes_source, percent_limits, percent_source, whole, command)
 
 
 def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False):
@@ -89,9 +93,10 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     features=int(features)
     data = [tag,area.id,sorted(area.labels),features,state.attributes.get('device_class'),state.name,astate.name]
     if e.domain=='input_number':
-        bounds=limits(state) or lux_limits(state)
+        bounds=limits(state) or lux_limits(state) or percent_limits(state)
         if e.platform!='input_number' or not bounds:return None
-        proof=minutes_source(hass,tag,anchor,entity) if limits(state) else lux_source(hass,anchor,entity)
+        proof=(minutes_source(hass,tag,anchor,entity) if limits(state) else
+               lux_source(hass,anchor,entity) if lux_limits(state) else percent_source(hass,anchor,entity))
         if not proof:return None
         data.extend([proof,bounds])
     for row in (a,e):
@@ -455,11 +460,42 @@ class NativeBindings:
         yield lambda: self.valid(binding)
 
 
+def ordinary_grant_rows(hass, peer, user, anchors):
+    """Return exact native candidates, never permission based on display labels."""
+    registry=er.async_get(hass)
+    overview=workspace_listing(hass,registry,user,None)
+    indexed={row['anchor']:row for row in overview['zones']} if overview else {}
+    if any(anchor not in indexed or indexed[anchor]['state']=='unknown' for anchor in anchors):
+        return None
+    rows={}
+    for anchor in anchors:
+        for entry in registry.entities.values():
+            entity=entry.entity_id
+            if (entry.domain not in ('light','switch') or
+                    not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+                continue
+            found=current(hass,anchor,entity)
+            if not found:continue
+            binding,state=found
+            if not peer.allows(user,binding):continue
+            for action in ('turn_on','turn_off'):
+                if not capable(hass,state,action):continue
+                key=(user.id,anchor,binding.registry_id,action,binding.revision)
+                rows[key]={'anchor':anchor,'zone':indexed[anchor]['name'],'entity':entity,
+                           'name':state.name,'action':action}
+                if len(rows)>512:return None
+    return rows
+
+
 async def register(hass,source):
     peer=NativeBindings(hass)
     source.peer=peer
     executor=Executor(source,peer.fence)
     reversals={}
+    grant_plans={}
+    async def self_admin(connection):
+        user=await source._principal(connection)
+        return user if user and user.is_admin and source._active() else None
     schema={vol.Required('anchor'):str,vol.Required('entity'):str}
     async def load(connection,msg):
         user=await source._principal(connection)
@@ -527,6 +563,74 @@ async def register(hass,source):
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
+
+    @ws.websocket_command({'type':DOMAIN+'/review_grants',vol.Required('anchors'):[str]})
+    @ws.require_admin
+    @ws.async_response
+    async def review_grants(_hass,connection,msg):
+        anchors=msg['anchors']
+        if (not 1<=len(anchors)<=13 or len(set(anchors))!=len(anchors)
+                or any(not anchor.startswith('binary_sensor.') or len(anchor)>128 for anchor in anchors)):
+            connection.send_error(msg['id'],'unavailable','Review unavailable');return
+        async with source._guard:
+            user=await self_admin(connection)
+            if not user:
+                connection.send_error(msg['id'],'unavailable','Review unavailable');return
+            rows=ordinary_grant_rows(hass,peer,user,anchors)
+            if not rows:
+                connection.send_error(msg['id'],'unavailable','No complete eligible scope');return
+            keys=tuple(sorted(rows))
+            try:
+                epoch,existing=await hass.async_add_executor_job(source._ledger.grant_snapshot,keys)
+            except Exception:
+                connection.send_error(msg['id'],'unavailable','Policy unavailable');return
+            latest=await self_admin(connection)
+            if not latest or latest.id!=user.id or ordinary_grant_rows(hass,peer,latest,anchors)!=rows:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            now=monotonic()
+            for token,plan in tuple(grant_plans.items()):
+                if plan[0]<=now or plan[1] is connection:grant_plans.pop(token)
+            if len(grant_plans)>=32:
+                connection.send_error(msg['id'],'unavailable','Review limit');return
+            if len(existing)==len(rows):
+                connection.send_result(msg['id'],{'rows':[{**rows[k],'existing':True} for k in keys]});return
+            token=token_urlsafe(24)
+            grant_plans[token]=(now+60,connection,connection.refresh_token_id,user.id,tuple(anchors),rows,epoch,existing)
+            connection.send_result(msg['id'],{'proof':token,'seconds':60,
+                'rows':[{**rows[k],'existing':k in existing} for k in keys]})
+
+    @ws.websocket_command({'type':DOMAIN+'/confirm_grants',vol.Required('proof'):str})
+    @ws.require_admin
+    @ws.async_response
+    async def confirm_grants(_hass,connection,msg):
+        token=msg['proof']
+        async with source._guard:
+            plan=grant_plans.get(token) if len(token)==32 else None
+            if not plan or plan[1] is not connection:
+                connection.send_error(msg['id'],'unavailable','Refresh required');return
+            expiry,_,refresh,actor,anchors,rows,epoch,existing=grant_plans.pop(token)
+            user=await self_admin(connection)
+            if (not user or user.id!=actor or connection.refresh_token_id!=refresh or expiry<=monotonic()
+                    or ordinary_grant_rows(hass,peer,user,anchors)!=rows):
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            keys=tuple(sorted(set(rows)-existing))
+            try:
+                written=await hass.async_add_executor_job(source._ledger.grant_batch,keys,epoch)
+                if written is None:
+                    connection.send_error(msg['id'],'changed','Policy changed; review again');return
+                latest=await self_admin(connection)
+                if (not latest or latest.id!=actor or connection.refresh_token_id!=refresh or expiry<=monotonic()
+                        or ordinary_grant_rows(hass,peer,latest,anchors)!=rows):
+                    if await hass.async_add_executor_job(source._ledger.discard_batch,keys,written) is None:
+                        source._ready=source._reset_allowed=False
+                    connection.send_error(msg['id'],'changed','Refresh required');return
+            except asyncio.CancelledError:
+                source._ready=source._reset_allowed=False
+                raise
+            except Exception:
+                source._ready=source._reset_allowed=False
+                connection.send_error(msg['id'],'unavailable','Policy write not confirmed');return
+            connection.send_result(msg['id'],{'status':'granted','actions':len(keys),'epoch':written})
 
     async def load_end(connection,anchor):
         user=await source._principal(connection)
@@ -733,12 +837,12 @@ async def register(hass,source):
                     and all(isinstance(m, str) for m in modes) and brightness_supported(set(modes))
                     and type(level) is int and 0 <= level <= 255):
                 reply['brightness'] = level
-        kind=MINUTES if limits(state) else LUX if lux_limits(state) else DIM if 'entity_id' not in state.attributes and brightness(state) is not None else None
+        kind=MINUTES if limits(state) else LUX if lux_limits(state) else PERCENT if percent_limits(state) else DIM if 'entity_id' not in state.attributes and brightness(state) is not None else None
         if kind and hass.services.has_service(state.domain,'turn_on' if kind==DIM else 'set_value') and await source.prepare(connection,binding,kind):
             if not peer.valid(binding) or hass.states.get(state.entity_id) is not state:
                 connection.send_error(msg['id'],'changed','Refresh required');return
-            reply.update(parameter=kind,bounds=limits(state) or lux_limits(state) or [1,100,1])
-            if kind in (MINUTES,LUX):
+            reply.update(parameter=kind,bounds=limits(state) or lux_limits(state) or percent_limits(state) or [1,100,1])
+            if kind in (MINUTES,LUX,PERCENT):
                 rule=linked_rule(hass,user,binding)
                 rule_state=hass.states.get(rule) if rule else None
                 if not rule_state:
@@ -806,7 +910,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v7.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,

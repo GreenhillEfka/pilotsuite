@@ -19,6 +19,7 @@ async function main() {
         const states=new Map();
         const proofs=new Map();
         const helper='input_number.fixture_minutes';
+        const percent='input_number.fixture_target_percent';
         window.fixture={connection,log};
         const hass={connection,user:{id:'fixture'},async callWS(req) {
           const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
@@ -27,6 +28,7 @@ async function main() {
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
             if(entity.startsWith('scene.'))return {status:'submitted',context:'fixture-scene'};
             if(entity===helper){states.set(helper,'9');return {status:'submitted',context:'fixture-helper',amount:9};}
+            if(entity===percent){states.set(percent,'55');return {status:'submitted',context:'fixture-percent',amount:55};}
             if(window.fixture.holdEnd&&entity.startsWith('script.')){
               return await new Promise(resolve=>{window.fixture.releaseEnd=()=>resolve({status:'submitted',context:'held-script'});});
             }
@@ -36,6 +38,7 @@ async function main() {
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
           if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'},
+            {entity:percent,name:'Test-Ausleuchtungsziel'},
             {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
             vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
               actions:['start','return_to_base']}]:[],
@@ -72,6 +75,14 @@ async function main() {
               context:states.has(helper)?'fixture-helper':'before-helper',rule_parameter:{entity:'automation.fixture_0',label:'Test-Regel'}};
             assertFixture(op==='parameter'&&req.action==='set_minutes'&&req.revision==='helper-r1'&&req.amount===9);
             const proof='helper-preview';proofs.set(proof,helper);return {proof};
+          }
+          if(req.entity===percent){
+            assertFixture(i===0);
+            if(op==='inspect')return {entity:percent,name:'Test-Ausleuchtungsziel',zone:zones[i].name,value:states.get(percent)??'40',
+              revision:'percent-r1',reported:'percent-time',parameter:'set_percent',unit:'%',bounds:[0,100,5],
+              context:states.has(percent)?'fixture-percent':'before-percent',rule_parameter:{entity:'automation.fixture_0',label:'Test-Regel'}};
+            assertFixture(op==='parameter'&&req.action==='set_percent'&&req.revision==='percent-r1'&&req.amount===55);
+            const proof='percent-preview';proofs.set(proof,percent);return {proof};
           }
           assertFixture(req.entity===entity);
           if(op==='preview'){
@@ -163,6 +174,14 @@ async function main() {
       await page.getByText(/5 min → 9 min/).waitFor();
       await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
       await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
+      await page.getByText('Test-Ausleuchtungsziel',{exact:true}).click();
+      const percentControl=page.locator('ps-zone-action ps-zone-action').filter({hasText:'input_number.fixture_target_percent'});
+      await percentControl.getByRole('spinbutton').fill('55');
+      await percentControl.getByRole('button',{name:'Ausleuchtungsziel prüfen'}).click();
+      await percentControl.getByText(/40 % → 55 %. Die bestehende Lichtregel kann sofort neu auswerten/).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),5);
+      await percentControl.getByRole('button',{name:'Wert speichern'}).click();
+      await percentControl.getByText(/55 %. Helferwert aus Home Assistant bestätigt/).waitFor();
       assert.equal(await page.getByRole('button',{name:'Pausieren',exact:true}).count(),0);
       await page.getByRole('button',{name:'Reinigung starten',exact:true}).click();
       await page.getByText(/Test-Sauger: Reinigung starten/).waitFor();

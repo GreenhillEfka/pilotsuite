@@ -65,12 +65,38 @@ async def main():
                 assert (await read(prefix+'parameter',success=False,**request))['code']=='unavailable'
                 for anchor,light in expected.items():
                     assert (await read(prefix+'inspect',anchor=anchor,entity=light))['value']=='off'
-                child.stdin.write(b'{"operation":"native_lux_audit"}\n')
-                await child.stdin.drain()
-                async with asyncio.timeout(10):
-                    line=await child.stdout.readline()
-                    assert line.startswith(b'PILOTSUITE_PROTOCOL:') and json.loads(line.partition(b':')[2])=={'native_crossing':0}
-        print('ok - paired Core companion; 13 exact native zone memberships; Lux save/readback and stale rejection; no lighting dispatch',flush=True)
+                async def fixture_command(operation):
+                    child.stdin.write((json.dumps({'operation':operation})+'\n').encode())
+                    await child.stdin.drain()
+                    async with asyncio.timeout(10):
+                        line=await child.stdout.readline()
+                        assert line.startswith(b'PILOTSUITE_PROTOCOL:')
+                        return json.loads(line.partition(b':')[2])
+                assert await fixture_command('native_lux_audit')=={'native_crossing':0}
+                print('ok - paired Core companion; 13 exact native zone memberships; Lux save/readback and stale rejection; no lighting dispatch',flush=True)
+                await read('input_number/create',name='Protocol Native Percentage',min=0,max=100,step=5,
+                           initial=40,unit_of_measurement='%')
+                percent=await fixture_command('link_native_percent')
+                scope={'anchor':lux['anchor'],'entity':percent['helper']}
+                before=await read(prefix+'inspect',**scope)
+                assert before['unit']=='%' and not before.get('parameter') and float(before['value'])==40
+                await read(prefix+'change',operation='grant',user_id=lux['user'],zone_id=lux['anchor'],
+                           registry_id=before['registry_id'],binding_revision=before['revision'],
+                           member_id=percent['helper'],action='set_percent')
+                ready=await read(prefix+'inspect',**scope)
+                assert ready['parameter']=='set_percent' and ready['rule_parameter']['entity']==percent['rule']
+                request={**scope,'revision':ready['revision'],'reported':ready['reported'],
+                         'action':'set_percent','amount':55,'undo':False}
+                assert (await read(prefix+'parameter',success=False,**{**request,'amount':53}))['code']=='unavailable'
+                proof=await read(prefix+'parameter',**request)
+                assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']}
+                receipt=await read(prefix+'confirm',proof=proof['proof'])
+                after=await read(prefix+'inspect',**scope)
+                assert receipt['status']=='submitted' and receipt['context']==after['context']
+                assert float(after['value'])==55 and before['revision']==after['revision']
+                assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
+                assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']+1}
+                print('ok - percentage helper save and readback immediately fired exactly one native fixture rule event',flush=True)
     finally:
         if child.returncode is None:
             child.stdin.write(b'{"operation":"stop"}\n')

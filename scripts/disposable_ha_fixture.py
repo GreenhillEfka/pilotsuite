@@ -91,6 +91,9 @@ async def main():
                 'triggers':[{'trigger':'numeric_state','entity_id':'sensor.protocol_native_lux',
                              'below':'input_number.protocol_native_lux'}],
                 'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'native-crossing'}}]})
+            config['automation'].append({'id':'protocol_native_percentage','alias':'Disposable Percent Change',
+                'triggers':[{'trigger':'state','entity_id':'input_number.protocol_native_percentage','id':'target_changed'}],
+                'actions':[{'event':'pilot_protocol_percent_changed'}]})
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -111,6 +114,11 @@ async def main():
             def observed_branch(event):
                 events.append(event.data['path'])
             hass.bus.async_listen('pilot_protocol_light_candidate',observed_branch)
+            percent_events=[]
+            @callback
+            def observed_percent(event):
+                percent_events.append(event.context.id)
+            hass.bus.async_listen('pilot_protocol_percent_changed',observed_percent)
             hass.states.async_set('sensor.protocol_test_lux','60',{'unit_of_measurement':'lx','device_class':'illuminance'})
             if native_test:
                 # Claim the entity ID in the registry before setting its state;
@@ -184,6 +192,22 @@ async def main():
                 if native_test and data=={'operation':'native_lux_audit'}:
                     await hass.async_block_till_done()
                     reply({'native_crossing':events.count('native-crossing')});continue
+                if native_test and data=={'operation':'link_native_percent'}:
+                    registry_helper=registry.async_get_entity_id('input_number','input_number','protocol_native_percentage')
+                    owner=registry.async_get_entity_id('automation','automation','protocol_native_percentage')
+                    assert registry_helper=='input_number.protocol_native_percentage' and owner
+                    base=registry.async_get(native[0]['anchor'])
+                    tag,=base.labels-{'habitus_zone'}
+                    room=area_registry.async_get(hass).async_create('Native Zone 00 Subroom',labels={tag})
+                    role=label_registry.async_get(hass).async_create('PilotSuite Light Target Percent').label_id
+                    assert role=='pilotsuite_light_target_percent'
+                    registry.async_update_entity(registry_helper,area_id=room.id,labels={tag,role,'pilotsuite_control'})
+                    registry.async_update_entity(owner,area_id=room.id,labels={tag})
+                    await hass.async_block_till_done()
+                    reply({'helper':registry_helper,'rule':owner,'baseline':len(percent_events)});continue
+                if native_test and data=={'operation':'native_percent_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'percent_events':len(percent_events)});continue
                 if set(data)!={'operation','value'} or data['operation']!='source' or data['value'] not in ('on','off','unavailable',None):
                     raise ValueError('Unsupported disposable fixture operation')
                 if data['value'] is not None:
