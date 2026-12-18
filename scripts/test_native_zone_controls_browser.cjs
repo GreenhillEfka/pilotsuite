@@ -34,10 +34,12 @@ async function main() {
           const i=zones.findIndex(row=>row.anchor===req.anchor);
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
-          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'}]:[])],
+          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'},
+            {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
             lighting_preferences:{dynamic:{entity:'input_boolean.test_dynamic_'+i,state:i===12?'off':'on'},mood:null},
             sensors:{items:[{name:'Zonensensor '+(i+1),state:i===12?'unavailable':String(40+i),unit:'lx'}],truncated:false},
-            readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'}]};
+            readings:[{kind:'temperature',value:20+i,unit:'°C',name:'Fixture-Temperatur'},
+              {kind:'coverage',value:40+i,unit:'%',name:'Fixture-Ausleuchtung'}]};
           if(op==='end_status')return i===12?{available:false,review_candidates:[{name:'Alte Abschaltregel'}]}:{available:true};
           if(op==='end_preview'){
             assertFixture(i!==12);
@@ -71,6 +73,12 @@ async function main() {
       for (let i=0;i<13;i++) {
         await page.getByRole('button',{name:new RegExp(`^Testzone ${i+1} ·`)}).click();
         await page.getByText(`${20+i} °C`,{exact:true}).waitFor();
+        await page.getByText('Ausleuchtungsgrad · Ist',{exact:true}).waitFor();
+        await page.getByText(`${40+i} %`,{exact:true}).waitFor();
+        if(i===0){
+          await page.getByRole('heading',{name:'Steckdosen',exact:true}).waitFor();
+          await page.getByText('Test-Steckdose',{exact:true}).waitFor();
+        }
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
         await page.getByText('Stimmungslicht: kein eindeutig zugeordneter Helfer.',{exact:true}).waitFor();
         await page.getByText('Alle Sensorwerte',{exact:true}).click();

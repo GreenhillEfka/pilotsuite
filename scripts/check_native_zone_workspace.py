@@ -84,6 +84,12 @@ entities['sensor.private'].labels={'tag2'}
 states['sensor.private']=N(name='Unsichtbar',state='99',attributes={})
 assert all(item['name']!='Unsichtbar' for item in read('binary_sensor.zone2')['sensors']['items'])
 assert read('binary_sensor.zone4')['sensors']['items'][0]['state']=='24'
+row('sensor.test_raumausleuchtung')
+entities['sensor.test_raumausleuchtung'].labels={'tag0'}
+states['sensor.test_raumausleuchtung']=N(name='Ausleuchtung',state='40',attributes={'unit_of_measurement':'%'})
+assert {'kind':'coverage','name':'Ausleuchtung','value':40,'unit':'%'} in read('binary_sensor.zone0')['readings']
+states['sensor.test_raumausleuchtung'].attributes['unit_of_measurement']='lx'
+assert not any(item['kind']=='coverage' for item in read('binary_sensor.zone0')['readings'])
 lighting=namespace['lighting_preferences']
 reg=N(entities=entities,async_get=entities.get)
 for i in range(13):

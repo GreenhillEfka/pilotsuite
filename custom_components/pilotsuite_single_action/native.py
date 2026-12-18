@@ -204,7 +204,7 @@ def workspace_readings(hass, registry, user, anchor):
     tag,=tags
     if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
            for row in registry.entities.values()):return []
-    units={'temperature':{'°C','°F'},'humidity':{'%'},'illuminance':{'lx','lux'}}
+    units={'temperature':{'°C','°F'},'humidity':{'%'},'illuminance':{'lx','lux'},'coverage':{'%'}}
     readings={kind:[] for kind in units}
     for row in registry.entities.values():
         if (row.domain!='sensor' or row.disabled or row.hidden_by or tag not in row.labels
@@ -212,11 +212,14 @@ def workspace_readings(hass, registry, user, anchor):
         state=hass.states.get(row.entity_id)
         if not state or state.attributes.get('assumed_state') or state.attributes.get('restored'):continue
         kind=state.attributes.get('device_class');unit=state.attributes.get('unit_of_measurement')
+        if unit=='%' and kind in (None,'') and ('pilotsuite_light_coverage' in row.labels
+                or row.entity_id.endswith('_raumausleuchtung')):
+            kind='coverage'
         if kind not in units or not isinstance(unit,str) or unit not in units[kind]:continue
         try:
             value=float(state.state)
         except (ValueError,TypeError,OverflowError):continue
-        if not isfinite(value):continue
+        if not isfinite(value) or kind=='coverage' and not 0<=value<=100:continue
         readings[kind].append({'kind':kind,'value':value,'unit':unit,'name':state.name})
     # Do not silently choose one reference sensor when several qualify.
     return [values[0] for values in readings.values() if len(values)==1]

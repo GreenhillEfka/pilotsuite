@@ -73,7 +73,7 @@ class PilotSuiteAction extends HTMLElement {
       const button=this.draw(data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
         'Gerät wählen und Aktion direkt hier prüfen.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
-      const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit'};
+      const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
       const readings=(data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
         const values=document.createElement('dl');values.setAttribute('aria-label','Zonenwerte');
@@ -132,7 +132,14 @@ class PilotSuiteAction extends HTMLElement {
       if(!data.members.length){
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
       }
-      for(const row of data.members)if(!shown.has(row.entity))controlRow(this.shadowRoot,row,row.name);
+      const groups=[['Licht',row=>row.entity.startsWith('light.')],['Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
+      for(const [caption,include] of groups){
+        const rows=data.members.filter(row=>!shown.has(row.entity)&&include(row));
+        if(!rows.length)continue;
+        const section=document.createElement('section'), heading=document.createElement('h2');
+        heading.textContent=caption;section.append(heading);this.shadowRoot.append(section);
+        for(const row of rows){shown.add(row.entity);controlRow(section,row,row.name)}
+      }
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
   }
   mountThermostat(anchor,row,seq){
