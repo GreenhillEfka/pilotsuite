@@ -4,26 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Galaxie PilotSuite · 3D Brain</title>
+  <title>PilotSuite · Logikvisualisierung</title>
   <link rel="stylesheet" href="assets/styles.css?v=__VERSION__">
   <link rel="stylesheet" href="assets/chat.css?v=__VERSION__">
   <script defer src="assets/brain-scene.js?v=__VERSION__"></script>
   <script defer src="assets/brain-galaxy.js?v=__VERSION__"></script>
 </head>
 <body class="house-chat brain-galaxy">
-  <header class="topbar"><div><p class="eyebrow">3D BRAIN</p><h1>Galaxie PilotSuite</h1></div><a href="./">Zur PilotSuite</a></header>
+  <header class="topbar"><div><p class="eyebrow">PILOTSUITE · 3D-BRAIN</p><h1>Logikvisualisierung</h1></div><a href="./#logic-visualization">Zur Übersicht</a></header>
   <main>
     <section class="panel brain-panel" aria-labelledby="galaxy-title">
       <h2 id="galaxy-title" tabindex="-1">Habituszonen</h2>
       <nav id="brain-up" aria-label="Übergeordnete Ebene"></nav>
-      <p>Lesestand aus Home Assistant. Live-Signale einer Zone lassen sich kurzzeitig zuschalten. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
+      <p>Jeder Knoten steht für eine Habitus-Zone. Öffne eine Zone, um zugehörige Geräte und belegte Abläufe zu sehen. Die räumliche Anordnung ist symbolisch und zeigt keinen Grundriss.</p>
       <p id="brain-map-scope" tabindex="-1"></p>
       <!-- brain-camera -->
       <p id="brain-render-error" role="status" hidden>3D-Ansicht nicht verfügbar. Die Zonenliste bleibt nutzbar.</p>
       <nav id="brain-zones" aria-label="Auswahl in dieser Ebene"></nav>
       <button class="secondary" id="brain-reload" type="button">HA-Stand neu lesen</button>
       <button class="secondary" id="brain-live-toggle" type="button" aria-pressed="false">Live-Signale der Zone</button>
-      <p>Blau: Sensorimpuls. Grün: belegter Regelzweig. Orange: separate Geräterückmeldung.</p>
+      <ul class="brain-legend" aria-label="Legende"><li data-kind="input">Blau: Sensorimpuls</li><li data-kind="trace">Grün: belegter Regelzweig</li><li data-kind="output">Orange: separate Geräterückmeldung</li><li data-kind="structure">Grau gestrichelt: Zuordnung, keine Ausführung</li></ul>
       <p id="brain-live-status" role="status"></p>
       <ol id="brain-live-evidence" aria-label="Gerade bestätigte Regelspur"></ol>
       <p id="brain-status" role="status">HA-Stand wird gelesen …</p>

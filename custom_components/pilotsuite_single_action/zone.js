@@ -1,7 +1,10 @@
 /* Native Home Assistant panel: only hass.callWS, never app/service credentials. */
 class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
-  set hass(hass){this.ha=hass;this.start()}
+  set hass(hass){
+    this.ha=hass;this.start();
+    for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
+  }
   set route(route){this.start()}
   connectedCallback(){this.start()}
   disconnectedCallback(){this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
@@ -21,7 +24,9 @@ class PilotSuiteAction extends HTMLElement {
     };
     this.ready=()=>{
       if(this.connection!==connection||!this.offline)return;
-      this.offline=false;if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
+      this.offline=false;
+      if(this.workspace){this.showWorkspace();return}
+      if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
     };
     connection.addEventListener('disconnected',this.lost);
     connection.addEventListener('ready',this.ready);
@@ -30,17 +35,52 @@ class PilotSuiteAction extends HTMLElement {
   start(){
     if(!this.isConnected||!this.ha)return;
     this.watch(this.ha.connection);
-    const q=new URLSearchParams(location.search),anchor=q.get('zone'),entity=q.get('device');
-    if(q.get('dialog')==='1'){
+    const q=new URLSearchParams(location.search),anchor=this.embedded?.anchor??q.get('zone'),entity=this.embedded?.entity??q.get('device');
+    if(!this.embedded&&q.get('dialog')==='1'){
       const key='dialog:'+this.ha.user?.id;
       if(this.key===key)return;
-      this.seq++;this.key=key;this.dialog=true;this.last=null;this.stopDialog();this.listen();return;
+      this.seq++;this.key=key;this.dialog=true;this.workspace=false;this.last=null;this.stopDialog();this.listen();return;
     }
     this.dialog=false;this.stopDialog();
+    this.workspace=!entity;
+    if(this.workspace){
+      const key=JSON.stringify(['workspace',anchor,this.ha.user?.id]);
+      if(this.key===key)return;
+      this.last=null;this.key=key;this.anchor=anchor;
+      if(this.offline)this.lost();else this.showWorkspace();return;
+    }
     const key=JSON.stringify([anchor,entity,this.ha.user?.id]);
     if(this.key===key)return;
     this.last=null;this.key=key;this.scope={anchor,entity};
     if(this.offline)this.lost();else this.read();
+  }
+  async showWorkspace(){
+    const seq=++this.seq,anchor=this.anchor;
+    this.draw('Habitus-Zonen','Zonen und Geräte werden geprüft …');
+    try{
+      const data=await this.call('workspace',anchor?{anchor}:{});
+      if(seq!==this.seq||this.offline)return;
+      if(!anchor){
+        const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
+        for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':'nicht anwesend'}`,()=>{this.anchor=row.anchor;this.showWorkspace()});
+        return;
+      }
+      const button=this.draw(data.zone,'Gerät wählen und Aktion direkt hier prüfen.');
+      button('Alle Zonen',()=>{this.anchor=null;this.showWorkspace()});
+      if(!data.members.length){
+        const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
+      }
+      for(const row of data.members){
+        const details=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent=row.name;details.append(summary);this.shadowRoot.append(details);
+        details.addEventListener('toggle',()=>{
+          if(!details.open){details.querySelector('ps-zone-action')?.remove();return}
+          if(!details.isConnected||details.querySelector('ps-zone-action'))return;
+          const control=document.createElement('ps-zone-action');
+          control.embedded={anchor,entity:row.entity};control.hass=this.ha;details.append(control);
+        });
+      }
+    }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
   }
   stopDialog(){
     if(this.receive)removeEventListener('message',this.receive);
@@ -74,7 +114,7 @@ class PilotSuiteAction extends HTMLElement {
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
-    add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
+    add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':this.workspace?'PILOTSUITE  /  HABITUS-ZONEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
   }
   async call(op,data){let t;try{return await Promise.race([this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('timeout')),13000)})])}finally{clearTimeout(t)}}

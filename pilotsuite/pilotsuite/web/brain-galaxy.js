@@ -255,7 +255,7 @@
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
     }));
-    scene?.setScope(scope?.letter, key !== mapKey);
+    scene?.setScope(scope?.letter, key !== mapKey, scope?.structure !== false);
     mapKey = key;
   }
 
@@ -426,7 +426,7 @@
     fallbackList = zonesNav;
     if (!data || data.source_status !== 'current') { draw([], null, '', ''); return; }
     if (!root) {
-      const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zur Galaxie');
+      const back = element('a', zone && (device || keys.length > 1) ? 'Zur Zone' : 'Zu allen Zonen');
       back.href = route(zone && (device || keys.length > 1) ? [zone.key] : []);
       up.append(back);
       if (entity && device.confirmed_device) {
@@ -443,7 +443,14 @@
         const deviceName = parent.confirmed_device && name !== 'Unbenanntes HA-Gerät' ? name : '';
         return parent.entities.map(member => ({...member, deviceName, path:[zone.key,parent.key,member.key]}));
       });
-      if (!device) labelZoneMembers(members);
+      if (!device) {
+        const seen = new Set();
+        for (let i=0; i<members.length;) {
+          if (seen.has(members[i].key)) members.splice(i,1);
+          else seen.add(members[i++].key);
+        }
+        labelZoneMembers(members);
+      }
       for (const member of members) member.nodeType = nodeType(member);
       const groups = new Map();
       for (const member of members) {
@@ -460,7 +467,7 @@
         links(zonesNav, rows, []);
       }
     } else {
-      draw(zones.map(item => ({...item,path:[item.key]})), {name:'PilotSuite · Habituszonen',letter:'P'}, 'Region', route([]));
+      draw(zones.map(item => ({...item,path:[item.key]})), {name:'Alle Habitus-Zonen',letter:'P',structure:false}, 'Region', route([]));
       links(zonesNav, zones, []);
     }
     let target;

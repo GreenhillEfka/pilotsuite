@@ -43,8 +43,10 @@ async function main() {
         await page.goto(base);
         const loaded = page.waitForResponse(r => r.url() === base+'api/v1/brain/galaxy');
         loaded.catch(() => {}); // On RED the missing entry may close the page first.
-        await link('3D Brain').press('Enter');
-        await heading('Galaxie PilotSuite').waitFor();
+        await heading('Logikvisualisierung').waitFor();
+        assert.equal(await link('3D-Brain öffnen').count(),1);
+        await link('3D-Brain öffnen').press('Enter');
+        await heading('Logikvisualisierung').waitFor();
         const inventory = await loaded;
         assert.equal(inventory.status(),200);
         assert.equal(inventory.headers()['cache-control'],'no-store');
@@ -65,7 +67,7 @@ async function main() {
           await page.goBack();
         }
         assert.equal(await map.getByRole('button').count(),15, 'all admitted anchors are reachable without paging');
-        assert.equal(await page.locator('.brain-structure').count(),15);
+        assert.equal(await page.locator('.brain-structure').count(),0, 'overview does not draw connections between zones');
         assert.equal(await page.locator('.brain-objects text').textContent(),'P');
         await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
         await heading('Laborzone 13').waitFor();
@@ -140,8 +142,8 @@ async function main() {
           await page.keyboard.press('Enter');
           await checkTarget();
         }
-        await link('Zur Galaxie').press('Enter');
-        await text('PilotSuite · Habituszonen').waitFor();
+        await link('Zu allen Zonen').press('Enter');
+        await text('Alle Habitus-Zonen').waitFor();
         await activate(map.getByRole('button',{name:'Region Laborbüro',exact:true}));
         await heading('Laborbüro').waitFor();
         assert.equal(await map.getByRole('button',{name:'Region Laborbüro',exact:true}).count(),0,

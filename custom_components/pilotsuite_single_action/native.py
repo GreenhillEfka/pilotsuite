@@ -102,6 +102,28 @@ def capable(hass, state, action):
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
+def workspace_listing(hass, registry, user, anchor):
+    def readable(entity):
+        return user.permissions.check_entity(entity,POLICY_READ)
+    anchors={row.entity_id:state for row in registry.entities.values()
+             if row.domain=='binary_sensor' and 'habitus_zone' in row.labels and not row.disabled
+             and not row.hidden_by and readable(row.entity_id)
+             and (state:=hass.states.get(row.entity_id))
+             and state.state in ('on','off') and state.attributes.get('device_class') in ('occupancy','presence')}
+    if len(anchors)>128 or (anchor is not None and anchor not in anchors):
+        return None
+    if anchor is None:
+        zones=[{'anchor':key,'name':state.name,'state':state.state} for key,state in anchors.items()]
+        return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
+    members=[]
+    for row in registry.entities.values():
+        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id)):
+            members.append({'entity':row.entity_id,'name':result[1].name})
+            if len(members)>128:
+                return None
+    return {'zone':anchors[anchor].name,'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
+
+
 class NativeBindings:
     domains = DOMAINS
     def __init__(self,hass):self.hass=hass
@@ -142,6 +164,19 @@ async def register(hass,source):
         if not result:return None
         binding,state=result
         return user,binding,state
+
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str})
+    @ws.async_response
+    async def workspace(_hass,connection,msg):
+        # Discovery is read-only. Each actual action still requires inspect,
+        # current grants, a short-lived preview, and an explicit confirmation.
+        user=await source._principal(connection)
+        if not user or not source._active():
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        listing=workspace_listing(hass,er.async_get(hass),user,msg.get('anchor'))
+        if listing is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        connection.send_result(msg['id'],listing)
 
     @ws.websocket_command({'type':DOMAIN+'/inspect',**schema})
     @ws.async_response
@@ -234,7 +269,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v4.js'
+    for handler in (workspace,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v5.js'
     await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,config={'pilotsuite_control_protocol': 2},require_admin=False)

@@ -91,9 +91,10 @@ class BrainScene {
     }
   }
 
-  setScope(letter, reset) {
+  setScope(letter, reset, structure = true) {
     this.layer.replaceChildren();
     this.scope = {
+      structure,
       anchor:letter ? this.sphere([0,0,0], .22, 'brain-zone', letter) : null,
       nodes:Array.from(this.regions.children, button => {
         const edge = svgObject('line');
@@ -163,7 +164,7 @@ class BrainScene {
     const stack = [...spheres];
     if (scoped) {
       const [anchor, ...children] = spheres;
-      for (const {edge,x,y} of children) {
+      for (const {edge,x,y} of this.scope.structure ? children : []) {
         edge.setAttribute('x1', anchor.x); edge.setAttribute('y1', anchor.y);
         edge.setAttribute('x2', x); edge.setAttribute('y2', y);
         stack.push({element:edge, depth:Infinity});

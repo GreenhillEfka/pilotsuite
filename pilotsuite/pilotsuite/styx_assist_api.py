@@ -63,6 +63,25 @@ def _machine_key(value):
     return isinstance(value, str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{43,128}', value))
 
 
+def assist_setup_summary(options):
+    """Only report option presence; no credential, endpoint, or connection probe."""
+    profile = options.get('styx_assist_provider', 'ollama_local')
+    profile = profile if profile in ('ollama_local', 'hermes_inference') else 'unsupported'
+    hermes_endpoint = False
+    try:
+        parts = urlsplit(_local_model_url(options.get('styx_assist_hermes_url')))
+        hermes_endpoint = parts.scheme == 'https' or ip_address(parts.hostname or '').is_loopback
+    except ValueError:
+        pass
+    broker = options.get('styx_assist_hermes_key')
+    bridge_key = options.get('styx_assist_key')
+    return {'profile': profile, 'hermes_endpoint_valid': hermes_endpoint,
+            'hermes_key_present': _machine_key(broker),
+            'hermes_key_distinct': _machine_key(broker) and broker not in (bridge_key, options.get('styx_litellm_key')),
+            'assist_bridge_key_present': _machine_key(bridge_key),
+            'local_ollama_preset': 'http://127.0.0.1:11434'}
+
+
 async def _hermes_focus(endpoint, key, model, text):
     try:
         async with ClientSession(timeout=ClientTimeout(total=16, connect=3), trust_env=False) as client:

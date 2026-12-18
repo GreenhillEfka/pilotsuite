@@ -103,8 +103,22 @@
     byId('operating-refresh-interval').textContent = options ? `${options.refresh_interval_seconds} s` : '—';
     byId('operating-audit-retention').textContent = options ? `${options.audit_retention} Einträge` : '—';
   }
+  function renderAssistSetup(setup) {
+    const profiles = {ollama_local:'Lokales Ollama (Standard)', hermes_inference:'Hermes', unsupported:'Unbekannt'};
+    const summary = byId('assist-setup-summary');
+    if (!summary) return;
+    byId('assist-local-preset').textContent = setup?.local_ollama_preset ?? '—';
+    summary.textContent = !setup ? 'Konfiguration noch nicht gelesen.' :
+      'Profil: ' + (profiles[setup.profile] ?? profiles.unsupported) + '. ' +
+      (setup.hermes_endpoint_valid ? 'Hermes-Adresse eingetragen. ' : 'Keine gültige Hermes-Adresse. ') +
+      (setup.hermes_key_distinct ? 'Separater Hermes-Schlüssel hinterlegt. ' :
+       setup.hermes_key_present ? 'Hermes benötigt einen eigenen Schlüssel. ' : 'Kein Hermes-Schlüssel hinterlegt. ') +
+      (setup.assist_bridge_key_present ? 'Assist-Brücke: Schlüssel hinterlegt. ' : 'Assist-Brücke: Schlüssel fehlt. ') +
+      'Erreichbarkeit nicht geprüft.';
+  }
   function render(value) {
     renderOperatingOptions(value.operating_options);
+    renderAssistSetup(value.assist_setup);
     byId('maintenance-version').textContent = value.version;
     if(byId('maintenance-version-card'))byId('maintenance-version-card').textContent=value.version || '—';
     const shortLabels={current:'Aktuell',available:'Update verfügbar',installing:'Installation läuft',skipped:'Übersprungen',version_mismatch:'Stand prüfen'};
@@ -137,6 +151,7 @@
   function invalidateReadback() {
     helperRead++; data = null; zones = [];
     renderOperatingOptions();
+    renderAssistSetup();
     byId('helper-results').replaceChildren(); byId('helper-message').textContent='';
     byId('update-message').textContent=updateLabels.unknown;
     for(const id of ['maintenance-version','maintenance-version-card','maintenance-point-count'])if(byId(id))byId(id).textContent='—';

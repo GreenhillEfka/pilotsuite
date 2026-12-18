@@ -1,0 +1,82 @@
+// Actual native panel JS with an isolated, in-browser HA frontend fixture.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+
+async function main() {
+  const browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
+  try {
+    for (const [label, opts] of [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]]) {
+      const page = await browser.newPage(opts);
+      page.setDefaultTimeout(5000);
+      await page.route('**/*', route => route.abort());
+      await page.setContent('<ps-zone-action></ps-zone-action>');
+      await page.addScriptTag({path:path.join(__dirname,'..','custom_components','pilotsuite_single_action','zone.js')});
+      await page.evaluate(() => {
+        const zones=Array.from({length:13},(_,i)=>({anchor:`binary_sensor.test_zone_${i}`,name:`Testzone ${i+1}`,state:i%2?'off':'on'}));
+        const connection=Object.assign(new EventTarget(),{connected:true});
+        const log=[];
+        const states=new Map();
+        const proofs=new Map();
+        window.fixture={connection,log};
+        const hass={connection,user:{id:'fixture'},async callWS(req) {
+          const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
+          if(op==='workspace'&&!req.anchor)return {zones};
+          if(op==='confirm'){
+            assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            states.set(entity,'on');return {status:'submitted',context:'fixture-on'};
+          }
+          const i=zones.findIndex(row=>row.anchor===req.anchor);
+          assertFixture(i>=0);
+          const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
+          if(op==='workspace')return {zone:zones[i].name,members:[{entity,name}]};
+          assertFixture(req.entity===entity);
+          if(op==='preview'){
+            assertFixture(req.action==='turn_on'&&req.revision==='r1');
+            const proof=`demo-${i}-${log.length}`;proofs.set(proof,entity);return {proof};
+          }
+          if(op==='inspect'){
+            const value=states.get(entity)??'off';
+            return {entity,name,zone:zones[i].name,value,revision:'r1',reported:'fixture-time',
+              context:`fixture-${value}`,action:i===12?null:value==='on'?'turn_off':'turn_on'};
+          }
+          throw Error('unexpected command');
+        }};
+        function assertFixture(v){if(!v)throw Error('wrong fixture binding')}
+        document.querySelector('ps-zone-action').hass=hass;
+      });
+      const url=page.url();
+      for (let i=0;i<13;i++) {
+        await page.getByRole('button',{name:new RegExp(`^Testzone ${i+1} ·`)}).click();
+        await page.getByText(`Leuchte ${i+1}`,{exact:true}).click();
+        if(i===12){
+          await page.getByText(/Keine Freigabe oder passende Funktion/).waitFor();
+          assert.equal(await page.getByRole('button',{name:'Einschalten prüfen'}).count(),0);
+        }else{
+          await page.getByRole('button',{name:'Einschalten prüfen'}).click();
+          if(i===0){
+            await page.getByRole('button',{name:'Jetzt bestätigen'}).click();
+            await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
+          }else{
+            await page.getByRole('button',{name:'Abbrechen'}).click();
+            await page.getByRole('button',{name:'Einschalten prüfen'}).waitFor();
+          }
+        }
+        assert.equal(page.url(),url);
+        await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+      }
+      const log=await page.evaluate(()=>window.fixture.log);
+      assert.equal(new Set(log.filter(row=>row[0]==='inspect').map(row=>row[1])).size,13);
+      assert.equal(log.filter(row=>row[0]==='confirm').length,1);
+      await page.getByRole('button',{name:/^Testzone 2 ·/}).click();
+      await page.getByText('Leuchte 2',{exact:true}).click();
+      await page.getByRole('button',{name:'Einschalten prüfen'}).click();
+      await page.evaluate(()=>window.fixture.connection.dispatchEvent(new Event('disconnected')));
+      await page.getByRole('heading',{name:'Verbindung getrennt'}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
+      await page.close();
+      console.log(`${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
+    }
+  } finally { await browser.close(); }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

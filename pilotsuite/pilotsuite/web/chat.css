@@ -79,7 +79,7 @@
 .brain-galaxy .brain-region-context > span {
   display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
-.brain-galaxy .brain-structure { stroke:#98badf; stroke-width:1.5; }
+.brain-galaxy .brain-structure { stroke:#a0a9b5; stroke-width:1.5; stroke-dasharray:3 5; }
 .brain-zone { fill:url(#brain-sphere); stroke:#86aad7; stroke-width:1.5; }
 .brain-zone.is-selected { stroke:#72e6bf; stroke-width:4; }
 #brain-map-nav:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.25rem 0 .8rem; }
@@ -140,3 +140,10 @@
 .brain-galaxy .brain-live-output-pulse { fill:#f5bd76; stroke:#ffe3bf; animation:brain-pulse .65s ease 2; }
 .brain-galaxy [data-live-output="observed"] { outline:2px solid #f5bd76; outline-offset:2px; }
 @media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-output-pulse { animation:none; } }
+
+.brain-legend {display:flex;flex-wrap:wrap;gap:.45rem 1rem;padding:0;list-style:none;}
+.brain-legend li {border-inline-start:3px solid var(--swatch);padding-inline-start:.5rem;}
+.brain-legend [data-kind="input"] {--swatch:#70c8ff;}
+.brain-legend [data-kind="trace"] {--swatch:#72e6bf;}
+.brain-legend [data-kind="output"] {--swatch:#f5bd76;}
+.brain-legend [data-kind="structure"] {--swatch:#a0a9b5;border-inline-start-style:dashed;}

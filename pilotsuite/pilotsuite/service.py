@@ -515,6 +515,8 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
 
     async def maintenance(self):
         from pilotsuite.core.maintenance import BACKUP_PATH, HELPERS_PATH, release_history
+        from pilotsuite.core.settings import _read_options
+        from pilotsuite.styx_assist_api import assist_setup_summary
         status = await self.status()
         try:
             points = await self.plans.savepoints()
@@ -527,6 +529,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 "savepoints": points, "savepoint_error": point_error,
                 "native": {"app": status['app_update']['app_path'], "backups": BACKUP_PATH, "helpers": HELPERS_PATH},
                 "bootstrap": {"option": "golden_zone_area_ids", "applies": "first_start_only"},
+                "assist_setup": assist_setup_summary(_read_options(self.settings.options_path)),
                 "operating_options": {
                     "log_level": self.settings.log_level,
                     "refresh_interval_seconds": self.settings.refresh_interval_seconds,
