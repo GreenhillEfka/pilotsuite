@@ -1,0 +1,5 @@
+# PilotSuite · Zonen — Core companion 0.1.2
+
+This candidate contains only the native Home Assistant companion and its tests; the Store add-on remains Alpha.116. Navigate to **PilotSuite · Zonen** under the existing Home Assistant login. Aggregated readings use the existing Habitus dashboard; local values and devices remain in its linked subrooms. Supported existing native room controls stay on the same page. Existing dashboard scene buttons keep their exact scene and Home Assistant permissions; an accepted call is not a physical effect receipt.
+
+No profile, helper, scene, automation or device is created on install. Core setup mode is unchanged. Before an authorized activation, back up both the existing companion directory and its permission ledger independently. Check Core configuration, restart gracefully and verify the loaded native version, all 13 zone anchors and representative read-only membership without switching household devices. This document does not establish that the package is released or installed.
