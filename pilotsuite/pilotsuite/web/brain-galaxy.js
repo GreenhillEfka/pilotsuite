@@ -1,6 +1,56 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const demo = $('brain-demo'), demoNext = $('brain-demo-next');
+  const demoStatus = $('brain-demo-status'), demoEvidence = $('brain-demo-evidence');
+  let demoGraph, demoCount = 0, demoScene, demoPending = false;
+  demoNext.addEventListener('click', async () => {
+    if (demoPending) return;
+    if (!demoGraph) {
+      demoPending = true;
+      demoNext.setAttribute('aria-disabled', 'true');
+      try {
+        const response = await fetch('api/v1/brain/decision-demo', {cache:'no-store', redirect:'error',
+          signal:AbortSignal.timeout(6000)});
+        if (!response.ok) throw Error();
+        const graph = await response.json();
+        if (graph.mode !== 'simulation' || graph.output_effect !== 'unconfirmed' ||
+            !brainDecisionEvidence(graph).events.length) throw Error();
+        demoGraph = graph;
+        const host = $('brain-demo-scene');
+        host.append($('brain-demo-camera').content.cloneNode(true));
+        const demoView = $('demo-brain-view');
+        const unavailable = () => {
+          demoView.hidden = true;
+          demoStatus.textContent = '3D-Ansicht nicht verfügbar. Die Belege bleiben lesbar.';
+        };
+        try {
+          demoScene = new BrainScene(demoView, $('demo-brain-map-regions'), unavailable);
+          demoScene.setReplay(true);
+        } catch { unavailable(); }
+      } catch {
+        demoStatus.textContent = 'Simulationsbeleg nicht verfügbar.';
+        return;
+      } finally {
+        demoPending = false;
+        demoNext.removeAttribute('aria-disabled');
+      }
+    }
+    demoCount = demoCount % demoGraph.events.length + 1;
+    const {events, neuron, synapse, output} = brainDecisionEvidence(demoGraph, demoCount);
+    demo.classList.toggle('has-sensor', neuron);
+    demo.classList.toggle('has-trace', synapse);
+    demo.classList.toggle('has-device', output);
+    const labels = {neuron:'Sensorimpuls (S)', synapse:'Regelzweig (R)', output_report:'Gerätemeldung (G)'};
+    demoEvidence.replaceChildren(...events.map(row => {
+      const item = document.createElement('li');
+      item.textContent = `${labels[row.kind]} · ${row.observed_at} · ${row.ref}: ${row.description}`;
+      return item;
+    }));
+    demoStatus.textContent = `Simulation · Beleg ${demoCount} von ${demoGraph.events.length}: ${labels[events.at(-1).kind]}`;
+    demoNext.textContent = demoCount === demoGraph.events.length ? 'Beispiel wiederholen' : 'Nächster Beleg';
+  });
+
   const zonesNav = $('brain-zones'), detail = $('brain-detail'), status = $('brain-status');
   const markers = $('brain-map-regions'), view = $('brain-view'), reload = $('brain-reload');
   const up = $('brain-up'), scopeLabel = $('brain-map-scope'), overview = $('galaxy-title');
@@ -42,6 +92,143 @@
     parent.append(list);
   }
 
+  const evidenceLabels = {neuron:'Sensorimpuls',synapse:'Ausgeführter Regelzweig',output_report:'Separate Geräterückmeldung'};
+  function evidenceLane(container, proof) {
+    const known = {neuron:proof.neuron,synapse:proof.synapse,output_report:proof.output};
+    container.classList.add('brain-evidence-lane');
+    container.replaceChildren(...Object.entries(evidenceLabels).map(([kind,label]) => {
+      const row = element('li','');
+      row.dataset.kind = kind;
+      row.dataset.proven = String(Boolean(known[kind]));
+      const recorded = proof.events.find(event => event.kind === kind);
+      row.append(element('strong',label),element('small',known[kind] ? 'Belegt' : 'Nicht belegt'));
+      if (recorded && known[kind]) row.append(element('p',recorded.description));
+      return row;
+    }));
+  }
+
+  function reviewedPlayback(zone) {
+    const panel = element('section','');
+    const start = element('button','Geprüfte Aufzeichnungen laden');
+    start.type = 'button';
+    const report = element('p','');
+    report.setAttribute('role','status');
+    const list = element('ul','');
+    const graphRows = element('ol','');
+    const stage = element('div',''), next = element('button','Nächster Beleg');
+    next.type = 'button'; next.hidden = true;
+    const explain = element('a','In Styx erklären');
+    explain.target = 'pilot-brain-styx'; explain.hidden = true;
+    panel.append(element('h4','Aufzeichnungen'), start, report, list, stage, next, graphRows, explain);
+    let shown, step = 0;
+    function frame() {
+      const room = brainDecisionEvidence(shown, step);
+      stage.classList.toggle('has-sensor',room.neuron);
+      stage.classList.toggle('has-trace',room.synapse);
+      stage.classList.toggle('has-device',room.output);
+      evidenceLane(graphRows, room);
+      next.textContent = step >= shown.events.length ? 'Aufzeichnung wiederholen' : 'Nächster Beleg';
+      report.textContent = room.synapse
+        ? 'Aufzeichnung · Regelzweig belegt. Physische Wirkung nicht bestätigt.'
+        : 'Aufzeichnung · bisher kein belegter Regelzweig angezeigt.';
+    }
+    next.addEventListener('click',() => {
+      if (shown) {step = step % shown.events.length + 1; frame();}
+    });
+    let generation = 0;
+    async function read(selection) {
+      const current = ++generation;
+      const query = new URLSearchParams({zone:zone.key});
+      if (selection) query.set('selection', selection);
+      report.textContent = 'Geprüfte Belege werden geladen …';
+      graphRows.replaceChildren(); stage.replaceChildren(); next.hidden = true; explain.hidden = true;
+      for (const name of ['has-sensor','has-trace','has-device']) stage.classList.toggle(name,false);
+      shown = null;
+      try {
+        const response = await fetch('api/v1/brain/reviewed-playback?'+query,
+          {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(27_000)});
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (current !== generation || !panel.isConnected) return;
+        if (result.status !== 'current') {
+          report.textContent = 'Keine für diese aktuelle Zone belegte Aufzeichnung verfügbar.';
+          return;
+        }
+        if (!selection) {
+          list.replaceChildren(...(result.runs ?? []).filter(row => keyPattern.test(row.key)).map(row => {
+            const item = element('li',''), button = element('button',row.observed_at);
+            button.type = 'button';
+            button.addEventListener('click',() => read(row.key));
+            item.append(button); return item;
+          }));
+          report.textContent = list.children.length ? 'Zeitpunkt auswählen. Keine Live-Anzeige.' : 'Keine geprüften Aufzeichnungen vorhanden.';
+        } else {
+          const graph = result.graph;
+          if (graph?.mode !== 'recording') throw Error();
+          const proof = brainDecisionEvidence(graph);
+          if (!proof.events.length) throw Error();
+          shown = graph; step = 1;
+          const template = $('brain-reviewed-camera');
+          if (template?.content) {
+            stage.append(template.content.cloneNode(true));
+            const lens = $('reviewed-brain-view');
+            try { new BrainScene(lens, $('reviewed-brain-map-regions'), () => {lens.hidden = true;}).setReplay(true); }
+            catch {if (lens) lens.hidden = true;}
+          }
+          next.hidden = shown.events.length <= 1;
+          explain.href = 'chat#native-record/'+zone.key+'/'+selection;
+          explain.hidden = false;
+          frame();
+        }
+      } catch {
+        if (generation === current && panel.isConnected) report.textContent = 'Aufzeichnung derzeit nicht verfügbar.';
+      }
+    }
+    start.addEventListener('click',() => read());
+    return panel;
+  }
+
+  const sensorTypes = {motion:'Bewegung', occupancy:'Anwesenheit', presence:'Anwesenheit',
+    illuminance:'Helligkeit', door:'Türkontakt', window:'Fensterkontakt', temperature:'Temperatur',
+    humidity:'Feuchte', power:'Leistung', sound:'Geräusch'};
+  function nodeType(member) {
+    const domain = member.domain || member.entity_id?.split('.')[0];
+    const sensorClass = member.device_class ?? member.reading?.device_class;
+    if (member.object_type === 'sensor' || ['sensor','binary_sensor'].includes(domain))
+      return {style:'input', heading:'Eingänge · '+(Object.hasOwn(sensorTypes,sensorClass) ? sensorTypes[sensorClass] : 'Weitere Sensoren')};
+    if (['light','switch','media_player','cover','fan','climate','lock','valve'].includes(domain))
+      return {style:'output', heading:'Ausgänge · Gerätezustand'};
+    return {style:'other', heading:'Weitere Entitäten'};
+  }
+
+  const readTime = value => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
+  function observations(inventory) {
+    const found = new Map();
+    for (const zone of inventory?.zones ?? []) for (const device of zone.devices)
+      for (const member of device.entities) {
+        const previous = found.get(member.key);
+        if (previous) previous.zones.add(zone.key);
+        else found.set(member.key,{member,zones:new Set([zone.key])});
+      }
+    return found;
+  }
+  let readback = new Set(), membership = new Map(), generation = 0;
+  function compareReadbacks(previous, next) {
+    const before = readTime(previous?.observed_at), after = readTime(next.observed_at);
+    if (!(after > before && after - before <= 60000)) return new Set();
+    const old = observations(previous), changed = new Set();
+    for (const [key, {member,zones}] of membership) {
+      const earlier = old.get(key), stamp = readTime(member.last_reported);
+      const state = member.reading?.state, oldState = earlier?.member.reading?.state;
+      const known = value => typeof value === 'string' && value !== '' && !['unknown','unavailable'].includes(value);
+      if (earlier && nodeType(member).style !== 'other' && member.entity_id === earlier.member.entity_id &&
+          zones.size === earlier.zones.size && [...zones].every(zone => earlier.zones.has(zone)) &&
+          stamp > before && stamp <= after && stamp > readTime(earlier.member.last_reported) &&
+          known(state) && known(oldState) && state !== oldState) changed.add(key);
+    }
+    return changed;
+  }
+
   function draw(items, scope, kind, key) {
     scopeLabel.textContent = scope?.name || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
@@ -49,6 +236,10 @@
       const label = item.label ?? item.name;
       const btn = element('button', item.context ? '' : label);
       btn.className = 'secondary brain-region';
+      if (item.nodeType) {
+        btn.setAttribute('data-node-type',item.nodeType.style);
+        if (readback.has(item.key)) btn.setAttribute('data-readback','changed');
+      }
       if (item.context) {
         btn.classList.add('brain-region-context');
         const name = element('span', `${item.name} · `);
@@ -59,6 +250,7 @@
       btn.setAttribute('aria-label', `${kind} ${label}`);
       btn.title = label;
       const href = route(item.path);
+      btn.setAttribute('data-brain-key', item.key);
       markerRoutes.set(btn, href);
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
@@ -121,6 +313,13 @@
         if (Number.isFinite(temperature)) card.append(element('p', `Heizung · ${label}: ${format.format(temperature)} ${reading.temperature_unit}`));
       }
     }
+    const zoneCount = membership.get(entity.key)?.zones.size ?? 0;
+    if (zoneCount > 1) card.append(element('p', `Dieselbe HA-Entität ist in ${zoneCount} bestätigten Zonen zugeordnet.`));
+    const configured = Array.isArray(entity.roles) ? entity.roles.filter(role => typeof role?.role === 'string') : [];
+    for (const role of configured) card.append(element('p', `Bestätigte Zuordnung: ${role.role}`));
+    card.append(element('p', nodeType(entity).heading));
+    if (nodeType(entity).style === 'output') card.append(element('p','Gerätezustand, kein Nachweis einer Regelwirkung.'));
+    if (readback.has(entity.key)) card.append(element('p','Zustandswechsel zwischen zwei frischen Leseständen; Ursache nicht belegt.'));
     card.append(element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
       element('h4','Verbindungen'), element('p','Direkte Zonenzuordnung · HA-Entitätsregistry'));
     if (device.confirmed_device) card.append(element('p','Gerätezuordnung · HA-Entitäts- und Geräteregistry'));
@@ -134,10 +333,10 @@
       for (const id of zone.rules) picker.append(element('option',id));
       label.append(picker);
       const check = element('button','Regelbezug prüfen'), result = element('p','');
-      const evidence = element('div',''), source = element('p','');
+      const evidence = element('div',''), source = element('p',''), otherZones = element('ul','');
       evidence.setAttribute('role','status');
-      evidence.append(result, source);
-      picker.addEventListener('change', () => { result.textContent = source.textContent = ''; });
+      evidence.append(result, source, otherZones);
+      picker.addEventListener('change', () => { result.textContent = source.textContent = ''; otherZones.replaceChildren(); });
       let readingRule = false;
       check.addEventListener('click',async () => {
         if (readingRule) return;
@@ -145,7 +344,7 @@
         // Keep the trigger in the tab order; aria-disabled does not block activation.
         check.setAttribute('aria-disabled','true');
         picker.disabled = true;
-        source.textContent = '';
+        source.textContent = ''; otherZones.replaceChildren();
         result.textContent = 'Regel wird gelesen …';
         let timer, exited = false;
         try {
@@ -165,7 +364,7 @@
             };
           });
           // Both exit and the shared deadline settle the read even if the transport ignores abort.
-          const {status, roles} = await Promise.race([deadline, (async () => {
+          const {status, roles, cross_zone = []} = await Promise.race([deadline, (async () => {
             const response = await fetch('api/v1/habitus-rule-graph?'+query,{cache:'no-store',redirect:'error',signal});
             if (signal.aborted || !response.ok) throw Error();
             return response.json();
@@ -177,6 +376,19 @@
             'Kein statischer Bezug dieser Entität bestätigt. Dynamische oder nicht aufgelöste Bezüge bleiben offen.';
           // The scoped rule-graph endpoint reads the native automation/script definition, not the inventory or a trace.
           source.textContent = 'Quelle: Home Assistant · gespeicherte Regeldefinition';
+          if (Array.isArray(cross_zone)) {
+            const links = cross_zone.filter(row => row && Object.hasOwn(labels,row.role) &&
+              typeof row.name === 'string' && keyPattern.test(row.zone) && row.zone !== zone.key);
+            if (links.length) {
+              otherZones.setAttribute('aria-label','Zonenübergreifende Regelstruktur, kein Ablaufbeleg');
+              const legend = element('li','Zonenübergreifende Regelstruktur · kein Ablaufbeleg');
+              legend.className = 'brain-cross-zone-legend';
+              otherZones.replaceChildren(legend,...links.map(row => {
+                const item = element('li',''), link = element('a',`${labels[row.role]} ↔ ${row.name}`);
+                link.href = route([row.zone]); item.append(link); return item;
+              }));
+            }
+          }
         } catch {
           if (!exited) result.textContent = 'Regelbezug nicht bestätigt oder Quelle nicht verfügbar.';
         } finally {
@@ -204,7 +416,7 @@
     const root = !hash || hash === route([]);
     const keys = hash.startsWith('#habitus/') ? hash.slice(9).split('/') : [];
     const valid = keys.length >= 1 && keys.length <= 3 && keyPattern.test(keys[0]) &&
-      (!keys[1] || keys[1] === 'unassigned' || keyPattern.test(keys[1])) &&
+      (!keys[1] || ['unassigned','anchor'].includes(keys[1]) || keyPattern.test(keys[1])) &&
       (keys.length !== 3 || keyPattern.test(keys[2]));
     const zones = data?.zones ?? [];
     const zone = valid ? zones.find(item => item.key === keys[0]) : null;
@@ -232,10 +444,21 @@
         return parent.entities.map(member => ({...member, deviceName, path:[zone.key,parent.key,member.key]}));
       });
       if (!device) labelZoneMembers(members);
-      draw(entity ? [] : members, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
+      for (const member of members) member.nodeType = nodeType(member);
+      const groups = new Map();
+      for (const member of members) {
+        const kind = member.nodeType.heading;
+        if (!groups.has(kind)) groups.set(kind,[]);
+        groups.get(kind).push(member);
+      }
+      const ordered = [...groups.values()].flat();
+      draw(entity ? [] : ordered, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
         device ? {name:`Gerät · ${device.name}`,letter:'G'} : {name:`Habituszone · ${zone.name}`,letter:'Z'},
         'Entität', hash);
-      if (!device) links(zonesNav, members, []);
+      if (!device) for (const [group, rows] of groups) {
+        zonesNav.append(element('h3',group));
+        links(zonesNav, rows, []);
+      }
     } else {
       draw(zones.map(item => ({...item,path:[item.key]})), {name:'PilotSuite · Habituszonen',letter:'P'}, 'Region', route([]));
       links(zonesNav, zones, []);
@@ -246,6 +469,30 @@
     }
     if (zone) {
       heading(zone.name);
+      const coverage = zone.coverage;
+      if (coverage) {
+        const labels = {current:'Geprüfte Quellen abgeglichen', unresolved:'Zuordnungen noch offen',
+          anchor_only:'Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.',
+          limit_exceeded:'Abgleich unvollständig: Quellenlimit erreicht'};
+        detail.append(element('h4','Abdeckung der Zonenzuordnungen'),
+          element('p',labels[coverage.status] ?? 'Abdeckung nicht belegt'));
+        if (['current','unresolved'].includes(coverage.status)) {
+          detail.append(element('p', `${coverage.confirmed_native_object_count} bestätigte und ${coverage.unresolved_native_object_count} offene Regel- oder Szenenzuordnungen in den geprüften Quellen.`));
+        }
+      }
+      if (coverage?.status === 'current') detail.append(reviewedPlayback(zone));
+      const nativeRules = zone.native_assignments ??
+        [...(zone.rules ?? []), ...(zone.scenes ?? [])].map(entity_id => ({entity_id,status:'confirmed'}));
+      if (nativeRules.length) {
+        detail.append(element('h4','Zugeordnete native Regeln und Szenen'),
+          element('p','Konfiguration aus Home Assistant; kein belegter Ablauf.'));
+        const list = element('ul','');
+        for (const row of nativeRules) {
+          const notes = [row.disabled ? 'deaktiviert' : '', row.status === 'unresolved' ? 'Zuordnung offen' : ''].filter(Boolean);
+          list.append(element('li',[row.entity_id, ...notes].join(' · ')));
+        }
+        detail.append(list);
+      }
       if (zone.unverified_entity_count) detail.append(element('p', `${zone.unverified_entity_count} direkte Entitäten ohne eindeutige Core-Registry-Identität ausgeblendet.`));
       if (zone.devices.length) links(detail, zone.devices, [zone.key], device);
       else detail.append(element('p','Keine direkt bestätigten Entitäten für diese Zone.'));
@@ -271,8 +518,10 @@
       status.textContent = gap;
       if (focus) {status.tabIndex = -1; status.focus();}
     } else {
-      status.textContent = `${zones.length} bestätigte Habituszonen.` + (data.unverified_zone_count ?
-        ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
+      const onlyAnchors = zones.filter(row => row.coverage?.status === 'anchor_only').length;
+      status.textContent = `${zones.length} bestätigte Habituszonen.` +
+        (onlyAnchors ? ` Bei ${onlyAnchors} davon ist bisher nur der Zonenanker bestätigt.` : '') +
+        (data.unverified_zone_count ? ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
       if (focus) (device ? target : zone ? scopeLabel : overview).focus();
     }
   }
@@ -282,7 +531,9 @@
     const request = new AbortController();
     pending = request;
     reload.setAttribute('aria-disabled','true'); // Keep keyboard focus while the GET is pending.
-    data = undefined;
+    const previous = data;
+    const scopeGeneration = generation;
+    data = undefined; readback = new Set(); membership = new Map();
     render();
     status.textContent = 'HA-Stand wird gelesen …';
     const canceled = new Promise((_, reject) => {
@@ -303,6 +554,8 @@
           'HA-Quelle nicht verfügbar. Kein früherer Stand angezeigt.';
         return;
       }
+      membership = observations(result);
+      if (generation === scopeGeneration) readback = compareReadbacks(previous,result);
       data = result;
       render(location.hash !== '' && document.activeElement === document.body);
     } catch {
@@ -318,18 +571,120 @@
     }
   }
 
-  window.addEventListener('hashchange', () => render(true));
+  window.addEventListener('hashchange', () => { stopLive(); generation++; readback = new Set(); render(true); });
   window.addEventListener('pagehide', () => {
+    stopLive();
     const request = pending;
     pending = null;
     request?.abort();
-    data = undefined; render(); reload.removeAttribute('aria-disabled');
+    data = undefined; generation++; membership = new Map(); readback = new Set(); render(); reload.removeAttribute('aria-disabled');
     status.textContent = 'HA-Stand für diese Ansicht neu lesen.';
   });
   window.addEventListener('pageshow', event => {
     // Only BFCache reuses the document whose inventory pagehide discarded.
     if (event.persisted) load();
   });
+
+  const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
+  let liveRequest;
+  const liveEvidence = $('brain-live-evidence');
+  const stopLive = () => {
+    liveRequest?.abort();
+    liveRequest = null;
+    liveButton?.setAttribute('aria-pressed','false');
+    if (liveStatus) liveStatus.textContent = '';
+    liveEvidence?.replaceChildren();
+    for (const marker of markers.querySelectorAll?.('[data-live-input],[data-live-output]') ?? []) {
+      scene?.pulseLive?.(marker.getAttribute('data-brain-key'),false,marker.hasAttribute('data-live-output'));
+      marker.removeAttribute('data-live-input');
+      marker.removeAttribute('data-live-output');
+    }
+  };
+  liveButton?.addEventListener('click', async () => {
+    if (liveRequest) { stopLive(); return; }
+    const key = window.location.hash.split('/')[1];
+    if (!keyPattern.test(key ?? '') || !data?.zones.some(z => z.key === key)) {
+      liveStatus.textContent = 'Wähle zuerst eine bestätigte Habituszone.';
+      return;
+    }
+    const request = new AbortController();
+    liveRequest = request;
+    liveButton.setAttribute('aria-pressed','true');
+    liveStatus.textContent = 'Warte auf Sensor- und Gerätemeldungen dieser Zone.';
+    try {
+      // Bounded opt-in view: stop at a hidden tab or after one minute.
+      const deadline = Date.now() + 60000;
+      let seen;
+      while (!request.signal.aborted && Date.now() < deadline) {
+        const query = new URLSearchParams({zone:key});
+        if (seen) query.set('seen',seen);
+        const response = await fetch('api/v1/brain/live-signals?'+query,
+          {cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(36000)])});
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (request.signal.aborted) return;
+        if (result.status === 'pulse' && keyPattern.test(result.key)) {
+          const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
+          if (marker) {
+            marker.setAttribute('data-live-input','observed');
+            scene?.pulseLive?.(result.key,true);
+            setTimeout(() => {
+              marker.removeAttribute('data-live-input');
+              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false);
+            },1800);
+          }
+          if (liveEvidence) {
+            const member = membership.get(result.key)?.member;
+            evidenceLane(liveEvidence,{events:[{kind:'neuron',description:member?.name || 'Zugeordneter Sensor'}],
+                                       neuron:true,synapse:false,output:false});
+          }
+          liveStatus.textContent = 'Blauer Sensorimpuls beobachtet. Kein Regelablauf belegt.';
+        } else if (result.status === 'device_pulse' && keyPattern.test(result.key)) {
+          const marker = markers.querySelector(`[data-brain-key="${result.key}"]`);
+          if (marker) {
+            marker.setAttribute('data-live-output','observed');
+            scene?.pulseLive?.(result.key,true,true);
+            setTimeout(() => {
+              marker.removeAttribute('data-live-output');
+              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false,true);
+            },1800);
+          }
+          if (liveEvidence) {
+            const member = membership.get(result.key)?.member;
+            evidenceLane(liveEvidence,{events:[{kind:'output_report',description:member?.name || 'Zugeordnetes Gerät'}],
+                                       neuron:false,synapse:false,output:true});
+          }
+          liveStatus.textContent = 'Orange Gerätemeldung beobachtet. Auslöser und physische Wirkung sind nicht belegt.';
+        } else if (result.status === 'trace_recorded' && keyPattern.test(result.selection)) {
+          seen = result.selection;
+          const url = 'api/v1/brain/reviewed-playback?'+new URLSearchParams({zone:key,selection:seen});
+          const read = await fetch(url,{cache:'no-store',redirect:'error',
+            signal:AbortSignal.any([request.signal,AbortSignal.timeout(27_000)])});
+          if (!read.ok) throw Error();
+          const receipt = await read.json();
+          if (request.signal.aborted) return;
+          const graph = receipt.status === 'current' && receipt.graph?.mode === 'recording' ? receipt.graph : null;
+          const proof = graph && brainDecisionEvidence(graph);
+          if (proof?.synapse) {
+            liveStatus.textContent = 'Nativer Regelzweig gerade bestätigt. Gerätewirkung separat und hier nicht nachgewiesen.';
+            if (liveEvidence) {
+              evidenceLane(liveEvidence, proof);
+            }
+          }
+        } else if (result.status !== 'waiting') throw Error();
+      }
+      stopLive();
+      liveStatus.textContent = 'Live-Sicht beendet.';
+    } catch {
+      if (!request.signal.aborted) {
+        stopLive();
+        liveStatus.textContent = 'Live-Signale derzeit nicht verfügbar.';
+      }
+    }
+  });
+  if (liveButton) {
+    document.addEventListener('visibilitychange',() => { if (document.hidden) stopLive(); });
+  }
 
   reload.addEventListener('click', load);
   load();

@@ -171,9 +171,38 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     if resolved.canonical_build:
         from .brain_galaxy_api import register_brain_galaxy
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
-                              shared_assets=True)
+                              shared_assets=True, read_playback_binding=_brain_playback_binding,
+                              trace_reader=brain_trace_reader)
+        from .native_adoption import register_native_adoption
+        register_native_adoption(app, service, _live_habitus_inventory, _saved_habitus_profiles)
         from .learning_entry_api import register_learning_entry
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
+        from .core.follow_on_scope import resolve_follow_on_scope
+        from .follow_on_review import register_follow_on_review
+
+        async def read_follow_on_scope(anchor, rule):
+            if resolved.ha_lab_inventory_sha256:
+                return None
+            return await resolve_follow_on_scope(service, _live_habitus_inventory, anchor, rule)
+
+        register_follow_on_review(app, data_dir=resolved.data_dir,
+                                  pin=resolved.follow_on_review_sha256, resolve_scope=read_follow_on_scope,
+                                  feedback_path=service.context.path)
+
+        from .routine_review import register_routine_review
+        from .core.zone_logic import overview as zone_logic_overview
+
+        async def read_routine_authority(anchor):
+            if resolved.ha_lab_inventory_sha256:
+                return None
+            return await zone_logic_overview(service, anchor, _live_habitus_inventory, routine_authority=True)
+
+        async def live_routine_reads(anchor, authority):
+            return await service.routine_capture.reviews(anchor, authority) if service.routine_capture else []
+        register_routine_review(app, data_dir=resolved.data_dir, pin=resolved.routine_review_sha256,
+                                read_authority=read_routine_authority, read_native=live_routine_reads,
+                                native_enabled=bool(resolved.routine_capture_sha256), feedback_path=service.context.path)
+
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
@@ -253,7 +282,77 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
 
 
 async def _startup(app: web.Application) -> None:
-    await app[SERVICE_KEY].start()
+    service = app[SERVICE_KEY]
+    settings = service.settings
+    if (settings.canonical_build and settings.native_capture_sha256
+            and settings.supervisor_token and not settings.ha_lab_inventory_sha256):
+        from .core.native_capture import CaptureBinding, NativeCapture
+        from .core.native_capture_catalog import ScopedCaptureArchive, read_bindings
+        bindings = await asyncio.to_thread(read_bindings, settings.data_dir,
+                                           settings.native_capture_sha256, CaptureBinding)
+        if bindings:
+            try:
+                async def admitted(binding):
+                    return await _native_capture_admitted(service, binding)
+                def recorded(scope):
+                    from time import time
+                    now = time()
+                    if service._presence_inputs_fresh(now):
+                        service.brain_live_signals.recorded(scope, now)
+                archive = ScopedCaptureArchive(service.context, bindings, admitted, recorded)
+                service.native_capture = NativeCapture(service.client, archive, bindings, admitted=admitted)
+            except (TypeError, ValueError):
+                pass
+    if (settings.canonical_build and settings.routine_capture_sha256
+            and settings.supervisor_token and not settings.ha_lab_inventory_sha256):
+        from .core.routine_capture_runtime import RoutineCaptureRuntime, read_routine_bindings
+        from .core.zone_logic import overview
+        reviewed = await asyncio.to_thread(read_routine_bindings, settings.data_dir,settings.routine_capture_sha256)
+        if reviewed:
+            async def current(anchor):
+                return await overview(service,anchor,_live_habitus_inventory,routine_authority=True)
+            service.routine_capture = RoutineCaptureRuntime(service.context, reviewed, current)
+    await service.start()
+
+
+async def _native_capture_admitted(service, binding):
+    from time import time
+    from .core.habitus_rule_graph import rule_scope
+    if not service._presence_inputs_fresh(time()):
+        return False
+    epoch = service.brain_live_signals.generation
+    status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+    if (status != 'current' or not inventory or not basis or not service._presence_inputs_fresh(time())
+            or service.brain_live_signals.generation != epoch):
+        return False
+    snapshot, catalog = basis
+    zones = [zone for zone in inventory['items']
+             if zone.get('zone_id') == binding.zone_id and zone.get('revision') == binding.zone_revision
+             and zone.get('status') == 'bound']
+    if len(zones) != 1:
+        return False
+    zone, = zones
+    if binding.area_id not in {zone.get('area_id'), *zone.get('covered_area_ids', ())}:
+        return False
+    native = rule_scope(inventory, catalog, zone['anchor_id'], binding.automation)
+    if not native or 'native_membership' not in native[1]:
+        return False
+    if binding.output:
+        owners = {item['anchor_id'] for item in inventory['items']
+                  for row in item['physical_inventory']['entities']
+                  if row['id'] == binding.output and not row.get('disabled')
+                  and any(edge['kind']=='native_membership' for edge in row['relations'])}
+        if owners != {zone['anchor_id']} or not any(
+                row['entity_id']==binding.output and row.get('platform') not in ('group','template','switch_as_x')
+                and row.get('disabled_by') is None for row in snapshot['entities']) or not any(
+                row['entity_id']==binding.output and 'entity_id' not in row.get('attributes',{})
+                and row.get('state') in ('on','off') for row in snapshot['states']):
+            return False
+    return any(row['id'] == binding.signal and not row.get('disabled')
+               and any(edge['kind'] == 'native_membership' for edge in row['relations'])
+               for row in zone['physical_inventory']['entities']) and any(
+        row['entity_id'] == binding.automation and row.get('state') == 'on' for row in snapshot['states'])
+
 
 
 async def _selection_inventory(request: web.Request) -> web.Response:
@@ -377,8 +476,32 @@ async def _brain_galaxy_inventory(request):
     if status != 'current' or inventory is None or basis is None:
         return status, None
     snapshot, _ = basis
+    from .core.room_controls import annotate
+    annotate(inventory, snapshot)  # Match native review eligibility; never grants permission.
     data = project_galaxy(inventory, snapshot, inventory['observed_at'])
     return data['source_status'], data
+
+
+async def _brain_playback_binding(request, zone_key):
+    from .core.brain_galaxy import project_galaxy
+    service = request.app[SERVICE_KEY]
+    if service.settings.ha_lab_inventory_sha256:
+        return None
+    status, inventory, basis = await _live_habitus_inventory(service, include_snapshot=True)
+    if status != 'current' or not inventory or not basis:
+        return None
+    snapshot, _ = basis
+    galaxy = project_galaxy(inventory, snapshot, inventory['observed_at'])
+    row = next((z for z in galaxy['zones'] if z['key'] == zone_key), None)
+    if row is None or row['coverage']['status'] != 'current':
+        return None
+    zone = next((z for z in inventory['items'] if z['anchor_id'] == row['anchor']), None)
+    if zone is None or zone.get('status') != 'bound' or type(zone.get('revision')) is not int:
+        return None
+    areas = frozenset(a for a in [zone.get('area_id'), *zone.get('covered_area_ids', ())] if a)
+    members = frozenset(entity['entity_id'] for device in row['devices'] for entity in device['entities']
+                        if entity['entity_id'].startswith(('binary_sensor.', 'sensor.')))
+    return zone['zone_id'], zone['revision'], areas, members
 
 
 async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=False, light_configuration=False, configuration_reader=None):
@@ -457,7 +580,7 @@ async def _live_habitus_inventory(service, *, profiles=None, include_snapshot=Fa
 
 
 async def _habitus_rule_graph(request: web.Request) -> web.Response:
-    from .core.brain_galaxy import galaxy_member
+    from .core.brain_galaxy import galaxy_member, project_galaxy, cross_zone_references
     from .core.habitus_rule_graph import SCHEMA, project_rule, reference_identities, rule_scope
     from .core.organization import ENTITY
 
@@ -533,10 +656,23 @@ async def _habitus_rule_graph(request: web.Request) -> web.Response:
             if (reference_identities(projection, catalog) != reference_identities(projection, catalog_after)
                     or project_rule(config, rule, after[2], after[1], inventory_after, catalog_after, snapshot_after) != projection):
                 return reject('references_changed', 409)
-    except (HomeAssistantError, TimeoutError):
+            cross = []
+            if scoped:
+                def zone_refs(inv, snap):
+                    return cross_zone_references(projection, project_galaxy(inv,snap,inv['observed_at']), query['zone_key'])
+                cross = zone_refs(inventory,snapshot)
+                if cross != zone_refs(inventory_after,snapshot_after):
+                    return reject('references_changed',409)
+                if cross:
+                    from .core.zone_light_configuration import revision
+                    latest = await (service.client.automation_config(rule) if rule.startswith('automation.')
+                                    else service.client.script_config(rule))
+                    if revision(config) != revision(latest):
+                        return reject('references_changed',409)
+    except (HomeAssistantError, TimeoutError, ValueError, TypeError, RecursionError):
         return reject('configuration_unavailable', 503)
     if scoped:
-        return web.json_response({'status': 'current', 'roles': sorted({ref['role']
+        return web.json_response({'status': 'current', **({'cross_zone': cross} if cross else {}), 'roles': sorted({ref['role']
             for step in projection['steps'] for ref in step['references']
             if ref.get('id') == member and ref['resolution'] == 'registered' and ref['form'] != 'template_literal'})}, headers=headers)
     return web.json_response(projection, headers=headers)

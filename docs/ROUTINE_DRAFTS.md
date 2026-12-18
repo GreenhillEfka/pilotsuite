@@ -77,3 +77,21 @@ learning or edit household roles/automations to create acceptance fixtures.
 Next: a read-only comparison with existing HA automations, identifying overlap and
 unknowns without claiming causality, creating automations or mutating them. Real
 learning quality, second-zone acceptance and governed actuation stay separate gates.
+
+## Neue Routinen aus geprüften Beobachtungen
+
+Die Zonenregelansicht kann einen separaten Prüfvorschlag für eine beobachtete,
+bisher nicht abgedeckte Licht-Routine anzeigen. Es gibt keinen Recorder-Import
+und keine Ausführung in diesem Schritt. Eine private, lokal geprüfte Datei
+`reviewed-routines.json` im App-Datenverzeichnis muss per Option
+`routine_review_sha256` fest gebunden werden. Ohne Pin bleibt die Prüfung deaktiviert.
+Das JSON enthält `schema: pilotsuite-reviewed-routines-v1` und `reviews`.
+Jeder Eintrag bindet `scope` (gespeicherte `zone_id`, `zone_revision`, direkt
+zugeordnete `input_id` und `output_id`, `native_revision` aus dem nativen
+Zonenbestand), eine zuvor festgelegte `period`, den `split_day` und die
+Beobachtungstage in `opportunities`. Erfordert explizite, menschlich geprüfte
+Bestandsabdeckung (`coverage: reviewed_uncovered`); das ist keine automatische
+Aussage, dass kein zonenübergreifender Ablauf dieselbe Handlung übernimmt.
+Tage mit nicht unabhängiger, fehlender oder geschützter Beobachtung zählen nicht
+als Gegenbeleg. Bei Änderungen der gelesenen Regelfassung wird das alte Ergebnis
+nicht angezeigt. Keine privaten Bestandsdaten in GitHub veröffentlichen.

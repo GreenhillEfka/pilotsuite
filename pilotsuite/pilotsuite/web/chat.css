@@ -90,7 +90,7 @@
 .brain-sensor, .brain-branch, .brain-device { fill:#172235; stroke:#b1c9e5; stroke-width:2; }
 .brain-drawing text { fill:#fff; paint-order:stroke; stroke:#172235; stroke-width:2.5;
   text-anchor:middle; dominant-baseline:central; font-size:10px; font-weight:700; }
-.has-sensor .brain-sensor { fill:#72e6bf; animation:brain-pulse .6s ease 2; }
+.has-sensor .brain-sensor { fill:#70c8ff; animation:brain-pulse .6s ease 2; }
 .has-trace .brain-edge { stroke:#72e6bf; stroke-dasharray:none; animation:brain-pulse .6s ease 2; }
 .has-trace .brain-branch { fill:#72e6bf; }
 .has-device .brain-device { fill:#f5bd76; }
@@ -103,3 +103,40 @@
 @keyframes brain-pulse { 50% { opacity:.5; stroke-width:6; } }
 @media (prefers-reduced-motion: reduce) { .brain-panel :is(.brain-edge, .brain-sensor) { animation:none; } }
 @media (max-width: 480px) { .house-chat main { padding-top: .8rem; } .chat-panel { padding: .9rem; } }
+
+/* Current-inventory readback is separate from replay trace animation. */
+.brain-galaxy .brain-input-node { stroke:#72e6bf; }
+.brain-galaxy .brain-output-node { stroke:#f5bd76; }
+.brain-galaxy .brain-readback-pulse { animation:brain-pulse .65s ease 2; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-readback-pulse { animation:none; } }
+
+.brain-styx-frame { display:block; box-sizing:border-box; width:100%; min-height:36rem; border:1px solid #485b72; border-radius:.6rem; }
+
+/* Accessible fallback and legend adjacent to the rotatable 3D trace. */
+.brain-evidence-lane {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 12rem),1fr));
+  gap:.65rem; margin:.75rem 0; padding:0; list-style:none;
+}
+.brain-evidence-lane:empty { display:none; }
+.brain-evidence-lane > li {
+  border:1px dashed #7f94ac; border-inline-start-width:4px;
+  padding:.65rem .8rem; border-radius:.6rem; min-width:0; overflow-wrap:anywhere;
+}
+.brain-evidence-lane > li[data-proven="true"] { border-style:solid; }
+.brain-evidence-lane > li[data-kind="neuron"][data-proven="true"] { border-inline-start-color:#70c8ff; }
+.brain-evidence-lane > li[data-kind="synapse"][data-proven="true"] {
+  border-inline-start-color:#8ec9ff; animation:brain-path-arrival .7s ease-out;
+}
+.brain-evidence-lane > li[data-kind="output_report"][data-proven="true"] { border-inline-start-color:#f5bd76; }
+.brain-evidence-lane strong, .brain-evidence-lane small { display:block; }
+.brain-evidence-lane p { margin:.3rem 0 0; }
+@keyframes brain-path-arrival { from { background-color:#8ec9ff3a; } to { background-color:transparent; } }
+@media (prefers-reduced-motion: reduce) { .brain-evidence-lane > li[data-proven] { animation:none; } }
+
+.brain-galaxy .brain-live-input-pulse { fill:#70c8ff; stroke:#d4efff; animation:brain-pulse .65s ease 2; }
+.brain-galaxy [data-live-input="observed"] { outline:2px solid #70c8ff; outline-offset:2px; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-input-pulse { animation:none; } }
+
+.brain-galaxy .brain-live-output-pulse { fill:#f5bd76; stroke:#ffe3bf; animation:brain-pulse .65s ease 2; }
+.brain-galaxy [data-live-output="observed"] { outline:2px solid #f5bd76; outline-offset:2px; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-live-output-pulse { animation:none; } }

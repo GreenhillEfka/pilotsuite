@@ -99,6 +99,11 @@ class HouseChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['brain']['mode'], 'simulation')
         self.assertEqual(result['brain']['synapse'], 'trace_confirmed')
         self.assertEqual([row['kind'] for row in result['brain']['evidence']], ['sensor', 'trace'])
+        graph = result['brain']['decision_graph']
+        self.assertEqual(graph['mode'], 'simulation')
+        self.assertEqual([row['kind'] for row in graph['events']], ['neuron', 'synapse'])
+        self.assertEqual(graph['edges'], [{'kind': 'trace_attested_branch', 'from': 'neuron', 'to': 'synapse'}])
+        self.assertEqual(graph['output_effect'], 'unconfirmed')
         self.assertIn('Gerätewirkung nicht belegt', result['answer'])
         self.assertIn('Duschschutz', result['answer'])
         self.assertEqual(len(self.calls), 1)

@@ -140,24 +140,24 @@ def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _read_bytes(data_dir: Path) -> bytes:
+def _read_bytes(data_dir: Path, *, filename: str = CATALOG_FILE) -> bytes:
     if '..' in data_dir.parts:
         raise ValueError('parent traversal is not a catalog directory')
     data_dir = data_dir.absolute()
     with _directory_fd(data_dir) as directory:
-        stamp = _file_stamp(os.stat(CATALOG_FILE, dir_fd=directory, follow_symlinks=False))
+        stamp = _file_stamp(os.stat(filename, dir_fd=directory, follow_symlinks=False))
 
         def open_catalog(name: str, flags: int) -> int:
             return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
 
-        with open(CATALOG_FILE, 'rb', opener=open_catalog) as file:
+        with open(filename, 'rb', opener=open_catalog) as file:
             if _file_stamp(os.fstat(file.fileno())) != stamp:
                 raise ValueError('catalog changed while opening')
             raw = file.read(MAX_BYTES + 1)
             if len(raw) != stamp[2] or _file_stamp(os.fstat(file.fileno())) != stamp:
                 raise ValueError('catalog changed while reading')
             with _directory_fd(data_dir) as current:
-                if _file_stamp(os.stat(CATALOG_FILE, dir_fd=current, follow_symlinks=False)) != stamp:
+                if _file_stamp(os.stat(filename, dir_fd=current, follow_symlinks=False)) != stamp:
                     raise ValueError('catalog changed while reading')
     return raw
 

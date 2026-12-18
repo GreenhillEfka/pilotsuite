@@ -16,14 +16,36 @@
     <section class="panel brain-panel" aria-labelledby="galaxy-title">
       <h2 id="galaxy-title" tabindex="-1">Habituszonen</h2>
       <nav id="brain-up" aria-label="Übergeordnete Ebene"></nav>
-      <p>Lesestand aus Home Assistant, kein Livefeed. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
+      <p>Lesestand aus Home Assistant. Live-Signale einer Zone lassen sich kurzzeitig zuschalten. Linien zeigen bestätigte Zugehörigkeit, keine Ausführung. Die räumliche Anordnung ist symbolisch.</p>
       <p id="brain-map-scope" tabindex="-1"></p>
       <!-- brain-camera -->
       <p id="brain-render-error" role="status" hidden>3D-Ansicht nicht verfügbar. Die Zonenliste bleibt nutzbar.</p>
       <nav id="brain-zones" aria-label="Auswahl in dieser Ebene"></nav>
       <button class="secondary" id="brain-reload" type="button">HA-Stand neu lesen</button>
+      <button class="secondary" id="brain-live-toggle" type="button" aria-pressed="false">Live-Signale der Zone</button>
+      <p>Blau: Sensorimpuls. Grün: belegter Regelzweig. Orange: separate Geräterückmeldung.</p>
+      <p id="brain-live-status" role="status"></p>
+      <ol id="brain-live-evidence" aria-label="Gerade bestätigte Regelspur"></ol>
       <p id="brain-status" role="status">HA-Stand wird gelesen …</p>
       <div id="brain-detail"></div>
+    </section>
+    <section class="panel brain-panel" id="brain-demo" aria-labelledby="brain-demo-title">
+      <h2 id="brain-demo-title">Entscheidungsgraph · Simulation</h2>
+      <p>Laborbeispiel zur Präsenz. Keine Aufzeichnung aus deinem Haus und kein Live-Zustand.</p>
+      <button class="secondary" type="button" id="brain-demo-next">Beispiel starten</button>
+      <p id="brain-demo-status" role="status"></p>
+      <template id="brain-reviewed-camera"><!-- reviewed-camera --></template>
+      <template id="brain-demo-camera"><!-- demo-camera --></template>
+      <div id="brain-demo-scene"></div>
+      <ol id="brain-demo-evidence"></ol>
+      <p>Durchgezogen: belegter Regelzweig im Beispiel. Gerätemeldung separat: keine nachgewiesene physische Wirkung.</p>
+    </section>
+    <section class="panel" aria-labelledby="brain-styx-link">
+      <h2 id="brain-styx-link">Styx</h2>
+      <p>Frag Styx direkt unter dem Brain. Eine geprüfte Aufzeichnung kannst du ausdrücklich an Styx übergeben. Weder deine aktuelle Zonenauswahl noch die Simulation wird automatisch übertragen.</p>
+      <iframe class="brain-styx-frame" name="pilot-brain-styx" src="chat#chat-dialog" title="Styx · Hauschat" loading="lazy"
+        referrerpolicy="no-referrer"></iframe>
+      <p><a href="chat#chat-dialog">Hauschat separat öffnen</a> · <a href="styx">Styx öffnen</a> (einen belegten Lauf erklären)</p>
     </section>
   </main>
 </body>

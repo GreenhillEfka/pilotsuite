@@ -22,7 +22,7 @@ READ_COMMANDS = frozenset({
     'get_config', 'get_states', 'config/area_registry/list', 'config/device_registry/list',
     'config/entity_registry/list', 'config/entity_registry/get', 'config/label_registry/list',
     'history/history_during_period', 'recorder/get_statistics_metadata', 'recorder/statistics_during_period',
-    'search/related', 'automation/config', 'script/config', 'input_boolean/list', 'input_datetime/list',
+    'search/related', 'trace/get', 'trace/list', 'automation/config', 'script/config', 'input_boolean/list', 'input_datetime/list',
     'input_number/list', 'timer/list', 'input_select/list',
 })
 
@@ -87,6 +87,10 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                     async with asyncio.timeout(2):
                         panels = await self._command(socket, request_id, {'type':'get_panels'})
                     result['zone_panel'] = isinstance(panels, dict) and 'pilotsuite-zone' in panels
+                    panel = panels.get('pilotsuite-zone') if result['zone_panel'] else None
+                    config = panel.get('config') if isinstance(panel,dict) else None
+                    if isinstance(config,dict) and type(config.get('pilotsuite_control_protocol')) is int:
+                        result['zone_panel_protocol'] = config['pilotsuite_control_protocol']
                 except (HomeAssistantError, TimeoutError, ValueError):
                     result['zone_panel'] = False
             return result
@@ -211,6 +215,76 @@ class HomeAssistantClient(OrganizationClientMixin, ZoneOutputClientMixin):
                     return result['config']
         except (TimeoutError, ClientError, RecursionError) as exc:
             raise HomeAssistantError('Automation details unavailable') from exc
+
+    async def _reviewed_trace_candidates(self, config_id):
+        """Bounded run IDs for one private, operator-reviewed automation."""
+        import re
+        if not isinstance(config_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', config_id):
+            return ()
+        await self.start()
+        async with asyncio.timeout(4), self._session.ws_connect(
+                self._ws_url, max_msg_size=256 * 1024) as socket:
+            await self._authenticate(socket)
+            rows = await self._command(socket, 1, {'type':'trace/list', 'domain':'automation',
+                                                 'item_id':config_id})
+            if not isinstance(rows, list) or len(rows) > 16:
+                return ()
+            return tuple(dict.fromkeys(run for row in rows
+                if isinstance(row, dict) and row.get('domain') == 'automation'
+                and row.get('item_id') == config_id and row.get('state') == 'stopped'
+                and not row.get('not_triggered') and not row.get('error')
+                and isinstance(run := row.get('run_id'), str)
+                and re.fullmatch(r'[a-f0-9]{32}', run)))
+
+    async def _reviewed_trace_snapshot(self, link, origin, output=None):
+        """One reviewed automation trace, through the existing Supervisor connection only."""
+        import re
+        from ..core.brain_trace_origin import _identity, attest_source
+        from ..core.brain_mcp import rule_revision
+
+        if (not re.fullmatch(r'automation\.[a-z0-9_]{1,100}', link.automation)
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', link.config_id)
+                or not re.fullmatch(r'[a-f0-9]{32}', link.run_id)):
+            return 'denied', None
+        await self.start()
+        async with asyncio.timeout(8), self._session.ws_connect(
+                self._ws_url, max_msg_size=512 * 1024) as socket:
+            await self._authenticate(socket)
+            signal = link.scope['signal']
+
+            async def current(first):
+                entity = await self._command(socket, first,
+                    {'type':'config/entity_registry/get', 'entity_id':link.automation})
+                if (not isinstance(entity, dict) or entity.get('entity_id') != link.automation
+                        or entity.get('unique_id') != link.config_id or entity.get('platform') != 'automation'
+                        or 'disabled_by' not in entity or entity['disabled_by'] is not None):
+                    return 'identity_mismatch', None
+                config = await self._command(socket, first + 1,
+                    {'type':'automation/config', 'entity_id':link.automation})
+                document = config.get('config') if isinstance(config, dict) else None
+                if (not isinstance(document, dict) or document.get('id') != link.config_id
+                        or rule_revision(document) != link.scope['rule_revision']):
+                    return 'stale_rule', None
+                registry = await self._command(socket, first + 2,
+                    {'type':'config/entity_registry/get', 'entity_id':signal})
+                return _identity(link, origin, registry), registry
+
+            verdict, registry = await current(1)
+            if verdict != 'attested':
+                return verdict, None
+            raw = await self._command(socket, 4, {'type':'trace/get','domain':'automation',
+                                                 'item_id':link.config_id,'run_id':link.run_id})
+            verdict = attest_source(link, origin, registry, raw)
+            if verdict != 'attested':
+                return verdict, None
+            from ..core.brain_mcp import _instant
+            action_at = _instant(raw['trace'][link.action_path][0]['timestamp'])
+            if output:
+                from ..core.brain_device_receipt import direct_light_action
+                action_at = action_at, direct_light_action(raw, link.action_path, output)
+            del raw
+            verdict, _ = await current(5)
+            return verdict, action_at if verdict == 'attested' else None
 
     async def helper_collection(self, helper_type):
         """Read only four supported storage collections; no generic command proxy."""

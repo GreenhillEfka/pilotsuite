@@ -106,8 +106,9 @@ class Executor:
                     # At the pinned Core, blocking=False enters native dispatch and
                     # emits the contextual service event before yielding. Completion
                     # is not an effect receipt: the caller must read the exact target.
+                    targets = list(state.attributes['entity_id']) if entry.platform == 'group' else entry.entity_id
                     await self._hass.services.async_call(
-                        entry.domain, request.action, {'entity_id': entry.entity_id},
+                        entry.domain, request.action, {'entity_id': targets},
                         blocking=False, context=ctx,
                     )
                     return {'status': 'submitted', 'context': ctx.id}

@@ -1,4 +1,10 @@
 configuration:
+  routine_capture_sha256:
+    name: Prüfsumme für Routinebeobachtung
+    description: Optional. Nur die privat geprüften Zonen und Eingangs-/Ausgangspaare.
+  native_capture_sha256:
+    name: Prüfsumme für native Laufaufzeichnungen
+    description: Optional. Nur die privat geprüften Zonen-, Sensor- und Regelbindungen; leer bedeutet aus.
   log_level:
     name: Protokollstufe
     description: Detailgrad der Laufzeitprotokolle. Zugangsdaten werden immer entfernt.
@@ -11,6 +17,9 @@ configuration:
   audit_retention:
     name: Audit-Aufbewahrung
     description: Maximale Anzahl gespeicherter PilotSuite-Auditereignisse.
+  follow_on_review_sha256:
+    name: Prüfsumme der geprüften Nachlaufbelege
+    description: Optional. Nur lokale, geprüfte Episoden; leer bedeutet aus. Keine Schaltung.
   product_run_catalog_sha256:
     name: Prüfsumme des freigegebenen Laufkatalogs
     description: Optional. Nur geprüfte lokale Laufbelege; leer bedeutet aus.

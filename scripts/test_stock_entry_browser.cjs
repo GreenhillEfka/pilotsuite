@@ -26,9 +26,9 @@ async function exercise(directory, phase) {
       new Promise((_, reject) => timeout = setTimeout(() => reject(Error('Fixture startup timed out')), 10000)),
     ]);
     clearTimeout(timeout);
-    browser = await chromium.launch();
+    browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
-    const bases = ['attention','status-list','control-read-only'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
+    const bases = ['attention','status-list','control-read-only','routine-review'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
     const ruleCounts=async()=>{
       const reply=once(lines,'line');py.stdin.write('rule-counts\n');return JSON.parse((await reply)[0]);
     };
@@ -81,6 +81,33 @@ async function exercise(directory, phase) {
           assert.equal(await brief.getByText(/Abweichung belegt|Gegenbeleg/).count(),0);
           assert.deepEqual(errors,[]);
           console.log(`counterexample / ${base===root?'Root':'Ingress'} / ${label}: passage, missing sample and withdrawal`);
+        } else if(phase === 'routine-review') {
+          const endpoint=new URL('api/v1/habitus-routine-review?zone=binary_sensor.office_anchor',base).href;
+          const answer=page.getByRole('button',{name:'Neue Routinen prüfen',exact:true});
+          let fixture='reviewable', count=0;
+          // Real workspace and native rule lookup; use synthetic reviewed evidence,
+          // without binding private data or creating a local profile in this test.
+          await page.route(endpoint,route=>{
+            assert.equal(route.request().method(),'GET');
+            count++;
+            if(fixture==='changed')return route.fulfill({status:409,json:{status:'binding_changed',execution_allowed:false}});
+            return route.fulfill({json:{status:'current',execution_allowed:false,reviews:[{
+              status:fixture,period:'morning',input_id:'binary_sensor.office_anchor',output_id:'light.tagged',
+              question:'Soll eine Routine geprüft werden?',cohorts:{earlier:{manual_on:4},later:{manual_on:2}}
+            }]}});
+          });
+          await page.locator('button[data-room="binary_sensor.office_anchor"]').press('Enter');
+          await page.getByRole('button',{name:'Was steuert diese Zone?',exact:true}).press('Enter');
+          await answer.press('Enter');
+          await page.getByText('Morgen · Laborbüro → Direkt markierte Leuchte: Soll eine Routine geprüft werden? 4 frühere und 2 spätere bestätigte Tage.',{exact:true}).waitFor();
+          assert.equal(count,1);
+          fixture='insufficient_evidence';await answer.press('Enter');
+          await page.getByText('Kein ausreichend belegter neuer Vorschlag.',{exact:true}).waitFor();
+          assert.equal(await page.getByText(/Soll eine Routine geprüft werden/).count(),0);
+          fixture='changed';await answer.press('Enter');
+          await page.getByText('Belegstand nicht bestätigt.',{exact:true}).waitFor();
+          assert.equal(count,3);
+          console.log(`routine-review / ${base===root?'Root':'Ingress'} / ${label}: positive, insufficient and revoked review, no writes`);
         } else if(phase === 'control-read-only') {
           const inventoryUrl=new URL('api/v1/habitus-inventory',base).href;
           const zone=page.locator('details.ps-habitus-branch[data-anchor-id="binary_sensor.office_anchor"]');
@@ -517,6 +544,7 @@ async function exercise(directory, phase) {
     if(!process.argv.includes('--published')) {
       await exercise(dir,'restart');
       await exercise(dir,'seeded');
+      await exercise(await fs.mkdtemp(path.join(dir,`routine-`)),'routine-review');
       for(const variant of ['fraction','mismatch'])await exercise(await fs.mkdtemp(path.join(dir,`${variant}-`)),variant);
     }
   } finally { await fs.rm(dir,{recursive:true,force:true}); }

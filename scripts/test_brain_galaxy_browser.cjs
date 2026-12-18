@@ -23,7 +23,7 @@ async function main() {
   const deadline = setTimeout(()=>proc.kill(), 100000);
   try {
     const {root,workspace} = await next();
-    browser = await chromium.launch();
+    browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
     for (const [mode, base] of [['root',root],['Ingress',workspace]]) for (const [screen, opts] of [['desktop',{viewport:{width:1440,height:960}}],['mobile',devices['iPhone 13']]]) {
       if (process.env.PILOTSUITE_GALAXY_SCREEN && process.env.PILOTSUITE_GALAXY_SCREEN !== screen) continue;
       await command('online');
@@ -55,9 +55,17 @@ async function main() {
         }
         const map = page.locator('#brain-map-regions');
         const activate = locator => screen === 'mobile' ? locator.tap() : locator.press('Enter');
-        assert.equal(zones.length,13);
-        assert.equal(await map.getByRole('button').count(),13, 'all admitted zones are reachable without paging');
-        assert.equal(await page.locator('.brain-structure').count(),13);
+        assert.equal(zones.filter(zone => zone.coverage.status !== 'anchor_only').length,13);
+        const anchorOnly = zones.filter(zone => zone.coverage.status === 'anchor_only');
+        assert.equal(anchorOnly.length,2);
+        for (const zone of anchorOnly) {
+          assert.deepEqual(zone.native_assignments, []);
+          await activate(map.getByRole('button',{name:`Region ${zone.name}`,exact:true}));
+          await text('Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.').waitFor();
+          await page.goBack();
+        }
+        assert.equal(await map.getByRole('button').count(),15, 'all admitted anchors are reachable without paging');
+        assert.equal(await page.locator('.brain-structure').count(),15);
         assert.equal(await page.locator('.brain-objects text').textContent(),'P');
         await activate(map.getByRole('button',{name:'Region Laborzone 13',exact:true}));
         await heading('Laborzone 13').waitFor();
@@ -140,7 +148,10 @@ async function main() {
           'Selecting a zone must replace the zone markers with its own entities');
         const expected = zones.find(zone => zone.name === 'Laborbüro').devices.flatMap(device =>
           device.entities.map(entity => `Entität ${entity.name}`));
-        assert.deepEqual(await map.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),expected);
+        assert.deepEqual((await map.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')))).sort(),expected.sort());
+        assert.ok(await map.locator('[data-node-type=input]').count());
+        assert.ok(await map.locator('[data-node-type=output]').count());
+        await page.getByRole('heading',{name:'Ausgänge · Gerätezustand'}).waitFor();
         assert.equal(await page.locator('.brain-structure').count(),expected.length);
         const luxMarker = map.getByRole('button',{name:'Entität Laborhelligkeit',exact:true});
         await activate(luxMarker);
@@ -212,6 +223,42 @@ async function main() {
         await heading('Laborhelligkeit').waitFor();
         assert.equal(page.url(), bookmark);
         assert.equal(reads.length,5);
+        const replay = page.getByRole('region',{name:'Entscheidungsgraph · Simulation'});
+        await replay.getByText('Laborbeispiel zur Präsenz. Keine Aufzeichnung aus deinem Haus und kein Live-Zustand.').waitFor();
+        const response = page.waitForResponse(r => r.url() === base+'api/v1/brain/decision-demo');
+        await activate(replay.getByRole('button',{name:'Beispiel starten'}));
+        const demo = await response;
+        assert.equal(demo.status(),200);
+        assert.equal(demo.headers()['cache-control'],'no-store');
+        const graph = await demo.json();
+        assert.equal(graph.mode,'simulation');
+        assert.equal(graph.cluster.theme,'presence');
+        assert.equal(graph.output_effect,'unconfirmed');
+        const phases = [
+          ['Sensorimpuls (S)', 'has-sensor', /has-trace|has-device/],
+          ['Regelzweig (R)', 'has-trace', /has-device/],
+          ['Gerätemeldung (G)', 'has-device', /never-matches/],
+        ];
+        for (const [phase, expectedClass, forbidden] of phases) {
+          await replay.getByRole('status').filter({hasText:phase}).waitFor();
+          assert.match(await replay.getAttribute('class'),new RegExp(expectedClass));
+          assert.doesNotMatch(await replay.getAttribute('class'),forbidden);
+          if (phase !== 'Gerätemeldung (G)') await activate(replay.getByRole('button',{name:'Nächster Beleg'}));
+        }
+        assert.equal(await replay.locator('.brain-edge').count(),1,'device has no causal edge');
+        await activate(replay.getByRole('button',{name:'Beispiel wiederholen'}));
+        assert.doesNotMatch(await replay.getAttribute('class'),/has-trace|has-device/);
+        assert.equal(await replay.getByRole('listitem').count(),1);
+        assert.equal((await page.request.get(base+'api/v1/brain/decision-demo?mode=live')).status(),400);
+        assert.equal(await page.getByRole('link',{name:'Styx öffnen',exact:true}).getAttribute('href'),'styx');
+        const styxFrame = page.locator('iframe[title="Styx · Hauschat"]');
+        assert.equal(await styxFrame.getAttribute('src'),'chat#chat-dialog');
+        assert.equal(await styxFrame.getAttribute('referrerpolicy'),'no-referrer');
+        await styxFrame.scrollIntoViewIfNeeded();
+        await styxFrame.contentFrame().getByRole('textbox',{name:'Deine Nachricht'}).waitFor();
+        const nestedChat = await page.frames().find(frame => frame.url() === base+'chat#chat-dialog');
+        assert.ok(nestedChat,'Styx shares the current Ingress, not an external or unscoped chat');
+        assert.equal(await nestedChat.evaluate(() => document.referrer),'');
         assert.deepEqual(writes,[]);
         assert.deepEqual(errors,[]);
         const denied = await page.request.get(base+'api/v1/brain/galaxy?entity_id=sensor.foreign_private');

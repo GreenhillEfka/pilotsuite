@@ -133,6 +133,65 @@ window.PilotSuiteRooms = (() => {
         select(r.rule,focus);const script=r.rule.startsWith('script.');
         detail.append(node('small',`${script?'SKRIPT':'AUTOMATION'} · ${state(r)}`),node('h5',r.name));
         if(!r.steps){detail.append(node('p','Keine aktuelle Definition belegt.'));return}
+        if(!script && r.state==='on'){
+          const result=node('p','');result.setAttribute('role','status');
+          const actions=node('div',''), feedbackStatus=node('p','');
+          feedbackStatus.setAttribute('role','status');
+          const inspect=button('Nachlaufvorschlag prüfen',async()=>{
+            if(inspect.getAttribute('aria-disabled')==='true')return;
+            actions.replaceChildren();feedbackStatus.textContent='';
+            inspect.setAttribute('aria-disabled','true');result.textContent='Geprüfte Belege werden gelesen …';
+            try{
+              const query=new URLSearchParams({zone:z.anchor_id,rule:r.rule});
+              const response=await fetch('api/v1/habitus-follow-on-review?'+query,
+                {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(17000)});
+              const data=await response.json();
+              if(!result.isConnected)return;
+              const statuses={disabled:'Keine lokalen Nachlaufbelege freigegeben.',
+                binding_unverified:'Für diese Regel ist keine feste, direkt belegte Nachlaufzeit bestätigt.',
+                binding_changed:'Die Regel oder Zuordnung hat sich geändert. Bitte neu lesen.',
+                scope_unreviewed:'Für diese Regelrevision liegen keine passenden geprüften Episoden vor.'};
+              if(response.ok&&data.status==='review_candidate'&&data.executable===false&&
+                 [data.current_seconds,data.candidate_seconds,data.holdout_count,data.holdout_dispatch_delta_seconds].every(Number.isFinite)){
+                result.textContent=`Vorschlag: ${data.candidate_seconds} statt ${data.current_seconds} Sekunden. In ${data.holdout_count} späteren Vergleichsfällen lag der modellierte Abschaltbefehl im Median ${data.holdout_dispatch_delta_seconds} Sekunden früher. Keine künftige Gerätereaktion vorhergesagt. Nichts geändert.`;
+                const choices={accepted:'Für spätere Prüfung merken',rejected:'Verwerfen',later:'Später entscheiden',unset:'Bewertung zurücknehmen'};
+                const showFeedback=(f)=>{
+                  actions.replaceChildren();
+                  if(!f||!/^[a-f0-9]{64}$/.test(f.candidate)||!Number.isSafeInteger(f.revision)||
+                     !Object.hasOwn(choices,f.decision))return;
+                  feedbackStatus.textContent=f.decision==='unset'?'Noch nicht bewertet.':
+                    'Aktuelle Bewertung: '+choices[f.decision]+'. Keine Hausregel geändert.';
+                  for(const [decision,label] of Object.entries(choices)){
+                    if(decision===f.decision)continue;
+                    actions.append(button(label,async()=>{
+                      for(const control of actions.children)control.disabled=true;
+                      inspect.setAttribute('aria-disabled','true');
+                      try{
+                        const saved=await fetch('api/v1/habitus-follow-on-review?'+query,{
+                          method:'POST',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(17000),
+                          headers:{'Content-Type':'application/json','X-PilotSuite-Intent':'follow-on-feedback'},
+                          body:JSON.stringify({candidate:f.candidate,revision:f.revision,decision})});
+                        const receipt=await saved.json();
+                        if(!actions.isConnected)return;
+                        if(saved.ok&&receipt.feedback?.candidate===f.candidate&&receipt.feedback?.decision===decision){
+                          showFeedback(receipt.feedback);
+                        }else{
+                          actions.replaceChildren();
+                          feedbackStatus.textContent='Bewertung nicht bestätigt. Bitte Vorschlag erneut prüfen.';
+                        }
+                      }catch{if(actions.isConnected){actions.replaceChildren();feedbackStatus.textContent=
+                        'Speicherung nicht bestätigt. Bitte Vorschlag erneut prüfen.';}}
+                      finally{inspect.removeAttribute('aria-disabled');}
+                    },'secondary'));
+                  }
+                };
+                showFeedback(data.feedback);
+              }else result.textContent=statuses[data.status]||'Kein belastbarer Nachlaufvorschlag verfügbar.';
+            }catch{if(result.isConnected)result.textContent='Nachlaufprüfung derzeit nicht erreichbar.';}
+            finally{inspect.removeAttribute('aria-disabled');}
+          },'secondary');
+          detail.append(inspect,result,feedbackStatus,actions);
+        }
         const flow=node('ol','','ps-logic-flow');detail.append(flow);
         const kinds={state:'Zustand',numeric_state:'Zahlenwert',event:'Ereignis',trigger:'Je nach Auslöser',choose:'Auswahl',if:'Wenn',stop:'Ende',or:'Oder',and:'Und',not:'Nicht',template:'Vorlage',time:'Uhrzeit',sun:'Sonnenstand',delay:'Pause',unsupported:'Nicht aufgelöst',repeat:'Wiederholung',parallel:'Parallel'};
         const services={'timer.start':'Timer starten','light.turn_on':'Licht einschalten','light.turn_off':'Licht ausschalten','script.*':'Skript aufrufen'};
@@ -184,6 +243,55 @@ window.PilotSuiteRooms = (() => {
       for(const h of helpers.values()){
         const b=button(title(h),()=>helperView(h));b.dataset.helper=h.id;b.append(node('small',`${value(h)} · ${h.uses.length} ${h.uses.length===1?'Verwendung':'Verwendungen'}${h.reference_only?' · Template':''}`));helperList.append(b);tabs.set(h.id,b)
       }
+      const routineStatus=node('p','');routineStatus.setAttribute('role','status');
+      const routineReceipts=node('div','');
+      const routine=button('Neue Routinen prüfen',async()=>{
+        routineReceipts.replaceChildren();
+        routine.disabled=true;routineStatus.textContent='Geprüfte Beobachtungen werden gelesen …';
+        try{
+          const query=new URLSearchParams({zone:z.anchor_id});
+          const response=await fetch('api/v1/habitus-routine-review?'+query,
+            {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(32000)});
+          if(!response.ok)throw Error(response.status);
+          const review=await response.json();
+          if(!routine.isConnected||review.execution_allowed!==false)return;
+          const items=(review.reviews||[]).filter(row=>row.status==='reviewable');
+          for(const row of (review.reviews||[]).filter(row=>row.feedback)){
+            let feedback=row.feedback;
+            const receipt=node('section','');
+            const title=node('p','');
+            const decisions={accepted:'Angenommen',rejected:'Abgelehnt',later:'Zurückgestellt',unset:'Offen'};
+            receipt.append(title);
+            function draw(){
+              title.textContent=lookup(row.output_id)+' · '+decisions[feedback.decision]+' · Keine Automation geändert.';
+              for(const [decision,label] of Object.entries({accepted:'Annehmen',rejected:'Ablehnen',later:'Später',unset:'Rückmeldung zurücknehmen'})){
+                if(decision===feedback.decision || (row.status!=='reviewable' && decision!=='unset'))continue;
+                const action=button(label,async()=>{
+                  for(const child of receipt.querySelectorAll('button'))child.disabled=true;
+                  try{
+                    const saved=await fetch('api/v1/habitus-routine-review?'+query,{method:'POST',cache:'no-store',
+                      redirect:'error',headers:{'Content-Type':'application/json','X-PilotSuite-Intent':'routine-feedback'},
+                      body:JSON.stringify({candidate:feedback.candidate,revision:feedback.revision,decision})});
+                    const body=await saved.json();
+                    if(!saved.ok || !body.feedback || body.execution_allowed!==false)throw Error();
+                    if(!receipt.isConnected)return;
+                    feedback=body.feedback;
+                    receipt.replaceChildren(title);draw();
+                  }catch{title.textContent='Rückmeldung nicht bestätigt. Bitte Vorschläge erneut lesen.';}
+                });
+                receipt.append(action);
+              }
+            }
+            draw();routineReceipts.append(receipt);
+          }
+          routineStatus.textContent=items.length?items.map(row=>{
+            const phase={morning:'Morgen',midday:'Mittag',afternoon:'Nachmittag',evening:'Abend',night:'Nacht'}[row.period]||'Tagesphase';
+            return phase+' · '+lookup(row.input_id)+' → '+lookup(row.output_id)+': '+row.question+' '+row.cohorts.earlier.manual_on+' frühere und '+row.cohorts.later.manual_on+' spätere bestätigte Tage.';
+          }).join(' '):(review.status==='disabled'?'Keine geprüfte Datenquelle eingerichtet.':'Kein ausreichend belegter neuer Vorschlag.');
+        }catch{routineStatus.textContent='Belegstand nicht bestätigt.'}
+        finally{routine.disabled=false}
+      });
+      body.append(routine,routineStatus,routineReceipts);
       body.append(node('h6','Regeln und Skripte'),list);
       if(!rules.size)body.append(node('p','Keine direkt zugeordnete Regel bestätigt. Eine gemeinsame Bereichslage reicht nicht aus.'));
       if(helpers.size)body.append(node('h6','Helfer und Einstellungen'),helperList);

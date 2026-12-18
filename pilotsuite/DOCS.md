@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.115. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.116. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -23,6 +23,7 @@
 | HA-Ersteinrichtung: `golden_zone_area_ids` | Supervisor; `[]`, keine pauschale Zonenanlage. | Nur beim erstmaligen Einrichten relevant. Ändert vorhandene Zonen auch nach App-Neustart nicht. |
 | HA-Quellenbetrieb: `product_atlas_manifest_sha256` | Supervisor; leer, also aus. Nur für die dafür freigegebene lokale Publikation `atlas-product/publication.json`; kein Passwort. | Separat geprüfte Option beim App-Start laden; weder ein externer Leser noch ein Zugriffsrecht wird eingerichtet. |
 | HA-Quellenbetrieb: `product_run_catalog_sha256` und `product_run_instance_id` | Supervisor; beide leer, also aus. Pin für `reviewed-product-runs.json` plus erwartete Kennung; kein Instanznachweis. | Beim App-Start geladen. Selbst mit Pin bleibt der Laufabruf ohne autoritative Bindung an HA-Instanz und Registry gesperrt. |
+| Nachlaufprüfung: `follow_on_review_sha256` | Standardmäßig leer. Bindet die lokal geprüfte Datei `reviewed-follow-on.json` an die aktuelle Regel, Zonenrevision und feste Dauer. | Liefert nur eine Empfehlung; kein Start, keine Änderung, kein automatisches Lernen. |
 | PilotSuite global: Farbschema und Dichte | Browser-Einstellungen von PilotSuite; System / großzügig. | In PilotSuite ändern, sofort wirksam und im selben Browser gespeichert. Kein App-Neustart und keine Synchronisierung mit anderen Browsern. |
 | PilotSuite global: fachliche Regeln, die für alle Zonen gelten würden | Kein entsprechender globaler Regler für Licht, Nachlauf, Audio oder Lernfreigabe in diesem Stand. | Keine neuen globalen Vorgaben oder pauschalen Freigaben. |
 | Habitus-Zone: Mitglieder, Rollen, Funktionsbindungen und Lernfreigabe | PilotSuite-Zonenprofil im lokalen Datenspeicher; ohne bestätigte Bindung kein neuer Zugriff, Lernen aus ohne Freigabe. | Explizit in der jeweiligen Zone und nur im freigegebenen Pfad speichern; kein App-Neustart, kein nativer Befehl dadurch. |
@@ -215,7 +216,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.115`
+- Release: `0.1.0-alpha.116`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 
@@ -340,3 +341,39 @@ Ein bestätigter Start speichert nur Einstellungen und den letzten Zwischenstand
 er bleibt nach App-Neustart aktiv, solange Quellenidentität und Revision passen.
 Stoppen entfernt nur diesen Betriebszustand. Quelländerungen setzen die Sitzung aus.
 Lernfreigaben, Rollen, Automationen und historische Belege bleiben unverändert.
+
+### Optionale native Laufaufzeichnung
+
+Standardmäßig aus. `native_capture_sha256` muss die Prüfsumme der privaten
+Datei `native-capture-bindings.json` aus dem App-Datenbereich sein. Der
+Katalog enthält ausschließlich vorab geprüfte Bindungen; keine Browser- oder
+Modellanfrage kann weitere hinzufügen. Schema: `pilotsuite-native-capture-v1`
+mit Array `bindings`; je Bindung `zone_id`, `zone_revision`, `area_id`,
+`signal`, `signal_platform`, `signal_unique_id`, `automation`, `config_id`,
+`rule_revision`, `action_path`. Keine personenbezogenen Live-Daten oder
+Hauskonfiguration im Repository speichern.
+
+Die App übernimmt einen frischen nativen Zustandswechsel nur dann als
+Aufzeichnung, wenn der konkrete HA-Trace denselben Auslöserkontext und
+den erwarteten Regelzweig belegt und die Zonenbindung vor und nach dem
+Trace-Abruf noch gilt. Bei fehlender Berechtigung, veralteter Bindung,
+fehlender oder mehrdeutiger Spur verwirft sie den Vorgang. Die Aufzeichnung
+ist kein Nachweis einer physischen Gerätewirkung und löst keine HA-Aktion aus.
+
+### Optionale Beobachtung für neue Routinen
+
+Standardmäßig aus. `routine_capture_sha256` pinnt die private Datei
+`routine-capture-bindings.json` im App-Datenbereich. Schema
+`pilotsuite-routine-capture-v1`; Einträge enthalten `anchor`, `scope`
+(`zone_id`, `zone_revision`, `input_id`, `output_id`, `native_revision`),
+`timezone`, `period`, `split_day` und `coverage: reviewed_uncovered`. Die
+Abwesenheit einer vorhandenen Routine muss vorab geprüft sein. Änderungen
+am Bestand machen die frühere Bindung ungültig.
+
+Nach einem bestätigten Betreten startet ein kurzes Beobachtungsfenster,
+wenn das Licht nachweislich aus ist. Ein manueller Start zählt nur bei
+einer direkten Benutzeraktion mit passendem HA-Kontext und tatsächlich
+gemeldetem Lichtwechsel; indirekte und unbekannte Fälle zählen nicht. Die
+App speichert keine Benutzer- oder Ereigniskennung, nur Tagesdatum,
+vorgegebene Tagesphase und begrenzte Ergebnisdaten. Kein Vorschlag startet
+eine Automation. Ergebnisse stehen unter „Neue Routinen prüfen“.

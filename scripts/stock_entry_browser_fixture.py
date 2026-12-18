@@ -128,6 +128,11 @@ async def serve(directory, phase):
             'triggers':[{'trigger':'numeric_state','entity_id':'sensor.lux','below':10}],
             'actions':[{'action':'light.turn_on','target':{'entity_id':['light.tagged','light.location_only']}}],
         })
+    if phase == 'routine-review':
+        service.client.automation_config = AsyncMock(return_value={
+            'triggers':[{'trigger':'state','entity_id':'binary_sensor.office_anchor','to':'off'}],
+            'actions':[{'action':'light.turn_off','target':{'entity_id':'light.tagged'}}],
+        })
     if phase == 'status-list':
         snapshot['devices'].append({'id':'office_device', 'name':'Laborgerät', 'area_id':'office', 'labels':['office_zone']})
         snapshot['entities'].extend([

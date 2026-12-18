@@ -169,3 +169,54 @@ class LoopbackTraceSource:
         except Exception:
             # Never echo native HA errors, auth material, snapshots or event data.
             return 'unavailable'
+
+
+class SupervisorTraceSource:
+    """Optional Brain reader for private, server-owned exact run bindings.
+
+    Default construction elsewhere does not install this source. Stock HA needs
+    admin permission for trace/get, so denied transport stays unavailable;
+    no alternate credential or generic passthrough is attempted.
+    """
+
+    def __init__(self, client, bindings):
+        from .brain_mcp import ScopedRuleTrace
+
+        if not isinstance(bindings, (tuple, list)) or len(bindings) > 64:
+            raise ValueError('Invalid native trace review bindings')
+        self._client = client
+        links = ScopedRuleTrace(None, [link for link, _ in bindings])
+        if links._ambiguous:
+            raise ValueError('Ambiguous native trace review binding')
+        self._bindings = {}
+        for link, origin in bindings:
+            if not isinstance(origin, TraceOrigin):
+                raise ValueError('Expected privately verified native source origin')
+            key = _scope_key(dict(link.scope))
+            owned = links._links[key]
+            self._bindings[key] = (owned, origin)
+
+    async def read(self, scope, output=None):
+        from datetime import timedelta
+        try:
+            binding = self._bindings.get(_scope_key(scope))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return 'denied', None
+        if binding is None:
+            return 'denied', None
+        link, origin = binding
+        try:
+            verdict, action = await (self._client._reviewed_trace_snapshot(link, origin, output)
+                                     if output else self._client._reviewed_trace_snapshot(link, origin))
+            if verdict != 'attested':
+                return verdict, None
+            if output:
+                action, device = action
+            start = timestamp(link.scope['timestamp'])
+            if not start <= action <= start + timedelta(minutes=5):
+                return 'incomplete_trace', None
+            row = {'kind':'trace', 'timestamp':action.isoformat(timespec='seconds').replace('+00:00','Z'),
+                   'source':'ha-native:trace', 'text':link.caption}
+            return 'available', (row, device) if output else row
+        except Exception:
+            return 'unavailable', None

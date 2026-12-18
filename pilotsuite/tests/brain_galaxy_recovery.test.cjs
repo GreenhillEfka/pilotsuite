@@ -51,6 +51,7 @@ function harness(fetchRead) {
     *walk() { yield this; for (const child of this.children) yield* child.walk(); }
   }
   const document = {
+    addEventListener() {},
     createElement: tag => new Element(tag), body: new Element('body'),
     getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element(id)); return nodes.get(id); },
   };

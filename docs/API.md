@@ -44,6 +44,10 @@ connected by the shipped app; local guidance is available without it.
 | `GET` | `/api/v1/chat/incidents/{window}` | Opt-in synthetic Styx evidence; no model or HA lookup. Reads one explicit server-defined window only for the configured loopback operator, matching customer, instance and time grant. Incident profile: typed events, causes, gaps and canonical receipt links; a push non-call requires a fully contained historical branch attestation. SoundCloud lab profile: `pilotsuite-soundcloud-reply-v1` with scope, window, freshness, typed stages and canonical receipt links. `player_report_missing` leaves the outcome unconfirmed; `media_report_rejected` requires a separate player report matched to the recorded call and target. Neither establishes a cause or audible effect. Missing or denied windows return the same `404`. |
 | `GET` | `/api/v1/chat/brain` | Opt-in brain catalog (`pilotsuite-brain-v1`): logical zones, declared areas and available replay scopes. Only current, reviewed area readbacks can confirm a binding; ambiguous, missing, unavailable and unverified are separate outcomes. Adds `evidence_views` metadata only with the injected synthetic evidence source. No live feed. |
 | `GET` | `/api/v1/brain/galaxy` | Canonical PilotSuite Ingress only. Bounded fresh Habitus projection: confirmed zone anchors and directly admitted entities with unique Core registry entry IDs, grouped by confirmed device association (or unassigned). Opaque entry keys are navigation, not grants; no client selectors. The typed current reading, native `last_reported` (if valid), and inventory read time are distinct. Group edges use only the HA group integration's reported member list and admitted endpoints in the same zone. Foreign group references are omitted; gaps are marked. No history, dispatch or Atlas export. `400` for selectors; `503` without data on source loss or size limit. |
+| `GET` | `/api/v1/brain/decision-demo` | Canonical Ingress only. Fixed, explicitly synthetic presence example (`pilotsuite-decision-graph/1`); carries separate sensor, trace and device reports. Only the trace attests the branch edge; a device report does not attest physical effect. No query selectors, household data, dispatch or learning. |
+| `POST` | `/api/v1/habitus-native-profile` | Same-origin, explicit preview then confirmation. Creates one local observation profile for a current exclusive native zone label and anchor; no learning consent or change to HA. |
+| `GET` | `/api/v1/brain/reviewed-playback` | Lists reviewed archived timestamps for one currently bound native zone; optional opaque `selection` retrieves one deterministic recording. Exact active area and sensor membership are required. No model or dispatch; a trace edge requires separate reader attestation. |
+| `GET` | `/api/v1/brain/live-signals` | Canonical Ingress only. Required `zone` is the stable key from Brain inventory. A bounded opt-in wait yields one observed sensor pulse or independently observed control-eligible device state change (`device_pulse`) by member key, an opaque `trace_recorded` reference to a freshly archived and separately attested branch, `waiting`, or `unavailable`. Optional `seen` avoids replaying the latest receipt. No raw state, raw trace, or output authority. |
 | `POST` | `/api/v1/chat/brain/recorder` | Opt-in read-only lab path for a server-reviewed Recorder binding. JSON `{zone_id, area_id, zone_revision, start, end}`; requires `X-PilotSuite-Chat: 1`. |
 | `POST` | `/api/v1/chat` | Opt-in development chat; explicit provider/model and no model tools or provider fallback. Optional `archive: {zone_id, area_id, as_of}`, `brain` replay, or `scoped_evidence` context is local only and mutually exclusive. With an explicitly injected disposable reader, an exact reviewed recording scope can request a redacted rule/trace check and emits `brain.trace_status`. A missing trace does not remove Recorder evidence or prove device effect. The normal entrypoint does not inject a reader. Cloud requires consent on each general chat request. |
 | `POST` | `/api/v1/styx/assist` | Private, default-off Core-to-Styx machine API v1. Requires the exact configured TCP peer and dedicated bearer; Ingress grants no access. Accepts only `{text}` (German utterance, at most 500 characters); returns `{speech}` for one pinned saved zone. The configured choice is local Ollama or the separately authenticated private Hermes inference broker; no fallback. `400` invalid request, `403` denied, `409` unavailable/stale scope, `429` busy, `503` model unavailable. No history, live HA read, model tools or dispatch. |
@@ -63,6 +67,10 @@ The deterministic synthetic `scoped_evidence: {view, revision, selected_at?}` tu
 |---|---|---|
 | `GET` | `/api/v1/zones` | List saved PilotSuite zones and their latest derived results. |
 | `GET` | `/api/v1/habitus-rule-graph` | Read one admitted native rule definition by `zone` and `rule`; return typed structural steps and reference resolution, not raw configuration or a run trace. |
+| `GET` | `/api/v1/habitus-follow-on-review` | `zone`: nativer Anker, `rule`: native Automation. Nur geprüfte lokale Nachlaufbelege mit aktueller Bindung; Ergebnis ist niemals ausführbar. |
+| `GET` | `/api/v1/habitus-routine-review` | `zone`: nativer Anker. Nur geprüfte lokale Routinebelege mit aktueller Bindung; keine Ausführung. |
+| `POST` | `/api/v1/habitus-routine-review` | Same zone query; same-origin intent header `routine-feedback`. Stores reversible local feedback against an exact current candidate and receipt revision. Never applies a routine. |
+| `POST` | `/api/v1/habitus-follow-on-review` | Dieselben Query-Parameter; JSON mit `candidate`, `revision`, `decision` (`accepted`, `rejected`, `later`, `unset`). Erfordert same-origin Ingress und `X-PilotSuite-Intent: follow-on-feedback`. Speichert ausschließlich eine reversible lokale Bewertung zur exakten Beleg- und Regelrevision; kein HA-Schaltbefehl und keine Regelfreigabe. |
 | `GET` | `/api/v1/habitus-inventory` | Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes. |
 | `GET` | `/api/v1/habitus-guidance` | Fixed editorial reading help, no parameters; the private Atlas Unix socket is disabled in stock Alpha.93. A separate development profile can replace only this text with an operator-pinned excerpt or a live editorial publication. Disabled, unavailable or invalid sources leave the same local text with a distinct `atlas_status`. No HA credentials, state reads, store or cache; never evidence. Existing admin Ingress only. |
 | `POST` | `/api/v1/zones` | Create a validated PilotSuite zone definition. |
@@ -442,3 +450,31 @@ application, sensitive anchor edits and completion. Each changed entity retains
 an exact before/after image; final readback detects intervening edits. HA registry
 writes and SQLite are not an atomic distributed transaction. Unresolved/partial
 outcomes remain inspectable in the existing organization plan history.
+
+### Habitus-Zonen ohne bestätigte Mitglieder
+
+Das 3D-Brain zeigt einen gültigen, stabil identifizierten nativen Zonenanker
+auch dann, wenn noch keine eindeutige Mitgliederzuordnung belegt ist
+(`coverage.status: anchor_only`). In diesem Fall werden keine Regeln,
+Szenen, Helfer oder zusätzlichen Sensoren aus Namensähnlichkeit oder
+Bereichszugehörigkeit abgeleitet. Unbekannte Zuordnungszahlen sind `null`
+und nicht null zugeordnete Entitäten. Der Zonenanker ist ein Signal, keine
+Bestätigung der vollständigen Übernahme oder eines ausgeführten Regelpfads.
+
+### Evidenz für die Nachlaufprüfung
+
+Das private, SHA-256-gepinnte `reviewed-follow-on.json` akzeptiert
+`pilotsuite-reviewed-follow-on-v2` für strukturierte Belege. Ein Datensatz
+enthält den Scope, die aktuelle und vorgeschlagene Wartezeit, den Zonenanker,
+den unabhängigen Präsenzsensor, das Licht und die Episoden. Eine Episode
+braucht den bestätigten nativen Ausschaltzweig (`action/0`), eine separate
+Zustandsänderung des Lichts mit passendem Aktionskontext und eine lückenlose
+unabhängige Abwesenheitsbeobachtung. Ohne Kontextverknüpfung reicht
+zeitliche Nähe nicht. Manuelle Bedienung, Schutzregeln und Rückkehr in das
+Beobachtungsfenster verhindern die Auswertung.
+
+Die Eingabedatei muss aus einem privat geprüften Export stammen. Der
+Compiler prüft Form, Konsistenz und Scope, ist aber keine automatische
+Recorder-Anbindung und kann die Herkunft der Eingabedaten nicht selbst
+attestieren. Nur die getrennte menschliche Bewertung wird gespeichert; die
+Evidenzdatei und die Home-Assistant-Automation bleiben unverändert.

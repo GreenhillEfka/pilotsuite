@@ -83,6 +83,52 @@ def _object_type(entity_id):
     return 'entity'
 
 
+def reconcile_memberships(item, native_objects, native_complete=True):
+    """Classify exact current assignments against locally confirmed saved links."""
+    kinds = ('helper', 'automation', 'script', 'scene')
+    if (not native_complete or item['physical_inventory']['status'] != 'current'
+            or not any(tag['status'] == 'confirmed' for tag in item['area_labels'])):
+        return {'status': 'unknown', 'types': None}
+    assigned, unresolved, disabled = set(), set(), set()
+    for row in native_objects:
+        links = {e['kind'] for e in row['zone_links'] if e['anchor_id'] == item['anchor_id']}
+        key = (row['object_type'], row['entity_id'])
+        if 'native_membership' in links:
+            assigned.add(key)
+            if row['disabled']:
+                disabled.add(key)
+        elif 'unresolved_label_context' in links:
+            unresolved.add(key)
+    confirmed_labels = {tag['label_id'] for tag in item['area_labels'] if tag['status'] == 'confirmed'}
+    for row in item['physical_inventory']['entities']:
+        if _object_type(row['id']) != 'helper':
+            continue
+        key = ('helper', row['id'])
+        relations = {e['kind'] for e in row['relations']}
+        if 'native_membership' in relations:
+            assigned.add(key)
+        elif ('unresolved_label_context' in relations and row['disabled']
+                and any(e['kind'] == 'unresolved_label_context' and e.get('label_id') in confirmed_labels
+                        for e in row['relations'])):
+            unresolved.add(key)
+            disabled.add(key)
+        elif 'unresolved_label_context' in relations:
+            unresolved.add(key)
+    saved = {(edge['object_type'], edge['target']) for edge in item['edges']
+             if edge['kind'] in ('confirmed_member','configured_reference','organization_role')}
+    comparable = item['status'] == 'bound'
+    count = lambda rows, kind: sum(key[0] == kind for key in rows)
+    return {
+        'status': 'current' if comparable else 'saved_binding_unknown',
+        'types': {kind: {'assigned': count(assigned, kind),
+                         'disabled': count(disabled, kind),
+                         'unresolved': count(unresolved, kind),
+                         'saved_without_native_confirmation': count(saved - assigned - unresolved, kind) if comparable else None,
+                         'native_without_saved_reference': count(assigned - saved, kind) if comparable else None}
+                  for kind in kinds},
+    }
+
+
 def _native_inventory(catalog, areas, items, labels, identities, *, states=None):
     stock_zones = states is not None
     known = {row['label_id']: row for row in labels}
@@ -576,7 +622,14 @@ def project_inventory(catalog, areas, saved, *, source_status, source_at, organi
                               for row in result['native_objects']
                               for edge in {link['anchor_id']: link for link in row['zone_links']
                                            if link['kind'] == 'native_membership'}.values())
+        objects_by_anchor = defaultdict(list)
+        for obj in result['native_objects']:
+            for anchor in {edge['anchor_id'] for edge in obj['zone_links']
+                           if edge['kind'] in ('native_membership', 'unresolved_label_context')}:
+                objects_by_anchor[anchor].append(obj)
         for item in result['items']:
+            item['membership_reconciliation'] = reconcile_memberships(
+                item, objects_by_anchor[item['anchor_id']], result.get('native_objects_status') != 'limit_exceeded')
             if item['native_anchor_valid'] and any(tag['status'] == 'confirmed' for tag in item['area_labels']):
                 record = current_states.get(item['anchor_id'])
                 reading = _current_reading(record, temperature_unit)
