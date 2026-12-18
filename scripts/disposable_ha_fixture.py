@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import shutil
 import socket
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from homeassistant import loader
 from homeassistant.bootstrap import async_from_config_dict
 from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import area_registry, entity_registry
+from homeassistant.helpers import area_registry, entity_registry, label_registry
 
 PREFIX='PILOTSUITE_PROTOCOL:'
 
@@ -74,6 +75,12 @@ async def main():
                 'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
                 'automation':threshold_rules()}
         trace_test = sys.argv[1:] == ['--trace-sentinel']
+        native_test = sys.argv[1:] == ['--native-zones']
+        if native_test:
+            component='pilotsuite_single_action'
+            src=Path(__file__).resolve().parents[1]/'custom_components'/component
+            shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+            config[component]={'native_zones':True}
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -82,8 +89,12 @@ async def main():
             })
         try:
             assert await async_from_config_dict(config,hass) is hass
-            user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
-            refresh=await hass.auth.async_create_refresh_token(user)
+            if native_test:
+                user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
+                refresh=await hass.auth.async_create_refresh_token(user,client_id=f'http://127.0.0.1:{port}/')
+            else:
+                user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
+                refresh=await hass.auth.async_create_refresh_token(user)
             token=hass.auth.async_create_access_token(refresh)
             events=[]
             @callback
@@ -99,6 +110,22 @@ async def main():
                                                suggested_object_id='protocol_presence')
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
+            native=[]
+            if native_test:
+                labels=label_registry.async_get(hass)
+                ancestor=labels.async_create('Habitus Zone').label_id
+                for number in range(13):
+                    tag=labels.async_create(f'Native Zone {number:02}').label_id
+                    native_area=area_registry.async_get(hass).async_create(f'Native Zone {number:02}',labels={tag})
+                    anchor=registry.async_get_or_create('binary_sensor','protocol_test',f'native_presence_{number}',
+                                                        suggested_object_id=f'native_presence_{number}')
+                    light=registry.async_get_or_create('light','protocol_test',f'native_light_{number}',
+                                                       suggested_object_id=f'native_light_{number}')
+                    registry.async_update_entity(anchor.entity_id,area_id=native_area.id,labels={tag,ancestor})
+                    registry.async_update_entity(light.entity_id,area_id=native_area.id,labels={tag})
+                    hass.states.async_set(anchor.entity_id,'on',{'device_class':'occupancy'})
+                    hass.states.async_set(light.entity_id,'off',{'supported_features':0})
+                    native.append({'anchor':anchor.entity_id,'light':light.entity_id})
             await hass.async_block_till_done()
             received=[]
             if trace_test:
@@ -107,7 +134,7 @@ async def main():
                     received.append(event.event_type)
                 hass.bus.async_listen('pilot_trace_fixture_sentinel',observed_trace)
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
-                   'threshold_readback':True})
+                   'threshold_readback':True,'native':native})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
