@@ -359,12 +359,26 @@
     }
     if (zone) {
       heading(zone.name);
-      const nativeRules = [...(zone.rules ?? []), ...(zone.scenes ?? [])];
+      const coverage = zone.coverage;
+      if (coverage) {
+        const labels = {current:'Geprüfte Quellen abgeglichen', unresolved:'Zuordnungen noch offen',
+          limit_exceeded:'Abgleich unvollständig: Quellenlimit erreicht'};
+        detail.append(element('h4','Abdeckung der Zonenzuordnungen'),
+          element('p',labels[coverage.status] ?? 'Abdeckung nicht belegt'));
+        if (coverage.status !== 'limit_exceeded') {
+          detail.append(element('p', `${coverage.confirmed_native_object_count} bestätigte und ${coverage.unresolved_native_object_count} offene Regel- oder Szenenzuordnungen in den geprüften Quellen.`));
+        }
+      }
+      const nativeRules = zone.native_assignments ??
+        [...(zone.rules ?? []), ...(zone.scenes ?? [])].map(entity_id => ({entity_id,status:'confirmed'}));
       if (nativeRules.length) {
         detail.append(element('h4','Zugeordnete native Regeln und Szenen'),
           element('p','Konfiguration aus Home Assistant; kein belegter Ablauf.'));
         const list = element('ul','');
-        for (const rule of nativeRules) list.append(element('li',rule));
+        for (const row of nativeRules) {
+          const notes = [row.disabled ? 'deaktiviert' : '', row.status === 'unresolved' ? 'Zuordnung offen' : ''].filter(Boolean);
+          list.append(element('li',[row.entity_id, ...notes].join(' · ')));
+        }
         detail.append(list);
       }
       if (zone.unverified_entity_count) detail.append(element('p', `${zone.unverified_entity_count} direkte Entitäten ohne eindeutige Core-Registry-Identität ausgeblendet.`));

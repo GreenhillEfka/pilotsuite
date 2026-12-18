@@ -63,6 +63,12 @@ def project_galaxy(inventory, snapshot, observed_at):
     read_at = datetime.fromisoformat(observed_at)
     zones = []
     omitted = 0
+    objects_complete = inventory.get('native_objects_status') != 'limit_exceeded'
+    native_by_anchor = {}
+    for native_object in inventory.get('native_objects', ()):
+        for edge in native_object['zone_links']:
+            if edge['kind'] in ('native_membership', 'unresolved_label_context'):
+                native_by_anchor.setdefault(edge['anchor_id'], {})[native_object['entity_id']] = native_object
     for zone in inventory['items']:
         anchor = zone['anchor_id']
         if (anchor not in keys or not zone['native_anchor_valid']
@@ -74,9 +80,16 @@ def project_galaxy(inventory, snapshot, observed_at):
             return {'source_status':'limit_exceeded', 'zones':[]}
         grouped, members = {}, {}
         skipped = 0
+        unresolved_members = set()
+        roles_by_id = {}
+        for edge in zone.get('edges', ()):
+            if edge['kind'] in ('confirmed_role', 'confirmed_member', 'configured_reference', 'organization_role'):
+                roles_by_id.setdefault(edge['target'], []).append({'role': edge['role'], 'kind': edge['kind']})
         for row in physical['entities']:
             eid = row['id']
             if row['disabled'] or not _direct(row):
+                if any(edge['kind'] == 'unresolved_label_context' for edge in row['relations']):
+                    unresolved_members.add(eid)
                 continue
             if eid not in keys:
                 skipped += 1
@@ -92,7 +105,8 @@ def project_galaxy(inventory, snapshot, observed_at):
                                        ('Unbenanntes HA-Gerät' if device else 'Ohne bestätigtes HA-Gerät'),
                                        'entities': [], 'confirmed_device':device is not None}
             member = {'key':keys[eid], 'name':row['name'], 'entity_id':eid,
-                      'reading':row['reading'], 'last_reported':_reported(states.get(eid, {}), read_at)}
+                      'domain':eid.split('.', 1)[0], 'roles':roles_by_id.get(eid, []),
+                      'membership_source':'ha_entity_registry', 'reading':row['reading'], 'last_reported':_reported(states.get(eid, {}), read_at)}
             grouped[device_key]['entities'].append(member)
             members[eid] = member
         if not _groups(members, entities, states):
@@ -100,13 +114,34 @@ def project_galaxy(inventory, snapshot, observed_at):
                 member.pop('groups', None)
                 member.pop('group_incomplete', None)
                 member['group_incomplete'] = True
+        native = native_by_anchor.get(anchor, {})
+        confirmed = {eid: obj for eid, obj in native.items()
+                     if any(edge['anchor_id'] == anchor and edge['kind'] == 'native_membership'
+                            for edge in obj['zone_links'])}
+        missing_roles = zone.get('unconfirmed_saved_references', 0)
+        assignments = [{'entity_id':eid, 'object_type':obj['object_type'], 'disabled':obj['disabled'],
+                        'source':'ha_entity_registry', 'status':'confirmed' if eid in confirmed else 'unresolved'}
+                       for eid, obj in sorted(native.items())]
+        coverage_status = ('limit_exceeded' if not objects_complete else
+                           'unresolved' if skipped or unresolved_members or missing_roles or
+                           len(native) != len(confirmed) or zone['status'] != 'bound' else 'current')
         zones.append({'key':keys[anchor], 'anchor':anchor, 'name':zone['name'], 'devices':list(grouped.values()),
-                      'rules':[row['entity_id'] for row in inventory.get('native_objects', [])
-                               if row['object_type'] in ('automation', 'script') and not row['disabled']
-                               and any(edge['anchor_id'] == anchor and edge['kind'] == 'native_membership'
-                                       for edge in row['zone_links'])],
+                      'rules':[eid for eid, obj in confirmed.items()
+                               if obj['object_type'] in ('automation', 'script') and not obj['disabled']],
+                      'scenes':[eid for eid, obj in confirmed.items()
+                                if obj['object_type'] == 'scene' and not obj['disabled']],
+                      'native_assignments':assignments,
+                      'configured_references':[{'entity_id':eid, 'roles':roles}
+                                               for eid, roles in sorted(roles_by_id.items())],
+                      'coverage':{'status':coverage_status, 'profile_status':zone['status'],
+                                  'confirmed_entity_count':len(members),
+                                  'unresolved_member_count':len(unresolved_members),
+                                  'unresolved_reference_count':missing_roles,
+                                  'confirmed_native_object_count':len(confirmed) if objects_complete else None,
+                                  'unresolved_native_object_count':len(native)-len(confirmed) if objects_complete else None},
                       'unverified_entity_count':skipped})
     return {'source_status':'current', 'observed_at':observed_at, 'zones':zones, 'unverified_zone_count':omitted}
+
 
 
 def galaxy_member(inventory, snapshot, anchor, zone_key, member_key):
