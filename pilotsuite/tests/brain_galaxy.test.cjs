@@ -51,6 +51,7 @@ async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading
     }],
   }]};
   const reply = (status, data) => ({ok:status === 200, status, json:async () => data});
+  let inventoryOverride;
   let response = reply(200,{status:'current', roles:['trigger','condition','parameter','target']});
   let inventoryRead;
   const loaded = new Promise(resolve => { inventoryRead = resolve; });
@@ -61,7 +62,7 @@ async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading
       calls.push([url,options]);
       if (url === 'api/v1/brain/galaxy') {
         inventoryRead();
-        return reply(200, inventory);
+        return reply(200, inventoryOverride ?? inventory);
       }
       return response;
     }});
@@ -80,6 +81,7 @@ async function openCard({hasTimeout = true, entityId = 'sensor.fixture', reading
     reload:() => nodes.get('brain-reload').events.click(),
     returnLink:() => nodes.get('brain-up').children[0]?.href,
     respond:(status, data) => { response = reply(status, data); },
+    setInventory(snapshot) { inventoryOverride = snapshot; },
     hold:next => { response = next; },
     async tick(ms) {
       const end = now + ms;
@@ -336,3 +338,20 @@ for (const hasTimeout of [true, false]) {
     assert.equal(card.calls.length, 4);
   });
 }
+
+test('shows a fresh readback only between successful observations and never implies a trace', async () => {
+  const view = await openCard();
+  const stamp = seconds => `2026-01-01T10:00:${seconds}Z`;
+  const snapshot = (observed, report, state) => ({source_status:'current', observed_at:stamp(observed), zones:[{
+    key:zoneKey, anchor, name:'Fixture zone', rules:[rule], devices:[{key:'unassigned', name:'fixture', entities:[
+      {key:memberKey, name:'Fixture entity', entity_id:'sensor.fixture', reading:{state}, last_reported:stamp(report)}
+    ]}]
+  }]});
+  view.setInventory(snapshot('10','09','0')); await view.reload();
+  view.setInventory(snapshot('20','19','1')); await view.reload();
+  assert(view.texts().includes('Zustandswechsel zwischen zwei frischen Leseständen; Ursache nicht belegt.'));
+  view.move(); view.back();
+  assert(!view.texts().some(text => text.includes('Zustandswechsel zwischen')));
+  view.setInventory(snapshot('30','18','0')); await view.reload();
+  assert(!view.texts().some(text => text.includes('Zustandswechsel zwischen')));
+});

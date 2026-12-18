@@ -92,6 +92,47 @@
     parent.append(list);
   }
 
+  const sensorTypes = {motion:'Bewegung', occupancy:'Anwesenheit', presence:'Anwesenheit',
+    illuminance:'Helligkeit', door:'Türkontakt', window:'Fensterkontakt', temperature:'Temperatur',
+    humidity:'Feuchte', power:'Leistung', sound:'Geräusch'};
+  function nodeType(member) {
+    const domain = member.domain || member.entity_id?.split('.')[0];
+    const sensorClass = member.device_class ?? member.reading?.device_class;
+    if (member.object_type === 'sensor' || ['sensor','binary_sensor'].includes(domain))
+      return {style:'input', heading:'Eingänge · '+(Object.hasOwn(sensorTypes,sensorClass) ? sensorTypes[sensorClass] : 'Weitere Sensoren')};
+    if (['light','switch','media_player','cover','fan','climate','lock','valve'].includes(domain))
+      return {style:'output', heading:'Ausgänge · Gerätezustand'};
+    return {style:'other', heading:'Weitere Entitäten'};
+  }
+
+  const readTime = value => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
+  function observations(inventory) {
+    const found = new Map();
+    for (const zone of inventory?.zones ?? []) for (const device of zone.devices)
+      for (const member of device.entities) {
+        const previous = found.get(member.key);
+        if (previous) previous.zones.add(zone.key);
+        else found.set(member.key,{member,zones:new Set([zone.key])});
+      }
+    return found;
+  }
+  let readback = new Set(), membership = new Map(), generation = 0;
+  function compareReadbacks(previous, next) {
+    const before = readTime(previous?.observed_at), after = readTime(next.observed_at);
+    if (!(after > before && after - before <= 60000)) return new Set();
+    const old = observations(previous), changed = new Set();
+    for (const [key, {member,zones}] of membership) {
+      const earlier = old.get(key), stamp = readTime(member.last_reported);
+      const state = member.reading?.state, oldState = earlier?.member.reading?.state;
+      const known = value => typeof value === 'string' && value !== '' && !['unknown','unavailable'].includes(value);
+      if (earlier && nodeType(member).style !== 'other' && member.entity_id === earlier.member.entity_id &&
+          zones.size === earlier.zones.size && [...zones].every(zone => earlier.zones.has(zone)) &&
+          stamp > before && stamp <= after && stamp > readTime(earlier.member.last_reported) &&
+          known(state) && known(oldState) && state !== oldState) changed.add(key);
+    }
+    return changed;
+  }
+
   function draw(items, scope, kind, key) {
     scopeLabel.textContent = scope?.name || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
@@ -99,6 +140,10 @@
       const label = item.label ?? item.name;
       const btn = element('button', item.context ? '' : label);
       btn.className = 'secondary brain-region';
+      if (item.nodeType) {
+        btn.setAttribute('data-node-type',item.nodeType.style);
+        if (readback.has(item.key)) btn.setAttribute('data-readback','changed');
+      }
       if (item.context) {
         btn.classList.add('brain-region-context');
         const name = element('span', `${item.name} · `);
@@ -171,6 +216,13 @@
         if (Number.isFinite(temperature)) card.append(element('p', `Heizung · ${label}: ${format.format(temperature)} ${reading.temperature_unit}`));
       }
     }
+    const zoneCount = membership.get(entity.key)?.zones.size ?? 0;
+    if (zoneCount > 1) card.append(element('p', `Dieselbe HA-Entität ist in ${zoneCount} bestätigten Zonen zugeordnet.`));
+    const configured = Array.isArray(entity.roles) ? entity.roles.filter(role => typeof role?.role === 'string') : [];
+    for (const role of configured) card.append(element('p', `Bestätigte Zuordnung: ${role.role}`));
+    card.append(element('p', nodeType(entity).heading));
+    if (nodeType(entity).style === 'output') card.append(element('p','Gerätezustand, kein Nachweis einer Regelwirkung.'));
+    if (readback.has(entity.key)) card.append(element('p','Zustandswechsel zwischen zwei frischen Leseständen; Ursache nicht belegt.'));
     card.append(element('h4','Verlauf'), element('p','Kein autorisierter Entitätsverlauf verbunden.'),
       element('h4','Verbindungen'), element('p','Direkte Zonenzuordnung · HA-Entitätsregistry'));
     if (device.confirmed_device) card.append(element('p','Gerätezuordnung · HA-Entitäts- und Geräteregistry'));
@@ -282,10 +334,21 @@
         return parent.entities.map(member => ({...member, deviceName, path:[zone.key,parent.key,member.key]}));
       });
       if (!device) labelZoneMembers(members);
-      draw(entity ? [] : members, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
+      for (const member of members) member.nodeType = nodeType(member);
+      const groups = new Map();
+      for (const member of members) {
+        const kind = member.nodeType.heading;
+        if (!groups.has(kind)) groups.set(kind,[]);
+        groups.get(kind).push(member);
+      }
+      const ordered = [...groups.values()].flat();
+      draw(entity ? [] : ordered, entity ? {name:`Entität · ${entity.name}`,letter:'E'} :
         device ? {name:`Gerät · ${device.name}`,letter:'G'} : {name:`Habituszone · ${zone.name}`,letter:'Z'},
         'Entität', hash);
-      if (!device) links(zonesNav, members, []);
+      if (!device) for (const [group, rows] of groups) {
+        zonesNav.append(element('h3',group));
+        links(zonesNav, rows, []);
+      }
     } else {
       draw(zones.map(item => ({...item,path:[item.key]})), {name:'PilotSuite · Habituszonen',letter:'P'}, 'Region', route([]));
       links(zonesNav, zones, []);
@@ -296,6 +359,14 @@
     }
     if (zone) {
       heading(zone.name);
+      const nativeRules = [...(zone.rules ?? []), ...(zone.scenes ?? [])];
+      if (nativeRules.length) {
+        detail.append(element('h4','Zugeordnete native Regeln und Szenen'),
+          element('p','Konfiguration aus Home Assistant; kein belegter Ablauf.'));
+        const list = element('ul','');
+        for (const rule of nativeRules) list.append(element('li',rule));
+        detail.append(list);
+      }
       if (zone.unverified_entity_count) detail.append(element('p', `${zone.unverified_entity_count} direkte Entitäten ohne eindeutige Core-Registry-Identität ausgeblendet.`));
       if (zone.devices.length) links(detail, zone.devices, [zone.key], device);
       else detail.append(element('p','Keine direkt bestätigten Entitäten für diese Zone.'));
@@ -332,7 +403,9 @@
     const request = new AbortController();
     pending = request;
     reload.setAttribute('aria-disabled','true'); // Keep keyboard focus while the GET is pending.
-    data = undefined;
+    const previous = data;
+    const scopeGeneration = generation;
+    data = undefined; readback = new Set(); membership = new Map();
     render();
     status.textContent = 'HA-Stand wird gelesen …';
     const canceled = new Promise((_, reject) => {
@@ -353,6 +426,8 @@
           'HA-Quelle nicht verfügbar. Kein früherer Stand angezeigt.';
         return;
       }
+      membership = observations(result);
+      if (generation === scopeGeneration) readback = compareReadbacks(previous,result);
       data = result;
       render(location.hash !== '' && document.activeElement === document.body);
     } catch {
@@ -368,12 +443,12 @@
     }
   }
 
-  window.addEventListener('hashchange', () => render(true));
+  window.addEventListener('hashchange', () => { generation++; readback = new Set(); render(true); });
   window.addEventListener('pagehide', () => {
     const request = pending;
     pending = null;
     request?.abort();
-    data = undefined; render(); reload.removeAttribute('aria-disabled');
+    data = undefined; generation++; membership = new Map(); readback = new Set(); render(); reload.removeAttribute('aria-disabled');
     status.textContent = 'HA-Stand für diese Ansicht neu lesen.';
   });
   window.addEventListener('pageshow', event => {

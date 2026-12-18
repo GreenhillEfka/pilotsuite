@@ -103,3 +103,11 @@
 @keyframes brain-pulse { 50% { opacity:.5; stroke-width:6; } }
 @media (prefers-reduced-motion: reduce) { .brain-panel :is(.brain-edge, .brain-sensor) { animation:none; } }
 @media (max-width: 480px) { .house-chat main { padding-top: .8rem; } .chat-panel { padding: .9rem; } }
+
+/* Current-inventory readback is separate from replay trace animation. */
+.brain-galaxy .brain-input-node { stroke:#72e6bf; }
+.brain-galaxy .brain-output-node { stroke:#f5bd76; }
+.brain-galaxy .brain-readback-pulse { animation:brain-pulse .65s ease 2; }
+@media (prefers-reduced-motion: reduce) { .brain-galaxy .brain-readback-pulse { animation:none; } }
+
+.brain-styx-frame { display:block; box-sizing:border-box; width:100%; min-height:36rem; border:1px solid #485b72; border-radius:.6rem; }

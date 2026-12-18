@@ -90,7 +90,11 @@ class BrainScene {
       nodes:Array.from(this.regions.children, button => {
         const edge = svgObject('line');
         edge.setAttribute('class', 'brain-structure');
-        return {...this.sphere([0,0,0], .16, 'brain-sensor'), button, edge};
+        const style = button.getAttribute('data-node-type');
+        const node = this.sphere([0,0,0], .16,
+          style === 'output' ? 'brain-device brain-output-node' : style === 'input' ? 'brain-sensor brain-input-node' : 'brain-sensor');
+        if (button.getAttribute('data-readback') === 'changed') node.circle.classList.add('brain-readback-pulse');
+        return {...node, button, edge};
       }),
     };
     if (reset) this.camera = {...BRAIN_SCOPE_HOME};

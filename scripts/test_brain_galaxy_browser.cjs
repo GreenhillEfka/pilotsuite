@@ -140,7 +140,10 @@ async function main() {
           'Selecting a zone must replace the zone markers with its own entities');
         const expected = zones.find(zone => zone.name === 'Laborbüro').devices.flatMap(device =>
           device.entities.map(entity => `Entität ${entity.name}`));
-        assert.deepEqual(await map.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),expected);
+        assert.deepEqual((await map.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')))).sort(),expected.sort());
+        assert.ok(await map.locator('[data-node-type=input]').count());
+        assert.ok(await map.locator('[data-node-type=output]').count());
+        await page.getByRole('heading',{name:'Ausgänge · Gerätezustand'}).waitFor();
         assert.equal(await page.locator('.brain-structure').count(),expected.length);
         const luxMarker = map.getByRole('button',{name:'Entität Laborhelligkeit',exact:true});
         await activate(luxMarker);
@@ -240,6 +243,14 @@ async function main() {
         assert.equal(await replay.getByRole('listitem').count(),1);
         assert.equal((await page.request.get(base+'api/v1/brain/decision-demo?mode=live')).status(),400);
         assert.equal(await page.getByRole('link',{name:'Styx öffnen',exact:true}).getAttribute('href'),'styx');
+        const styxFrame = page.locator('iframe[title="Styx · Hauschat"]');
+        assert.equal(await styxFrame.getAttribute('src'),'chat#chat-dialog');
+        assert.equal(await styxFrame.getAttribute('referrerpolicy'),'no-referrer');
+        await styxFrame.scrollIntoViewIfNeeded();
+        await styxFrame.contentFrame().getByRole('textbox',{name:'Deine Nachricht'}).waitFor();
+        const nestedChat = await page.frames().find(frame => frame.url() === base+'chat#chat-dialog');
+        assert.ok(nestedChat,'Styx shares the current Ingress, not an external or unscoped chat');
+        assert.equal(await nestedChat.evaluate(() => document.referrer),'');
         assert.deepEqual(writes,[]);
         assert.deepEqual(errors,[]);
         const denied = await page.request.get(base+'api/v1/brain/galaxy?entity_id=sensor.foreign_private');
