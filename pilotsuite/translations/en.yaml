@@ -11,6 +11,9 @@ configuration:
   audit_retention:
     name: Audit retention
     description: Maximum number of PilotSuite audit events retained.
+  follow_on_review_sha256:
+    name: Reviewed follow-on evidence checksum
+    description: Optional. Local reviewed episodes only; empty is off. No device action.
   product_run_catalog_sha256:
     name: Reviewed run catalog checksum
     description: Optional. Reviewed local run evidence only; leave blank to disable.

@@ -174,6 +174,17 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                               shared_assets=True)
         from .learning_entry_api import register_learning_entry
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
+        from .core.follow_on_scope import resolve_follow_on_scope
+        from .follow_on_review import register_follow_on_review
+
+        async def read_follow_on_scope(anchor, rule):
+            if resolved.ha_lab_inventory_sha256:
+                return None
+            return await resolve_follow_on_scope(service, _live_habitus_inventory, anchor, rule)
+
+        register_follow_on_review(app, data_dir=resolved.data_dir,
+                                  pin=resolved.follow_on_review_sha256, resolve_scope=read_follow_on_scope)
+
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
