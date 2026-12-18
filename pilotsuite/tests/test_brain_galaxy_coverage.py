@@ -33,3 +33,20 @@ class GalaxyCoverageTest(unittest.TestCase):
         self.assertEqual(result()['coverage']['status'], 'current')
         inventory['native_objects_status'] = 'limit_exceeded'
         self.assertIsNone(result()['coverage']['confirmed_native_object_count'])
+
+    def test_native_anchor_is_visible_without_granting_its_unconfirmed_members(self):
+        anchor = 'binary_sensor.demo_zone'
+        scope = dict(anchor_id=anchor, name='Demo', native_anchor_valid=True,
+                     area_labels=[dict(status='other')], status='unbound')
+        inventory = dict(items=[scope], native_objects=[dict(entity_id='automation.demo',
+            object_type='automation', disabled=False, zone_links=[dict(anchor_id=anchor, kind='native_membership')])])
+        snapshot = dict(entities=[dict(entity_id=anchor, id='stable-anchor')], devices=[],
+                        states=[dict(entity_id=anchor, state='on', attributes={'private':'discarded'})])
+        result = project_galaxy(inventory, snapshot, '2026-01-01T10:00:00Z')
+        self.assertEqual(result['unverified_zone_count'], 0)
+        zone, = result['zones']
+        self.assertEqual(zone['coverage']['status'], 'anchor_only')
+        self.assertIsNone(zone['coverage']['confirmed_native_object_count'])
+        self.assertFalse(zone['rules'])
+        self.assertEqual(zone['devices'][0]['entities'][0]['entity_id'], anchor)
+        self.assertNotIn('private', repr(zone))

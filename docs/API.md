@@ -447,6 +447,16 @@ an exact before/after image; final readback detects intervening edits. HA regist
 writes and SQLite are not an atomic distributed transaction. Unresolved/partial
 outcomes remain inspectable in the existing organization plan history.
 
+### Habitus-Zonen ohne bestätigte Mitglieder
+
+Das 3D-Brain zeigt einen gültigen, stabil identifizierten nativen Zonenanker
+auch dann, wenn noch keine eindeutige Mitgliederzuordnung belegt ist
+(`coverage.status: anchor_only`). In diesem Fall werden keine Regeln,
+Szenen, Helfer oder zusätzlichen Sensoren aus Namensähnlichkeit oder
+Bereichszugehörigkeit abgeleitet. Unbekannte Zuordnungszahlen sind `null`
+und nicht null zugeordnete Entitäten. Der Zonenanker ist ein Signal, keine
+Bestätigung der vollständigen Übernahme oder eines ausgeführten Regelpfads.
+
 ### Evidenz für die Nachlaufprüfung
 
 Das private, SHA-256-gepinnte `reviewed-follow-on.json` akzeptiert

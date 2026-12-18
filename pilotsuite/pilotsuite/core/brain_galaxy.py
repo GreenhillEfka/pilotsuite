@@ -71,9 +71,28 @@ def project_galaxy(inventory, snapshot, observed_at):
                 native_by_anchor.setdefault(edge['anchor_id'], {})[native_object['entity_id']] = native_object
     for zone in inventory['items']:
         anchor = zone['anchor_id']
-        if (anchor not in keys or not zone['native_anchor_valid']
-                or not any(tag['status'] == 'confirmed' for tag in zone['area_labels'])):
+        if anchor not in keys or not zone['native_anchor_valid']:
             omitted += 1
+            continue
+        if not any(tag['status'] == 'confirmed' for tag in zone['area_labels']):
+            # The explicit native anchor is a fact even when its members are not.
+            # Display the anchor without promoting ordinary labels or area location.
+            record = states.get(anchor, {})
+            reading = record.get('state')
+            signal = {'key':keys[anchor], 'name':zone['name'], 'entity_id':anchor,
+                      'domain':'binary_sensor', 'roles':[{'role':'Zonenanker', 'kind':'confirmed_role'}],
+                      'membership_source':'ha_registry_anchor',
+                      'reading':{'state':reading} if reading in ('on','off') else {},
+                      'last_reported':_reported(record, read_at)}
+            zones.append({'key':keys[anchor], 'anchor':anchor, 'name':zone['name'],
+                          'devices':[{'key':'anchor', 'name':'Nativer Habitus-Zonenanker',
+                                      'entities':[signal], 'confirmed_device':False}],
+                          'rules':[], 'scenes':[], 'native_assignments':[], 'configured_references':[],
+                          'coverage':{'status':'anchor_only', 'profile_status':zone['status'],
+                                      'confirmed_entity_count':1, 'unresolved_member_count':None,
+                                      'unresolved_reference_count':None, 'confirmed_native_object_count':None,
+                                      'unresolved_native_object_count':None},
+                          'unverified_entity_count':None})
             continue
         physical = zone['physical_inventory']
         if physical['status'] != 'current':
@@ -147,7 +166,7 @@ def project_galaxy(inventory, snapshot, observed_at):
 def galaxy_member(inventory, snapshot, anchor, zone_key, member_key):
     projection = project_galaxy(inventory, snapshot, inventory['observed_at'])
     for zone in projection['zones']:
-        if zone['key'] == zone_key and zone['anchor'] == anchor:
+        if zone['key'] == zone_key and zone['anchor'] == anchor and zone['coverage']['status'] != 'anchor_only':
             return next((member['entity_id'] for device in zone['devices'] for member in device['entities']
                          if member['key'] == member_key), None)
     return None

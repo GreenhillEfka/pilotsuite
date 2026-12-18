@@ -363,10 +363,11 @@
       const coverage = zone.coverage;
       if (coverage) {
         const labels = {current:'Geprüfte Quellen abgeglichen', unresolved:'Zuordnungen noch offen',
+          anchor_only:'Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.',
           limit_exceeded:'Abgleich unvollständig: Quellenlimit erreicht'};
         detail.append(element('h4','Abdeckung der Zonenzuordnungen'),
           element('p',labels[coverage.status] ?? 'Abdeckung nicht belegt'));
-        if (coverage.status !== 'limit_exceeded') {
+        if (['current','unresolved'].includes(coverage.status)) {
           detail.append(element('p', `${coverage.confirmed_native_object_count} bestätigte und ${coverage.unresolved_native_object_count} offene Regel- oder Szenenzuordnungen in den geprüften Quellen.`));
         }
       }
@@ -407,8 +408,10 @@
       status.textContent = gap;
       if (focus) {status.tabIndex = -1; status.focus();}
     } else {
-      status.textContent = `${zones.length} bestätigte Habituszonen.` + (data.unverified_zone_count ?
-        ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
+      const onlyAnchors = zones.filter(row => row.coverage?.status === 'anchor_only').length;
+      status.textContent = `${zones.length} bestätigte Habituszonen.` +
+        (onlyAnchors ? ` Bei ${onlyAnchors} davon ist bisher nur der Zonenanker bestätigt.` : '') +
+        (data.unverified_zone_count ? ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
       if (focus) (device ? target : zone ? scopeLabel : overview).focus();
     }
   }
