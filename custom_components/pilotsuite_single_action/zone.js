@@ -66,6 +66,7 @@ class PilotSuiteAction extends HTMLElement {
       if(seq!==this.seq||this.offline)return;
       if(!anchor){
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
+        if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
         for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
         return;
       }
@@ -263,6 +264,52 @@ class PilotSuiteAction extends HTMLElement {
       }catch{if(current())status.textContent='Nicht bestätigt. Bitte Einstellung schließen und neu öffnen.'}
     };
     slot.replaceChildren(label,send,close,status);
+  }
+  showGrantReview(zones){
+    const seq=++this.seq;
+    const buttons=this.draw('Freigaben prüfen','Nur für dein angemeldetes HA-Admin-Konto. Die Prüfung schaltet nichts.');
+    const current=()=>seq===this.seq&&this.isConnected&&!this.offline;
+    buttons('Zurück zu allen Zonen',()=>this.showWorkspace());
+    const list=document.createElement('fieldset'),legend=document.createElement('legend'),form=[];
+    legend.textContent='Habitus-Zonen auswählen';list.append(legend);
+    for(const row of zones){
+      const label=document.createElement('label'),check=document.createElement('input');
+      label.style.display='block';check.type='checkbox';check.value=row.anchor;check.disabled=row.state==='unknown';
+      label.append(check,document.createTextNode(' '+row.name));list.append(label);form.push(check);
+    }
+    const status=document.createElement('p');status.setAttribute('role','status');
+    this.shadowRoot.append(list,status);
+    const review=buttons('Auswahl prüfen',async()=>{
+      const anchors=form.filter(e=>e.checked&&!e.disabled).map(e=>e.value);
+      if(!anchors.length||anchors.length>13){status.textContent='Bitte 1 bis 13 Zonen auswählen.';review.disabled=false;return;}
+      try{
+        const data=await this.call('review_grants',{anchors});
+        if(!current())return;
+        if(!Array.isArray(data.rows)||!data.rows.length)throw Error('scope');
+        const show=this.draw('Geprüfte Einzelaktionen','Nur bestätigte Leuchten und Steckdosen der gewählten Zonen. Andere Geräte bleiben unverändert.');
+        const rows=document.createElement('ul');
+        for(const row of data.rows){
+          const line=document.createElement('li');
+          line.textContent=row.zone+' · '+row.name+' ('+row.entity+') · '+(row.action==='turn_on'?'Ein':'Aus')+
+            (row.existing?' · schon freigegeben':' · neu');
+          rows.append(line);
+        }
+        this.shadowRoot.append(rows);
+        const count=data.rows.filter(row=>!row.existing).length;
+        if(data.proof&&count)show(count+' Aktionen für mein Konto freigeben',async()=>{
+          if(!current())return;
+          const submit=++this.seq;
+          this.draw('Freigaben speichern','Geprüfte Auswahl wird bestätigt. Keine Geräte werden geschaltet.');
+          try{
+            const reply=await this.call('confirm_grants',{proof:data.proof});
+            if(submit!==this.seq||this.offline)return;
+            if(reply.status!=='granted'||reply.actions!==count)throw Error('unconfirmed');
+            this.draw('Freigaben gespeichert',reply.actions+' Aktionen freigegeben. Keine Geräte geschaltet.')('Zurück zu allen Zonen',()=>this.showWorkspace());
+          }catch{if(submit===this.seq&&!this.offline)this.draw('Freigabe nicht bestätigt','Bitte neu prüfen. Kein automatischer Neuversuch.')('Erneut prüfen',()=>this.showGrantReview(zones));}
+        });
+        show(data.proof?'Abbrechen':'Zurück',()=>this.showGrantReview(zones));
+      }catch{if(current()){status.textContent='Keine vollständige Prüfung möglich. Bitte Auswahl und Verbindung prüfen.';review.disabled=false;}}
+    });
   }
   async zoneEndStatus(anchor,slot,seq){
     try{
