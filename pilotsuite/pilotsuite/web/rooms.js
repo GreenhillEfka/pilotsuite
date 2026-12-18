@@ -18,9 +18,7 @@ window.PilotSuiteRooms = (() => {
   }
   function control(z,e){
     if(!e.native_review)return null;
-    const link=node('a','Bedienen ↗','ps-room-review');
-    const url=new URL('/pilotsuite-zone',location.origin);url.searchParams.set('zone',z.anchor_id);url.searchParams.set('device',e.id);
-    link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.setAttribute('aria-label',`${e.name} in Home Assistant prüfen`);return link;
+    return node('small','Bedienung hier noch nicht verfügbar','ps-room-control-status');
   }
   function reason(e){
     if(e.disabled)return 'In Home Assistant deaktiviert';
@@ -31,22 +29,22 @@ window.PilotSuiteRooms = (() => {
   }
   function render(data,linkTo,selected){
     const host=node('section','','ps-rooms');host.setAttribute('aria-label','Zonen und Geräte');
-    const top=node('div','','ps-room-top');top.append(node('small','HABITUS'),node('h2','Zonen und Geräte'),node('p','Wähle eine Zone für Geräte und Zustände. Zum Schalten prüft Home Assistant deine Freigabe.'));
+    const top=node('div','','ps-room-top');top.append(node('small','HABITUS'),node('h2','Zonen und Geräte'),node('p','Wähle eine Zone, um die wichtigsten Geräte und ihre aktuellen Zustände zu sehen.'));
     const grid=node('div','','ps-room-grid'),nav=node('nav'),main=node('section');nav.setAttribute('aria-label','Zonenauswahl');main.tabIndex=-1;
     nav.append(node('h3','Alle Zonen'),node('p',`${data.items.length} Zonenanker · ${new Date(data.observed_at).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})} Uhr`));
     const buttons=new Map();let active,dispose;
     function choose(z,button,focus){
       dispose?.();dispose=null;
       active?.removeAttribute('aria-current');active=button;button.setAttribute('aria-current','true');host.dataset.chosen=z.anchor_id;
-      main.replaceChildren();const back=node('button','← Alle Zonen','ps-room-back');back.type='button';back.onclick=()=>{dispose?.();dispose=null;main.replaceChildren();delete host.dataset.chosen;button.focus()};main.append(back);
-      main.append(node('h3',z.name));const full=linkTo('Zuordnung und Regeln',z.anchor_id,null,true);main.append(full);
+      main.replaceChildren();const back=node('button','← Alle Zonen','ps-room-back');back.type='button';back.onclick=()=>{dispose?.();dispose=null;main.replaceChildren();delete host.dataset.chosen;button.removeAttribute('aria-current');active=null;showPlaceholder();button.focus()};main.append(back);
+      const head=node('header','','ps-room-detail-head');head.append(node('h3',z.name));main.append(head);
       const p=z.physical_inventory;
       if(!z.native_anchor_valid||!z.covered_area_ids?.length||z.status==='ambiguous')main.append(node('p','Zuordnung unklar. Bitte Anker und Zonenlabel in HA prüfen.'));
       else if(p?.status!=='current')main.append(node('p','Gerätebestand nicht vollständig lesbar. Bitte neu lesen.'));
       else{
-        const enter=node('button','Was steuert diese Zone?','ps-open-logic');enter.type='button';
-        enter.onclick=()=>{main.replaceChildren(back,node('h3',z.name));dispose=showLogic(main,z,()=>{choose(z,button,false);main.querySelector('.ps-open-logic').focus()})};
-        main.insertBefore(enter,full);
+        const enter=node('button','Zonenlogik ansehen','ps-open-logic');enter.type='button';
+        enter.onclick=()=>{main.replaceChildren(node('h3',z.name));dispose=showLogic(main,z,()=>{choose(z,button,false);main.querySelector('.ps-open-logic').focus()})};
+        head.append(enter);
         const areas=new Map([[z.area_id,z.area_name||z.name],...(z.covered_subareas||[]).map(a=>[a.area_id,a.name])]);
         const groups=new Map(),devices=new Map(p.devices.map(d=>[d.id,d]));
         const rows=p.entities.filter(e=>e.id!==z.anchor_id&&(direct(e)||part(e)||e.relations.some(r=>r.kind==='unresolved_label_context')));
@@ -54,8 +52,21 @@ window.PilotSuiteRooms = (() => {
           const name=areas.get(e.area_id)||'Weitere Zuordnungen';if(!groups.has(name))groups.set(name,[]);groups.get(name).push(e);
         }
         if(!groups.size)main.append(node('p','Keine bestätigten Geräte oder Entitäten. Bereichsnachbarn werden nicht übernommen.'));
+        const priority=['light','media_player','climate','cover','switch','fan','binary_sensor','sensor'];
+        const highlights=rows.filter(e=>direct(e)&&!e.disabled&&e.reading_status==='reported'&&priority.includes(e.id.split('.')[0]))
+          .sort((a,b)=>priority.indexOf(a.id.split('.')[0])-priority.indexOf(b.id.split('.')[0])).slice(0,6);
+        if(highlights.length){
+          const overview=node('section','','ps-room-summary');overview.append(node('h4','Auf einen Blick'));
+          const cards=node('div','','ps-room-cards');overview.append(cards);main.append(overview);
+          for(const e of highlights){
+            const card=node('div','','ps-room-card');card.dataset.summaryMember=e.id;
+            card.append(node('strong',e.name),node('b',present(e)));cards.append(card);
+          }
+        }
+        const inventory=node('details','','ps-room-inventory');
+        inventory.append(node('summary','Geräte und Messwerte im Detail'));main.append(inventory);
         for(const [name,entries] of groups){
-          const section=node('section');section.append(node('h4',name));main.append(section);
+          const section=node('section');section.append(node('h4',name));inventory.append(section);
           for(const e of entries){
             const device=devices.get(e.id)===e,domain=e.id.split('.')[0];
             const row=node('div','','ps-room-item'),info=node('div'),action=node('div','','ps-room-value');row.dataset.member=e.id;
@@ -66,7 +77,7 @@ window.PilotSuiteRooms = (() => {
           }
         }
       }
-      if(focus)main.focus();
+      if(focus){main.focus({preventScroll:true});main.scrollIntoView({block:'start'});}
     }
     for(const z of data.items){
       const b=node('button','','ps-room-tile');b.type='button';b.dataset.room=z.anchor_id;
@@ -75,7 +86,8 @@ window.PilotSuiteRooms = (() => {
       const status=!ok?'Zuordnung prüfen':count===null?'Bestand unvollständig':`${count} direkt zugeordnet`;
       const label=node('span');label.append(node('strong',z.name),node('small',status));b.append(label,node('span','→'));b.onclick=()=>choose(z,b,true);nav.append(b);buttons.set(z.anchor_id,b);
     }
-    main.append(node('h3','Zone auswählen'),node('p','Hier erscheinen Teilbereiche, Geräte und Messwerte.'));grid.append(nav,main);host.append(top,grid);
+    function showPlaceholder(){main.append(node('h3','Zone auswählen'),node('p','Hier erscheinen Teilbereiche, Geräte und Messwerte.'));}
+    showPlaceholder();grid.append(nav,main);host.append(top,grid);
     const current=data.items.find(z=>z.anchor_id===selected);if(current)choose(current,buttons.get(selected),false);
     return host;
   }
