@@ -4,6 +4,7 @@ class PilotSuiteAction extends HTMLElement {
   set hass(hass){
     this.ha=hass;this.start();
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
+    for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
@@ -84,6 +85,7 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.shadowRoot.append(values);
       }
+      for(const row of data.thermostats??[])this.mountThermostat(anchor,row,seq);
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
       this.shadowRoot.append(endSlot);
@@ -102,6 +104,37 @@ class PilotSuiteAction extends HTMLElement {
         });
       }
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
+  }
+  mountThermostat(anchor,row,seq){
+    if(!/^climate\.[a-z0-9_]+$/.test(row.entity))return;
+    const slot=document.createElement('section'),open=document.createElement('button');
+    open.type='button';open.textContent=row.name+' · Solltemperatur';
+    slot.append(open);this.shadowRoot.append(slot);
+    open.onclick=async()=>{
+      if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+      open.disabled=true;
+      try{
+        const data=await this.call('workspace',{anchor});
+        if(!data.thermostats?.some(r=>r.entity===row.entity&&r.revision===row.revision))throw Error('binding');
+        const helpers=await window.loadCardHelpers?.();
+        if(!helpers)throw Error('frontend');
+        const card=await helpers.createCardElement({type:'tile',entity:row.entity,name:row.name,
+          tap_action:{action:'none'},icon_tap_action:{action:'none'},hold_action:{action:'none'},
+          double_tap_action:{action:'none'},features:[{type:'target-temperature',style:'buttons'}]});
+        if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
+        if(!card||card.localName==='hui-error-card')throw Error('frontend');
+        card.dataset.psThermostat=row.entity;card.hass=this.ha;
+        const close=document.createElement('button');close.type='button';close.textContent='Temperatureinstellung schließen';
+        close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
+        slot.replaceChildren(card,close);
+      }catch{
+        if(seq!==this.seq||!slot.isConnected)return;
+        open.disabled=false;
+        const message=document.createElement('p');message.setAttribute('role','status');
+        message.textContent='Solltemperatur nicht bedienbar: Zuordnung, Freigabe oder HA-Karte nicht verfügbar.';
+        slot.replaceChildren(open,message);
+      }
+    };
   }
   async zoneEndStatus(anchor,slot,seq){
     try{
