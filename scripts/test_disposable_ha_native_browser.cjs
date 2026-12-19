@@ -322,10 +322,13 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       if(result.startsWith('Leuchten nicht rechtzeitig'))assert.ok(Date.now()-sent>=13000,
         'Confirmed hardware-wait timeout can arrive after the ordinary request deadline');
     }
-    await page.getByText('Gemeinsamer Lautsprecher:',{exact:false}).waitFor();
+    const soundCloud=page.locator('[data-ps-soundcloud]');
+    await soundCloud.getByText(/Geteilte Steuerung:.*Wiedergabe hier nicht bestätigt/).waitFor();
+    await soundCloud.getByText('Steuerung: Aus',{exact:true}).waitFor();
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
+    await soundCloud.getByText('Steuerung: Ein',{exact:true}).waitFor();
     for(const name of ['Fixture Subroom One','Fixture Subroom Two']){
       await page.getByRole('button',{name,exact:true}).tap();
       await page.getByRole('heading',{name,exact:true}).waitFor();
