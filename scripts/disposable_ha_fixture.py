@@ -112,6 +112,12 @@ async def main():
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
                 'actions':[{'event':'pilot_native_brain_sentinel'}]})
+            # Exercise the larger-zone path with loaded but inactive fixture automations.
+            for index in range(35):
+                config['automation'].append({'id':f'pilot_native_brain_unfired_{index}',
+                    'alias':f'Pilot Native Unfired {index}',
+                    'triggers':[{'trigger':'event','event_type':f'pilot_never_fired_{index}'}],
+                    'actions':[{'event':'pilot_never_fired_sentinel'}]})
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -228,6 +234,14 @@ async def main():
                 zone=registry.async_get(anchor)
                 tag,=zone.labels-{'habitus_zone'}
                 registry.async_update_entity(rule,labels={tag})
+                for index in range(35):
+                    extra=registry.async_get_entity_id('automation','automation',f'pilot_native_brain_unfired_{index}')
+                    registry.async_update_entity(extra,labels={tag})
+                for index in range(260):
+                    extra=registry.async_get_or_create('sensor','protocol_test',f'brain_zone_bulk_{index}',
+                        suggested_object_id=f'brain_zone_bulk_{index}')
+                    registry.async_update_entity(extra.entity_id,labels={tag})
+                    hass.states.async_set(extra.entity_id,'1')
                 sensor=registry.async_get_or_create('binary_sensor','protocol_test','native_brain_probe',
                     suggested_object_id='native_brain_probe')
                 registry.async_update_entity(sensor.entity_id,labels={tag})

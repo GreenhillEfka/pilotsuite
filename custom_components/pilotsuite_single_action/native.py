@@ -301,7 +301,7 @@ def workspace_sensors(hass, registry, user, anchor, *, exclusive=False):
         name=state.name if state else row.entity_id
         items.append({'entity':row.entity_id,'name':name[:120],'state':value[:96] if isinstance(value,str) else 'unknown',
                       'unit':unit[:16] if isinstance(unit,str) else None})
-        if len(items)>128:return {'items':[],'truncated':True}
+        if len(items)>512:return {'items':[],'truncated':True}
     return {'items':sorted(items,key=lambda item:item['name'].casefold()),'truncated':False}
 
 
@@ -606,7 +606,7 @@ async def register(hass,source):
                 if e.domain=='automation' and e.platform=='automation' and e.unique_id:
                     st=hass.states.get(e.entity_id)
                     if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
-            if len(result)>16 or len(sensors)>128:return None
+            if len(result)>64 or len(sensors)>512:return None
             return {key:binding for key,uid in result.items() if (binding:=bind_native_scope(
                 user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
 
@@ -617,6 +617,11 @@ async def register(hass,source):
             earliest=newest-timedelta(minutes=15)
             candidates=[]
             for name,binding in first.items():
+                # Core's last_triggered is a budget hint only, never evidence of a match.
+                state=hass.states.get(name)
+                latest=state.attributes.get('last_triggered') if state else None
+                if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
+                if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
                 key='automation.'+binding.native_rule_id
                 rows=await async_list_traces(hass,'automation',key)
                 for run in rows:
