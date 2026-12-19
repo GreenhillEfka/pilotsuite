@@ -60,6 +60,17 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await route.count(),0,'switching zones must immediately clear visual evidence');
     await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
     await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
+    await page.getByText('Sensorwerte und Verlauf',{exact:true}).tap();
+    const temp=page.getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true});
+    await temp.tap();
+    const curve=page.locator('.brain-native-history-curve');
+    await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
+    assert.equal(await page.locator('svg[aria-label*="Native Brain Temperature"] circle').count(),2);
+    await curve.waitFor({state:'attached'});
+    assert.equal((await curve.getAttribute('d')).match(/M/g).length,2,'Recorder gap splits the curve');
+    await page.getByLabel('Zone für Sensorverlauf').selectOption({value:data.native[1].anchor});
+    assert.equal(await curve.count(),0,'previous zone history is removed immediately');
+    await page.getByText('Keine zugeordneten Messsensoren in dieser Zone.',{exact:true}).waitFor();
     await page.locator('.native-brain-list').getByRole('button',{name:/native presence 0/i}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     assert.equal(await page.locator('.brain-cortex').count(),0);
@@ -112,7 +123,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, native scene request, threshold readback, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, native scene request, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

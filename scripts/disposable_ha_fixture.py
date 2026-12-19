@@ -89,7 +89,7 @@ async def main():
                 'automation':threshold_rules()}
         trace_test = sys.argv[1:] == ['--trace-sentinel']
         history_test = sys.argv[1:] == ['--brain-recorder']
-        if history_test:
+        if history_test or browser_test:
             config.update(recorder={'commit_interval':0}, history={})
         if browser_test:
             config['frontend']={}
@@ -235,6 +235,15 @@ async def main():
                 await hass.async_block_till_done()
                 hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
                 await hass.async_block_till_done()
+                from homeassistant.components.recorder import get_instance
+                thermometer=registry.async_get_or_create('sensor','protocol_test','native_brain_temperature',
+                    suggested_object_id='native_brain_temperature')
+                registry.async_update_entity(thermometer.entity_id,area_id=zone.area_id,labels={tag})
+                for sample in ('17.25','unavailable','18.75'):
+                    hass.states.async_set(thermometer.entity_id,sample,{'friendly_name':'Native Brain Temperature',
+                        'device_class':'temperature','unit_of_measurement':'°C'})
+                    await hass.async_block_till_done()
+                    await get_instance(hass).async_block_till_done()
                 # Replace only the isolated Core service; no real light entities are loaded.
                 hass.services.async_remove('light','turn_on')
                 hass.services.async_register('light','turn_on',inert_light_on)

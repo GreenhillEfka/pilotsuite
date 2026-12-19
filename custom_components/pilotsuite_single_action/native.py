@@ -277,7 +277,7 @@ def workspace_readings(hass, registry, user, anchor, only=None):
     return [values[0] for values in readings.values() if len(values)==1]
 
 
-def workspace_sensors(hass, registry, user, anchor):
+def workspace_sensors(hass, registry, user, anchor, *, exclusive=False):
     """All readable, explicitly assigned zone sensors, without raw attributes."""
     a=registry.async_get(anchor)
     area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
@@ -287,9 +287,11 @@ def workspace_sensors(hass, registry, user, anchor):
     tag,=tags
     if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
            for row in registry.entities.values()):return {'items':[],'truncated':False}
+    foreign=set().union(*(row.labels for row in registry.entities.values()
+                         if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'} if exclusive else set()
     items=[]
     for row in registry.entities.values():
-        if (row.entity_id==anchor or row.domain not in ('sensor','binary_sensor') or row.disabled or row.hidden_by
+        if (bool(foreign & row.labels) or row.entity_id==anchor or row.domain not in ('sensor','binary_sensor') or row.disabled or row.hidden_by
                 or tag not in row.labels or not user.permissions.check_entity(row.entity_id,POLICY_READ)):
             continue
         state=hass.states.get(row.entity_id)
@@ -520,7 +522,7 @@ async def register(hass,source):
         binding,state=result
         return user,binding,state
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -545,6 +547,8 @@ async def register(hass,source):
             if summary or rooms:
                 listing['readings']=workspace_readings(hass,registry,latest,anchor,summary)
                 listing['readings_origin']='existing_zone_summary'
+            if msg.get('include_history_sources'):
+                listing['history_sources']=workspace_sensors(hass,registry,latest,anchor,exclusive=True)['items']
             if msg.get('include_rule_parameters'):
                 rows=[]
                 for helper in listing['members']:
@@ -1019,10 +1023,10 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v13.js'
+    url='/pilotsuite-single-action/zone-v14.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
-        StaticPathConfig('/pilotsuite-single-action/brain-v2.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-v3.js',str(Path(__file__).with_name('native_brain.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-scene-v2.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,

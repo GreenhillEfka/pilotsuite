@@ -41,3 +41,36 @@ export function mountNativeBrain(host, rows, onSelect) {
     dispose(){scene?.destroy();view.remove();},
   };
 }
+
+/* Native Recorder response is rendered locally; explicit missing values split the path. */
+export function drawNativeSensorHistory(host, rows, entry, start, end) {
+  const doc=host.ownerDocument, svg=(tag,attrs)=>{
+    const node=doc.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));
+    return node;
+  };
+  if(!Array.isArray(rows)||rows.length>10000){
+    host.textContent='Verlauf nicht verfügbar oder zu viele Werte für diese Ansicht.';return;
+  }
+  const points=rows.filter(row=>row&&Number.isFinite(row.lu)&&row.lu>=start&&row.lu<=end).map(row=>{
+    const value=typeof row.s==='string'&&row.s.trim()?Number(row.s):NaN;
+    return [row.lu, Number.isFinite(value)&&row.a?.unit_of_measurement===entry.unit?value:null];
+  }).sort((a,b)=>a[0]-b[0]);
+  const values=points.map(row=>row[1]).filter(value=>value!==null);
+  if(!values.length){host.textContent='Keine Messwerte mit passender Einheit aufgezeichnet.';return;}
+  const lo=Math.min(...values),hi=Math.max(...values), pad=Math.max((hi-lo)*.10,.01);
+  const x=t=>14+292*(t-start)/(end-start),y=v=>94-74*(v-lo+pad)/(hi-lo+2*pad);
+  const chart=svg('svg',{viewBox:'0 0 320 118',role:'img','aria-label':entry.name+' · Verlauf der letzten 24 Stunden',width:'100%'});
+  let previous=false,d='';
+  for(const [t,value] of points){
+    if(value===null){previous=false;continue;}
+    d+=(previous?'L':'M')+x(t)+' '+y(value)+' ';previous=true;
+    const dot=svg('circle',{cx:x(t),cy:y(value),r:2.6,fill:'currentColor'});
+    const title=svg('title',{});title.textContent=new Date(t*1000).toLocaleString('de-DE')+' · '+value+' '+entry.unit;
+    dot.append(title);chart.append(dot);
+  }
+  chart.append(svg('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'#299487','stroke-width':2.5}));
+  const valuesText=doc.createElement('p');
+  valuesText.textContent='Aufgezeichnete Spanne: '+lo+' bis '+hi+' '+entry.unit+' · fehlende Werte bleiben offen.';
+  host.replaceChildren(chart,valuesText);
+}

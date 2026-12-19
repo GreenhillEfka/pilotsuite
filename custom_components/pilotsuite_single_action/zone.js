@@ -498,7 +498,7 @@ class PilotSuiteAction extends HTMLElement {
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v2.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v3.js')]);
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Eine Zone auswählen, um ihre Geräte zu öffnen.');
       const host=document.createElement('div');this.shadowRoot.append(host);
@@ -580,8 +580,63 @@ class PilotSuiteAction extends HTMLElement {
         live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);
         label.append(select);region.append(title,label,live,read,result);this.shadowRoot.append(region);
       }
+      this.mountBrainSensorHistory(data.zones,ui,seq);
       this.zoneMenuRows=data.zones;
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
+  }
+  mountBrainSensorHistory(zones,ui,seq){
+    if(!zones.length)return;
+    const detail=document.createElement('details'),title=document.createElement('summary');
+    const label=document.createElement('label'),zone=document.createElement('select'),status=document.createElement('p');
+    const list=document.createElement('div'),chart=document.createElement('div');
+    title.textContent='Sensorwerte und Verlauf';label.textContent='Zone für Sensorverlauf ';
+    label.append(zone);status.setAttribute('role','status');
+    for(const row of zones)zone.add(new Option(row.name,row.anchor));
+    if(zones.some(row=>row.anchor===this.anchor))zone.value=this.anchor;
+    detail.append(title,label,status,list,chart);this.shadowRoot.append(detail);
+    let request=0;
+    const chooseZone=async()=>{
+      const selected=zone.value,id=++request;
+      const active=()=>id===request&&seq===this.seq&&detail.open&&detail.isConnected&&!this.offline;
+      chart.replaceChildren();list.replaceChildren();status.textContent='Sensoren werden gelesen …';
+      try{
+        const data=await this.call('workspace',{anchor:selected,include_history_sources:true});
+        if(!active())return;
+        const supported=new Set(['°C','°F','%','lx','lux']);
+        const rows=(data.history_sources??[]).filter(row=>/^sensor\.[a-z0-9_]+$/.test(row.entity)&&supported.has(row.unit));
+        status.textContent=rows.length?'Sensor auswählen.':'Keine zugeordneten Messsensoren in dieser Zone.';
+        let measure=0;
+        for(const row of rows){
+          const pick=document.createElement('button');pick.type='button';pick.textContent='Verlauf: '+row.name;
+          pick.onclick=async()=>{
+            if(!active())return;
+            const key=++measure,valid=()=>active()&&key===measure;
+            const end=Math.floor(Date.now()/1000),start=end-86400;
+            const attributes=this.ha.states?.[row.entity];
+            const seconds=Date.parse(attributes?.last_updated);
+            status.textContent=row.name+' · '+row.state+' '+row.unit+
+              (Number.isFinite(seconds)?' · Letzte Meldung '+new Date(seconds).toLocaleString('de-DE'):'');
+            chart.textContent='Aufzeichnungen der letzten 24 Stunden werden gelesen …';
+            try{
+              const response=await this.ha.connection.sendMessagePromise({type:'history/history_during_period',
+                entity_ids:[row.entity],start_time:new Date(start*1000).toISOString(),
+                include_start_time_state:false,significant_changes_only:false,minimal_response:false,no_attributes:false});
+              if(!valid())return;
+              const latest=await this.call('workspace',{anchor:selected,include_history_sources:true});
+              if(!valid())return;
+              if(!latest.history_sources?.some(item=>item.entity===row.entity&&item.unit===row.unit))throw Error('scope');
+              ui.drawNativeSensorHistory(chart,response?.[row.entity]??[],row,start,end+1);
+            }catch{if(valid())chart.textContent='Der aufgezeichnete Verlauf ist für diesen Sensor nicht verfügbar.';}
+          };
+          list.append(pick);
+        }
+      }catch{if(active())status.textContent='Sensoren sind für diese Zone nicht verfügbar.';}
+    };
+    zone.onchange=chooseZone;
+    detail.ontoggle=()=>{
+      if(detail.open)chooseZone();
+      else{request++;list.replaceChildren();chart.replaceChildren();status.textContent='';}
+    };
   }
   showNativeStyx(){
     this.nativeView='styx';this.seq++;
