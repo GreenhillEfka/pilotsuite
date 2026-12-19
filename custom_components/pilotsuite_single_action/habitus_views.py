@@ -132,6 +132,41 @@ def _zone_end_visible(view,actor):
         type(item) is dict and item.get('user')==actor for item in visible))
 
 
+def existing_numeric_settings(config,anchor_path,actor):
+    """Literal controls on the visible zone or an explicitly owned subview."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return ()
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return ()
+    roots=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
+    if len(roots)!=1 or not _zone_end_visible(roots[0],actor):return ()
+    back=f'/habitus-zonen/{anchor_path}'
+    allowed=[v for v in views if type(v) is dict and (v is roots[0] or (
+        v.get('subview') is True and v.get('back_path')==back and _zone_end_visible(v,actor)))]
+    if not all(type(v.get('path')) is str and PATH.fullmatch(v['path']) and
+               sum(type(other) is dict and other.get('path')==v['path'] for other in views)==1 for v in allowed):
+        return ()
+    out=set()
+    def store(entity):
+        if type(entity) is str and entity.startswith('input_number.') and HELPER_REF.fullmatch(entity):out.add(entity)
+    for view in allowed:
+        stack=[view]; budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return ()
+            if type(node) is dict:
+                card=node.get('type')
+                if type(card) is str and card in ('tile','entity'):store(node.get('entity'))
+                if card=='entities' and type(entities:=node.get('entities')) is list:
+                    for row in entities:
+                        store(row.get('entity') if type(row) is dict and not row.get('type') else row)
+                # Read only actual card containers, not markdown, dynamic queries or actions.
+                for field in ('sections','cards','card'):
+                    if field in node:stack.append(node[field])
+            elif type(node) is list:stack.extend(node)
+            if len(out)>128:return ()
+    return tuple(sorted(out))
+
+
 def existing_zone_end(config,anchor_path,actor):
     """Use the exact zone view or its explicitly owned Lovelace subview.
 

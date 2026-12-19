@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, la
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
+from .habitus_views import existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
 from .switch_wrapper import wrapper_proof
 
@@ -305,7 +305,7 @@ def workspace_sensors(hass, registry, user, anchor, *, exclusive=False):
     return {'items':sorted(items,key=lambda item:item['name'].casefold()),'truncated':False}
 
 
-async def existing_subrooms(hass,registry,anchor,listing,user):
+async def existing_subrooms(hass,registry,anchor,listing,user, *, settings=False):
     """Use the existing local dashboard; never copy or execute its card actions."""
     from homeassistant.components.lovelace.const import LOVELACE_DATA
     dashboard_path='habitus-zonen'
@@ -313,12 +313,12 @@ async def existing_subrooms(hass,registry,anchor,listing,user):
     dashboard=data.dashboards.get(dashboard_path) if data else None
     a=registry.async_get(anchor)
     area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
-    if not dashboard or not area:return [],None,[]
+    if not dashboard or not area:return [],None,[],()
     labels=lr.async_get(hass)
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
-    if len(tags)!=1:return [],None,[]
+    if len(tags)!=1:return [],None,[],()
     config=await structured_dashboard(dashboard,user)
-    if config is None:return [],None,[]
+    if config is None:return [],None,[],()
     entities={row['entity'] for key in ('members','thermostats','vacuums','scenes') for row in listing.get(key,[])}
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
     path=next(iter(tags))
@@ -327,9 +327,10 @@ async def existing_subrooms(hass,registry,anchor,listing,user):
         scoped=dashboard_scene(hass,registry,user,anchor,view,entity)
         if scoped:scenes.append(scoped)
     entities.update(row['entity'] for row in scenes)
-    return [{'path':room['path'],'name':room['name'],
+    return ([{'path':room['path'],'name':room['name'],
              'entities':sorted(entities.intersection(room['references']))}
-            for room in subrooms(config,dashboard_path,path)],zone_summary_refs(config,path),scenes
+            for room in subrooms(config,dashboard_path,path)],zone_summary_refs(config,path),scenes,
+        existing_numeric_settings(config,path,user.id) if settings else ())
 
 
 def dashboard_scene(hass,registry,user,anchor,view,entity):
@@ -536,7 +537,8 @@ async def register(hass,source):
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         if anchor:
-            rooms,summary,scenes=await existing_subrooms(hass,registry,anchor,listing,user)
+            rooms,summary,scenes,settings=await existing_subrooms(
+                hass,registry,anchor,listing,user,settings=bool(msg.get('include_rule_parameters')))
             latest=await source._principal(connection)
             if (not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active()
                     or workspace_listing(hass,registry,latest,anchor)!=listing):
@@ -565,6 +567,28 @@ async def register(hass,source):
                     if not rule or rule.state!='on':continue
                     rows.append({'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name})
                 listing['rule_parameters']=rows
+                known={item['entity'] for item in rows}
+                dashboard=[]
+                a=registry.async_get(anchor)
+                foreign=set().union(*(row.labels for row in registry.entities.values()
+                    if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'}
+                for entity in settings:
+                    entry=registry.async_get(entity)
+                    state=hass.states.get(entity)
+                    if (entity in known or not a or not entry or entry.disabled or entry.hidden_by
+                            or bool(foreign & entry.labels) or not latest.permissions.check_entity(entity,POLICY_READ)
+                            or not state or state.attributes.get('assumed_state') or state.attributes.get('restored')):
+                        continue
+                    if entry.area_id and entry.area_id!=a.area_id:
+                        area=ar.async_get(hass).async_get_area(entry.area_id)
+                        if not area or not (area.labels & a.labels)-{'habitus_zone'} or foreign & area.labels:continue
+                    try:value=float(state.state)
+                    except (ValueError,TypeError,OverflowError):continue
+                    if not isfinite(value):continue
+                    unit=state.attributes.get('unit_of_measurement')
+                    dashboard.append({'entity':entity,'name':state.name,'value':value,
+                                      'unit':unit[:16] if isinstance(unit,str) else ''})
+                listing['dashboard_parameters']=dashboard
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -799,7 +823,7 @@ async def register(hass,source):
         registry=er.async_get(hass)
         if not user or not source._active() or not entity.startswith('scene.'):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
-        _,_,scenes=await existing_subrooms(hass,registry,anchor,{},user)
+        _,_,scenes,_=await existing_subrooms(hass,registry,anchor,{},user)
         confirmed=next((row for row in scenes if row['entity']==entity and row['view']==view
                         and row['revision']==msg['revision']),None)
         latest=await source._principal(connection)
@@ -1028,7 +1052,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v14.js'
+    url='/pilotsuite-single-action/zone-v15.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v3.js',str(Path(__file__).with_name('native_brain.js')),False),

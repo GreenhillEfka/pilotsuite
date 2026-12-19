@@ -9,6 +9,24 @@ spec.loader.exec_module(module)
 
 
 class SubroomTest(unittest.TestCase):
+    def test_numeric_settings_require_visible_owned_views_and_literal_cards(self):
+        def tile(name):return {'type':'tile','entity':f'input_number.{name}'}
+        views=[{'path':'zone','sections':[{'cards':[tile('main'),{
+                    'type':'custom:auto-entities','filter':{'entity':'input_number.dynamic'}},
+                    {'type':'markdown','content':'input_number.text'}]}]},
+               {'path':'settings','subview':True,'back_path':'/habitus-zonen/zone',
+                'visible':[{'user':'allowed'}],'cards':[{'type':'entities','entities':[
+                    'input_number.reference',{'entity':'input_number.limit'},
+                    {'entity':'input_number.external','type':'custom:some-row'}]}]},
+               {'path':'zone-config','cards':[tile('guessed_path')]},
+               {'path':'neighbor','subview':True,'back_path':'/habitus-zonen/another','cards':[tile('foreign')]}]
+        doc={'views':views}
+        self.assertEqual(module.existing_numeric_settings(doc,'zone','allowed'),
+                         ('input_number.limit','input_number.main','input_number.reference'))
+        self.assertEqual(module.existing_numeric_settings(doc,'zone','stranger'),('input_number.main',))
+        views.append({'path':'settings','subview':True,'back_path':'/habitus-zonen/zone'})
+        self.assertEqual(module.existing_numeric_settings(doc,'zone','allowed'),())
+
     def test_only_exact_existing_scene_buttons(self):
         def tap(action='scene.turn_on',**target):
             return {'tap_action':{'action':'perform-action','perform_action':action,'target':target}}

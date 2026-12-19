@@ -492,6 +492,16 @@ class PilotSuiteAction extends HTMLElement {
         };
       }
       if(!rules.size)mountHeading('p','Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.');
+      if(data.dashboard_parameters?.length){
+        const pane=document.createElement('details');this.shadowRoot.append(pane);
+        mountHeading('summary','Vorhandene Einstellungen aus dem Habitus-Dashboard',pane);
+        mountHeading('p','Diese Regler werden übernommen und lesend angezeigt. Die zugehörige Automation oder Schreibfreigabe ist noch nicht bestätigt.',pane);
+        const dl=document.createElement('dl');pane.append(dl);
+        for(const row of data.dashboard_parameters){
+          mountHeading('dt',row.name,dl);
+          mountHeading('dd',new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(row.value)+(row.unit?' '+row.unit:''),dl);
+        }
+      }
     }catch{if(seq===this.seq&&!this.offline)this.draw(title,'Die Zuordnungen dieser Zone sind nicht verfügbar.')('Andere Zone wählen',()=>this.showNativeRules());}
   }
   async showNativeBrain(){
