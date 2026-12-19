@@ -20,7 +20,33 @@ def field(obj, key):
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
-def project_trace(raw, binding, run_id):
+def resolved_step_targets(entries, can_read):
+    """Report only the explicit rendered destination, not a resulting device state."""
+    if len(entries)!=1 or field(entries[0],'error'):
+        return ()
+    result=field(entries[0],'result')
+    params=field(result,'params')
+    if not isinstance(params,Mapping) or field(result,'running_script') is not False:
+        return ()
+    domain=params.get('domain')
+    if domain not in ('light','switch','climate','fan','cover','media_player','vacuum','scene'):
+        return ()
+    target=params.get('target')
+    data=params.get('service_data')
+    if (not isinstance(target,Mapping) or set(target)!={'entity_id'} or not isinstance(data,Mapping)
+            or {'entity_id','area_id','device_id','floor_id','label_id','exclude'} & set(data)):
+        return ()
+    ids=target['entity_id']
+    if isinstance(ids,str):ids=[ids]
+    if not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=8:
+        return ()
+    pattern=re.compile(re.escape(domain)+r'\.[a-z0-9_]{1,128}')
+    if any(not isinstance(entity,str) or not pattern.fullmatch(entity) or not can_read(entity) for entity in ids):
+        return ()
+    return tuple(sorted(set(ids)))
+
+
+def project_trace(raw, binding, run_id, can_read=lambda _entity:False):
     if (not isinstance(raw, Mapping) or raw.get('domain') != 'automation'
             or raw.get('item_id') != binding.native_rule_id or raw.get('run_id') != run_id
             or raw.get('state') != 'stopped' or raw.get('not_triggered')
@@ -56,11 +82,12 @@ def project_trace(raw, binding, run_id):
     entries=steps.get(path)
     if not isinstance(entries,(list,tuple)) or not any(field(row,'path')==path for row in entries):
         return None
-    return {'status':'confirmed_run','input':sensor,'rule':binding.rule,'action_path':path,
+    targets=resolved_step_targets(entries,can_read)
+    return {**({'resolved_targets':list(targets)} if targets else {}),'status':'confirmed_run','input':sensor,'rule':binding.rule,'action_path':path,
             'action_dispatch':'unconfirmed','effect':'unconfirmed'}
 
 
-async def read_brain_run(*, resolve_scope, read_trace, run_id):
+async def read_brain_run(*, resolve_scope, read_trace, run_id, can_read=lambda _entity:False):
     """resolve_scope rechecks actor identity, admin parity, and read permission.
 
     Each call returns a current BrainBinding or None. read_trace is Core's async
@@ -78,7 +105,7 @@ async def read_brain_run(*, resolve_scope, read_trace, run_id):
     after = await resolve_scope()
     if before != after:
         return None
-    return project_trace(raw, before, run_id)
+    return project_trace(raw, before, run_id, can_read)
 
 
 def bind_native_scope(user, anchor, rule, native_rule_id, sensors, permitted_rules, *, read_policy='read'):

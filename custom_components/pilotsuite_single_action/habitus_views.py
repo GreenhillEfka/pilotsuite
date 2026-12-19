@@ -167,6 +167,56 @@ def existing_numeric_settings(config,anchor_path,actor):
     return tuple(sorted(out))
 
 
+ZONE_DASHBOARD_ACTIONS={
+    'start':('zone ein','script.habitus_zone_einschalten','zone'),
+    'lights_off':('alle lichter aus','script.habitus_alle_lichter_aus','scope'),
+    'restore_light':('vorheriges licht wiederherstellen','script.terrasse_lichtstimmung_beenden',None),
+}
+
+
+def dashboard_zone_actions(config,anchor_path,actor):
+    """Literal, known actions from native zone cards; never execute card content."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return {}
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return {}
+    index={}
+    for view in views:
+        if type(view) is not dict or type(path:=view.get('path')) is not str:continue
+        if path in index:return {}
+        index[path]=view
+    parent=index.get(anchor_path)
+    if not parent or not _zone_end_visible(parent,actor):return {}
+    back=f'/habitus-zonen/{anchor_path}'
+    allowed=[parent]+[v for v in index.values() if v is not parent and v.get('subview') is True and
+        v.get('back_path')==back and _zone_end_visible(v,actor)]
+    found={};invalid=set()
+    for view in allowed:
+        stack=[view];budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return {}
+            if type(node) is list:stack.extend(node);continue
+            if type(node) is not dict:continue
+            if (node.get('type')=='conditional' or 'visibility' in node or 'conditions' in node
+                    or node is not view and 'visible' in node):continue
+            names={' '.join(word.casefold().split()) for field in ('name','label','primary','content')
+                   if type(word:=node.get(field)) is str}
+            tap=node.get('tap_action')
+            if type(tap) is dict:
+                for kind,(caption,service,selector) in ZONE_DASHBOARD_ACTIONS.items():
+                    if caption not in names:continue
+                    if selector is None and anchor_path!='terrassenbereich':continue
+                    expected={selector:anchor_path} if selector else {}
+                    # A different literal room selector is not a request for the entire zone.
+                    if selector and type(tap.get('data')) is dict and tap['data'].get(selector)!=anchor_path:continue
+                    if (tap.get('action')!='perform-action' or tap.get('perform_action')!=service
+                            or tap.get('data',{})!=expected or set(tap)-{'action','perform_action','data','confirmation'}):
+                        invalid.add(kind);continue
+                    found[kind]=(service,expected)
+            stack.extend(node[field] for field in ('cards','sections','card','elements','chips') if field in node)
+    return {kind:action for kind,action in found.items() if kind not in invalid}
+
+
 def existing_zone_end(config,anchor_path,actor):
     """Use the exact zone view or its explicitly owned Lovelace subview.
 

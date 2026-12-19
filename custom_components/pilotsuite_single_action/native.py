@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, la
 from . import Binding, DOMAIN
 from .executor import Executor
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
+from .habitus_views import dashboard_zone_actions, existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
 from .switch_wrapper import wrapper_proof
 
@@ -511,6 +511,7 @@ async def register(hass,source):
     executor=Executor(source,peer.fence)
     reversals={}
     grant_plans={}
+    button_receipts={}
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
@@ -678,6 +679,11 @@ async def register(hass,source):
             return {key:binding for key,uid in result.items() if (binding:=bind_native_scope(
                 user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
 
+        def readable_target(actor,entity):
+            entry=registry.async_get(entity)
+            return bool(actor and entry and not entry.disabled and not entry.hidden_by and
+                        hass.states.get(entity) and actor.permissions.check_entity(entity,POLICY_READ))
+
         try:
             first=await bindings()
             if first is None:raise ValueError('scope')
@@ -704,11 +710,16 @@ async def register(hass,source):
                     return (await bindings() or {}).get(name)
                 async def trace(key,selected):
                     return await async_get_trace(hass,key,selected)
-                proof=await read_brain_run(resolve_scope=current_scope,read_trace=trace,run_id=run_id)
+                proof=await read_brain_run(resolve_scope=current_scope,read_trace=trace,run_id=run_id,
+                                          can_read=lambda entity:readable_target(owner,entity))
                 if proof:
                     proofs.append(dict(proof,started=started.isoformat()))
                 if len(proofs)==4:break
-            if await bindings()!=first:raise ValueError('scope changed')
+            latest=await source._principal(connection)
+            if await bindings()!=first or not latest or latest.id!=owner.id:raise ValueError('scope changed')
+            for proof in proofs:
+                if not all(readable_target(latest,entity) for entity in proof.get('resolved_targets',[])):
+                    proof.pop('resolved_targets',None)
         except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
             connection.send_error(msg['id'],'unavailable','No verified zone scope');return
         connection.send_result(msg['id'],{'runs':proofs})
@@ -879,6 +890,89 @@ async def register(hass,source):
             connection.send_result(msg['id'],{'name':confirmed['name']});return
         try:
             await hass.services.async_call('scene','turn_on',{'entity_id':entity},blocking=True,context=Context(user_id=latest.id))
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+        connection.send_result(msg['id'],{'status':'submitted'})
+
+    async def zone_buttons(connection,anchor):
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+        owner=await source._principal(connection)
+        reg=er.async_get(hass)
+        labels=lr.async_get(hass)
+        areas=ar.async_get(hass)
+
+        def zone_scope(user):
+            row=reg.async_get(anchor)
+            state=hass.states.get(anchor)
+            area=areas.async_get_area(row.area_id) if row and row.area_id else None
+            if (not user or not source._active() or not row or not state or not area or row.domain!='binary_sensor'
+                    or row.disabled or row.hidden_by or 'habitus_zone' not in row.labels
+                    or state.state not in ('on','off') or state.attributes.get('assumed_state') or state.attributes.get('restored')
+                    or state.attributes.get('device_class') not in ('presence','occupancy')
+                    or not user.permissions.check_entity(anchor,POLICY_READ)):return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            if len(tags)!=1 or any(entry.entity_id!=anchor and 'habitus_zone' in entry.labels
+                                  and tags & entry.labels for entry in reg.entities.values()):return None
+            return next(iter(tags)),row.id,area.id
+
+        scope=zone_scope(owner)
+        if not scope:return None
+        data=hass.data.get(LOVELACE_DATA)
+        dashboard=data.dashboards.get('habitus-zonen') if data else None
+        config=await structured_dashboard(dashboard,owner)
+        latest=await source._principal(connection)
+        if (not config or not latest or latest.id!=owner.id or latest.is_admin!=owner.is_admin
+                or zone_scope(latest)!=scope):return None
+        tag=scope[0]
+        actions={}
+        for kind,(entity,args) in dashboard_zone_actions(config,tag,latest.id).items():
+            entry=reg.async_get(entity)
+            state=hass.states.get(entity)
+            slug=entity.partition('.')[2]
+            if (not entry or entry.platform!='script' or entry.disabled or entry.hidden_by
+                    or not entry.unique_id or not state or state.state not in ('off','on')
+                    or state.attributes.get('restored') or state.attributes.get('assumed_state')
+                    or not hass.services.has_service('script',slug)
+                    or not all(latest.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+                continue
+            if kind=='restore_light':
+                location=areas.async_get_area(entry.area_id) if entry.area_id else None
+                if tag not in entry.labels and (not location or tag not in location.labels):continue
+            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id)
+        return actions
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_buttons',vol.Required('anchor'):str,
+                           vol.Optional('kind'):str,vol.Optional('proof'):str})
+    @ws.async_response
+    async def native_zone_buttons(_hass,connection,msg):
+        anchor=msg['anchor']
+        kind=msg.get('kind')
+        ticket=msg.get('proof')
+        previous=button_receipts.pop(ticket,None) if ticket else None
+        if ticket and (not previous or previous[0] is not connection or previous[1]!=anchor or previous[2]!=kind
+                       or previous[4]<monotonic()):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        found=await zone_buttons(connection,anchor)
+        if found is None:
+            connection.send_error(msg['id'],'unavailable','No verified dashboard action');return
+        if kind is None:
+            connection.send_result(msg['id'],{'actions':list(found)});return
+        item=found.get(kind)
+        if not item or (ticket and item!=previous[3]):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        if not ticket:
+            stamp=monotonic()
+            for old,record in tuple(button_receipts.items()):
+                if record[4]<stamp or record[0] is connection:button_receipts.pop(old,None)
+            if len(button_receipts)>=64:
+                connection.send_error(msg['id'],'unavailable','Retry preview later');return
+            nonce=token_urlsafe(24)
+            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10)
+            connection.send_result(msg['id'],{'proof':nonce});return
+        entity,args,_,_,_,actor=item
+        try:
+            await hass.services.async_call('script',entity.partition('.')[2],args,blocking=False,
+                                           context=Context(user_id=actor))
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
@@ -1095,12 +1189,12 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v17.js'
+    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v18.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
-        StaticPathConfig('/pilotsuite-single-action/brain-v5.js',str(Path(__file__).with_name('native_brain.js')),False),
-        StaticPathConfig('/pilotsuite-single-action/brain-scene-v4.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-v6.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-scene-v5.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
         sidebar_title='PilotSuite',sidebar_icon='mdi:home-automation',

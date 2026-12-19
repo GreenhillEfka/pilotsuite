@@ -93,6 +93,17 @@ async def main():
             config.update(recorder={'commit_interval':0}, history={})
         if browser_test:
             config['frontend']={}
+            fixture_dashboard={'views':[
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[]},
+                {'path':'fixture-config','title':'Fixture Settings','subview':True,
+                 'back_path':'/habitus-zonen/native_zone_00','cards':[
+                    {'type':'shortcut','label':'Zone ein','tap_action':{
+                        'action':'perform-action','perform_action':'script.habitus_zone_einschalten',
+                        'data':{'zone':'native_zone_00'}}},
+                    {'type':'shortcut','label':'Alle Lichter aus','tap_action':{
+                        'action':'perform-action','perform_action':'script.habitus_alle_lichter_aus',
+                        'data':{'scope':'native_zone_00'}}}]}
+            ]}
         if native_test:
             config[component]={'native_zones':True}
             config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
@@ -107,11 +118,18 @@ async def main():
                 'triggers':[{'trigger':'state','entity_id':'input_number.protocol_native_percentage','id':'target_changed'}],
                 'actions':[{'event':'pilot_protocol_percent_changed'}]})
         if browser_test:
+            config['script'].update({
+                'habitus_zone_einschalten':{'alias':'Fixture Start Zone','sequence':[
+                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'start','selector':'{{ zone }}'}}]},
+                'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
+                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'lights_off','selector':'{{ scope }}'}}]},
+            })
             config['scene']=[{'id':'pilot_native_scene_fixture','name':'Native Scene Fixture',
                               'entities':{'light.native_light_0':'off'}}]
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
-                'actions':[{'event':'pilot_native_brain_sentinel'}]})
+                'actions':[{'action':'light.turn_off',
+                    'target':{'entity_id':"{{ 'light.native_light_' ~ '0' }}"}}]})
             config['automation'].append({'id':'pilot_native_topology_fixture','alias':'Pilot Native Topology Fixture',
                 'triggers':[{'trigger':'time','at':'13:37:00'},{'trigger':'event','event_type':'pilot_topology_unfired'}],
                 'actions':[{'choose':[{'conditions':[{'condition':'state','entity_id':'binary_sensor.native_presence_0','state':'off'}],
@@ -228,6 +246,11 @@ async def main():
                         native_end={'anchor':anchor.entity_id,'script':end_script,'user':user.id}
             await hass.async_block_till_done()
             native_light_calls=[]
+            zone_button_calls=[]
+            @callback
+            def observe_zone_button(event):
+                zone_button_calls.append((event.data['kind'],event.data['selector']))
+            if browser_test:hass.bus.async_listen('pilot_fixture_zone_button',observe_zone_button)
             if browser_test:
                 from custom_components.pilotsuite_single_action.native import current
                 anchor, light=native[0]['anchor'],native[0]['light']
@@ -235,9 +258,29 @@ async def main():
                     assert dict(call.data)=={'entity_id':light},'Unexpected non-fixture command'
                     native_light_calls.append(call.context.id)
                     hass.states.async_set(light,'on',{'supported_features':0},context=call.context)
+                async def inert_light_off(call):
+                    assert dict(call.data) in ({'entity_id':light},{'entity_id':[light]}),'Unexpected non-fixture command'
+                    hass.states.async_set(light,'off',{'supported_features':0},context=call.context)
+                hass.services.async_remove('light','turn_off')
+                hass.services.async_register('light','turn_off',inert_light_off)
                 rule=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
                 zone=registry.async_get(anchor)
                 tag,=zone.labels-{'habitus_zone'}
+                from homeassistant.components.lovelace.const import LOVELACE_DATA
+                from custom_components.pilotsuite_single_action.habitus_views import dashboard_zone_actions
+                from homeassistant.components.lovelace.dashboard import LovelaceStorage
+                dash=LovelaceStorage(hass,{'url_path':'habitus-zonen','id':'pilot_fixture','mode':'storage'})
+                hass.data[LOVELACE_DATA].dashboards['habitus-zonen']=dash
+                await dash.async_save(fixture_dashboard)
+                doc=await dash.async_load(False)
+                choices=dashboard_zone_actions(doc,tag,user.id)
+                assert set(choices)=={'start','lights_off'},(tag,tuple(choices))
+                for entity,_ in choices.values():
+                    entry=registry.async_get(entity)
+                    assert entry and entry.platform=='script',(entity,entry)
+                    state=hass.states.get(entity)
+                    assert state and state.state=='off',(entity,state)
+
                 registry.async_update_entity(rule,labels={tag})
                 topology=registry.async_get_entity_id('automation','automation','pilot_native_topology_fixture')
                 registry.async_update_entity(topology,labels={tag})
@@ -265,6 +308,13 @@ async def main():
                         'device_class':'temperature','unit_of_measurement':'°C'})
                     await hass.async_block_till_done()
                     await get_instance(hass).async_block_till_done()
+                from homeassistant.components.trace.util import async_get_trace, async_list_traces
+                trace_key='automation.pilot_native_brain_fixture'
+                traced=await async_list_traces(hass,'automation',trace_key)
+                detail=await async_get_trace(hass,trace_key,traced[0]['run_id'])
+                _fields=detail.get('trace',{})
+                from custom_components.pilotsuite_single_action.brain_provenance import resolved_step_targets
+                assert resolved_step_targets(_fields[detail['last_step']],lambda entity:entity==light)==(light,)
                 # Replace only the isolated Core service; no real light entities are loaded.
                 hass.services.async_remove('light','turn_on')
                 hass.services.async_register('light','turn_on',inert_light_on)
@@ -315,6 +365,9 @@ async def main():
                     hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
                     await hass.async_block_till_done()
                     reply({'native_brain_trigger':True});continue
+                if browser_test and data=={'operation':'native_zone_button_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'buttons':zone_button_calls});continue
                 if browser_test and data=={'operation':'native_light_audit'}:
                     await hass.async_block_till_done()
                     dummy=hass.states.get(native[0]['light'])

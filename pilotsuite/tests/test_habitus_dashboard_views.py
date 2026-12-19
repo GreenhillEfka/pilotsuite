@@ -27,6 +27,24 @@ class SubroomTest(unittest.TestCase):
         views.append({'path':'settings','subview':True,'back_path':'/habitus-zonen/zone'})
         self.assertEqual(module.existing_numeric_settings(doc,'zone','allowed'),())
 
+    def test_zone_button_adoption_binds_exact_selector_and_owned_view(self):
+        def card(label,service,data=None):
+            return {'type':'shortcut','label':label,'tap_action':
+                    {'action':'perform-action','perform_action':service,**({'data':data} if data is not None else {})}}
+        start=card('Zone ein','script.habitus_zone_einschalten',{'zone':'terrassenbereich'})
+        off=card('Alle Lichter aus','script.habitus_alle_lichter_aus',{'scope':'terrassenbereich'})
+        restore=card('Vorheriges Licht wiederherstellen','script.terrasse_lichtstimmung_beenden')
+        views=[{'path':'terrassenbereich','cards':[start]},
+               {'path':'terrasse-config','subview':True,'back_path':'/habitus-zonen/terrassenbereich','cards':[off,restore]},
+               {'path':'unowned','cards':[card('Alle Lichter aus','script.fremd',{'scope':'terrassenbereich'})]}]
+        doc={'views':views}
+        self.assertEqual(set(module.dashboard_zone_actions(doc,'terrassenbereich','user')),{'start','lights_off','restore_light'})
+        off['tap_action']['data']={'scope':'badbereich'}
+        self.assertEqual(set(module.dashboard_zone_actions(doc,'terrassenbereich','user')),{'start','restore_light'})
+        start['tap_action']['data']['unexpected']='other'
+        self.assertEqual(set(module.dashboard_zone_actions(doc,'terrassenbereich','user')),{'restore_light'})
+        self.assertEqual(module.dashboard_zone_actions(doc,'badbereich','user'),{})
+
     def test_only_exact_existing_scene_buttons(self):
         def tap(action='scene.turn_on',**target):
             return {'tap_action':{'action':'perform-action','perform_action':action,'target':target}}

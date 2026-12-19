@@ -31,6 +31,18 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await read_brain_run(resolve_scope=scope,read_trace=read,run_id='a'*32))
         self.assertEqual(len(calls),1)
 
+    def test_rendered_target_is_neither_dispatch_nor_effect(self):
+        step={'result':{'running_script':False,'params':{'domain':'light','service':'turn_on',
+              'target':{'entity_id':'light.allowed'},'service_data':{}}}}
+        extract=module['resolved_step_targets']
+        self.assertEqual(extract([step],lambda x:x=='light.allowed'),('light.allowed',))
+        self.assertEqual(extract([step],lambda x:False),())
+        step['result']['params']['service_data']['area_id']='other'
+        self.assertEqual(extract([step],lambda x:True),())
+        del step['result']['params']['service_data']['area_id']
+        step['error']='action failed'
+        self.assertEqual(extract([step],lambda x:True),())
+
     def test_action_step_is_run_not_dispatch(self):
         binding=BrainBinding('binary_sensor.zone','automation.rule','rule_id',frozenset({'sensor.ok'}))
         run='a'*32

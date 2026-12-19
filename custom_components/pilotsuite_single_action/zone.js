@@ -82,6 +82,10 @@ class PilotSuiteAction extends HTMLElement {
       const button=this.draw(room?.name||data.zone,(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
         'Messwerte und Geräte dieser Zone.')+notice);
       button('Alle Zonen',()=>{this.anchor=null;this.room=null;this.showWorkspace()});
+      if(!room){
+        button('Diese Zone im Brain',()=>this.showNativeBrain(anchor));
+        button('Automationen und Szenen dieser Zone',()=>this.showNativeRules(anchor));
+      }
       if(room)button('Zur ganzen Zone',()=>{this.room=null;this.showWorkspace()});
       else for(const child of data.subrooms??[])button(child.name,()=>{this.room=child.path;this.showWorkspace()});
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
@@ -132,7 +136,7 @@ class PilotSuiteAction extends HTMLElement {
       }
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
-      if(!room){this.shadowRoot.append(endSlot);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
+      if(!room){this.shadowRoot.append(endSlot);this.mountZoneDashboardButtons(anchor,endSlot,seq);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
       const controlRow=(parent,row,caption)=>{
         const details=document.createElement('details'),summary=document.createElement('summary');
         summary.textContent=caption;details.append(summary);parent.append(details);
@@ -342,6 +346,43 @@ class PilotSuiteAction extends HTMLElement {
       }catch{if(current()){status.textContent='Keine vollständige Prüfung möglich. Bitte Auswahl und Verbindung prüfen.';review.disabled=false;}}
     });
   }
+  async mountZoneDashboardButtons(anchor,slot,seq){
+    const labels={start:'Zone ein',lights_off:'Alle Lichter aus',restore_light:'Vorheriges Licht wiederherstellen'};
+    const active=()=>seq===this.seq&&slot.isConnected&&!this.offline;
+    try{
+      const data=await this.call('zone_buttons',{anchor});
+      if(!active())return;
+      for(const kind of data.actions??[]){
+        if(!Object.hasOwn(labels,kind))continue;
+        const row=document.createElement('section'),button=document.createElement('button'),text=document.createElement('p');
+        row.append(button,text);slot.prepend(row);
+        button.type='button';button.textContent=labels[kind];text.setAttribute('role','status');
+        button.onclick=async()=>{
+          if(!active()||button.disabled)return;
+          button.disabled=true;
+          try{
+            const preview=await this.call('zone_buttons',{anchor,kind});
+            if(!active())return;
+            const confirm=document.createElement('button'),stop=document.createElement('button');
+            confirm.type=stop.type='button';confirm.textContent=labels[kind]+' bestätigen';stop.textContent='Abbrechen';
+            text.textContent='Vorhandene Aktion aus dem Habitus-Dashboard. Gültig für 10 Sekunden.';
+            const close=()=>{confirm.remove();stop.remove();};
+            stop.onclick=()=>{close();button.disabled=false;text.textContent='Nicht ausgeführt.';};
+            confirm.onclick=async()=>{
+              if(!active()||!confirm.isConnected)return;
+              close();text.textContent='Auftrag wird übergeben …';
+              try{
+                const reply=await this.call('zone_buttons',{anchor,kind,proof:preview.proof});
+                if(active())text.textContent=reply.status==='submitted'?'Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.':'Status unklar. Kein erneuter Aufruf.';
+              }catch{if(active())text.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.';}
+            };
+            row.append(confirm,stop);
+            setTimeout(()=>{if(active()&&confirm.isConnected){close();button.disabled=false;text.textContent='Vorschau abgelaufen.';}},10000);
+          }catch{if(active()){button.disabled=false;text.textContent='Zuordnung oder Freigabe nicht bestätigt.';}}
+        };
+      }
+    }catch{/* No ambiguous or unauthorized dashboard actions are mounted. */}
+  }
   async zoneEndStatus(anchor,slot,seq){
     try{
       const data=await this.call('end_status',{anchor});
@@ -504,23 +545,16 @@ class PilotSuiteAction extends HTMLElement {
       }
     }catch{if(seq===this.seq&&!this.offline)this.draw(title,'Die Zuordnungen dieser Zone sind nicht verfügbar.')('Andere Zone wählen',()=>this.showNativeRules());}
   }
-  async showNativeBrain(){
+  async showNativeBrain(preselect=null){
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v5.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v6.js')]);
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Gesamtübersicht, Zonen und Regelzweige in derselben Karte.');
       const host=document.createElement('div');this.shadowRoot.append(host);
       let drillRequest=0, followZone=null;
-      const brain=ui.mountNativeBrain(host,data.zones,{
-        onSelect:anchor=>{
-          if(this.seq!==seq||this.offline)return;
-          this.anchor=anchor;this.room=null;this.openView('zones');
-        },
-        memberName:entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity,
-        onSensorDetail:(anchor,row,host)=>{host.hidden=false;this.showBrainSensorDetail(anchor,row,host,ui,seq);},
-        onDrill:async anchor=>{
+      const drill=async anchor=>{
           const request=++drillRequest;
           const current=()=>request===drillRequest&&seq===this.seq&&host.isConnected&&!this.offline;
           if(!current())return;
@@ -534,7 +568,15 @@ class PilotSuiteAction extends HTMLElement {
             brain.updateSensors(this.ha.states);
             followZone?.(anchor);
           }catch{if(current())brain.showZone(anchor,[],[]);}
+      };
+      const brain=ui.mountNativeBrain(host,data.zones,{
+        onSelect:anchor=>{
+          if(this.seq!==seq||this.offline)return;
+          this.anchor=anchor;this.room=null;this.openView('zones');
         },
+        memberName:entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity.split('.').at(-1).replaceAll('_',' '),
+        onSensorDetail:(anchor,row,host)=>{host.hidden=false;this.showBrainSensorDetail(anchor,row,host,ui,seq);},
+        onDrill:anchor=>drill(anchor),
       });
       let timer=null, capture=0;
       const cancel=()=>{capture++;clearTimeout(timer);timer=null;};
@@ -575,6 +617,10 @@ class PilotSuiteAction extends HTMLElement {
                 /^(binary_sensor|sensor)\.[a-z0-9_]+$/.test(row.input)&&/^automation\.[a-z0-9_]+$/.test(row.rule)&&
                 /^action\/\d+(?:\/[a-z_0-9]+)*$/.test(row.action_path)&&Number.isFinite(Date.parse(row.started))&&
                 row.action_dispatch==='unconfirmed'&&row.effect==='unconfirmed').slice(0,4);
+              for(const row of runs){
+                row.resolved_targets=(Array.isArray(row.resolved_targets)?row.resolved_targets:[])
+                  .filter(entity=>typeof entity==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(entity)).slice(0,8);
+              }
               const newest=runs[0], newestKey=newest?runIdentity(newest):null;
               if(!newest){
                 result.textContent='Keine bestätigte Regelspur in den letzten 15 Minuten.';
@@ -593,7 +639,9 @@ class PilotSuiteAction extends HTMLElement {
                 const p=document.createElement('p');
                 const input=this.ha.states?.[row.input]?.attributes?.friendly_name||row.input;
                 const rule=this.ha.states?.[row.rule]?.attributes?.friendly_name||row.rule;
-                p.textContent=input+' → '+rule+' · Gerätebefehl und Wirkung nicht belegt.';
+                const targets=row.resolved_targets.map(entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity);
+                p.textContent=input+' → '+rule+(targets.length?' · Ziel aus Regelspur: '+targets.join(', '):'')+
+                  ' · Gerätebefehl und Wirkung nicht belegt.';
                 result.append(p);
               }
             }catch{
@@ -618,6 +666,7 @@ class PilotSuiteAction extends HTMLElement {
       }
       this.mountBrainSensorHistory(data.zones,ui,seq);
       this.zoneMenuRows=data.zones;
+      if(preselect&&data.zones.some(row=>row.anchor===preselect))drill(preselect);
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
   }
   async showBrainSensorDetail(anchor,row,host,ui,seq){
@@ -721,7 +770,10 @@ class PilotSuiteAction extends HTMLElement {
       const button=this.draw('Styx · Zonenauskunft',result.answer);
       this.shadowRoot.querySelector('p').dataset.verdict=result.code;
       for(const row of result.choices)button(row.name,()=>this.inquire(question,row.selection));
-      if(this.nativeView==='styx')button('Neue Frage',()=>this.showNativeStyx());
+      if(this.nativeView==='styx'){
+        button('Neue Frage',()=>this.showNativeStyx());
+        if(this.anchor)button('Einstellungen der zuletzt geöffneten Zone',()=>this.showNativeSettings(this.anchor));
+      }
       else button('Noch einmal prüfen',()=>this.inquire(question));
     }catch{if(this.seq===seq)this.draw('Styx','Keine bestätigte Auskunft. Bitte HA-Anmeldung und Verbindung prüfen.')}
   }

@@ -88,6 +88,9 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const pairs=page.locator('.brain-drawing .brain-verified-edge');
     await pairs.first().waitFor({state:'attached'});
     assert.equal(await pairs.count(),2,'native proof highlights input and the actual step');
+    await page.getByText(/Ziel · native light 0 · Ziel aus Regelspur/i).waitFor();
+    assert.equal(await page.locator('.brain-drawing .brain-resolved-target').count(),1);
+
     await page.getByRole('button',{name:'Herauszoomen',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     const findTime=page.getByRole('button',{name:'Weitere Automationen',exact:true});
@@ -160,13 +163,34 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       child.stdin.write('{"operation":"native_light_audit"}\n');
     });
     assert.deepEqual(audit,{native_light_calls:1,matching_readback:true});
+    await page.getByRole('button',{name:'Diese Zone im Brain',exact:true}).tap();
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByRole('button',{name:'Zone bedienen',exact:true}).tap();
+    await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    for(const caption of ['Zone ein','Alle Lichter aus']){
+      await page.getByRole('button',{name:caption,exact:true}).tap();
+      await page.getByRole('button',{name:caption+' bestätigen',exact:true}).tap();
+      await page.getByText('Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).last().waitFor();
+    }
+    const zoneAudit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Missing Core zone-button audit')),5000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if(payload.buttons){clearTimeout(timer);resolve(payload.buttons);}
+      });
+      child.stdin.write('{"operation":"native_zone_button_audit"}\n');
+    });
+    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00']]);
+
     await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
     await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();
     await page.getByRole('heading',{name:/native light 1$/i}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Alle Lichter aus',exact:true}).count(),0);
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

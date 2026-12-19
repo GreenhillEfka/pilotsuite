@@ -353,7 +353,9 @@ class BrainScene {
         if(!left||!right)continue;
         const line=svgObject('path');
         const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
-        line.setAttribute('class',verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):'brain-configured-edge');
+        const resolved=proof?.resolved?.some(pair=>pair[0]===a&&pair[1]===b);
+        line.setAttribute('class',verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
+          resolved?'brain-resolved-target':'brain-configured-edge');
         line.setAttribute('d',brainTraceDirection(left,right));
         this.graphEdges.append(line);
       }
