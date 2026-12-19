@@ -112,6 +112,11 @@ async def main():
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
                 'actions':[{'event':'pilot_native_brain_sentinel'}]})
+            config['automation'].append({'id':'pilot_native_topology_fixture','alias':'Pilot Native Topology Fixture',
+                'triggers':[{'trigger':'time','at':'13:37:00'},{'trigger':'event','event_type':'pilot_topology_unfired'}],
+                'actions':[{'choose':[{'conditions':[{'condition':'state','entity_id':'binary_sensor.native_presence_0','state':'off'}],
+                    'sequence':[{'action':'light.turn_off','target':{'entity_id':'light.native_light_1'}}]}],
+                    'default':[{'action':'scene.turn_on','target':{'entity_id':'scene.native_scene_fixture'}}]}]})
             # Exercise the larger-zone path with loaded but inactive fixture automations.
             for index in range(35):
                 config['automation'].append({'id':f'pilot_native_brain_unfired_{index}',
@@ -234,6 +239,8 @@ async def main():
                 zone=registry.async_get(anchor)
                 tag,=zone.labels-{'habitus_zone'}
                 registry.async_update_entity(rule,labels={tag})
+                topology=registry.async_get_entity_id('automation','automation','pilot_native_topology_fixture')
+                registry.async_update_entity(topology,labels={tag})
                 for index in range(35):
                     extra=registry.async_get_entity_id('automation','automation',f'pilot_native_brain_unfired_{index}')
                     registry.async_update_entity(extra,labels={tag})

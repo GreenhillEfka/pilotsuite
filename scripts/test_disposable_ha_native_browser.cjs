@@ -60,6 +60,18 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await route.count(),0,'switching zones must immediately clear visual evidence');
     await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
     await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
+    await page.getByText('Konfigurierte Automationen',{exact:true}).tap();
+    const topology=page.getByLabel('Automation anzeigen');
+    await topology.selectOption({label:'Pilot Native Topology Fixture'});
+    await page.getByText('Uhrzeit',{exact:true}).waitFor();
+    await page.getByText('Ereignis',{exact:true}).waitFor();
+    await page.getByText('Gestrichelt: konfiguriert, keine Ausführung bestätigt.',{exact:true}).waitFor();
+    const connections=page.locator('.brain-drawing .brain-configured-edge');
+    assert.equal(await connections.count(),4);
+    assert.equal(await page.locator('.brain-verified-live').count(),0);
+    await page.getByLabel('Zone für Automationskarte').selectOption({value:data.native[1].anchor});
+    assert.equal(await connections.count(),0);
+    await page.getByText('Keine eindeutig zugeordnete Automation.',{exact:true}).waitFor();
     await page.getByText('Sensorwerte und Verlauf',{exact:true}).tap();
     const temp=page.getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true});
     await temp.tap();
@@ -123,7 +135,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, native scene request, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, separate configured topology, native scene request, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

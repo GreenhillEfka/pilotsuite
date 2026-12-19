@@ -186,6 +186,24 @@ class BrainScene {
     }
   }
 
+  setConfiguredRoute(anchor, sources=0, targets=0) {
+    this.configuredRoute?.group.remove();
+    this.configuredRoute=null;
+    if(anchor){
+      const group=svgObject('g');group.setAttribute('class','brain-configured-route');
+      const attach=(length,kind)=>Array.from({length:Math.min(length,4)},()=>{
+        const other=this.sphere([0,0,0],.073,'brain-configured-'+kind);
+        const edge=svgObject('path');edge.setAttribute('class','brain-configured-edge');
+        group.append(edge,other.element);
+        return {other,edge};
+      });
+      const rule=this.sphere([0,0,0],.1,'brain-configured-rule');
+      this.configuredRoute={anchor,group,rule,inbound:attach(sources,'input'),outbound:attach(targets,'output')};
+      group.append(rule.element);
+    }
+    this.draw();
+  }
+
   setVerifiedRoute(anchor, live = false) {
     this.verifiedRoute?.group.remove();
     this.verifiedRoute = null;
@@ -304,6 +322,27 @@ class BrainScene {
     } else {
       this.edge.remove();
       if (!this.replayVisible) for (const item of this.objects) item.element.remove();
+    }
+    const layout=this.configuredRoute;
+    if(layout&&this.scope?.spatialOverview){
+      const center=spheres.find(node=>node.button?.dataset.brainKey===layout.anchor);
+      if(center){
+        const [x,y,z]=center.world, sign=z>0?-1:1;
+        const place=(node, world)=>{
+          const at=project(world), r=at.scale*node.radius;
+          node.element.setAttribute('transform',`translate(${at.x} ${at.y})`);
+          node.circle.setAttribute('r',r);
+          return {...at,r};
+        };
+        const rule=place(layout.rule,[x,y+.32,z+sign*.25]);
+        for(const [side,edges] of [[-1,layout.inbound],[1,layout.outbound]]){
+          edges.forEach(({other,edge},index)=>{
+            const point=place(other,[x+side*.48,y+.32+(index-(edges.length-1)/2)*.24,z+sign*(.48+index*.17)]);
+            edge.setAttribute('d',side===-1?brainTraceDirection(point,rule):brainTraceDirection(rule,point));
+          });
+        }
+        this.svg.append(layout.group);
+      }else layout.group.remove();
     }
     const route=this.verifiedRoute;
     if (route && this.scope?.spatialOverview) {

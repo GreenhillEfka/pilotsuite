@@ -508,7 +508,7 @@ class PilotSuiteAction extends HTMLElement {
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v3.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v4.js')]);
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Eine Zone auswählen, um ihre Geräte zu öffnen.');
       const host=document.createElement('div');this.shadowRoot.append(host);
@@ -590,9 +590,69 @@ class PilotSuiteAction extends HTMLElement {
         live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);
         label.append(select);region.append(title,label,live,read,result);this.shadowRoot.append(region);
       }
+      if(this.ha.user?.is_admin)this.mountBrainTopology(data.zones,brain,seq);
       this.mountBrainSensorHistory(data.zones,ui,seq);
       this.zoneMenuRows=data.zones;
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
+  }
+  mountBrainTopology(zones,brain,seq){
+    if(!zones.length)return;
+    const detail=document.createElement('details'),title=document.createElement('summary');
+    const label=document.createElement('label'),zone=document.createElement('select');
+    const picker=document.createElement('label'),rules=document.createElement('select'),note=document.createElement('div');
+    title.textContent='Konfigurierte Automationen';
+    label.textContent='Zone für Automationskarte ';label.append(zone);
+    picker.textContent='Automation anzeigen ';picker.append(rules);
+    detail.append(title,label,picker,note);this.shadowRoot.append(detail);
+    for(const row of zones)zone.add(new Option(row.name,row.anchor));
+    if(zones.some(row=>row.anchor===this.anchor))zone.value=this.anchor;
+    const kinds={state:'Zustand',numeric_state:'Grenzwert',time:'Uhrzeit',time_pattern:'Zeitintervall',
+      sun:'Sonnenstand',event:'Ereignis',device:'Geräteauslöser',template:'Vorlage',webhook:'Webhook',
+      calendar:'Kalender',tag:'Tag',zone:'Zone',homeassistant:'Home Assistant'};
+    let generation=0, inventory=[];
+    const render=()=>{
+      const record=inventory.find(item=>item.entity===rules.value);
+      note.replaceChildren();brain.clearTopology();
+      if(!record)return;
+      const describe=(heading,items)=>{
+        const strong=document.createElement('strong');strong.textContent=heading;
+        const list=document.createElement('ul');
+        for(const caption of items){const li=document.createElement('li');li.textContent=caption;list.append(li);}
+        if(!items.length){const li=document.createElement('li');li.textContent='Keine konkrete Verbindung belegt.';list.append(li);}
+        note.append(strong,list);
+      };
+      const label=entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity;
+      const intro=document.createElement('p');
+      intro.textContent=(record.state==='off'?'Deaktiviert. ':'')+'Gestrichelt: konfiguriert, keine Ausführung bestätigt.';
+      note.append(intro);
+      describe('Auslöser',(record.sources??[]).map(row=>(kinds[row.kind]||'Anderer Auslöser')+(row.entity?' · '+label(row.entity):'')));
+      describe('Direkte konfigurierte Ziele',(record.targets??[]).map(label));
+      const extra=document.createElement('p');
+      if(record.incomplete||record.sources?.length>4||record.targets?.length>4){
+        extra.textContent=record.incomplete?'Dynamische oder nicht lesbare Verbindungen werden nicht geraten.':'Die Karte zeigt bis zu vier Verbindungen je Richtung; die Liste zeigt alle direkten Einträge.';
+        note.append(extra);
+      }
+      brain.showTopology(zone.value,record.sources?.length||0,record.targets?.length||0);
+    };
+    const load=async()=>{
+      const id=++generation,anchor=zone.value;
+      inventory=[];rules.replaceChildren();rules.disabled=true;
+      brain.clearTopology();note.textContent='Automationen werden gelesen …';
+      const valid=()=>id===generation&&seq===this.seq&&detail.open&&detail.isConnected&&!this.offline;
+      try{
+        const data=await this.call('brain_topology',{anchor});
+        if(!valid())return;
+        inventory=data.rules??[];
+        if(!inventory.length){note.textContent='Keine eindeutig zugeordnete Automation.';return;}
+        rules.add(new Option('Automation auswählen',''));
+        for(const row of inventory)rules.add(new Option(row.name,row.entity));
+        rules.disabled=false;note.textContent=inventory.length+' konfigurierte Automationen gefunden.';
+      }catch{if(valid())note.textContent='Die Automationskarte für diese Zone ist nicht verfügbar.';}
+    };
+    rules.onchange=render;zone.onchange=load;detail.ontoggle=()=>{
+      if(detail.open)load();
+      else{generation++;inventory=[];rules.replaceChildren();note.replaceChildren();brain.clearTopology();}
+    };
   }
   mountBrainSensorHistory(zones,ui,seq){
     if(!zones.length)return;

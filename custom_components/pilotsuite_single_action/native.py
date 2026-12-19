@@ -592,6 +592,50 @@ async def register(hass,source):
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/brain_topology',vol.Required('anchor'):str})
+    @ws.async_response
+    async def brain_topology(_hass,connection,msg):
+        from .brain_topology import configured_topology
+        from .parameters import native_component
+        user=await self_admin(connection)
+        reg=er.async_get(hass)
+        anchor=msg['anchor']
+        row=reg.async_get(anchor)
+        presence=hass.states.get(anchor)
+        area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
+        if (not user or not row or not area or not presence or row.domain!='binary_sensor'
+                or row.disabled or row.hidden_by or 'habitus_zone' not in row.labels
+                or presence.attributes.get('device_class') not in ('presence','occupancy')
+                or not user.permissions.check_entity(anchor,POLICY_READ)):
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+        labels=lr.async_get(hass)
+        tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+        foreign=set().union(*(entry.labels for entry in reg.entities.values()
+                               if entry.entity_id!=anchor and 'habitus_zone' in entry.labels))-{'habitus_zone'}
+        component=native_component(hass,'automation')
+        if len(tags)!=1 or tags & foreign or not component:
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+
+        def readable(entity):
+            entry=reg.async_get(entity)
+            return bool(entry and not entry.disabled and not entry.hidden_by and
+                        hass.states.get(entity) and user.permissions.check_entity(entity,POLICY_READ))
+
+        out=[]
+        for entry in reg.entities.values():
+            if (entry.domain!='automation' or entry.platform!='automation' or not tags<=entry.labels
+                    or foreign & entry.labels or not readable(entry.entity_id)):continue
+            state=hass.states.get(entry.entity_id)
+            runtime=component.get_entity(entry.entity_id)
+            if not runtime or not entry.unique_id or state.attributes.get('id')!=entry.unique_id:continue
+            model=configured_topology(getattr(runtime,'raw_config',None),readable)
+            out.append({'entity':entry.entity_id,'name':state.name,'state':state.state,
+                        **(model if model is not None else {'sources':[],'targets':[],'incomplete':True})})
+            if len(out)>64:
+                connection.send_error(msg['id'],'unavailable','Zone exceeds topology review bound');return
+        connection.send_result(msg['id'],{'rules':sorted(out,key=lambda item:(item['name'].casefold(),item['entity']))})
+
+    @ws.require_admin
     @ws.websocket_command({'type':DOMAIN+'/brain_runs',vol.Required('anchor'):str})
     @ws.async_response
     async def brain_runs(_hass,connection,msg):
@@ -1051,12 +1095,12 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v15.js'
+    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v16.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
-        StaticPathConfig('/pilotsuite-single-action/brain-v3.js',str(Path(__file__).with_name('native_brain.js')),False),
-        StaticPathConfig('/pilotsuite-single-action/brain-scene-v2.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-v4.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-scene-v3.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
         sidebar_title='PilotSuite',sidebar_icon='mdi:home-automation',

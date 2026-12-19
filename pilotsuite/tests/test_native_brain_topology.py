@@ -1,0 +1,30 @@
+from pathlib import Path
+from runpy import run_path
+import unittest
+
+project=run_path(str(Path(__file__).resolve().parents[2] /
+                     'custom_components/pilotsuite_single_action/brain_topology.py'))['configured_topology']
+
+
+class NativeTopology(unittest.TestCase):
+    def test_literal_temporal_and_nested_targets_but_not_dynamic_or_private(self):
+        config={'triggers':[{'trigger':'state','entity_id':['sensor.visible','sensor.private']},
+                            {'trigger':'time','at':'01:23:45'},
+                            {'trigger':'event','event_type':'private_event'},
+                            {'trigger':'numeric_state','entity_id':'{{ not_a_target }}'}],
+                'actions':[{'choose':[{'conditions':[],'sequence':[{'action':'light.turn_on',
+                    'target':{'entity_id':['light.in_zone','light.other_zone']},'data':{'secret':'never'}}]}],
+                    'default':[{'action':'switch.turn_on','target':{'area_id':'entire_house'}}]},
+                    {'action':'{{ template }}','target':{'entity_id':'light.fake'}},
+                    {'service':'scene.turn_on','target':{'entity_id':'scene.recipe'}}]}
+        data=project(config,lambda entity:entity!='sensor.private')
+        self.assertEqual(data,{'sources':[{'kind':'event'},{'kind':'state','entity':'sensor.visible'},{'kind':'time'}],
+            'targets':['light.in_zone','light.other_zone','scene.recipe'],'incomplete':True})
+        self.assertNotIn('private_event',str(data))
+        self.assertNotIn('01:23:45',str(data))
+
+    def test_bounded_and_no_hidden_nested_expansion(self):
+        self.assertIsNone(project({'trigger':[],'action':[{}]*513},lambda _:True))
+        self.assertEqual(project({'trigger':[],'action':[{'action':'light.turn_on','data':{
+            'entity_id':'light.not_a_declared_target'}}]},lambda _:True),
+            {'sources':[],'targets':[],'incomplete':True})
