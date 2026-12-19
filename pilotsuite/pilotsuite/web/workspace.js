@@ -41,29 +41,79 @@
  function randomUrl(n){
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
  }
+ const popupStatePrefix='pilot-'; // Only the authorization code crosses the same-origin window boundary.
+ let nativeAuthWindow=null;
+ async function exchangeNativeAuth(code,verifier){
+  const reply=await fetch('/auth/token',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
+   body:new URLSearchParams({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier})});
+  if(!reply.ok)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
+  const token=await reply.json();
+  if(typeof token.access_token!=='string'||!Number.isFinite(token.expires_in)||token.expires_in<=0)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+  return await nativeSocket(token.access_token);
+ }
+ function popupAuthorization(popup,state,authorize){
+  return new Promise((resolve,reject)=>{
+   let poll,timer;
+   const finish=(error,code)=>{
+    window.removeEventListener('message',onMessage);clearInterval(poll);clearTimeout(timer);
+    try{if(!popup.closed)popup.close();}catch{}
+    if(error)reject(error);else resolve(code);
+   };
+   const onMessage=event=>{
+    if(event.source!==popup||event.origin!==location.origin||event.data?.type!=='pilotsuite-auth-code'||event.data.state!==state)return;
+    const code=event.data.code;
+    if(typeof code!=='string'||!code||code.length>4096)finish(Error('Home-Assistant-Anmeldung nicht bestätigt.'));
+    else finish(null,code);
+   };
+   window.addEventListener('message',onMessage);
+   poll=setInterval(()=>{if(popup.closed)finish(Error('Anmeldefenster geschlossen. Bitte neu verbinden.'));},500);
+   timer=setTimeout(()=>finish(Error('Anmeldung abgelaufen. Bitte neu verbinden.')),600000);
+   try{popup.location.assign(authorize.href);}catch{finish(Error('Home-Assistant-Anmeldefenster nicht erreichbar.'));}
+  });
+ }
  async function startNativeAuth(){
   if(!ingressNative||!crypto.subtle)throw Error('Für die sichere Home-Assistant-Anmeldung ist HTTPS erforderlich.');
-  const state=randomUrl(24),verifier=randomUrl(32);
-  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
-  const challenge=btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
-  sessionStorage.setItem(nativeAuthKey,JSON.stringify({state,verifier,returnTo:view,base:nativeBase,expiry:Date.now()+600000}));
-  location.assign('/auth/authorize?'+new URLSearchParams({response_type:'code',client_id:oauthClient,redirect_uri:nativeBase,state,code_challenge:challenge,code_challenge_method:'S256'}));
+  if(nativeAuthWindow&&!nativeAuthWindow.closed){nativeAuthWindow.focus();return;}
+  const embedded=window.top!==window;
+  // Home Assistant's authorize screen needs the query string of a top-level window.
+  // Reserve a fresh window in the click event, before the asynchronous SHA-256 step.
+  const popup=embedded?window.open('about:blank','_blank','popup'):null;
+  if(embedded&&!popup)throw Error('Bitte erlaube das Anmeldefenster für Home Assistant und versuche es erneut.');
+  if(popup)nativeAuthWindow=popup;
+  try{
+   const state=(popup?popupStatePrefix:'')+randomUrl(24),verifier=randomUrl(32);
+   const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
+   const challenge=btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
+   const url=new URL('/auth/authorize',location.origin);
+   url.search=new URLSearchParams({response_type:'code',client_id:oauthClient,redirect_uri:nativeBase,state,code_challenge:challenge,code_challenge_method:'S256'});
+   if(!popup){
+    sessionStorage.setItem(nativeAuthKey,JSON.stringify({state,verifier,returnTo:view,base:nativeBase,expiry:Date.now()+600000}));
+    location.assign(url.href);
+    return;
+   }
+   const code=await popupAuthorization(popup,state,url);
+   nativeFacade=await exchangeNativeAuth(code,verifier);nativeAuthError=null;updateConnectionSettings();
+   if(Object.hasOwn(nativeRoutes,view))await openNativeView(view);
+  }finally{if(popup){nativeAuthWindow=null;if(!popup.closed)popup.close();}}
  }
  async function resumeNativeAuth(){
   if(!ingressNative)return null;
   const query=new URLSearchParams(location.search);
   if(!query.has('code')&&!query.has('error'))return null;
+  const state=query.get('state'),code=query.get('code');
+  if(state?.startsWith(popupStatePrefix)){
+   history.replaceState(null,'',location.pathname);
+   if(window.top!==window||!window.opener)throw Error('Bitte starte die Anmeldung aus der PilotSuite.');
+   // Only the originating app accepts this one-use code; both origin and window are checked there.
+   window.opener.postMessage({type:'pilotsuite-auth-code',state,code},location.origin);
+   return null;
+  }
   let draft;
   try{draft=JSON.parse(sessionStorage.getItem(nativeAuthKey)||'null');}
   finally{sessionStorage.removeItem(nativeAuthKey);}
   history.replaceState(null,'',location.pathname+(draft?.base===nativeBase&&Object.hasOwn(nativeRoutes,draft.returnTo)?'#ps-'+draft.returnTo:''));
-  if(!draft||draft.base!==nativeBase||draft.expiry<Date.now()||query.get('state')!==draft.state||!query.has('code'))throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
-  const reply=await fetch('/auth/token',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-   body:new URLSearchParams({grant_type:'authorization_code',code:query.get('code'),client_id:oauthClient,code_verifier:draft.verifier})});
-  if(!reply.ok)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
-  const token=await reply.json();
-  if(typeof token.access_token!=='string'||!Number.isFinite(token.expires_in)||token.expires_in<=0)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
-  return await nativeSocket(token.access_token);
+  if(!draft||draft.base!==nativeBase||draft.expiry<Date.now()||state!==draft.state||!code)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
+  return await exchangeNativeAuth(code,draft.verifier);
  }
  async function nativeSocket(access){
   const conn=new EventTarget();conn.connected=false;

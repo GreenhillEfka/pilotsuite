@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.121] - 2026-12-19
+
+- Die Home-Assistant-Anmeldung öffnet sich aus PilotSuite in einem separaten, gleichursprünglichen Anmeldefenster, damit Home Assistant die Rücksprungadresse korrekt liest.
+- Nach Anmeldung schließt sich das Fenster. Zonen, Automationen und Brain bleiben in der ursprünglichen PilotSuite-Ansicht. Bestehende Rechte gelten unverändert; die Core-Begleitkomponente bleibt auf 0.1.5.
+
 ## [0.1.0-alpha.120] - 2026-12-19
 
 - Eine PilotSuite-Oberfläche für Habituszonen, Geräte, zonenbezogene Automationen und Szenen sowie das 3D-Brain.

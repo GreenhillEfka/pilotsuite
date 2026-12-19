@@ -182,6 +182,7 @@ jobs:
           .ha-webkit-env/bin/python -m pip install --disable-pip-version-check 'homeassistant==2026.12.2' 'home-assistant-frontend==20261125.5'
           .ha-webkit-env/bin/python -m unittest discover -s pilotsuite/tests -p test_automation_yaml.py -v
           node scripts/test_disposable_ha_native_browser.cjs
+          node scripts/test_stock_ingress_auth_browser.cjs
 
   source:
     name: Reproducible source checkout
