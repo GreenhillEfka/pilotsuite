@@ -94,7 +94,7 @@ async def main():
         if browser_test:
             config['frontend']={}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'}]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'}]},
                 {'path':'fixture-config','title':'Fixture Settings','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00','cards':[
                     {'type':'shortcut','label':'Zone ein','tap_action':{
@@ -124,6 +124,10 @@ async def main():
                 'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'lights_off','selector':'{{ scope }}'}}]},
             })
+            config['input_boolean']['fixture_dashboard_toggle']={'name':'Fixture Dashboard Toggle','initial':False}
+            config['automation'].append({'id':'pilot_fixture_toggle_rule','alias':'Fixture Toggle Rule',
+                'triggers':[{'trigger':'state','entity_id':'input_boolean.fixture_dashboard_toggle','to':'on'}],
+                'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'dashboard-toggle'}}]})
             config['input_number']['fixture_dashboard_lux']={'name':'Fixture Dashboard Lux','min':0,'max':200,
                 'step':1,'initial':45,'unit_of_measurement':'Lux'}
             for i in range(2):
@@ -142,6 +146,9 @@ async def main():
                 'actions':[{'choose':[{'conditions':[{'condition':'state','entity_id':'binary_sensor.native_presence_0','state':'off'}],
                     'sequence':[{'action':'light.turn_off','target':{'entity_id':'light.native_light_1'}}]}],
                     'default':[{'action':'scene.turn_on','target':{'entity_id':'scene.native_scene_fixture'}}]}]})
+            config['automation'].append({'id':'pilot_fixture_yaml_rule','alias':'Fixture Editable YAML',
+                'triggers':[{'trigger':'event','event_type':'pilot_yaml_unfired'}],
+                'actions':[{'event':'pilot_yaml_sentinel'}]})
             # Exercise the larger-zone path with loaded but inactive fixture automations.
             for index in range(35):
                 config['automation'].append({'id':f'pilot_native_brain_unfired_{index}',
@@ -154,6 +161,9 @@ async def main():
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.protocol_presence','from':'off','to':'on'}],
                 'actions':[{'event':'pilot_trace_fixture_sentinel','event_data':{'raw_marker':'discard-this-fixture-marker'}}],
             })
+        if browser_test:
+            Path(temp,'automation'+'s.yaml').write_text(json.dumps(config['automation']))
+            Path(temp,'configuration.yaml').write_text('automation: !include automations.yaml\n')
         try:
             assert await async_from_config_dict(config,hass) is hass
             if native_test:
@@ -290,9 +300,15 @@ async def main():
                 choices=dashboard_zone_actions(doc,tag,user.id)
                 assert set(choices)=={'start','lights_off'},(tag,tuple(choices))
                 for i,member in enumerate(dashboard_sensors):
-                    registry.async_update_entity(member,area_id=zone.area_id,labels={tag})
+                    owner_zone=registry.async_get(native[i]['anchor'])
+                    owner_tag,=owner_zone.labels-{'habitus_zone'}
+                    registry.async_update_entity(member,area_id=owner_zone.area_id,labels={owner_tag})
                     owner=registry.async_get_entity_id('automation','automation',f'pilot_shared_lux_rule_{i}')
-                    registry.async_update_entity(owner,area_id=zone.area_id,labels={tag})
+                    registry.async_update_entity(owner,area_id=owner_zone.area_id,labels={owner_tag})
+                toggle=registry.async_get_entity_id('input_boolean','input_boolean','fixture_dashboard_toggle')
+                owner=registry.async_get_entity_id('automation','automation','pilot_fixture_toggle_rule')
+                registry.async_update_entity(toggle,area_id=zone.area_id)
+                registry.async_update_entity(owner,area_id=zone.area_id,labels={tag})
                 helper=registry.async_get_entity_id('input_number','input_number','fixture_dashboard_lux')
                 assert helper=='input_number.fixture_dashboard_lux'
                 registry.async_update_entity(helper,area_id=zone.area_id)
@@ -304,6 +320,9 @@ async def main():
                     assert state and state.state=='off',(entity,state)
 
                 registry.async_update_entity(rule,labels={tag})
+                editable=registry.async_get_entity_id('automation','automation','pilot_fixture_yaml_rule')
+                registry.async_update_entity(editable,labels={tag})
+
                 topology=registry.async_get_entity_id('automation','automation','pilot_native_topology_fixture')
                 registry.async_update_entity(topology,labels={tag})
                 for index in range(35):
@@ -387,6 +406,10 @@ async def main():
                     hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
                     await hass.async_block_till_done()
                     reply({'native_brain_trigger':True});continue
+                if browser_test and data=={'operation':'dashboard_toggle_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'toggle_audit':True,'value':hass.states.get('input_boolean.fixture_dashboard_toggle').state,
+                           'runs':events.count('dashboard-toggle')});continue
                 if browser_test and data=={'operation':'dashboard_threshold_audit'}:
                     await hass.async_block_till_done()
                     before=[event for event in events if event.startswith('dashboard-lux-')]

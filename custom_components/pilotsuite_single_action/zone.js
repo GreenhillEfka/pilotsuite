@@ -11,7 +11,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -461,7 +461,7 @@ class PilotSuiteAction extends HTMLElement {
     const seq=++this.seq;this.nativeView='settings';this.settingsAnchor=anchor;
     this.draw('Einstellungen','Vorhandene Home-Assistant-Zuordnungen werden gelesen …');
     try{
-      const data=await this.call('workspace',anchor?{anchor}:{});
+      const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{});
       if(seq!==this.seq||this.offline)return;
       const button=this.draw('Einstellungen',anchor?
         ('Lichtautomatik für '+data.zone+'. Es werden vorhandene Helfer verwendet.') :
@@ -481,6 +481,8 @@ class PilotSuiteAction extends HTMLElement {
           text.textContent=label+': kein aktuell bestätigter Helfer.';continue;
         }
         seen.add(row.entity);text.textContent=label+' · '+(row.state==='on'?'Ein':'Aus');
+        const inEditor=data.dashboard_parameters?.some(helper=>helper.entity===row.entity&&helper.editable);
+        if(inEditor){button(label+' im Automationseditor öffnen',()=>this.showNativeRules(anchor));continue;}
         button(label+' öffnen',()=>{
           const control=document.createElement('ps-zone-action');
           control.embedded={anchor,entity:row.entity,inline:true};control.hass=this.ha;text.after(control);
@@ -529,18 +531,28 @@ class PilotSuiteAction extends HTMLElement {
       const entityName=id=>this.ha.states?.[id]?.attributes?.friendly_name||id.split('.').at(-1).replaceAll('_',' ');
       const ruleNode=(id,name)=>{
         if(rules.has(id))return rules.get(id);
-        const box=document.createElement('section');this.shadowRoot.append(box);
+        const box=document.createElement('section');box.className='zone-rule-card';this.shadowRoot.append(box);
         mountHeading('h3',name,box);rules.set(id,box);return box;
       };
       for(const rule of topology.rules??[]){
         const node=ruleNode(rule.entity,rule.name);
-        const chain=document.createElement('ol');chain.setAttribute('aria-label','Ablauf: '+rule.name);
-        mountHeading('li','Auslöser: '+((rule.sources??[]).map(row=>(names[row.kind]||'Anderer Auslöser')+
-          (row.entity?' · '+entityName(row.entity):'')).join(', ')||'Nicht aufgelöst'),chain);
-        mountHeading('li','Regel: '+rule.name+(rule.state==='off'?' · Aus':'')+
-          (rule.steps?.length?' · '+rule.steps.length+' konfigurierte Schritte':''),chain);
-        mountHeading('li','Direkte Ziele: '+((rule.targets??[]).map(entityName).join(', ')||'Keine konkreten Ziele belegt'),chain);
+        const chain=document.createElement('ol');chain.className='zone-rule-chain';chain.setAttribute('aria-label','Ablauf: '+rule.name);
+        const block=(label,items,kind)=>{
+          const item=document.createElement('li');item.className='zone-chain-'+kind;chain.append(item);
+          mountHeading('strong',label,item);
+          const content=document.createElement('ul');item.append(content);
+          for(const text of items)mountHeading('li',text,content);
+        };
+        const sources=(rule.sources??[]).map(row=>(names[row.kind]||'Anderer Auslöser')+
+          (row.entity?' · '+entityName(row.entity):''));
+        block('Auslöser',sources.length?sources:['Nicht aufgelöst'],'input');
+        block('Regel',[rule.name+(rule.state==='off'?' · Aus':'')+
+          (rule.steps?.length?' · '+rule.steps.length+' konfigurierte Schritte':'')],'rule');
+        const targets=(rule.targets??[]).map(entityName);
+        block('Direkte Ziele',targets.length?targets:['Keine konkreten Ziele belegt'],'output');
+        if(rule.incomplete)mountHeading('p','Weitere Verbindungen sind nicht vollständig aufgelöst.',node);
         node.append(chain);
+        this.mountNativeYamlLink(anchor,rule,node,seq);
       }
       for(const row of data.rule_parameters??[]){
         const node=ruleNode(row.rule,row.rule_name),group=document.createElement('details');
@@ -567,10 +579,95 @@ class PilotSuiteAction extends HTMLElement {
         const dl=document.createElement('dl');pane.append(dl);
         for(const row of unconfirmed){
           mountHeading('dt',row.name,dl);
-          mountHeading('dd',new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(row.value)+(row.unit?' '+row.unit:''),dl);
+          mountHeading('dd',row.value==='on'?'Ein':row.value==='off'?'Aus':
+            new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(row.value)+(row.unit?' '+row.unit:''),dl);
         }
       }
     }catch{if(seq===this.seq&&!this.offline)this.draw(title,'Die Zuordnungen dieser Zone sind nicht verfügbar.')('Andere Zone wählen',()=>this.showNativeRules());}
+  }
+  mountNativeYamlLink(anchor,rule,node,seq){
+    const id=rule.editor_id;
+    if(!this.ha.user?.is_admin||typeof id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(id))return;
+    const advanced=document.createElement('details'),summary=document.createElement('summary'),status=document.createElement('p');
+    summary.textContent='Erweitert: YAML';status.setAttribute('role','status');
+    advanced.className='zone-yaml-mode';
+    advanced.append(summary,status);node.append(advanced);
+    let request=0;
+    advanced.ontoggle=async()=>{
+      const generation=++request;
+      node.dataset.ruleMode=advanced.open?'yaml':'blocks';
+      if(!advanced.open)return;
+      if(advanced.querySelector('textarea'))return;
+      status.replaceChildren();
+      const valid=()=>request===generation&&seq===this.seq&&advanced.open&&advanced.isConnected&&!this.offline;
+      if(!valid())return;
+      status.textContent='Lade exakt diese Originalregel …';
+      const scope={anchor,entity:rule.entity};
+      try{
+        const data=await this.call('automation_yaml',{...scope,operation:'read'});
+        if(!valid())return;
+        if(typeof data.yaml!=='string'||typeof data.revision!=='string')throw Error('Originalregel nicht verfügbar.');
+        let revision=data.revision;
+        const field=document.createElement('textarea'),label=document.createElement('label');
+        const preview=document.createElement('pre'),check=document.createElement('button'),save=document.createElement('button');
+        const reload=document.createElement('button'),blocks=document.createElement('button');
+        blocks.type='button';blocks.hidden=true;blocks.textContent='Zurück zur aktualisierten Blockansicht';
+        blocks.onclick=()=>{if(seq===this.seq&&advanced.isConnected&&!this.offline)this.showNativeRules(anchor);};
+        label.textContent='YAML der Originalregel: '+rule.name;
+        field.rows=12;field.maxLength=48000;field.spellcheck=false;field.value=data.yaml;label.append(field);
+        field.style.cssText='display:block;width:100%;box-sizing:border-box;font:14px/1.5 monospace;padding:.55rem;resize:vertical';
+        preview.hidden=true;preview.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto';
+        check.type=save.type=reload.type='button';
+        check.textContent='YAML prüfen';save.textContent='Geprüfte Regel speichern';reload.textContent='Originalregel neu laden';
+        save.hidden=true;reload.hidden=true;
+        const own=()=>seq===this.seq&&advanced.open&&advanced.isConnected&&!this.offline;
+        let draftGeneration=0;
+        const clear=()=>{draftGeneration++;preview.hidden=true;preview.textContent='';save.hidden=true;save.onclick=null;};
+        field.oninput=clear;
+        advanced.addEventListener('toggle',()=>{if(!advanced.open){clear();check.disabled=false;field.disabled=false;}});
+        status.textContent='Nur diese Originalregel. Erst prüfen, dann speichern.';
+        advanced.append(label,check,save,reload,blocks,preview);
+        reload.onclick=async()=>{
+          if(!own())return;
+          const current=++draftGeneration;
+          try{
+            const again=await this.call('automation_yaml',{...scope,operation:'read'});
+            if(!own()||current!==draftGeneration)return;
+            field.value=again.yaml;revision=again.revision;reload.hidden=true;clear();
+            status.textContent='Aktuelle Originalregel geladen.';
+          }catch{if(own())status.textContent='Originalregel konnte nicht neu geladen werden.';}
+        };
+        check.onclick=async()=>{
+          if(!own()||check.disabled)return;
+          clear();const generation=draftGeneration;
+          const usable=()=>own()&&generation===draftGeneration;
+          check.disabled=true;status.textContent='YAML und Automationsstruktur werden geprüft …';
+          try{
+            const result=await this.call('automation_yaml',{...scope,operation:'preview',revision,yaml:field.value});
+            if(!usable())return;
+            preview.textContent=result.diff;preview.hidden=false;save.hidden=false;
+            status.textContent='Geprüft. Änderung kontrollieren und innerhalb einer Minute bestätigen.';
+            save.onclick=async()=>{
+              if(!usable()||save.hidden)return;
+              save.hidden=true;field.disabled=true;check.disabled=true;
+              try{
+                const reply=await this.call('automation_yaml',{...scope,operation:'save',proof:result.proof});
+                if(!own())return;
+                if(!['saved_reloaded','saved_reload_unconfirmed'].includes(reply.status))throw Error('Speicherung nicht bestätigt.');
+                field.value=reply.yaml;revision=reply.revision;clear();
+                blocks.hidden=reply.status!=='saved_reloaded';
+                status.textContent=blocks.hidden?'Originalregel gespeichert. Neuladen nicht bestätigt.':
+                  'Originalregel gespeichert, zurückgelesen und neu geladen.';
+              }catch(err){
+                if(own()){status.textContent=err.message||'Speicherung nicht bestätigt. Kein automatischer Neuversuch.';reload.hidden=false;}
+              }finally{if(own()){field.disabled=false;check.disabled=false;}}
+            };
+          }catch(err){
+            if(usable()){status.textContent=err.message||'YAML ungültig. Nichts wurde gespeichert.';reload.hidden=err.code!=='changed';}
+          }finally{if(own())check.disabled=false;}
+        };
+      }catch{if(valid())status.textContent='Die Originalregel ist hier nicht bearbeitbar. Es wird keine Kopie angelegt.';}
+    };
   }
   mountDashboardThreshold(anchor,row,section,seq){
     const detail=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('div');
@@ -584,12 +681,17 @@ class PilotSuiteAction extends HTMLElement {
         const data=await this.call('dashboard_threshold',scope);
         if(!valid())return;
         if(data.rule!==(row.rule??null)||![data.min,data.max,data.step,data.value].every(Number.isFinite))throw Error('scope');
-        const label=document.createElement('label'),input=document.createElement('input'),note=document.createElement('p');
+        const toggle=data.unit==='switch';
+        const label=document.createElement('label'),input=document.createElement(toggle?'select':'input'),note=document.createElement('p');
         const prepare=document.createElement('button'),receipt=document.createElement('p');
-        label.textContent='Wert für '+row.name+' in '+data.unit+' ';
-        Object.assign(input,{type:'number',min:data.min,max:data.max,step:data.step,value:data.value,required:true});
+        label.textContent=toggle?'Zustand für '+row.name+' ':'Wert für '+row.name+' in '+data.unit+' ';
+        if(toggle){
+          input.add(new Option('Aus','0'));input.add(new Option('Ein','1'));input.value=String(data.value);
+        }else Object.assign(input,{type:'number',min:data.min,max:data.max,step:data.step,value:data.value,required:true});
         label.append(input);
         const consumers=(data.consumers??[]).map(item=>item.name);
+        const zones=[...new Set((data.consumers??[]).map(item=>item.zone_name).filter(Boolean))];
+        const pretty=value=>toggle?(value===1?'Ein':'Aus'):String(value);
         note.textContent=(consumers.length?'Betroffene Regeln: '+consumers.join(', ')+'. ':'')+
           (data.impact_incomplete?'Auswirkungen auf weitere Regeln sind nicht vollständig belegt. ':
             (data.consumers??[]).some(item=>item.kind.includes('change_trigger'))?
@@ -597,17 +699,23 @@ class PilotSuiteAction extends HTMLElement {
           'Gespeichert wird nur dieser Helfer.';
 
         receipt.setAttribute('role','status');prepare.type='button';prepare.textContent='Änderung prüfen';
-        body.append(label,note,prepare,receipt);
+        body.append(label,note);
+        if(zones.length){
+          const scopeText=document.createElement('p');scopeText.textContent='Betroffene Habitus-Zonen: '+zones.join(', ')+'.';body.append(scopeText);
+        }
+        body.append(prepare,receipt);
         prepare.onclick=async()=>{
-          if(!valid()||prepare.disabled||!input.reportValidity()||input.valueAsNumber===data.value)return;
-          prepare.disabled=true;const wanted=input.valueAsNumber;input.disabled=true;
+          const wanted=toggle?Number(input.value):input.valueAsNumber;
+          if(!valid()||prepare.disabled||!input.reportValidity()||wanted===data.value)return;
+          prepare.disabled=true;input.disabled=true;
           try{
             const preview=await this.call('dashboard_threshold',{...scope,reported:data.reported,value:wanted});
             if(!valid())return;
             const ok=document.createElement('button'),back=document.createElement('button');
             ok.type=back.type='button';ok.textContent='Wert speichern';back.textContent='Abbrechen';
-            receipt.textContent=data.value+' → '+wanted+' '+data.unit+
+            receipt.textContent=pretty(data.value)+' → '+pretty(wanted)+(toggle?'':' '+data.unit)+
               (consumers.length?' · '+consumers.join(', '):'')+
+              (zones.length?' · Zonen: '+zones.join(', '):'')+
               (data.impact_incomplete?' · Auswirkung nicht vollständig belegt.':'');
             body.append(ok,back);
             const close=()=>{ok.remove();back.remove();};
@@ -618,7 +726,7 @@ class PilotSuiteAction extends HTMLElement {
               try{
                 const result=await this.call('dashboard_threshold',{...scope,proof:preview.proof});
                 if(valid())receipt.textContent=result.status==='read_back'?
-                  'Gespeichert und aus Home Assistant bestätigt: '+result.value+' '+result.unit+'. Regel unverändert.':
+                  'Gespeichert und aus Home Assistant bestätigt: '+pretty(result.value)+(toggle?'':' '+result.unit)+'. Regel unverändert.':
                   'Wert nicht bestätigt. Kein automatischer Neuversuch.';
               }catch{if(valid())receipt.textContent='Wert nicht bestätigt. Regler schließen und neu öffnen.';}
             };
@@ -747,7 +855,6 @@ class PilotSuiteAction extends HTMLElement {
         live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);
         label.append(select);region.append(title,label,live,read,result);this.shadowRoot.append(region);
       }
-      this.mountBrainSensorHistory(data.zones,ui,seq);
       this.zoneMenuRows=data.zones;
       if(preselect&&data.zones.some(row=>row.anchor===preselect))drill(preselect);
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
@@ -785,49 +892,6 @@ class PilotSuiteAction extends HTMLElement {
       ui.drawNativeSensorHistory(chart,response?.[row.entity]??[],row,start,end+1);
     }catch{if(valid())chart.textContent='Der aufgezeichnete Verlauf ist für diesen Sensor nicht verfügbar.';}
   }
-  mountBrainSensorHistory(zones,ui,seq){
-    if(!zones.length)return;
-    const detail=document.createElement('details'),title=document.createElement('summary');
-    const label=document.createElement('label'),zone=document.createElement('select'),status=document.createElement('p');
-    const list=document.createElement('div'),chart=document.createElement('div');
-    title.textContent='Sensorwerte und Verlauf';label.textContent='Zone für Sensorverlauf ';
-    label.append(zone);status.setAttribute('role','status');
-    for(const row of zones)zone.add(new Option(row.name,row.anchor));
-    if(zones.some(row=>row.anchor===this.anchor))zone.value=this.anchor;
-    detail.append(title,label,status,list,chart);this.shadowRoot.append(detail);
-    let request=0;
-    const chooseZone=async()=>{
-      const selected=zone.value,id=++request;
-      const active=()=>id===request&&seq===this.seq&&detail.open&&detail.isConnected&&!this.offline;
-      chart.replaceChildren();list.replaceChildren();status.textContent='Sensoren werden gelesen …';
-      try{
-        const data=await this.call('workspace',{anchor:selected,include_history_sources:true});
-        if(!active())return;
-        const supported=new Set(['°C','°F','%','lx','lux']);
-        const rows=(data.history_sources??[]).filter(row=>/^sensor\.[a-z0-9_]+$/.test(row.entity)&&supported.has(row.unit));
-        status.textContent=rows.length?'Sensor auswählen.':'Keine zugeordneten Messsensoren in dieser Zone.';
-        let measure=0;
-        for(const row of rows){
-          const pick=document.createElement('button');pick.type='button';pick.textContent='Verlauf: '+row.name;
-          pick.onclick=async()=>{
-            if(!active())return;
-            const key=++measure,valid=()=>active()&&key===measure;
-            const attributes=this.ha.states?.[row.entity];
-            const seconds=Date.parse(attributes?.last_updated);
-            status.textContent=row.name+' · '+row.state+' '+row.unit+
-              (Number.isFinite(seconds)?' · Letzte Meldung '+new Date(seconds).toLocaleString('de-DE'):'');
-            await this.readBrainSensorHistory(selected,row,chart,ui,valid);
-          };
-          list.append(pick);
-        }
-      }catch{if(active())status.textContent='Sensoren sind für diese Zone nicht verfügbar.';}
-    };
-    zone.onchange=chooseZone;
-    detail.ontoggle=()=>{
-      if(detail.open)chooseZone();
-      else{request++;list.replaceChildren();chart.replaceChildren();status.textContent='';}
-    };
-  }
   showNativeStyx(){
     this.nativeView='styx';this.seq++;
     this.draw('Styx · Zonenauskunft','Fragen zu Zonen und Gerätestatus. Nur lesend.');
@@ -861,11 +925,13 @@ class PilotSuiteAction extends HTMLElement {
     }catch{if(this.seq===seq)this.draw('Styx','Keine bestätigte Auskunft. Bitte HA-Anmeldung und Verbindung prüfen.')}
   }
   draw(title,text){
+    this.yamlReturnCleanup?.();
     this.disposeBrain?.();this.disposeBrain=null;
     const root=this.shadowRoot;root.replaceChildren();
     const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
     add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
     add('style',`.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.6rem;margin:1.15rem 0}.metric-grid>div{border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);border-radius:.9rem;padding:.65rem .8rem}.metric-grid dt{display:flex;align-items:center;gap:.45rem;font-size:.86rem}.metric-grid dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums}.dim-level{display:block;max-width:20rem;margin:1rem 0}.dim-level input{display:block;width:100%;height:44px;accent-color:var(--primary-color,#006c61);margin:0}.dim-level input:focus-visible{outline:3px solid #e6a439}.zone-menu{margin:.5rem 0 1rem}.zone-menu>summary{cursor:pointer;min-height:44px;display:list-item;padding:.5rem .3rem;font-weight:650}.zone-menu nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr));gap:.3rem}.zone-menu nav button{margin:0;min-height:44px;padding:.45rem .65rem;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#809a99);box-shadow:none}`);
+    add('style',`.zone-rule-card{border:1px solid var(--divider-color,#9baeb9);border-radius:1rem;margin:.9rem 0;padding:.75rem;background:var(--card-background-color,#fff)}.zone-rule-card h3{margin:.25rem 0 .65rem}.zone-rule-card[data-rule-mode=yaml]>.zone-rule-chain,.zone-rule-card[data-rule-mode=yaml]>details:not(.zone-yaml-mode){display:none}.zone-rule-chain{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}.zone-rule-chain>li{border-inline-start:4px solid #3882a8;border-radius:.5rem;padding:.45rem;background:var(--secondary-background-color,#eef4f7);position:relative}.zone-rule-chain>.zone-chain-rule{border-color:#7670ca}.zone-rule-chain>.zone-chain-output{border-color:#40826f}.zone-rule-chain>li+li:before{content:'→';position:absolute;left:-.52rem;top:.35rem;color:var(--primary-text-color,#153135)}.zone-rule-chain ul{padding-inline-start:1rem;margin:.2rem 0}.zone-rule-card details{padding:.35rem 0}.zone-rule-card input,.zone-rule-card select{min-height:44px;font:inherit;width:auto;max-width:100%}@media(max-width:540px){.zone-rule-chain{grid-template-columns:1fr}.zone-rule-chain>li+li:before{content:'↓';top:-.82rem;left:.42rem}}`);
     if(!this.embedded&&!this.dialog){
       if(this.workspace&&!this.offline){
         const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');

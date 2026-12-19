@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation
 import re
 
-HELPER=re.compile(r'input_number\.[a-z0-9_]{1,128}')
+HELPER=re.compile(r'(?:input_number|input_boolean)\.[a-z0-9_]{1,128}')
 UNIT={'lx':'lx','lux':'lx','%':'%','min':'min'}
 
 
@@ -18,6 +18,11 @@ def bounded_grid(attrs,state):
     except (InvalidOperation,ValueError,TypeError):
         return None
     return (UNIT[unit.casefold()],*values)
+
+
+def boolean_grid(state):
+    if state not in ('on','off'):return None
+    return ('switch',Decimal(0),Decimal(1),Decimal(1),Decimal(int(state=='on')))
 
 
 def requested_value(grid,value):
@@ -55,7 +60,9 @@ def reference_kind(doc, helper, unit, sensor_ok):
                     or not sensor_ok(subject) or 'value_template' in node):
                 return 'unverified'
             proofs.add('crossing' if kind=='numeric_state' else 'condition')
-        if kind=='state' and subject==helper and unit=='%':
+        if kind=='state' and subject==helper and unit in ('%','switch'):
             proofs.add('change_trigger')
+        if condition=='state' and subject==helper and unit=='switch':
+            proofs.add('condition')
         stack.extend((v,depth+1) for v in node.values() if isinstance(v,(dict,list,tuple)))
     return '+'.join(sorted(proofs)) if proofs else 'unverified'

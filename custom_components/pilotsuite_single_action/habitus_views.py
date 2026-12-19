@@ -132,7 +132,7 @@ def _zone_end_visible(view,actor):
         type(item) is dict and item.get('user')==actor for item in visible))
 
 
-def existing_numeric_settings(config,anchor_path,actor):
+def existing_numeric_settings(config,anchor_path,actor, *, include_switches=False):
     """Literal controls on the visible zone or an explicitly owned subview."""
     if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return ()
     views=config.get('views') if type(config) is dict else None
@@ -147,7 +147,8 @@ def existing_numeric_settings(config,anchor_path,actor):
         return ()
     out=set()
     def store(entity):
-        if type(entity) is str and entity.startswith('input_number.') and HELPER_REF.fullmatch(entity):out.add(entity)
+        domains=('input_number.','input_boolean.') if include_switches else ('input_number.',)
+        if type(entity) is str and entity.startswith(domains) and HELPER_REF.fullmatch(entity):out.add(entity)
     for view in allowed:
         stack=[view]; budget=10000
         while stack:
