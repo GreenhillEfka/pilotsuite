@@ -29,7 +29,11 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.goto(origin+'/profile/general');
     await page.locator('input[name="username"]').fill(data.browser.username);
     await page.locator('input[name="password"]').fill(data.browser.password);
-    await page.locator('input[name="password"]').press('Enter');
+    const submitted=page.waitForResponse(response=>
+      response.request().method()==='POST'&&/^\/auth\/login_flow\/[A-Za-z0-9]+$/.test(new URL(response.url()).pathname));
+    const submit=page.getByRole('button',{name:/^(log in|sign in)$/i});
+    await submit.click();
+    assert.equal((await submitted).status(),200,'fixture login flow accepts the explicit submit');
     try {
       await page.waitForFunction(() => {
         const hass = document.querySelector('home-assistant')?.hass;
