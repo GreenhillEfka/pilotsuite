@@ -383,7 +383,7 @@ async function main() {
         assert.equal(denied.status(),400);
         assert.deepEqual(await denied.json(),{source_status:'invalid_selection',zones:[]});
         await page.getByRole('link',{name:'Zur Übersicht',exact:true}).click();
-        await page.waitForURL(base+'#ps-cockpit');
+        await page.waitForURL(base+(mode==='Ingress'?'#ps-native-zones':'#ps-cockpit'));
         await page.locator('#ps-view-title').waitFor();
         assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.outerHTML.slice(0,200)),'ps-view-title');
         if(screen === 'mobile') {
