@@ -581,6 +581,11 @@ async function exercise(directory, phase) {
           }
           await checkGap('Läufe für diese Zone laden');
           await page.getByRole('link',{name:'Zu den Habituszonen'}).click();
+          await page.getByRole('heading',{name:'Habituszonen',exact:true}).waitFor();
+          if (inIngress) {
+            await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+            await page.goto(base+'#ps-cockpit');
+          }
           await revealDiagnostics();
           await open.click();
           await styx.click();
