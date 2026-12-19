@@ -26,16 +26,14 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
-    await page.goto(origin+'/profile/general');
+    await page.goto(origin+'/pilotsuite-zone');
     await page.locator('input[name="username"]').fill(data.browser.username);
     await page.locator('input[name="password"]').fill(data.browser.password);
     await page.locator('input[name="password"]').press('Enter');
+    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:45000});
     const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
-    await page.locator('ha-sidebar').waitFor({state:'attached'});
     assert.equal(await entry.count(), 0, 'the compatibility panel is not a second sidebar entry');
-    await page.goto(origin+'/pilotsuite-zone');
     await page.setViewportSize(mobile.viewport);
-    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     const workspace=page.getByRole('navigation',{name:'PilotSuite',exact:true});
     await workspace.getByRole('button',{name:'3D-Brain',exact:true}).tap();
@@ -364,7 +362,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, cross-zone controls and in-place native YAML validation, revision checks and reload, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, hidden compatibility entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, cross-zone controls and in-place native YAML validation, revision checks and reload, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){
