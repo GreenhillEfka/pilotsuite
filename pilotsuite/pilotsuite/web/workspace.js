@@ -861,6 +861,9 @@
    const item=E('li');item.append(link(label,href),E('p',help,'ps-muted'));links.append(item);
   }
   if(ingressNative){
+   const profiles=E('li');
+   profiles.append(A('Gespeicherte PilotSuite-Profile','cockpit'),E('p','Eigene Profile und ihre gespeicherten Zuordnungen verwalten. Die Habituszonen zur täglichen Bedienung bleiben im Hauptmenü.','ps-muted'));
+   links.prepend(profiles);
    const section=E('section','','panel ps-access-summary');
    connectionSection=section;section.id='ps-connection-settings';section.hidden=true;
    connectionStatusNode=E('p','','ps-muted');connectionStatusNode.setAttribute('role','status');
