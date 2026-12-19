@@ -48,6 +48,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('button',{name:'Auskunft prüfen',exact:true}).tap();
     await page.getByText(/Kein Geräteauftrag/).waitFor();
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await workspace.getByRole('button',{name:'Einstellungen',exact:true}).tap();
+    await page.getByRole('heading',{name:'Einstellungen',exact:true}).waitFor();
+    await page.getByText('Dynamische Lichtregelung: kein aktuell bestätigter Helfer.',{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await workspace.getByRole('button',{name:'Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     await page.getByRole('button',{name:'Einschalten',exact:true}).tap();
@@ -69,7 +73,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain, Styx, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

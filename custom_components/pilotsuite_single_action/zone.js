@@ -3,7 +3,7 @@ class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
   set hass(hass){
     if(this.ha?.user?.id!==hass.user?.id){
-      this.zoneMenuRows=null;this.nativeView=null;this.room=null;
+      this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;
     }
     this.ha=hass;this.start();
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
@@ -72,13 +72,6 @@ class PilotSuiteAction extends HTMLElement {
         this.zoneMenuRows=data.zones;
         const button=this.draw('Habitus-Zonen',data.zones.length?'Zone auswählen':'Keine bestätigten Zonen verfügbar.');
         for(const row of data.zones)button(`${row.name} · ${row.state==='on'?'anwesend':row.state==='off'?'nicht anwesend':'Anwesenheit unbekannt'}`,()=>{this.anchor=row.anchor;this.room=null;this.showWorkspace()});
-        if(this.ha.user?.is_admin&&data.zones.length){
-          const setup=document.createElement('details'), label=document.createElement('summary'), review=document.createElement('button');
-          setup.className='zone-menu';label.textContent='Einrichtung und Freigaben';review.type='button';
-          review.textContent='Licht und Steckdosen: Freigaben prüfen';
-          review.onclick=()=>{if(review.isConnected&&!this.offline)this.showGrantReview(data.zones);};
-          setup.append(label,review);this.shadowRoot.append(setup);
-        }
         return;
       }
       const room=(data.subrooms??[]).find(row=>row.path===this.room);
@@ -151,20 +144,9 @@ class PilotSuiteAction extends HTMLElement {
         });
       };
       const shown=new Set();
-      let lightSetup;
-      if(data.lighting_preferences&&!room){
-        const panel=document.createElement('details'), heading=document.createElement('summary');
-        panel.className='zone-menu';heading.textContent='Lichtautomatik einstellen';panel.append(heading);lightSetup=panel;
-        for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
-          const row=data.lighting_preferences[role];
-          if(row?.entity?.startsWith('input_boolean.')&&['on','off'].includes(row.state)&&!shown.has(row.entity)){
-            shown.add(row.entity);
-            controlRow(panel,row,`${label} · ${row.state==='on'?'Ein':'Aus'}`);
-          }else{
-            const notice=document.createElement('p');notice.textContent=`${label}: kein eindeutig zugeordneter Helfer.`;
-            panel.append(notice);
-          }
-        }
+      if(!room)for(const role of ['dynamic','mood']){
+        const row=data.lighting_preferences?.[role];
+        if(row?.entity?.startsWith('input_boolean.'))shown.add(row.entity);
       }
       if(!data.members.some(inRoom)){
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
@@ -198,7 +180,7 @@ class PilotSuiteAction extends HTMLElement {
         more.type='button';more.onclick=()=>mount(8);section.append(more);
         inlineBudget-=mount(caption==='Licht'?Math.min(6,inlineBudget):inlineBudget);
       }
-      if(lightSetup)this.shadowRoot.append(lightSetup);
+
     }catch{if(seq===this.seq)this.draw('Habitus-Zonen','Keine bestätigte Zuordnung. Prüfe Verbindung und Freigabe.')('Erneut versuchen',()=>this.showWorkspace())}
   }
   mountScene(anchor,row,seq){
@@ -317,7 +299,7 @@ class PilotSuiteAction extends HTMLElement {
     const seq=++this.seq;
     const buttons=this.draw('Freigaben prüfen','Nur für dein angemeldetes HA-Admin-Konto. Die Prüfung schaltet nichts.');
     const current=()=>seq===this.seq&&this.isConnected&&!this.offline;
-    buttons('Zurück zu allen Zonen',()=>this.showWorkspace());
+    buttons('Zurück zu Einstellungen',()=>this.showNativeSettings(null));
     const list=document.createElement('fieldset'),legend=document.createElement('legend'),form=[];
     legend.textContent='Habitus-Zonen auswählen';list.append(legend);
     for(const row of zones){
@@ -434,9 +416,41 @@ class PilotSuiteAction extends HTMLElement {
     };
     addEventListener('message',this.receive);window.opener.postMessage('ps-dialog-ready',location.origin);
   }
+  async showNativeSettings(anchor=this.anchor??null){
+    const seq=++this.seq;this.nativeView='settings';this.settingsAnchor=anchor;
+    this.draw('Einstellungen','Vorhandene Home-Assistant-Zuordnungen werden gelesen …');
+    try{
+      const data=await this.call('workspace',anchor?{anchor}:{});
+      if(seq!==this.seq||this.offline)return;
+      const button=this.draw('Einstellungen',anchor?
+        ('Lichtautomatik für '+data.zone+'. Es werden vorhandene Helfer verwendet.') :
+        'Zone auswählen. Ein Öffnen oder Lesen ändert nichts.');
+      if(!anchor){
+        for(const row of data.zones)button(row.name,()=>this.showNativeSettings(row.anchor));
+        if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
+        return;
+      }
+      button('Andere Zone einstellen',()=>this.showNativeSettings(null));
+      const seen=new Set();
+      for(const [role,label] of [['dynamic','Dynamische Lichtregelung'],['mood','Stimmungslicht']]){
+        const row=data.lighting_preferences?.[role];
+        const text=document.createElement('p');this.shadowRoot.append(text);
+        if(data.presence==='unknown'||!row?.entity?.startsWith('input_boolean.')||
+            !['on','off'].includes(row.state)||seen.has(row.entity)){
+          text.textContent=label+': kein aktuell bestätigter Helfer.';continue;
+        }
+        seen.add(row.entity);text.textContent=label+' · '+(row.state==='on'?'Ein':'Aus');
+        button(label+' öffnen',()=>{
+          const control=document.createElement('ps-zone-action');
+          control.embedded={anchor,entity:row.entity,inline:true};control.hass=this.ha;text.after(control);
+        });
+      }
+    }catch{if(seq===this.seq&&!this.offline)this.draw('Einstellungen','Keine bestätigte Zone für die Einstellungen.')('Andere Zone einstellen',()=>this.showNativeSettings(null));}
+  }
   openView(id){
     if(id==='styx'){this.showNativeStyx();return;}
     if(id==='brain'){this.showNativeBrain();return;}
+    if(id==='settings'){this.showNativeSettings(this.nativeView==='settings'?this.settingsAnchor:this.anchor??null);return;}
     this.nativeView=null;this.showWorkspace();
   }
   async showNativeBrain(){
@@ -492,7 +506,7 @@ class PilotSuiteAction extends HTMLElement {
     if(!this.embedded&&!this.dialog){
       if(this.workspace&&!this.offline){
         const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');
-        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Styx · Zonenauskunft','styx']]){
+        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Styx · Zonenauskunft','styx'],['Einstellungen','settings']]){
           const item=document.createElement('button');item.type='button';item.textContent=caption;
           item.setAttribute('aria-pressed',String((this.nativeView??'zones')===id));
           item.onclick=()=>{

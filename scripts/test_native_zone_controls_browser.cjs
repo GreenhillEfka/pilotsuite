@@ -152,10 +152,12 @@ async function main() {
           await page.getByRole('heading',{name:'Steckdosen',exact:true}).waitFor();
           await page.getByText('Test-Steckdose',{exact:true}).waitFor();
         }
-        await page.getByText('Lichtautomatik einstellen',{exact:true}).click();
+        const nav=page.getByRole('navigation',{name:'PilotSuite',exact:true});
+        await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
-        await page.getByText('Stimmungslicht: kein eindeutig zugeordneter Helfer.',{exact:true}).waitFor();
-        await page.getByText('Lichtautomatik einstellen',{exact:true}).click();
+        await page.getByText('Stimmungslicht: kein aktuell bestätigter Helfer.',{exact:true}).waitFor();
+        await nav.getByRole('button',{name:'Zonen',exact:true}).click();
+        assert.equal(page.url(),url,'settings and the selected zone stay in one panel');
         await page.getByText(i===0?'Weitere Sensorwerte':'Alle Sensorwerte',{exact:true}).click();
         if(i===0){
           assert.equal(await page.getByText('Schon in der Übersicht',{exact:true}).count(),0);
@@ -271,7 +273,7 @@ async function main() {
       await page.getByRole('button',{name:'Szene bestätigen',exact:true}).click();
       await page.waitForFunction(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length===2);
       await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
-      await page.getByText('Einrichtung und Freigaben',{exact:true}).click();
+      await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Einstellungen',exact:true}).click();
       await page.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).click();
       await page.getByRole('checkbox',{name:'Testzone 1',exact:true}).check();
       await page.getByRole('checkbox',{name:'Testzone 2',exact:true}).check();
