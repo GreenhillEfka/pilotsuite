@@ -22,15 +22,36 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert(data.version.startsWith('2026.12.'));
     browser=await webkit.launch();
     const mobile=devices['iPhone 13'];
-    const page=await browser.newPage({...mobile,viewport:{width:1250,height:844},locale:'en-US'});
+    const page=await browser.newPage({hasTouch:true,viewport:{width:1250,height:844},locale:'en-US'});
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
-    await page.goto(origin+'/pilotsuite-zone');
+    await page.goto(origin+'/profile/general');
     await page.locator('input[name="username"]').fill(data.browser.username);
     await page.locator('input[name="password"]').fill(data.browser.password);
-    await page.locator('input[name="password"]').press('Enter');
-    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:45000});
+    const submitted=page.waitForResponse(response=>
+      response.request().method()==='POST'&&/^\/auth\/login_flow\/[A-Za-z0-9]+$/.test(new URL(response.url()).pathname));
+    const submit=page.getByRole('button',{name:/^(log in|sign in)$/i});
+    await submit.click();
+    const result=await submitted;
+    assert.equal(result.status(),200,'fixture login flow accepts the explicit submit');
+    const login=await result.json();
+    assert.equal(login.type,'create_entry',`fixture credentials complete login; outcome: ${login.type} / ${login.errors?.base??login.reason??''}`);
+    try {
+      await page.waitForFunction(() => {
+        const hass = document.querySelector('home-assistant')?.hass;
+        return hass?.connection?.connected === true && hass?.user?.is_admin === true;
+      }, null, {timeout:60000});
+      await page.goto(origin+'/pilotsuite-zone');
+      await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:60000});
+    } catch (error) {
+      console.error('Native fixture startup:', await page.evaluate(() => ({
+        route:location.pathname,hasLogin:!!document.querySelector('ha-authorize'),
+        hasShell:!!document.querySelector('home-assistant'),
+        connected:document.querySelector('home-assistant')?.hass?.connection?.connected===true
+      })));
+      throw error;
+    }
     const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
     assert.equal(await entry.count(), 0, 'the compatibility panel is not a second sidebar entry');
     await page.setViewportSize(mobile.viewport);
