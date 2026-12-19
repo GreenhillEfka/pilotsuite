@@ -26,11 +26,25 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
-    await page.goto(origin+'/pilotsuite-zone');
+    await page.goto(origin+'/profile/general');
     await page.locator('input[name="username"]').fill(data.browser.username);
     await page.locator('input[name="password"]').fill(data.browser.password);
     await page.locator('input[name="password"]').press('Enter');
-    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:45000});
+    try {
+      await page.waitForFunction(() => {
+        const hass = document.querySelector('home-assistant')?.hass;
+        return hass?.connection?.connected === true && hass?.user?.is_admin === true;
+      }, null, {timeout:60000});
+      await page.goto(origin+'/pilotsuite-zone');
+      await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:60000});
+    } catch (error) {
+      console.error('Native fixture startup:', await page.evaluate(() => ({
+        route:location.pathname,hasLogin:!!document.querySelector('ha-authorize'),
+        hasShell:!!document.querySelector('home-assistant'),
+        connected:document.querySelector('home-assistant')?.hass?.connection?.connected===true
+      })));
+      throw error;
+    }
     const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
     assert.equal(await entry.count(), 0, 'the compatibility panel is not a second sidebar entry');
     await page.setViewportSize(mobile.viewport);
