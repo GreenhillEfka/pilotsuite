@@ -22,7 +22,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert(data.version.startsWith('2026.12.'));
     browser=await webkit.launch();
     const mobile=devices['iPhone 13'];
-    const page=await browser.newPage({...mobile,viewport:{width:1250,height:844},locale:'en-US'});
+    const page=await browser.newPage({hasTouch:true,viewport:{width:1250,height:844},locale:'en-US'});
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
@@ -33,7 +33,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       response.request().method()==='POST'&&/^\/auth\/login_flow\/[A-Za-z0-9]+$/.test(new URL(response.url()).pathname));
     const submit=page.getByRole('button',{name:/^(log in|sign in)$/i});
     await submit.click();
-    assert.equal((await submitted).status(),200,'fixture login flow accepts the explicit submit');
+    const result=await submitted;
+    assert.equal(result.status(),200,'fixture login flow accepts the explicit submit');
+    const login=await result.json();
+    assert.equal(login.type,'create_entry',`fixture credentials complete login; outcome: ${login.type} / ${login.errors?.base??login.reason??''}`);
     try {
       await page.waitForFunction(() => {
         const hass = document.querySelector('home-assistant')?.hass;
