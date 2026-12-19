@@ -94,12 +94,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     }
     await chooseBrain.tap();
     await page.locator('.brain-panel[data-brain-level="rule"]').waitFor();
-    await page.getByText(/Zweig · Regelschritt 1/).waitFor();
+    await page.getByText('Regelschritte 9–10 von 10',{exact:true}).waitFor();
+    await page.getByText(/Zweig · Regelschritt 10$/).waitFor();
     const pairs=page.locator('.brain-drawing .brain-verified-edge');
     await pairs.first().waitFor({state:'attached'});
     assert.equal(await pairs.count(),2,'native proof highlights input and the actual step');
     await page.getByText(/Ziel · native light 0 · Ziel aus Regelspur/i).waitFor();
     assert.equal(await page.locator('.brain-drawing .brain-resolved-target').count(),1);
+
+    await page.getByRole('button',{name:'Vorige Regelschritte',exact:true}).tap();
+    await page.getByText('Regelschritte 1–8 von 10',{exact:true}).waitFor();
+    await page.getByText('Der bestätigte Regelschritt liegt auf einer anderen Seite.',{exact:true}).waitFor();
+    assert.equal(await pairs.count(),1,'off-page run must not illuminate an unrelated branch');
+    await page.getByRole('button',{name:'Zum bestätigten Regelschritt',exact:true}).tap();
+    await page.getByText(/Zweig · Regelschritt 10$/).waitFor();
+    assert.equal(await pairs.count(),2,'navigation restores the exact run branch');
+
 
     await page.getByRole('button',{name:'Herauszoomen',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
@@ -265,8 +275,11 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
     ]){
       await page.getByRole('button',{name:'Akzentlicht ein',exact:true}).tap();
+      const sent=Date.now();
       await page.getByRole('button',{name:'Akzentlicht ein bestätigen',exact:true}).tap();
-      await page.getByText(result,{exact:true}).waitFor();
+      await page.getByText(result,{exact:true}).waitFor({timeout:25000});
+      if(result.startsWith('Leuchten nicht rechtzeitig'))assert.ok(Date.now()-sent>=13000,
+        'Confirmed hardware-wait timeout can arrive after the ordinary request deadline');
     }
     await page.getByText('Gemeinsamer Lautsprecher:',{exact:false}).waitFor();
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();

@@ -393,7 +393,8 @@ class PilotSuiteAction extends HTMLElement {
               if(!active()||!confirm.isConnected)return;
               close();text.textContent=kind==='accent'?'Akzentlicht wird angefordert …':'Auftrag wird übergeben …';
               try{
-                const reply=await this.call('zone_buttons',{...scope,kind,proof:preview.proof,...intent});
+                const reply=await this.call('zone_buttons',{...scope,kind,proof:preview.proof,...intent},
+                  kind==='accent'?35000:undefined);
                 const outcomes={
                   accent_timeout:'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
                   accent_scene_requested:'Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',
@@ -769,7 +770,7 @@ class PilotSuiteAction extends HTMLElement {
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v6.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v7.js')]);
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Gesamtübersicht, Zonen und Regelzweige in derselben Karte.');
       const host=document.createElement('div');this.shadowRoot.append(host);
@@ -1003,7 +1004,13 @@ class PilotSuiteAction extends HTMLElement {
     add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':this.workspace?'PILOTSUITE  /  HABITUS-ZONEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
   }
-  async call(op,data){let t;try{return await Promise.race([this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('timeout')),13000)})])}finally{clearTimeout(t)}}
+  async call(op,data,timeoutMs=13000){
+    let timer;
+    try{return await Promise.race([
+      this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),timeoutMs);}),
+    ]);}finally{clearTimeout(timer);}
+  }
   async read(receipt,prior){
     const seq=++this.seq;this.draw('Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     try{

@@ -132,7 +132,9 @@ async def main():
         if browser_test:
             config['script'].update({
                 'habitus_native_zone_00_akzentlicht_start':{'alias':'Fixture Accent Light','sequence':[
-                    {'if':[{'condition':'state','entity_id':'input_boolean.fixture_accent_timeout','state':'on'}],
+                    {'wait_template':"{{ is_state('input_boolean.fixture_accent_timeout', 'off') }}",
+                     'timeout':'00:00:14','continue_on_timeout':True},
+                    {'if':[{'condition':'template','value_template':'{{ not wait.completed }}'}],
                      'then':[{'variables':{'accent_result':{'pilotsuite_accent':'timeout'}}},
                              {'stop':'Fixture timed out','response_variable':'accent_result'}]},
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'accent','selector':'native_zone_00'}},
@@ -166,8 +168,8 @@ async def main():
                               'entities':{'light.native_light_0':'off'}}]
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
-                'actions':[{'action':'light.turn_off',
-                    'target':{'entity_id':"{{ 'light.native_light_' ~ '0' }}"}}]})
+                'actions':[{'event':f'pilot_fixture_brain_step_{i}'} for i in range(9)]+[
+                    {'action':'light.turn_off','target':{'entity_id':"{{ 'light.native_light_' ~ '0' }}"}}]})
             config['automation'].append({'id':'pilot_native_topology_fixture','alias':'Pilot Native Topology Fixture',
                 'triggers':[{'trigger':'time','at':'13:37:00'},{'trigger':'event','event_type':'pilot_topology_unfired'}],
                 'actions':[{'choose':[{'conditions':[{'condition':'state','entity_id':'binary_sensor.native_presence_0','state':'off'}],

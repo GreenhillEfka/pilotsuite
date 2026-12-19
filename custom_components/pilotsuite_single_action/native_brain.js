@@ -22,7 +22,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
   const regions=elem('div','native-brain-markers'), list=elem('ul','native-brain-list');
   const crumbs=elem('nav','native-brain-crumbs');crumbs.setAttribute('aria-label','Brain-Zoomstufe');
   const controls=elem('div',''), instructions=elem('p',''), detail=elem('section','');
-  let scene, zone=null, rules=[], sensors=[], selected=null, selectedSensor=null, page=0, sensorPage=0,
+  const stepPageSize=8;
+  let scene, zone=null, rules=[], sensors=[], selected=null, selectedSensor=null, page=0, sensorPage=0, stepPage=0,
     receipt=null, links=null, traceTargets=[], currentNodes=[], previous=new Map(), latestStates=null;
   const pulses=new Map();
   const clearPulses=()=>{for(const timer of pulses.values())clearTimeout(timer);pulses.clear();previous=new Map();};
@@ -45,21 +46,26 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
     label:row.entity?memberName(row.entity):virtual[row.kind]||'Anderer Auslöser'});
   const graph=(batch,detail,extraInputs)=>{
     const nodes=new Map(),edges=[],traceTargets=[];
-    const put=node=>{if(!nodes.has(node.key))nodes.set(node.key,node);return node.key;};
+    const put=node=>{if(!nodes.has(node.key)||node.verifiedTarget)nodes.set(node.key,node);return node.key;};
+    const run=detail&&receipt?.anchor===zone?.key&&receipt.run?.rule===selected?.entity?receipt.run:null;
     for(const sensor of extraInputs)put({key:sensor.entity,kind:'input',label:sensor.name});
     for(const rule of batch){
       put({key:rule.entity,kind:'rule',label:rule.name,open:detail?null:()=>showRule(rule)});
-      for(const row of (rule.sources||[]).slice(0,8))edges.push([put(source(row,rule)),rule.entity]);
+      const sources=(rule.sources??[]).slice();
+      if(run?.input)sources.sort((a,b)=>Number(b.entity===run.input)-Number(a.entity===run.input));
+      for(const row of sources.slice(0,8))edges.push([put(source(row,rule)),rule.entity]);
       if(detail&&rule.steps?.length){
-        for(const [index,step] of rule.steps.slice(0,8).entries()){
+        const stepOffset=stepPage*stepPageSize;
+        for(const [index,step] of rule.steps.slice(stepOffset,stepOffset+stepPageSize).entries()){
           const key='branch:'+step.path;
-          put({key,kind:'branch',label:'Regelschritt '+(index+1)});
+          put({key,kind:'branch',label:'Regelschritt '+(stepOffset+index+1)});
           edges.push([rule.entity,key]);
           const configured=step.targets.slice(0,8);
           const confirmed=receipt?.anchor===zone?.key&&receipt.run?.rule===rule.entity&&receipt.run.action_path===step.path?
             receipt.run.resolved_targets??[]:[];
           for(const entity of [...new Set([...confirmed,...configured])].slice(0,8)){
-            const output=put({key:entity,kind:'output',label:memberName(entity)+(confirmed.includes(entity)?' · Ziel aus Regelspur':'')});
+            const verifiedTarget=confirmed.includes(entity);
+            const output=put({key:entity,kind:'output',verifiedTarget,label:memberName(entity)+(verifiedTarget?' · Ziel aus Regelspur':'')});
             edges.push([key,output]);
             if(confirmed.includes(entity))traceTargets.push([key,output]);
           }
@@ -68,7 +74,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
     }
     const limited=[];
     for(const kind of ['input','rule','branch','output']){
-      limited.push(...[...nodes.values()].filter(node=>node.kind===kind).slice(0,8));
+      const members=[...nodes.values()].filter(node=>node.kind===kind);
+      if(kind==='output')members.sort((a,b)=>Number(!!b.verifiedTarget)-Number(!!a.verifiedTarget));
+      limited.push(...members.slice(0,8));
     }
     return {nodes:limited,links:edges,traceTargets};
   };
@@ -111,9 +119,11 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
       .sort((a,b)=>Number(preferred.has(b.unit))-Number(preferred.has(a.unit))||a.name.localeCompare(b.name,'de'));
     rules=inventory;selected=null;selectedSensor=null;if(!preservePage){page=0;sensorPage=0;}drawLevel(focus);
   }
+  const verifiedStep=(rule,value=receipt)=>value?.anchor===zone?.key&&value.run?.rule===rule?.entity?
+    (rule.steps??[]).findIndex(step=>step.path===value.run.action_path):-1;
   function showRule(rule){
     if(!zone||!rules.includes(rule))return;
-    selected=rule;selectedSensor=null;drawLevel(true);
+    selected=rule;selectedSensor=null;stepPage=Math.floor(Math.max(0,verifiedStep(rule))/stepPageSize);drawLevel(true);
   }
   function showSensor(item){
     selectedSensor=item;reset();currentNodes=[];links=null;
@@ -134,6 +144,19 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
     instructions.textContent=selected?'Gestrichelt: konfiguriert. Grün: durch einen Lauf bestätigt. Kein Nachweis der Gerätewirkung.':
       'Wähle eine Automation für ihre Zweige und direkten Geräteziele.';
     button(controls,'Zone bedienen',()=>onSelect(zone.key));
+    if(selected?.steps?.length>stepPageSize){
+      const offset=stepPage*stepPageSize,total=selected.steps.length;
+      const prev=button(controls,'Vorige Regelschritte',()=>{stepPage--;drawLevel(true);});
+      const next=button(controls,'Weitere Regelschritte',()=>{stepPage++;drawLevel(true);});
+      prev.disabled=stepPage===0;next.disabled=offset+stepPageSize>=total;
+      controls.append(elem('p','',`Regelschritte ${offset+1}–${Math.min(offset+stepPageSize,total)} von ${total}`));
+      const confirmed=verifiedStep(selected);
+      if(confirmed>=0&&Math.floor(confirmed/stepPageSize)!==stepPage){
+        const note=elem('p','','Der bestätigte Regelschritt liegt auf einer anderen Seite.');
+        note.setAttribute('role','status');controls.append(note);
+        button(controls,'Zum bestätigten Regelschritt',()=>{stepPage=Math.floor(confirmed/stepPageSize);drawLevel(true);});
+      }
+    }
     if(!selected&&rules.length>4){
       const prev=button(controls,'Vorige Automationen',()=>{page--;drawLevel(true);});
       const next=button(controls,'Weitere Automationen',()=>{page++;drawLevel(true);});
@@ -200,16 +223,16 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,me
   return {
     showZone,showOverview,updateSensors,
     showRun(anchor,live,run=null){
-      const targets=value=>selected&&value?.anchor===zone?.key&&value?.run?.rule===selected.entity?
-        value.run.resolved_targets??[]:[];
-      const changed=JSON.stringify(targets(receipt))!==JSON.stringify(targets({anchor,run}));
+      const detailKey=value=>selected&&value?.anchor===zone?.key&&value?.run?.rule===selected.entity?
+        [value.run.input,value.run.action_path,value.run.resolved_targets??[]]:null;
+      const changed=JSON.stringify(detailKey(receipt))!==JSON.stringify(detailKey({anchor,run}));
       receipt={anchor,live,run};scene?.setVerifiedRoute(anchor,live);
       if(changed&&!selectedSensor)drawLevel(false);else highlight();
     },
     clearRun(){
-      const hadTarget=!!receipt?.run?.resolved_targets?.length;
+      const hadRule=!!selected&&receipt?.anchor===zone?.key&&receipt?.run?.rule===selected.entity;
       receipt=null;scene?.setVerifiedRoute(null);
-      if(hadTarget&&selected&&!selectedSensor)drawLevel(false);else highlight();
+      if(hadRule&&!selectedSensor)drawLevel(false);else highlight();
     },
     showTopology(anchor,sources,targets){scene?.setConfiguredRoute(anchor,sources,targets);},
     clearTopology(){scene?.setConfiguredRoute(null);},
