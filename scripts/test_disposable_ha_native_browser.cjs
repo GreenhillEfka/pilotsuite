@@ -272,6 +272,19 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
+    for(const name of ['Fixture Subroom One','Fixture Subroom Two']){
+      await page.getByRole('button',{name,exact:true}).tap();
+      await page.getByRole('heading',{name,exact:true}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Zone ein',exact:true}).count(),0);
+      assert.equal(await page.getByRole('button',{name:/^SoundCloud (starten|beenden)$/}).count(),0);
+      const button=page.getByRole('button',{name:'Akzentlicht ein',exact:true});
+      await button.tap();
+      assert.equal(await button.count(),1);
+      await page.getByRole('button',{name:'Akzentlicht ein bestätigen',exact:true}).tap();
+      await page.getByText('Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Zur ganzen Zone',exact:true}).tap();
+      await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    }
     const zoneAudit=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('Missing Core zone-button audit')),5000);
       readline.createInterface({input:child.stdout}).on('line',line=>{
@@ -281,7 +294,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       });
       child.stdin.write('{"operation":"native_zone_button_audit"}\n');
     });
-    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00'],['accent','native_zone_00']]);
+    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00'],['accent','native_zone_00'],['accent','first'],['accent','second']]);
 
     await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
     await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();

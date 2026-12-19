@@ -1176,7 +1176,7 @@ async def register(hass,source):
         threshold_receipts[nonce]=(connection,anchor,entity,binding,selected,stamp+10)
         connection.send_result(msg['id'],{'proof':nonce})
 
-    async def zone_buttons(connection,anchor):
+    async def zone_buttons(connection,anchor,room=None):
         from homeassistant.components.lovelace.const import LOVELACE_DATA
         owner=await source._principal(connection)
         reg=er.async_get(hass)
@@ -1216,7 +1216,7 @@ async def register(hass,source):
                 or zone_scope(latest)!=scope):return None
         tag=scope[0]
         actions={}
-        for kind,(entity,args) in dashboard_zone_actions(config,tag,latest.id).items():
+        for kind,(entity,args) in dashboard_zone_actions(config,tag,latest.id,room=room).items():
             entry=reg.async_get(entity)
             state=hass.states.get(entity)
             domain,_,slug=entity.partition('.')
@@ -1251,18 +1251,19 @@ async def register(hass,source):
         return actions
 
     @ws.websocket_command({'type':DOMAIN+'/zone_buttons',vol.Required('anchor'):str,
-                           vol.Optional('kind'):str,vol.Optional('proof'):str,
+                           vol.Optional('kind'):str,vol.Optional('proof'):str,vol.Optional('room'):str,
                            vol.Optional('intent'):vol.In(('turn_on','turn_off'))})
     @ws.async_response
     async def native_zone_buttons(_hass,connection,msg):
         anchor=msg['anchor']
         kind=msg.get('kind')
+        room=msg.get('room')
         ticket=msg.get('proof')
         previous=button_receipts.pop(ticket,None) if ticket else None
         if ticket and (not previous or previous[0] is not connection or previous[1]!=anchor or previous[2]!=kind
-                       or previous[4]<monotonic()):
+                       or previous[5]!=room or previous[4]<monotonic()):
             connection.send_error(msg['id'],'changed','Refresh required');return
-        found=await zone_buttons(connection,anchor)
+        found=await zone_buttons(connection,anchor,room)
         if found is None:
             connection.send_error(msg['id'],'unavailable','No verified dashboard action');return
         if kind is None:
@@ -1280,7 +1281,7 @@ async def register(hass,source):
             if len(button_receipts)>=64:
                 connection.send_error(msg['id'],'unavailable','Retry preview later');return
             nonce=token_urlsafe(24)
-            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10)
+            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10,room)
             connection.send_result(msg['id'],{'proof':nonce});return
         entity,args,_,_,_,actor,domain,command,_=item
         try:
@@ -1513,7 +1514,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,automation_yaml,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v24.js'
+    url='/pilotsuite-single-action/zone-v25.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v6.js',str(Path(__file__).with_name('native_brain.js')),False),

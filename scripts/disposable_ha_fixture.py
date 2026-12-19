@@ -93,8 +93,19 @@ async def main():
             config.update(recorder={'commit_interval':0}, history={})
         if browser_test:
             config['frontend']={}
+            def accent_button(script):
+                return {'type':'button','name':'Akzentlicht ein','tap_action':
+                        {'action':'perform-action','perform_action':script}}
+            def room_link(path):
+                return {'type':'button','tap_action':{'action':'navigate','navigation_path':'/habitus-zonen/'+path}}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},{'type':'button','name':'Akzentlicht ein','tap_action':{'action':'perform-action','perform_action':'script.habitus_native_zone_00_akzentlicht_start'}}]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},accent_button('script.habitus_native_zone_00_akzentlicht_start'),room_link('native_zone_00-first'),room_link('native_zone_00-second')]},
+                {'path':'native_zone_00-first','title':'Fixture Subroom One','subview':True,
+                 'back_path':'/habitus-zonen/native_zone_00',
+                 'cards':[accent_button('script.habitus_native_zone_00_first_akzentlicht_start')]},
+                {'path':'native_zone_00-second','title':'Fixture Subroom Two','subview':True,
+                 'back_path':'/habitus-zonen/native_zone_00',
+                 'cards':[accent_button('script.habitus_native_zone_00_second_akzentlicht_start')]},
                 {'path':'native_zone_01','cards':[{'type':'tile','entity':'switch.sound_cloud_fixture'}]},
                 {'path':'fixture-config','title':'Fixture Settings','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00','cards':[
@@ -133,6 +144,12 @@ async def main():
                 'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'lights_off','selector':'{{ scope }}'}}]},
             })
+            for room in ('first','second'):
+                config['script'][f'habitus_native_zone_00_{room}_akzentlicht_start']={
+                    'alias':f'Fixture Accent {room}', 'sequence':[
+                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'accent','selector':room}},
+                    {'variables':{'accent_result':{'pilotsuite_accent':'scene_requested'}}},
+                    {'stop':'Fixture accepted','response_variable':'accent_result'}]}
             config['input_boolean']['fixture_accent_timeout']={'name':'Fixture Accent Timeout','initial':False}
             config['input_boolean']['fixture_dashboard_toggle']={'name':'Fixture Dashboard Toggle','initial':False}
             config['automation'].append({'id':'pilot_fixture_toggle_rule','alias':'Fixture Toggle Rule',

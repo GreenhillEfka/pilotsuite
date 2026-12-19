@@ -62,6 +62,27 @@ class SubroomTest(unittest.TestCase):
         views[0]['cards'] += [tile('switch.sound_cloud_other'),button('script.habitus_zone_akzentlicht_start')]
         self.assertEqual(module.dashboard_zone_actions(doc,'zone','user'),{})
 
+    def test_accent_separates_parent_and_direct_visible_owned_subrooms(self):
+        def link(path):return {'type':'button','tap_action':{'action':'navigate','navigation_path':'/habitus-zonen/'+path}}
+        def accent(path):return {'type':'button','name':'Akzentlicht ein','tap_action':{'action':'perform-action',
+            'perform_action':'scene.turn_on','target':{'entity_id':f"scene.{path.replace('-','_')}_akzentlicht"}}}
+        def child(path,**overrides):return {'path':path,'subview':True,'back_path':'/habitus-zonen/zone',
+            'cards':[accent(path)],**overrides}
+        parent={'path':'zone','cards':[accent('zone'),link('zone-a'),link('zone-b'), link('zone-hidden'),
+            link('zone-wrong'), {'type':'conditional','card':link('zone-conditional')}]}
+        config={'views':[parent,child('zone-a'),child('zone-b'),child('zone-unlinked'),
+                         child('zone-hidden',visible=[{'user':'other'}]), child('zone-wrong',back_path='/habitus-zonen/else'),
+                         child('zone-conditional')]}
+        self.assertEqual(module.dashboard_zone_actions(config,'zone','user'),{'accent':('scene.zone_akzentlicht',{})})
+        for room in ('zone-a','zone-b'):
+            self.assertEqual(module.dashboard_zone_actions(config,'zone','user',room=room),
+                {'accent':(f"scene.{room.replace('-','_')}_akzentlicht",{})})
+        for room in ('zone-unlinked','zone-hidden','zone-wrong','zone-conditional','else-a'):
+            self.assertEqual(module.dashboard_zone_actions(config,'zone','user',room=room),{})
+        config['views'][1]['cards'].append(accent('zone'))
+        self.assertEqual(module.dashboard_zone_actions(config,'zone','user',room='zone-a'),{})
+        self.assertEqual(module.dashboard_zone_actions(config,'zone','user'),{'accent':('scene.zone_akzentlicht',{})})
+
     def test_only_exact_existing_scene_buttons(self):
         def tap(action='scene.turn_on',**target):
             return {'tap_action':{'action':'perform-action','perform_action':action,'target':target}}

@@ -137,7 +137,9 @@ class PilotSuiteAction extends HTMLElement {
       }
       const anchorForEnd=this.anchor;
       const endSlot=document.createElement('section');
-      if(!room){this.shadowRoot.append(endSlot);this.mountZoneDashboardButtons(anchor,endSlot,seq);this.zoneEndStatus(anchorForEnd,endSlot,seq)}
+      this.shadowRoot.append(endSlot);
+      this.mountZoneDashboardButtons(anchor,endSlot,seq,room?.path);
+      if(!room)this.zoneEndStatus(anchorForEnd,endSlot,seq);
       const controlRow=(parent,row,caption)=>{
         const details=document.createElement('details'),summary=document.createElement('summary');
         summary.textContent=caption;details.append(summary);parent.append(details);
@@ -347,12 +349,13 @@ class PilotSuiteAction extends HTMLElement {
       }catch{if(current()){status.textContent='Keine vollständige Prüfung möglich. Bitte Auswahl und Verbindung prüfen.';review.disabled=false;}}
     });
   }
-  async mountZoneDashboardButtons(anchor,slot,seq){
+  async mountZoneDashboardButtons(anchor,slot,seq,room){
     const labels={start:'Zone ein',lights_off:'Alle Lichter aus',restore_light:'Vorheriges Licht wiederherstellen',
       accent:'Akzentlicht ein',soundcloud:'SoundCloud'};
     const active=()=>seq===this.seq&&slot.isConnected&&!this.offline;
     try{
-      const data=await this.call('zone_buttons',{anchor});
+      const scope=room?{anchor,room}:{anchor};
+      const data=await this.call('zone_buttons',scope);
       if(!active())return;
       for(const kind of data.actions??[]){
         if(!Object.hasOwn(labels,kind))continue;
@@ -379,7 +382,7 @@ class PilotSuiteAction extends HTMLElement {
           const intent=media?{intent:mediaIntent}:{};
           button.disabled=true;pending=true;
           try{
-            const preview=await this.call('zone_buttons',{anchor,kind,...intent});
+            const preview=await this.call('zone_buttons',{...scope,kind,...intent});
             if(!active())return;
             const confirm=document.createElement('button'),stop=document.createElement('button');
             confirm.type=stop.type='button';confirm.textContent=button.textContent+' bestätigen';stop.textContent='Abbrechen';
@@ -390,7 +393,7 @@ class PilotSuiteAction extends HTMLElement {
               if(!active()||!confirm.isConnected)return;
               close();text.textContent=kind==='accent'?'Akzentlicht wird angefordert …':'Auftrag wird übergeben …';
               try{
-                const reply=await this.call('zone_buttons',{anchor,kind,proof:preview.proof,...intent});
+                const reply=await this.call('zone_buttons',{...scope,kind,proof:preview.proof,...intent});
                 const outcomes={
                   accent_timeout:'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
                   accent_scene_requested:'Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',
