@@ -131,7 +131,8 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }};
     }
-    await page.goto(url+'#ps-config');
+    const settingsUrl=new URL(url);settingsUrl.hash='ps-config';
+    await page.goto(settingsUrl.href);
     await page.locator('#ps-main-navigation').waitFor({state: 'attached'});
     await openMenuIfCollapsed();
     assert.equal(await page.getByRole('link', {name:'Belege und Wissen',exact:true}).count(),0);
