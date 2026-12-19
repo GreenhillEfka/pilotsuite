@@ -586,7 +586,10 @@ async function exercise(directory, phase) {
           await page.getByRole('heading',{name:'Habituszonen',exact:true}).waitFor();
           if (inIngress) {
             await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
-            await page.goto(base+'#ps-cockpit');
+            if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
+            await page.getByRole('link',{name:'Einstellungen',exact:true}).click();
+            await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).click();
+            await page.locator('#ps-cockpit').waitFor();
           }
           await revealDiagnostics();
           await open.click();
