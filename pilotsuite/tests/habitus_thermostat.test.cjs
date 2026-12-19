@@ -11,6 +11,7 @@ test('thermostat mounts inline only after exact fresh membership and supports a 
     append(...x){this.children.push(...x)}
     replaceChildren(...x){this.children=x}
     setAttribute(){}
+    addEventListener(){}
   }
   const haWindow={};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
@@ -28,20 +29,20 @@ test('thermostat mounts inline only after exact fresh membership and supports a 
     assert.equal(Object.hasOwn(scope,'temperature'),false);
     return {min:8,max:28,value:20};
   };
-  a.mountThermostat(a.anchor,row,1);
-  const slot=a.shadowRoot.children[0];
+  a.mountThermostat(a.anchor,row,1,a.shadowRoot);
+  const slot=a.shadowRoot.children[0].children[2];
   await slot.children[0].onclick();
   assert.equal(slot.children[0].localName,'label');
   assert.equal(slot.children[0].children[0].value,20);
-  assert.equal(slot.children[1].textContent,'Solltemperatur übernehmen');
+  assert.equal(slot.children[2].textContent,'Solltemperatur übernehmen');
   haWindow.loadCardHelpers=async()=>({createCardElement:opts=>{configured=opts;return new N('hui-tile-card')}});
-  a.mountThermostat(a.anchor,row,1);
-  await a.shadowRoot.children[1].children[0].onclick();
+  a.mountThermostat(a.anchor,row,1,a.shadowRoot);
+  await a.shadowRoot.children[1].children[2].children[0].onclick();
   assert.equal(configured.entity,row.entity);
   assert.equal(configured.features[0].type,'target-temperature');
   admitted=false;
-  a.mountThermostat(a.anchor,row,1);
-  await a.shadowRoot.children[2].children[0].onclick();
-  assert.match(a.shadowRoot.children[2].children[1].textContent,/nicht bedienbar/);
+  a.mountThermostat(a.anchor,row,1,a.shadowRoot);
+  await a.shadowRoot.children[2].children[2].children[0].onclick();
+  assert.match(a.shadowRoot.children[2].children[2].children[1].textContent,/nicht bedienbar/);
   assert.equal(calls.filter(c=>c.op==='temperature').length,1);
 });
