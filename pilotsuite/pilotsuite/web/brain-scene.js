@@ -186,6 +186,21 @@ class BrainScene {
     }
   }
 
+  setVerifiedRoute(anchor, live = false) {
+    this.verifiedRoute?.group.remove();
+    this.verifiedRoute = null;
+    if (anchor) {
+      const group=svgObject('g'), path=svgObject('path');
+      group.setAttribute('class', live ? 'brain-verified-route brain-verified-live' : 'brain-verified-route');
+      path.setAttribute('class','brain-verified-edge');
+      const input=this.sphere([0,0,0],.09,'brain-verified-input');
+      const rule=this.sphere([0,0,0],.10,'brain-verified-rule');
+      group.append(path,input.element,rule.element);
+      this.verifiedRoute={anchor,group,path,input,rule};
+    }
+    this.draw();
+  }
+
   setScope(letter, reset, structure = true, spatialOverview = false, goUp = null) {
     this.layer.replaceChildren();
     this.scope = {
@@ -289,6 +304,24 @@ class BrainScene {
     } else {
       this.edge.remove();
       if (!this.replayVisible) for (const item of this.objects) item.element.remove();
+    }
+    const route=this.verifiedRoute;
+    if (route && this.scope?.spatialOverview) {
+      const center=spheres.find(node=>node.button?.dataset.brainKey===route.anchor);
+      if (center) {
+        const [x,y,z]=center.world;
+        const sign=z>0?-1:1;
+        const point=(node, world)=>{
+          const at=project(world), r=at.scale*node.radius;
+          node.element.setAttribute('transform',`translate(${at.x} ${at.y})`);
+          node.circle.setAttribute('r',r);
+          return {...at,r};
+        };
+        const input=point(route.input,[x,y-.35,z+sign*.16]);
+        const rule=point(route.rule,[x,y+.32,z+sign*.31]);
+        route.path.setAttribute('d',brainTraceDirection(input,rule));
+        this.svg.append(route.group);
+      } else route.group.remove();
     }
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);

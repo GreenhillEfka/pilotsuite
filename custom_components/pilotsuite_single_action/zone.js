@@ -457,14 +457,17 @@ class PilotSuiteAction extends HTMLElement {
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v1.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v2.js')]);
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Eine Zone auswählen, um ihre Geräte zu öffnen.');
       const host=document.createElement('div');this.shadowRoot.append(host);
-      this.disposeBrain=ui.mountNativeBrain(host,data.zones,anchor=>{
+      const brain=ui.mountNativeBrain(host,data.zones,anchor=>{
         if(this.seq!==seq||this.offline)return;
         this.anchor=anchor;this.room=null;this.openView('zones');
       });
+      let timer=null, capture=0;
+      const cancel=()=>{capture++;clearTimeout(timer);timer=null;};
+      this.disposeBrain=()=>{cancel();brain.dispose();};
       if(this.ha.user?.is_admin&&data.zones.length){
         const region=document.createElement('section'),title=document.createElement('h2');
         const label=document.createElement('label'),select=document.createElement('select');
@@ -472,32 +475,69 @@ class PilotSuiteAction extends HTMLElement {
         title.textContent='Bestätigte Regelspuren';label.textContent='Zone für Regelspuren ';
         result.setAttribute('role','status');read.type='button';read.textContent='Regelspuren lesen';
         for(const row of data.zones)select.add(new Option(row.name,row.anchor));
-        let capture=0;
-        select.onchange=()=>{capture++;read.disabled=false;result.replaceChildren()};
-        read.onclick=async()=>{
-          const id=++capture,anchor=select.value;
-          const active=()=>id===capture&&seq===this.seq&&region.isConnected&&!this.offline;
-          read.disabled=true;result.textContent='Letzte 15 Minuten werden geprüft …';
-          try{
-            const data=await this.call('brain_runs',{anchor});
-            if(!active())return;
-            result.replaceChildren();
-            const runs=(Array.isArray(data.runs)?data.runs:[]).filter(row=>row.status==='confirmed_run'&&
-              /^(binary_sensor|sensor)\.[a-z0-9_]+$/.test(row.input)&&/^automation\.[a-z0-9_]+$/.test(row.rule)&&
-              row.action_dispatch==='unconfirmed'&&row.effect==='unconfirmed').slice(0,4);
-            if(!runs.length){result.textContent='Keine bestätigte Regelspur in den letzten 15 Minuten.';return;}
-            for(const row of runs){
-              const p=document.createElement('p'),arrow=document.createElement('strong');
-              arrow.style.color='var(--success-color,#168039)';arrow.textContent=' → ';
-              const input=this.ha.states?.[row.input]?.attributes?.friendly_name||row.input;
-              const rule=this.ha.states?.[row.rule]?.attributes?.friendly_name||row.rule;
-              p.append(input,arrow,rule,' · Gerätebefehl und Wirkung nicht belegt.');
-              result.append(p);
-            }
-          }catch{if(active())result.textContent='Regelspuren für diese Zone nicht verfügbar.';}
-          finally{if(active())read.disabled=false;}
+        const live=document.createElement('button'), caption=document.createElement('p');
+        live.type='button';live.textContent='Live beobachten';live.setAttribute('aria-pressed','false');
+        caption.className='brain-route-caption';caption.setAttribute('role','status');
+        host.append(caption);
+        const reset=()=>{
+          cancel();read.disabled=false;live.disabled=false;live.setAttribute('aria-pressed','false');
+          caption.textContent='';brain.clearRun();result.replaceChildren();
         };
-        label.append(select);region.append(title,label,read,result);this.shadowRoot.append(region);
+        select.onchange=reset;
+        const scan=async(watch)=>{
+          reset();
+          const id=capture,anchor=select.value;
+          const active=()=>id===capture&&seq===this.seq&&region.isConnected&&!this.offline;
+          let last=null, baseline=false;
+          live.setAttribute('aria-pressed',String(watch));
+          const runIdentity=row=>[row.started,row.input,row.rule,row.action_path].join('|');
+          const refresh=async()=>{
+            if(!active())return;
+            if(document.hidden&&watch){timer=setTimeout(refresh,4000);return;}
+            if(!baseline){read.disabled=true;result.textContent='Letzte 15 Minuten werden geprüft …';}
+            try{
+              const response=await this.call('brain_runs',{anchor});
+              if(!active())return;
+              result.replaceChildren();
+              const runs=(Array.isArray(response.runs)?response.runs:[]).filter(row=>row.status==='confirmed_run'&&
+                /^(binary_sensor|sensor)\.[a-z0-9_]+$/.test(row.input)&&/^automation\.[a-z0-9_]+$/.test(row.rule)&&
+                /^action\/\d+(?:\/[a-z_0-9]+)*$/.test(row.action_path)&&Number.isFinite(Date.parse(row.started))&&
+                row.action_dispatch==='unconfirmed'&&row.effect==='unconfirmed').slice(0,4);
+              const newest=runs[0], newestKey=newest?runIdentity(newest):null;
+              if(!newest){
+                result.textContent='Keine bestätigte Regelspur in den letzten 15 Minuten.';
+                caption.textContent=watch?'Warte auf einen bestätigten Regellauf.':'';
+                brain.clearRun();
+              }
+              if(newest&&(!watch||newestKey!==last)){
+                const input=this.ha.states?.[newest.input]?.attributes?.friendly_name||newest.input;
+                const rule=this.ha.states?.[newest.rule]?.attributes?.friendly_name||newest.rule;
+                const isLive=watch&&baseline;
+                brain.showRun(anchor,isLive);
+                caption.textContent=(isLive?'Neu bestätigt: ':'Letzter bestätigter Lauf: ')+input+' → '+rule;
+              }
+              last=newestKey;baseline=true;
+              for(const row of runs){
+                const p=document.createElement('p');
+                const input=this.ha.states?.[row.input]?.attributes?.friendly_name||row.input;
+                const rule=this.ha.states?.[row.rule]?.attributes?.friendly_name||row.rule;
+                p.textContent=input+' → '+rule+' · Gerätebefehl und Wirkung nicht belegt.';
+                result.append(p);
+              }
+            }catch{
+              if(!active())return;
+              brain.clearRun();caption.textContent='';
+              result.textContent='Regelspuren für diese Zone nicht verfügbar.';
+              baseline=false;last=null;
+            }finally{
+              if(active()){read.disabled=false;if(watch)timer=setTimeout(refresh,4000);}
+            }
+          };
+          await refresh();
+        };
+        read.onclick=()=>scan(false);
+        live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);
+        label.append(select);region.append(title,label,live,read,result);this.shadowRoot.append(region);
       }
       this.zoneMenuRows=data.zones;
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}

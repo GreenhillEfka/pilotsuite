@@ -34,7 +34,7 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
     def test_action_step_is_run_not_dispatch(self):
         binding=BrainBinding('binary_sensor.zone','automation.rule','rule_id',frozenset({'sensor.ok'}))
         run='a'*32
-        raw={'domain':'automation','item_id':'rule_id','run_id':run,'state':'stopped','script_execution':'finished',
+        raw={'domain':'automation','item_id':'rule_id','run_id':run,'state':'stopped','script_execution':'finished','last_step':'action/0',
              'context':{'id':'private-run','parent_id':'private-trigger'},
              'trace':{'trigger/0':[{'changed_variables':{'trigger':{
                 'platform':'state','entity_id':'sensor.ok',
@@ -42,6 +42,6 @@ class ProvenanceTests(unittest.IsolatedAsyncioTestCase):
                 'action/0':[{'path':'action/0','result':{'result':True},'secret':'no leak'}]}}
         receipt=project_trace(raw,binding,run)
         self.assertEqual(receipt,{'status':'confirmed_run','input':'sensor.ok','rule':'automation.rule',
-                                  'action_dispatch':'unconfirmed','effect':'unconfirmed'})
+                                  'action_path':'action/0','action_dispatch':'unconfirmed','effect':'unconfirmed'})
         raw['trace']['condition/0']=raw['trace'].pop('action/0')
         self.assertIsNone(project_trace(raw,binding,run))

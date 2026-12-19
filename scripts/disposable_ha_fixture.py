@@ -263,6 +263,12 @@ async def main():
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if browser_test and data=={'operation':'native_brain_trigger'}:
+                    hass.states.async_set(sensor.entity_id,'off',{'friendly_name':'Native Brain Probe'})
+                    await hass.async_block_till_done()
+                    hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
+                    await hass.async_block_till_done()
+                    reply({'native_brain_trigger':True});continue
                 if browser_test and data=={'operation':'native_light_audit'}:
                     await hass.async_block_till_done()
                     dummy=hass.states.get(native[0]['light'])

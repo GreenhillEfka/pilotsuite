@@ -50,11 +50,13 @@ def project_trace(raw, binding, run_id):
             or not field(context, 'id') or field(context, 'parent_id') != cause):
         return None
     # A native action-step path proves a run reached a step, not a service dispatch.
-    if not any(isinstance(key, str) and re.fullmatch(r'action/\d+(?:/[a-z_0-9]+)*', key)
-               and isinstance(entries, (list, tuple)) and any(field(row,'path') == key for row in entries)
-               for key, entries in steps.items()):
+    path=raw.get('last_step')
+    if not isinstance(path,str) or not re.fullmatch(r'action/\d+(?:/[a-z_0-9]+)*',path):
         return None
-    return {'status':'confirmed_run','input':sensor,'rule':binding.rule,
+    entries=steps.get(path)
+    if not isinstance(entries,(list,tuple)) or not any(field(row,'path')==path for row in entries):
+        return None
+    return {'status':'confirmed_run','input':sensor,'rule':binding.rule,'action_path':path,
             'action_dispatch':'unconfirmed','effect':'unconfirmed'}
 
 
