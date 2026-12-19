@@ -40,6 +40,12 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await workspace.getByRole('button',{name:'3D-Brain',exact:true}).tap();
     await page.locator('.brain-cortex').first().waitFor();
     assert.equal(await page.locator('.brain-edge').count(),0);
+    await page.getByLabel('Zone für Regelspuren').selectOption({value:data.native[0].anchor});
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText(/Native Brain Probe.*Pilot Native Brain Fixture.*Wirkung nicht belegt/).waitFor();
+    await page.getByLabel('Zone für Regelspuren').selectOption({value:data.native[1].anchor});
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
     await page.locator('.native-brain-list').getByRole('button',{name:/native presence 0/i}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     assert.equal(await page.locator('.brain-cortex').count(),0);
@@ -73,7 +79,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with scoped real rule trace, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

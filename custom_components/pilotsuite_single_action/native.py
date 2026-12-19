@@ -547,6 +547,79 @@ async def register(hass,source):
                 listing['readings_origin']='existing_zone_summary'
         connection.send_result(msg['id'],listing)
 
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/brain_runs',vol.Required('anchor'):str})
+    @ws.async_response
+    async def brain_runs(_hass,connection,msg):
+        """Return recent confirmed input-to-rule runs, not device commands or raw traces."""
+        from datetime import timedelta
+        from homeassistant.components.trace.util import async_get_trace, async_list_traces
+        from homeassistant.util import dt as dt_util
+        from .brain_provenance import bind_native_scope, read_brain_run
+        anchor=msg['anchor']
+        registry=er.async_get(hass)
+        owner=await source._principal(connection)
+
+        async def bindings():
+            user=await source._principal(connection)
+            if (not user or not owner or user.id!=owner.id or not user.is_admin or not source._active()
+                    or not user.permissions.check_entity(anchor,POLICY_READ)):
+                return None
+            row=registry.async_get(anchor)
+            area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
+            presence=hass.states.get(anchor)
+            labels=lr.async_get(hass)
+            if (not area or not presence or row.domain!='binary_sensor' or row.disabled or row.hidden_by
+                    or 'habitus_zone' not in row.labels or presence.attributes.get('device_class') not in ('presence','occupancy')):
+                return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            if len(tags)!=1:return None
+            tag,=tags
+            all_anchors=[e for e in registry.entities.values() if 'habitus_zone' in e.labels]
+            if any(e.entity_id!=anchor and tag in e.labels for e in all_anchors):return None
+            foreign=set().union(*(e.labels for e in all_anchors if e.entity_id!=anchor))-{'habitus_zone'}
+            sensors={anchor}
+            result={}
+            for e in registry.entities.values():
+                if tag not in e.labels or e.disabled or e.hidden_by or bool(foreign & e.labels):continue
+                if e.domain in ('sensor','binary_sensor') and e.entity_id!=anchor:sensors.add(e.entity_id)
+                if e.domain=='automation' and e.platform=='automation' and e.unique_id:
+                    st=hass.states.get(e.entity_id)
+                    if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
+            if len(result)>16 or len(sensors)>128:return None
+            return {key:binding for key,uid in result.items() if (binding:=bind_native_scope(
+                user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
+
+        try:
+            first=await bindings()
+            if first is None:raise ValueError('scope')
+            newest=dt_util.utcnow()
+            earliest=newest-timedelta(minutes=15)
+            candidates=[]
+            for name,binding in first.items():
+                key='automation.'+binding.native_rule_id
+                rows=await async_list_traces(hass,'automation',key)
+                for run in rows:
+                    started=run.get('timestamp',{}).get('start')
+                    if isinstance(started,str):started=dt_util.parse_datetime(started)
+                    if (getattr(started,'tzinfo',None) and earliest<=started<=newest
+                            and run.get('script_execution')=='finished'):
+                        candidates.append((started,name,run.get('run_id')))
+            proofs=[]
+            for started,name,run_id in sorted(candidates,key=lambda row:row[0],reverse=True)[:12]:
+                async def current_scope():
+                    return (await bindings() or {}).get(name)
+                async def trace(key,selected):
+                    return await async_get_trace(hass,key,selected)
+                proof=await read_brain_run(resolve_scope=current_scope,read_trace=trace,run_id=run_id)
+                if proof:
+                    proofs.append(dict(proof,started=started.isoformat()))
+                if len(proofs)==4:break
+            if await bindings()!=first:raise ValueError('scope changed')
+        except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+        connection.send_result(msg['id'],{'runs':proofs})
+
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
                            vol.Optional('temperature'):vol.Any(float,int)})
     @ws.async_response
@@ -929,8 +1002,8 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v10.js'
+    for handler in (workspace,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v11.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v1.js',str(Path(__file__).with_name('native_brain.js')),False),

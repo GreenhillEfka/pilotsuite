@@ -106,6 +106,10 @@ async def main():
             config['automation'].append({'id':'protocol_native_percentage','alias':'Disposable Percent Change',
                 'triggers':[{'trigger':'state','entity_id':'input_number.protocol_native_percentage','id':'target_changed'}],
                 'actions':[{'event':'pilot_protocol_percent_changed'}]})
+        if browser_test:
+            config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
+                'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
+                'actions':[{'event':'pilot_native_brain_sentinel'}]})
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -218,6 +222,17 @@ async def main():
                     assert dict(call.data)=={'entity_id':light},'Unexpected non-fixture command'
                     native_light_calls.append(call.context.id)
                     hass.states.async_set(light,'on',{'supported_features':0},context=call.context)
+                rule=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
+                zone=registry.async_get(anchor)
+                tag,=zone.labels-{'habitus_zone'}
+                registry.async_update_entity(rule,labels={tag})
+                sensor=registry.async_get_or_create('binary_sensor','protocol_test','native_brain_probe',
+                    suggested_object_id='native_brain_probe')
+                registry.async_update_entity(sensor.entity_id,labels={tag})
+                hass.states.async_set(sensor.entity_id,'off',{'friendly_name':'Native Brain Probe'})
+                await hass.async_block_till_done()
+                hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
+                await hass.async_block_till_done()
                 # Replace only the isolated Core service; no real light entities are loaded.
                 hass.services.async_remove('light','turn_on')
                 hass.services.async_register('light','turn_on',inert_light_on)

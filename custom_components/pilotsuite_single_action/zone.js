@@ -335,7 +335,7 @@ class PilotSuiteAction extends HTMLElement {
             const reply=await this.call('confirm_grants',{proof:data.proof});
             if(submit!==this.seq||this.offline)return;
             if(reply.status!=='granted'||reply.actions!==count)throw Error('unconfirmed');
-            this.draw('Freigaben gespeichert',actionCount+' freigegeben. Keine Geräte geschaltet.')('Zurück zu allen Zonen',()=>this.showWorkspace());
+            this.draw('Freigaben gespeichert',actionCount+' freigegeben. Keine Geräte geschaltet.')('Zurück zu Einstellungen',()=>this.showNativeSettings(null));
           }catch{if(submit===this.seq&&!this.offline)this.draw('Freigabe nicht bestätigt','Bitte neu prüfen. Kein automatischer Neuversuch.')('Erneut prüfen',()=>this.showGrantReview(zones));}
         });
         show(data.proof?'Abbrechen':'Zurück',()=>this.showGrantReview(zones));
@@ -465,6 +465,40 @@ class PilotSuiteAction extends HTMLElement {
         if(this.seq!==seq||this.offline)return;
         this.anchor=anchor;this.room=null;this.openView('zones');
       });
+      if(this.ha.user?.is_admin&&data.zones.length){
+        const region=document.createElement('section'),title=document.createElement('h2');
+        const label=document.createElement('label'),select=document.createElement('select');
+        const read=document.createElement('button'),result=document.createElement('div');
+        title.textContent='Bestätigte Regelspuren';label.textContent='Zone für Regelspuren ';
+        result.setAttribute('role','status');read.type='button';read.textContent='Regelspuren lesen';
+        for(const row of data.zones)select.add(new Option(row.name,row.anchor));
+        let capture=0;
+        select.onchange=()=>{capture++;read.disabled=false;result.replaceChildren()};
+        read.onclick=async()=>{
+          const id=++capture,anchor=select.value;
+          const active=()=>id===capture&&seq===this.seq&&region.isConnected&&!this.offline;
+          read.disabled=true;result.textContent='Letzte 15 Minuten werden geprüft …';
+          try{
+            const data=await this.call('brain_runs',{anchor});
+            if(!active())return;
+            result.replaceChildren();
+            const runs=(Array.isArray(data.runs)?data.runs:[]).filter(row=>row.status==='confirmed_run'&&
+              /^(binary_sensor|sensor)\.[a-z0-9_]+$/.test(row.input)&&/^automation\.[a-z0-9_]+$/.test(row.rule)&&
+              row.action_dispatch==='unconfirmed'&&row.effect==='unconfirmed').slice(0,4);
+            if(!runs.length){result.textContent='Keine bestätigte Regelspur in den letzten 15 Minuten.';return;}
+            for(const row of runs){
+              const p=document.createElement('p'),arrow=document.createElement('strong');
+              arrow.style.color='var(--success-color,#168039)';arrow.textContent=' → ';
+              const input=this.ha.states?.[row.input]?.attributes?.friendly_name||row.input;
+              const rule=this.ha.states?.[row.rule]?.attributes?.friendly_name||row.rule;
+              p.append(input,arrow,rule,' · Gerätebefehl und Wirkung nicht belegt.');
+              result.append(p);
+            }
+          }catch{if(active())result.textContent='Regelspuren für diese Zone nicht verfügbar.';}
+          finally{if(active())read.disabled=false;}
+        };
+        label.append(select);region.append(title,label,read,result);this.shadowRoot.append(region);
+      }
       this.zoneMenuRows=data.zones;
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
   }
