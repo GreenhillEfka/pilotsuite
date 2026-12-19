@@ -65,6 +65,12 @@ async function exercise(directory, phase) {
       try {
         await page.goto(base);
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
+        if (await page.locator('#ps-native-workspace').isVisible()) {
+          await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+          assert.equal(await page.locator('a[href="/pilotsuite-zone"]').count(),0);
+          // This fixture has no HA credentials; keep testing the retained read-only cockpit explicitly.
+          await page.goto(base+'#ps-cockpit');
+        }
         if(process.argv.includes('--counterexample')) {
           const card=page.locator('#ps-zone-grid article').filter({has:page.getByRole('heading',{name:'Manuelles Laborprofil',exact:true})});
           const open=card.getByRole('button',{name:'Zone öffnen',exact:true});
@@ -350,7 +356,7 @@ async function exercise(directory, phase) {
           console.log(`${label}: one detected HA zone only after explicit inventory click; no saved zones and no clickable Styx choice on evidence page`);
         } else {
           if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
-          await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen'}).waitFor();
+          assert.equal(await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen',exact:true}).count(),0);
           if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
@@ -485,9 +491,10 @@ async function exercise(directory, phase) {
           if(!seeded)assert.equal(await zone.getByText('Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.', {exact:true}).count(),0);
           const inlineDoc=zone.locator('[data-ps-inline-zone-doc]');
           assert.equal(await inlineDoc.count(),1,`${phase}/${label}: confirmed native docs are inline`);
-          const ruleNav=page.locator('.ps-nav a[href="#ps-documentation"]');
+          const inIngress = new URL(base).pathname.startsWith('/api/hassio_ingress/');
+          const ruleNav=page.locator(`.ps-nav a[href="#ps-${inIngress?'native-rules':'documentation'}"]`);
           assert.equal(await ruleNav.count(),1);
-          assert.equal((await ruleNav.textContent()).trim(),'Automationen & Szenen');
+          assert.equal((await ruleNav.textContent()).trim(),inIngress?'Automationen & Szenen':'Zonendokumentation');
           assert.equal(await sparse.locator('[data-ps-inline-zone-doc]').count(),0);
           assert.equal(await conflict.locator('[data-ps-inline-zone-doc]').count(),0);
           const docsOpener=inlineDoc.locator(':scope > summary');
