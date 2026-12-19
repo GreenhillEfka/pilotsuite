@@ -42,8 +42,8 @@ async function main() {
       try {
         await page.goto(base);
         const loaded = page.waitForResponse(r => r.url() === base+'api/v1/brain/galaxy');
-        loaded.catch(() => {}); // On RED the missing entry may close the page first.
-        await heading('Logikvisualisierung').waitFor();
+        loaded.catch(() => {});
+        await page.locator('body.ps-workspace-ready').waitFor();
         const sidebar = page.locator('#ps-sidebar');
         const toggle = page.locator('.ps-menu-toggle');
         if (screen === 'mobile') {
@@ -62,11 +62,14 @@ async function main() {
           await toggle.click();
         }
         assert.equal(await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).getAttribute('aria-current'),'page');
-        for (const [label, href] of [['Automationen & Szenen','#ps-documentation'],['Styx','chat'],['Einstellungen','#ps-config'],['Diagnose','maintenance']]) {
+        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['Styx','chat'],['Einstellungen','#ps-config'],['Diagnose','maintenance']]) {
           assert.equal(await sidebar.getByRole('link',{name:label,exact:true}).getAttribute('href'),href);
         }
-        assert.equal(await link('3D-Brain öffnen').count(),1);
-        await link('3D-Brain öffnen').press('Enter');
+        const brainEntry=sidebar.getByRole('link',{name:'3D-Brain',exact:true});
+        assert.equal(await brainEntry.getAttribute('href'),mode==='Ingress'?'#ps-native-brain':'brain');
+        // The assertions below exercise the retained read-only map, not the live in-app viewport.
+        if(mode==='Ingress')await page.goto(base+'brain');
+        else await brainEntry.press('Enter');
         await heading('Logikvisualisierung').waitFor();
         const inventory = await loaded;
         assert.equal(inventory.status(),200);
