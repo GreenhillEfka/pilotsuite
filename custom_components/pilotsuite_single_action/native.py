@@ -520,7 +520,7 @@ async def register(hass,source):
         binding,state=result
         return user,binding,state
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -545,6 +545,22 @@ async def register(hass,source):
             if summary or rooms:
                 listing['readings']=workspace_readings(hass,registry,latest,anchor,summary)
                 listing['readings_origin']='existing_zone_summary'
+            if msg.get('include_rule_parameters'):
+                rows=[]
+                for helper in listing['members']:
+                    entity=helper['entity']
+                    if not entity.startswith('input_number.') or not latest.permissions.check_entity(entity,POLICY_READ):
+                        continue
+                    target=current(hass,anchor,entity)
+                    if not target:continue
+                    binding,state=target
+                    owner=linked_rule(hass,latest,binding)
+                    if not owner or not latest.permissions.check_entity(owner,POLICY_READ):
+                        continue
+                    rule=hass.states.get(owner)
+                    if not rule or rule.state!='on':continue
+                    rows.append({'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name})
+                listing['rule_parameters']=rows
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -1003,7 +1019,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v12.js'
+    url='/pilotsuite-single-action/zone-v13.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v2.js',str(Path(__file__).with_name('native_brain.js')),False),

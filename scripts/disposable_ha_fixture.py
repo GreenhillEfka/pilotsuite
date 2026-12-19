@@ -107,6 +107,8 @@ async def main():
                 'triggers':[{'trigger':'state','entity_id':'input_number.protocol_native_percentage','id':'target_changed'}],
                 'actions':[{'event':'pilot_protocol_percent_changed'}]})
         if browser_test:
+            config['scene']=[{'id':'pilot_native_scene_fixture','name':'Native Scene Fixture',
+                              'entities':{'light.native_light_0':'off'}}]
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
                 'actions':[{'event':'pilot_native_brain_sentinel'}]})
@@ -239,6 +241,15 @@ async def main():
                 binding,_=current(hass,anchor,light)
                 decisions=hass.data[component]
                 await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,binding,'turn_on'))
+                from custom_components.pilotsuite_single_action.scene_scope import native_scene
+                scene=registry.async_get_entity_id('scene','homeassistant','pilot_native_scene_fixture')
+                role=labels.async_create('PilotSuite Zone Scene').label_id
+                registry.async_update_entity(scene,area_id=zone.area_id,labels={tag,role,'pilotsuite_control'})
+                await hass.async_block_till_done()
+                scene_bound,_,_=native_scene(hass,anchor,scene,user)
+                lux_bound,_=current(hass,anchor,native_lux['helper'])
+                for bound,action in ((scene_bound,'turn_on'),(lux_bound,'set_lux')):
+                    await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,bound,action))
             received=[]
             if trace_test:
                 @callback

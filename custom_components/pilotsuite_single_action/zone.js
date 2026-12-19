@@ -450,8 +450,49 @@ class PilotSuiteAction extends HTMLElement {
   openView(id){
     if(id==='styx'){this.showNativeStyx();return;}
     if(id==='brain'){this.showNativeBrain();return;}
+    if(id==='rules'){this.showNativeRules(this.nativeView==='rules'?this.rulesAnchor:this.anchor??null);return;}
     if(id==='settings'){this.showNativeSettings(this.nativeView==='settings'?this.settingsAnchor:this.anchor??null);return;}
     this.nativeView=null;this.showWorkspace();
+  }
+  async showNativeRules(anchor=null){
+    const seq=++this.seq;this.nativeView='rules';this.rulesAnchor=anchor;
+    const title='Automationen und Szenen';
+    this.draw(title,'Vorhandene Zuordnungen werden gelesen …');
+    try{
+      const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{});
+      if(seq!==this.seq||this.offline)return;
+      const button=this.draw(title,anchor?data.zone:'Wähle die Habitus-Zone.');
+      if(!anchor){
+        for(const row of data.zones)button(row.name,()=>this.showNativeRules(row.anchor));
+        return;
+      }
+      button('Andere Zone wählen',()=>this.showNativeRules());
+      const mountHeading=(tag,text,parent=this.shadowRoot)=>{
+        const e=document.createElement(tag);e.textContent=text;parent.append(e);return e;
+      };
+      mountHeading('h2','Szenen');
+      const sceneIds=new Set();
+      for(const row of data.scenes??[]){
+        if(sceneIds.has(row.entity))continue;
+        sceneIds.add(row.entity);this.mountScene(anchor,row,seq);
+      }
+      if(!sceneIds.size)mountHeading('p','Keine bestätigte Szene für diese Zone.');
+      mountHeading('h2','Einstellungen vorhandener Automationen');
+      const rules=new Map();
+      for(const row of data.rule_parameters??[]){
+        if(!rules.has(row.rule))rules.set(row.rule,mountHeading('h3',row.rule_name));
+        const group=document.createElement('details');
+        mountHeading('summary',row.name,group);
+        rules.get(row.rule).after(group);
+        group.ontoggle=()=>{
+          if(!group.open){group.querySelector('ps-zone-action')?.remove();return;}
+          if(!group.isConnected||this.offline||group.querySelector('ps-zone-action'))return;
+          const control=document.createElement('ps-zone-action');
+          control.embedded={anchor,entity:row.entity};control.hass=this.ha;group.append(control);
+        };
+      }
+      if(!rules.size)mountHeading('p','Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.');
+    }catch{if(seq===this.seq&&!this.offline)this.draw(title,'Die Zuordnungen dieser Zone sind nicht verfügbar.')('Andere Zone wählen',()=>this.showNativeRules());}
   }
   async showNativeBrain(){
     this.nativeView='brain';const seq=++this.seq;
@@ -580,7 +621,7 @@ class PilotSuiteAction extends HTMLElement {
     if(!this.embedded&&!this.dialog){
       if(this.workspace&&!this.offline){
         const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');
-        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Styx · Zonenauskunft','styx'],['Einstellungen','settings']]){
+        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Automationen und Szenen','rules'],['Styx · Zonenauskunft','styx'],['Einstellungen','settings']]){
           const item=document.createElement('button');item.type='button';item.textContent=caption;
           item.setAttribute('aria-pressed',String((this.nativeView??'zones')===id));
           item.onclick=()=>{
