@@ -534,7 +534,10 @@ class PilotSuiteAction extends HTMLElement {
     try{
       const [data,topology]=await Promise.all([
         this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{}),
-        anchor&&this.ha.user?.is_admin?this.call('brain_topology',{anchor}).catch(()=>({rules:[]})):{rules:[]},
+        anchor&&this.ha.user?.is_admin
+          ?this.call('brain_topology',{anchor}).then(result=>Array.isArray(result?.rules)
+            ?{kind:'available',rules:result.rules}:{kind:'unavailable',rules:[]}).catch(()=>({kind:'unavailable',rules:[]}))
+          :{kind:'restricted',rules:[]},
       ]);
       if(seq!==this.seq||this.offline)return;
       const button=this.draw(title,anchor?data.zone:'Wähle die Habitus-Zone.');
@@ -554,6 +557,15 @@ class PilotSuiteAction extends HTMLElement {
       }
       if(!sceneIds.size)mountHeading('p','Keine bestätigte Szene für diese Zone.');
       mountHeading('h2','Automationseditor · '+data.zone);
+      mountHeading('p','Blockansicht: Ablauf ansehen und vorhandene Helfer bearbeiten. Regelstruktur im YAML-Modus ändern.');
+      if(topology.kind==='unavailable'){
+        mountHeading('p','Regelstruktur derzeit nicht verfügbar. Szenen und vorhandene Helfer bleiben separat sichtbar.');
+        button('Regelstruktur erneut laden',()=>this.showNativeRules(anchor));
+      }else if(topology.kind==='restricted'){
+        mountHeading('p','Regelstruktur und YAML sind nur für Administrierende verfügbar.');
+      }else if(!topology.rules.length){
+        mountHeading('p','Keine Automationen für die Blockansicht dieser Zone bestätigt.');
+      }
       const rules=new Map();
       const names={state:'Zustand',numeric_state:'Grenzwert',time:'Uhrzeit',time_pattern:'Zeitintervall',sun:'Sonnenstand',
         event:'Ereignis',device:'Geräteauslöser',template:'Vorlage',webhook:'Webhook',calendar:'Kalender',
@@ -621,7 +633,7 @@ class PilotSuiteAction extends HTMLElement {
     const advanced=document.createElement('details'),summary=document.createElement('summary'),status=document.createElement('p');
     summary.textContent='Erweitert: YAML';status.setAttribute('role','status');
     advanced.className='zone-yaml-mode';
-    advanced.append(summary,status);node.append(advanced);
+    advanced.append(summary);node.append(advanced,status);
     let request=0;
     advanced.ontoggle=async()=>{
       const generation=++request;
@@ -650,13 +662,14 @@ class PilotSuiteAction extends HTMLElement {
         check.type=save.type=reload.type='button';
         check.textContent='YAML prüfen';save.textContent='Geprüfte Regel speichern';reload.textContent='Originalregel neu laden';
         save.hidden=true;reload.hidden=true;
-        const own=()=>seq===this.seq&&advanced.open&&advanced.isConnected&&!this.offline;
-        let draftGeneration=0;
+        const mounted=()=>seq===this.seq&&advanced.isConnected&&!this.offline;
+        const own=()=>mounted()&&advanced.open;
+        let draftGeneration=0,saving=false;
         const clear=()=>{draftGeneration++;preview.hidden=true;preview.textContent='';save.hidden=true;save.onclick=null;};
         field.oninput=clear;
-        advanced.addEventListener('toggle',()=>{if(!advanced.open){clear();check.disabled=false;field.disabled=false;}});
+        advanced.addEventListener('toggle',()=>{if(!advanced.open&&!saving){clear();check.disabled=false;field.disabled=false;}});
         status.textContent='Nur diese Originalregel. Erst prüfen, dann speichern.';
-        advanced.append(label,check,save,reload,blocks,preview);
+        advanced.append(label,check,save,reload,preview);node.append(blocks);
         reload.onclick=async()=>{
           if(!own())return;
           const current=++draftGeneration;
@@ -678,19 +691,20 @@ class PilotSuiteAction extends HTMLElement {
             preview.textContent=result.diff;preview.hidden=false;save.hidden=false;
             status.textContent='Geprüft. Änderung kontrollieren und innerhalb einer Minute bestätigen.';
             save.onclick=async()=>{
-              if(!usable()||save.hidden)return;
-              save.hidden=true;field.disabled=true;check.disabled=true;
+              if(!usable()||save.hidden||saving)return;
+              saving=true;save.hidden=true;field.disabled=true;check.disabled=true;
+              status.textContent='Originalregel wird gespeichert …';
               try{
                 const reply=await this.call('automation_yaml',{...scope,operation:'save',proof:result.proof});
-                if(!own())return;
+                if(!mounted())return;
                 if(!['saved_reloaded','saved_reload_unconfirmed'].includes(reply.status))throw Error('Speicherung nicht bestätigt.');
                 field.value=reply.yaml;revision=reply.revision;clear();
                 blocks.hidden=reply.status!=='saved_reloaded';
                 status.textContent=blocks.hidden?'Originalregel gespeichert. Neuladen nicht bestätigt.':
                   'Originalregel gespeichert, zurückgelesen und neu geladen.';
               }catch(err){
-                if(own()){status.textContent=err.message||'Speicherung nicht bestätigt. Kein automatischer Neuversuch.';reload.hidden=false;}
-              }finally{if(own()){field.disabled=false;check.disabled=false;}}
+                if(mounted()){status.textContent=err.message||'Speicherung nicht bestätigt. Kein automatischer Neuversuch.';reload.hidden=false;}
+              }finally{saving=false;if(mounted()){field.disabled=false;check.disabled=false;}}
             };
           }catch(err){
             if(usable()){status.textContent=err.message||'YAML ungültig. Nichts wurde gespeichert.';reload.hidden=err.code!=='changed';}

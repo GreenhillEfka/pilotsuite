@@ -140,8 +140,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('button',{name:'Auskunft prüfen',exact:true}).tap();
     await page.getByText(/Kein Geräteauftrag/).waitFor();
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await page.locator('ps-zone-action').first().evaluate(panel=>{
+      const original=panel.call.bind(panel);
+      panel.call=(name,body)=>{
+        if(name!=='brain_topology')return original(name,body);
+        panel.call=original;
+        return Promise.reject(Error('Transient topology fixture failure'));
+      };
+    });
     await workspace.getByRole('button',{name:'Automationen und Szenen',exact:true}).tap();
     await page.getByRole('heading',{name:'Automationen und Szenen',exact:true}).waitFor();
+    await page.getByText('Regelstruktur derzeit nicht verfügbar. Szenen und vorhandene Helfer bleiben separat sichtbar.',{exact:true}).waitFor();
+    assert.equal(await page.getByText('Keine Automationen für die Blockansicht dieser Zone bestätigt.',{exact:true}).count(),0);
+    await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).tap();
+    await page.getByRole('list',{name:'Ablauf: Fixture Editable YAML',exact:true}).waitFor();
     await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
     await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).tap();
     await page.getByRole('button',{name:'Szene bestätigen',exact:true}).tap();
@@ -229,8 +243,31 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.match(refreshed,/Fixture Changed In Native Editor/);
     await yamlDraft.fill(refreshed.replace('Fixture Changed In Native Editor','Fixture Edited In PilotSuite'));
     await checkYaml.tap();
+    await page.locator('ps-zone-action').first().evaluate(panel=>{
+      const original=panel.call.bind(panel);
+      const gate=new Promise(resolve=>{panel.fixtureReleaseYamlSave=resolve;});
+      panel.fixtureYamlSaveCount=0;
+      panel.fixtureRestoreYamlCall=()=>{panel.call=original;};
+      panel.call=async(name,body,...options)=>{
+        if(name!=='automation_yaml'||body?.operation!=='save')return original(name,body,...options);
+        panel.fixtureYamlSaveCount++;
+        const reply=await original(name,body,...options);
+        await gate;
+        return reply;
+      };
+    });
     await saveYaml.tap();
+    await yamlCard.getByText('Originalregel wird gespeichert …',{exact:true}).waitFor();
+    await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
+    await yamlDraft.waitFor({state:'hidden'});
+    await page.locator('ps-zone-action').first().evaluate(panel=>panel.fixtureReleaseYamlSave());
     await yamlCard.getByText('Originalregel gespeichert, zurückgelesen und neu geladen.',{exact:true}).waitFor();
+    await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
+    assert.match(await yamlDraft.inputValue(),/Fixture Edited In PilotSuite/,'closed editor must keep save readback');
+    assert.equal(await page.locator('ps-zone-action').first().evaluate(panel=>{
+      panel.fixtureRestoreYamlCall();
+      return panel.fixtureYamlSaveCount;
+    }),1);
     await yamlCard.getByRole('button',{name:'Zurück zur aktualisierten Blockansicht',exact:true}).tap();
     await page.getByRole('list',{name:'Ablauf: Fixture Edited In PilotSuite',exact:true}).waitFor();
 
