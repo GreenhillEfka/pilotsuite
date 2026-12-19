@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.119] - 2026-12-19
+
+- Gemeinsamer Kandidat aus PilotSuite-App und HA-Begleitkomponente 0.1.4 (Bedienprotokoll 3). Beide Bestandteile gehören zusammen; diese Versionsangabe allein bestätigt keine Installation.
+- Native PilotSuite-Ansicht: Habitus-Zonen, 3D-Brain, Automationen und Szenen, Styx-Zonenauskunft und Einstellungen bleiben im selben Home-Assistant-Panel. Zonensteuerung behält vorhandene Geräte, Helfer, native Rechte und sichere Rückmeldungen.
+- 3D-Brain: Gesamtübersicht, Zonenzoom, Regelzweige und direkte Sensordetails mit 24-Stunden-Verlauf. Sensoränderungen blinken unabhängig, bestätigte Regelausführungen leuchten getrennt von konfigurierten Verbindungen und einer nicht belegten Gerätewirkung.
+- Automationen und Szenen: bestehende Szenen sowie ausdrücklich zugeordnete Grenzwert-Helfer. Noch nicht für Schreibzugriff bestätigte Dashboard-Regler sind lesend; dynamische Ziele und nicht eindeutig zugeordnete Automationen werden nicht geraten.
+- Lokaler kombinierter Prüflauf: native Anmeldung und WebKit im iPhone-Format mit isoliertem Home Assistant. Gemeinsame CI, Freigabe und Installation sind davon getrennt.
+
 ## [0.1.0-alpha.118] - 2026-12-18
 
 - Gemeinsamer Korrekturkandidat mit HA-Begleitkomponente 0.1.3 (Bedienprotokoll 3).
