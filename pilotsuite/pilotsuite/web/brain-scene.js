@@ -182,6 +182,7 @@ class BrainScene {
     for (const node of this.scope?.nodes ?? []) {
       if (node.button.getAttribute('data-brain-key') === key) {
         node.circle.classList.toggle(output ? 'brain-live-output-pulse' : 'brain-live-input-pulse', active);
+        node.button.classList.toggle(output ? 'brain-region-live-output' : 'brain-region-live-input', active);
       }
     }
   }
@@ -219,6 +220,11 @@ class BrainScene {
     this.draw();
   }
 
+  setSemanticGraph(links, proof=null) {
+    this.semanticGraph=links?{links,proof}:null;
+    this.draw();
+  }
+
   setScope(letter, reset, structure = true, spatialOverview = false, goUp = null) {
     this.layer.replaceChildren();
     this.scope = {
@@ -253,6 +259,21 @@ class BrainScene {
         node.button.dataset.brainMarker=String(index+1);
       });
       return {nodes, height, focal:Math.min(width,height)*1.48};
+    }
+    if(this.semanticGraph){
+      const height=Math.max(300,Math.min(520,175+Math.ceil(nodes.length/4)*34));
+      this.stage.style.height=`${height}px`;
+      const focal=1.15*Math.max(width,height),scale=focal/BRAIN_SCOPE_HOME.distance;
+      const lanes=['input','rule','branch','output'].filter(lane=>nodes.some(node=>node.button.dataset.nodeType===lane));
+      lanes.forEach((lane,column)=>{
+        const local=nodes.filter(node=>node.button.dataset.nodeType===lane);
+        local.forEach((node,index)=>{
+          node.world=[((column+.5)/lanes.length-.5)*width*.9/scale,
+            (.5-(index+.5)/local.length)*height*.76/scale,(index%2-.5)*.24];
+          node.radius=7/scale;node.hitWidth=Math.min(86,width/lanes.length-4);
+        });
+      });
+      return {nodes,height,focal};
     }
     const columns = Math.min(Math.max(1, nodes.length), Math.max(1, Math.floor(width / 106)));
     const height = Math.max(240, 104 + Math.ceil(nodes.length / columns) * 62);
@@ -323,6 +344,21 @@ class BrainScene {
       this.edge.remove();
       if (!this.replayVisible) for (const item of this.objects) item.element.remove();
     }
+    if(this.semanticGraph&&!this.scope?.spatialOverview){
+      const {links,proof}=this.semanticGraph;
+      const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
+      this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+      for(const [a,b] of links){
+        const left=byKey.get(a),right=byKey.get(b);
+        if(!left||!right)continue;
+        const line=svgObject('path');
+        const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
+        line.setAttribute('class',verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):'brain-configured-edge');
+        line.setAttribute('d',brainTraceDirection(left,right));
+        this.graphEdges.append(line);
+      }
+      this.svg.insertBefore(this.graphEdges,this.layer);
+    }else this.graphEdges?.remove();
     const layout=this.configuredRoute;
     if(layout&&this.scope?.spatialOverview){
       const center=spheres.find(node=>node.button?.dataset.brainKey===layout.anchor);
@@ -343,7 +379,7 @@ class BrainScene {
         }
         this.svg.append(layout.group);
       }else layout.group.remove();
-    }
+    }else layout?.group.remove();
     const route=this.verifiedRoute;
     if (route && this.scope?.spatialOverview) {
       const center=spheres.find(node=>node.button?.dataset.brainKey===route.anchor);
@@ -361,7 +397,7 @@ class BrainScene {
         route.path.setAttribute('d',brainTraceDirection(input,rule));
         this.svg.append(route.group);
       } else route.group.remove();
-    }
+    }else route?.group.remove();
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);
     const front = [];
@@ -438,6 +474,8 @@ class BrainScene {
       if (!stage.contains(document.activeElement) || !event.deltaY) return;
       event.preventDefault();
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
+      const marker=event.target.closest('button[data-brain-key]');
+      if((marker||pixels>0)&&this.semanticZoom(pixels<0,marker))return;
       this.zoom(Math.exp(brainClamp(pixels * .002, -.35, .35)));
     }, {passive:false});
     this.installGestures();

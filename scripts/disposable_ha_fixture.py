@@ -304,6 +304,11 @@ async def main():
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if browser_test and data=={'operation':'native_brain_sensor_only'}:
+                    hass.states.async_set(thermometer.entity_id,'19.75',{'friendly_name':'Native Brain Temperature',
+                        'device_class':'temperature','unit_of_measurement':'°C'})
+                    await hass.async_block_till_done()
+                    reply({'native_brain_sensor_only':True});continue
                 if browser_test and data=={'operation':'native_brain_trigger'}:
                     hass.states.async_set(sensor.entity_id,'off',{'friendly_name':'Native Brain Probe'})
                     await hass.async_block_till_done()

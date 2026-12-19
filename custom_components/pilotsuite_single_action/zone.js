@@ -5,7 +5,7 @@ class PilotSuiteAction extends HTMLElement {
     if(this.ha?.user?.id!==hass.user?.id){
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;
     }
-    this.ha=hass;this.start();
+    this.ha=hass;this.start();this.brainSensorFeed?.(hass.states);
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
   }
@@ -508,17 +508,38 @@ class PilotSuiteAction extends HTMLElement {
     this.nativeView='brain';const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
-      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v4.js')]);
+      const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v5.js')]);
       if(this.seq!==seq||this.offline)return;
-      this.draw('3D-Brain','Eine Zone auswählen, um ihre Geräte zu öffnen.');
+      this.draw('3D-Brain','Gesamtübersicht, Zonen und Regelzweige in derselben Karte.');
       const host=document.createElement('div');this.shadowRoot.append(host);
-      const brain=ui.mountNativeBrain(host,data.zones,anchor=>{
-        if(this.seq!==seq||this.offline)return;
-        this.anchor=anchor;this.room=null;this.openView('zones');
+      let drillRequest=0, followZone=null;
+      const brain=ui.mountNativeBrain(host,data.zones,{
+        onSelect:anchor=>{
+          if(this.seq!==seq||this.offline)return;
+          this.anchor=anchor;this.room=null;this.openView('zones');
+        },
+        memberName:entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity,
+        onSensorDetail:(anchor,row,host)=>{host.hidden=false;this.showBrainSensorDetail(anchor,row,host,ui,seq);},
+        onDrill:async anchor=>{
+          const request=++drillRequest;
+          const current=()=>request===drillRequest&&seq===this.seq&&host.isConnected&&!this.offline;
+          if(!current())return;
+          try{
+            const [zone,graph]=await Promise.all([
+              this.call('workspace',{anchor}),
+              this.ha.user?.is_admin?this.call('brain_topology',{anchor}).catch(()=>({rules:[]})):{rules:[]},
+            ]);
+            if(!current())return;
+            brain.showZone(anchor,graph.rules??[],zone.sensors?.items??[]);
+            brain.updateSensors(this.ha.states);
+            followZone?.(anchor);
+          }catch{if(current())brain.showZone(anchor,[],[]);}
+        },
       });
       let timer=null, capture=0;
       const cancel=()=>{capture++;clearTimeout(timer);timer=null;};
-      this.disposeBrain=()=>{cancel();brain.dispose();};
+      this.brainSensorFeed=states=>brain.updateSensors(states);
+      this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;cancel();brain.dispose();};
       if(this.ha.user?.is_admin&&data.zones.length){
         const region=document.createElement('section'),title=document.createElement('h2');
         const label=document.createElement('label'),select=document.createElement('select');
@@ -564,7 +585,7 @@ class PilotSuiteAction extends HTMLElement {
                 const input=this.ha.states?.[newest.input]?.attributes?.friendly_name||newest.input;
                 const rule=this.ha.states?.[newest.rule]?.attributes?.friendly_name||newest.rule;
                 const isLive=watch&&baseline;
-                brain.showRun(anchor,isLive);
+                brain.showRun(anchor,isLive,newest);
                 caption.textContent=(isLive?'Neu bestätigt: ':'Letzter bestätigter Lauf: ')+input+' → '+rule;
               }
               last=newestKey;baseline=true;
@@ -586,73 +607,51 @@ class PilotSuiteAction extends HTMLElement {
           };
           await refresh();
         };
+        followZone=anchor=>{
+          if(![...select.options].some(option=>option.value===anchor))return;
+          if(select.value===anchor&&live.getAttribute('aria-pressed')==='true')return;
+          select.value=anchor;scan(true);
+        };
         read.onclick=()=>scan(false);
         live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);
         label.append(select);region.append(title,label,live,read,result);this.shadowRoot.append(region);
       }
-      if(this.ha.user?.is_admin)this.mountBrainTopology(data.zones,brain,seq);
       this.mountBrainSensorHistory(data.zones,ui,seq);
       this.zoneMenuRows=data.zones;
     }catch{if(this.seq===seq&&!this.offline)this.draw('3D-Brain','Keine bestätigte Zonenübersicht.');}
   }
-  mountBrainTopology(zones,brain,seq){
-    if(!zones.length)return;
-    const detail=document.createElement('details'),title=document.createElement('summary');
-    const label=document.createElement('label'),zone=document.createElement('select');
-    const picker=document.createElement('label'),rules=document.createElement('select'),note=document.createElement('div');
-    title.textContent='Konfigurierte Automationen';
-    label.textContent='Zone für Automationskarte ';label.append(zone);
-    picker.textContent='Automation anzeigen ';picker.append(rules);
-    detail.append(title,label,picker,note);this.shadowRoot.append(detail);
-    for(const row of zones)zone.add(new Option(row.name,row.anchor));
-    if(zones.some(row=>row.anchor===this.anchor))zone.value=this.anchor;
-    const kinds={state:'Zustand',numeric_state:'Grenzwert',time:'Uhrzeit',time_pattern:'Zeitintervall',
-      sun:'Sonnenstand',event:'Ereignis',device:'Geräteauslöser',template:'Vorlage',webhook:'Webhook',
-      calendar:'Kalender',tag:'Tag',zone:'Zone',homeassistant:'Home Assistant'};
-    let generation=0, inventory=[];
-    const render=()=>{
-      const record=inventory.find(item=>item.entity===rules.value);
-      note.replaceChildren();brain.clearTopology();
-      if(!record)return;
-      const describe=(heading,items)=>{
-        const strong=document.createElement('strong');strong.textContent=heading;
-        const list=document.createElement('ul');
-        for(const caption of items){const li=document.createElement('li');li.textContent=caption;list.append(li);}
-        if(!items.length){const li=document.createElement('li');li.textContent='Keine konkrete Verbindung belegt.';list.append(li);}
-        note.append(strong,list);
-      };
-      const label=entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity;
-      const intro=document.createElement('p');
-      intro.textContent=(record.state==='off'?'Deaktiviert. ':'')+'Gestrichelt: konfiguriert, keine Ausführung bestätigt.';
-      note.append(intro);
-      describe('Auslöser',(record.sources??[]).map(row=>(kinds[row.kind]||'Anderer Auslöser')+(row.entity?' · '+label(row.entity):'')));
-      describe('Direkte konfigurierte Ziele',(record.targets??[]).map(label));
-      const extra=document.createElement('p');
-      if(record.incomplete||record.sources?.length>4||record.targets?.length>4){
-        extra.textContent=record.incomplete?'Dynamische oder nicht lesbare Verbindungen werden nicht geraten.':'Die Karte zeigt bis zu vier Verbindungen je Richtung; die Liste zeigt alle direkten Einträge.';
-        note.append(extra);
-      }
-      brain.showTopology(zone.value,record.sources?.length||0,record.targets?.length||0);
-    };
-    const load=async()=>{
-      const id=++generation,anchor=zone.value;
-      inventory=[];rules.replaceChildren();rules.disabled=true;
-      brain.clearTopology();note.textContent='Automationen werden gelesen …';
-      const valid=()=>id===generation&&seq===this.seq&&detail.open&&detail.isConnected&&!this.offline;
-      try{
-        const data=await this.call('brain_topology',{anchor});
-        if(!valid())return;
-        inventory=data.rules??[];
-        if(!inventory.length){note.textContent='Keine eindeutig zugeordnete Automation.';return;}
-        rules.add(new Option('Automation auswählen',''));
-        for(const row of inventory)rules.add(new Option(row.name,row.entity));
-        rules.disabled=false;note.textContent=inventory.length+' konfigurierte Automationen gefunden.';
-      }catch{if(valid())note.textContent='Die Automationskarte für diese Zone ist nicht verfügbar.';}
-    };
-    rules.onchange=render;zone.onchange=load;detail.ontoggle=()=>{
-      if(detail.open)load();
-      else{generation++;inventory=[];rules.replaceChildren();note.replaceChildren();brain.clearTopology();}
-    };
+  async showBrainSensorDetail(anchor,row,host,ui,seq){
+    const status=document.createElement('p'),chart=document.createElement('div');
+    status.setAttribute('role','status');
+    const reading=this.ha.states?.[row.entity],stamp=Date.parse(reading?.last_updated);
+    status.textContent=(reading?.state??row.state)+(row.unit?' '+row.unit:'')+
+      (Number.isFinite(stamp)?' · Letzte Meldung '+new Date(stamp).toLocaleString('de-DE'):'');
+    host.append(status,chart);
+    const valid=()=>seq===this.seq&&chart.isConnected&&!this.offline;
+    await this.readBrainSensorHistory(anchor,row,chart,ui,valid);
+  }
+  async readBrainSensorHistory(anchor,row,chart,ui,valid){
+    const supported=new Set(['°C','°F','%','lx','lux']);
+    if(!/^sensor\.[a-z0-9_]+$/.test(row.entity)||!supported.has(row.unit)){
+      if(valid())chart.textContent='Kein numerischer Verlauf für diesen Sensor verfügbar.';
+      return;
+    }
+    const end=Math.floor(Date.now()/1000),start=end-86400;
+    chart.textContent='Aufzeichnungen der letzten 24 Stunden werden gelesen …';
+    try{
+      const data=await this.call('workspace',{anchor,include_history_sources:true});
+      const contains=value=>value.history_sources?.some(item=>item.entity===row.entity&&item.unit===row.unit);
+      if(!valid())return;
+      if(!contains(data))throw Error('scope');
+      const response=await this.ha.connection.sendMessagePromise({type:'history/history_during_period',
+        entity_ids:[row.entity],start_time:new Date(start*1000).toISOString(),
+        include_start_time_state:false,significant_changes_only:false,minimal_response:false,no_attributes:false});
+      if(!valid())return;
+      const latest=await this.call('workspace',{anchor,include_history_sources:true});
+      if(!valid())return;
+      if(!contains(latest))throw Error('scope');
+      ui.drawNativeSensorHistory(chart,response?.[row.entity]??[],row,start,end+1);
+    }catch{if(valid())chart.textContent='Der aufgezeichnete Verlauf ist für diesen Sensor nicht verfügbar.';}
   }
   mountBrainSensorHistory(zones,ui,seq){
     if(!zones.length)return;
@@ -681,22 +680,11 @@ class PilotSuiteAction extends HTMLElement {
           pick.onclick=async()=>{
             if(!active())return;
             const key=++measure,valid=()=>active()&&key===measure;
-            const end=Math.floor(Date.now()/1000),start=end-86400;
             const attributes=this.ha.states?.[row.entity];
             const seconds=Date.parse(attributes?.last_updated);
             status.textContent=row.name+' · '+row.state+' '+row.unit+
               (Number.isFinite(seconds)?' · Letzte Meldung '+new Date(seconds).toLocaleString('de-DE'):'');
-            chart.textContent='Aufzeichnungen der letzten 24 Stunden werden gelesen …';
-            try{
-              const response=await this.ha.connection.sendMessagePromise({type:'history/history_during_period',
-                entity_ids:[row.entity],start_time:new Date(start*1000).toISOString(),
-                include_start_time_state:false,significant_changes_only:false,minimal_response:false,no_attributes:false});
-              if(!valid())return;
-              const latest=await this.call('workspace',{anchor:selected,include_history_sources:true});
-              if(!valid())return;
-              if(!latest.history_sources?.some(item=>item.entity===row.entity&&item.unit===row.unit))throw Error('scope');
-              ui.drawNativeSensorHistory(chart,response?.[row.entity]??[],row,start,end+1);
-            }catch{if(valid())chart.textContent='Der aufgezeichnete Verlauf ist für diesen Sensor nicht verfügbar.';}
+            await this.readBrainSensorHistory(selected,row,chart,ui,valid);
           };
           list.append(pick);
         }

@@ -19,7 +19,10 @@ class NativeTopology(unittest.TestCase):
                     {'service':'scene.turn_on','target':{'entity_id':'scene.recipe'}}]}
         data=project(config,lambda entity:entity!='sensor.private')
         self.assertEqual(data,{'sources':[{'kind':'event'},{'kind':'state','entity':'sensor.visible'},{'kind':'time'}],
-            'targets':['light.in_zone','light.other_zone','scene.recipe'],'incomplete':True})
+            'targets':['light.in_zone','light.other_zone','scene.recipe'],'incomplete':True,
+            'steps':[{'path':'action/0/choose/0/sequence/0','targets':['light.in_zone','light.other_zone']},
+                     {'path':'action/0/default/0','targets':[]},{'path':'action/1','targets':[]},
+                     {'path':'action/2','targets':['scene.recipe']}]})
         self.assertNotIn('private_event',str(data))
         self.assertNotIn('01:23:45',str(data))
 
@@ -27,4 +30,4 @@ class NativeTopology(unittest.TestCase):
         self.assertIsNone(project({'trigger':[],'action':[{}]*513},lambda _:True))
         self.assertEqual(project({'trigger':[],'action':[{'action':'light.turn_on','data':{
             'entity_id':'light.not_a_declared_target'}}]},lambda _:True),
-            {'sources':[],'targets':[],'incomplete':True})
+            {'sources':[],'targets':[],'incomplete':True,'steps':[{'path':'action/0','targets':[]}]})
