@@ -138,6 +138,30 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('button',{name:'Lux-Grenze prüfen',exact:true}).tap();
     await page.getByRole('button',{name:'Jetzt bestätigen',exact:true}).tap();
     await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
+    await page.getByRole('heading',{name:'Automationseditor · native presence 0',exact:true}).waitFor();
+    await page.getByRole('list',{name:'Ablauf: Fixture Shared Rule 1'}).waitFor();
+    await page.getByText('Fixture Dashboard Lux',{exact:true}).tap();
+    const shared=page.getByRole('spinbutton',{name:/Wert für Fixture Dashboard Lux in lx/});
+    assert.equal(await shared.inputValue(),'45');
+    await page.getByText(/Betroffene Regeln: Fixture Shared Rule 1, Fixture Shared Rule 2/).waitFor();
+    await shared.fill('55');
+    await page.getByRole('button',{name:'Änderung prüfen',exact:true}).tap();
+    await page.getByText(/45 → 55 lx · Fixture Shared Rule 1, Fixture Shared Rule 2/).waitFor();
+    await page.getByRole('button',{name:'Wert speichern',exact:true}).tap();
+    await page.getByText('Gespeichert und aus Home Assistant bestätigt: 55 lx. Regel unverändert.',{exact:true}).waitFor();
+    const thresholdAudit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Missing shared threshold audit')),5000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if(payload.threshold_audit){clearTimeout(timer);resolve(payload);}
+      });
+      child.stdin.write('{"operation":"dashboard_threshold_audit"}\n');
+    });
+    assert.equal(Number(thresholdAudit.value),55);
+    assert.deepEqual(thresholdAudit.before,[]);
+    assert.deepEqual(thresholdAudit.after,['dashboard-lux-0','dashboard-lux-1']);
+
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Andere Zone wählen',exact:true}).tap();
     await page.getByRole('button',{name:/^native presence 1$/i}).tap();
@@ -190,7 +214,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, threshold readback, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, shared threshold readback and native runtime effect, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

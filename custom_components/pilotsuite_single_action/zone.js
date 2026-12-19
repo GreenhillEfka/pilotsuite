@@ -500,7 +500,10 @@ class PilotSuiteAction extends HTMLElement {
     const title='Automationen und Szenen';
     this.draw(title,'Vorhandene Zuordnungen werden gelesen …');
     try{
-      const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{});
+      const [data,topology]=await Promise.all([
+        this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{}),
+        anchor&&this.ha.user?.is_admin?this.call('brain_topology',{anchor}).catch(()=>({rules:[]})):{rules:[]},
+      ]);
       if(seq!==this.seq||this.offline)return;
       const button=this.draw(title,anchor?data.zone:'Wähle die Habitus-Zone.');
       if(!anchor){
@@ -518,13 +521,30 @@ class PilotSuiteAction extends HTMLElement {
         sceneIds.add(row.entity);this.mountScene(anchor,row,seq);
       }
       if(!sceneIds.size)mountHeading('p','Keine bestätigte Szene für diese Zone.');
-      mountHeading('h2','Einstellungen vorhandener Automationen');
+      mountHeading('h2','Automationseditor · '+data.zone);
       const rules=new Map();
+      const names={state:'Zustand',numeric_state:'Grenzwert',time:'Uhrzeit',time_pattern:'Zeitintervall',sun:'Sonnenstand',
+        event:'Ereignis',device:'Geräteauslöser',template:'Vorlage',webhook:'Webhook',calendar:'Kalender',
+        tag:'Tag',zone:'Zone',homeassistant:'Home Assistant'};
+      const entityName=id=>this.ha.states?.[id]?.attributes?.friendly_name||id.split('.').at(-1).replaceAll('_',' ');
+      const ruleNode=(id,name)=>{
+        if(rules.has(id))return rules.get(id);
+        const box=document.createElement('section');this.shadowRoot.append(box);
+        mountHeading('h3',name,box);rules.set(id,box);return box;
+      };
+      for(const rule of topology.rules??[]){
+        const node=ruleNode(rule.entity,rule.name);
+        const chain=document.createElement('ol');chain.setAttribute('aria-label','Ablauf: '+rule.name);
+        mountHeading('li','Auslöser: '+((rule.sources??[]).map(row=>(names[row.kind]||'Anderer Auslöser')+
+          (row.entity?' · '+entityName(row.entity):'')).join(', ')||'Nicht aufgelöst'),chain);
+        mountHeading('li','Regel: '+rule.name+(rule.state==='off'?' · Aus':'')+
+          (rule.steps?.length?' · '+rule.steps.length+' konfigurierte Schritte':''),chain);
+        mountHeading('li','Direkte Ziele: '+((rule.targets??[]).map(entityName).join(', ')||'Keine konkreten Ziele belegt'),chain);
+        node.append(chain);
+      }
       for(const row of data.rule_parameters??[]){
-        if(!rules.has(row.rule))rules.set(row.rule,mountHeading('h3',row.rule_name));
-        const group=document.createElement('details');
-        mountHeading('summary',row.name,group);
-        rules.get(row.rule).after(group);
+        const node=ruleNode(row.rule,row.rule_name),group=document.createElement('details');
+        mountHeading('summary',row.name,group);node.append(group);
         group.ontoggle=()=>{
           if(!group.open){group.querySelector('ps-zone-action')?.remove();return;}
           if(!group.isConnected||this.offline||group.querySelector('ps-zone-action'))return;
@@ -532,18 +552,81 @@ class PilotSuiteAction extends HTMLElement {
           control.embedded={anchor,entity:row.entity};control.hass=this.ha;group.append(control);
         };
       }
-      if(!rules.size)mountHeading('p','Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.');
-      if(data.dashboard_parameters?.length){
+      if(!(data.rule_parameters?.length||data.dashboard_parameters?.some(row=>row.rule)))
+        mountHeading('p','Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.');
+      const unconfirmed=[];
+      for(const row of data.dashboard_parameters??[]){
+        if(row.editable)this.mountDashboardThreshold(anchor,row,row.rule?ruleNode(row.rule,row.rule_name):
+          ruleNode('existing-unmapped','Weitere vorhandene Helfer'),seq);
+        else unconfirmed.push(row);
+      }
+      if(unconfirmed.length){
         const pane=document.createElement('details');this.shadowRoot.append(pane);
         mountHeading('summary','Vorhandene Einstellungen aus dem Habitus-Dashboard',pane);
-        mountHeading('p','Diese Regler werden übernommen und lesend angezeigt. Die zugehörige Automation oder Schreibfreigabe ist noch nicht bestätigt.',pane);
+        mountHeading('p','Nur lesbar: Die zugehörige Automation oder Schreibberechtigung ist nicht eindeutig bestätigt.',pane);
         const dl=document.createElement('dl');pane.append(dl);
-        for(const row of data.dashboard_parameters){
+        for(const row of unconfirmed){
           mountHeading('dt',row.name,dl);
           mountHeading('dd',new Intl.NumberFormat('de-DE',{maximumFractionDigits:3}).format(row.value)+(row.unit?' '+row.unit:''),dl);
         }
       }
     }catch{if(seq===this.seq&&!this.offline)this.draw(title,'Die Zuordnungen dieser Zone sind nicht verfügbar.')('Andere Zone wählen',()=>this.showNativeRules());}
+  }
+  mountDashboardThreshold(anchor,row,section,seq){
+    const detail=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('div');
+    title.textContent=row.name;detail.append(title,body);section.append(detail);
+    let load=0;
+    detail.ontoggle=async()=>{
+      const generation=++load,valid=()=>generation===load&&seq===this.seq&&detail.open&&detail.isConnected&&!this.offline;
+      body.replaceChildren();if(!valid())return;
+      const scope={anchor,entity:row.entity};
+      try{
+        const data=await this.call('dashboard_threshold',scope);
+        if(!valid())return;
+        if(data.rule!==(row.rule??null)||![data.min,data.max,data.step,data.value].every(Number.isFinite))throw Error('scope');
+        const label=document.createElement('label'),input=document.createElement('input'),note=document.createElement('p');
+        const prepare=document.createElement('button'),receipt=document.createElement('p');
+        label.textContent='Wert für '+row.name+' in '+data.unit+' ';
+        Object.assign(input,{type:'number',min:data.min,max:data.max,step:data.step,value:data.value,required:true});
+        label.append(input);
+        const consumers=(data.consumers??[]).map(item=>item.name);
+        note.textContent=(consumers.length?'Betroffene Regeln: '+consumers.join(', ')+'. ':'')+
+          (data.impact_incomplete?'Auswirkungen auf weitere Regeln sind nicht vollständig belegt. ':
+            (data.consumers??[]).some(item=>item.kind.includes('change_trigger'))?
+            'Mindestens eine Regel kann sofort reagieren. ':'Diese Regeln lesen den Wert bei ihrer nächsten passenden Auswertung. ')+
+          'Gespeichert wird nur dieser Helfer.';
+
+        receipt.setAttribute('role','status');prepare.type='button';prepare.textContent='Änderung prüfen';
+        body.append(label,note,prepare,receipt);
+        prepare.onclick=async()=>{
+          if(!valid()||prepare.disabled||!input.reportValidity()||input.valueAsNumber===data.value)return;
+          prepare.disabled=true;const wanted=input.valueAsNumber;input.disabled=true;
+          try{
+            const preview=await this.call('dashboard_threshold',{...scope,reported:data.reported,value:wanted});
+            if(!valid())return;
+            const ok=document.createElement('button'),back=document.createElement('button');
+            ok.type=back.type='button';ok.textContent='Wert speichern';back.textContent='Abbrechen';
+            receipt.textContent=data.value+' → '+wanted+' '+data.unit+
+              (consumers.length?' · '+consumers.join(', '):'')+
+              (data.impact_incomplete?' · Auswirkung nicht vollständig belegt.':'');
+            body.append(ok,back);
+            const close=()=>{ok.remove();back.remove();};
+            back.onclick=()=>{close();prepare.disabled=false;input.disabled=false;receipt.textContent='Nicht geändert.';};
+            ok.onclick=async()=>{
+              if(!valid()||!ok.isConnected)return;
+              close();receipt.textContent='Wert wird gespeichert …';
+              try{
+                const result=await this.call('dashboard_threshold',{...scope,proof:preview.proof});
+                if(valid())receipt.textContent=result.status==='read_back'?
+                  'Gespeichert und aus Home Assistant bestätigt: '+result.value+' '+result.unit+'. Regel unverändert.':
+                  'Wert nicht bestätigt. Kein automatischer Neuversuch.';
+              }catch{if(valid())receipt.textContent='Wert nicht bestätigt. Regler schließen und neu öffnen.';}
+            };
+            setTimeout(()=>{if(valid()&&ok.isConnected){close();receipt.textContent='Vorschau abgelaufen. Regler erneut öffnen.';}},10000);
+          }catch{if(valid())receipt.textContent='Wert oder Zuordnung hat sich geändert. Regler erneut öffnen.';}
+        };
+      }catch{if(valid())body.textContent='Regler ist nicht eindeutig bestätigt und bleibt nur lesbar.';}
+    };
   }
   async showNativeBrain(preselect=null){
     this.nativeView='brain';const seq=++this.seq;

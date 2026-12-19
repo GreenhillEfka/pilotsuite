@@ -16,6 +16,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
 from . import Binding, DOMAIN
 from .executor import Executor
+from .dashboard_thresholds import bounded_grid, reference_kind, requested_value
 from .light_closure import LightNode, verify_light_closure
 from .habitus_views import dashboard_zone_actions, existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
@@ -439,6 +440,85 @@ def lighting_preferences(hass,registry,anchor,members):
             for key,group in candidates.items()}
 
 
+def dashboard_threshold_binding(hass,registry,user,anchor,entity):
+    """Bind an exact existing helper; describe known consumers and admit incomplete effect evidence."""
+    from homeassistant.components import input_number as input_numbers
+    from .parameters import native_component
+    if not user or not user.is_admin:return None
+    a,row=registry.async_get(anchor),registry.async_get(entity)
+    state=hass.states.get(entity)
+    zone=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+    numbers=native_component(hass,'input_number')
+    automation=native_component(hass,'automation')
+    if (not a or not zone or not row or not state or not numbers or not automation
+            or row.platform!='input_number' or row.disabled or row.hidden_by or not row.unique_id
+            or not isinstance(numbers.get_entity(entity),input_numbers.InputNumber)
+            or state.attributes.get('assumed_state') or state.attributes.get('restored')
+            or not user.permissions.check_entity(anchor,POLICY_READ)
+            or not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))
+            or not hass.services.has_service('input_number','set_value')):
+        return None
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & zone.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    foreign=set().union(*(entry.labels for entry in registry.entities.values()
+                         if entry.entity_id!=anchor and 'habitus_zone' in entry.labels))-{'habitus_zone'}
+    if len(tags)!=1 or tags & foreign or foreign & row.labels:return None
+    # Without a registry area the exact dashboard review provides placement.
+    if row.area_id and row.area_id!=zone.id:
+        child=ar.async_get(hass).async_get_area(row.area_id)
+        if not child or not tags<=child.labels or foreign & child.labels:return None
+    grid=bounded_grid(state.attributes,state.state)
+    if grid is None:return None
+
+    def sensor_ok(eid):
+        item=registry.async_get(eid)
+        value=hass.states.get(eid)
+        return bool(item and value and not item.disabled and not item.hidden_by and tags<=item.labels
+                    and not foreign & item.labels and user.permissions.check_entity(eid,POLICY_READ)
+                    and str(value.attributes.get('unit_of_measurement','')).casefold() in
+                        ({'lx','lux'} if grid[0]=='lx' else {grid[0]}))
+
+    found=[]
+    uncertain=False
+    limit=0
+    known_zone_tags=tags|foreign
+    for domain in ('automation','script'):
+        component=native_component(hass,domain)
+        if not component:
+            if domain in hass.config.components:uncertain=True
+            continue
+        for item in component.entities:
+            limit+=1
+            if limit>2048:return None
+            doc=getattr(item,'raw_config',None)
+            if domain=='script' and not isinstance(doc,dict):
+                script=getattr(item,'script',None)
+                sequence=getattr(script,'sequence',None)
+                if isinstance(sequence,(tuple,list)):doc={'sequence':sequence}
+            if not isinstance(doc,dict):
+                uncertain=True
+                continue
+            kind=reference_kind(doc,entity,grid[0],sensor_ok)
+            if kind is None:continue
+            rule=registry.async_get(item.entity_id)
+            runtime=hass.states.get(item.entity_id)
+            if (kind=='unverified' or domain!='automation' or not rule or rule.disabled or rule.hidden_by
+                    or not rule.unique_id or rule.platform!='automation' or len(known_zone_tags & rule.labels)!=1
+                    or not runtime or runtime.state not in ('on','off') or runtime.attributes.get('id')!=rule.unique_id
+                    or not user.permissions.check_entity(rule.entity_id,POLICY_READ)):
+                uncertain=True
+                continue
+            found.append((rule,runtime,kind,doc))
+            if len(found)>32:return None
+    found.sort(key=lambda item:(not tags<=item[0].labels,item[0].entity_id))
+    owners=tuple((rule.entity_id,runtime.name,kind) for rule,runtime,kind,_ in found)
+    fingerprints=tuple((rule.id,rule.unique_id,kind,
+                        sha256(json.dumps(doc,sort_keys=True,default=str).encode()).hexdigest())
+                       for rule,_,kind,doc in found)
+    revision=(row.id,row.unique_id,a.id,zone.id,fingerprints,uncertain,state.last_updated.isoformat(),user.id)
+    return revision,grid,owners,uncertain or not owners
+
+
 class NativeBindings:
     domains = (*DOMAINS,'script','scene')
     def __init__(self,hass):self.hass=hass
@@ -512,6 +592,8 @@ async def register(hass,source):
     reversals={}
     grant_plans={}
     button_receipts={}
+    threshold_receipts={}
+    threshold_fence=asyncio.Lock()
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
@@ -587,8 +669,12 @@ async def register(hass,source):
                     except (ValueError,TypeError,OverflowError):continue
                     if not isfinite(value):continue
                     unit=state.attributes.get('unit_of_measurement')
+                    control=dashboard_threshold_binding(hass,registry,latest,anchor,entity)
+                    owners=control[2] if control else ()
+                    metadata={'editable':bool(control)}
+                    if owners:metadata.update(rule=owners[0][0],rule_name=owners[0][1])
                     dashboard.append({'entity':entity,'name':state.name,'value':value,
-                                      'unit':unit[:16] if isinstance(unit,str) else ''})
+                                      'unit':unit[:16] if isinstance(unit,str) else '',**metadata})
                 listing['dashboard_parameters']=dashboard
         connection.send_result(msg['id'],listing)
 
@@ -894,6 +980,64 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
 
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/dashboard_threshold',**schema,
+                           vol.Optional('value'):vol.Any(int,float),vol.Optional('proof'):str,
+                           vol.Optional('reported'):str})
+    @ws.async_response
+    async def dashboard_threshold(_hass,connection,msg):
+        anchor,entity=msg['anchor'],msg['entity']
+        owner=await self_admin(connection)
+        reg=er.async_get(hass)
+        ticket=msg.get('proof')
+        previous=threshold_receipts.pop(ticket,None) if ticket else None
+        if not owner or (ticket and (not previous or previous[:3]!=(connection,anchor,entity)
+                                    or previous[5]<monotonic())):
+            connection.send_error(msg['id'],'unavailable','Refresh required');return
+        _,_,_,settings=await existing_subrooms(hass,reg,anchor,{},owner,settings=True)
+        latest=await self_admin(connection)
+        if not latest or latest.id!=owner.id or entity not in settings:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        binding=dashboard_threshold_binding(hass,reg,latest,anchor,entity)
+        if not binding or (ticket and binding!=previous[3]):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        revision,grid,owners,uncertain=binding
+        unit,lo,hi,step,value=grid
+        if ticket:
+            async with threshold_fence:
+                actor=await self_admin(connection)
+                if (previous[5]<monotonic() or not actor or actor.id!=latest.id
+                        or dashboard_threshold_binding(hass,reg,actor,anchor,entity)!=binding):
+                    connection.send_error(msg['id'],'changed','Refresh required');return
+                selected=previous[4]
+                context=Context(user_id=actor.id)
+                try:
+                    await hass.services.async_call('input_number','set_value',
+                        {'entity_id':entity,'value':float(selected)},blocking=True,context=context)
+                except Exception:
+                    connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+                state=hass.states.get(entity)
+                current=bounded_grid(state.attributes,state.state) if state else None
+                if not current or current[-1]!=selected or state.context.id!=context.id:
+                    connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+                connection.send_result(msg['id'],{'status':'read_back','value':float(current[-1]),'unit':unit});return
+        if 'value' not in msg:
+            connection.send_result(msg['id'],{'rule':owners[0][0] if owners else None,'unit':unit,
+                'consumers':[{'entity':item[0],'name':item[1],'kind':item[2]} for item in owners],
+                'impact_incomplete':uncertain,'value':float(value),'min':float(lo),'max':float(hi),
+                'step':float(step),'reported':revision[-2]});return
+        selected=requested_value(grid,msg['value'])
+        if selected is None or msg.get('reported')!=revision[-2]:
+            connection.send_error(msg['id'],'changed','Value not valid or stale');return
+        stamp=monotonic()
+        for nonce,row in tuple(threshold_receipts.items()):
+            if row[5]<stamp or row[0] is connection:threshold_receipts.pop(nonce,None)
+        if len(threshold_receipts)>=64:
+            connection.send_error(msg['id'],'unavailable','Retry preview later');return
+        nonce=token_urlsafe(24)
+        threshold_receipts[nonce]=(connection,anchor,entity,binding,selected,stamp+10)
+        connection.send_result(msg['id'],{'proof':nonce})
+
     async def zone_buttons(connection,anchor):
         from homeassistant.components.lovelace.const import LOVELACE_DATA
         owner=await source._principal(connection)
@@ -1189,8 +1333,8 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v18.js'
+    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v19.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v6.js',str(Path(__file__).with_name('native_brain.js')),False),

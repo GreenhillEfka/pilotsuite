@@ -94,7 +94,7 @@ async def main():
         if browser_test:
             config['frontend']={}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'}]},
                 {'path':'fixture-config','title':'Fixture Settings','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00','cards':[
                     {'type':'shortcut','label':'Zone ein','tap_action':{
@@ -124,6 +124,13 @@ async def main():
                 'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'lights_off','selector':'{{ scope }}'}}]},
             })
+            config['input_number']['fixture_dashboard_lux']={'name':'Fixture Dashboard Lux','min':0,'max':200,
+                'step':1,'initial':45,'unit_of_measurement':'Lux'}
+            for i in range(2):
+                config['automation'].append({'id':f'pilot_shared_lux_rule_{i}','alias':f'Fixture Shared Rule {i+1}',
+                    'triggers':[{'trigger':'numeric_state','entity_id':f'sensor.fixture_dashboard_lux_{i}',
+                                 'below':'input_number.fixture_dashboard_lux'}],
+                    'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':f'dashboard-lux-{i}'}}]})
             config['scene']=[{'id':'pilot_native_scene_fixture','name':'Native Scene Fixture',
                               'entities':{'light.native_light_0':'off'}}]
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
@@ -192,6 +199,13 @@ async def main():
                                                                          suggested_object_id='protocol_native_lux')
                 assert lux.entity_id=='sensor.protocol_native_lux'
                 hass.states.async_set(lux.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
+            if browser_test:
+                dashboard_sensors=[]
+                for i in range(2):
+                    row=entity_registry.async_get(hass).async_get_or_create('sensor','protocol_test',f'fixture_dashboard_lux_{i}',
+                        suggested_object_id=f'fixture_dashboard_lux_{i}')
+                    dashboard_sensors.append(row.entity_id)
+                    hass.states.async_set(row.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
             if browser_test:
                 # The ephemeral loopback port is deliberate; avoid the unrelated
@@ -275,6 +289,14 @@ async def main():
                 doc=await dash.async_load(False)
                 choices=dashboard_zone_actions(doc,tag,user.id)
                 assert set(choices)=={'start','lights_off'},(tag,tuple(choices))
+                for i,member in enumerate(dashboard_sensors):
+                    registry.async_update_entity(member,area_id=zone.area_id,labels={tag})
+                    owner=registry.async_get_entity_id('automation','automation',f'pilot_shared_lux_rule_{i}')
+                    registry.async_update_entity(owner,area_id=zone.area_id,labels={tag})
+                helper=registry.async_get_entity_id('input_number','input_number','fixture_dashboard_lux')
+                assert helper=='input_number.fixture_dashboard_lux'
+                registry.async_update_entity(helper,area_id=zone.area_id)
+
                 for entity,_ in choices.values():
                     entry=registry.async_get(entity)
                     assert entry and entry.platform=='script',(entity,entry)
@@ -365,6 +387,14 @@ async def main():
                     hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
                     await hass.async_block_till_done()
                     reply({'native_brain_trigger':True});continue
+                if browser_test and data=={'operation':'dashboard_threshold_audit'}:
+                    await hass.async_block_till_done()
+                    before=[event for event in events if event.startswith('dashboard-lux-')]
+                    for member in dashboard_sensors:
+                        hass.states.async_set(member,'50',{'device_class':'illuminance','unit_of_measurement':'lx'})
+                    await hass.async_block_till_done()
+                    reply({'threshold_audit':True,'value':hass.states.get('input_number.fixture_dashboard_lux').state,
+                           'before':before,'after':sorted(event for event in events if event.startswith('dashboard-lux-'))});continue
                 if browser_test and data=={'operation':'native_zone_button_audit'}:
                     await hass.async_block_till_done()
                     reply({'buttons':zone_button_calls});continue
