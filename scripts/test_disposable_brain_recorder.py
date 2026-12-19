@@ -43,7 +43,7 @@ async def main():
                 {'key':member,'entity_id':eid,'device_class':attrs['device_class'],
                  'reading':{'unit':attrs['unit_of_measurement']}}]}]}]}
 
-        register_brain_galaxy(app, Path('pilotsuite/pilotsuite/web'), inventory, shared_assets=True)
+        register_brain_galaxy(app, Path('pilotsuite/pilotsuite/web'), inventory, shared_assets=True, service_key=SERVICE_KEY)
         async with TestClient(TestServer(app)) as browser:
             root = '/api/v1/brain/sensor-history'
             args = {'zone':zone,'member':member}

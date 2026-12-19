@@ -42,15 +42,15 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<details><summary>Belege und Wissen direkt öffnen</summary>'
             '<p><a href="laufinspektor">Laufinspektor</a> · <a href="styx">Styx-Laufbelege</a> · '
             '<a href="belege/atlas">Geprüfte PilotSuite-Quellen</a></p></details>'
-            '<a class="mode" href="chat">Mit Styx chatten</a>', 1)
+            '<a class="mode" data-ps-primary-styx href="chat">Styx</a>', 1)
     if canonical_build and not inventory_preview:
         from .soundcloud_favorite import unbound_zone_favorite_section
 
         source = source.replace('<div id="zone-tabs"',
             '<section class="panel" id="logic-visualization" aria-labelledby="logic-visualization-title">'
             '<h2 id="logic-visualization-title">Logikvisualisierung</h2>'
-            '<p>Beginne bei den Habitus-Zonen und öffne dann eine Zone für Geräte und Regelbelege.</p>'
-            '<a class="mode" href="brain">3D-Brain öffnen</a></section>'
+            '<p>Das 3D-Brain in der Seitenleiste zeigt Signale und Regelbelege für die ausgewählte Zone.</p>'
+            '</section>'
             '<div id="zone-tabs"', 1)
         source = source.replace('</body>', '<template id="ps-zone-sonos-favorite">'
                                 + unbound_zone_favorite_section() + '</template>\n  </body>', 1)

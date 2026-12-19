@@ -8,7 +8,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
 import probatio as vol
-from homeassistant.core import Context
+from homeassistant.core import Context, SupportsResponse
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws, panel_custom
 from homeassistant.components.vacuum.const import VacuumEntityFeature
@@ -16,9 +16,11 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
 from . import Binding, DOMAIN
 from .executor import Executor
+from .dashboard_thresholds import boolean_grid, bounded_grid, reference_kind, requested_value
 from .light_closure import LightNode, verify_light_closure
-from .habitus_views import existing_scene_calls, existing_zone_end, subrooms, zone_summary_refs
+from .habitus_views import dashboard_zone_actions, existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
+from .switch_wrapper import wrapper_proof
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -38,7 +40,7 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
             or not e.unique_id or (e.domain not in DOMAINS and not stock) or e.entity_category is not None
-            or e.platform in ('template','switch_as_x') or e.hidden_by):
+            or e.platform=='template' or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
     if (not astate or astate.state not in ('on','off') or
@@ -75,7 +77,11 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if e.domain == 'input_boolean' and (e.platform != 'input_boolean' or tag not in e.labels
             or CONTROL_LABEL not in e.labels or not labels.async_get_label(CONTROL_LABEL)):
         return None
-    if e.platform == 'group':
+    if e.platform=='switch_as_x':
+        wrapper=wrapper_proof(hass,e,tag)
+        if wrapper is None:return None
+        proofs=[wrapper]
+    elif e.platform == 'group':
         if e.domain != 'light' or tag not in e.labels:
             return None
         proofs = []
@@ -126,6 +132,8 @@ def group_targets(hass, anchor, entity, user=None):
             return None
         row = registry.async_get(member)
         if not row or row.domain != 'light' or not tags <= row.labels:
+            return None
+        if row.platform=='switch_as_x' and wrapper_proof(hass,row,next(iter(tags)),user) is None:
             return None
         result = current(hass,anchor,member,_shallow=True)
         if not result:
@@ -270,7 +278,7 @@ def workspace_readings(hass, registry, user, anchor, only=None):
     return [values[0] for values in readings.values() if len(values)==1]
 
 
-def workspace_sensors(hass, registry, user, anchor):
+def workspace_sensors(hass, registry, user, anchor, *, exclusive=False):
     """All readable, explicitly assigned zone sensors, without raw attributes."""
     a=registry.async_get(anchor)
     area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
@@ -280,9 +288,11 @@ def workspace_sensors(hass, registry, user, anchor):
     tag,=tags
     if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
            for row in registry.entities.values()):return {'items':[],'truncated':False}
+    foreign=set().union(*(row.labels for row in registry.entities.values()
+                         if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'} if exclusive else set()
     items=[]
     for row in registry.entities.values():
-        if (row.entity_id==anchor or row.domain not in ('sensor','binary_sensor') or row.disabled or row.hidden_by
+        if (bool(foreign & row.labels) or row.entity_id==anchor or row.domain not in ('sensor','binary_sensor') or row.disabled or row.hidden_by
                 or tag not in row.labels or not user.permissions.check_entity(row.entity_id,POLICY_READ)):
             continue
         state=hass.states.get(row.entity_id)
@@ -292,11 +302,11 @@ def workspace_sensors(hass, registry, user, anchor):
         name=state.name if state else row.entity_id
         items.append({'entity':row.entity_id,'name':name[:120],'state':value[:96] if isinstance(value,str) else 'unknown',
                       'unit':unit[:16] if isinstance(unit,str) else None})
-        if len(items)>128:return {'items':[],'truncated':True}
+        if len(items)>512:return {'items':[],'truncated':True}
     return {'items':sorted(items,key=lambda item:item['name'].casefold()),'truncated':False}
 
 
-async def existing_subrooms(hass,registry,anchor,listing,user):
+async def existing_subrooms(hass,registry,anchor,listing,user, *, settings=False):
     """Use the existing local dashboard; never copy or execute its card actions."""
     from homeassistant.components.lovelace.const import LOVELACE_DATA
     dashboard_path='habitus-zonen'
@@ -304,14 +314,12 @@ async def existing_subrooms(hass,registry,anchor,listing,user):
     dashboard=data.dashboards.get(dashboard_path) if data else None
     a=registry.async_get(anchor)
     area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
-    if not dashboard or not area:return [],None,[]
+    if not dashboard or not area:return [],None,[],()
     labels=lr.async_get(hass)
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
-    if len(tags)!=1:return [],None,[]
-    try:
-        config=await dashboard.async_json(False)
-    except Exception:
-        return [],None,[]
+    if len(tags)!=1:return [],None,[],()
+    config=await structured_dashboard(dashboard,user)
+    if config is None:return [],None,[],()
     entities={row['entity'] for key in ('members','thermostats','vacuums','scenes') for row in listing.get(key,[])}
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
     path=next(iter(tags))
@@ -320,9 +328,10 @@ async def existing_subrooms(hass,registry,anchor,listing,user):
         scoped=dashboard_scene(hass,registry,user,anchor,view,entity)
         if scoped:scenes.append(scoped)
     entities.update(row['entity'] for row in scenes)
-    return [{'path':room['path'],'name':room['name'],
+    return ([{'path':room['path'],'name':room['name'],
              'entities':sorted(entities.intersection(room['references']))}
-            for room in subrooms(config,dashboard_path,path)],zone_summary_refs(config,path),scenes
+            for room in subrooms(config,dashboard_path,path)],zone_summary_refs(config,path),scenes,
+        existing_numeric_settings(config,path,user.id,include_switches=True) if settings else ())
 
 
 def dashboard_scene(hass,registry,user,anchor,view,entity):
@@ -431,6 +440,102 @@ def lighting_preferences(hass,registry,anchor,members):
             for key,group in candidates.items()}
 
 
+def dashboard_threshold_binding(hass,registry,user,anchor,entity):
+    """Bind an exact existing helper; describe known consumers and admit incomplete effect evidence."""
+    from homeassistant.components import input_boolean as input_booleans, input_number as input_numbers
+    from .parameters import native_component
+    if not user or not user.is_admin:return None
+    a,row=registry.async_get(anchor),registry.async_get(entity)
+    state=hass.states.get(entity)
+    zone=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+    is_switch=entity.startswith('input_boolean.')
+    helper_domain='input_boolean' if is_switch else 'input_number'
+    numbers=native_component(hass,helper_domain)
+    expected_type=input_booleans.InputBoolean if is_switch else input_numbers.InputNumber
+    services=('turn_on','turn_off') if is_switch else ('set_value',)
+    automation=native_component(hass,'automation')
+    if (not a or not zone or not row or not state or not numbers or not automation
+            or row.platform!=helper_domain or row.disabled or row.hidden_by or not row.unique_id
+            or not isinstance(numbers.get_entity(entity),expected_type)
+            or state.attributes.get('assumed_state') or state.attributes.get('restored')
+            or not user.permissions.check_entity(anchor,POLICY_READ)
+            or not all(user.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))
+            or not all(hass.services.has_service(helper_domain,action) for action in services)):
+        return None
+    labels=lr.async_get(hass)
+    tags={tag for tag in a.labels & zone.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    foreign=set().union(*(entry.labels for entry in registry.entities.values()
+                         if entry.entity_id!=anchor and 'habitus_zone' in entry.labels))-{'habitus_zone'}
+    if len(tags)!=1 or tags & foreign or foreign & row.labels:return None
+    # Without a registry area the exact dashboard review provides placement.
+    if row.area_id and row.area_id!=zone.id:
+        child=ar.async_get(hass).async_get_area(row.area_id)
+        if not child or not tags<=child.labels or foreign & child.labels:return None
+    grid=boolean_grid(state.state) if is_switch else bounded_grid(state.attributes,state.state)
+    if grid is None:return None
+
+    def sensor_ok(eid,scope_tag):
+        item=registry.async_get(eid)
+        value=hass.states.get(eid)
+        return bool(item and value and not item.disabled and not item.hidden_by and scope_tag in item.labels
+                    and not ((tags|foreign)-{scope_tag}) & item.labels and user.permissions.check_entity(eid,POLICY_READ)
+                    and str(value.attributes.get('unit_of_measurement','')).casefold() in
+                        ({'lx','lux'} if grid[0]=='lx' else {grid[0]}))
+
+    found=[]
+    uncertain=False
+    limit=0
+    tag_owners={}
+    for entry in registry.entities.values():
+        if (entry.domain!='binary_sensor' or 'habitus_zone' not in entry.labels or entry.disabled or entry.hidden_by):continue
+        area=ar.async_get(hass).async_get_area(entry.area_id) if entry.area_id else None
+        zone_state=hass.states.get(entry.entity_id)
+        if not area or not zone_state or zone_state.attributes.get('device_class') not in ('presence','occupancy'):continue
+        current_tags=(entry.labels & area.labels)-{'habitus_zone'}
+        if len(current_tags)!=1:continue
+        tag=next(iter(current_tags))
+        if tag in tag_owners:tag_owners[tag]=None
+        else:tag_owners[tag]=(entry.entity_id,zone_state.name) if user.permissions.check_entity(entry.entity_id,POLICY_READ) else None
+    known_zone_tags=set(tag_owners)
+    for domain in ('automation','script'):
+        component=native_component(hass,domain)
+        if not component:
+            if domain in hass.config.components:uncertain=True
+            continue
+        for item in component.entities:
+            limit+=1
+            if limit>2048:return None
+            doc=getattr(item,'raw_config',None)
+            if domain=='script' and not isinstance(doc,dict):
+                script=getattr(item,'script',None)
+                sequence=getattr(script,'sequence',None)
+                if isinstance(sequence,(tuple,list)):doc={'sequence':sequence}
+            if not isinstance(doc,dict):
+                uncertain=True
+                continue
+            rule=registry.async_get(item.entity_id)
+            scopes=known_zone_tags & rule.labels if rule else set()
+            scope=next(iter(scopes)) if len(scopes)==1 else None
+            kind=reference_kind(doc,entity,grid[0],lambda member:sensor_ok(member,scope))
+            if kind is None:continue
+            runtime=hass.states.get(item.entity_id)
+            if (kind=='unverified' or domain!='automation' or not rule or rule.disabled or rule.hidden_by
+                    or not rule.unique_id or rule.platform!='automation' or not scope or not tag_owners.get(scope)
+                    or not runtime or runtime.state not in ('on','off') or runtime.attributes.get('id')!=rule.unique_id
+                    or not user.permissions.check_entity(rule.entity_id,POLICY_READ)):
+                uncertain=True
+                continue
+            found.append((rule,runtime,kind,doc,tag_owners[scope]))
+            if len(found)>32:return None
+    found.sort(key=lambda item:(not tags<=item[0].labels,item[0].entity_id))
+    owners=tuple((rule.entity_id,runtime.name,kind,*owner) for rule,runtime,kind,_,owner in found)
+    fingerprints=tuple((rule.id,rule.unique_id,kind,owner,
+                        sha256(json.dumps(doc,sort_keys=True,default=str).encode()).hexdigest())
+                       for rule,_,kind,doc,owner in found)
+    revision=(row.id,row.unique_id,a.id,zone.id,fingerprints,uncertain,state.last_updated.isoformat(),user.id)
+    return revision,grid,owners,uncertain or not owners
+
+
 class NativeBindings:
     domains = (*DOMAINS,'script','scene')
     def __init__(self,hass):self.hass=hass
@@ -449,6 +554,14 @@ class NativeBindings:
         entry = er.async_get(self.hass).async_get(binding.member_id)
         if not state or not entry:
             return False
+        if entry.platform=='switch_as_x':
+            registry=er.async_get(self.hass)
+            a=registry.async_get(binding.zone_id)
+            devices=dr.async_get(self.hass)
+            dev=devices.async_get(a.device_id) if a and a.device_id else None
+            area=ar.async_get(self.hass).async_get_area(a.area_id or getattr(dev,'area_id',None)) if a else None
+            tags=(a.labels & area.labels)-{'habitus_zone'} if area else set()
+            return len(tags)==1 and bool(wrapper_proof(self.hass,entry,next(iter(tags)),user))
         if entry.platform != 'group':
             return True
         return bool(group_targets(self.hass,binding.zone_id,binding.member_id,user))
@@ -478,8 +591,10 @@ def ordinary_grant_rows(hass, peer, user, anchors):
             if not found:continue
             binding,state=found
             if not peer.allows(user,binding):continue
-            for action in ('turn_on','turn_off'):
-                if not capable(hass,state,action):continue
+            actions=[op for op in ('turn_on','turn_off') if capable(hass,state,op)]
+            if entry.domain=='light' and brightness(state) is not None and hass.services.has_service('light','turn_on'):
+                actions.append(DIM)
+            for action in actions:
                 key=(user.id,anchor,binding.registry_id,action,binding.revision)
                 rows[key]={'anchor':anchor,'zone':indexed[anchor]['name'],'entity':entity,
                            'name':state.name,'action':action}
@@ -493,6 +608,10 @@ async def register(hass,source):
     executor=Executor(source,peer.fence)
     reversals={}
     grant_plans={}
+    button_receipts={}
+    threshold_receipts={}
+    threshold_fence=asyncio.Lock()
+    yaml_previews={}
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
@@ -505,7 +624,7 @@ async def register(hass,source):
         binding,state=result
         return user,binding,state
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -519,9 +638,11 @@ async def register(hass,source):
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         if anchor:
-            rooms,summary,scenes=await existing_subrooms(hass,registry,anchor,listing,user)
+            rooms,summary,scenes,settings=await existing_subrooms(
+                hass,registry,anchor,listing,user,settings=bool(msg.get('include_rule_parameters')))
             latest=await source._principal(connection)
-            if not latest or not source._active() or workspace_listing(hass,registry,latest,anchor)!=listing:
+            if (not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active()
+                    or workspace_listing(hass,registry,latest,anchor)!=listing):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             listing['subrooms']=rooms
             native_entries={row['entity'] for row in listing['scenes']}
@@ -529,7 +650,188 @@ async def register(hass,source):
             if summary or rooms:
                 listing['readings']=workspace_readings(hass,registry,latest,anchor,summary)
                 listing['readings_origin']='existing_zone_summary'
+            if msg.get('include_history_sources'):
+                listing['history_sources']=workspace_sensors(hass,registry,latest,anchor,exclusive=True)['items']
+            if msg.get('include_rule_parameters'):
+                rows=[]
+                for helper in listing['members']:
+                    entity=helper['entity']
+                    if not entity.startswith('input_number.') or not latest.permissions.check_entity(entity,POLICY_READ):
+                        continue
+                    target=current(hass,anchor,entity)
+                    if not target:continue
+                    binding,state=target
+                    owner=linked_rule(hass,latest,binding)
+                    if not owner or not latest.permissions.check_entity(owner,POLICY_READ):
+                        continue
+                    rule=hass.states.get(owner)
+                    if not rule or rule.state!='on':continue
+                    rows.append({'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name})
+                listing['rule_parameters']=rows
+                known={item['entity'] for item in rows}
+                dashboard=[]
+                a=registry.async_get(anchor)
+                foreign=set().union(*(row.labels for row in registry.entities.values()
+                    if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'}
+                for entity in settings:
+                    entry=registry.async_get(entity)
+                    state=hass.states.get(entity)
+                    if (entity in known or not a or not entry or entry.disabled or entry.hidden_by
+                            or bool(foreign & entry.labels) or not latest.permissions.check_entity(entity,POLICY_READ)
+                            or not state or state.attributes.get('assumed_state') or state.attributes.get('restored')):
+                        continue
+                    if entry.area_id and entry.area_id!=a.area_id:
+                        area=ar.async_get(hass).async_get_area(entry.area_id)
+                        if not area or not (area.labels & a.labels)-{'habitus_zone'} or foreign & area.labels:continue
+                    if entity.startswith('input_boolean.'):
+                        if state.state not in ('on','off'):continue
+                        value,unit=(state.state,'')
+                    else:
+                        try:value=float(state.state)
+                        except (ValueError,TypeError,OverflowError):continue
+                        if not isfinite(value):continue
+                        unit=state.attributes.get('unit_of_measurement')
+                    control=dashboard_threshold_binding(hass,registry,latest,anchor,entity)
+                    owners=control[2] if control else ()
+                    metadata={'editable':bool(control)}
+                    if owners:metadata.update(rule=owners[0][0],rule_name=owners[0][1])
+                    dashboard.append({'entity':entity,'name':state.name,'value':value,
+                                      'unit':unit[:16] if isinstance(unit,str) else '',**metadata})
+                listing['dashboard_parameters']=dashboard
         connection.send_result(msg['id'],listing)
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/brain_topology',vol.Required('anchor'):str})
+    @ws.async_response
+    async def brain_topology(_hass,connection,msg):
+        from .brain_topology import configured_topology
+        from .parameters import native_component
+        user=await self_admin(connection)
+        reg=er.async_get(hass)
+        anchor=msg['anchor']
+        row=reg.async_get(anchor)
+        presence=hass.states.get(anchor)
+        area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
+        if (not user or not row or not area or not presence or row.domain!='binary_sensor'
+                or row.disabled or row.hidden_by or 'habitus_zone' not in row.labels
+                or presence.attributes.get('device_class') not in ('presence','occupancy')
+                or not user.permissions.check_entity(anchor,POLICY_READ)):
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+        labels=lr.async_get(hass)
+        tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+        foreign=set().union(*(entry.labels for entry in reg.entities.values()
+                               if entry.entity_id!=anchor and 'habitus_zone' in entry.labels))-{'habitus_zone'}
+        component=native_component(hass,'automation')
+        if len(tags)!=1 or tags & foreign or not component:
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+
+        def readable(entity):
+            entry=reg.async_get(entity)
+            return bool(entry and not entry.disabled and not entry.hidden_by and
+                        hass.states.get(entity) and user.permissions.check_entity(entity,POLICY_READ))
+
+        out=[]
+        for entry in reg.entities.values():
+            if (entry.domain!='automation' or entry.platform!='automation' or not tags<=entry.labels
+                    or foreign & entry.labels or not readable(entry.entity_id)):continue
+            state=hass.states.get(entry.entity_id)
+            runtime=component.get_entity(entry.entity_id)
+            if not runtime or not entry.unique_id or state.attributes.get('id')!=entry.unique_id:continue
+            model=configured_topology(getattr(runtime,'raw_config',None),readable)
+            editor={'editor_id':entry.unique_id} if user.permissions.check_entity(entry.entity_id,POLICY_CONTROL) else {}
+            out.append({'entity':entry.entity_id,'name':state.name,'state':state.state,**editor,
+                        **(model if model is not None else {'sources':[],'targets':[],'incomplete':True})})
+            if len(out)>64:
+                connection.send_error(msg['id'],'unavailable','Zone exceeds topology review bound');return
+        connection.send_result(msg['id'],{'rules':sorted(out,key=lambda item:(item['name'].casefold(),item['entity']))})
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/brain_runs',vol.Required('anchor'):str})
+    @ws.async_response
+    async def brain_runs(_hass,connection,msg):
+        """Return recent confirmed input-to-rule runs, not device commands or raw traces."""
+        from datetime import timedelta
+        from homeassistant.components.trace.util import async_get_trace, async_list_traces
+        from homeassistant.util import dt as dt_util
+        from .brain_provenance import bind_native_scope, read_brain_run
+        anchor=msg['anchor']
+        registry=er.async_get(hass)
+        owner=await source._principal(connection)
+
+        async def bindings():
+            user=await source._principal(connection)
+            if (not user or not owner or user.id!=owner.id or not user.is_admin or not source._active()
+                    or not user.permissions.check_entity(anchor,POLICY_READ)):
+                return None
+            row=registry.async_get(anchor)
+            area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
+            presence=hass.states.get(anchor)
+            labels=lr.async_get(hass)
+            if (not area or not presence or row.domain!='binary_sensor' or row.disabled or row.hidden_by
+                    or 'habitus_zone' not in row.labels or presence.attributes.get('device_class') not in ('presence','occupancy')):
+                return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            if len(tags)!=1:return None
+            tag,=tags
+            all_anchors=[e for e in registry.entities.values() if 'habitus_zone' in e.labels]
+            if any(e.entity_id!=anchor and tag in e.labels for e in all_anchors):return None
+            foreign=set().union(*(e.labels for e in all_anchors if e.entity_id!=anchor))-{'habitus_zone'}
+            sensors={anchor}
+            result={}
+            for e in registry.entities.values():
+                if tag not in e.labels or e.disabled or e.hidden_by or bool(foreign & e.labels):continue
+                if e.domain in ('sensor','binary_sensor') and e.entity_id!=anchor:sensors.add(e.entity_id)
+                if e.domain=='automation' and e.platform=='automation' and e.unique_id:
+                    st=hass.states.get(e.entity_id)
+                    if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
+            if len(result)>64 or len(sensors)>512:return None
+            return {key:binding for key,uid in result.items() if (binding:=bind_native_scope(
+                user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
+
+        def readable_target(actor,entity):
+            entry=registry.async_get(entity)
+            return bool(actor and entry and not entry.disabled and not entry.hidden_by and
+                        hass.states.get(entity) and actor.permissions.check_entity(entity,POLICY_READ))
+
+        try:
+            first=await bindings()
+            if first is None:raise ValueError('scope')
+            newest=dt_util.utcnow()
+            earliest=newest-timedelta(minutes=15)
+            candidates=[]
+            for name,binding in first.items():
+                # Core's last_triggered is a budget hint only, never evidence of a match.
+                state=hass.states.get(name)
+                latest=state.attributes.get('last_triggered') if state else None
+                if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
+                if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
+                key='automation.'+binding.native_rule_id
+                rows=await async_list_traces(hass,'automation',key)
+                for run in rows:
+                    started=run.get('timestamp',{}).get('start')
+                    if isinstance(started,str):started=dt_util.parse_datetime(started)
+                    if (getattr(started,'tzinfo',None) and earliest<=started<=newest
+                            and run.get('script_execution')=='finished'):
+                        candidates.append((started,name,run.get('run_id')))
+            proofs=[]
+            for started,name,run_id in sorted(candidates,key=lambda row:row[0],reverse=True)[:12]:
+                async def current_scope():
+                    return (await bindings() or {}).get(name)
+                async def trace(key,selected):
+                    return await async_get_trace(hass,key,selected)
+                proof=await read_brain_run(resolve_scope=current_scope,read_trace=trace,run_id=run_id,
+                                          can_read=lambda entity:readable_target(owner,entity))
+                if proof:
+                    proofs.append(dict(proof,started=started.isoformat()))
+                if len(proofs)==4:break
+            latest=await source._principal(connection)
+            if await bindings()!=first or not latest or latest.id!=owner.id:raise ValueError('scope changed')
+            for proof in proofs:
+                if not all(readable_target(latest,entity) for entity in proof.get('resolved_targets',[])):
+                    proof.pop('resolved_targets',None)
+        except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
+            connection.send_error(msg['id'],'unavailable','No verified zone scope');return
+        connection.send_result(msg['id'],{'runs':proofs})
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
                            vol.Optional('temperature'):vol.Any(float,int)})
@@ -685,7 +987,7 @@ async def register(hass,source):
         registry=er.async_get(hass)
         if not user or not source._active() or not entity.startswith('scene.'):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
-        _,_,scenes=await existing_subrooms(hass,registry,anchor,{},user)
+        _,_,scenes,_=await existing_subrooms(hass,registry,anchor,{},user)
         confirmed=next((row for row in scenes if row['entity']==entity and row['view']==view
                         and row['revision']==msg['revision']),None)
         latest=await source._principal(connection)
@@ -697,6 +999,304 @@ async def register(hass,source):
             connection.send_result(msg['id'],{'name':confirmed['name']});return
         try:
             await hass.services.async_call('scene','turn_on',{'entity_id':entity},blocking=True,context=Context(user_id=latest.id))
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+        connection.send_result(msg['id'],{'status':'submitted'})
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/automation_yaml',**schema,vol.Required('operation'):vol.In(('read','preview','save')),
+                           vol.Optional('revision'):str,vol.Optional('yaml'):str,vol.Optional('proof'):str})
+    @ws.async_response
+    async def automation_yaml(_hass,connection,msg):
+        from homeassistant.components.config.view import _write as native_write
+        from homeassistant.exceptions import HomeAssistantError
+        from .automation_yaml import (RULE_ID, TEXT_LIMIT, difference, native_edit_view, one_existing,
+                                      parse_draft, plain_yaml, revision as hash_rule, save_rollback)
+        anchor,entity,operation=msg['anchor'],msg['entity'],msg['operation']
+        reg=er.async_get(hass)
+        owner=await self_admin(connection)
+        view=native_edit_view(hass)
+        if not owner or not view or not hass.services.has_service('automation','reload'):
+            connection.send_error(msg['id'],'unavailable','Der Originaleditor ist hier nicht verfügbar.');return
+
+        async def identity():
+            actor=await self_admin(connection)
+            a,entry=reg.async_get(anchor),reg.async_get(entity)
+            presence,state=hass.states.get(anchor),hass.states.get(entity)
+            area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
+            if (not actor or actor.id!=owner.id or not a or not entry or not area or not presence or not state
+                    or a.domain!='binary_sensor' or 'habitus_zone' not in a.labels or a.disabled or a.hidden_by
+                    or presence.attributes.get('device_class') not in ('presence','occupancy')
+                    or entry.domain!='automation' or entry.platform!='automation' or entry.disabled or entry.hidden_by
+                    or not isinstance(entry.unique_id,str) or not RULE_ID.fullmatch(entry.unique_id)
+                    or state.attributes.get('id')!=entry.unique_id or state.attributes.get('restored')
+                    or not actor.permissions.check_entity(anchor,POLICY_READ)
+                    or not all(actor.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+                return None
+            labels=lr.async_get(hass)
+            tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            foreign=set().union(*(row.labels for row in reg.entities.values()
+                if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'}
+            if len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels:return None
+            return (actor.id,a.id,area.id,entry.id,entry.unique_id)
+
+        scope=await identity()
+        if not scope:
+            connection.send_error(msg['id'],'unavailable','Originalregel nicht eindeutig zugeordnet.');return
+        rule_id=scope[-1]
+        ticket=msg.get('proof')
+        previous=yaml_previews.pop(ticket,None) if ticket else None
+        if operation=='save' and (not previous or previous[:4]!=(connection,anchor,entity,scope)
+                                 or previous[6]<monotonic()):
+            connection.send_error(msg['id'],'changed','Vorschau nicht mehr gültig.');return
+        try:
+            async with view.mutation_lock:
+                if await identity()!=scope:
+                    connection.send_error(msg['id'],'changed','Zuordnung hat sich geändert.');return
+                rows=await view.read_config(hass)
+                current=one_existing(rows,rule_id)
+                if current is None or current.get('id')!=rule_id:
+                    connection.send_error(msg['id'],'unavailable','Home Assistant führt diese Regel nicht im nativen Editor.');return
+                original=plain_yaml(current)
+                if len(original)>TEXT_LIMIT:
+                    connection.send_error(msg['id'],'unavailable','Automation ist für diese Ansicht zu groß.');return
+                current_hash=hash_rule(current)
+                if operation=='read':
+                    connection.send_result(msg['id'],{'yaml':original,'revision':current_hash});return
+                expected=previous[4] if operation=='save' else msg.get('revision')
+                if expected!=current_hash:
+                    connection.send_error(msg['id'],'changed','Die Originalregel wurde inzwischen geändert. Neu laden.');return
+                draft=previous[5] if operation=='save' else parse_draft(msg.get('yaml'),rule_id)
+                try:
+                    # Same validator as the native HA editor; never execute the automation for validation.
+                    await view.data_validator(hass,rule_id,draft)
+                except (vol.Invalid,HomeAssistantError):
+                    connection.send_error(msg['id'],'invalid','Home Assistant lehnt die Automationsstruktur ab. Es wurde nichts gespeichert.');return
+                if await identity()!=scope:
+                    connection.send_error(msg['id'],'changed','Zuordnung oder Rechte haben sich geändert.');return
+                if operation=='preview':
+                    delta=difference(current,draft)
+                    if not delta.strip() or len(delta)>2*TEXT_LIMIT:
+                        connection.send_error(msg['id'],'invalid','Keine speicherbare Änderung erkannt.');return
+                    stamp=monotonic()
+                    for old,row in tuple(yaml_previews.items()):
+                        if row[6]<stamp or row[0] is connection:yaml_previews.pop(old,None)
+                    if len(yaml_previews)>=32:
+                        connection.send_error(msg['id'],'unavailable','Bitte Vorschau neu laden.');return
+                    token=token_urlsafe(24)
+                    yaml_previews[token]=(connection,anchor,entity,scope,current_hash,draft,stamp+60)
+                    connection.send_result(msg['id'],{'proof':token,'diff':delta});return
+                await hass.async_add_executor_job(save_rollback,hass.config.config_dir,current)
+                # Re-read the shared file under Core's own editor lock, preserving unrelated rules.
+                rows=await view.read_config(hass)
+                latest=one_existing(rows,rule_id)
+                if (latest is None or hash_rule(latest)!=current_hash or await identity()!=scope or previous[6]<monotonic()):
+                    connection.send_error(msg['id'],'changed','Vor dem Speichern hat sich die Originalregel geändert.');return
+                view._write_value(hass,rows,rule_id,draft)
+                await hass.async_add_executor_job(native_write,hass.config.path(view.path),rows)
+                readback=one_existing(await view.read_config(hass),rule_id)
+                if not readback or hash_rule(readback)!=hash_rule(draft):
+                    connection.send_error(msg['id'],'unconfirmed','Speicherung nicht bestätigt. Kein automatischer Neuversuch.');return
+            try:
+                # The native editor invokes this same reload operation for this rule ID.
+                await hass.services.async_call('automation','reload',{'id':rule_id},blocking=True,
+                                               context=Context(user_id=owner.id))
+            except Exception:
+                connection.send_result(msg['id'],{'status':'saved_reload_unconfirmed','yaml':plain_yaml(readback),
+                                                  'revision':hash_rule(readback)});return
+            connection.send_result(msg['id'],{'status':'saved_reloaded','yaml':plain_yaml(readback),
+                                              'revision':hash_rule(readback)})
+        except ValueError as exc:
+            # Only parser/rollback-specific user messages may leave the Core.
+            allowed=('YAML','Der Entwurf','Die Kennung','Nicht unterstützter Wert','Automation ist')
+            message=str(exc)
+            connection.send_error(msg['id'],'invalid',message if message.startswith(allowed) else 'YAML konnte nicht verarbeitet werden.')
+        except (OSError,HomeAssistantError,TypeError):
+            connection.send_error(msg['id'],'unconfirmed','Vorgang nicht bestätigt. Zustand neu lesen.')
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/dashboard_threshold',**schema,
+                           vol.Optional('value'):vol.Any(int,float),vol.Optional('proof'):str,
+                           vol.Optional('reported'):str})
+    @ws.async_response
+    async def dashboard_threshold(_hass,connection,msg):
+        anchor,entity=msg['anchor'],msg['entity']
+        owner=await self_admin(connection)
+        reg=er.async_get(hass)
+        ticket=msg.get('proof')
+        previous=threshold_receipts.pop(ticket,None) if ticket else None
+        if not owner or (ticket and (not previous or previous[:3]!=(connection,anchor,entity)
+                                    or previous[5]<monotonic())):
+            connection.send_error(msg['id'],'unavailable','Refresh required');return
+        _,_,_,settings=await existing_subrooms(hass,reg,anchor,{},owner,settings=True)
+        latest=await self_admin(connection)
+        if not latest or latest.id!=owner.id or entity not in settings:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        binding=dashboard_threshold_binding(hass,reg,latest,anchor,entity)
+        if not binding or (ticket and binding!=previous[3]):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        revision,grid,owners,uncertain=binding
+        unit,lo,hi,step,value=grid
+        if ticket:
+            async with threshold_fence:
+                actor=await self_admin(connection)
+                if (previous[5]<monotonic() or not actor or actor.id!=latest.id
+                        or dashboard_threshold_binding(hass,reg,actor,anchor,entity)!=binding):
+                    connection.send_error(msg['id'],'changed','Refresh required');return
+                selected=previous[4]
+                context=Context(user_id=actor.id)
+                try:
+                    if unit=='switch':
+                        await hass.services.async_call('input_boolean','turn_on' if selected==1 else 'turn_off',
+                            {'entity_id':entity},blocking=True,context=context)
+                    else:
+                        await hass.services.async_call('input_number','set_value',
+                            {'entity_id':entity,'value':float(selected)},blocking=True,context=context)
+                except Exception:
+                    connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+                state=hass.states.get(entity)
+                current=(boolean_grid(state.state) if unit=='switch' else bounded_grid(state.attributes,state.state)) if state else None
+                if not current or current[-1]!=selected or state.context.id!=context.id:
+                    connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+                connection.send_result(msg['id'],{'status':'read_back','value':float(current[-1]),'unit':unit});return
+        if 'value' not in msg:
+            connection.send_result(msg['id'],{'rule':owners[0][0] if owners else None,'unit':unit,
+                'consumers':[{'entity':item[0],'name':item[1],'kind':item[2],'zone':item[3],'zone_name':item[4]} for item in owners],
+                'impact_incomplete':uncertain,'value':float(value),'min':float(lo),'max':float(hi),
+                'step':float(step),'reported':revision[-2]});return
+        selected=requested_value(grid,msg['value'])
+        if selected is None or msg.get('reported')!=revision[-2]:
+            connection.send_error(msg['id'],'changed','Value not valid or stale');return
+        stamp=monotonic()
+        for nonce,row in tuple(threshold_receipts.items()):
+            if row[5]<stamp or row[0] is connection:threshold_receipts.pop(nonce,None)
+        if len(threshold_receipts)>=64:
+            connection.send_error(msg['id'],'unavailable','Retry preview later');return
+        nonce=token_urlsafe(24)
+        threshold_receipts[nonce]=(connection,anchor,entity,binding,selected,stamp+10)
+        connection.send_result(msg['id'],{'proof':nonce})
+
+    async def zone_buttons(connection,anchor,room=None):
+        from homeassistant.components.lovelace.const import LOVELACE_DATA
+        owner=await source._principal(connection)
+        reg=er.async_get(hass)
+        labels=lr.async_get(hass)
+        areas=ar.async_get(hass)
+
+        def zone_scope(user):
+            row=reg.async_get(anchor)
+            state=hass.states.get(anchor)
+            area=areas.async_get_area(row.area_id) if row and row.area_id else None
+            if (not user or not source._active() or not row or not state or not area or row.domain!='binary_sensor'
+                    or row.disabled or row.hidden_by or 'habitus_zone' not in row.labels
+                    or state.state not in ('on','off') or state.attributes.get('assumed_state') or state.attributes.get('restored')
+                    or state.attributes.get('device_class') not in ('presence','occupancy')
+                    or not user.permissions.check_entity(anchor,POLICY_READ)):return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            if len(tags)!=1 or any(entry.entity_id!=anchor and 'habitus_zone' in entry.labels
+                                  and tags & entry.labels for entry in reg.entities.values()):return None
+            return next(iter(tags)),row.id,area.id
+
+        def zone_scope_for_peer(row,user):
+            state=hass.states.get(row.entity_id)
+            area=areas.async_get_area(row.area_id) if row.area_id else None
+            if (row.domain!='binary_sensor' or row.disabled or row.hidden_by or not area or not state
+                    or state.attributes.get('device_class') not in ('presence','occupancy')
+                    or not user.permissions.check_entity(row.entity_id,POLICY_READ)):return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            return next(iter(tags)) if len(tags)==1 else None
+
+        scope=zone_scope(owner)
+        if not scope:return None
+        data=hass.data.get(LOVELACE_DATA)
+        dashboard=data.dashboards.get('habitus-zonen') if data else None
+        config=await structured_dashboard(dashboard,owner)
+        latest=await source._principal(connection)
+        if (not config or not latest or latest.id!=owner.id or latest.is_admin!=owner.is_admin
+                or zone_scope(latest)!=scope):return None
+        tag=scope[0]
+        actions={}
+        for kind,(entity,args) in dashboard_zone_actions(config,tag,latest.id,room=room).items():
+            entry=reg.async_get(entity)
+            state=hass.states.get(entity)
+            domain,_,slug=entity.partition('.')
+            if (not entry or entry.entity_id!=entity or entry.disabled or entry.hidden_by
+                    or not entry.unique_id or not state or state.state in ('unknown','unavailable')
+                    or state.attributes.get('restored') or state.attributes.get('assumed_state')
+                    or not all(latest.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
+                continue
+            if kind=='soundcloud':
+                if (domain!='switch' or 'sound_cloud' not in entry.labels or not labels.async_get_label('sound_cloud')
+                        or state.state not in ('on','off')):continue
+                command='turn_off' if state.state=='on' else 'turn_on'
+                if not hass.services.has_service('switch',command):continue
+                shared=any(peer.entity_id!=anchor and (peer_scope:=zone_scope_for_peer(peer,latest))
+                    and dashboard_zone_actions(config,peer_scope,latest.id).get('soundcloud')==(entity,{})
+                    for peer in reg.entities.values() if 'habitus_zone' in peer.labels)
+                args={'entity_id':entity}
+            elif kind=='accent' and domain=='scene':
+                if entry.platform!='homeassistant' or not hass.services.has_service('scene','turn_on'):continue
+                command='turn_on'
+                shared=False
+                args={'entity_id':entity}
+            else:
+                if (domain!='script' or entry.platform!='script' or state.state not in ('off','on')
+                        or not hass.services.has_service('script',slug)):continue
+                if kind=='restore_light':
+                    location=areas.async_get_area(entry.area_id) if entry.area_id else None
+                    if tag not in entry.labels and (not location or tag not in location.labels):continue
+                command=slug
+                shared=False
+            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id,domain,command,shared)
+        return actions
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_buttons',vol.Required('anchor'):str,
+                           vol.Optional('kind'):str,vol.Optional('proof'):str,vol.Optional('room'):str,
+                           vol.Optional('intent'):vol.In(('turn_on','turn_off'))})
+    @ws.async_response
+    async def native_zone_buttons(_hass,connection,msg):
+        anchor=msg['anchor']
+        kind=msg.get('kind')
+        room=msg.get('room')
+        ticket=msg.get('proof')
+        previous=button_receipts.pop(ticket,None) if ticket else None
+        if ticket and (not previous or previous[0] is not connection or previous[1]!=anchor or previous[2]!=kind
+                       or previous[5]!=room or previous[4]<monotonic()):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        found=await zone_buttons(connection,anchor,room)
+        if found is None:
+            connection.send_error(msg['id'],'unavailable','No verified dashboard action');return
+        if kind is None:
+            media=found.get('soundcloud')
+            connection.send_result(msg['id'],{'actions':list(found),'soundcloud':
+                {'entity':media[0],'state':'on' if media[7]=='turn_off' else 'off','shared':media[8]} if media else None});return
+        item=found.get(kind)
+        if (not item or (ticket and item!=previous[3])
+                or (kind=='soundcloud' and item[7]!=msg.get('intent'))):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        if not ticket:
+            stamp=monotonic()
+            for old,record in tuple(button_receipts.items()):
+                if record[4]<stamp or record[0] is connection:button_receipts.pop(old,None)
+            if len(button_receipts)>=64:
+                connection.send_error(msg['id'],'unavailable','Retry preview later');return
+            nonce=token_urlsafe(24)
+            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10,room)
+            connection.send_result(msg['id'],{'proof':nonce});return
+        entity,args,_,_,_,actor,domain,command,_=item
+        try:
+            if (kind=='accent' and domain=='script'
+                    and hass.services.supports_response(domain,command) is not SupportsResponse.NONE):
+                response=await hass.services.async_call(domain,command,args,blocking=True,return_response=True,
+                                                        context=Context(user_id=actor))
+                # Interpret only the native wrapper's closed response contract. A
+                # successful service return never establishes physical light state.
+                value=response.get('pilotsuite_accent') if type(response) is dict else None
+                status={'timeout':'accent_timeout','scene_requested':'accent_scene_requested'}.get(value) if type(value) is str else None
+                connection.send_result(msg['id'],{'status':status or 'unconfirmed'})
+                return
+            await hass.services.async_call(domain,command,args,blocking=False,
+                                           context=Context(user_id=actor))
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
@@ -716,8 +1316,8 @@ async def register(hass,source):
         dashboard=data.dashboards.get('habitus-zonen') if data else None
         options=getattr(dashboard,'config',{}) or {}
         if not dashboard or (options.get('require_admin') and not user.is_admin):return None
-        try: config=await dashboard.async_json(False)
-        except Exception:return None
+        config=await structured_dashboard(dashboard,user)
+        if config is None:return None
         user=await source._principal(connection)
         if not user or not source._active() or (options.get('require_admin') and not user.is_admin):return None
         entity=existing_zone_end(config,tag,user.id)
@@ -773,11 +1373,7 @@ async def register(hass,source):
     async def end_status(_hass,connection,msg):
         found=await load_end(connection,msg['anchor'])
         if not found:
-            user=await source._principal(connection)
-            proposals=(shutdown(hass,msg['anchor'],review_user=user)
-                       if user and source._active() and user.permissions.check_entity(msg['anchor'],POLICY_READ)
-                       else None)
-            reply={'available':False,'review_candidates':proposals or []}
+            reply={'available':False}
             existing=await load_dashboard_end(connection,msg['anchor'])
             if existing:
                 # Dashboard ownership is evidence for review, not a way around
@@ -917,9 +1513,13 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v7.js'
-    await hass.http.async_register_static_paths([StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False)])
+    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,automation_yaml,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    url='/pilotsuite-single-action/zone-v27.js'
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-v7.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-scene-v5.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
+    ])
     await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
-        sidebar_title='PilotSuite · Zonen',sidebar_icon='mdi:home-automation',
+        sidebar_title='PilotSuite',sidebar_icon='mdi:home-automation',
         config={'pilotsuite_control_protocol': 3},require_admin=False)

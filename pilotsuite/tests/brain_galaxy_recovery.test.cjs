@@ -102,7 +102,7 @@ function noData(page) {
 
 function detail(page, name) {
   assert.equal(page.location.hash, direct);
-  assert.equal(page.status(), '1 bestätigte Habituszonen.');
+  assert.equal(page.status(), 'Geladene Habitus-Zonen: 1.');
   assert.equal(page.$('map-scope').textContent, `Gerät · ${name}`);
   const section = [...page.$('detail').walk()].find(el => el.attrs.get('aria-label') === 'Gerätedetail');
   assert(section, 'Gerätedetail fehlt');

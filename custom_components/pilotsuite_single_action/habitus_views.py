@@ -6,6 +6,19 @@ ENTITY=re.compile(r'(sensor|binary_sensor|climate|light|switch|scene|script|vacu
 HELPER_REF=re.compile(r'(input_number|input_boolean)\.[a-z0-9_]{1,128}')
 
 
+async def structured_dashboard(dashboard, user):
+    """Read parsed Lovelace configuration; async_json returns a wire fragment."""
+    def readable():
+        options=getattr(dashboard,'config',None) or {}
+        return user is not None and (not options.get('require_admin') or user.is_admin)
+    if not dashboard or not readable():return None
+    try:
+        config=await dashboard.async_load(False)
+    except Exception:
+        return None
+    return config if type(config) is dict and readable() else None
+
+
 def _walk(root):
     stack=[('',root,0)]
     visited=0
@@ -106,6 +119,9 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
                     target=tap.get('target',tap.get('data',{}))
                     if (type(target) is dict and target.keys()=={'entity_id'} and not ('target' in tap and 'data' in tap)
                             and type(entity:=target['entity_id']) is str and entity.startswith('scene.') and ENTITY.fullmatch(entity)):
+                        # Keep the canonical accent shortcut out of the generic scene list;
+                        # its exact card and any prerequisites belong to zone_buttons.
+                        if entity in {f"scene.{scope.replace('-','_')}_akzentlicht" for scope in (anchor_path,path)}:continue
                         calls.add((path,entity))
                         if len(calls)>64:return []
                 stack.extend(node.values())
@@ -117,6 +133,144 @@ def _zone_end_visible(view,actor):
     visible=view.get('visible')
     return visible is None or (type(visible) is list and any(
         type(item) is dict and item.get('user')==actor for item in visible))
+
+
+def existing_numeric_settings(config,anchor_path,actor, *, include_switches=False):
+    """Literal controls on the visible zone or an explicitly owned subview."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return ()
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return ()
+    roots=[v for v in views if type(v) is dict and v.get('path')==anchor_path]
+    if len(roots)!=1 or not _zone_end_visible(roots[0],actor):return ()
+    back=f'/habitus-zonen/{anchor_path}'
+    allowed=[v for v in views if type(v) is dict and (v is roots[0] or (
+        v.get('subview') is True and v.get('back_path')==back and _zone_end_visible(v,actor)))]
+    if not all(type(v.get('path')) is str and PATH.fullmatch(v['path']) and
+               sum(type(other) is dict and other.get('path')==v['path'] for other in views)==1 for v in allowed):
+        return ()
+    out=set()
+    def store(entity):
+        domains=('input_number.','input_boolean.') if include_switches else ('input_number.',)
+        if type(entity) is str and entity.startswith(domains) and HELPER_REF.fullmatch(entity):out.add(entity)
+    for view in allowed:
+        stack=[view]; budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return ()
+            if type(node) is dict:
+                card=node.get('type')
+                if type(card) is str and card in ('tile','entity'):store(node.get('entity'))
+                if card=='entities' and type(entities:=node.get('entities')) is list:
+                    for row in entities:
+                        store(row.get('entity') if type(row) is dict and not row.get('type') else row)
+                # Read only actual card containers, not markdown, dynamic queries or actions.
+                for field in ('sections','cards','card'):
+                    if field in node:stack.append(node[field])
+            elif type(node) is list:stack.extend(node)
+            if len(out)>128:return ()
+    return tuple(sorted(out))
+
+
+def _linked_action_rooms(config,anchor_path,actor,parent,index):
+    """Only unconditional exact links to visible, explicitly owned real subrooms."""
+    candidates={r['path'] for r in subrooms(config,'habitus-zonen',anchor_path)}
+    if not candidates:return set()
+    prefix='/habitus-zonen/'
+    back=prefix+anchor_path
+    stack=[parent];budget=10000;linked=set()
+    while stack:
+        node=stack.pop();budget-=1
+        if budget<0:return set()
+        if type(node) is list:stack.extend(node);continue
+        if type(node) is not dict:continue
+        if (node.get('type')=='conditional' or 'visibility' in node or 'conditions' in node
+                or node is not parent and 'visible' in node):continue
+        tap=node.get('tap_action')
+        if type(tap) is dict and tap.get('action')=='navigate':
+            target=tap.get('navigation_path')
+            if type(target) is str and target.startswith(prefix) and (path:=target[len(prefix):]) in candidates:
+                view=index[path]
+                if (view.get('subview') is True and view.get('back_path')==back
+                        and _zone_end_visible(view,actor)):
+                    linked.add(path)
+        stack.extend(node[field] for field in ('cards','sections','card','elements','chips') if field in node)
+    return linked
+
+
+ZONE_DASHBOARD_ACTIONS={
+    'start':('zone ein','script.habitus_zone_einschalten','zone'),
+    'lights_off':('alle lichter aus','script.habitus_alle_lichter_aus','scope'),
+    'restore_light':('vorheriges licht wiederherstellen','script.terrasse_lichtstimmung_beenden',None),
+}
+
+
+def dashboard_zone_actions(config,anchor_path,actor, *, room=None):
+    """Literal, known actions from native zone cards; never execute card content."""
+    if type(anchor_path) is not str or not PATH.fullmatch(anchor_path):return {}
+    views=config.get('views') if type(config) is dict else None
+    if type(views) is not list or len(views)>256:return {}
+    index={}
+    for view in views:
+        if type(view) is not dict or type(path:=view.get('path')) is not str:continue
+        if path in index:return {}
+        index[path]=view
+    parent=index.get(anchor_path)
+    if not parent or not _zone_end_visible(parent,actor):return {}
+    back=f'/habitus-zonen/{anchor_path}'
+    allowed=[parent]+[v for v in index.values() if v is not parent and v.get('subview') is True and
+        v.get('back_path')==back and _zone_end_visible(v,actor)]
+    children=_linked_action_rooms(config,anchor_path,actor,parent,index)
+    if room is not None:
+        if room not in children:return {}
+        allowed=[index[room]]
+    found={};invalid=set()
+    def exact(kind,value):
+        if kind in found and found[kind]!=value:invalid.add(kind)
+        found[kind]=value
+
+    for view in allowed:
+        stack=[view];budget=10000
+        while stack:
+            node=stack.pop();budget-=1
+            if budget<0:return {}
+            if type(node) is list:stack.extend(node);continue
+            if type(node) is not dict:continue
+            if (node.get('type')=='conditional' or 'visibility' in node or 'conditions' in node
+                    or node is not view and 'visible' in node):continue
+            names={' '.join(word.casefold().split()) for field in ('name','label','primary','content')
+                   if type(word:=node.get(field)) is str}
+            tap=node.get('tap_action')
+            if room is None and type(tap) is dict:
+                for kind,(caption,service,selector) in ZONE_DASHBOARD_ACTIONS.items():
+                    if caption not in names:continue
+                    if selector is None and anchor_path!='terrassenbereich':continue
+                    expected={selector:anchor_path} if selector else {}
+                    # A different literal room selector is not a request for the entire zone.
+                    if selector and type(tap.get('data')) is dict and tap['data'].get(selector)!=anchor_path:continue
+                    if (tap.get('action')!='perform-action' or tap.get('perform_action')!=service
+                            or tap.get('data',{})!=expected or set(tap)-{'action','perform_action','data','confirmation'}):
+                        invalid.add(kind);continue
+                    found[kind]=(service,expected)
+            kind=node.get('type')
+            media=node.get('entity')
+            if (room is None and kind in ('tile','custom:mushroom-template-card','template') and type(media) is str
+                    and re.fullmatch(r'switch\.sound_cloud_[a-z0-9_]{1,100}',media)
+                    and (tap=={'action':'toggle'} or (kind=='tile' and tap is None))):
+                exact('soundcloud',(media,{}))
+            if ((room is not None or view is parent)
+                    and 'akzentlicht ein' in names and type(tap) is dict and tap.get('action')=='perform-action'):
+                target_scope=(room or anchor_path).replace('-','_')
+                scene=f"scene.{target_scope}_akzentlicht"
+                script=f"script.habitus_{target_scope}_akzentlicht_start"
+                service=tap.get('perform_action')
+                if (service=='scene.turn_on' and tap.get('target')=={'entity_id':scene}
+                        and not set(tap)-{'action','perform_action','target','confirmation'}):
+                    exact('accent',(scene,{}))
+                elif service==script and not set(tap)-{'action','perform_action','confirmation'}:
+                    exact('accent',(script,{}))
+                else:invalid.add('accent')
+            stack.extend(node[field] for field in ('cards','sections','card','elements','chips') if field in node)
+    return {kind:action for kind,action in found.items() if kind not in invalid}
 
 
 def existing_zone_end(config,anchor_path,actor):

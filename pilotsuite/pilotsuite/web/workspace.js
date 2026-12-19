@@ -18,15 +18,55 @@
  function appearance(){const auto=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.psTheme=prefs.theme==='auto'?auto:prefs.theme;document.documentElement.dataset.psDensity=prefs.density;document.documentElement.dataset.psIds=String(prefs.ids);}
  const sidebar=E('aside','','ps-sidebar');sidebar.setAttribute('aria-label','PilotSuite Navigation');
  const brand=E('div','','ps-brand');brand.append(E('strong','PilotSuite'),E('small','HABITUSZONEN'));sidebar.append(brand);
- const nav=E('nav','','ps-nav');nav.setAttribute('aria-label','Arbeitsbereiche');
- for(const id of ['cockpit','config'])nav.append(A(names[id],id));sidebar.append(nav);
+ const nav=E('nav','','ps-nav');nav.id='ps-main-navigation';nav.setAttribute('aria-label','Arbeitsbereiche');
  const productEvidence=!operatorPreview&&document.querySelector('.topbar a[href="belege"]');
- if(productEvidence){productEvidence.classList.remove('mode');productEvidence.textContent='Belege und Wissen';nav.append(productEvidence);}
+ const canonical=!!productEvidence;
+ const topbar=document.querySelector('.topbar');
+ const smallScreen=matchMedia('(max-width:800px)');
+ const link=(text,href)=>{const a=E('a',text);a.href=href;return a;};
+ const toggle=B('Menü öffnen',()=>setMenu(toggle.getAttribute('aria-expanded')!=='true'));
+ toggle.className='ps-menu-toggle';toggle.setAttribute('aria-controls','ps-sidebar');
+ const close=B('Menü schließen',()=>setMenu(false,{focus:true}));
+ close.className='ps-menu-close';
+ sidebar.id='ps-sidebar';
+ function setMenu(open,{focus=false}={}){
+  if(!canonical)return;
+  sidebar.hidden=!open;document.body.classList.toggle('ps-sidebar-collapsed',!open);
+  toggle.setAttribute('aria-expanded',String(open));toggle.textContent=open?'Menü schließen':'Menü öffnen';
+  if(focus)toggle.focus();
+ }
+ sidebar.append(nav);
+ const sections=E('div','','ps-sidebar-sections');sections.append(E('small','Einrichtung und System'));
+ if(canonical){
+  document.body.classList.add('ps-sidebar-navigation');
+  topbar.prepend(toggle);sidebar.prepend(close);
+  const styx=document.querySelector('[data-ps-primary-styx]')??link('Styx','chat');
+  styx.classList.remove('mode');
+  nav.append(A('Habituszonen','cockpit'),link('3D-Brain öffnen','brain'),
+    A('Automationen & Szenen','documentation'),styx);
+  sections.append(A('Einstellungen','config'),link('Diagnose','maintenance'));
+  productEvidence.classList.remove('mode');productEvidence.textContent='Belege und Wissen';nav.append(productEvidence);
+  const native=document.querySelector('#zone-overview a[href="/pilotsuite-zone"]');
+  if(native){
+   native.textContent='Habituszonen in Home Assistant';nav.firstChild.after(native);
+   document.querySelector('#zone-overview .ps-zone-nav')?.remove();
+  }
+  setMenu(!smallScreen.matches);
+  smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
+  sidebar.addEventListener('keydown',event=>{
+   if(event.key==='Escape'){event.preventDefault();setMenu(false,{focus:true});}
+  });
+  window.addEventListener('pageshow',event=>{
+   if(event.persisted&&smallScreen.matches)setMenu(false);
+  });
+ }else for(const id of ['cockpit','config'])nav.append(A(names[id],id));
  const foot=E('div','','ps-sidebar-foot'),theme=E('select');theme.setAttribute('aria-label','Farbschema');
  for(const [id,title] of [['auto','Systemdarstellung'],['light','Hell'],['dark','Dunkel']])theme.append(new Option(title,id));
  theme.value=prefs.theme;theme.addEventListener('change',()=>{prefs.theme=theme.value;appearance();savePrefs();});
- const maintenance=E('a','Sicherung & Wiederherstellung');maintenance.href='maintenance';foot.append(theme,maintenance);sidebar.append(foot);
- document.body.insertBefore(sidebar,document.querySelector('.topbar'));
+ if(canonical)foot.append(sections,theme);
+ else foot.append(theme,link('Sicherung & Wiederherstellung','maintenance'));
+ sidebar.append(foot);
+ document.body.insertBefore(sidebar,topbar);
  $('refresh').textContent='Bestand aktualisieren';document.querySelector('.topbar').append($('refresh'));
  document.querySelector('.topbar .mode').textContent='Zonen · Zuordnungen · Dokumentation';
  document.querySelector('footer').textContent='PilotSuite · Habituszonen nachvollziehbar aufbauen.';
@@ -49,7 +89,7 @@
  inventoryButton.setAttribute('aria-controls',inventoryPanel.id);
  const inventoryStatus=E('p');inventoryStatus.setAttribute('role','status');
  const inventoryBody=E('div');inventoryPanel.append(E('h3',productEvidence?'In Home Assistant erkannte Habituszonen':'Hirnkarte · Habitus-Bestand'),inventoryStatus,inventoryBody,renderHabitusGuidance());
- let inventoryPending=false,inventoryRequested=false,inventoryDetailOpen=false,ruleRead=null;
+ let inventoryPending=false,inventoryRequested=false,inventoryDetailOpen=false,ruleRead=null,setupSourceNote=null;
  function placeNativeModules(parent,surface,modules){
   const slots=modules.filter(([,node])=>node).map(([role,node,kind='content'])=>({role,node,kind}));
   const planner=window.PilotSuiteNativeHabitusLayout;
@@ -78,6 +118,7 @@
   const previousDetails=inventoryBody.querySelector('[data-ps-inventory-secondary]');
   if(previousDetails)inventoryDetailOpen=previousDetails.open;
   inventoryBody.replaceChildren();inventoryStatus.textContent='Habitus-Bestand wird gelesen …';
+  if(setupSourceNote)setupSourceNote.textContent='Vorhandene Habitus-Zonen werden gelesen …';
   const requested=new URLSearchParams(location.search),anchor=requested.get('habitus_zone');
   const single=productEvidence&&requested.get('habitus_view')==='zone';
   let back=null;
@@ -89,10 +130,16 @@
   }
   try {
    const data=await json('api/v1/habitus-inventory',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
-   if(data.source_status==='label_missing'){inventoryStatus.textContent='Habitus-Quelllabel fehlt. Die Zahl der Zonen ist unbekannt.';return;}
+   if(data.source_status==='label_missing'){
+    inventoryStatus.textContent='Habitus-Quelllabel fehlt. Die Zahl der Zonen ist unbekannt.';
+    if(setupSourceNote)setupSourceNote.textContent='Erkannte Zonen: unbekannt. Die Zuordnungen bleiben unverändert.';
+    return;
+   }
    const snapshot=data.source_status==='lab_snapshot';
    if((!snapshot&&data.source_status!=='current')||data.total!==data.items.length)throw Error('Unvollständiger Bestand');
    inventoryStatus.textContent=`${data.total} Habituszonen`;
+   if(setupSourceNote)setupSourceNote.textContent=snapshot?'Nur Laborbeispiel. Keine Hausdaten übernommen.':
+    `Erkannte Habitus-Zonen: ${data.total}. Quelle: Home Assistant. Bestehende Zuordnungen werden nicht überschrieben.`;
    if(snapshot)inventoryBody.append(E('p',`Labor-Snapshot · pseudonymisierte HA-Struktur · gelesen: ${formatTime(data.observed_at)}. Kein Live-Zugriff auf den Haushalt.`, 'ps-warning'),
     E('p','Stichzeitpunkt statt Live-Bestand. Die Projektion erfasst Anker und ausgewähltes Registry-Inventar; fehlende Objekte sind kein Beleg für deren Abwesenheit. Keine gespeicherten Rollen, Beobachtungen oder historischen Läufe.', 'ps-muted'));
    const nativeReadings=data.native_readings===true;
@@ -154,7 +201,9 @@
      if(detail)detail.open=true;
     }else inventoryStatus.textContent+=' · Verlinkte Zone oder Entität nicht bestätigt.';
    }else if(single)inventoryStatus.textContent+=' · Verlinkte Zone nicht bestätigt.';
-  } catch(error) {inventoryBody.replaceChildren(...(back?[back]:[]));inventoryStatus.textContent=error.sourceStatus==='limit_exceeded'?'HA-Bestand zu groß für diese Ansicht. Es wird keine unvollständige Zonenliste angezeigt.':error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';}
+  } catch(error) {inventoryBody.replaceChildren(...(back?[back]:[]));inventoryStatus.textContent=error.sourceStatus==='limit_exceeded'?'HA-Bestand zu groß für diese Ansicht. Es wird keine unvollständige Zonenliste angezeigt.':error.sourceStatus==='lab_snapshot_unavailable'?'Labor-Snapshot nicht lesbar. Die Zahl der Zonen ist unbekannt.':'HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.';
+   if(setupSourceNote)setupSourceNote.textContent='Erkannte Zonen: unbekannt. Home Assistant hat keinen vollständigen Bestand geliefert.';
+  }
   finally {inventoryPending=false;inventoryButton.removeAttribute('aria-disabled');}
  }
  function renderHabitusAttention(attention,targets,{anchor}={}){
@@ -698,6 +747,21 @@
  const runtimeHint=$('zone-fields').querySelector(':scope > p:not(#zone-local-profile-origin)');if(runtimeHint)runtimeHint.textContent='Bestehende Auswertungseinstellungen bleiben erhalten. Neue Zonen starten ohne Auswertung.';
  $('zone-profile').closest('details').hidden=true;
  const configIntro=E('p','„Struktur bearbeiten“ öffnet die gespeicherten Zuordnungen. Neue Zone über „+ Neue Zone“.','ps-muted');setup.prepend(configIntro);
+ if(canonical){
+  const settingsIntro=E('section','','ps-settings-intro');settingsIntro.setAttribute('aria-label','Einstellungen in PilotSuite');
+  const links=E('ul');
+  for(const [label,href,help] of [
+   ['Styx-Einstellungen','chat#styx-settings','Textanbieter und Modell in Styx konfigurieren.'],
+   ['Diagnose und Sicherungen','maintenance','Installierte Version und Diagnose ansehen. Sicherungen liegen im getrennten Wartungsbereich.'],
+  ]){
+   const item=E('li');item.append(link(label,href),E('p',help,'ps-muted'));links.append(item);
+  }
+  settingsIntro.append(E('h3','Zonen und Dienste'),
+   E('p','Wähle oben eine Habituszone und öffne „Struktur bearbeiten“, um ihre Bereiche, Mitglieder und Tags anzupassen.'));
+  setupSourceNote=E('p','Vorhandene Zonen werden aus Home Assistant gelesen.','ps-muted');
+  settingsIntro.append(setupSourceNote,links);
+  setup.prepend(settingsIntro);
+ }
  const docs=E('section','','panel');docs.id='ps-structure-documentation';
  const graphBack=B('Zurück zur Hirnkarte',()=>{
   const origin=graphReturn?.origin;
@@ -1479,9 +1543,9 @@
  function navigate(next,{focus=false,hash=true,openZone}={}){
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
   if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-  if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
+  if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
-  for(const a of nav.children){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
+  for(const a of sidebar.querySelectorAll('a')){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
   if(hash)history.replaceState(null,'','#ps-'+view);if(focus)title.focus();
   if(openZone){
    clearGraphReturn();
@@ -1505,11 +1569,12 @@
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
    if(navigate(next,{focus:true,hash:false})){
     history.pushState(null,'','#ps-'+next);
+    if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
     if(opensDocumentation&&!operatorPreview)readBrief();
    }
    return;
   }
-  if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
+  if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
  },true);
  window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(null,'','#ps-'+next);});
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
@@ -1523,5 +1588,9 @@
  const errors=new MutationObserver(()=>{if(!$('error').hidden){window.PilotSuiteOrganization?.invalidate();verification=null;docKey='';say($('error').textContent);render();}});errors.observe($('error'),{attributes:true,attributeFilter:['hidden']});
  window.PilotSuiteWorkspaceBusy=()=>busy||!!plan||lightEditing||audioEditing;
  if(!operatorPreview)window.PilotSuiteRenderConnection=()=>{renderConnection();renderDocument();renderZoneEvidence();};
- appearance();document.body.classList.add('ps-workspace-ready');navigate(route(location.hash||'#ps-'+(operatorPreview?'cockpit':prefs.view)));
+ appearance();document.body.classList.add('ps-workspace-ready');
+ const returningFromBrain=canonical&&location.hash==='#logic-visualization';
+ navigate(route(location.hash||'#ps-'+(operatorPreview?'cockpit':prefs.view)),{focus:returningFromBrain});
+ if(returningFromBrain)requestAnimationFrame(()=>{if(document.activeElement===document.body)title.focus({preventScroll:true});});
+
 })();

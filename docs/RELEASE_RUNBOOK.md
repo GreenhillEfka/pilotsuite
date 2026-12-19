@@ -78,6 +78,24 @@ Before publishing a combined release, record a result for each user-facing path:
   dispatch an actuator. Report unsupported values honestly; do not describe
   parameter editing as arbitrary automation editing.
 
+For a change to the Habitus workspace, record separate desktop and iPhone-width
+results through the registered user entry. Start without a zone selected and
+exercise menu → zone → subroom → device tile → return without losing the zone.
+On disposable HA only, prove an already authorized light uses one deliberate
+gesture, an actual dimmable leaf accepts a brightness change, and an unavailable,
+denied or non-dimmable device never offers the wrong action. Label any route
+that still requires a separate panel; an opener link is not in-view operation.
+Verify the existing HA dashboard through the installed Core's parsed interface,
+including an aggregate and two nested subrooms; passing a mock with only a flat
+dictionary does not establish that the real adapter works.
+
+For the Brain, assert that the production entry can read the live endpoint
+without a server error, the selected zone's input node lights directly in the
+graphic, and only an authenticated, recorded rule path draws a directed edge.
+At phone width, verify silhouette, legible hit regions, semantic zoom and return
+to the overview. Distinguish an unavailable stream, a quiet zone and the
+optional example. Never use a simulation to pass the real-data acceptance.
+
 The app-only backup below does not contain the native component or its storage.
 Before paired deployment, independently back up and verify the component and
 its state and establish a rollback for both parts. Any required Core restart

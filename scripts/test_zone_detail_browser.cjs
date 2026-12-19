@@ -63,7 +63,14 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     }
     const a = await save('Detail A', aIds, ['input_boolean.demo_override']);
     const doc = page.locator('#ps-structure-body'), rows = doc.locator('.ps-structure-member');
-    const overview = () => page.getByRole('link', {name: 'Habituszonen', exact: true}).click();
+    const openMenuIfCollapsed = async () => {
+      const toggle = page.getByRole('button', {name: 'Menü öffnen', exact: true});
+      if (await toggle.isVisible()) await toggle.click();
+    };
+    const overview = async () => {
+      await openMenuIfCollapsed();
+      await page.getByRole('link', {name: 'Habituszonen', exact: true}).click();
+    };
     const opener = name => page.locator('#ps-zone-grid article').filter({has: page.getByRole('heading', {name, exact: true})})
       .getByRole('button', {name: 'Zone öffnen', exact: true});
     const open = name => opener(name).click();
@@ -119,7 +126,11 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
       }};
     }
     await page.goto(url);
+    await page.locator('#ps-main-navigation').waitFor({state: 'attached'});
+    await openMenuIfCollapsed();
     await page.getByRole('link', {name: 'Belege und Wissen', exact: true}).waitFor();
+    const closeMenu = page.locator('#ps-sidebar .ps-menu-close');
+    if (await closeMenu.isVisible()) await closeMenu.click();
     await page.waitForFunction(() => selectionZone && !selectionBusy && structureData);
     const post = relative => ['POST', new URL(`api/v1/${relative}`, url).href];
     assert.deepEqual(writes, []);

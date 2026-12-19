@@ -29,4 +29,45 @@ configuration:
   product_atlas_manifest_sha256:
     name: Prüfsumme der freigegebenen Wissenspublikation
     description: Optional. Nur lokale PilotSuite-Originale; kein externer Atlas-Zugang.
-
+  product_atlas_current_scope:
+    name: "Erweitert · Wissensatlas: geprüfter Zonenstand"
+    description: "Nur für ein geprüftes Quellenpaket. Sonst leer lassen."
+  routine_review_sha256:
+    name: "Erweitert · Prüfsumme geprüfter Routinen"
+    description: "Nur mit einem geprüften lokalen Quellenpaket ausfüllen. Keine Gerätefreigabe."
+  styx_assist_key:
+    name: "Optional · Styx Assist: Verbindungsschlüssel"
+    description: "Nur für die geprüfte Assist-Verbindung. Nicht für Hermes oder LiteLLM verwenden."
+  styx_assist_peer:
+    name: "Optional · Styx Assist: Gegenstelle"
+    description: "Nur eine verifizierte private Adresse eintragen."
+  styx_assist_zone_id:
+    name: "Optional · Styx Assist: Zone"
+    description: "Bindet Assist an eine vorhandene, geprüfte PilotSuite-Zone."
+  styx_assist_zone_revision:
+    name: "Optional · Styx Assist: Zonenstand"
+    description: "Geprüfter Versionsstand der zugehörigen Zone."
+  styx_assist_ollama_url:
+    name: "Optional · Styx Assist: Ollama-Adresse"
+    description: "Nur für einen verifizierten lokalen Endpunkt. Für die Zonenbedienung nicht nötig."
+  styx_assist_model:
+    name: "Optional · Styx Assist: Modell"
+    description: "Modellkennung aus dem Katalog der eingerichteten Verbindung."
+  styx_assist_provider:
+    name: "Optional · Styx Assist: Anbieter"
+    description: "Lokales Ollama oder separat eingerichtetes Hermes. Eine Auswahl allein verbindet nichts."
+  styx_assist_hermes_url:
+    name: "Optional · Hermes: verifizierte Adresse"
+    description: "Nur für die separat geprüfte Hermes-Anbindung."
+  styx_assist_hermes_key:
+    name: "Optional · Hermes: Verbindungsschlüssel"
+    description: "Privater Schlüssel für Hermes, getrennt von Assist und LiteLLM."
+  styx_litellm_key:
+    name: "Optional · LiteLLM: Verbindungsschlüssel"
+    description: "Nur für eine ausdrücklich eingerichtete LiteLLM-Verbindung."
+  styx_litellm_shared_peer:
+    name: "Optional · LiteLLM: Gegenstelle"
+    description: "Nur die verifizierte private Adresse eintragen."
+  styx_litellm_mode:
+    name: "Optional · LiteLLM: Modus"
+    description: "Zonenfokus oder Textbetrieb. Voraussetzung ist eine geprüfte Verbindung."

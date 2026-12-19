@@ -60,7 +60,7 @@ class LiveSignalTest(unittest.IsolatedAsyncioTestCase):
             return 'current', {'zones':[{'key':zone,'devices':[{'entities':[entry.copy()]}]}]}
         app = web.Application()
         app[SERVICE_KEY] = SimpleNamespace(brain_live_signals=signals,_presence_inputs_fresh=lambda _ : True)
-        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True)
+        register_brain_galaxy(app,Path('.'),inventory,shared_assets=True, service_key=SERVICE_KEY)
         async with TestClient(TestServer(app)) as client:
             for revoke in (False,True):
                 pending = asyncio.create_task(client.get('/api/v1/brain/live-signals',params={'zone':zone}))

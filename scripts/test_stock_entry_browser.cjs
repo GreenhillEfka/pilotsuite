@@ -6,7 +6,7 @@ const {createInterface} = require('node:readline');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
-const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+const {chromium, webkit, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 
 async function exercise(directory, phase) {
   const seeded=['seeded','fraction','mismatch'].includes(phase);
@@ -26,7 +26,8 @@ async function exercise(directory, phase) {
       new Promise((_, reject) => timeout = setTimeout(() => reject(Error('Fixture startup timed out')), 10000)),
     ]);
     clearTimeout(timeout);
-    browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
+    const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
+    browser = await (isWebKit?webkit:chromium).launch(!isWebKit&&process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
     const bases = ['attention','status-list','control-read-only','routine-review'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
     const ruleCounts=async()=>{
@@ -348,7 +349,9 @@ async function exercise(directory, phase) {
           assert.equal(await page.getByRole('link', {name:'Styx', exact:true}).count(), 0);
           console.log(`${label}: one detected HA zone only after explicit inventory click; no saved zones and no clickable Styx choice on evidence page`);
         } else {
+          if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
           await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen'}).waitFor();
+          if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
           if(process.argv.includes('--native-zone-entry')&&['fresh','seeded'].includes(phase)){
@@ -482,7 +485,9 @@ async function exercise(directory, phase) {
           if(!seeded)assert.equal(await zone.getByText('Keine bestätigte gespeicherte Zuordnung zu einem Ankerlabel.', {exact:true}).count(),0);
           const inlineDoc=zone.locator('[data-ps-inline-zone-doc]');
           assert.equal(await inlineDoc.count(),1,`${phase}/${label}: confirmed native docs are inline`);
-          assert.equal(await page.locator('.ps-nav a[href="#ps-documentation"]').count(),0);
+          const ruleNav=page.locator('.ps-nav a[href="#ps-documentation"]');
+          assert.equal(await ruleNav.count(),1);
+          assert.equal((await ruleNav.textContent()).trim(),'Automationen & Szenen');
           assert.equal(await sparse.locator('[data-ps-inline-zone-doc]').count(),0);
           assert.equal(await conflict.locator('[data-ps-inline-zone-doc]').count(),0);
           const docsOpener=inlineDoc.locator(':scope > summary');

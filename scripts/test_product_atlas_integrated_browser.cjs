@@ -124,7 +124,15 @@ async function journey(browser, fixture, control) {
       await page.waitForURL(url, {waitUntil: 'load'});
     }
 
+    async function revealWorkspaceEntry() {
+      await page.locator('#ps-main-navigation').waitFor({state: 'attached'});
+      const menu = page.getByRole('button', {name: 'Menü öffnen', exact: true});
+      if (await menu.isVisible()) await menu.click();
+      await workspaceEntry.waitFor({state: 'visible'});
+    }
+
     async function openReader() {
+      await revealWorkspaceEntry();
       await follow(workspaceEntry, new URL('belege', base).href);
       await page.getByRole('heading', {name: 'Belege und Wissen', exact: true}).waitFor();
       assert.equal(await checkedSources.count(), 1, 'Evidence hub must link to the checked PilotSuite sources');
@@ -198,7 +206,7 @@ async function journey(browser, fixture, control) {
     await verifyUnavailable();
 
     await follow(page.getByRole('link', {name: 'Lokal in PilotSuite weiterarbeiten'}), base);
-    await workspaceEntry.waitFor({state: 'visible'});
+    await revealWorkspaceEntry();
     const local = await context.request.get(new URL('api/v1/habitus-guidance', base).href);
     assert.equal(local.status(), 200);
     const guidance = await local.json();

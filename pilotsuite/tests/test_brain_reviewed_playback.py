@@ -50,7 +50,7 @@ class ReviewedPlaybackTests(IsolatedAsyncioTestCase):
         authority = AsyncMock(return_value=binding)
         app = web.Application()
         app[SERVICE_KEY] = SimpleNamespace(context=archive)
-        register_brain_galaxy(app, Path('.'), None, shared_assets=True, read_playback_binding=authority)
+        register_brain_galaxy(app, Path('.'), None, shared_assets=True, service_key=SERVICE_KEY, read_playback_binding=authority)
         async with TestClient(TestServer(app)) as client:
             url = '/api/v1/brain/reviewed-playback'
             zone = '1'*64

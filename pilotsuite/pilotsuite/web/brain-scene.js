@@ -42,6 +42,79 @@ function brainPerspective({yaw, pitch, distance}, width, height, focal = .96 * M
   };
 }
 
+// Two sagittal hemispheres and a shallow rear underside, drawn as solid SVG
+// surfaces. Coordinates are schematic, not anatomical or a floor plan.
+const BRAIN_PROFILE = [[-1.6,.02],[-1.53,.39],[-1.28,.70],[-.89,.87],[-.47,1.02],
+  [.02,1.07],[.48,1.03],[.96,.89],[1.39,.67],[1.63,.37],[1.66,.08],
+  [1.50,-.22],[1.23,-.36],[.81,-.40],[.49,-.46],[.13,-.39],
+  [-.23,-.56],[-.68,-.58],[-1.15,-.43],[-1.48,-.22]];
+const BRAIN_FOLDS = [
+  [[-1.38,.22],[-1.16,.41],[-.94,.37],[-.72,.60],[-.45,.54],[-.29,.75]],
+  [[-1.39,-.07],[-1.14,.11],[-.93,.04],[-.67,.29],[-.43,.17],[-.13,.37]],
+  [[-.94,-.32],[-.62,-.25],[-.41,-.09],[-.17,-.23],[.10,-.04],[.42,-.19],[.65,-.04]],
+  [[-.31,.89],[-.06,.68],[.14,.79],[.37,.60],[.27,.39],[.57,.32],[.56,.12]],
+  [[.37,.93],[.68,.74],[.80,.55],[1.06,.59],[1.29,.40],[1.49,.42]],
+  [[.77,-.17],[.91,.02],[1.16,.04],[1.35,.24],[1.48,.21]],
+];
+function brainClosedPath(points) {
+  return points.map((p,i) => {
+    const n=points[(i+1)%points.length];
+    const end=`${(p.x+n.x)/2} ${(p.y+n.y)/2}`;
+    return i ? `Q${p.x} ${p.y} ${end}` : `M${end}`;
+  }).join(' ') + ` Q${points[0].x} ${points[0].y} ${(points[0].x+points[1].x)/2} ${(points[0].y+points[1].y)/2} Z`;
+}
+function brainSurface() {
+  const shape=svgObject('g');shape.setAttribute('class','brain-anatomy');shape.setAttribute('aria-hidden','true');
+  return {shape,lobes:[-1,1].map(side => {
+    const hemisphere=svgObject('g');
+    hemisphere.setAttribute('class','brain-hemisphere');
+    const outline=svgObject('path');outline.setAttribute('class','brain-cortex');
+    const dark=svgObject('path');dark.setAttribute('class','brain-cerebellum');
+    const lobe=svgObject('path');lobe.setAttribute('class','brain-lobe-boundary');
+    const folds=BRAIN_FOLDS.map(()=>{const path=svgObject('path');path.setAttribute('class','brain-fold');return path;});
+    const rim=BRAIN_PROFILE.map(()=>{const path=svgObject('path');path.setAttribute('class','brain-cortex-rim');return path;});
+    hemisphere.append(dark,...rim,outline,lobe,...folds);shape.append(hemisphere);
+    return {side,hemisphere,outline,dark,lobe,folds,rim};
+  })};
+}
+function drawBrainSurface(surface, project) {
+  const open=points=>points.map((p,i)=>`${i?'L':'M'}${p.x} ${p.y}`).join(' ');
+  for(const {side,outline,dark,lobe,folds,rim} of surface.lobes){
+    const outside=(z,y)=>project([side*(.70+.14*(1-(z/1.7)**2-(y/1.2)**2)),y,z]);
+    const edge=BRAIN_PROFILE.map(([z,y])=>outside(z,y));
+    const inner=BRAIN_PROFILE.map(([z,y])=>project([side*.09,y*.94,z*.96]));
+    outline.setAttribute('d',brainClosedPath(edge));
+    rim.forEach((face,i)=>{
+      const j=(i+1)%edge.length;
+      face.setAttribute('d',open([edge[i],edge[j],inner[j],inner[i]])+' Z');
+    });
+    dark.setAttribute('d',brainClosedPath([[-1.44,-.16],[-1.33,-.40],[-1.12,-.66],[-.83,-.74],
+      [-.51,-.66],[-.44,-.43],[-.65,-.28],[-1.02,-.16]].map(([z,y])=>outside(z,y))));
+    lobe.setAttribute('d',open([[-.65,.85],[-.70,.57],[-.47,.38],[-.56,.18],[-.23,-.09],[-.30,-.40]].map(([z,y])=>outside(z,y))));
+    folds.forEach((path,index)=>path.setAttribute('d',open(BRAIN_FOLDS[index].map(([z,y])=>outside(z,y)))));
+  }
+  for(const lobe of [...surface.lobes].sort((a,b)=>project([b.side,0,0]).depth-project([a.side,0,0]).depth)){
+    surface.shape.append(lobe.hemisphere);
+  }
+}
+// Spread profile anchors by opaque zone identity. Probe collisions without using
+// zone names, meaning, order in HA, or invented dependencies.
+function brainZoneAnchors(keys) {
+  const slots=[[-1.18,.18],[-.62,.39],[.08,.38],[.74,.34],[1.23,.20],[-1.06,-.12],[-.37,-.10],[.38,-.11],
+    [.95,-.10],[-.68,.13],[.52,.62],[-.1,.65],[.23,.11],[-.37,.13],[-.99,.53]];
+  const sorted=[...keys].sort(), taken=new Set();
+  return new Map(sorted.map(key=>{
+    let hash=2166136261;
+    for(const c of key)hash=Math.imul(hash^c.charCodeAt(0),16777619)>>>0;
+    const total=2*slots.length;
+    let slot=hash%total;
+    while(taken.has(slot)&&taken.size<total)slot=(slot+1)%total;
+    taken.add(slot);
+    const [z,y]=slots[slot%slots.length];
+    return [key,[slot<slots.length?.51:-.51,y,z]];
+  }));
+}
+
 class BrainScene {
   constructor(view, regions, onFailure) {
     this.view = view;
@@ -60,11 +133,17 @@ class BrainScene {
     this.edge = svgObject('path');
     this.edge.setAttribute('class', 'brain-edge');
     this.onFailure = onFailure;
+    this.lifetime = new AbortController();
     this.observer = new ResizeObserver(() => this.draw());
     this.observer.observe(this.stage);
     this.installControls();
     this.view.hidden = false;
     this.draw();
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    this.lifetime.abort();
   }
 
   sphere(world, radius, style, letter) {
@@ -103,14 +182,53 @@ class BrainScene {
     for (const node of this.scope?.nodes ?? []) {
       if (node.button.getAttribute('data-brain-key') === key) {
         node.circle.classList.toggle(output ? 'brain-live-output-pulse' : 'brain-live-input-pulse', active);
+        node.button.classList.toggle(output ? 'brain-region-live-output' : 'brain-region-live-input', active);
       }
     }
   }
 
-  setScope(letter, reset, structure = true) {
+  setConfiguredRoute(anchor, sources=0, targets=0) {
+    this.configuredRoute?.group.remove();
+    this.configuredRoute=null;
+    if(anchor){
+      const group=svgObject('g');group.setAttribute('class','brain-configured-route');
+      const attach=(length,kind)=>Array.from({length:Math.min(length,4)},()=>{
+        const other=this.sphere([0,0,0],.073,'brain-configured-'+kind);
+        const edge=svgObject('path');edge.setAttribute('class','brain-configured-edge');
+        group.append(edge,other.element);
+        return {other,edge};
+      });
+      const rule=this.sphere([0,0,0],.1,'brain-configured-rule');
+      this.configuredRoute={anchor,group,rule,inbound:attach(sources,'input'),outbound:attach(targets,'output')};
+      group.append(rule.element);
+    }
+    this.draw();
+  }
+
+  setVerifiedRoute(anchor, live = false) {
+    this.verifiedRoute?.group.remove();
+    this.verifiedRoute = null;
+    if (anchor) {
+      const group=svgObject('g'), path=svgObject('path');
+      group.setAttribute('class', live ? 'brain-verified-route brain-verified-live' : 'brain-verified-route');
+      path.setAttribute('class','brain-verified-edge');
+      const input=this.sphere([0,0,0],.09,'brain-verified-input');
+      const rule=this.sphere([0,0,0],.10,'brain-verified-rule');
+      group.append(path,input.element,rule.element);
+      this.verifiedRoute={anchor,group,path,input,rule};
+    }
+    this.draw();
+  }
+
+  setSemanticGraph(links, proof=null) {
+    this.semanticGraph=links?{links,proof}:null;
+    this.draw();
+  }
+
+  setScope(letter, reset, structure = true, spatialOverview = false, goUp = null) {
     this.layer.replaceChildren();
     this.scope = {
-      structure,
+      structure, spatialOverview, goUp,
       anchor:letter ? this.sphere([0,0,0], .22, 'brain-zone', letter) : null,
       nodes:Array.from(this.regions.children, button => {
         const edge = svgObject('line');
@@ -122,12 +240,41 @@ class BrainScene {
         return {...node, button, edge};
       }),
     };
-    if (reset) this.camera = {...BRAIN_SCOPE_HOME};
+    if (reset) {
+      this.cancelGesture?.();
+      this.camera = spatialOverview ? {...BRAIN_CAMERA_HOME,yaw:57,pitch:9} : {...BRAIN_SCOPE_HOME};
+    }
     this.draw();
   }
 
   scopeLayout(width) {
     const {anchor, nodes} = this.scope;
+    if (this.scope.spatialOverview) {
+      const height=Math.max(266,Math.min(width*.78,390));
+      this.stage.style.height=`${height}px`;
+      const keys=nodes.map(node=>node.button.dataset.brainKey), positions=brainZoneAnchors(keys);
+      nodes.forEach((node,index)=>{
+        node.world=positions.get(keys[index]);node.radius=.115;
+        node.button.classList.add('brain-region-spatial');
+        node.button.dataset.brainMarker=String(index+1);
+      });
+      return {nodes, height, focal:Math.min(width,height)*1.48};
+    }
+    if(this.semanticGraph){
+      const height=Math.max(300,Math.min(520,175+Math.ceil(nodes.length/4)*34));
+      this.stage.style.height=`${height}px`;
+      const focal=1.15*Math.max(width,height),scale=focal/BRAIN_SCOPE_HOME.distance;
+      const lanes=['input','rule','branch','output'].filter(lane=>nodes.some(node=>node.button.dataset.nodeType===lane));
+      lanes.forEach((lane,column)=>{
+        const local=nodes.filter(node=>node.button.dataset.nodeType===lane);
+        local.forEach((node,index)=>{
+          node.world=[((column+.5)/lanes.length-.5)*width*.9/scale,
+            (.5-(index+.5)/local.length)*height*.76/scale,(index%2-.5)*.24];
+          node.radius=7/scale;node.hitWidth=Math.min(86,width/lanes.length-4);
+        });
+      });
+      return {nodes,height,focal};
+    }
     const columns = Math.min(Math.max(1, nodes.length), Math.max(1, Math.floor(width / 106)));
     const height = Math.max(240, 104 + Math.ceil(nodes.length / columns) * 62);
     this.stage.style.height = `${height}px`;
@@ -178,7 +325,11 @@ class BrainScene {
       return {...item, ...point, r:radius};
     });
     const stack = [...spheres];
-    if (scoped) {
+    if (scoped && this.scope.spatialOverview) {
+      this.surface ??= brainSurface();
+      drawBrainSurface(this.surface,project);
+      stack.push({element:this.surface.shape, depth:Infinity});
+    } else if (scoped) {
       const [anchor, ...children] = spheres;
       for (const {edge,x,y} of this.scope.structure ? children : []) {
         edge.setAttribute('x1', anchor.x); edge.setAttribute('y1', anchor.y);
@@ -193,6 +344,62 @@ class BrainScene {
       this.edge.remove();
       if (!this.replayVisible) for (const item of this.objects) item.element.remove();
     }
+    if(this.semanticGraph&&!this.scope?.spatialOverview){
+      const {links,proof}=this.semanticGraph;
+      const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
+      this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+      for(const [a,b] of links){
+        const left=byKey.get(a),right=byKey.get(b);
+        if(!left||!right)continue;
+        const line=svgObject('path');
+        const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
+        const resolved=proof?.resolved?.some(pair=>pair[0]===a&&pair[1]===b);
+        line.setAttribute('class',verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
+          resolved?'brain-resolved-target':'brain-configured-edge');
+        line.setAttribute('d',brainTraceDirection(left,right));
+        this.graphEdges.append(line);
+      }
+      this.svg.insertBefore(this.graphEdges,this.layer);
+    }else this.graphEdges?.remove();
+    const layout=this.configuredRoute;
+    if(layout&&this.scope?.spatialOverview){
+      const center=spheres.find(node=>node.button?.dataset.brainKey===layout.anchor);
+      if(center){
+        const [x,y,z]=center.world, sign=z>0?-1:1;
+        const place=(node, world)=>{
+          const at=project(world), r=at.scale*node.radius;
+          node.element.setAttribute('transform',`translate(${at.x} ${at.y})`);
+          node.circle.setAttribute('r',r);
+          return {...at,r};
+        };
+        const rule=place(layout.rule,[x,y+.32,z+sign*.25]);
+        for(const [side,edges] of [[-1,layout.inbound],[1,layout.outbound]]){
+          edges.forEach(({other,edge},index)=>{
+            const point=place(other,[x+side*.48,y+.32+(index-(edges.length-1)/2)*.24,z+sign*(.48+index*.17)]);
+            edge.setAttribute('d',side===-1?brainTraceDirection(point,rule):brainTraceDirection(rule,point));
+          });
+        }
+        this.svg.append(layout.group);
+      }else layout.group.remove();
+    }else layout?.group.remove();
+    const route=this.verifiedRoute;
+    if (route && this.scope?.spatialOverview) {
+      const center=spheres.find(node=>node.button?.dataset.brainKey===route.anchor);
+      if (center) {
+        const [x,y,z]=center.world;
+        const sign=z>0?-1:1;
+        const point=(node, world)=>{
+          const at=project(world), r=at.scale*node.radius;
+          node.element.setAttribute('transform',`translate(${at.x} ${at.y})`);
+          node.circle.setAttribute('r',r);
+          return {...at,r};
+        };
+        const input=point(route.input,[x,y-.35,z+sign*.16]);
+        const rule=point(route.rule,[x,y+.32,z+sign*.31]);
+        route.path.setAttribute('d',brainTraceDirection(input,rule));
+        this.svg.append(route.group);
+      } else route.group.remove();
+    }else route?.group.remove();
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);
     const front = [];
@@ -232,6 +439,19 @@ class BrainScene {
     this.draw();
   }
 
+  semanticZoom(inward, marker) {
+    if (!this.scope) return false;
+    if (inward && marker && !marker.hidden && this.regions.contains(marker)) {
+      marker.click(); // The same reviewed route as a tap or Enter, never a nearest-node guess.
+      return true;
+    }
+    if (!inward && this.scope.goUp && this.camera.distance >= BRAIN_SCOPE_HOME.distance-.01) {
+      this.scope.goUp();
+      return true;
+    }
+    return false;
+  }
+
   installControls() {
     const {stage} = this;
     const actions = {
@@ -240,19 +460,24 @@ class BrainScene {
       '+':() => this.zoom(1/1.15), '-':() => this.zoom(1.15),
     };
     stage.addEventListener('keydown', event => {
-      if (event.target !== stage || event.altKey || event.ctrlKey || event.metaKey || !Object.hasOwn(actions, event.key)) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || !Object.hasOwn(actions, event.key)) return;
+      const marker=event.target.closest('button[data-brain-key]');
+      if(event.target!==stage&&(!marker||!['+','-'].includes(event.key)))return;
       event.preventDefault();
+      if(['+','-'].includes(event.key)&&this.semanticZoom(event.key==='+',marker))return;
       actions[event.key]();
     });
     this.view.querySelector('.brain-camera').addEventListener('click', event => {
       const action = event.target.closest('button')?.dataset.camera;
-      if (action === 'reset') { this.camera = {...(this.scope ? BRAIN_SCOPE_HOME : BRAIN_CAMERA_HOME)}; this.draw(); }
-      else if (Object.hasOwn(actions, action)) actions[action]();
+      if (action === 'reset') { this.camera = this.scope?.spatialOverview ? {...BRAIN_CAMERA_HOME,yaw:57,pitch:9} : {...(this.scope ? BRAIN_SCOPE_HOME : BRAIN_CAMERA_HOME)}; this.draw(); }
+      else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
     stage.addEventListener('wheel', event => {
       if (!stage.contains(document.activeElement) || !event.deltaY) return;
       event.preventDefault();
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
+      const marker=event.target.closest('button[data-brain-key]');
+      if((marker||pixels>0)&&this.semanticZoom(pixels<0,marker))return;
       this.zoom(Math.exp(brainClamp(pixels * .002, -.35, .35)));
     }, {passive:false});
     this.installGestures();
@@ -261,7 +486,8 @@ class BrainScene {
   installGestures() {
     const {stage} = this;
     const pointers = new Map();
-    let suppressClick = false;
+    this.cancelGesture = () => pointers.clear();
+    let suppressClick = false, target, originalScope, pinchStart, startDistance, transitioned;
     const point = event => ({x:event.clientX, y:event.clientY});
     const span = () => {
       const [a,b] = pointers.values();
@@ -271,24 +497,36 @@ class BrainScene {
     stage.addEventListener('pointerdown', event => {
       if (event.button !== 0 || pointers.size >= 2 ||
         (pointers.size && (event.pointerType !== 'touch' || [...pointers.values()][0].type !== 'touch'))) return;
-      if (!pointers.size) suppressClick = false;
+      if (!pointers.size) {
+        suppressClick = false;
+        target = event.target.closest('button[data-brain-key]');
+        originalScope = this.scope;
+        startDistance = this.camera.distance;
+        transitioned = false;
+      }
       pointers.set(event.pointerId, {...point(event), type:event.pointerType});
       if (!event.target.closest('button')) stage.focus({preventScroll:true});
       if (pointers.size === 2) {
         suppressClick = true;
+        pinchStart = span();
         for (const id of pointers.keys()) capture(id);
       }
     });
     stage.addEventListener('pointermove', event => {
       const previous = pointers.get(event.pointerId);
-      if (!previous) return;
+      if (!previous || transitioned || originalScope !== this.scope) return;
       const current = {...point(event), type:previous.type};
       const dx = current.x - previous.x, dy = current.y - previous.y;
       if (pointers.size === 2) {
         const before = span();
         pointers.set(event.pointerId, current);
         const after = span();
-        if (before > 0 && after > 0) this.zoom(before/after);
+        if (before > 0 && after > 0) {
+          if ((pinchStart > 0 && after/pinchStart > 1.25 && this.semanticZoom(true,target)) ||
+              (pinchStart > 0 && after/pinchStart < .75 && startDistance >= BRAIN_SCOPE_HOME.distance-.01 &&
+              this.semanticZoom(false))) transitioned=true;
+          else this.zoom(before/after);
+        }
       } else if (suppressClick || Math.hypot(dx,dy) >= 6) {
         suppressClick = true;
         capture(event.pointerId);
@@ -297,10 +535,10 @@ class BrainScene {
       }
     });
     // Use document so a mouse released outside the stage before capture is also cleared.
-    document.addEventListener('pointerup', event => pointers.delete(event.pointerId));
+    document.addEventListener('pointerup', event => pointers.delete(event.pointerId), {signal:this.lifetime.signal});
     document.addEventListener('pointercancel', event => {
       if (pointers.delete(event.pointerId)) suppressClick = true;
-    });
+    }, {signal:this.lifetime.signal});
     stage.addEventListener('lostpointercapture', event => {
       if (event.target === stage && pointers.delete(event.pointerId)) suppressClick = true;
     });

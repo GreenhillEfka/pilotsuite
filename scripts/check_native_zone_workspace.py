@@ -62,7 +62,7 @@ for i in range(13):
     assert read(f"binary_sensor.zone{i}")["members"] == [
         {"entity": f"light.lamp{i}", "name": f"light.lamp{i}"}]
     assert read(f"binary_sensor.zone{i}")["readings"] == [
-        {'kind':'temperature','name':'Temperatur','value':20+i,'unit':'°C'}]
+        {'entity':f'sensor.temperature{i}','kind':'temperature','name':'Temperatur','value':20+i,'unit':'°C'}]
 for forbidden in ("secret", "disabled", "hidden"):
     assert read("binary_sensor." + forbidden) is None
 assert all(entity not in ("light.private", "script.shutdown", "scene.accent")
@@ -88,7 +88,7 @@ assert read('binary_sensor.zone4')['sensors']['items'][0]['state']=='24'
 row('sensor.test_raumausleuchtung')
 entities['sensor.test_raumausleuchtung'].labels={'tag0'}
 states['sensor.test_raumausleuchtung']=N(name='Ausleuchtung',state='40',attributes={'unit_of_measurement':'%'})
-assert {'kind':'coverage','name':'Ausleuchtung','value':40,'unit':'%'} in read('binary_sensor.zone0')['readings']
+assert {'entity':'sensor.test_raumausleuchtung','kind':'coverage','name':'Ausleuchtung','value':40,'unit':'%'} in read('binary_sensor.zone0')['readings']
 states['sensor.test_raumausleuchtung'].attributes['unit_of_measurement']='lx'
 assert not any(item['kind']=='coverage' for item in read('binary_sensor.zone0')['readings'])
 lighting=namespace['lighting_preferences']

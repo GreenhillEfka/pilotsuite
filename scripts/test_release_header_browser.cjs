@@ -105,8 +105,9 @@ async function run(browser, width, ingress, fixture, canonical) {
     await start();
     await update.getByText(canonical ? 'Update nicht bestätigt' : 'Update verfügbar: 0.1.0-alpha.999', { exact: true }).waitFor();
     assert.equal(await notice.isVisible(), false, 'installed release does not repeat on reload');
-    const workspace = page.getByRole('navigation', { name: 'PilotSuite starten' });
-    const controlEntry = workspace.getByRole('link', { name: 'Habitus-Zonen bedienen' });
+    if (canonical && width <= 800) await page.getByRole('button',{name:'Menü öffnen',exact:true}).click();
+    const workspace = page.getByRole('navigation', {name: canonical ? 'Arbeitsbereiche' : 'PilotSuite starten'});
+    const controlEntry = workspace.getByRole('link', {name: canonical ? 'Habituszonen in Home Assistant' : 'Habitus-Zonen bedienen'});
     const brainEntry = page.getByRole('link', { name: '3D-Brain öffnen', exact: true });
     assert.equal(await controlEntry.isVisible(), true);
     assert.deepEqual(await controlEntry.evaluate(link => [new URL(link.href).pathname, link.target]), ['/pilotsuite-zone', '_top']);

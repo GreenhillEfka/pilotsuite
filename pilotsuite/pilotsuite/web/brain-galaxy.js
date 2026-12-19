@@ -247,8 +247,12 @@
 
   function draw(items, scope, kind, key) {
     const hint=$('brain-sensor-hint');
+    let hintOwner=null;
     if(hint){hint.hidden=true;hint.textContent='';}
     scopeLabel.textContent = scope?.name || '';
+    const level=$('brain-zoom-level');
+    if(level)level.textContent=({P:'Ebene 1 · Zonen im 3D-Brain',Z:'Ebene 2 · Geräte, Sensoren und Regeln der Zone',
+      G:'Ebene 2 · Entitäten des Geräts',E:'Ebene 3 · Entität und verfügbarer Verlauf'})[scope?.letter] || '';
     markers.setAttribute('aria-label', kind ? `${kind}: räumliche Auswahl` : 'Räumliche Auswahl');
     markers.replaceChildren(...items.map(item => {
       const label = item.label ?? item.name;
@@ -269,10 +273,15 @@
       btn.title = label;
       if(item.nodeType?.style==='input'&&hint){
         const info=sensorHint(item);
-        const show=()=>{hint.textContent=info;hint.hidden=false;btn.setAttribute('aria-describedby','brain-sensor-hint');};
-        const hide=()=>{btn.removeAttribute('aria-describedby');hint.hidden=true;hint.textContent='';};
+        const show=()=>{hintOwner?.removeAttribute('aria-describedby');hintOwner=btn;
+          hint.textContent=info;hint.hidden=false;btn.setAttribute('aria-describedby','brain-sensor-hint');};
+        const hide=()=>{if(hintOwner!==btn)return;hintOwner=null;
+          btn.removeAttribute('aria-describedby');hint.hidden=true;hint.textContent='';};
         btn.addEventListener('focus',show);btn.addEventListener('blur',hide);
-        btn.addEventListener('pointerenter',show);btn.addEventListener('pointerleave',()=>{if(document.activeElement!==btn)hide();});
+        btn.addEventListener('pointerenter',event=>{
+          const focused=document.activeElement;
+          if(event.pointerType!=='touch'&&(!markers.contains(focused)||focused===btn))show();
+        });btn.addEventListener('pointerleave',()=>{if(document.activeElement!==btn)hide();});
         btn.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});
       }
       const href = route(item.path);
@@ -281,7 +290,9 @@
       btn.addEventListener('click', () => { window.location.hash = href; });
       return btn;
     }));
-    scene?.setScope(scope?.letter, key !== mapKey, scope?.structure !== false);
+    const back=up.querySelector?.('a');
+    scene?.setScope(scope?.letter, key !== mapKey, scope?.structure !== false, scope?.spatialOverview === true,
+      back ? () => { window.location.hash=back.hash; } : null);
     mapKey = key;
   }
 
@@ -413,7 +424,7 @@
       }
     }
     const zoneCount = membership.get(entity.key)?.zones.size ?? 0;
-    if (zoneCount > 1) card.append(element('p', `Dieselbe HA-Entität ist in ${zoneCount} bestätigten Zonen zugeordnet.`));
+    if (zoneCount > 1) card.append(element('p', `Dieselbe HA-Entität ist in ${zoneCount} Habitus-Zonen zugeordnet.`));
     const configured = Array.isArray(entity.roles) ? entity.roles.filter(role => typeof role?.role === 'string') : [];
     for (const role of configured) card.append(element('p', `Bestätigte Zuordnung: ${role.role}`));
     card.append(element('p', nodeType(entity).heading));
@@ -566,7 +577,7 @@
         links(zonesNav, rows, []);
       }
     } else {
-      draw(zones.map(item => ({...item,path:[item.key]})), {name:'Alle Habitus-Zonen',letter:'P',structure:false}, 'Region', route([]));
+      draw(zones.map(item => ({...item,path:[item.key]})), {name:'Alle Habitus-Zonen',letter:'P',structure:false,spatialOverview:true}, 'Region', route([]));
       links(zonesNav, zones, []);
     }
     let target;
@@ -645,8 +656,8 @@
       if (focus) {status.tabIndex = -1; status.focus();}
     } else {
       const onlyAnchors = zones.filter(row => row.coverage?.status === 'anchor_only').length;
-      status.textContent = `${zones.length} bestätigte Habituszonen.` +
-        (onlyAnchors ? ` Bei ${onlyAnchors} davon ist bisher nur der Zonenanker bestätigt.` : '') +
+      status.textContent = `Geladene Habitus-Zonen: ${zones.length}.` +
+        (onlyAnchors ? ` Bei ${onlyAnchors} fehlen noch eindeutige Geräte- oder Regelzuordnungen.` : '') +
         (data.unverified_zone_count ? ` ${data.unverified_zone_count} Zonenanker nicht eindeutig bestätigt.` : '');
       if (focus) (device ? target : zone ? scopeLabel : overview).focus();
     }
@@ -658,8 +669,11 @@
     pending = request;
     reload.setAttribute('aria-disabled','true'); // Keep keyboard focus while the GET is pending.
     const previous = data;
+    stopLive();
+    liveZone = null;
     const scopeGeneration = generation;
     data = undefined; readback = new Set(); membership = new Map();
+    syncLive();
     render();
     status.textContent = 'HA-Stand wird gelesen …';
     const canceled = new Promise((_, reject) => {
@@ -684,6 +698,7 @@
       if (generation === scopeGeneration) readback = compareReadbacks(previous,result);
       data = result;
       render(location.hash !== '' && document.activeElement === document.body);
+      syncLive();
     } catch {
       if (pending !== request) return;
       data = undefined;
@@ -697,9 +712,10 @@
     }
   }
 
-  window.addEventListener('hashchange', () => { stopLive(); generation++; readback = new Set(); render(true); });
+  window.addEventListener('hashchange', () => { generation++; readback = new Set(); render(true); syncLive(); });
   window.addEventListener('pagehide', () => {
     stopLive();
+    liveZone = null;
     const request = pending;
     pending = null;
     request?.abort();
@@ -712,7 +728,7 @@
   });
 
   const liveButton = $('brain-live-toggle'), liveStatus = $('brain-live-status');
-  let liveRequest;
+  let liveRequest, liveZone;
   const liveEvidence = $('brain-live-evidence');
   const liveRoute = $('brain-live-route');
   const liveExplain = $('brain-live-explain');
@@ -747,8 +763,7 @@
   const stopLive = () => {
     liveRequest?.abort();
     liveRequest = null;
-    liveButton?.setAttribute('aria-pressed','false');
-    if (liveStatus) liveStatus.textContent = '';
+    if (liveButton) liveButton.textContent = 'Live-Beobachtung starten';
     liveEvidence?.replaceChildren();
     showLiveRoute(null);
     showLiveExplanation(liveExplain);
@@ -758,29 +773,46 @@
       marker.removeAttribute('data-live-output');
     }
   };
-  liveButton?.addEventListener('click', async () => {
-    if (liveRequest) { stopLive(); return; }
+  function syncLive() {
     const key = window.location.hash.split('/')[1];
-    if (!keyPattern.test(key ?? '') || !data?.zones.some(z => z.key === key)) {
-      liveStatus.textContent = 'Wähle zuerst eine bestätigte Habituszone.';
-      return;
+    const zone = keyPattern.test(key ?? '') ? data?.zones.find(z => z.key === key) : null;
+    const valid = zone?.devices?.some(device => device.entities?.some(entity =>
+      /^(binary_sensor|sensor|event)\./.test(entity.entity_id) || entity.live_output === true));
+    const current = valid ? zone.key : null;
+    if (liveZone !== current) stopLive();
+    if (liveButton) liveButton.disabled = !current;
+    if (!current) {
+      liveZone = null;
+      if (liveStatus) liveStatus.textContent = zone ? 'Für diese Zone sind keine Live-Quellen zugeordnet.' :
+        'Wähle eine Zone, um ihre Live-Signale zu sehen.';
+    } else if (liveZone !== current) {
+      liveZone = current;
+      if (!document.hidden) startLive(current);
+      else liveStatus.textContent = 'Live-Beobachtung pausiert. Starte sie bei Bedarf erneut.';
     }
+  }
+  async function startLive(key) {
+    if (!liveButton || !key || document.hidden || liveRequest) return;
     const request = new AbortController();
     liveRequest = request;
-    liveButton.setAttribute('aria-pressed','true');
-    liveStatus.textContent = 'Warte auf Sensor- und Gerätemeldungen dieser Zone.';
+    liveButton.textContent = 'Live-Beobachtung pausieren';
+    liveStatus.textContent = 'Warte auf die erste Antwort von Home Assistant.';
+    const deadline = Date.now() + 60000;
     try {
-      // Bounded opt-in view: stop at a hidden tab or after one minute.
-      const deadline = Date.now() + 60000;
+      // One bounded session per selected zone; explicit restart after timeout/error.
       let seen;
       while (!request.signal.aborted && Date.now() < deadline) {
+        const pollStart = Date.now();
         const query = new URLSearchParams({zone:key});
         if (seen) query.set('seen',seen);
         const response = await fetch('api/v1/brain/live-signals?'+query,
-          {cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(36000)])});
+          {cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(Math.max(1, Math.min(36000, deadline-Date.now())))])});
         if (!response.ok) throw Error();
         const result = await response.json();
         if (request.signal.aborted) return;
+        if (result.status === 'waiting' && !liveEvidence?.children.length) {
+          liveStatus.textContent = 'Live aktiv. Noch keine neuen Meldungen in dieser Zone.';
+        }
         if (result.status !== 'waiting') {
           showLiveRoute(null);
           showLiveExplanation(liveExplain);
@@ -791,8 +823,9 @@
             marker.setAttribute('data-live-input','observed');
             scene?.pulseLive?.(result.key,true);
             setTimeout(() => {
+              if (request.signal.aborted) return;
               marker.removeAttribute('data-live-input');
-              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false);
+              scene?.pulseLive?.(result.key,false);
             },1800);
           }
           if (liveEvidence) {
@@ -807,8 +840,9 @@
             marker.setAttribute('data-live-output','observed');
             scene?.pulseLive?.(result.key,true,true);
             setTimeout(() => {
+              if (request.signal.aborted) return;
               marker.removeAttribute('data-live-output');
-              if (!request.signal.aborted) scene?.pulseLive?.(result.key,false,true);
+              scene?.pulseLive?.(result.key,false,true);
             },1800);
           }
           if (liveEvidence) {
@@ -836,18 +870,33 @@
             }
           }
         } else if (result.status !== 'waiting') throw Error();
+        const cooldown = 500 - (Date.now() - pollStart);
+        if (cooldown > 0) await new Promise(resolve => setTimeout(resolve, cooldown));
       }
+      if (request.signal.aborted) return;
       stopLive();
-      liveStatus.textContent = 'Live-Sicht beendet.';
+      liveStatus.textContent = 'Live-Beobachtung nach einer Minute beendet. Du kannst sie erneut starten.';
     } catch {
       if (!request.signal.aborted) {
         stopLive();
-        liveStatus.textContent = 'Live-Signale derzeit nicht verfügbar.';
+        liveStatus.textContent = Date.now() >= deadline ? 'Live-Beobachtung nach einer Minute beendet. Du kannst sie erneut starten.' :
+          'Live-Verbindung nicht verfügbar. Ob es Aktivität gab, ist unbekannt.';
       }
     }
+  }
+  liveButton?.addEventListener('click', () => {
+    if (liveRequest) {
+      stopLive();
+      liveStatus.textContent = 'Live-Beobachtung pausiert. Du kannst sie erneut starten.';
+    } else startLive(liveZone);
   });
   if (liveButton) {
-    document.addEventListener('visibilitychange',() => { if (document.hidden) stopLive(); });
+    document.addEventListener('visibilitychange',() => {
+      if (document.hidden && liveRequest) {
+        stopLive();
+        liveStatus.textContent = 'Live-Beobachtung pausiert. Du kannst sie erneut starten.';
+      }
+    });
   }
 
   reload.addEventListener('click', load);

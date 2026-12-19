@@ -29,4 +29,45 @@ configuration:
   product_atlas_manifest_sha256:
     name: Approved knowledge publication checksum
     description: Optional. Local PilotSuite originals only; does not connect an external Atlas.
-
+  product_atlas_current_scope:
+    name: "Advanced · Atlas reviewed zone revision"
+    description: "Only for a reviewed source package. Otherwise leave blank."
+  routine_review_sha256:
+    name: "Advanced · Reviewed routine checksum"
+    description: "Only for a reviewed local source package. Does not grant device control."
+  styx_assist_key:
+    name: "Optional · Styx Assist connection key"
+    description: "For the verified Assist connection only. Do not reuse for Hermes or LiteLLM."
+  styx_assist_peer:
+    name: "Optional · Styx Assist peer"
+    description: "Use a verified private address only."
+  styx_assist_zone_id:
+    name: "Optional · Styx Assist zone"
+    description: "Binds Assist to an existing reviewed PilotSuite zone."
+  styx_assist_zone_revision:
+    name: "Optional · Styx Assist zone revision"
+    description: "Reviewed revision of the corresponding zone."
+  styx_assist_ollama_url:
+    name: "Optional · Styx Assist Ollama endpoint"
+    description: "For a verified local endpoint only. Not required for zone controls."
+  styx_assist_model:
+    name: "Optional · Styx Assist model"
+    description: "Model identifier from the catalog of the configured connection."
+  styx_assist_provider:
+    name: "Optional · Styx Assist provider"
+    description: "Local Ollama or separately configured Hermes. Selection alone makes no connection."
+  styx_assist_hermes_url:
+    name: "Optional · Hermes verified endpoint"
+    description: "For the separately verified Hermes connection only."
+  styx_assist_hermes_key:
+    name: "Optional · Hermes connection key"
+    description: "Private Hermes key, distinct from Assist and LiteLLM."
+  styx_litellm_key:
+    name: "Optional · LiteLLM connection key"
+    description: "For an explicitly configured LiteLLM connection only."
+  styx_litellm_shared_peer:
+    name: "Optional · LiteLLM peer"
+    description: "Use the verified private address only."
+  styx_litellm_mode:
+    name: "Optional · LiteLLM mode"
+    description: "Zone focus or text mode. Requires a verified connection."

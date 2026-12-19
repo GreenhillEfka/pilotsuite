@@ -1,0 +1,369 @@
+/* Real isolated Core frontend with native username/password. No credential injection. */
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const readline=require('node:readline');
+const path=require('node:path');
+const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
+
+(async()=>{
+  const child=spawn(process.env.HA_PROTOCOL_PYTHON,
+    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser'],
+    {stdio:['pipe','pipe','inherit']});
+  let browser;
+  try{
+    const line=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Disposable Core startup timeout')),150000);
+      child.once('exit',()=>{clearTimeout(timer);reject(Error('Disposable Core exited'));});
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(line.startsWith('PILOTSUITE_PROTOCOL:')){clearTimeout(timer);resolve(line);}
+      });
+    });
+    const data=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+    assert(data.version.startsWith('2026.12.'));
+    browser=await webkit.launch();
+    const mobile=devices['iPhone 13'];
+    const page=await browser.newPage({...mobile,viewport:{width:1250,height:844},locale:'en-US'});
+    page.setDefaultTimeout(20000);
+    const origin='http://127.0.0.1:'+data.port;
+    await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
+    await page.goto(origin+'/profile/general');
+    await page.locator('input[name="username"]').fill(data.browser.username);
+    await page.locator('input[name="password"]').fill(data.browser.password);
+    await page.locator('input[name="password"]').press('Enter');
+    const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
+    await entry.waitFor({state:'attached'});
+    await entry.tap();
+    await page.setViewportSize(mobile.viewport);
+    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    const workspace=page.getByRole('navigation',{name:'PilotSuite',exact:true});
+    await workspace.getByRole('button',{name:'3D-Brain',exact:true}).tap();
+    await page.locator('.brain-cortex').first().waitFor();
+    assert.equal(await page.locator('.brain-edge').count(),0);
+    await page.getByLabel('Zone für Regelspuren').selectOption({value:data.native[0].anchor});
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText(/Native Brain Probe.*Pilot Native Brain Fixture.*Wirkung nicht belegt/).waitFor();
+    const route=page.locator('.brain-drawing .brain-verified-route');
+    await route.waitFor({state:'visible'});
+    assert.equal(await page.locator('.brain-verified-live').count(),0,'historical read must not look live');
+    await page.getByRole('button',{name:'Live beobachten',exact:true}).tap();
+    await page.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor();
+    assert.equal(await page.locator('.brain-verified-live').count(),0,'initial poll must not replay old runs');
+    child.stdin.write(JSON.stringify({operation:'native_brain_trigger'})+'\n');
+    await page.locator('.brain-drawing .brain-verified-live .brain-verified-edge').waitFor({state:'visible'});
+    const edge=page.locator('.brain-drawing .brain-verified-live .brain-verified-edge');
+    const beforeTurn=await edge.getAttribute('d');
+    assert.match(beforeTurn,/^M.+ L.+ M.+ L.+ L/,'draws a directed edge, not just a label');
+    await page.getByRole('button',{name:'Rechts drehen',exact:true}).tap();
+    assert.notEqual(await edge.getAttribute('d'),beforeTurn,'the edge rotates with the camera');
+    await page.getByLabel('Zone für Regelspuren').selectOption({value:data.native[1].anchor});
+    assert.equal(await route.count(),0,'switching zones must immediately clear visual evidence');
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
+    const level=page.locator('.brain-panel');
+    assert.equal(await level.getAttribute('data-brain-level'),'overview');
+    const marker=page.locator('.native-brain-markers button').filter({hasText:/^native presence 0$/i});
+    await marker.press('+');
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
+    await page.getByText(/Eingang · Native Brain Temperature/).waitFor();
+    assert.equal(await page.locator('.brain-live-input-pulse').count(),0,'initial value cannot pulse');
+    child.stdin.write(JSON.stringify({operation:'native_brain_sensor_only'})+'\n');
+    const sensorPulse=page.locator('.brain-drawing .brain-live-input-pulse');
+    await sensorPulse.waitFor({state:'visible'});
+    assert.equal(await page.locator('.brain-drawing .brain-verified-live').count(),0,'sensor change cannot prove a rule');
+    await sensorPulse.waitFor({state:'detached'});
+    await page.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/}).tap();
+    await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
+    await page.getByText(/19.75 °C · Letzte Meldung/).waitFor();
+    await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
+    const curve=page.locator('.brain-native-history-curve');
+    await curve.waitFor({state:'attached'});
+    assert.equal((await curve.getAttribute('d')).match(/M/g).length,2,'Recorder gap splits the direct sensor curve');
+
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:/^native presence 0$/i}).tap();
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    assert.equal(await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).count(),0);
+
+
+    const chooseBrain=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Brain Fixture/});
+    const moreBrain=page.getByRole('button',{name:'Weitere Automationen',exact:true});
+    for(let i=0;i<16&&!await chooseBrain.count();i++){
+      if(await moreBrain.isDisabled())break;
+      await moreBrain.tap();
+    }
+    await chooseBrain.tap();
+    await page.locator('.brain-panel[data-brain-level="rule"]').waitFor();
+    await page.getByText('Regelschritte 9–10 von 10',{exact:true}).waitFor();
+    await page.getByText(/Zweig · Regelschritt 10$/).waitFor();
+    const pairs=page.locator('.brain-drawing .brain-verified-edge');
+    await pairs.first().waitFor({state:'attached'});
+    assert.equal(await pairs.count(),2,'native proof highlights input and the actual step');
+    await page.getByText(/Ziel · native light 0 · Ziel aus Regelspur/i).waitFor();
+    assert.equal(await page.locator('.brain-drawing .brain-resolved-target').count(),1);
+
+    await page.getByRole('button',{name:'Vorige Regelschritte',exact:true}).tap();
+    await page.getByText('Regelschritte 1–8 von 10',{exact:true}).waitFor();
+    await page.getByText('Der bestätigte Regelschritt liegt auf einer anderen Seite.',{exact:true}).waitFor();
+    assert.equal(await pairs.count(),1,'off-page run must not illuminate an unrelated branch');
+    await page.getByRole('button',{name:'Zum bestätigten Regelschritt',exact:true}).tap();
+    await page.getByText(/Zweig · Regelschritt 10$/).waitFor();
+    assert.equal(await pairs.count(),2,'navigation restores the exact run branch');
+
+
+    await page.getByRole('button',{name:'Herauszoomen',exact:true}).tap();
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    const findTime=page.getByRole('button',{name:'Weitere Automationen',exact:true});
+    const chooseTime=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Topology Fixture/});
+    for(let i=0;i<16&&!await chooseTime.count();i++){
+      if(await findTime.isDisabled())break;
+      await findTime.tap();
+    }
+    await chooseTime.tap();
+    await page.getByText(/Eingang · Uhrzeit/).waitFor();
+    await page.getByText(/Eingang · Ereignis/).waitFor();
+    assert.equal(await pairs.count(),0,'different automation cannot inherit verified highlight');
+    assert.ok(await page.locator('.brain-drawing .brain-configured-edge').count()>=4);
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Gesamtübersicht'}).tap();
+    await page.locator('.brain-panel[data-brain-level="overview"]').waitFor();
+    assert.equal(await page.getByText('Sensorwerte und Verlauf',{exact:true}).count(),0,'no duplicate history entry');
+    await page.locator('.native-brain-list').getByRole('button',{name:/^In native presence 1 zoomen$/i}).tap();
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    assert.equal(await page.getByText(/Native Brain Temperature/).count(),0,'no prior-zone sensor after zoom');
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Gesamtübersicht'}).tap();
+
+    await page.locator('.native-brain-list').getByRole('button',{name:/^native presence 0$/i}).tap();
+    await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    assert.equal(await page.locator('.brain-cortex').count(),0);
+    await workspace.getByRole('button',{name:'Styx · Zonenauskunft',exact:true}).tap();
+    await page.getByLabel('Frage zur Zone').fill('Ist das Licht in keiner Testzone an?');
+    await page.getByRole('button',{name:'Auskunft prüfen',exact:true}).tap();
+    await page.getByText(/Kein Geräteauftrag/).waitFor();
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await page.locator('ps-zone-action').first().evaluate(panel=>{
+      const original=panel.call.bind(panel);
+      panel.call=(name,body)=>{
+        if(name!=='brain_topology')return original(name,body);
+        panel.call=original;
+        return Promise.reject(Error('Transient topology fixture failure'));
+      };
+    });
+    await workspace.getByRole('button',{name:'Automationen und Szenen',exact:true}).tap();
+    await page.getByRole('heading',{name:'Automationen und Szenen',exact:true}).waitFor();
+    await page.getByText('Regelstruktur derzeit nicht verfügbar. Szenen und vorhandene Helfer bleiben separat sichtbar.',{exact:true}).waitFor();
+    assert.equal(await page.getByText('Keine Automationen für die Blockansicht dieser Zone bestätigt.',{exact:true}).count(),0);
+    await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).tap();
+    await page.getByRole('list',{name:'Ablauf: Fixture Editable YAML',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).tap();
+    await page.getByRole('button',{name:'Szene bestätigen',exact:true}).tap();
+    await page.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();
+    await page.getByText('Native Lux fixture',{exact:true}).tap();
+    const lux=page.getByRole('spinbutton',{name:/Vorhandene Lux-Grenze/});
+    assert.equal(await lux.inputValue(),'40');
+    await lux.fill('51');
+    await page.getByRole('button',{name:'Lux-Grenze prüfen',exact:true}).tap();
+    await page.getByRole('button',{name:'Jetzt bestätigen',exact:true}).tap();
+    await page.getByText(/Helferwert aus Home Assistant bestätigt. Regel unverändert/).waitFor();
+    await page.getByRole('heading',{name:'Automationseditor · native presence 0',exact:true}).waitFor();
+    await page.getByRole('list',{name:'Ablauf: Fixture Shared Rule 1'}).waitFor();
+    await page.getByText('Fixture Dashboard Lux',{exact:true}).tap();
+    const shared=page.getByRole('spinbutton',{name:/Wert für Fixture Dashboard Lux in lx/});
+    assert.equal(await shared.inputValue(),'45');
+    await page.getByText(/Betroffene Regeln: Fixture Shared Rule 1, Fixture Shared Rule 2/).waitFor();
+    await page.getByText('Betroffene Habitus-Zonen: native presence 0, native presence 1.',{exact:true}).waitFor();
+    await shared.fill('55');
+    await page.getByRole('button',{name:'Änderung prüfen',exact:true}).tap();
+    await page.getByText(/45 → 55 lx · Fixture Shared Rule 1, Fixture Shared Rule 2/).waitFor();
+    await page.getByRole('button',{name:'Wert speichern',exact:true}).tap();
+    await page.getByText('Gespeichert und aus Home Assistant bestätigt: 55 lx. Regel unverändert.',{exact:true}).waitFor();
+    const thresholdAudit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Missing shared threshold audit')),5000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if(payload.threshold_audit){clearTimeout(timer);resolve(payload);}
+      });
+      child.stdin.write('{"operation":"dashboard_threshold_audit"}\n');
+    });
+    assert.equal(Number(thresholdAudit.value),55);
+    assert.deepEqual(thresholdAudit.before,[]);
+    assert.deepEqual(thresholdAudit.after,['dashboard-lux-0','dashboard-lux-1']);
+    await page.getByText('Fixture Dashboard Toggle',{exact:true}).tap();
+    const toggle=page.getByRole('combobox',{name:/Zustand für Fixture Dashboard Toggle/});
+    assert.equal(await toggle.inputValue(),'0');
+    await toggle.selectOption({label:'Ein'});
+    const toggleCard=page.locator('.zone-rule-card').filter({has:page.getByRole('heading',{name:'Fixture Toggle Rule',exact:true})});
+    await toggleCard.getByRole('button',{name:'Änderung prüfen',exact:true}).tap();
+    await page.getByText(/Aus → Ein · Fixture Toggle Rule/).waitFor();
+    await page.getByRole('button',{name:'Wert speichern',exact:true}).tap();
+    await page.getByText('Gespeichert und aus Home Assistant bestätigt: Ein. Regel unverändert.',{exact:true}).waitFor();
+    const toggleAudit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Missing toggle audit')),5000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if(payload.toggle_audit){clearTimeout(timer);resolve(payload);}
+      });
+      child.stdin.write('{"operation":"dashboard_toggle_audit"}\n');
+    });
+    assert.equal(toggleAudit.value,'on');
+    assert.equal(toggleAudit.runs,1);
+
+    const yamlCard=page.locator('.zone-rule-card').filter({has:page.getByRole('heading',{name:'Fixture Editable YAML',exact:true})});
+    await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
+    const yamlDraft=yamlCard.getByRole('textbox',{name:/YAML der Originalregel/});
+    const original=await yamlDraft.inputValue();
+    const checkYaml=yamlCard.getByRole('button',{name:'YAML prüfen',exact:true});
+    const saveYaml=yamlCard.getByRole('button',{name:'Geprüfte Regel speichern',exact:true});
+    assert.equal(await yamlCard.locator('.zone-rule-chain').isVisible(),false);
+    await yamlDraft.fill('alias: [\n');
+    await checkYaml.tap();
+    await yamlCard.getByText(/YAML-Syntax ungültig/).waitFor();
+    assert.equal(await saveYaml.count(),0,'invalid syntax never offers save');
+    await yamlDraft.fill("alias: Fixture Invalid Kind\ntriggers:\n  - trigger: deliberately_unregistered_trigger\nactions: []\n");
+    await checkYaml.tap();
+    await yamlCard.getByText(/Home Assistant lehnt die Automationsstruktur ab/).waitFor();
+    assert.equal(await saveYaml.count(),0,'valid YAML with invalid automation never offers save');
+    await yamlDraft.fill(original.replace('Fixture Editable YAML','This Stale Draft Must Not Win'));
+    await checkYaml.tap();
+    await saveYaml.waitFor();
+    await page.locator('ps-zone-action').first().evaluate(async panel=>{
+      const path='config/automation/config/pilot_fixture_yaml_rule';
+      const original=await panel.ha.callApi('GET',path);
+      await panel.ha.callApi('POST',path,{...original,alias:'Fixture Changed In Native Editor'});
+    });
+    await saveYaml.tap();
+    await yamlCard.getByText('Die Originalregel wurde inzwischen geändert. Neu laden.',{exact:true}).waitFor();
+    await yamlCard.getByRole('button',{name:'Originalregel neu laden',exact:true}).tap();
+    await yamlCard.getByText('Aktuelle Originalregel geladen.',{exact:true}).waitFor();
+    const refreshed=await yamlDraft.inputValue();
+    assert.match(refreshed,/Fixture Changed In Native Editor/);
+    await yamlDraft.fill(refreshed.replace('Fixture Changed In Native Editor','Fixture Edited In PilotSuite'));
+    await checkYaml.tap();
+    await page.locator('ps-zone-action').first().evaluate(panel=>{
+      const original=panel.call.bind(panel);
+      const gate=new Promise(resolve=>{panel.fixtureReleaseYamlSave=resolve;});
+      panel.fixtureYamlSaveCount=0;
+      panel.fixtureRestoreYamlCall=()=>{panel.call=original;};
+      panel.call=async(name,body,...options)=>{
+        if(name!=='automation_yaml'||body?.operation!=='save')return original(name,body,...options);
+        panel.fixtureYamlSaveCount++;
+        const reply=await original(name,body,...options);
+        await gate;
+        return reply;
+      };
+    });
+    await saveYaml.tap();
+    await yamlCard.getByText('Originalregel wird gespeichert …',{exact:true}).waitFor();
+    await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
+    await yamlDraft.waitFor({state:'hidden'});
+    await page.locator('ps-zone-action').first().evaluate(panel=>panel.fixtureReleaseYamlSave());
+    await yamlCard.getByText('Originalregel gespeichert, zurückgelesen und neu geladen.',{exact:true}).waitFor();
+    await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
+    assert.match(await yamlDraft.inputValue(),/Fixture Edited In PilotSuite/,'closed editor must keep save readback');
+    assert.equal(await page.locator('ps-zone-action').first().evaluate(panel=>{
+      panel.fixtureRestoreYamlCall();
+      return panel.fixtureYamlSaveCount;
+    }),1);
+    await yamlCard.getByRole('button',{name:'Zurück zur aktualisierten Blockansicht',exact:true}).tap();
+    await page.getByRole('list',{name:'Ablauf: Fixture Edited In PilotSuite',exact:true}).waitFor();
+
+
+
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await page.getByRole('button',{name:'Andere Zone wählen',exact:true}).tap();
+    await page.getByRole('button',{name:/^native presence 1$/i}).tap();
+    await page.getByText('Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).count(),0);
+    await page.getByText('Keine bestätigte Szene für diese Zone.',{exact:true}).waitFor();
+    await workspace.getByRole('button',{name:'Einstellungen',exact:true}).tap();
+    await page.getByRole('heading',{name:'Einstellungen',exact:true}).waitFor();
+    await page.getByText('Dynamische Lichtregelung: kein aktuell bestätigter Helfer.',{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await workspace.getByRole('button',{name:'Zonen',exact:true}).tap();
+    await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    await page.getByRole('button',{name:'Einschalten',exact:true}).tap();
+    await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
+    const audit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Light receipt timeout')),10000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const receipt=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if('native_light_calls' in receipt){clearTimeout(timer);resolve(receipt);}
+      });
+      child.stdin.write('{"operation":"native_light_audit"}\n');
+    });
+    assert.deepEqual(audit,{native_light_calls:1,matching_readback:true});
+    await page.getByRole('button',{name:'Diese Zone im Brain',exact:true}).tap();
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByRole('button',{name:'Zone bedienen',exact:true}).tap();
+    await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    for(const caption of ['Zone ein','Alle Lichter aus']){
+      await page.getByRole('button',{name:caption,exact:true}).tap();
+      await page.getByRole('button',{name:caption+' bestätigen',exact:true}).tap();
+      await page.getByText('Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).last().waitFor();
+    }
+    for(const result of [
+      'Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',
+      'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
+    ]){
+      await page.getByRole('button',{name:'Akzentlicht ein',exact:true}).tap();
+      const sent=Date.now();
+      await page.getByRole('button',{name:'Akzentlicht ein bestätigen',exact:true}).tap();
+      await page.getByText(result,{exact:true}).waitFor({timeout:25000});
+      if(result.startsWith('Leuchten nicht rechtzeitig'))assert.ok(Date.now()-sent>=13000,
+        'Confirmed hardware-wait timeout can arrive after the ordinary request deadline');
+    }
+    await page.getByText('Gemeinsamer Lautsprecher:',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
+    for(const name of ['Fixture Subroom One','Fixture Subroom Two']){
+      await page.getByRole('button',{name,exact:true}).tap();
+      await page.getByRole('heading',{name,exact:true}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Zone ein',exact:true}).count(),0);
+      assert.equal(await page.getByRole('button',{name:/^SoundCloud (starten|beenden)$/}).count(),0);
+      const button=page.getByRole('button',{name:'Akzentlicht ein',exact:true});
+      await button.tap();
+      assert.equal(await button.count(),1);
+      await page.getByRole('button',{name:'Akzentlicht ein bestätigen',exact:true}).tap();
+      await page.getByText('Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Zur ganzen Zone',exact:true}).tap();
+      await page.getByRole('heading',{name:/native light 0/i}).waitFor();
+    }
+    const zoneAudit=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Missing Core zone-button audit')),5000);
+      readline.createInterface({input:child.stdout}).on('line',line=>{
+        if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;
+        const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));
+        if(payload.buttons){clearTimeout(timer);resolve(payload.buttons);}
+      });
+      child.stdin.write('{"operation":"native_zone_button_audit"}\n');
+    });
+    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00'],['accent','native_zone_00'],['accent','first'],['accent','second']]);
+
+    await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
+    await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();
+    await page.getByRole('heading',{name:/native light 1$/i}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Alle Lichter aus',exact:true}).count(),0);
+    await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud beenden bestätigen',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud starten',exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Akzentlicht ein',exact:true}).count(),0);
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
+    await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+    console.log('PASS: genuine isolated HA login, registered sidebar entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, cross-zone controls and in-place native YAML validation, revision checks and reload, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+  }finally{
+    await browser?.close();
+    if(child.exitCode===null){
+      child.stdin.end('{"operation":"stop"}\n');
+      await Promise.race([new Promise(resolve=>child.once('exit',resolve)),new Promise(resolve=>setTimeout(resolve,3000))]);
+      if(child.exitCode===null)child.kill();
+    }
+  }
+})().catch(err=>{console.error(err.message);process.exitCode=1;});
