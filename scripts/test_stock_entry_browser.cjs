@@ -63,7 +63,9 @@ async function exercise(directory, phase) {
         });
       }
       try {
-        await page.goto(base);
+        const retainedCockpit=base+'#ps-cockpit';
+        await page.goto(phase==='fresh'&&!process.argv.includes('--published')?base:retainedCockpit);
+        await page.locator('body.ps-workspace-ready').waitFor();
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
         if (await page.locator('#ps-native-workspace').isVisible()) {
           await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
