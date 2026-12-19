@@ -1,5 +1,5 @@
 name: PilotSuite
-version: 0.1.0-alpha.119
+version: 0.1.0-alpha.120
 slug: pilotsuite
 description: Habituszonen, Licht- und Audiokontext sowie nachvollziehbare Belege für Home Assistant.
 url: https://github.com/GreenhillEfka/pilotsuite
@@ -17,7 +17,7 @@ ingress: true
 ingress_port: 8099
 ingress_stream: false
 panel_icon: mdi:brain
-panel_title: PilotSuite Add-on
+panel_title: PilotSuite
 panel_admin: true
 watchdog: http://[HOST]:[PORT:8099]/health
 backup: cold
