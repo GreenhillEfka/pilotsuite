@@ -6,15 +6,16 @@ const vm=require('node:vm');
 test('13 synthetic Habitus anchors keep explicit native on and off in their own zone',async()=>{
   let implementation;
   class Node {
-    constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};}
+    constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};this.dataset={};}
     attachShadow(){this.shadowRoot=new Node('root')}
-    append(...children){this.children.push(...children)}
-    insertBefore(elem,next){this.children.splice(this.children.indexOf(next),0,elem)}
+    append(...children){for(const node of children)node.parentNode=this;this.children.push(...children)}
+    before(node){this.parentNode.insertBefore(node,this)}
+    insertBefore(elem,next){elem.parentNode=this;this.children.splice(this.children.indexOf(next),0,elem)}
     replaceChildren(){this.children=[]}
     setAttribute(){}
     addEventListener(name,fn){this[name]=fn}
     querySelector(tag){return this.querySelectorAll(tag)[0]}
-    querySelectorAll(tag){return this.children.flatMap(e=>[...(e.tagName===tag?[e]:[]),...e.querySelectorAll(tag)])}
+    querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}
   }
   const document={createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
@@ -55,11 +56,11 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     byText(dashboard.shadowRoot,row.name+' · '+(row.state==='on'?'anwesend':'nicht anwesend')).onclick();
     await pending();
     const section=dashboard.shadowRoot.querySelectorAll('section').find(node=>node.querySelector('h2')?.textContent==='Licht');
-    const device=section?.children.find(e=>e instanceof implementation);
+    const device=section?.querySelector('.device-grid')?.children.find(e=>e instanceof implementation);
     assert.ok(device,`Expected exact inline device in ${row.name}`);
     for(const [label,action] of [['Einschalten','turn_on'],['Ausschalten','turn_off']]){
       const start=calls.length;
-      byText(device.shadowRoot,label).onclick();
+      device.shadowRoot.querySelectorAll('button').find(node=>node.textContent===label).onclick();
       await pending();
       const [preview,confirm,inspect]=calls.slice(start);
       assert.equal(preview.action,action);
