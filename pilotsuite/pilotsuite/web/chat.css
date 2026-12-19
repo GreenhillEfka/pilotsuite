@@ -2,6 +2,13 @@
 .house-chat .topbar h1{font-size:var(--ps-title,1.8rem);font-weight:var(--ps-weight-heading,750)}
 .house-chat .topbar, .house-chat main { width: min(795px, calc(100% - 2rem)); }
 .house-chat .topbar { min-height: 72px; gap: 1rem; }
+.brain-galaxy .topbar { flex-wrap: wrap; }
+.brain-galaxy .topbar > div { min-width: 0; overflow-wrap: anywhere; }
+.brain-galaxy .topbar > a {
+  position: relative; z-index: 1; display: inline-flex; align-items: center;
+  min-height: 44px; padding-inline: .5rem; flex: 0 0 auto;
+}
+
 .house-chat[data-chat-product] .topbar { flex-wrap: wrap; overflow-wrap: anywhere; }
 .chat-panel { display: grid; gap: .75rem; }
 .chat-head, .chat-compose { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; }
