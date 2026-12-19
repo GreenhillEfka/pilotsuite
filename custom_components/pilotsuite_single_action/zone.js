@@ -6,6 +6,7 @@ class PilotSuiteAction extends HTMLElement {
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;
     }
     this.ha=hass;this.start();this.brainSensorFeed?.(hass.states);
+    for(const node of this.shadowRoot.querySelectorAll('[data-ps-soundcloud]'))node.syncState?.(hass.states);
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
   }
@@ -347,7 +348,8 @@ class PilotSuiteAction extends HTMLElement {
     });
   }
   async mountZoneDashboardButtons(anchor,slot,seq){
-    const labels={start:'Zone ein',lights_off:'Alle Lichter aus',restore_light:'Vorheriges Licht wiederherstellen'};
+    const labels={start:'Zone ein',lights_off:'Alle Lichter aus',restore_light:'Vorheriges Licht wiederherstellen',
+      accent:'Akzentlicht ein',soundcloud:'SoundCloud'};
     const active=()=>seq===this.seq&&slot.isConnected&&!this.offline;
     try{
       const data=await this.call('zone_buttons',{anchor});
@@ -357,28 +359,45 @@ class PilotSuiteAction extends HTMLElement {
         const row=document.createElement('section'),button=document.createElement('button'),text=document.createElement('p');
         row.append(button,text);slot.prepend(row);
         button.type='button';button.textContent=labels[kind];text.setAttribute('role','status');
+        const media=kind==='soundcloud'?data.soundcloud:null;
+        if(kind==='soundcloud'&&!media){row.remove();continue;}
+        let pending=false, mediaIntent=null;
+        if(media){
+          const note=document.createElement('p');row.append(note);
+          if(media.shared)note.textContent='Gemeinsamer Lautsprecher: betrifft auch andere zugeordnete Zonen.';
+          row.dataset.psSoundcloud='';
+          row.syncState=(states)=>{if(!active()||pending)return;
+            const state=states?.[media.entity]?.state??media.state;
+            button.textContent=state==='on'?'SoundCloud beenden':state==='off'?'SoundCloud starten':'SoundCloud nicht verfügbar';
+            button.disabled=!['on','off'].includes(state);
+            mediaIntent=state==='on'?'turn_off':state==='off'?'turn_on':null;
+          };
+          row.syncState(this.ha?.states);
+        }
         button.onclick=async()=>{
           if(!active()||button.disabled)return;
-          button.disabled=true;
+          const intent=media?{intent:mediaIntent}:{};
+          button.disabled=true;pending=true;
           try{
-            const preview=await this.call('zone_buttons',{anchor,kind});
+            const preview=await this.call('zone_buttons',{anchor,kind,...intent});
             if(!active())return;
             const confirm=document.createElement('button'),stop=document.createElement('button');
-            confirm.type=stop.type='button';confirm.textContent=labels[kind]+' bestätigen';stop.textContent='Abbrechen';
+            confirm.type=stop.type='button';confirm.textContent=button.textContent+' bestätigen';stop.textContent='Abbrechen';
             text.textContent='Vorhandene Aktion aus dem Habitus-Dashboard. Gültig für 10 Sekunden.';
             const close=()=>{confirm.remove();stop.remove();};
-            stop.onclick=()=>{close();button.disabled=false;text.textContent='Nicht ausgeführt.';};
+            stop.onclick=()=>{close();pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Nicht ausgeführt.';};
             confirm.onclick=async()=>{
               if(!active()||!confirm.isConnected)return;
               close();text.textContent='Auftrag wird übergeben …';
               try{
-                const reply=await this.call('zone_buttons',{anchor,kind,proof:preview.proof});
-                if(active())text.textContent=reply.status==='submitted'?'Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.':'Status unklar. Kein erneuter Aufruf.';
+                const reply=await this.call('zone_buttons',{anchor,kind,proof:preview.proof,...intent});
+                if(active())text.textContent=reply.status==='submitted'?(kind==='soundcloud'?'Medienaufruf übergeben. Wiedergabe nicht bestätigt.':'Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.'):'Status unklar. Kein erneuter Aufruf.';
               }catch{if(active())text.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.';}
+              finally{pending=false;if(media&&active())row.syncState(this.ha?.states);}
             };
             row.append(confirm,stop);
-            setTimeout(()=>{if(active()&&confirm.isConnected){close();button.disabled=false;text.textContent='Vorschau abgelaufen.';}},10000);
-          }catch{if(active()){button.disabled=false;text.textContent='Zuordnung oder Freigabe nicht bestätigt.';}}
+            setTimeout(()=>{if(active()&&confirm.isConnected){close();pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Vorschau abgelaufen.';}},10000);
+          }catch{if(active()){pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Zuordnung oder Freigabe nicht bestätigt.';}}
         };
       }
     }catch{/* No ambiguous or unauthorized dashboard actions are mounted. */}

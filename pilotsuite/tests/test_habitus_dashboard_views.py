@@ -45,6 +45,23 @@ class SubroomTest(unittest.TestCase):
         self.assertEqual(set(module.dashboard_zone_actions(doc,'terrassenbereich','user')),{'restore_light'})
         self.assertEqual(module.dashboard_zone_actions(doc,'badbereich','user'),{})
 
+    def test_local_media_and_accent_are_exact_literal_declarations(self):
+        def tile(entity):return {'type':'tile','entity':entity}
+        def button(service,**extra):return {'type':'button','name':'Akzentlicht ein','tap_action':
+            {'action':'perform-action','perform_action':service,**extra}}
+        shared='switch.sound_cloud_fixture'
+        views=[{'path':'zone','cards':[tile(shared),button('scene.turn_on',target={'entity_id':'scene.zone_akzentlicht'})]},
+               {'path':'neighbor','cards':[{'type':'custom:mushroom-template-card','entity':shared,
+                                           'tap_action':{'action':'toggle'}}]},
+               {'path':'absent','cards':[{'type':'markdown','content':shared},tile('switch.random')]}]
+        doc={'views':views}
+        self.assertEqual(module.dashboard_zone_actions(doc,'zone','user'),
+                         {'soundcloud':(shared,{}),'accent':('scene.zone_akzentlicht',{})})
+        self.assertEqual(module.dashboard_zone_actions(doc,'neighbor','user'),{'soundcloud':(shared,{})})
+        self.assertEqual(module.dashboard_zone_actions(doc,'absent','user'),{})
+        views[0]['cards'] += [tile('switch.sound_cloud_other'),button('script.habitus_zone_akzentlicht_start')]
+        self.assertEqual(module.dashboard_zone_actions(doc,'zone','user'),{})
+
     def test_only_exact_existing_scene_buttons(self):
         def tap(action='scene.turn_on',**target):
             return {'tap_action':{'action':'perform-action','perform_action':action,'target':target}}

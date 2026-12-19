@@ -94,7 +94,8 @@ async def main():
         if browser_test:
             config['frontend']={}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'}]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},{'type':'button','name':'Akzentlicht ein','tap_action':{'action':'perform-action','perform_action':'script.habitus_native_zone_00_akzentlicht_start'}}]},
+                {'path':'native_zone_01','cards':[{'type':'tile','entity':'switch.sound_cloud_fixture'}]},
                 {'path':'fixture-config','title':'Fixture Settings','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00','cards':[
                     {'type':'shortcut','label':'Zone ein','tap_action':{
@@ -119,6 +120,8 @@ async def main():
                 'actions':[{'event':'pilot_protocol_percent_changed'}]})
         if browser_test:
             config['script'].update({
+                'habitus_native_zone_00_akzentlicht_start':{'alias':'Fixture Accent Light','sequence':[
+                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'accent','selector':'native_zone_00'}}]},
                 'habitus_zone_einschalten':{'alias':'Fixture Start Zone','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'start','selector':'{{ zone }}'}}]},
                 'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
@@ -298,7 +301,21 @@ async def main():
                 await dash.async_save(fixture_dashboard)
                 doc=await dash.async_load(False)
                 choices=dashboard_zone_actions(doc,tag,user.id)
-                assert set(choices)=={'start','lights_off'},(tag,tuple(choices))
+                assert set(choices)=={'start','lights_off','soundcloud','accent'},(tag,tuple(choices))
+                media_tag=labels.async_create('Sound Cloud').label_id
+                assert media_tag=='sound_cloud'
+                media_id='switch.sound_cloud_fixture'
+                media=registry.async_get_or_create('switch','template','pilot_media_fixture',
+                    suggested_object_id='sound_cloud_fixture')
+                assert media.entity_id==media_id
+                registry.async_update_entity(media_id,labels={media_tag})
+                hass.states.async_set(media_id,'off')
+                async def inert_media(call):
+                    assert dict(call.data)=={'entity_id':media_id}
+                    hass.states.async_set(media_id,'on' if call.service=='turn_on' else 'off',context=call.context)
+                for command in ('turn_on','turn_off'):
+                    hass.services.async_remove('switch',command)
+                    hass.services.async_register('switch',command,inert_media)
                 for i,member in enumerate(dashboard_sensors):
                     owner_zone=registry.async_get(native[i]['anchor'])
                     owner_tag,=owner_zone.labels-{'habitus_zone'}
@@ -314,6 +331,7 @@ async def main():
                 registry.async_update_entity(helper,area_id=zone.area_id)
 
                 for entity,_ in choices.values():
+                    if entity.startswith('switch.'):continue
                     entry=registry.async_get(entity)
                     assert entry and entry.platform=='script',(entity,entry)
                     state=hass.states.get(entity)

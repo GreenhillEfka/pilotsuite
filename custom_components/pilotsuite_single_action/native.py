@@ -1197,6 +1197,15 @@ async def register(hass,source):
                                   and tags & entry.labels for entry in reg.entities.values()):return None
             return next(iter(tags)),row.id,area.id
 
+        def zone_scope_for_peer(row,user):
+            state=hass.states.get(row.entity_id)
+            area=areas.async_get_area(row.area_id) if row.area_id else None
+            if (row.domain!='binary_sensor' or row.disabled or row.hidden_by or not area or not state
+                    or state.attributes.get('device_class') not in ('presence','occupancy')
+                    or not user.permissions.check_entity(row.entity_id,POLICY_READ)):return None
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+            return next(iter(tags)) if len(tags)==1 else None
+
         scope=zone_scope(owner)
         if not scope:return None
         data=hass.data.get(LOVELACE_DATA)
@@ -1210,21 +1219,40 @@ async def register(hass,source):
         for kind,(entity,args) in dashboard_zone_actions(config,tag,latest.id).items():
             entry=reg.async_get(entity)
             state=hass.states.get(entity)
-            slug=entity.partition('.')[2]
-            if (not entry or entry.platform!='script' or entry.disabled or entry.hidden_by
-                    or not entry.unique_id or not state or state.state not in ('off','on')
+            domain,_,slug=entity.partition('.')
+            if (not entry or entry.entity_id!=entity or entry.disabled or entry.hidden_by
+                    or not entry.unique_id or not state or state.state in ('unknown','unavailable')
                     or state.attributes.get('restored') or state.attributes.get('assumed_state')
-                    or not hass.services.has_service('script',slug)
                     or not all(latest.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
                 continue
-            if kind=='restore_light':
-                location=areas.async_get_area(entry.area_id) if entry.area_id else None
-                if tag not in entry.labels and (not location or tag not in location.labels):continue
-            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id)
+            if kind=='soundcloud':
+                if (domain!='switch' or 'sound_cloud' not in entry.labels or not labels.async_get_label('sound_cloud')
+                        or state.state not in ('on','off')):continue
+                command='turn_off' if state.state=='on' else 'turn_on'
+                if not hass.services.has_service('switch',command):continue
+                shared=any(peer.entity_id!=anchor and (peer_scope:=zone_scope_for_peer(peer,latest))
+                    and dashboard_zone_actions(config,peer_scope,latest.id).get('soundcloud')==(entity,{})
+                    for peer in reg.entities.values() if 'habitus_zone' in peer.labels)
+                args={'entity_id':entity}
+            elif kind=='accent' and domain=='scene':
+                if entry.platform!='homeassistant' or not hass.services.has_service('scene','turn_on'):continue
+                command='turn_on'
+                shared=False
+                args={'entity_id':entity}
+            else:
+                if (domain!='script' or entry.platform!='script' or state.state not in ('off','on')
+                        or not hass.services.has_service('script',slug)):continue
+                if kind=='restore_light':
+                    location=areas.async_get_area(entry.area_id) if entry.area_id else None
+                    if tag not in entry.labels and (not location or tag not in location.labels):continue
+                command=slug
+                shared=False
+            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id,domain,command,shared)
         return actions
 
     @ws.websocket_command({'type':DOMAIN+'/zone_buttons',vol.Required('anchor'):str,
-                           vol.Optional('kind'):str,vol.Optional('proof'):str})
+                           vol.Optional('kind'):str,vol.Optional('proof'):str,
+                           vol.Optional('intent'):vol.In(('turn_on','turn_off'))})
     @ws.async_response
     async def native_zone_buttons(_hass,connection,msg):
         anchor=msg['anchor']
@@ -1238,9 +1266,12 @@ async def register(hass,source):
         if found is None:
             connection.send_error(msg['id'],'unavailable','No verified dashboard action');return
         if kind is None:
-            connection.send_result(msg['id'],{'actions':list(found)});return
+            media=found.get('soundcloud')
+            connection.send_result(msg['id'],{'actions':list(found),'soundcloud':
+                {'entity':media[0],'state':'on' if media[7]=='turn_off' else 'off','shared':media[8]} if media else None});return
         item=found.get(kind)
-        if not item or (ticket and item!=previous[3]):
+        if (not item or (ticket and item!=previous[3])
+                or (kind=='soundcloud' and item[7]!=msg.get('intent'))):
             connection.send_error(msg['id'],'changed','Refresh required');return
         if not ticket:
             stamp=monotonic()
@@ -1251,9 +1282,9 @@ async def register(hass,source):
             nonce=token_urlsafe(24)
             button_receipts[nonce]=(connection,anchor,kind,item,stamp+10)
             connection.send_result(msg['id'],{'proof':nonce});return
-        entity,args,_,_,_,actor=item
+        entity,args,_,_,_,actor,domain,command,_=item
         try:
-            await hass.services.async_call('script',entity.partition('.')[2],args,blocking=False,
+            await hass.services.async_call(domain,command,args,blocking=False,
                                            context=Context(user_id=actor))
         except Exception:
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
@@ -1472,7 +1503,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,automation_yaml,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v22.js'
+    url='/pilotsuite-single-action/zone-v23.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v6.js',str(Path(__file__).with_name('native_brain.js')),False),

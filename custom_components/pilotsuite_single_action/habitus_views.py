@@ -119,6 +119,9 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
                     target=tap.get('target',tap.get('data',{}))
                     if (type(target) is dict and target.keys()=={'entity_id'} and not ('target' in tap and 'data' in tap)
                             and type(entity:=target['entity_id']) is str and entity.startswith('scene.') and ENTITY.fullmatch(entity)):
+                        # Keep the canonical accent shortcut out of the generic scene list;
+                        # its exact card and any prerequisites belong to zone_buttons.
+                        if entity==f"scene.{anchor_path.replace('-','_')}_akzentlicht":continue
                         calls.add((path,entity))
                         if len(calls)>64:return []
                 stack.extend(node.values())
@@ -191,6 +194,10 @@ def dashboard_zone_actions(config,anchor_path,actor):
     allowed=[parent]+[v for v in index.values() if v is not parent and v.get('subview') is True and
         v.get('back_path')==back and _zone_end_visible(v,actor)]
     found={};invalid=set()
+    def exact(kind,value):
+        if kind in found and found[kind]!=value:invalid.add(kind)
+        found[kind]=value
+
     for view in allowed:
         stack=[view];budget=10000
         while stack:
@@ -214,6 +221,22 @@ def dashboard_zone_actions(config,anchor_path,actor):
                             or tap.get('data',{})!=expected or set(tap)-{'action','perform_action','data','confirmation'}):
                         invalid.add(kind);continue
                     found[kind]=(service,expected)
+            kind=node.get('type')
+            media=node.get('entity')
+            if (kind in ('tile','custom:mushroom-template-card','template') and type(media) is str
+                    and re.fullmatch(r'switch\.sound_cloud_[a-z0-9_]{1,100}',media)
+                    and (tap=={'action':'toggle'} or (kind=='tile' and tap is None))):
+                exact('soundcloud',(media,{}))
+            if 'akzentlicht ein' in names and type(tap) is dict and tap.get('action')=='perform-action':
+                scene=f"scene.{anchor_path.replace('-','_')}_akzentlicht"
+                script=f"script.habitus_{anchor_path.replace('-','_')}_akzentlicht_start"
+                service=tap.get('perform_action')
+                if (service=='scene.turn_on' and tap.get('target')=={'entity_id':scene}
+                        and not set(tap)-{'action','perform_action','target','confirmation'}):
+                    exact('accent',(scene,{}))
+                elif service==script and not set(tap)-{'action','perform_action','confirmation'}:
+                    exact('accent',(script,{}))
+                else:invalid.add('accent')
             stack.extend(node[field] for field in ('cards','sections','card','elements','chips') if field in node)
     return {kind:action for kind,action in found.items() if kind not in invalid}
 

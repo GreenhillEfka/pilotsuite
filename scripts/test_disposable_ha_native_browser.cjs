@@ -255,11 +255,15 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     await page.getByRole('button',{name:'Zone bedienen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
-    for(const caption of ['Zone ein','Alle Lichter aus']){
+    for(const caption of ['Zone ein','Alle Lichter aus','Akzentlicht ein']){
       await page.getByRole('button',{name:caption,exact:true}).tap();
       await page.getByRole('button',{name:caption+' bestätigen',exact:true}).tap();
       await page.getByText('Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).last().waitFor();
     }
+    await page.getByText('Gemeinsamer Lautsprecher:',{exact:false}).waitFor();
+    await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
     const zoneAudit=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('Missing Core zone-button audit')),5000);
       readline.createInterface({input:child.stdout}).on('line',line=>{
@@ -269,12 +273,16 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       });
       child.stdin.write('{"operation":"native_zone_button_audit"}\n');
     });
-    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00']]);
+    assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00'],['accent','native_zone_00']]);
 
     await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
     await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();
     await page.getByRole('heading',{name:/native light 1$/i}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Alle Lichter aus',exact:true}).count(),0);
+    await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud beenden bestätigen',exact:true}).tap();
+    await page.getByRole('button',{name:'SoundCloud starten',exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Akzentlicht ein',exact:true}).count(),0);
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
