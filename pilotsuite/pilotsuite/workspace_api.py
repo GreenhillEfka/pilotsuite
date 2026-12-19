@@ -33,11 +33,6 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
         source = source.replace('<!-- optional-chat -->', '<a class="mode" href="chat">Hauschat öffnen</a>', 1)
     elif canonical_build:
         source = source.replace('<!-- optional-chat -->',
-            '<details><summary>Quellen und Rechte</summary>'
-            '<p>Inspektor und Styx: kein freigegebener historischer Lauf verbunden. '
-            'Fehlende Belege ersetzen wir nicht durch Beispieldaten.</p>'
-            '<p>Wissensatlas: nicht verbunden. Die lokale Hilfe bleibt verfügbar. '
-            'Home Assistant führt seine Regeln aus; PilotSuite ändert sie nicht.</p></details>'
             '<a class="mode" href="belege">Laufinspektor, Styx und Wissensatlas</a>'
             '<details><summary>Belege und Wissen direkt öffnen</summary>'
             '<p><a href="laufinspektor">Laufinspektor</a> · <a href="styx">Styx-Laufbelege</a> · '
