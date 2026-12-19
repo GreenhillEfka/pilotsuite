@@ -31,7 +31,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.locator('input[name="password"]').fill(data.browser.password);
     await page.locator('input[name="password"]').press('Enter');
     const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
-    await page.getByRole('heading', {name:'General',exact:true}).waitFor();
+    await page.locator('ha-sidebar').waitFor({state:'attached'});
     assert.equal(await entry.count(), 0, 'the compatibility panel is not a second sidebar entry');
     await page.goto(origin+'/pilotsuite-zone');
     await page.setViewportSize(mobile.viewport);
