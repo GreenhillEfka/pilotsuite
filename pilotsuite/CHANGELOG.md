@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.120] - 2026-12-19
+
+- Eine PilotSuite-Oberfläche für Habituszonen, Geräte, zonenbezogene Automationen und Szenen sowie das 3D-Brain.
+- Gerätekarten, Einstellungen, Styx und Diagnose verwenden eine gemeinsame Gestaltung. Der separate Kompatibilitätseinstieg bleibt erreichbar, verschwindet aber aus der Home-Assistant-Seitenleiste.
+- Gemeinsamer Kandidat mit HA-Begleitkomponente 0.1.5 (Bedienprotokoll 3). Die Installation wird separat bestätigt.
+
 ## [0.1.0-alpha.119] - 2026-12-19
 
 - Gemeinsamer Kandidat aus PilotSuite-App und HA-Begleitkomponente 0.1.4 (Bedienprotokoll 3). Beide Bestandteile gehören zusammen; diese Versionsangabe allein bestätigt keine Installation.

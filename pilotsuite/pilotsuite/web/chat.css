@@ -1,6 +1,14 @@
-.house-chat { background: var(--bg); }
+.house-chat { background: var(--ps-bg); }
+.house-chat .topbar h1{font-size:var(--ps-title,1.8rem);font-weight:var(--ps-weight-heading,750)}
 .house-chat .topbar, .house-chat main { width: min(795px, calc(100% - 2rem)); }
 .house-chat .topbar { min-height: 72px; gap: 1rem; }
+.brain-galaxy .topbar { flex-wrap: wrap; }
+.brain-galaxy .topbar > div { min-width: 0; overflow-wrap: anywhere; }
+.brain-galaxy .topbar > a {
+  position: relative; z-index: 1; display: inline-flex; align-items: center;
+  min-height: 44px; padding-inline: .5rem; flex: 0 0 auto;
+}
+
 .house-chat[data-chat-product] .topbar { flex-wrap: wrap; overflow-wrap: anywhere; }
 .chat-panel { display: grid; gap: .75rem; }
 .chat-head, .chat-compose { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; }
@@ -15,7 +23,7 @@
 .styx-settings .selection-tools label { min-width: 0; }
 .styx-settings button { max-width: 100%; white-space: normal; }
 .styx-settings :is(a, button, input, select, h2):focus-visible,
-.chat-panel :is(a, button, input, h2):focus-visible { outline: 2px solid #a8eafa; outline-offset: 2px; }
+.chat-panel :is(a, button, input, h2):focus-visible { outline: 3px solid var(--ps-accent); outline-offset: 2px; }
 .styx-connections { border-top: 1px solid var(--line); margin-block-start: 1rem; padding-block-start: .7rem; overflow-wrap: anywhere; }
 .styx-connections h4 { margin: .85rem 0 .35rem; }
 .styx-connections input { display: block; width: 100%; min-width: 0; min-height: 44px; margin: .25rem 0 .6rem;
@@ -47,7 +55,7 @@
 .chat-history .history-run-open, .chat-history .history-run-proof { grid-column: 1 / -1; min-width: 0; }
 .chat-history .history-run-open { justify-self: start; }
 .chat-history .history-run-proof { border-inline-start: 2px solid var(--line); padding-inline-start: .55rem; overflow-wrap: anywhere; }
-.chat-history .history-run-open:focus-visible { outline: 2px solid #a8eafa; outline-offset: -2px; }
+.chat-history .history-run-open:focus-visible { outline: 3px solid var(--ps-accent); outline-offset: -2px; }
 .chat-history section > a { margin-inline-end: .65rem; }
 #chat-archive { max-width: 100%; }
 #chat-archive-choice[hidden], #cloud-choice[hidden] { display: none; }

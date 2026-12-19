@@ -10,7 +10,8 @@ from time import monotonic
 import probatio as vol
 from homeassistant.core import Context, SupportsResponse
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
-from homeassistant.components import websocket_api as ws, panel_custom
+from inspect import signature
+from homeassistant.components import websocket_api as ws, frontend
 from homeassistant.components.vacuum.const import VacuumEntityFeature
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
@@ -1520,6 +1521,18 @@ async def register(hass,source):
         StaticPathConfig('/pilotsuite-single-action/brain-v7.js',str(Path(__file__).with_name('native_brain.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-scene-v5.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
-    await panel_custom.async_register_panel(hass,PANEL,'ps-zone-action',module_url=url,
-        sidebar_title='PilotSuite',sidebar_icon='mdi:home-automation',
-        config={'pilotsuite_control_protocol': 3},require_admin=False)
+    # The app owns the only sidebar title; keep this compatibility URL out of navigation.
+    register_panel = frontend.async_register_built_in_panel
+    # Older Core versions infer sidebar visibility from the absence of title/icon.
+    visibility = {"show_in_sidebar": False} if "show_in_sidebar" in signature(register_panel).parameters else {}
+    register_panel(
+        hass, component_name="custom", sidebar_title=None, sidebar_icon=None,
+        sidebar_default_visible=False, frontend_url_path=PANEL, require_admin=False,
+        config={
+            "pilotsuite_control_protocol": 3,
+            "_panel_custom": {
+                "name": "ps-zone-action", "module_url": url, "embed_iframe": False,
+                "trust_external": False, "handle_safe_area": False,
+            },
+        }, **visibility,
+    )

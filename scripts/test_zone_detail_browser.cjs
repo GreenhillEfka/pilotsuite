@@ -69,7 +69,13 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     };
     const overview = async () => {
       await openMenuIfCollapsed();
-      await page.getByRole('link', {name: 'Habituszonen', exact: true}).click();
+      if (ingress) {
+        await page.getByRole('link',{name:'Einstellungen',exact:true}).click();
+        await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).click();
+      } else {
+        await page.getByRole('link',{name:'Habituszonen',exact:true}).click();
+      }
+      await page.locator('#ps-zone-grid').waitFor();
     };
     const opener = name => page.locator('#ps-zone-grid article').filter({has: page.getByRole('heading', {name, exact: true})})
       .getByRole('button', {name: 'Zone öffnen', exact: true});
@@ -125,10 +131,11 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }};
     }
-    await page.goto(url);
+    const settingsUrl=new URL(url);settingsUrl.hash='ps-config';
+    await page.goto(settingsUrl.href);
     await page.locator('#ps-main-navigation').waitFor({state: 'attached'});
     await openMenuIfCollapsed();
-    await page.getByRole('link', {name: 'Belege und Wissen', exact: true}).waitFor();
+    assert.equal(await page.getByRole('link', {name:'Belege und Wissen',exact:true}).count(),0);
     const closeMenu = page.locator('#ps-sidebar .ps-menu-close');
     if (await closeMenu.isVisible()) await closeMenu.click();
     await page.waitForFunction(() => selectionZone && !selectionBusy && structureData);

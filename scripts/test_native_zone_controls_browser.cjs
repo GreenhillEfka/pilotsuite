@@ -149,7 +149,7 @@ async function main() {
         await page.getByText('Ausleuchtungsgrad · Ist',{exact:true}).waitFor();
         await page.getByText(`${40+i} %`,{exact:true}).waitFor();
         if(i===0){
-          await page.getByRole('heading',{name:'Steckdosen',exact:true}).waitFor();
+          await page.getByRole('heading',{name:'Schalter und Steckdosen',exact:true}).waitFor();
           await page.getByText('Test-Steckdose',{exact:true}).waitFor();
         }
         const nav=page.getByRole('navigation',{name:'PilotSuite',exact:true});

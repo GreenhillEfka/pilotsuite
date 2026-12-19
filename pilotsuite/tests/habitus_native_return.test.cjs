@@ -11,6 +11,7 @@ test('native redraws keep one safe return link, not inside embedded controls',()
     append(...nodes){this.children.push(...nodes)}
     replaceChildren(...nodes){this.children=nodes}
     setAttribute(){}
+    addEventListener(){}
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
     HTMLElement:N,document:{createElement:t=>new N(t)},customElements:{get(){},define(_,element){panel=element}}

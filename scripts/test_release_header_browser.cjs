@@ -107,14 +107,20 @@ async function run(browser, width, ingress, fixture, canonical) {
     assert.equal(await notice.isVisible(), false, 'installed release does not repeat on reload');
     if (canonical && width <= 800) await page.getByRole('button',{name:'Menü öffnen',exact:true}).click();
     const workspace = page.getByRole('navigation', {name: canonical ? 'Arbeitsbereiche' : 'PilotSuite starten'});
-    const controlEntry = workspace.getByRole('link', {name: canonical ? 'Habituszonen in Home Assistant' : 'Habitus-Zonen bedienen'});
-    const brainEntry = page.getByRole('link', { name: '3D-Brain öffnen', exact: true });
-    assert.equal(await controlEntry.isVisible(), true);
-    assert.deepEqual(await controlEntry.evaluate(link => [new URL(link.href).pathname, link.target]), ['/pilotsuite-zone', '_top']);
-    assert.equal(await brainEntry.count(), canonical ? 1 : 0);
+    assert.equal(await workspace.locator('a[href="/pilotsuite-zone"]').count(), 0, 'no departure to the separate HA panel');
+    assert.equal(await workspace.getByRole('link', {name:'Belege und Wissen',exact:true}).count(), 0);
     if (canonical) {
+      const controlEntry = workspace.getByRole('link', {name:'Habituszonen',exact:true});
+      const brainEntry = workspace.getByRole('link', {name:'3D-Brain',exact:true});
+      assert.equal(await controlEntry.isVisible(), true);
       assert.equal(await brainEntry.isVisible(), true);
-      assert.equal(await brainEntry.evaluate(link => new URL(link.href).pathname), prefix + '/brain');
+      assert.equal(await controlEntry.getAttribute('href'), ingress ? '#ps-native-zones' : '#ps-cockpit');
+      assert.equal(await brainEntry.getAttribute('href'), ingress ? '#ps-native-brain' : 'brain');
+      if (ingress) {
+        const ruleEntry=workspace.getByRole('link',{name:'Automationen & Szenen',exact:true});
+        assert.equal(await ruleEntry.getAttribute('href'),'#ps-native-rules');
+        assert.equal(await page.locator('#ps-native-workspace').isVisible(), true);
+      }
     }
     if (!ingress && canonical && width === 1280) {
       // Same document and real status loop: a fresh read can arrive after the initial notes request.

@@ -297,7 +297,7 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
         if product:
-            text = (text.replace('<body class="house-chat">', '<body class="house-chat" data-chat-product="true">')
+            text = (text.replace('<body class="house-chat ps-workspace-ready">', '<body class="house-chat ps-workspace-ready" data-chat-product="true">')
                     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
                     .replace('  <script defer src="assets/brain-scene.js"></script>\n', '')
                     .replace('id="chat-model-picker"', 'id="chat-model-picker" hidden')

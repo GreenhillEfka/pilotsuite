@@ -1,6 +1,29 @@
 /* PilotSuite workspace tokens: local/system themes, no remote fonts or assets. */
 :root {--ps-bg:#f3f6f7;--ps-panel:#fff;--ps-soft:#edf3f4;--ps-line:#cbd9dc;--ps-text:#152d35;--ps-muted:#506871;--ps-accent:#12685e;--ps-tint:#e3f1ed;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #20343a08;--ps-gap:20px;--ps-pad:24px;}
 :root[data-ps-theme=dark] {--ps-bg:#10191f;--ps-panel:#18252d;--ps-soft:#20313a;--ps-line:#40535b;--ps-text:#e9f3f5;--ps-muted:#afc4cc;--ps-accent:#7fdbc5;--ps-tint:#254338;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}
+:root {
+ --ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
+ --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
+ --ps-radius-panel:18px;--ps-radius-control:11px;--ps-radius-inset:12px;
+ --ps-accent-ink:#fff;--ps-status-active:#135b49;--ps-status-active-bg:#d8f2e7;
+ --ps-status-info:#24536f;--ps-status-info-bg:#e8f2f8;
+ --ps-status-muted:var(--ps-muted);--ps-status-muted-bg:var(--ps-soft);
+ --ps-status-warning:var(--ps-warn);--ps-status-warning-bg:var(--ps-warning-bg);
+ --ps-status-danger:#891e34;--ps-status-danger-bg:#ffedf1;--ps-path-rule:#6858b0;
+}
+:root[data-ps-theme=dark] {
+ --ps-accent-ink:#10251f;--ps-status-active:#a4ebd0;--ps-status-active-bg:#224536;
+ --ps-status-info:#b3def8;--ps-status-info-bg:#253c4a;
+ --ps-status-danger:#ffc0ce;--ps-status-danger-bg:#522a37;--ps-path-rule:#b8a8fa;
+}
+/* Install once on the parent; these HA theme aliases inherit into native shadow roots. */
+#ps-native-workspace{
+ --primary-text-color:var(--ps-text);--secondary-text-color:var(--ps-muted);
+ --primary-color:var(--ps-accent);--text-primary-color:var(--ps-accent-ink);
+ --card-background-color:var(--ps-panel);--secondary-background-color:var(--ps-soft);
+ --divider-color:var(--ps-line);--ps-accent-soft:var(--ps-status-active-bg);
+ --ps-native-inset:0;--ps-native-max-width:100%;
+}
 :root[data-ps-density=compact] {--ps-gap:12px;--ps-pad:16px;}
 .ps-workspace-ready {--bg:var(--ps-bg);--panel:var(--ps-panel);--panel-soft:var(--ps-soft);--line:var(--ps-line);--text:var(--ps-text);--muted:var(--ps-muted);--accent:var(--ps-accent);--accent-2:var(--ps-accent);background:var(--ps-bg);color:var(--ps-text);font-size:15px;line-height:1.55;}
 .ps-workspace-ready * {scroll-margin-top:100px;}
@@ -12,7 +35,7 @@
 .ps-workspace-ready .topbar .mode{margin-left:auto;border:0;font-size:.8rem;}
 .ps-workspace-ready main{padding-top:28px;}.ps-workspace-ready main>section{margin-bottom:var(--ps-gap);}
 .ps-workspace-ready main>.ps-page-heading{margin-bottom:24px;}
-.ps-page-heading h2{font-size:clamp(1.55rem,2.5vw,2.1rem);letter-spacing:-.035em;margin-bottom:6px;font-weight:750;}
+.ps-page-heading h2{font-size:var(--ps-title);letter-spacing:-.035em;margin-bottom:6px;font-weight:var(--ps-weight-heading);}
 .ps-page-heading p{margin:0;}.ps-muted{color:var(--ps-muted);font-size:.88rem;}
 .ps-sidebar{position:fixed;inset:0 auto 0 0;width:208px;padding:28px 16px;display:flex;flex-direction:column;gap:34px;background:var(--ps-panel);border-right:1px solid var(--ps-line);z-index:7;}
 .ps-brand{display:grid;grid-template-columns:28px 1fr;gap:0 10px;padding:0 10px;align-items:center;}.ps-brand strong{font-size:1.12rem;letter-spacing:-.025em;}.ps-brand small{grid-column:2;color:var(--ps-muted);font-size:.58rem;letter-spacing:.22em;}
@@ -32,12 +55,12 @@
 .ps-diagnostics:not([open])>:not(summary){display:none;}
 .ps-diagnostics[open]>section,.ps-diagnostics[open]>.ps-kpis{margin-top:var(--ps-gap);}
 .ps-sidebar-foot{margin-top:auto;display:grid;gap:12px;font-size:.8rem;padding:10px;}.ps-sidebar-foot small{font-size:.68rem;color:var(--ps-muted);}
-.ps-workspace-ready .panel,.ps-workspace-ready .card{background:var(--ps-panel);border-color:var(--ps-line);box-shadow:var(--ps-shadow);border-radius:18px;padding:var(--ps-pad);}
+.ps-workspace-ready .panel,.ps-workspace-ready .card{background:var(--ps-panel);border-color:var(--ps-line);box-shadow:var(--ps-shadow);border-radius:var(--ps-radius-panel);padding:var(--ps-pad);}
 .ps-workspace-ready h3{margin:.25rem 0 .7rem;letter-spacing:-.02em;}.ps-workspace-ready h4{font-size:.84rem;margin:0 0 14px;color:var(--ps-muted);font-weight:650;}
 .ps-workspace-ready .hero{padding:var(--ps-pad);background:var(--ps-tint);border:1px solid var(--ps-line);border-radius:18px;}.ps-workspace-ready .hero h2{font-size:1.45rem;letter-spacing:-.02em;}.ps-workspace-ready .hero .lede{font-size:.9rem;}
-.ps-workspace-ready button{min-height:44px;border-radius:11px;padding:.65rem 1rem;background:var(--ps-tint);color:var(--ps-accent);border:1px solid var(--ps-line);font-size:.88rem;font-weight:650;transition:background-color .15s,border-color .15s;}
+.ps-workspace-ready button{min-height:44px;border-radius:var(--ps-radius-control);padding:.65rem 1rem;background:var(--ps-tint);color:var(--ps-accent);border:1px solid var(--ps-line);font-size:.88rem;font-weight:650;transition:background-color .15s,border-color .15s;}
 .ps-workspace-ready button:hover:not(:disabled){border-color:var(--ps-accent);}.ps-workspace-ready button:disabled{opacity:.6;}
-.ps-workspace-ready button[type=submit],.ps-workspace-ready #selection-save{background:var(--ps-accent);color:var(--ps-panel);}
+.ps-workspace-ready button[type=submit],.ps-workspace-ready #selection-save{background:var(--ps-accent);color:var(--ps-accent-ink);}
 .ps-workspace-ready .ps-refresh{background:var(--ps-panel);}.ps-workspace-ready a{color:var(--ps-accent);}
 .ps-workspace-ready input,.ps-workspace-ready select,.ps-workspace-ready textarea{accent-color:var(--ps-accent);}.ps-workspace-ready :focus-visible{outline:3px solid var(--ps-accent);outline-offset:3px;}
 .ps-workspace-ready .ps-notice,.ps-workspace-ready .edit-status{padding:12px 16px;background:var(--ps-warning-bg);color:var(--ps-warn);border-radius:10px;border:1px solid currentColor;font-size:.86rem;}
@@ -175,7 +198,7 @@
 .zone-member>details>summary{cursor:pointer;padding:8px 0;}
 
 /* Foundation scope is enforced before enhancement too; no legacy flash/fallback. */
-body[data-ps-foundation] main>:not(#zone-overview):not(#zone-setup):not(.ps-page-heading):not(#ps-notice):not(#ps-cockpit):not(#ps-structure-documentation){display:none!important;}
+body[data-ps-foundation] main>:not(#zone-overview):not(#zone-setup):not(.ps-page-heading):not(#ps-notice):not(#ps-cockpit):not(#ps-structure-documentation):not(#ps-native-workspace):not(#ps-connection-settings){display:none!important;}
 body[data-ps-foundation] [hidden],body[data-ps-foundation] #zone-toggle,body[data-ps-foundation] #zone-counts,body[data-ps-foundation] #zone-summary,body[data-ps-foundation] #zone-state-message,body[data-ps-foundation] #edit-status{display:none!important;}
 body[data-ps-foundation]:not(.ps-workspace-ready) main{visibility:hidden;}
 body[data-ps-foundation] .ps-brand{display:block;}body[data-ps-foundation] .ps-brand small{display:block;}
