@@ -388,12 +388,19 @@ class PilotSuiteAction extends HTMLElement {
             stop.onclick=()=>{close();pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Nicht ausgeführt.';};
             confirm.onclick=async()=>{
               if(!active()||!confirm.isConnected)return;
-              close();text.textContent='Auftrag wird übergeben …';
+              close();text.textContent=kind==='accent'?'Akzentlicht wird angefordert …':'Auftrag wird übergeben …';
               try{
                 const reply=await this.call('zone_buttons',{anchor,kind,proof:preview.proof,...intent});
-                if(active())text.textContent=reply.status==='submitted'?(kind==='soundcloud'?'Medienaufruf übergeben. Wiedergabe nicht bestätigt.':'Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.'):'Status unklar. Kein erneuter Aufruf.';
+                const outcomes={
+                  accent_timeout:'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
+                  accent_scene_requested:'Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',
+                  submitted:kind==='soundcloud'?'Medienaufruf übergeben. Wiedergabe nicht bestätigt.':
+                    kind==='accent'?'Szenenaufruf übergeben. Lichtzustand nicht bestätigt.':'Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.',
+                };
+                if(active())text.textContent=Object.hasOwn(outcomes,reply.status)?outcomes[reply.status]:
+                  'Status unklar. Kein erneuter Aufruf.';
               }catch{if(active())text.textContent='Auftrag nicht bestätigt. Kein erneuter Aufruf.';}
-              finally{pending=false;if(media&&active())row.syncState(this.ha?.states);}
+              finally{pending=false;if(active()){if(media)row.syncState(this.ha?.states);else if(kind==='accent')button.disabled=false;}}
             };
             row.append(confirm,stop);
             setTimeout(()=>{if(active()&&confirm.isConnected){close();pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Vorschau abgelaufen.';}},10000);

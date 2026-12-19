@@ -8,7 +8,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
 import probatio as vol
-from homeassistant.core import Context
+from homeassistant.core import Context, SupportsResponse
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws, panel_custom
 from homeassistant.components.vacuum.const import VacuumEntityFeature
@@ -1284,6 +1284,16 @@ async def register(hass,source):
             connection.send_result(msg['id'],{'proof':nonce});return
         entity,args,_,_,_,actor,domain,command,_=item
         try:
+            if (kind=='accent' and domain=='script'
+                    and hass.services.supports_response(domain,command) is not SupportsResponse.NONE):
+                response=await hass.services.async_call(domain,command,args,blocking=True,return_response=True,
+                                                        context=Context(user_id=actor))
+                # Interpret only the native wrapper's closed response contract. A
+                # successful service return never establishes physical light state.
+                value=response.get('pilotsuite_accent') if type(response) is dict else None
+                status={'timeout':'accent_timeout','scene_requested':'accent_scene_requested'}.get(value) if type(value) is str else None
+                connection.send_result(msg['id'],{'status':status or 'unconfirmed'})
+                return
             await hass.services.async_call(domain,command,args,blocking=False,
                                            context=Context(user_id=actor))
         except Exception:
@@ -1503,7 +1513,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,automation_yaml,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
-    url='/pilotsuite-single-action/zone-v23.js'
+    url='/pilotsuite-single-action/zone-v24.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v6.js',str(Path(__file__).with_name('native_brain.js')),False),

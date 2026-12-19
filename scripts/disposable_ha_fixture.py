@@ -121,12 +121,19 @@ async def main():
         if browser_test:
             config['script'].update({
                 'habitus_native_zone_00_akzentlicht_start':{'alias':'Fixture Accent Light','sequence':[
-                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'accent','selector':'native_zone_00'}}]},
+                    {'if':[{'condition':'state','entity_id':'input_boolean.fixture_accent_timeout','state':'on'}],
+                     'then':[{'variables':{'accent_result':{'pilotsuite_accent':'timeout'}}},
+                             {'stop':'Fixture timed out','response_variable':'accent_result'}]},
+                    {'event':'pilot_fixture_zone_button','event_data':{'kind':'accent','selector':'native_zone_00'}},
+                    {'action':'input_boolean.turn_on','target':{'entity_id':'input_boolean.fixture_accent_timeout'}},
+                    {'variables':{'accent_result':{'pilotsuite_accent':'scene_requested'}}},
+                    {'stop':'Fixture accepted','response_variable':'accent_result'}]},
                 'habitus_zone_einschalten':{'alias':'Fixture Start Zone','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'start','selector':'{{ zone }}'}}]},
                 'habitus_alle_lichter_aus':{'alias':'Fixture Lights Off','sequence':[
                     {'event':'pilot_fixture_zone_button','event_data':{'kind':'lights_off','selector':'{{ scope }}'}}]},
             })
+            config['input_boolean']['fixture_accent_timeout']={'name':'Fixture Accent Timeout','initial':False}
             config['input_boolean']['fixture_dashboard_toggle']={'name':'Fixture Dashboard Toggle','initial':False}
             config['automation'].append({'id':'pilot_fixture_toggle_rule','alias':'Fixture Toggle Rule',
                 'triggers':[{'trigger':'state','entity_id':'input_boolean.fixture_dashboard_toggle','to':'on'}],

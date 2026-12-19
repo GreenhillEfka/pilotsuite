@@ -255,10 +255,18 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     await page.getByRole('button',{name:'Zone bedienen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
-    for(const caption of ['Zone ein','Alle Lichter aus','Akzentlicht ein']){
+    for(const caption of ['Zone ein','Alle Lichter aus']){
       await page.getByRole('button',{name:caption,exact:true}).tap();
       await page.getByRole('button',{name:caption+' bestätigen',exact:true}).tap();
       await page.getByText('Skriptaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).last().waitFor();
+    }
+    for(const result of [
+      'Akzentlicht-Szene angefordert. Lichtzustand nicht bestätigt.',
+      'Leuchten nicht rechtzeitig erreichbar. Die Akzentlicht-Szene wurde nicht angefordert.',
+    ]){
+      await page.getByRole('button',{name:'Akzentlicht ein',exact:true}).tap();
+      await page.getByRole('button',{name:'Akzentlicht ein bestätigen',exact:true}).tap();
+      await page.getByText(result,{exact:true}).waitFor();
     }
     await page.getByText('Gemeinsamer Lautsprecher:',{exact:false}).waitFor();
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
