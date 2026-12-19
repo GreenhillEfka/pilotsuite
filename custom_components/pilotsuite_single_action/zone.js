@@ -1,18 +1,22 @@
 /* Native Home Assistant panel: only hass.callWS, never app/service credentials. */
+const PILOT_STATIC_STYLES=new Map();
 class PilotSuiteAction extends HTMLElement {
-  constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;}
+  constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;
+    this.shadowRoot.addEventListener('focusout',()=>queueMicrotask(()=>this.queueDeviceRefresh()));}
   set hass(hass){
     if(this.ha?.user?.id!==hass.user?.id){
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;
     }
     this.ha=hass;this.start();this.brainSensorFeed?.(hass.states);
+    this.syncDeviceTile();
     for(const node of this.shadowRoot.querySelectorAll('[data-ps-soundcloud]'))node.syncState?.(hass.states);
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
+    for(const card of this.shadowRoot.querySelectorAll('[data-ps-climate-card]'))card.syncState?.(hass.states);
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){clearTimeout(this.deviceRefresh);this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -27,7 +31,7 @@ class PilotSuiteAction extends HTMLElement {
       this.zoneMenuRows=null;
       if(this.endInFlight)this.endOutcomeUnknown=true;
       this.endInFlight=false;
-      this.stopDialog();this.seq++;this.offline=true;
+      clearTimeout(this.deviceRefresh);this.stopDialog();this.seq++;this.offline=true;
       this.draw('Verbindung getrennt',this.endOutcomeUnknown?'Voriger Skriptaufruf nicht bestätigt. Kein erneuter Aufruf.':
         this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
     };
@@ -125,7 +129,12 @@ class PilotSuiteAction extends HTMLElement {
         }
       }
       if(data.presence==='unknown')return;
-      for(const row of (data.thermostats??[]).filter(inRoom))this.mountThermostat(anchor,row,seq);
+      const thermostats=(data.thermostats??[]).filter(inRoom);
+      if(thermostats.length){
+        const section=document.createElement('section'),heading=document.createElement('h2'),grid=document.createElement('div');
+        heading.textContent='Raumklima';grid.className='device-grid';section.append(heading,grid);this.shadowRoot.append(section);
+        for(const row of thermostats)this.mountThermostat(anchor,row,seq,grid);
+      }
       for(const row of (data.vacuums??[]).filter(inRoom))this.mountVacuum(anchor,row,seq);
       const sceneIds=new Set();
       const scenes=(data.scenes??[]).filter(inRoom);
@@ -158,7 +167,7 @@ class PilotSuiteAction extends HTMLElement {
       if(!data.members.some(inRoom)){
         const p=document.createElement('p');p.textContent='Keine bestätigten Geräte zur Bedienung verfügbar.';this.shadowRoot.append(p);
       }
-      const groups=[['Licht',row=>row.entity.startsWith('light.')],['Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
+      const groups=[['Licht',row=>row.entity.startsWith('light.')],['Schalter und Steckdosen',row=>row.entity.startsWith('switch.')],['Weitere Bedienung',()=>true]];
       let inlineBudget=8;
       for(const [caption,include] of groups){
         const rows=data.members.filter(row=>inRoom(row)&&!shown.has(row.entity)&&include(row));
@@ -170,6 +179,7 @@ class PilotSuiteAction extends HTMLElement {
           continue;
         }
         for(const row of rows)shown.add(row.entity);
+        const grid=document.createElement('div');grid.className='device-grid';section.append(grid);
         const queue=rows.slice();
         const more=document.createElement('button');
         const mount=(count)=>{
@@ -178,7 +188,7 @@ class PilotSuiteAction extends HTMLElement {
           for(const row of batch){
             const control=document.createElement('ps-zone-action');
             control.embedded={anchor,entity:row.entity,inline:true};
-            control.hass=this.ha;section.insertBefore(control,more);
+            control.hass=this.ha;grid.append(control);
           }
           more.hidden=queue.length===0;
           more.textContent=`Weitere Geräte anzeigen (${queue.length})`;
@@ -247,11 +257,28 @@ class PilotSuiteAction extends HTMLElement {
     };
     showActions();
   }
-  mountThermostat(anchor,row,seq){
+  mountThermostat(anchor,row,seq,parent){
     if(!/^climate\.[a-z0-9_]+$/.test(row.entity))return;
-    const slot=document.createElement('section'),open=document.createElement('button');
+    const card=document.createElement('article'),slot=document.createElement('div'),open=document.createElement('button');
+    const heading=document.createElement('h3'),state=document.createElement('dl'),nodes={};
+    card.dataset.psClimateCard='';card.className='ps-device-frame';
+    heading.textContent=row.name;state.className='ps-device-readings';
+    for(const [key,caption] of [['current_temperature','Ist'],['temperature','Soll']]){
+      const group=document.createElement('div'),name=document.createElement('dt'),value=document.createElement('dd');
+      name.textContent=caption;group.append(name,value);state.append(group);nodes[key]=value;
+    }
+    const format=new Intl.NumberFormat('de-DE',{maximumFractionDigits:2});
+    card.syncState=states=>{
+      const snapshot=states?.[row.entity],attrs=snapshot?.attributes;
+      const unit=this.ha.config?.unit_system?.temperature??'';
+      const valid=attrs&&!['unknown','unavailable'].includes(snapshot.state)&&!attrs.restored&&!attrs.assumed_state;
+      const temp=value=>Number.isFinite(value)?[format.format(value),unit].filter(Boolean).join(' '):'Nicht verfügbar';
+      nodes.current_temperature.textContent=temp(valid?attrs.current_temperature:null);
+      const range=valid&&Number.isFinite(attrs.target_temp_low)&&Number.isFinite(attrs.target_temp_high)&&!Number.isFinite(attrs.temperature);
+      nodes.temperature.textContent=range?temp(attrs.target_temp_low)+' – '+temp(attrs.target_temp_high):temp(valid?attrs.temperature:null);
+    };
     open.type='button';open.textContent=row.name+' · Solltemperatur';
-    slot.append(open);this.shadowRoot.append(slot);
+    slot.append(open);card.append(heading,state,slot);parent.append(card);card.syncState(this.ha.states);
     open.onclick=async()=>{
       if(seq!==this.seq||this.anchor!==anchor||!slot.isConnected||this.offline)return;
       open.disabled=true;
@@ -287,8 +314,13 @@ class PilotSuiteAction extends HTMLElement {
     const label=document.createElement('label'),input=document.createElement('input');
     const send=document.createElement('button'),close=document.createElement('button'),status=document.createElement('p');
     status.setAttribute('role','status');
-    label.textContent='Solltemperatur · '+(this.ha.config?.unit_system?.temperature||'HA-Einheit')+' ';
-    Object.assign(input,{type:'number',step:'any',min:values.min,max:values.max,value:values.value,required:true});
+    const unit=this.ha.config?.unit_system?.temperature??'';
+    const step=this.ha.states?.[row.entity]?.attributes?.target_temp_step;
+    const validStep=Number.isFinite(step)&&step>0;
+    label.textContent='Solltemperatur'+(unit?' · '+unit:'');
+    Object.assign(input,{type:'number',step:validStep?step:'any',min:values.min,max:values.max,value:values.value,required:true});
+    const range=document.createElement('small');range.className='ps-device-note';
+    range.textContent=`Bereich ${values.min}–${values.max} ${unit}${validStep?' · Schritt '+step+' '+unit:''}`.trim();
     label.append(input);
     send.type=close.type='button';send.textContent='Solltemperatur übernehmen';close.textContent='Temperatureinstellung schließen';
     close.onclick=()=>{open.disabled=false;slot.replaceChildren(open);open.focus()};
@@ -300,7 +332,7 @@ class PilotSuiteAction extends HTMLElement {
         if(current())status.textContent=reply.status==='submitted'?'Auftrag an HA übergeben. Wirkung nicht bestätigt.':'Status unklar. Kein automatischer Neuversuch.';
       }catch{if(current())status.textContent='Nicht bestätigt. Bitte Einstellung schließen und neu öffnen.'}
     };
-    slot.replaceChildren(label,send,close,status);
+    slot.replaceChildren(label,range,send,close,status);
   }
   showGrantReview(zones){
     const seq=++this.seq;
@@ -366,11 +398,18 @@ class PilotSuiteAction extends HTMLElement {
         if(kind==='soundcloud'&&!media){row.remove();continue;}
         let pending=false, mediaIntent=null;
         if(media){
-          const note=document.createElement('p');row.append(note);
-          if(media.shared)note.textContent='Gemeinsamer Lautsprecher: betrifft auch andere zugeordnete Zonen.';
+          row.className='ps-device-frame';
+          const heading=document.createElement('h3'),switchState=document.createElement('p'),note=document.createElement('p');
+          heading.textContent='SoundCloud';switchState.className='ps-device-switch-state';
+          row.prepend(heading,switchState);note.className='ps-device-note';row.insertBefore(note,button);
+          note.textContent=media.shared?'Geteilte Steuerung: betrifft auch andere zugeordnete Zonen. Wiedergabe hier nicht bestätigt.':
+            'Zeigt den Schaltzustand, nicht die tatsächliche Wiedergabe.';
           row.dataset.psSoundcloud='';
-          row.syncState=(states)=>{if(!active()||pending)return;
+          row.syncState=(states)=>{if(!active())return;
             const state=states?.[media.entity]?.state??media.state;
+            switchState.textContent=['on','off'].includes(state)?'Steuerung: '+({on:'Ein',off:'Aus'})[state]:'Steuerung nicht verfügbar';
+            switchState.dataset.state=state;
+            if(pending)return;
             button.textContent=state==='on'?'SoundCloud beenden':state==='off'?'SoundCloud starten':'SoundCloud nicht verfügbar';
             button.disabled=!['on','off'].includes(state);
             mediaIntent=state==='on'?'turn_off':state==='off'?'turn_on':null;
@@ -385,7 +424,7 @@ class PilotSuiteAction extends HTMLElement {
             const preview=await this.call('zone_buttons',{...scope,kind,...intent});
             if(!active())return;
             const confirm=document.createElement('button'),stop=document.createElement('button');
-            confirm.type=stop.type='button';confirm.textContent=button.textContent+' bestätigen';stop.textContent='Abbrechen';
+            confirm.type=stop.type='button';confirm.dataset.psActionPrimary='';confirm.textContent=button.textContent+' bestätigen';stop.textContent='Abbrechen';
             text.textContent='Vorhandene Aktion aus dem Habitus-Dashboard. Gültig für 10 Sekunden.';
             const close=()=>{confirm.remove();stop.remove();};
             stop.onclick=()=>{close();pending=false;button.disabled=false;row.syncState?.(this.ha?.states);text.textContent='Nicht ausgeführt.';};
@@ -971,11 +1010,25 @@ class PilotSuiteAction extends HTMLElement {
   draw(title,text){
     this.yamlReturnCleanup?.();
     this.disposeBrain?.();this.disposeBrain=null;
-    const root=this.shadowRoot;root.replaceChildren();
-    const add=(tag,v)=>{const e=document.createElement(tag);e.textContent=v;root.append(e);return e};
-    add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(18px,5vw,64px);max-width:640px;margin:auto;font:16px/1.5 system-ui;overflow-wrap:anywhere}small{color:var(--primary-color,#007869);letter-spacing:.08em;font-weight:700}h1{font-size:26px;line-height:1.2}button{background:#006c61;color:white;border:0;border-radius:12px;padding:14px 18px;font:inherit;font-weight:600;cursor:pointer;margin:8px 10px 0 0}button+button{background:transparent;color:inherit;box-shadow:inset 0 0 0 1px #809a99}button:focus-visible{outline:3px solid #e6a439}`);
-    add('style',`.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.6rem;margin:1.15rem 0}.metric-grid>div{border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);border-radius:.9rem;padding:.65rem .8rem}.metric-grid dt{display:flex;align-items:center;gap:.45rem;font-size:.86rem}.metric-grid dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums}.dim-level{display:block;max-width:20rem;margin:1rem 0}.dim-level input{display:block;width:100%;height:44px;accent-color:var(--primary-color,#006c61);margin:0}.dim-level input:focus-visible{outline:3px solid #e6a439}.zone-menu{margin:.5rem 0 1rem}.zone-menu>summary{cursor:pointer;min-height:44px;display:list-item;padding:.5rem .3rem;font-weight:650}.zone-menu nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr));gap:.3rem}.zone-menu nav button{margin:0;min-height:44px;padding:.45rem .65rem;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#809a99);box-shadow:none}`);
-    add('style',`.zone-rule-card{border:1px solid var(--divider-color,#9baeb9);border-radius:1rem;margin:.9rem 0;padding:.75rem;background:var(--card-background-color,#fff)}.zone-rule-card h3{margin:.25rem 0 .65rem}.zone-rule-card[data-rule-mode=yaml]>.zone-rule-chain,.zone-rule-card[data-rule-mode=yaml]>details:not(.zone-yaml-mode){display:none}.zone-rule-chain{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}.zone-rule-chain>li{border-inline-start:4px solid #3882a8;border-radius:.5rem;padding:.45rem;background:var(--secondary-background-color,#eef4f7);position:relative}.zone-rule-chain>.zone-chain-rule{border-color:#7670ca}.zone-rule-chain>.zone-chain-output{border-color:#40826f}.zone-rule-chain>li+li:before{content:'→';position:absolute;left:-.52rem;top:.35rem;color:var(--primary-text-color,#153135)}.zone-rule-chain ul{padding-inline-start:1rem;margin:.2rem 0}.zone-rule-card details{padding:.35rem 0}.zone-rule-card input,.zone-rule-card select{min-height:44px;font:inherit;width:auto;max-width:100%}@media(max-width:540px){.zone-rule-chain{grid-template-columns:1fr}.zone-rule-chain>li+li:before{content:'↓';top:-.82rem;left:.42rem}}`);
+    const root=this.shadowRoot;this.deviceTile=null;root.replaceChildren();
+    const prior=this.ownedStyleSheets;
+    const canAdopt=typeof CSSStyleSheet==='function'&&typeof CSSStyleSheet.prototype.replaceSync==='function'&&'adoptedStyleSheets' in root;
+    if(canAdopt){root.adoptedStyleSheets=root.adoptedStyleSheets.filter(sheet=>!prior?.has(sheet));this.ownedStyleSheets=new Set();}
+    const add=(tag,v)=>{
+      // Stock Ingress allows application styles from self, but blocks inline
+      // <style> nodes. All style values supplied by this renderer are static.
+      // Keep externally adopted shell styles intact.
+      if(tag==='style'&&canAdopt){
+        let sheet=PILOT_STATIC_STYLES.get(v);
+        if(!sheet){sheet=new CSSStyleSheet();sheet.replaceSync(v);PILOT_STATIC_STYLES.set(v,sheet);}
+        this.ownedStyleSheets.add(sheet);root.adoptedStyleSheets=[...root.adoptedStyleSheets,sheet];return;
+      }
+      const e=document.createElement(tag);e.textContent=v;root.append(e);return e;
+    };
+    add('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:var(--ps-native-inset,clamp(18px,5vw,64px));max-width:var(--ps-native-max-width,640px);margin:auto;font:inherit;line-height:var(--ps-line-height,1.55);overflow-wrap:anywhere}small{color:var(--secondary-text-color,#436168);letter-spacing:.065em;font-weight:var(--ps-weight-action,650)}h1,h2,h3{line-height:1.2;font-weight:var(--ps-weight-heading,750)}h1{font-size:var(--ps-title,1.7rem);letter-spacing:-.035em}h2{font-size:var(--ps-section-title,1.15rem)}h3{font-size:var(--ps-card-title,1rem)}button{min-height:44px;background:var(--secondary-background-color,#edf3f4);color:var(--primary-text-color,#153135);border:1px solid var(--divider-color,#809a99);border-radius:var(--ps-radius-control,11px);padding:.65rem 1rem;font:inherit;font-size:.88rem;font-weight:var(--ps-weight-action,650);cursor:pointer;margin:8px 10px 0 0}button[type=submit],button[data-ps-action-primary]{background:var(--primary-color,#006c61);color:var(--text-primary-color,#fff);border-color:transparent}button:hover:not(:disabled){border-color:var(--primary-color,#006c61)}button:disabled{opacity:.6;cursor:default}:focus-visible{outline:3px solid var(--primary-color,#006c61);outline-offset:3px}`);
+    add('style',`.device-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:var(--ps-gap,.75rem);align-items:stretch;margin:.45rem 0 1rem}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.6rem;margin:1.15rem 0}.metric-grid>div{border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);border-radius:var(--ps-radius-inset,.9rem);padding:.65rem .8rem}.metric-grid dt{display:flex;align-items:center;gap:.45rem;font-size:.86rem}.metric-grid dd{margin:.25rem 0 0;font-size:1.35rem;font-weight:750;font-variant-numeric:tabular-nums}.dim-level{display:block;max-width:20rem;margin:1rem 0}.dim-level input{display:block;width:100%;height:44px;accent-color:var(--primary-color,#006c61);margin:0}.dim-level input:focus-visible{outline:3px solid #e6a439}.zone-menu{margin:.5rem 0 1rem}.zone-menu>summary{cursor:pointer;min-height:44px;display:list-item;padding:.5rem .3rem;font-weight:650}.zone-menu nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr));gap:.3rem}.zone-menu nav button{margin:0;min-height:44px;padding:.45rem .65rem;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#809a99);box-shadow:none}`);
+    add('style',`.ps-device-frame{box-sizing:border-box;min-width:0;margin:.45rem 0;padding:1rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);background:var(--card-background-color,#fff)}.device-grid .ps-device-frame{margin:0}.ps-device-frame h3{margin:0 0 .45rem;font-size:1.04rem;line-height:1.25}.ps-device-frame button,.ps-device-frame input{min-height:44px}.ps-device-frame input{display:block;max-width:100%;font:inherit;margin:.25rem 0 .35rem;padding:0 .5rem}.ps-device-readings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin:.5rem 0}.ps-device-readings dt,.ps-device-note{font-size:.84rem;color:var(--secondary-text-color,#3c5a5c)}.ps-device-readings dd{margin:0;font-size:1.08rem;font-weight:650;font-variant-numeric:tabular-nums}.ps-device-switch-state{width:fit-content;margin:.2rem 0;padding:.15rem .55rem;border-radius:20px;font-size:.88rem;font-weight:650;background:var(--secondary-background-color,#eef4f7)}.ps-device-switch-state[data-state=on]{color:var(--ps-status-active,#174c45);background:var(--ps-status-active-bg,var(--ps-accent-soft,#bcebe2))}`);
+    add('style',`.zone-rule-card{border:1px solid var(--divider-color,#9baeb9);border-radius:var(--ps-radius-panel,1rem);margin:.9rem 0;padding:var(--ps-pad,.75rem);background:var(--card-background-color,#fff)}.zone-rule-card h3{margin:.25rem 0 .65rem}.zone-rule-card[data-rule-mode=yaml]>.zone-rule-chain,.zone-rule-card[data-rule-mode=yaml]>details:not(.zone-yaml-mode){display:none}.zone-rule-chain{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}.zone-rule-chain>li{border-inline-start:4px solid var(--ps-status-info,#3882a8);border-radius:.5rem;padding:.45rem;background:var(--secondary-background-color,#eef4f7);position:relative}.zone-rule-chain>.zone-chain-rule{border-color:var(--ps-path-rule,#7670ca)}.zone-rule-chain>.zone-chain-output{border-color:var(--ps-status-active,#40826f)}.zone-rule-chain>li+li:before{content:'→';position:absolute;left:-.52rem;top:.35rem;color:var(--primary-text-color,#153135)}.zone-rule-chain ul{padding-inline-start:1rem;margin:.2rem 0}.zone-rule-card details{padding:.35rem 0}.zone-rule-card input,.zone-rule-card select{min-height:44px;font:inherit;width:auto;max-width:100%}@media(max-width:540px){.zone-rule-chain{grid-template-columns:1fr}.zone-rule-chain>li+li:before{content:'↓';top:-.82rem;left:.42rem}}`);
     if(!this.embedded&&!this.dialog){
       if(this.workspace&&!this.offline){
         const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');
@@ -1011,9 +1064,13 @@ class PilotSuiteAction extends HTMLElement {
       }
     }
     if(this.embedded?.inline){
-      add('style',':host{padding:.65rem .8rem;margin:.5rem 0;border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem;background:var(--card-background-color,#fff)}h2{font-size:1rem;margin:0}p{margin:.25rem 0}button{min-height:44px;margin:6px 6px 0 0;padding:8px 14px}');
-      add('h2',title); add('p',text).setAttribute('role','status');
-      return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn();}};
+      add('style',`:host{box-sizing:border-box;min-width:0;width:100%;margin:0;padding:1rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);background:var(--card-background-color,#fff);display:flex;flex-direction:column;gap:.45rem}h2{font-size:1.04rem;line-height:1.25;margin:0}.device-kind{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase}.device-state{display:flex;align-items:center;gap:.45rem;width:fit-content;padding:.15rem .55rem;border-radius:20px;font-size:.88rem;font-weight:650;background:var(--secondary-background-color,#eef4f7)}.device-state:before{content:'';border-radius:50%;width:.5rem;height:.5rem;background:currentColor}.device-state[data-state=on]{color:var(--ps-status-active,#174c45);background:var(--ps-status-active-bg,var(--ps-accent-soft,#bcebe2))}.device-controls{display:flex;flex-wrap:wrap;gap:.4rem}.device-controls button{min-height:44px;margin:0;padding:.48rem .7rem}.device-note{margin:0;font-size:.84rem;color:var(--secondary-text-color,#3c5a5c)}.dim-level{margin:.35rem 0 0}.dim-level input{height:44px}`);
+      const kind=add('small',this.scope?.entity?.startsWith('light.')?'Licht':'Schalter');kind.className='device-kind';
+      add('h2',title);
+      const note=add('p',text);note.className='device-note';note.setAttribute('role','status');
+      const controls=add('div','');controls.className='device-controls';
+      return (caption,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=caption;controls.append(b);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn();}};
+
     }
     add('small',this.dialog?'PILOTSUITE  /  NUR LESEN':this.workspace?'PILOTSUITE  /  HABITUS-ZONEN':'PILOTSUITE  /  EINZELGERÄT');add('h1',title);add('p',text).setAttribute('role','status');
     return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
@@ -1025,7 +1082,32 @@ class PilotSuiteAction extends HTMLElement {
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),timeoutMs);}),
     ]);}finally{clearTimeout(timer);}
   }
-  async read(receipt,prior){
+  queueDeviceRefresh(){
+    const tile=this.deviceTile;
+    if(!tile||!tile.dirty||this.offline||!this.isConnected||this.shadowRoot.activeElement)return;
+    clearTimeout(this.deviceRefresh);
+    this.deviceRefresh=setTimeout(()=>{
+      if(this.deviceTile===tile&&tile.dirty&&!this.shadowRoot.activeElement&&!this.offline&&this.isConnected)
+        this.read(undefined,undefined,tile.feedback);
+    },180);
+  }
+  syncDeviceTile(){
+    const tile=this.deviceTile;
+    if(!tile||this.offline||tile.entity!==this.scope?.entity)return;
+    const raw=this.ha.states?.[tile.entity];
+    if(!raw)return;
+    const pct=raw.state==='on'&&Number.isInteger(raw.attributes?.brightness)&&raw.attributes.brightness>=0&&raw.attributes.brightness<=255
+      ? ' · '+Math.round(raw.attributes.brightness*100/255)+' %':'';
+    const label={on:'Ein',off:'Aus',unavailable:'Nicht erreichbar',unknown:'Status unbekannt'}[raw.state]??raw.state;
+    const text=label+pct;
+    if(tile.badge.textContent!==text){tile.badge.textContent=text;tile.badge.setAttribute('aria-label','Gerätezustand: '+text);}
+    tile.badge.dataset.state=raw.state;
+    // The HA event is observational; it never confirms our command or creates permission.
+    if(raw.last_updated!==tile.observedAt){
+      tile.observedAt=raw.last_updated;tile.dirty=true;this.queueDeviceRefresh();
+    }
+  }
+  async read(receipt,prior,preservedFeedback){
     const seq=++this.seq;this.draw('Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     try{
       const d=await this.call('inspect',this.scope);if(seq!==this.seq)return;
@@ -1048,9 +1130,18 @@ class PilotSuiteAction extends HTMLElement {
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
         matched?(changedHelper?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
+      const feedback=receipt?'Letzter Auftrag: '+msg.trim():preservedFeedback;
       const btn=this.draw(d.name,this.embedded?.inline?
-        `${state}.${!actions.length&&!d.parameter?' Nur lesen.':''} ${msg}`:
+        [!actions.length&&!d.parameter?'Nur lesen.':'',feedback].filter(Boolean).join(' '):
         `${d.zone} · ${d.entity} · ${state}.${linked} ${target}${msg}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
+      if(this.embedded?.inline){
+        const note=this.shadowRoot.querySelector('.device-note'),badge=document.createElement('span');
+        badge.className='device-state';badge.dataset.state=d.value;
+        badge.textContent=({unavailable:'Nicht erreichbar',unknown:'Status unbekannt'})[d.value]??state;
+        badge.setAttribute('aria-label','Gerätezustand: '+badge.textContent);
+        note.before(badge);note.hidden=!note.textContent;
+        this.deviceTile={entity:d.entity,badge,feedback,observedAt:this.ha.states?.[d.entity]?.last_updated,dirty:false};
+      }
       const everyday=/^(light|switch)\./.test(d.entity);
       if(!receipt||everyday&&matched)for(const [action,label] of [['turn_on','Einschalten'],['turn_off','Ausschalten']]){
         if(actions.includes(action)){
