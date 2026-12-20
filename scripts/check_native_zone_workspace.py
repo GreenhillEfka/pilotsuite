@@ -16,7 +16,8 @@ entities = {}
 def row(entity, *, anchor=False, disabled=False, hidden=False):
     entities[entity] = N(entity_id=entity, domain=entity.partition(".")[0],
                          labels={"habitus_zone"} if anchor else set(),
-                         disabled=disabled, hidden_by=hidden, area_id=entity)
+                         disabled=disabled, hidden_by=hidden, area_id=entity,
+                         platform='synthetic', device_id=None)
 
 
 for i in range(13):
@@ -50,9 +51,10 @@ for i in range(13):
     states[f'sensor.temperature{i}']=N(name='Temperatur',state=str(20+i),
         attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 areas={f'binary_sensor.zone{i}':N(labels={f'tag{i}'}) for i in range(13)}
-namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read",isfinite=isfinite,
+namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read", POLICY_CONTROL="control", isfinite=isfinite,
     SCENE_LABEL='pilotsuite_zone_scene',native_scene=lambda *args:None,
-    ar=N(async_get=lambda _:N(async_get_area=areas.get)),lr=N(async_get=lambda _:N(async_get_label=lambda k:True)))
+    ar=N(async_get=lambda _:N(async_get_area=areas.get)),
+    dr=N(async_get=lambda _:N(async_get=lambda _device_id:None)),lr=N(async_get=lambda _:N(async_get_label=lambda k:True)))
 
 def read(anchor=None):
     return namespace["workspace_listing"](N(states=states), N(entities=entities,async_get=entities.get), user, anchor)

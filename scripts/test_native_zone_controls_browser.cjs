@@ -111,8 +111,10 @@ async function main() {
             return {proof,targets:2,name:'Test-Lichtszene'};
           }
           if(op==='scene_existing'){
-            assertFixture(i===0&&req.entity==='scene.existing'&&req.revision==='scene-r2'&&req.view==='zone0');
-            if(!req.execute)return {name:'Vorhandene Szene'};
+            assertFixture(i===0&&req.entity==='scene.existing'&&req.view==='zone0');
+            if(req.revision!=='scene-r'+window.fixture.sceneRevision)
+              throw Object.assign(Error('scene changed'),{code:'changed'});
+            if(!req.execute)return {name:window.fixture.sceneRevision===2?'Vorhandene Szene':'Aktualisierte Szene'};
             window.fixture.sceneSubmissions++;
             if(window.fixture.failSceneOnce){
               window.fixture.failSceneOnce=false;
@@ -216,21 +218,17 @@ async function main() {
           assert.equal(await page.getByRole('button',{name:'Einschalten'}).count(),0);
         }else{
           await page.getByRole('button',{name:'Einschalten'}).click();
-          if(i===1){
-            await page.getByText(/Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt/).waitFor();
-            assert.equal(await page.getByText(/Zustand im Auftragskontext bestätigt/).count(),0);
-          }else if(i===10){
-            await page.getByText(/Abgelehnt oder veraltet/).waitFor();
-          }else if(i===11){
-            await page.getByText(/Wirkung nicht bestätigt/).waitFor();
+          if(i===10){
+            await page.getByText('Schalten derzeit nicht möglich.',{exact:true}).waitFor();
           }else{
-            await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
+            await page.getByRole('button',{name:'Ausschalten',exact:true}).waitFor();
+            assert.equal(await page.getByRole('button',{name:'Einschalten',exact:true}).count(),0);
           }
+          assert.equal(await page.getByRole('button',{name:'Zustand neu lesen',exact:true}).count(),0);
           assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
           const slider=page.getByRole('slider',{name:'Helligkeit'});
           if(i===2){
             await slider.fill('60');
-            await page.getByText(/Zustand im Auftragskontext bestätigt.*|Auftrag angenommen.*Soll 60/).waitFor();
             await page.getByText('60 %',{exact:true}).waitFor();
             assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
           }else assert.equal(await slider.count(),0);
@@ -325,11 +323,14 @@ async function main() {
       await vacuumCard.getByRole('button',{name:'Zur Ladestation',exact:true}).click();
       await vacuumCard.getByText('Pausiert',{exact:true}).waitFor();
       await vacuumCard.getByRole('button',{name:'Jetzt bestätigen',exact:true}).click();
-      await vacuumCard.getByText(/Auftrag übergeben. Ausführung nicht bestätigt/).waitFor();
+      await vacuumCard.getByText('Warte auf Gerätestatus …',{exact:true}).waitFor();
       assert.equal(await vacuumCalls(),1);
       await vacuumState('returning');
       await vacuumCard.getByText('Fährt zur Ladestation',{exact:true}).waitFor();
-      await vacuumCard.getByText(/Auftrag übergeben. Ausführung nicht bestätigt/).waitFor();
+      await vacuumCard.getByText('Warte auf Gerätestatus …',{exact:true}).waitFor({state:'hidden'});
+      await vacuumCard.getByRole('button',{name:'Reinigung starten',exact:true}).waitFor();
+      assert.equal(await vacuumCard.getByRole('button',{name:'Gerätestatus neu lesen',exact:true}).count(),0);
+      assert.equal(await vacuumCalls(),1,'live status unlocks actions without sending another request');
       await page.getByRole('button',{name:'Test-Teilraum',exact:true}).click();
       await page.getByRole('heading',{name:'Test-Teilraum',exact:true}).waitFor();
       await page.getByText('Zonensensor 1',{exact:true}).waitFor();
@@ -340,11 +341,11 @@ async function main() {
       await page.getByText('Test-Steckdose',{exact:true}).waitFor();
       const sceneSubmissions=()=>page.evaluate(()=>window.fixture.sceneSubmissions);
       const nativeScene=page.locator('section.ps-device-frame').filter({has:page.getByRole('heading',{name:'Test-Lichtszene',exact:true})});
-      const startNative=nativeScene.getByRole('button',{name:'Szene starten: Test-Lichtszene',exact:true});
-      const confirmScene=card=>card.getByRole('button',{name:'Szene bestätigen',exact:true});
+      const startNative=nativeScene.getByRole('button',{name:'Szenenvorschau öffnen: Test-Lichtszene',exact:true});
+      const confirmScene=card=>card.getByRole('button',{name:'Jetzt starten',exact:true});
       for(let expected=1;expected<=2;expected++){
         await startNative.click();
-        await nativeScene.getByText('Test-Lichtszene: 2 Leuchten. Szene jetzt starten?',{exact:true}).waitFor();
+        await nativeScene.getByText('Test-Lichtszene: 2 Leuchten. Noch nicht gestartet.',{exact:true}).waitFor();
         assert.equal(await sceneSubmissions(),expected-1,'reading a new preview never starts a scene');
         await confirmScene(nativeScene).click();
         await nativeScene.getByText(/Szenenaufruf übergeben. Gerätewirkung nicht bestätigt/).waitFor();
@@ -355,8 +356,6 @@ async function main() {
       const startExisting=existingScene.getByRole('button',{name:'Szene starten: Vorhandene Szene',exact:true});
       await page.evaluate(()=>{window.fixture.failSceneOnce=true;});
       await startExisting.click();
-      await existingScene.getByText(/Vorhandene Szene: vorhandene Home-Assistant-Szene. Einzelne Geräte nicht belegt/).waitFor();
-      await confirmScene(existingScene).click();
       await existingScene.getByText('Auftrag nicht bestätigt. Kein automatischer Neuversuch.',{exact:true}).waitFor();
       assert.equal(await startExisting.isEnabled(),false);
       assert.equal(await confirmScene(existingScene).count(),0);
@@ -365,15 +364,11 @@ async function main() {
       await existingScene.getByText(/Der vorige Aufruf bleibt unbestätigt; nichts wurde wiederholt/).waitFor();
       assert.equal(await sceneSubmissions(),3);
       await startExisting.click();
-      await confirmScene(existingScene).waitFor();
-      assert.equal(await sceneSubmissions(),3);
-      await confirmScene(existingScene).click();
       await existingScene.getByText(/Szenenaufruf übergeben. Gerätewirkung nicht bestätigt/).waitFor();
       assert.equal(await sceneSubmissions(),4);
-      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length),4);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length),2);
       await page.evaluate(()=>{window.fixture.failSceneOnce=true;});
       await startExisting.click();
-      await confirmScene(existingScene).click();
       await existingScene.getByText('Auftrag nicht bestätigt. Kein automatischer Neuversuch.',{exact:true}).waitFor();
       const reviewScene=existingScene.getByRole('button',{name:'Szene und Freigabe neu prüfen',exact:true});
       await page.evaluate(()=>{window.fixture.hideOriginalScene=true;});
@@ -392,7 +387,19 @@ async function main() {
       assert.equal(await startExisting.count(),0);
       assert.equal(await confirmScene(currentScene).count(),0);
       assert.equal(await sceneSubmissions(),5,'refreshing a revised scene must never resubmit');
-      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length),6);
+      assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length),3);
+      await page.evaluate(()=>{window.fixture.sceneRevision=5;});
+      const currentPreview=currentScene.getByRole('button',{name:'Szene starten: Aktualisierte Szene',exact:true});
+      await currentPreview.press('Enter');
+      await currentScene.getByText('Auftrag nicht bestätigt. Kein automatischer Neuversuch.',{exact:true}).waitFor();
+      assert.equal(await currentPreview.isEnabled(),false);
+      const reviewPreview=currentScene.getByRole('button',{name:'Szene und Freigabe neu prüfen',exact:true});
+      assert.equal(await reviewPreview.evaluate(el=>el.getRootNode().activeElement===el),true);
+      await reviewPreview.press('Enter');
+      await currentScene.getByText('Aktuelle Szene geladen. Der vorige Aufruf bleibt unbestätigt; nichts wurde wiederholt.',{exact:true}).waitFor();
+      assert.equal(await currentPreview.isEnabled(),true);
+      assert.equal(await confirmScene(currentScene).count(),0);
+      assert.equal(await sceneSubmissions(),5,'refresh after a stale preview reads only');
       await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
       await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Einstellungen',exact:true}).click();
       await page.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).click();

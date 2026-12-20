@@ -39,6 +39,7 @@ def _peer_host(value):
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): vol.Any(None, {
     vol.Optional('binding_peer_host'): _peer_host,
     vol.Optional('native_zones'): bool,
+    vol.Optional('native_sidebar'): bool,
 })}, extra=vol.ALLOW_EXTRA)
 
 
@@ -308,7 +309,11 @@ async def _ws_reset(hass, connection, msg):
 
 
 async def async_setup(hass, config):
-    native = (config.get(DOMAIN) or {}).get('native_zones') is True
+    native_config=config.get(DOMAIN) or {}
+    native = native_config.get('native_zones') is True
+    sidebar = native_config.get('native_sidebar') is True
+    if sidebar and not native:
+        return False
     if native and (config.get(DOMAIN) or {}).get('binding_peer_host'):
         return False
     if DOMAIN in hass.data:
@@ -321,7 +326,7 @@ async def async_setup(hass, config):
     host = (config.get(DOMAIN) or {}).get('binding_peer_host')
     if native:
         from .native import register as register_native
-        await register_native(hass, source)
+        await register_native(hass, source, sidebar=sidebar)
     if host is not None:
         try:
             peer = await BindingPeer.open(hass, host)

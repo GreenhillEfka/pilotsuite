@@ -33,6 +33,42 @@ class NativeTopology(unittest.TestCase):
             'entity_id':'light.not_a_declared_target'}}]},lambda _:True),
             {'sources':[],'targets':[],'incomplete':True,'steps':[{'path':'action/0','targets':[]}]})
 
+    def test_conditions_project_only_whitelisted_configuration_in_scope(self):
+        projected=project({'triggers':[],'conditions':[{'condition':'and','conditions':[
+            {'condition':'numeric_state','entity_id':'sensor.lux','below':'input_number.threshold','above':2},
+            {'condition':'state','entity_id':['sensor.visible','sensor.private'],'state':'off'},
+            {'condition':'time','after':'07:21:38','alias':'confidential_alias'}]}],
+            'actions':[{'choose':[{'conditions':[{'condition':'template','value_template':'secret'},
+                {'condition':'state','entity_id':'binary_sensor.motion','state':'on'},
+                {'condition':'state','entity_id':'sensor.person','state':'custom-secret'}],
+                'sequence':[]}]}]},lambda entity:entity!='sensor.private')
+        self.assertEqual(projected['conditions'],[
+            {'scope':'global','items':[{'kind':'and','children':[
+                {'kind':'numeric_state','entities':['sensor.lux'],'above':2,'below':'input_number.threshold'},
+                {'kind':'state'},{'kind':'time'}]}]},
+            {'scope':'action/0/choose/0','items':[{'kind':'template'},
+                 {'kind':'state','entities':['binary_sensor.motion'],'state':'on'},
+                 {'kind':'state','entities':['sensor.person']}]}])
+        self.assertTrue(projected['conditions_incomplete'])
+        for private in ('private','confidential_alias','07:21:38','secret'):
+            self.assertNotIn(private,str(projected))
+
+    def test_partial_duration_or_match_is_not_presented_as_complete(self):
+        projected=project({'triggers':[],'conditions':[{'condition':'state','entity_id':'binary_sensor.motion',
+            'state':'on','for':{'minutes':5},'match':'any'}],'actions':[]},lambda entity:True)
+        self.assertTrue(projected['conditions_incomplete'])
+        self.assertEqual(projected['conditions'][0]['items'],
+                         [{'kind':'state','entities':['binary_sensor.motion'],'state':'on'}])
+
+    def test_disabled_and_attribute_conditions_are_not_rendered_as_normal_matches(self):
+        projected=project({'trigger':[],'condition':[{'condition':'numeric_state','enabled':False,
+            'entity_id':'sensor.disabled','below':41}, {'condition':'state','entity_id':'sensor.entity',
+            'attribute':'secret_attribute','state':'on'}],'action':[]},lambda _:True)
+        self.assertEqual(projected['conditions'][0]['items'],
+            [{'kind':'disabled'},{'kind':'state','entities':['sensor.entity']}])
+        self.assertTrue(projected['conditions_incomplete'])
+        self.assertNotIn('secret_attribute',str(projected))
+
     def test_scoped_timer_start_only(self):
         data=project({'triggers':[],'actions':[
             {'action':'timer.start','target':{'entity_id':['timer.ours','timer.foreign','timer.private']}},

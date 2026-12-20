@@ -39,6 +39,22 @@ An internal HTTP response is not browser acceptance. Direct access returning
 `403 Ingress access required` is expected; never weaken that boundary.
 No browser session means that specific acceptance remains pending.
 
+## Native sidebar candidate (isolated testing only)
+
+The optional companion setting `native_sidebar: true`, together with
+`native_zones: true`, presents the native **PilotSuite** entry to HA administrators.
+It uses the active Home Assistant session for the daily device and zone views.
+It does not change the default add-on entry or its permissions, install an update,
+or provision a token.
+
+Before promoting this entry, verify that only one primary sidebar entry is visible
+in a genuine Supervisor installation and on the target iPhone. The stock
+[Home Assistant app administration](https://contributors.home-assistant.io/apps/guides/ingress/)
+can still open add-on maintenance as an authenticated administration task.
+The native settings link is only shown when Supervisor is present. Remaining
+app-only profile, learning, and Styx provider settings need separate parity
+checks before the native entry can be the default.
+
 ## Data preservation and recovery
 
 The app can own zones, selections, evidence, drafts, configuration and transaction

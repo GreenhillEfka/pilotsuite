@@ -97,7 +97,8 @@
    const url=new URL('/auth/authorize',location.origin);
    url.search=new URLSearchParams({response_type:'code',client_id:oauthClient,redirect_uri:nativeBase,state,code_challenge:challenge,code_challenge_method:'S256'});
    if(!popup){
-    sessionStorage.setItem(nativeAuthKey,JSON.stringify({state,verifier,returnTo:view,base:nativeBase,expiry:Date.now()+600000}));
+    sessionStorage.setItem(nativeAuthKey,JSON.stringify({state,verifier,returnTo:view,base:nativeBase,expiry:Date.now()+600000,
+      returnLocation:authReturnLocation(view,nativeLocation(view))}));
     location.assign(url.href);
     return;
    }
@@ -119,10 +120,15 @@
    return null;
   }
   let draft;
-  try{draft=JSON.parse(sessionStorage.getItem(nativeAuthKey)||'null');}
-  finally{sessionStorage.removeItem(nativeAuthKey);}
-  history.replaceState(null,'',location.pathname+(draft?.base===nativeBase&&Object.hasOwn(nativeRoutes,draft.returnTo)?'#ps-'+draft.returnTo:''));
-  if(!draft||draft.base!==nativeBase||draft.expiry<Date.now()||state!==draft.state||!code)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
+  try{draft=JSON.parse(sessionStorage.getItem(nativeAuthKey)||'null');}catch{draft=null;}
+  finally{try{sessionStorage.removeItem(nativeAuthKey);}catch{}}
+  const returned=draft?.base===nativeBase&&Object.hasOwn(nativeRoutes,draft.returnTo)?draft.returnTo:null;
+  const valid=!!(returned&&Number.isFinite(draft.expiry)&&draft.expiry>=Date.now()&&
+   typeof draft.state==='string'&&draft.state&&state===draft.state&&typeof code==='string'&&code&&code.length<=4096);
+  const picked=valid?authReturnLocation(returned,draft.returnLocation):null;
+  const historyLocation=picked?(returned==='native-zones'?{psNativeZone:picked}:{psNativeSensor:picked}):null;
+  history.replaceState(historyLocation,'',location.pathname+(returned?'#ps-'+returned:''));
+  if(!valid)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
   return await exchangeNativeAuth(code,draft.verifier);
  }
  async function nativeSocket(access){
@@ -178,13 +184,49 @@
   next==='native-zones'&&location?{psNativeZone:location}:null;
  const nativeLocation=next=>next==='native-zones'?history.state?.psNativeZone??null:
   next==='native-brain'?history.state?.psNativeSensor??null:null;
+ // Navigation only: restored data still goes through the normal scoped HA reads.
+ function authReturnLocation(view,pick){
+  if(typeof pick?.anchor!=='string'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(pick.anchor))return null;
+  const anchor=pick.anchor;
+  const room=typeof pick.room==='string'&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(pick.room)?pick.room:null;
+  if(view==='native-zones')return {anchor,room};
+  if(view!=='native-brain')return null;
+  if(typeof pick.rule==='string'&&/^automation\.[a-z0-9_]{1,128}$/.test(pick.rule))return {anchor,rule:pick.rule};
+  if(typeof pick.entity==='string'&&/^(sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(pick.entity)&&
+     ['°C','°F','%','lx','lux',null].includes(pick.unit))return {anchor,room,entity:pick.entity,unit:pick.unit};
+  return null;
+ }
+ function sameAppBrowserLink(next){
+  if(window.top===window||!ingressNative||!globalThis.isSecureContext||!Object.hasOwn(nativeRoutes,next))return null;
+  const url=new URL(location.href);
+  url.search='';url.hash='#ps-'+next;
+  const link=E('a','Diese PilotSuite im Browser öffnen');
+  link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
+  return link;
+ }
  async function openNativeView(next,locationHint=nativeLocation(next)){
   const active=()=>view===next&&!nativeHost.hidden;
   if(nativePanel&&nativeFacade){nativePanel.openView(nativeRoutes[next],locationHint);return;}
   nativeHost.replaceChildren();
   if(!nativeConnecting&&!nativeFacade){
-   nativeHost.append(E('p',nativeAuthError||'Home Assistant einmal für diese Sitzung verbinden.'));
-   nativeHost.append(B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);})));
+   const secure=globalThis.isSecureContext;
+   const card=E('section','','panel ps-native-connect');
+   const heading=E('h3','Home Assistant nicht verbunden');
+   card.append(heading,E('p',secure?
+    'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
+    'Öffne Home Assistant über seine HTTPS-Adresse und starte dort PilotSuite. Für die Anmeldung braucht der Browser eine sichere Verbindung.',
+    'ps-native-connect-hint'));
+   if(nativeAuthError){
+    const error=E('p',nativeAuthError,'ps-native-connect-error');
+    error.setAttribute('role','alert');card.append(error);
+   }
+   if(secure){
+    const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
+    connect.className='ps-native-connect-action';card.append(connect);
+   }
+   const fallback=sameAppBrowserLink(next);
+   if(fallback){fallback.classList.add('ps-native-connect-fallback');card.append(fallback);}
+   nativeHost.append(card);
    return;
   }
   const loading=E('p',nativeFacade?'PilotSuite-Ansicht wird geladen …':'Home-Assistant-Verbindung wird geprüft …');

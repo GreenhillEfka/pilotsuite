@@ -6,8 +6,9 @@ const path=require('node:path');
 const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
 
 (async()=>{
+  const sidebarMode=process.argv.includes('--native-sidebar');
   const child=spawn(process.env.HA_PROTOCOL_PYTHON,
-    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser'],
+    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser',...(sidebarMode?['--native-sidebar']:[])],
     {stdio:['pipe','pipe','inherit']});
   let browser;
   try{
@@ -37,12 +38,25 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(result.status(),200,'fixture login flow accepts the explicit submit');
     const login=await result.json();
     assert.equal(login.type,'create_entry',`fixture credentials complete login; outcome: ${login.type} / ${login.errors?.base??login.reason??''}`);
+    const secondLogins=[];
+    page.on('request',request=>{
+      const url=new URL(request.url());
+      if(url.pathname==='/auth/authorize'||url.pathname.startsWith('/auth/login_flow'))
+        secondLogins.push(url.pathname);
+    });
+    const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
     try {
       await page.waitForFunction(() => {
         const hass = document.querySelector('home-assistant')?.hass;
         return hass?.connection?.connected === true && hass?.user?.is_admin === true;
       }, null, {timeout:60000});
-      await page.goto(origin+'/pilotsuite-zone');
+      if(sidebarMode){
+        await entry.waitFor();
+        assert.equal(await entry.count(),1);
+        assert.equal(await page.evaluate(()=>document.querySelector('home-assistant')?.hass?.panels?.['pilotsuite-zone']?.title),'PilotSuite');
+        assert.equal(await page.evaluate(()=>document.querySelector('home-assistant')?.hass?.panels?.['pilotsuite-zone']?.require_admin),true);
+        await entry.click();
+      }else await page.goto(origin+'/pilotsuite-zone');
       await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:60000});
     } catch (error) {
       console.error('Native fixture startup:', await page.evaluate(() => ({
@@ -52,10 +66,106 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       })));
       throw error;
     }
-    const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');
-    assert.equal(await entry.count(), 0, 'the compatibility panel is not a second sidebar entry');
+    assert.equal(await entry.count(),sidebarMode?1:0,'only opt-in mode shows the native sidebar entry');
+    if(sidebarMode)assert.deepEqual(secondLogins,[],'clicking PilotSuite does not ask for a second sign-in');
     await page.setViewportSize(mobile.viewport);
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    if(sidebarMode){
+      const overview=page.getByRole('heading',{name:'Habitus-Zonen',exact:true});
+      const wholeZone=page.getByRole('heading',{name:'native presence 0',exact:true});
+      const partRoom=page.getByRole('heading',{name:'Fixture Subroom One',exact:true});
+      await overview.waitFor();
+      await page.getByRole('button',{name:/^native presence 0/}).first().tap();
+      await wholeZone.waitFor();
+      await page.getByRole('button',{name:'Fixture Subroom One',exact:true}).tap();
+      await partRoom.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.forward());
+      await partRoom.waitFor();
+      assert.equal(await partRoom.evaluate(el=>el.getRootNode().activeElement===el),true);
+      await page.reload();
+      await partRoom.waitFor();
+      assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+      assert.equal(new URL(page.url()).search,'');
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.back());
+      await overview.waitFor();
+      assert.deepEqual(secondLogins,[],'native history does not ask for a second sign-in');
+      console.log('PASS native zone and subroom recover with Back, Forward and reload without a second sign-in');
+      await page.getByRole('button',{name:/^native presence 0/}).first().tap();
+      await wholeZone.waitFor();
+      await page.getByRole('button',{name:'Diese Zone im Brain',exact:true}).tap();
+      const nativeZoneBrain=page.getByText('Zonenkarte: native presence 0',{exact:true});
+      await nativeZoneBrain.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.forward());
+      await nativeZoneBrain.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.getByRole('button',{name:'Automationen und Szenen dieser Zone',exact:true}).tap();
+      const rulesHere=page.getByRole('heading',{name:'Automationseditor · native presence 0',exact:true});
+      await rulesHere.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.forward());
+      await rulesHere.waitFor();
+      const ruleCard=page.locator('.zone-rule-card').filter({
+        has:page.getByRole('heading',{name:'Pilot Native Brain Fixture',exact:true})
+      });
+      await ruleCard.getByRole('button',{name:'Regel im Brain ansehen',exact:true}).tap();
+      const configuredRule=page.getByRole('heading',{name:'Regelkarte: Pilot Native Brain Fixture',exact:true});
+      await configuredRule.waitFor();
+      await page.evaluate(()=>history.back());
+      await rulesHere.waitFor();
+      await page.evaluate(()=>history.forward());
+      await configuredRule.waitFor();
+      await page.reload();
+      await configuredRule.waitFor();
+      await page.getByText('Regelkonfiguration. Laufende Pfade erscheinen separat.',{exact:true}).waitFor();
+      await page.evaluate(()=>history.back());
+      await rulesHere.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      assert.deepEqual(secondLogins,[]);
+      console.log('PASS native browser restores the exact configured rule without inventing a live run or asking for a second sign-in');
+      await page.getByRole('button',{name:'Lichtautomatik dieser Zone einstellen',exact:true}).tap();
+      const lightingHere=page.getByRole('heading',{name:'Lichtautomatik · native presence 0',exact:true});
+      await lightingHere.waitFor();
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.forward());
+      await lightingHere.waitFor();
+      assert.equal(await page.getByRole('navigation',{name:'PilotSuite',exact:true})
+        .getByRole('button',{name:'Einstellungen',exact:true}).getAttribute('aria-pressed'),'true');
+      await page.evaluate(()=>history.back());
+      await wholeZone.waitFor();
+      await page.evaluate(()=>history.back());
+      await overview.waitFor();
+      assert.deepEqual(secondLogins,[]);
+      console.log('PASS native session restores Brain, rules and settings with the exact zone on browser Back and Forward');
+      await page.getByRole('button',{name:/^native presence 0/}).first().tap();
+      await wholeZone.waitFor();
+      await page.getByRole('button',{name:'Fixture Subroom One',exact:true}).tap();
+      await partRoom.waitFor();
+      const roomHistory=page.getByRole('button',{name:'Verlauf: Fixture subroom temperature',exact:true});
+      await roomHistory.first().tap();
+      const roomValue=page.getByText(/19,5 °C · Letzte Meldung:/);
+      await roomValue.waitFor();
+      await page.evaluate(()=>history.back());
+      await partRoom.waitFor();
+      await page.evaluate(()=>history.forward());
+      await roomValue.waitFor();
+      await page.reload();
+      await roomValue.waitFor();
+      const sensorLocation=await page.evaluate(()=>history.state.psNativeHostZone.sensor);
+      assert.equal(sensorLocation.entity,'sensor.native_zone_00_partroom_temperature');
+      assert.ok(sensorLocation.room,'location retains the exact subroom scope');
+      assert.deepEqual(secondLogins,[]);
+      console.log('PASS native browser restores the exact subroom sensor history across Back, Forward and reload without a second sign-in');
+    }
     const workspace=page.getByRole('navigation',{name:'PilotSuite',exact:true});
     await workspace.getByRole('button',{name:'3D-Brain',exact:true}).tap();
     await page.locator('.brain-cortex').first().waitFor();
@@ -179,12 +289,12 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByText('Regelstruktur derzeit nicht verfügbar. Szenen und vorhandene Helfer bleiben separat sichtbar.',{exact:true}).waitFor();
     assert.equal(await page.getByText('Keine Automationen für die Blockansicht dieser Zone bestätigt.',{exact:true}).count(),0);
     await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
-    await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).waitFor();
     await page.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).tap();
     await page.getByRole('list',{name:'Ablauf: Fixture Editable YAML',exact:true}).waitFor();
     await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
-    await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).tap();
-    await page.getByRole('button',{name:'Szene bestätigen',exact:true}).tap();
+    await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).tap();
+    await page.getByRole('button',{name:'Jetzt starten',exact:true}).tap();
     await page.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();
     await page.getByText('Native Lux fixture',{exact:true}).tap();
     const lux=page.getByRole('spinbutton',{name:/Vorhandene Lux-Grenze/});
@@ -238,13 +348,28 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(toggleAudit.value,'on');
     assert.equal(toggleAudit.runs,1);
 
-    const yamlCard=page.locator('.zone-rule-card').filter({has:page.getByRole('heading',{name:'Fixture Editable YAML',exact:true})});
+    const yamlCard=page.locator('.zone-rule-card').filter({has:page.getByRole('heading',{
+      name:/^(Fixture Editable YAML|Fixture Changed In Native Editor)$/
+    })});
     await yamlCard.getByText('Erweitert: YAML',{exact:true}).tap();
     const yamlDraft=yamlCard.getByRole('textbox',{name:/YAML der Originalregel/});
     const original=await yamlDraft.inputValue();
     const checkYaml=yamlCard.getByRole('button',{name:'YAML prüfen',exact:true});
     const saveYaml=yamlCard.getByRole('button',{name:'Geprüfte Regel speichern',exact:true});
     assert.equal(await yamlCard.locator('.zone-rule-chain').isVisible(),false);
+    if(sidebarMode){
+      const inMemoryDraft=original+'\n# Browser navigation draft marker';
+      await yamlDraft.fill(inMemoryDraft);
+      await page.evaluate(()=>history.back());
+      await yamlDraft.waitFor({state:'detached'});
+      await page.evaluate(()=>history.forward());
+      await yamlDraft.waitFor();
+      assert.equal(await yamlDraft.inputValue(),inMemoryDraft);
+      assert.equal(await saveYaml.count(),0,'returning never restores a save proof');
+      assert.ok(!(await page.evaluate(()=>JSON.stringify(history.state))).includes('Browser navigation draft marker'));
+      await yamlCard.getByText('YAML-Entwurf wieder geöffnet. Prüfe ihn vor dem Speichern erneut.',{exact:true}).waitFor();
+      console.log('PASS native Back and Forward retain the unsaved YAML only in memory and require fresh validation');
+    }
     await yamlDraft.fill('alias: [\n');
     await checkYaml.tap();
     await yamlCard.getByText(/YAML-Syntax ungültig/).waitFor();
@@ -261,8 +386,20 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       const original=await panel.ha.callApi('GET',path);
       await panel.ha.callApi('POST',path,{...original,alias:'Fixture Changed In Native Editor'});
     });
-    await saveYaml.tap();
-    await yamlCard.getByText('Die Originalregel wurde inzwischen geändert. Neu laden.',{exact:true}).waitFor();
+    if(sidebarMode){
+      for(let attempt=0;attempt<2;attempt++){
+        await page.evaluate(()=>history.back());
+        await yamlDraft.waitFor({state:'detached'});
+        await page.evaluate(()=>history.forward());
+        await yamlDraft.waitFor();
+        await yamlCard.getByText('Die Originalregel ist inzwischen geändert. Dein Entwurf bleibt sichtbar, kann aber nicht gespeichert werden.',{exact:true}).waitFor();
+        assert.equal(await saveYaml.count(),0);
+      }
+      console.log('PASS repeated native history restores an older draft without making it eligible to overwrite the revised original');
+    }else{
+      await saveYaml.tap();
+      await yamlCard.getByText('Die Originalregel wurde inzwischen geändert. Neu laden.',{exact:true}).waitFor();
+    }
     const reloadYaml=yamlCard.getByRole('button',{name:'Originalregel neu laden',exact:true});
     const discardYaml=yamlCard.getByRole('button',{name:'Entwurf verwerfen und Originalregel neu laden',exact:true});
     await reloadYaml.tap();
@@ -310,7 +447,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByText('Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.',{exact:true}).waitFor();
     assert.equal(await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).count(),0);
     await page.getByRole('button',{name:'Szene starten: Native Other Scene Fixture',exact:true}).waitFor();
-    assert.equal(await page.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).count(),0);
     assert.equal(await page.getByRole('button',{name:'Szene starten: Native Room Scene Fixture',exact:true}).count(),0);
     await workspace.getByRole('button',{name:'Einstellungen',exact:true}).tap();
     await page.getByRole('heading',{name:'Einstellungen',exact:true}).waitFor();
@@ -318,6 +455,25 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const settingsSwitch=page.getByRole('button',{name:'Andere Zone einstellen',exact:true});
     await settingsZones.or(settingsSwitch).first().waitFor();
     if(await settingsSwitch.isVisible())await settingsSwitch.tap();
+    await settingsZones.waitFor();
+    const adminAppsLink=page.getByRole('link',{name:'App-Verwaltung in Home Assistant öffnen',exact:true});
+    assert.equal(await adminAppsLink.count(),0,'Core without Supervisor has no app-management link');
+    if(sidebarMode){
+      const host=page.locator('ps-zone-action').first();
+      await host.evaluate(async el=>{
+        const current=el.ha;
+        el.fixtureOriginalHass=current;
+        el.ha={...current,config:{...current.config,components:[...current.config.components,'hassio']}};
+        await el.showNativeSettings(null);
+      });
+      assert.equal(await adminAppsLink.getAttribute('href'),'/config/apps');
+      await host.evaluate(async el=>{
+        el.ha=el.fixtureOriginalHass;delete el.fixtureOriginalHass;
+        await el.showNativeSettings(null);
+      });
+      await adminAppsLink.waitFor({state:'detached'});
+      console.log('PASS isolated native settings render a stock app-administration link only with Supervisor capability');
+    }
     const fixturePresence=async (value)=>new Promise((resolve,reject)=>{
       const watcher=readline.createInterface({input:child.stdout});
       const timer=setTimeout(()=>{watcher.close();reject(Error('Missing scoped presence observation'));},5000);
@@ -338,7 +494,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await workspace.getByRole('button',{name:'Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     await page.getByRole('button',{name:'Einschalten',exact:true}).tap();
-    await page.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
+    await page.getByRole('button',{name:'Ausschalten',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Jetzt bestätigen'}).count(),0);
     const audit=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('Light receipt timeout')),10000);
@@ -372,8 +528,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     }
     const soundCloud=page.locator('[data-ps-soundcloud]');
     await soundCloud.getByText('Sonos spielt',{exact:true}).waitFor();
-    await soundCloud.getByText('Geteilter Sonos · SoundCloud-Schalter: Aus',{exact:true}).waitFor();
-    await soundCloud.getByText('Der SoundCloud-Schalter ist aus. Die Wiedergabe läuft trotzdem auf Sonos.',{exact:true}).waitFor();
+    const switchOff=soundCloud.getByText('Geteilter Sonos · SoundCloud-Schalter: Aus',{exact:true});
+    assert.equal(await switchOff.isVisible(),false,'switch details are collapsed by default');
+    await soundCloud.getByText('Wiedergabedetails',{exact:true}).click();
+    await switchOff.waitFor();
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
@@ -414,7 +572,9 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
     await page.getByRole('button',{name:'Alle Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-    console.log('PASS: genuine isolated HA login, hidden compatibility entry, mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, cross-zone controls and in-place native YAML validation, revision checks and reload, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
+    assert.deepEqual(secondLogins,[],'the native views reuse the real Home Assistant session without launching another login');
+    const entryMode=sidebarMode?'visible admin PilotSuite entry without a second login':'hidden compatibility entry';
+    console.log('PASS: genuine isolated HA login, '+entryMode+', mobile same-panel Brain with live confirmed rule edge, semantic overview, zone and rule levels with exact branch evidence and independent sensor pulse and direct sensor details, native scene request, literal zone action dispatch, rendered target evidence, cross-zone controls and in-place native YAML validation, revision checks and reload, Recorder with a data gap, Styx, settings, zone switching and one inert light command with exact Core readback');
   }finally{
     await browser?.close();
     if(child.exitCode===null){

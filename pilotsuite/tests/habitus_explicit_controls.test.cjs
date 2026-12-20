@@ -63,9 +63,13 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     const section=dashboard.shadowRoot.querySelectorAll('section').find(node=>node.querySelector('h2')?.textContent==='Licht');
     const device=section?.querySelector('.device-grid')?.children.find(e=>e instanceof implementation);
     assert.ok(device,`Expected exact inline device in ${row.name}`);
-    for(const [label,action] of [['Einschalten','turn_on'],['Ausschalten','turn_off']]){
+    const on=['Einschalten','turn_on'],off=['Ausschalten','turn_off'];
+    for(const [label,action] of row.state==='on'?[off,on]:[on,off]){
       const start=calls.length;
-      device.shadowRoot.querySelectorAll('button').find(node=>node.textContent===label).onclick();
+      const buttons=device.shadowRoot.querySelectorAll('button');
+      assert.deepEqual(buttons.filter(node=>['Einschalten','Ausschalten'].includes(node.textContent)).map(node=>node.textContent),[label]);
+      assert.equal(buttons.some(node=>node.textContent==='Zustand neu lesen'),false);
+      buttons.find(node=>node.textContent===label).onclick();
       await pending();
       const [preview,confirm,inspect]=calls.slice(start);
       assert.equal(preview.action,action);

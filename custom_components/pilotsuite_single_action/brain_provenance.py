@@ -1,10 +1,11 @@
 """Small, read-only projection of an exact Core automation run.
 
 Callers must resolve current native membership, never build it from browser input.
-No history, config, context IDs, entity state values, or action targets are returned.
+No raw history, config, trace IDs or trigger contextual metadata are returned.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 import re
 
 
@@ -47,10 +48,15 @@ def resolved_step_targets(entries, can_read):
 
 
 def project_trace(raw, binding, run_id, can_read=lambda _entity:False):
+    return _project_trace(raw, binding, run_id, can_read)
+
+
+def _project_trace(raw, binding, run_id, can_read, *, during_delay=False):
     if (not isinstance(raw, Mapping) or raw.get('domain') != 'automation'
             or raw.get('item_id') != binding.native_rule_id or raw.get('run_id') != run_id
-            or raw.get('state') != 'stopped' or raw.get('not_triggered')
-            or raw.get('error') or raw.get('script_execution') != 'finished'):
+            or raw.get('state') != ('running' if during_delay else 'stopped')
+            or raw.get('not_triggered') or raw.get('error')
+            or raw.get('script_execution') != (None if during_delay else 'finished')):
         return None
     steps = raw.get('trace')
     if not isinstance(steps, Mapping) or len(steps) > 160:
@@ -85,6 +91,237 @@ def project_trace(raw, binding, run_id, can_read=lambda _entity:False):
     targets=resolved_step_targets(entries,can_read)
     return {**({'resolved_targets':list(targets)} if targets else {}),'status':'confirmed_run','input':sensor,'rule':binding.rule,'action_path':path,
             'action_dispatch':'unconfirmed','effect':'unconfirmed'}
+
+
+def _timestamp(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, datetime) and value.utcoffset() is not None else None
+
+
+def _direct_targets(row, domain, service):
+    # A timer or switch remains a literal singleton. An explicit light list
+    # covers a small set of direct lights, never groups or implied members.
+    maximum=8 if domain=='light' else 1
+    # Both the native config and the rendered service call must have one
+    # literal entity target. Data cannot add another targeting mechanism.
+    if not isinstance(row, Mapping):
+        return None
+    target = row.get('target')
+    data = row.get('service_data', row.get('data', {}))
+    if (not isinstance(target, Mapping) or set(target) != {'entity_id'}
+            or not isinstance(data, Mapping)
+            or {'entity_id','area_id','device_id','floor_id','label_id','exclude'} & set(data)):
+        return None
+    if 'domain' in row:
+        if row['domain'] != domain or row.get('service') != service:
+            return None
+    elif row.get('action', row.get('service')) != f'{domain}.{service}':
+        return None
+    ids=target['entity_id']
+    if isinstance(ids,str):ids=(ids,)
+    if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=maximum
+            or any(not isinstance(entity,str) or not re.fullmatch(domain+r'\.[a-z0-9_]{1,128}',entity)
+                   for entity in ids)
+            or len(set(ids))!=len(ids)):
+        return None
+    return tuple(sorted(ids))
+
+
+def _plain_delay(row):
+    return (isinstance(row, Mapping) and 'delay' in row
+            and not set(row) - {'delay','alias','enabled'}
+            and row.get('enabled',True) is True)
+
+
+def _trailing_delay(config):
+    actions = field(config,'actions') or field(config,'action')
+    return actions[2] if isinstance(actions,(list,tuple)) and len(actions)==3 and _plain_delay(actions[2]) else None
+
+
+def _active_action_pairs(config):
+    """Enumerate literal candidates, not an assertion about a branch executing."""
+    actions = field(config,'actions') or field(config,'action')
+    if not isinstance(actions,(list,tuple)):
+        return ()
+    if len(actions) == 3 and _plain_delay(actions[2]):
+        return (('action', actions[:2], None, None),)
+    if 2<=len(actions)<=5:
+        return (('action', actions, None, None),)
+    if len(actions) != 1 or not isinstance(actions[0], Mapping):
+        return ()
+    wrapper = actions[0]
+    if wrapper.get('enabled',True) is not True:
+        return ()
+    if not set(wrapper) - {'if','then','alias','enabled'}:
+        guard, then = wrapper.get('if'), wrapper.get('then')
+        if (isinstance(guard,(list,tuple)) and 1<=len(guard)<=12
+                and isinstance(then,(list,tuple)) and 2<=len(then)<=5):
+            return (('action/0/then', then, guard, 'then'),)
+    if set(wrapper) - {'choose','default','alias','enabled'}:
+        return ()
+    branches=wrapper.get('choose')
+    if not isinstance(branches,(list,tuple)) or not 1<=len(branches)<=8:
+        return ()
+    candidates=[]
+    for index,branch in enumerate(branches):
+        if not isinstance(branch,Mapping):
+            return ()
+        guard,sequence=branch.get('conditions'),branch.get('sequence')
+        if not isinstance(guard,(list,tuple)) or not 1<=len(guard)<=12:
+            return ()
+        if isinstance(sequence,(list,tuple)) and 2<=len(sequence)<=5:
+            candidates.append((f'action/0/choose/{index}/sequence',sequence,branches,index))
+    return tuple(candidates)
+
+
+def _direct_action_plan(actions):
+    targets=set()
+    plan=[]
+    for action in actions:
+        if not isinstance(action,Mapping) or action.get('enabled',True) is not True:
+            return ()
+        for domain,service in (('timer','start'),('light','turn_on'),('switch','turn_on')):
+            if entities:=_direct_targets(action,domain,service):
+                if targets.intersection(entities):return ()
+                targets.update(entities)
+                plan.append((domain,service,entities))
+                break
+        else:
+            return ()
+    if len(targets)>9 or sum(domain=='timer' for domain,_,_ in plan)!=1:
+        return ()
+    return tuple(plan)
+
+
+def configured_active_pairs(config):
+    """Resolve bounded distinct pairs before looking for a trace."""
+    result=set()
+    for _,actions,_,_ in _active_action_pairs(config):
+        plan=_direct_action_plan(actions)
+        if not plan:continue
+        timer=next(entities[0] for domain,_,entities in plan if domain=='timer')
+        result.update((timer,output) for domain,_,entities in plan if domain!='timer' for output in entities)
+    return tuple(sorted(result))
+
+
+def _exact_entry(steps, key):
+    entries = steps.get(key)
+    if (not isinstance(entries,(list,tuple)) or len(entries)!=1
+            or field(entries[0],'path')!=key or field(entries[0],'error')):
+        return None
+    return entries[0]
+
+
+def project_active_path(raw, binding, run_id, **kwargs):
+    rows=project_active_paths(raw,binding,run_id,**kwargs)
+    return rows[0] if len(rows)==1 else None
+
+
+def project_active_paths(raw, binding, run_id, *, current_config, get_state, can_use, now):
+    """Prove current states from one native run, even during a final delay."""
+    running=field(raw,'state')=='running'
+    delay=raw.get('last_step')=='action/2' and _trailing_delay(current_config) if isinstance(raw,Mapping) else None
+    if delay and delay!=_trailing_delay(raw.get('config')):
+        return ()
+    if running and not delay:
+        return ()
+    receipt = _project_trace(raw, binding, run_id, lambda _entity:False, during_delay=running)
+    if not receipt or not receipt['input'].startswith('binary_sensor.'):
+        return ()
+    steps = raw['trace']
+    # Prove a true binary motion edge, not an attribute change/numeric trigger.
+    trigger = next(field(field(rows[0], 'changed_variables'), 'trigger')
+                   for key,rows in steps.items() if isinstance(key,str) and re.fullmatch(r'trigger/\d+',key))
+    old, new = (field(trigger, key) for key in ('from_state','to_state'))
+    if (field(trigger, 'platform') != 'state' or field(old,'entity_id') != receipt['input']
+            or field(old,'state') != 'off' or field(new,'state') != 'on'):
+        return ()
+    sensor_state = get_state(receipt['input'])
+    if field(field(sensor_state, 'attributes'), 'device_class') not in ('motion','occupancy','presence'):
+        return ()
+    current, recorded = (next((pair for pair in _active_action_pairs(conf)
+                               if (raw['last_step']==f'{pair[0]}/{len(pair[1])-1}'
+                                   or (delay and pair[0]=='action' and len(pair[1])==2))),None)
+                         for conf in (current_config,raw.get('config')))
+    if not current or not recorded or current[0]!=recorded[0] or current[2]!=recorded[2]:
+        return ()
+    prefix,actions,guard,choice=current
+    plan=_direct_action_plan(actions)
+    if not plan or plan!=_direct_action_plan(recorded[1]):return ()
+    keys=tuple(f'{prefix}/{index}' for index in range(len(plan)))
+    extra={key for key in steps if isinstance(key,str) and key.startswith('action/')}-set(keys)
+    if delay:
+        wait=field(_exact_entry(steps,'action/2'),'result')
+        seconds=field(wait,'delay')
+        if type(seconds) not in (int,float) or not 0<seconds<float('inf') or field(wait,'done') is not (not running):
+            return ()
+        extra.discard('action/2')
+    actual_choice=field(field(_exact_entry(steps,'action/0'),'result'),'choice')
+    if guard is None:
+        if extra:
+            return ()
+    elif choice=='then':
+        if (any(key not in ('action/0','action/0/if') and not key.startswith('action/0/if/') for key in extra)
+                or actual_choice!='then'
+                or field(field(_exact_entry(steps,'action/0/if'),'result'),'result') is not True):
+            return ()
+    else:
+        if type(actual_choice) is not int or choice!=actual_choice:
+            return ()
+        checked=[f'action/0/choose/{index}' for index in range(choice+1)]
+        if (any(field(field(_exact_entry(steps,branch),'result'),'result') is not (index==choice)
+                for index,branch in enumerate(checked))
+                or any(key!='action/0' and not any(key==branch or key.startswith(branch+'/conditions/')
+                                                    for branch in checked) for key in extra)):
+            return ()
+    context = raw['context']
+    context_id = field(context, 'id')
+    if not isinstance(context_id, str) or not context_id:
+        return ()
+    timer_evidence=None
+    outputs=[]
+    for index,((domain,service,entities),key) in enumerate(zip(plan,keys,strict=True),start=1):
+        step=_exact_entry(steps,key)
+        if step is None:return ()
+        timestamp = _timestamp(field(step, 'timestamp'))
+        result = field(step, 'result')
+        params = field(result, 'params')
+        if not timestamp or not timestamp <= now or field(result,'running_script') is not False:
+            return ()
+        expected='active' if domain=='timer' else 'on'
+        if _direct_targets(params,domain,service)!=entities:
+            return ()
+        for entity in entities:
+            if not can_use(entity):continue
+            state=get_state(entity)
+            attrs=field(state,'attributes')
+            if not isinstance(attrs,Mapping) or attrs.get('assumed_state') or attrs.get('restored'):
+                continue
+            updated=_timestamp(field(state,'last_updated'))
+            reported=_timestamp(field(state,'last_changed')) if domain!='timer' else updated
+            if (field(state,'entity_id')!=entity or field(state,'state')!=expected
+                    or not reported or not updated or not timestamp<=reported<=updated<=now
+                    or field(field(state,'context'),'id')!=context_id):
+                continue
+            if domain=='timer':
+                timer_evidence=(entity,state,updated)
+            else:
+                outputs.append((domain,entity,updated,index))
+    if not timer_evidence or not outputs:return ()
+    timer,timer_state,timer_updated=timer_evidence
+    expiry=_timestamp(field(field(timer_state,'attributes'),'finishes_at'))
+    if not expiry or not now<expiry:return ()
+    return tuple({**({'waiting':True} if running else {}),
+        **({'step_number':index,'output_step':keys[index-1]} if len(plan)>2 else {}),
+        'input':receipt['input'],'rule':binding.rule,'timer':timer,output_domain:output,
+        'finishes_at':expiry.isoformat(),'timer_updated':timer_updated.isoformat(),
+        output_domain+'_updated':output_updated.isoformat(),
+        'timer_context':context_id,output_domain+'_context':context_id}
+        for output_domain,output,output_updated,index in outputs)
 
 
 async def read_brain_run(*, resolve_scope, read_trace, run_id, can_read=lambda _entity:False):
