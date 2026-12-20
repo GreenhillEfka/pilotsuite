@@ -389,7 +389,7 @@ async function main() {
       assert.equal(await sceneSubmissions(),5,'refreshing a revised scene must never resubmit');
       assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='scene_existing').length),3);
       await page.evaluate(()=>{window.fixture.sceneRevision=5;});
-      const currentPreview=currentScene.locator('button').first();
+      const currentPreview=currentScene.getByRole('button',{name:'Szene starten: Aktualisierte Szene',exact:true});
       await currentPreview.press('Enter');
       await currentScene.getByText('Auftrag nicht bestätigt. Kein automatischer Neuversuch.',{exact:true}).waitFor();
       assert.equal(await currentPreview.isEnabled(),false);
@@ -397,7 +397,7 @@ async function main() {
       assert.equal(await reviewPreview.evaluate(el=>el.getRootNode().activeElement===el),true);
       await reviewPreview.press('Enter');
       await currentScene.getByText('Aktuelle Szene geladen. Der vorige Aufruf bleibt unbestätigt; nichts wurde wiederholt.',{exact:true}).waitFor();
-      assert.equal(await currentScene.locator('button').first().isEnabled(),true);
+      assert.equal(await currentPreview.isEnabled(),true);
       assert.equal(await confirmScene(currentScene).count(),0);
       assert.equal(await sceneSubmissions(),5,'refresh after a stale preview reads only');
       await page.getByRole('button',{name:'Alle Zonen',exact:true}).click();
