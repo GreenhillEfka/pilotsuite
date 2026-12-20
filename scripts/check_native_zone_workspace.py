@@ -34,7 +34,8 @@ user = N(permissions=N(check_entity=lambda entity, policy: not entity.endswith((
 seen = []
 
 
-def current(_hass, anchor, entity):
+def current(_hass, anchor, entity, *, _inventory=False):
+    assert _inventory, "Workspace discovery must explicitly request inventory, not an action binding"
     seen.append((anchor, entity))
     if anchor.removeprefix("binary_sensor.zone") == entity.removeprefix("light.lamp"):
         return None, states[entity]
@@ -68,6 +69,11 @@ for forbidden in ("secret", "disabled", "hidden"):
 assert all(entity not in ("light.private", "script.shutdown", "scene.accent")
            for _, entity in seen)
 assert any(entity == "light.group" for _, entity in seen)  # current() rejects it.
+# One offline lamp remains in the explicitly scoped inventory until recovery;
+# an unknown zone anchor still denies the control surface below.
+states['light.lamp4'].state = 'unavailable'
+assert read('binary_sensor.zone4')['members'] == [{'entity':'light.lamp4','name':'light.lamp4'}]
+assert read('binary_sensor.zone5')['members'] == [{'entity':'light.lamp5','name':'light.lamp5'}]
 states['binary_sensor.zone4'].state = 'unavailable'
 assert len(read()['zones']) == 13
 assert next(z for z in read()['zones'] if z['anchor'] == 'binary_sensor.zone4')['state'] == 'unknown'

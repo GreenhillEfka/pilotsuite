@@ -93,6 +93,28 @@ class SubroomTest(unittest.TestCase):
         self.assertEqual(module.existing_scene_calls({'views':views},'habitus-zonen','zone'),
                          [('zone','scene.mine'),('zone-config','scene.settings')])
 
+    def test_scene_projection_keeps_only_visible_unconditional_cards(self):
+        def card(entity,**options):
+            return {'type':'button','tap_action':{'action':'perform-action','perform_action':'scene.turn_on',
+                                                    'target':{'entity_id':entity}},**options}
+        main={'path':'zone','visible':[{'user':'intended'}],'sections':[{'type':'grid','cards':[
+            {'type':'button','tap_action':{'action':'navigate','navigation_path':'/habitus-zonen/zone-side'}},
+            card('scene.ordinary',visibility=[]),
+            card('scene.only_other',visible=[{'user':'other'}]),
+            {'type':'conditional','card':card('scene.conditional')},
+            {'type':'grid','visibility':[{'condition':'screen','media_query':'(min-width: 700px)'}],
+             'cards':[card('scene.wide_screen')]},
+            {'type':'markdown','metadata':card('scene.metadata')},
+        ]}]}
+        side={'path':'zone-side','visible':[{'user':'other'}],'cards':[card('scene.side')]}
+        config={'views':[main,side]}
+        self.assertEqual(module.existing_scene_calls(config,'habitus-zonen','zone',actor='intended'),
+                         [('zone','scene.ordinary')])
+        self.assertEqual(module.existing_scene_calls(config,'habitus-zonen','zone',actor='other'),[])
+        main.pop('visible')
+        self.assertEqual(module.existing_scene_calls(config,'habitus-zonen','zone',actor='other'),
+                         [('zone','scene.only_other'),('zone','scene.ordinary'),('zone-side','scene.side')])
+
     def test_summary_reads_existing_parent_values_only(self):
         doc={'views':[{'path':'zone','cards':[{'entity':'sensor.zone_temperatur'},
             {'entity':'sensor.remote_luftfeuchtigkeit'},{'entity':'sensor.zone_raumausleuchtung'}]},

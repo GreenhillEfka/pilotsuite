@@ -32,7 +32,7 @@ from .parameters import (DIM, MINUTES, LUX, PERCENT, brightness, limits, linked_
                          lux_limits, lux_source, minutes_source, percent_limits, percent_source, whole, command)
 
 
-def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False):
+def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _inventory=False):
     climate = _stock_climate and entity.startswith('climate.')
     vacuum = _stock_vacuum and entity.startswith('vacuum.')
     stock = climate or vacuum
@@ -44,9 +44,13 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
             or e.platform=='template' or e.hidden_by):
         return None
     astate, state = hass.states.get(anchor), hass.states.get(entity)
+    # A directly assigned, unavailable device still belongs in its zone inventory.
+    # This exception admits only ordinary light/outlet rows, never an action proof.
+    unavailable = (_inventory and state is not None and state.state=='unavailable'
+                   and e.domain in ('light','switch') and e.platform not in ('group','switch_as_x'))
     if (not astate or astate.state not in ('on','off') or
             astate.attributes.get('device_class') not in ('presence','occupancy') or not state
-            or (not stock and e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
+            or (not stock and not unavailable and e.domain!='input_number' and state.state not in ('on','off','playing','paused','idle'))
             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
         return None
     if astate.attributes.get('restored') or astate.attributes.get('assumed_state') or a.hidden_by:
@@ -56,7 +60,7 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if climate and state.state not in ('off','heat','cool','heat_cool','auto','dry','fan_only'):
         return None
     if vacuum and state.state not in ('docked','idle','cleaning','paused','returning','error'):return None
-    if not stock and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
+    if not stock and not unavailable and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
     if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
         return None
@@ -95,6 +99,8 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
         return None
     else:
         proofs = []
+    if unavailable:
+        return None,state
     features = state.attributes.get('supported_features',0)
     if not isinstance(features,int) or isinstance(features,bool) or features<0:return None
     features=int(features)
@@ -325,7 +331,7 @@ async def existing_subrooms(hass,registry,anchor,listing,user, *, settings=False
     entities.update(row['entity'] for row in listing.get('sensors',{}).get('items',[]))
     path=next(iter(tags))
     scenes=[]
-    for view,entity in existing_scene_calls(config,dashboard_path,path):
+    for view,entity in existing_scene_calls(config,dashboard_path,path,actor=user.id):
         scoped=dashboard_scene(hass,registry,user,anchor,view,entity)
         if scoped:scenes.append(scoped)
     entities.update(row['entity'] for row in scenes)
@@ -402,7 +408,7 @@ def workspace_listing(hass, registry, user, anchor):
                 and target[1].attributes.get('supported_features',0) & 3):
             thermostats.append({'entity':row.entity_id,'name':target[1].name,'revision':target[0].revision})
             if len(thermostats)>32:return None
-        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id)):
+        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True)):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
@@ -705,7 +711,7 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/brain_topology',vol.Required('anchor'):str})
     @ws.async_response
     async def brain_topology(_hass,connection,msg):
-        from .brain_topology import configured_topology
+        from .brain_topology import configured_topology, verified_target_zone
         from .parameters import native_component
         user=await self_admin(connection)
         reg=er.async_get(hass)
@@ -731,6 +737,38 @@ async def register(hass,source):
             return bool(entry and not entry.disabled and not entry.hidden_by and
                         hass.states.get(entity) and user.permissions.check_entity(entity,POLICY_READ))
 
+        def scoped_timer(entity):
+            entry=reg.async_get(entity)
+            return bool(entry and entry.domain=='timer' and tags<=entry.labels and not (foreign & entry.labels))
+
+        areas=ar.async_get(hass)
+        device_registry=dr.async_get(hass)
+        known_zone_tags=set(tags)
+        zone_owners={}
+        for candidate in reg.entities.values():
+            if candidate.domain!='binary_sensor' or 'habitus_zone' not in candidate.labels:continue
+            zone_area=areas.async_get_area(candidate.area_id) if candidate.area_id else None
+            if not zone_area:continue
+            zone_tags={tag for tag in candidate.labels & zone_area.labels
+                       if tag!='habitus_zone' and labels.async_get_label(tag)}
+            known_zone_tags.update(zone_tags)
+            if len(zone_tags)!=1:continue
+            zone_tag,=zone_tags
+            state=hass.states.get(candidate.entity_id)
+            eligible=(readable(candidate.entity_id) and state.attributes.get('device_class') in ('presence','occupancy'))
+            # Retain collision evidence even for a hidden or unreadable zone.
+            zone_owners.setdefault(zone_tag,[]).append(candidate.entity_id if eligible else None)
+
+        def target_zone(entity):
+            entry=reg.async_get(entity)
+            if not entry or not readable(entity):return None
+            device=device_registry.async_get(entry.device_id) if entry.device_id else None
+            location_id=entry.area_id or getattr(device,'area_id',None)
+            location=areas.async_get_area(location_id) if location_id else None
+            if not location:return None
+            resolved=verified_target_zone(entry.labels,location.labels,known_zone_tags,zone_owners)
+            return resolved if resolved!=anchor else None
+
         out=[]
         for entry in reg.entities.values():
             if (entry.domain!='automation' or entry.platform!='automation' or not tags<=entry.labels
@@ -738,8 +776,11 @@ async def register(hass,source):
             state=hass.states.get(entry.entity_id)
             runtime=component.get_entity(entry.entity_id)
             if not runtime or not entry.unique_id or state.attributes.get('id')!=entry.unique_id:continue
-            model=configured_topology(getattr(runtime,'raw_config',None),readable)
+            model=configured_topology(getattr(runtime,'raw_config',None),readable,scoped_timer)
             editor={'editor_id':entry.unique_id} if user.permissions.check_entity(entry.entity_id,POLICY_CONTROL) else {}
+            if model is not None:
+                cross={entity:other for entity in model['targets'] if (other:=target_zone(entity))}
+                if cross:model['target_zones']=cross
             out.append({'entity':entry.entity_id,'name':state.name,'state':state.state,**editor,
                         **(model if model is not None else {'sources':[],'targets':[],'incomplete':True})})
             if len(out)>64:
@@ -835,7 +876,7 @@ async def register(hass,source):
         connection.send_result(msg['id'],{'runs':proofs})
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
-                           vol.Optional('temperature'):vol.Any(float,int)})
+                           vol.Optional('temperature'):vol.Any(float,int),vol.Optional('observed'):str})
     @ws.async_response
     async def temperature(_hass,connection,msg):
         user=await source._principal(connection)
@@ -855,8 +896,14 @@ async def register(hass,source):
                 or not all(type(v) in (float,int) and isfinite(v) for v in (minimum,maximum,value))
                 or not minimum<=value<=maximum):
             connection.send_error(msg['id'],'unavailable','No single setpoint');return
+        # Changing the measured temperature or the heating activity is normal;
+        # only an edited setpoint, operating mode or bounds invalidates the draft.
+        observed=sha256(json.dumps([state.state,minimum,maximum,value],
+                                   separators=(',',':')).encode()).hexdigest()
         if 'temperature' not in msg:
-            connection.send_result(msg['id'],{'min':minimum,'max':maximum,'value':value});return
+            connection.send_result(msg['id'],{'min':minimum,'max':maximum,'value':value,'observed':observed});return
+        if msg.get('observed')!=observed:
+            connection.send_error(msg['id'],'changed','Refresh required');return
         target=msg['temperature']
         if type(target) not in (float,int) or not isfinite(target) or not minimum<=target<=maximum:
             connection.send_error(msg['id'],'unavailable','Outside current bounds');return
@@ -943,7 +990,8 @@ async def register(hass,source):
         if not found or not user.permissions.check_entity(found[0].member_id,POLICY_READ):return None
         return found
 
-    @ws.websocket_command({'type':DOMAIN+'/vacuum',**schema,vol.Required('revision'):str,vol.Required('action'):str})
+    @ws.websocket_command({'type':DOMAIN+'/vacuum',**schema,vol.Required('revision'):str,vol.Required('action'):str,
+                           vol.Optional('expected_state'):vol.In(('docked','idle','cleaning','paused','returning','error'))})
     @ws.async_response
     async def vacuum(_hass,connection,msg):
         user=await source._principal(connection)
@@ -955,6 +1003,7 @@ async def register(hass,source):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         found=current(hass,msg['anchor'],entity,_stock_vacuum=True)
         if (not found or found[0].revision!=msg['revision']
+                or ('expected_state' in msg and found[1].state!=msg['expected_state'])
                 or not found[1].attributes.get('supported_features',0)&feature
                 or not hass.services.has_service('vacuum',action)):
             connection.send_error(msg['id'],'changed','Refresh required');return
@@ -1118,7 +1167,7 @@ async def register(hass,source):
     @ws.require_admin
     @ws.websocket_command({'type':DOMAIN+'/dashboard_threshold',**schema,
                            vol.Optional('value'):vol.Any(int,float),vol.Optional('proof'):str,
-                           vol.Optional('reported'):str})
+                           vol.Optional('reported'):str,vol.Optional('impact'):str})
     @ws.async_response
     async def dashboard_threshold(_hass,connection,msg):
         anchor,entity=msg['anchor'],msg['entity']
@@ -1160,13 +1209,16 @@ async def register(hass,source):
                 if not current or current[-1]!=selected or state.context.id!=context.id:
                     connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
                 connection.send_result(msg['id'],{'status':'read_back','value':float(current[-1]),'unit':unit});return
+        # Freeze the visible impact between opening the editor and requesting a
+        # preview, not merely between preview issuance and confirmation.
+        impact=sha256(json.dumps(binding,default=str,separators=(',',':')).encode()).hexdigest()
         if 'value' not in msg:
-            connection.send_result(msg['id'],{'rule':owners[0][0] if owners else None,'unit':unit,
+            connection.send_result(msg['id'],{'rule':owners[0][0] if owners else None,'unit':unit,'impact':impact,
                 'consumers':[{'entity':item[0],'name':item[1],'kind':item[2],'zone':item[3],'zone_name':item[4]} for item in owners],
                 'impact_incomplete':uncertain,'value':float(value),'min':float(lo),'max':float(hi),
                 'step':float(step),'reported':revision[-2]});return
         selected=requested_value(grid,msg['value'])
-        if selected is None or msg.get('reported')!=revision[-2]:
+        if selected is None or msg.get('reported')!=revision[-2] or msg.get('impact')!=impact:
             connection.send_error(msg['id'],'changed','Value not valid or stale');return
         stamp=monotonic()
         for nonce,row in tuple(threshold_receipts.items()):
@@ -1226,6 +1278,7 @@ async def register(hass,source):
                     or state.attributes.get('restored') or state.attributes.get('assumed_state')
                     or not all(latest.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
                 continue
+            playback=None
             if kind=='soundcloud':
                 if (domain!='switch' or 'sound_cloud' not in entry.labels or not labels.async_get_label('sound_cloud')
                         or state.state not in ('on','off')):continue
@@ -1234,6 +1287,21 @@ async def register(hass,source):
                 shared=any(peer.entity_id!=anchor and (peer_scope:=zone_scope_for_peer(peer,latest))
                     and dashboard_zone_actions(config,peer_scope,latest.id).get('soundcloud')==(entity,{})
                     for peer in reg.entities.values() if 'habitus_zone' in peer.labels)
+                role=slug.removeprefix('sound_cloud_').removesuffix('_2')
+                if role not in ('sound_cloud','habitus_zone') and role and labels.async_get_label(role):
+                    candidates=[item for item in reg.entities.values()
+                                if item.domain=='media_player' and item.platform=='sonos'
+                                and not item.disabled and not item.hidden_by
+                                and {'sound_cloud',role}<=item.labels]
+                    if len(candidates)==1:
+                        speaker=candidates[0]
+                        owner_tags={tag}
+                        if shared:
+                            owner_tags.update(peer_scope for peer in reg.entities.values()
+                                if 'habitus_zone' in peer.labels and (peer_scope:=zone_scope_for_peer(peer,latest))
+                                and dashboard_zone_actions(config,peer_scope,latest.id).get('soundcloud')==(entity,{}))
+                        if owner_tags & speaker.labels and latest.permissions.check_entity(speaker.entity_id,POLICY_READ):
+                            playback=speaker.entity_id
                 args={'entity_id':entity}
             elif kind=='accent' and domain=='scene':
                 if entry.platform!='homeassistant' or not hass.services.has_service('scene','turn_on'):continue
@@ -1248,8 +1316,21 @@ async def register(hass,source):
                     if tag not in entry.labels and (not location or tag not in location.labels):continue
                 command=slug
                 shared=False
-            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id,domain,command,shared)
+            actions[kind]=(entity,args,entry.id,entry.unique_id,scope,latest.id,domain,command,shared,playback)
         return actions
+
+    def media_preview_context(player):
+        state=hass.states.get(player) if player else None
+        if (not state or state.state in ('unknown','unavailable')
+                or state.attributes.get('assumed_state') or state.attributes.get('restored')):
+            return (None,None,None)
+        attrs=state.attributes
+        raw=attrs.get('group_members')
+        group=(tuple(raw) if isinstance(raw,(list,tuple)) and 1<=len(raw)<=32
+               and all(isinstance(item,str) and item.startswith('media_player.') and len(item)<=128 for item in raw)
+               and len(set(raw))==len(raw) and player in raw else None)
+        source_name=attrs.get('source')
+        return (state.state,source_name if isinstance(source_name,str) else None,group)
 
     @ws.websocket_command({'type':DOMAIN+'/zone_buttons',vol.Required('anchor'):str,
                            vol.Optional('kind'):str,vol.Optional('proof'):str,vol.Optional('room'):str,
@@ -1270,10 +1351,13 @@ async def register(hass,source):
         if kind is None:
             media=found.get('soundcloud')
             connection.send_result(msg['id'],{'actions':list(found),'soundcloud':
-                {'entity':media[0],'state':'on' if media[7]=='turn_off' else 'off','shared':media[8]} if media else None});return
+                {'entity':media[0],'state':'on' if media[7]=='turn_off' else 'off','shared':media[8],'player':media[9]} if media else None});return
         item=found.get(kind)
         if (not item or (ticket and item!=previous[3])
                 or (kind=='soundcloud' and item[7]!=msg.get('intent'))):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        media_context=media_preview_context(item[9]) if kind=='soundcloud' else None
+        if ticket and media_context!=previous[6]:
             connection.send_error(msg['id'],'changed','Refresh required');return
         if not ticket:
             stamp=monotonic()
@@ -1282,9 +1366,14 @@ async def register(hass,source):
             if len(button_receipts)>=64:
                 connection.send_error(msg['id'],'unavailable','Retry preview later');return
             nonce=token_urlsafe(24)
-            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10,room)
-            connection.send_result(msg['id'],{'proof':nonce});return
-        entity,args,_,_,_,actor,domain,command,_=item
+            button_receipts[nonce]=(connection,anchor,kind,item,stamp+10,room,media_context)
+            preview={'proof':nonce}
+            if media_context is not None:
+                state,_,group=media_context
+                preview['media_scope']={'playing':state in ('playing','buffering'),
+                                        'shared':item[8],'group_reported':len(group) if group else None}
+            connection.send_result(msg['id'],preview);return
+        entity,args,_,_,_,actor,domain,command,_,_=item
         try:
             if (kind=='accent' and domain=='script'
                     and hass.services.supports_response(domain,command) is not SupportsResponse.NONE):

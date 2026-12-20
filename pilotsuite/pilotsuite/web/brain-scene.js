@@ -301,7 +301,7 @@ class BrainScene {
     try {
       this.render();
     } catch {
-      const focused = document.activeElement;
+      const focused = this.view.getRootNode().activeElement ?? this.view.ownerDocument.activeElement;
       const lostFocus = this.view.contains(focused) ? focused : null;
       this.observer.disconnect();
       this.view.hidden = true;
@@ -354,7 +354,8 @@ class BrainScene {
         const line=svgObject('path');
         const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
         const resolved=proof?.resolved?.some(pair=>pair[0]===a&&pair[1]===b);
-        line.setAttribute('class',verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
+        const activeTimer=proof?.activeTimers?.some(pair=>pair[0]===a&&pair[1]===b);
+        line.setAttribute('class',activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
           resolved?'brain-resolved-target':'brain-configured-edge');
         line.setAttribute('d',brainTraceDirection(left,right));
         this.graphEdges.append(line);
@@ -473,11 +474,11 @@ class BrainScene {
       else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
     stage.addEventListener('wheel', event => {
-      if (!stage.contains(document.activeElement) || !event.deltaY) return;
+      if (!stage.contains(stage.getRootNode().activeElement) || !event.deltaY) return;
       event.preventDefault();
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
       const marker=event.target.closest('button[data-brain-key]');
-      if((marker||pixels>0)&&this.semanticZoom(pixels<0,marker))return;
+      if(stage.dataset.cameraZoom!=='continuous'&&(marker||pixels>0)&&this.semanticZoom(pixels<0,marker))return;
       this.zoom(Math.exp(brainClamp(pixels * .002, -.35, .35)));
     }, {passive:false});
     this.installGestures();
@@ -522,9 +523,9 @@ class BrainScene {
         pointers.set(event.pointerId, current);
         const after = span();
         if (before > 0 && after > 0) {
-          if ((pinchStart > 0 && after/pinchStart > 1.25 && this.semanticZoom(true,target)) ||
+          if (stage.dataset.cameraZoom!=='continuous'&&((pinchStart > 0 && after/pinchStart > 1.25 && this.semanticZoom(true,target)) ||
               (pinchStart > 0 && after/pinchStart < .75 && startDistance >= BRAIN_SCOPE_HOME.distance-.01 &&
-              this.semanticZoom(false))) transitioned=true;
+              this.semanticZoom(false)))) transitioned=true;
           else this.zoom(before/after);
         }
       } else if (suppressClick || Math.hypot(dx,dy) >= 6) {

@@ -2,8 +2,9 @@ from pathlib import Path
 from runpy import run_path
 import unittest
 
-project=run_path(str(Path(__file__).resolve().parents[2] /
-                     'custom_components/pilotsuite_single_action/brain_topology.py'))['configured_topology']
+topology=run_path(str(Path(__file__).resolve().parents[2] /
+                      'custom_components/pilotsuite_single_action/brain_topology.py'))
+project=topology['configured_topology']
 
 
 class NativeTopology(unittest.TestCase):
@@ -31,3 +32,24 @@ class NativeTopology(unittest.TestCase):
         self.assertEqual(project({'trigger':[],'action':[{'action':'light.turn_on','data':{
             'entity_id':'light.not_a_declared_target'}}]},lambda _:True),
             {'sources':[],'targets':[],'incomplete':True,'steps':[{'path':'action/0','targets':[]}]})
+
+    def test_scoped_timer_start_only(self):
+        data=project({'triggers':[],'actions':[
+            {'action':'timer.start','target':{'entity_id':['timer.ours','timer.foreign','timer.private']}},
+            {'action':'timer.cancel','target':{'entity_id':'timer.cancel_only'}},
+            {'action':'timer.start','target':{'entity_id':'{{ not_a_literal }}'}}]},
+            lambda entity:entity!='timer.private',lambda entity:entity!='timer.foreign')
+        self.assertEqual(data['timer_targets'],['timer.ours'])
+        self.assertEqual(data['steps'][0]['targets'],['timer.ours'])
+        self.assertNotIn('timer.cancel_only',str(data))
+
+    def test_cross_zone_requires_one_readable_owner_and_two_exact_labels(self):
+        resolve=topology['verified_target_zone']
+        known={'work','hall','bath'}
+        owners={'work':['binary_sensor.work'],'hall':['binary_sensor.hall'],'bath':[None]}
+        self.assertEqual(resolve({'hall','hue'},{'hall'},known,owners),'binary_sensor.hall')
+        self.assertIsNone(resolve({'hall'},{'work'},known,owners))
+        self.assertIsNone(resolve({'hall','bath'},{'hall'},known,owners))
+        self.assertIsNone(resolve({'bath'},{'bath'},known,owners))
+        self.assertIsNone(resolve({'hall'},{'hall'},known,dict(owners,hall=['binary_sensor.hall',None])))
+        self.assertIsNone(resolve({'hall'},{'unmapped'},known,owners))

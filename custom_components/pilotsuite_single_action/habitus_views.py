@@ -92,8 +92,8 @@ def zone_summary_refs(config,anchor_path):
         return frozenset()
 
 
-def existing_scene_calls(config,dashboard_path,anchor_path):
-    """Only an existing exact scene.turn_on button, never arbitrary dashboard actions."""
+def existing_scene_calls(config,dashboard_path,anchor_path, *, actor=None):
+    """Project literal scene calls from visible views and unconditional cards."""
     if not all(type(key) is str and PATH.fullmatch(key) for key in (dashboard_path,anchor_path)):
         return []
     views=config.get('views') if type(config) is dict else None
@@ -105,14 +105,21 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
         if type(key) is not str or key not in paths:continue
         if key in found:return []
         found[key]=view
-    if anchor_path not in found:return []
+    if anchor_path not in found or not _zone_end_visible(found[anchor_path],actor):return []
     calls=set()
     for path,view in found.items():
+        if not _zone_end_visible(view,actor):continue
         stack=[view]; budget=10000
         while stack:
             node=stack.pop();budget-=1
             if budget<0:return []
             if type(node) is dict:
+                # Conditions need the original Home Assistant view to be evaluated.
+                # This static projection must not treat a conditional control as always visible.
+                if (node.get('type')=='conditional' or node.get('visibility') not in (None,[])
+                        or node.get('conditions') not in (None,[])
+                        or node is not view and not _zone_end_visible(node,actor)):
+                    continue
                 tap=node.get('tap_action')
                 if type(tap) is dict and tap.get('action')=='perform-action' and tap.get('perform_action')=='scene.turn_on':
                     # Preserve only a single literal target; ignore additional scene arguments.
@@ -124,7 +131,7 @@ def existing_scene_calls(config,dashboard_path,anchor_path):
                         if entity in {f"scene.{scope.replace('-','_')}_akzentlicht" for scope in (anchor_path,path)}:continue
                         calls.add((path,entity))
                         if len(calls)>64:return []
-                stack.extend(node.values())
+                stack.extend(node[field] for field in ('cards','sections','card','elements','chips') if field in node)
             elif type(node) is list:stack.extend(node)
     return sorted(calls)
 
