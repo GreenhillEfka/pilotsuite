@@ -193,6 +193,13 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await light.locator('.brain-light-badge').isVisible(),false);
     assert.equal(await light.evaluate(el=>getComputedStyle(el,':after').content.includes('💡')),true);
     await page.setViewportSize({width:320,height:780});
+    // The WebKit ResizeObserver updates the map after setViewportSize resolves.
+    // Wait for that real render; keep the exact 44px and viewport checks below.
+    await page.waitForFunction(()=>{
+      const svg=document.querySelector('.brain-drawing'),stage=svg?.closest('.brain-figure');
+      return window.innerWidth===320&&svg&&stage&&svg.viewBox.baseVal.width<=320&&
+        Math.abs(svg.viewBox.baseVal.width-stage.getBoundingClientRect().width)<1;
+    });
     const socket=scene.locator('[data-brain-key="switch.fixture_socket"]');
     for(const colorScheme of ['light','dark']){
       await page.emulateMedia({colorScheme});
