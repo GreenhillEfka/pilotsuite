@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.122] - 2026-12-20
+
+- **Habituszonen:** Anwesenheit und Messwerte auf einen Blick. Gesamtzone und Teilräume bleiben klar getrennt, Geräte sind gezielt auffindbar, und die Rückwege bleiben in PilotSuite. Nicht bestätigte Zustände werden ausdrücklich benannt.
+- **Geräte und Szenen:** Übergebene Aufträge und bestätigte Wirkung stehen getrennt. Unklare Szenenaufrufe werden nie automatisch wiederholt; eine geänderte Zuordnung lässt sich am selben Ort neu lesen. Alte Zonenbestätigungen und überholte Temperatur-Eingaben werden abgewiesen.
+- **Automationen:** Regeln, Auslöser, Ziele und Helfer durchsuchen. Gemeinsame Helfer vor dem Speichern mit ihren betroffenen Regeln prüfen, YAML-Entwürfe vor stillem Verlust schützen und direkt zwischen Regel und Brain wechseln.
+- **3D-Brain:** Stufenloser Zoom und erhaltene Kameraposition, blaue Sensorimpulse und grüne belegte Regelpfade. Aktive Timer verlinken auf die zugeordneten Regeln, auch auf späteren Seiten. Die Karte benennt ausgeblendete Elemente; Listen bleiben bei Ausfall der Karte bedienbar.
+- **Sensorverlauf:** Aus Zone oder Teilraum zum eindeutig zugeordneten Sensor springen. Zwischen 6 und 24 Stunden wechseln, Ortszeit und Messlücken sehen und den letzten gespeicherten Messpunkt vom Live-Wert unterscheiden.
+- **Sonos und SoundCloud:** Wiedergabe, gemeldete Quelle und bestätigte Gruppenmitglieder getrennt vom Steuerschalter anzeigen. Sonos kann auch bei ausgeschaltetem SoundCloud-Schalter spielen. An der Gruppierungsautomatik und am Join-Verhalten ändert dieses Release nichts.
+- **Bedienung:** Einheitliche Darstellung auf schmalen Displays, klarer Tastaturfokus beim Wechseln und zugängliche Zustandsmeldungen. Bei ausbleibender Antwort wird kein Auftrag automatisch wiederholt.
+- **Home Assistant:** Begleitkomponente 0.1.6, Bedienprotokoll unverändert 3.
+
 ## [0.1.0-alpha.121] - 2026-12-19
 
 - Die Home-Assistant-Anmeldung öffnet sich aus PilotSuite in einem separaten, gleichursprünglichen Anmeldefenster, damit Home Assistant die Rücksprungadresse korrekt liest.

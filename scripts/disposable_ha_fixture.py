@@ -93,20 +93,24 @@ async def main():
             config.update(recorder={'commit_interval':0}, history={})
         if browser_test:
             config['frontend']={}
+            config['timer']['native_brain_fixture']={'duration':'00:03:00'}
             def accent_button(script):
                 return {'type':'button','name':'Akzentlicht ein','tap_action':
                         {'action':'perform-action','perform_action':script}}
             def room_link(path):
                 return {'type':'button','tap_action':{'action':'navigate','navigation_path':'/habitus-zonen/'+path}}
+            def scene_button(entity):
+                return {'type':'button','tap_action':{'action':'perform-action','perform_action':'scene.turn_on',
+                         'target':{'entity_id':entity}}}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},accent_button('script.habitus_native_zone_00_akzentlicht_start'),room_link('native_zone_00-first'),room_link('native_zone_00-second')]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'sensor.native_zone_00_temperatur'},{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},accent_button('script.habitus_native_zone_00_akzentlicht_start'),room_link('native_zone_00-first'),room_link('native_zone_00-second')]},
                 {'path':'native_zone_00-first','title':'Fixture Subroom One','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00',
-                 'cards':[accent_button('script.habitus_native_zone_00_first_akzentlicht_start')]},
+                 'cards':[{'type':'tile','entity':'sensor.native_zone_00_partroom_temperature'},accent_button('script.habitus_native_zone_00_first_akzentlicht_start'),scene_button('scene.native_room_scene_fixture')]},
                 {'path':'native_zone_00-second','title':'Fixture Subroom Two','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00',
                  'cards':[accent_button('script.habitus_native_zone_00_second_akzentlicht_start')]},
-                {'path':'native_zone_01','cards':[{'type':'tile','entity':'switch.sound_cloud_fixture'}]},
+                {'path':'native_zone_01','cards':[{'type':'tile','entity':'switch.sound_cloud_fixture'},scene_button('scene.native_other_scene_fixture')]},
                 {'path':'fixture-config','title':'Fixture Settings','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00','cards':[
                     {'type':'shortcut','label':'Zone ein','tap_action':{
@@ -153,6 +157,7 @@ async def main():
                     {'variables':{'accent_result':{'pilotsuite_accent':'scene_requested'}}},
                     {'stop':'Fixture accepted','response_variable':'accent_result'}]}
             config['input_boolean']['fixture_accent_timeout']={'name':'Fixture Accent Timeout','initial':False}
+            config['input_boolean']['fixture_mood_preference']={'name':'Fixture Mood Preference','initial':False}
             config['input_boolean']['fixture_dashboard_toggle']={'name':'Fixture Dashboard Toggle','initial':False}
             config['automation'].append({'id':'pilot_fixture_toggle_rule','alias':'Fixture Toggle Rule',
                 'triggers':[{'trigger':'state','entity_id':'input_boolean.fixture_dashboard_toggle','to':'on'}],
@@ -165,11 +170,24 @@ async def main():
                                  'below':'input_number.fixture_dashboard_lux'}],
                     'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':f'dashboard-lux-{i}'}}]})
             config['scene']=[{'id':'pilot_native_scene_fixture','name':'Native Scene Fixture',
-                              'entities':{'light.native_light_0':'off'}}]
+                              'entities':{'light.native_light_0':'off'}},
+                             {'id':'pilot_room_scene_fixture','name':'Native Room Scene Fixture',
+                              'entities':{'light.native_light_0':'off'}},
+                             {'id':'pilot_other_scene_fixture','name':'Native Other Scene Fixture',
+                              'entities':{'light.native_light_1':'off'}}]
+            config['automation'].append({'id':'pilot_night_timer_fixture','alias':'ZZZ Pilot Night Timer Fixture',
+                'triggers':[{'trigger':'event','event_type':'pilot_not_triggered'}],
+                'actions':[{'action':'timer.start','target':{'entity_id':'timer.native_brain_fixture'}}]})
+            config['automation'].append({'id':'pilot_night_shared_timer_fixture','alias':'ZZZ Pilot Shared Timer Fixture',
+                'triggers':[{'trigger':'event','event_type':'pilot_not_triggered_shared'}],
+                'actions':[{'action':'timer.start','target':{'entity_id':'timer.native_brain_fixture'}}]})
             config['automation'].append({'id':'pilot_native_brain_fixture','alias':'Pilot Native Brain Fixture',
                 'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_probe','from':'off','to':'on'}],
                 'actions':[{'event':f'pilot_fixture_brain_step_{i}'} for i in range(9)]+[
                     {'action':'light.turn_off','target':{'entity_id':"{{ 'light.native_light_' ~ '0' }}"}}]})
+            config['automation'].append({'id':'pilot_native_older_trace','alias':'Fixture Older Brain Trace',
+                'triggers':[{'trigger':'state','entity_id':'binary_sensor.native_brain_older_probe','from':'off','to':'on'}],
+                'actions':[{'action':'light.turn_off','target':{'entity_id':'light.native_light_0'}}]})
             config['automation'].append({'id':'pilot_native_topology_fixture','alias':'Pilot Native Topology Fixture',
                 'triggers':[{'trigger':'time','at':'13:37:00'},{'trigger':'event','event_type':'pilot_topology_unfired'}],
                 'actions':[{'choose':[{'conditions':[{'condition':'state','entity_id':'binary_sensor.native_presence_0','state':'off'}],
@@ -319,6 +337,24 @@ async def main():
                 rule=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
                 zone=registry.async_get(anchor)
                 tag,=zone.labels-{'habitus_zone'}
+                for index in range(1,8):
+                    inventory_light=registry.async_get_or_create('light','protocol_test',f'pilot_inventory_light_{index}',
+                        suggested_object_id=f'native_inventory_light_{index}')
+                    registry.async_update_entity(inventory_light.entity_id,area_id=zone.area_id,labels={tag})
+                    hass.states.async_set(inventory_light.entity_id,'off',
+                        {'friendly_name':f'ZZ Fixture Leuchte {index}','supported_features':0})
+                from homeassistant.components.vacuum import VacuumEntityFeature
+                vacuum=registry.async_get_or_create('vacuum','protocol_test','pilot_native_vacuum',
+                    suggested_object_id='native_vacuum_fixture')
+                registry.async_update_entity(vacuum.entity_id,area_id=zone.area_id,labels={tag})
+                vacuum_attrs={'friendly_name':'Native Vacuum Fixture','supported_features':int(VacuumEntityFeature.RETURN_HOME)}
+                hass.states.async_set(vacuum.entity_id,'docked',vacuum_attrs)
+                vacuum_submissions=[]
+                async def inert_vacuum(call):
+                    assert dict(call.data)=={'entity_id':vacuum.entity_id}
+                    vacuum_submissions.append(call.service)
+                    hass.states.async_set(vacuum.entity_id,'returning',vacuum_attrs,context=call.context)
+                hass.services.async_register('vacuum','return_to_base',inert_vacuum)
                 from homeassistant.components.lovelace.const import LOVELACE_DATA
                 from custom_components.pilotsuite_single_action.habitus_views import dashboard_zone_actions
                 from homeassistant.components.lovelace.dashboard import LovelaceStorage
@@ -336,8 +372,41 @@ async def main():
                 assert media.entity_id==media_id
                 registry.async_update_entity(media_id,labels={media_tag})
                 hass.states.async_set(media_id,'off')
+                fixture_role=labels.async_create('Fixture').label_id
+                assert fixture_role=='fixture'
+                speaker=registry.async_get_or_create('media_player','sonos','pilot_fixture_speaker',
+                    suggested_object_id='native_sonos_fixture')
+                registry.async_update_entity(speaker.entity_id,labels={tag,media_tag,fixture_role})
+                hass.states.async_set(speaker.entity_id,'playing')
+                peer_speaker=registry.async_get_or_create('media_player','sonos','pilot_fixture_peer_speaker',
+                    suggested_object_id='native_sonos_peer')
+                hass.states.async_set(peer_speaker.entity_id,'idle',{'group_members':[peer_speaker.entity_id],'friendly_name':'Fixture Sonos Bad'})
+                thermostat=registry.async_get_or_create('climate','protocol_test','pilot_fixture_thermostat',
+                    suggested_object_id='native_thermostat_fixture')
+                registry.async_update_entity(thermostat.entity_id,area_id=zone.area_id,labels={tag})
+                thermostat_data={'friendly_name':'Fixture Thermostat','supported_features':1,
+                                 'temperature':20,'current_temperature':19,'min_temp':10,'max_temp':30,
+                                 'target_temp_step':0.5,'hvac_action':'idle'}
+                hass.states.async_set(thermostat.entity_id,'heat',thermostat_data)
+                temperature_calls=[]
+                async def inert_temperature(call):
+                    assert dict(call.data)=={'entity_id':thermostat.entity_id,'temperature':22.5},dict(call.data)
+                    temperature_calls.append(call.data['temperature'])
+                    hass.states.async_set(thermostat.entity_id,'heat',thermostat_data|{'temperature':22.5},context=call.context)
+                hass.services.async_register('climate','set_temperature',inert_temperature)
+                fixture_timer=registry.async_get('timer.native_brain_fixture')
+                assert fixture_timer is not None
+                registry.async_update_entity(fixture_timer.entity_id,labels={tag})
+                fixture_timer_rule=registry.async_get_entity_id('automation','automation','pilot_night_timer_fixture')
+                registry.async_update_entity(fixture_timer_rule,labels={tag})
+                fixture_shared_timer_rule=registry.async_get_entity_id('automation','automation','pilot_night_shared_timer_fixture')
+                registry.async_update_entity(fixture_shared_timer_rule,labels={tag})
+                assert hass.states.get(fixture_timer.entity_id).state=='idle'
+
+                media_calls=[]
                 async def inert_media(call):
                     assert dict(call.data)=={'entity_id':media_id}
+                    media_calls.append(call.service)
                     hass.states.async_set(media_id,'on' if call.service=='turn_on' else 'off',context=call.context)
                 for command in ('turn_on','turn_off'):
                     hass.services.async_remove('switch',command)
@@ -350,7 +419,11 @@ async def main():
                     registry.async_update_entity(owner,area_id=owner_zone.area_id,labels={owner_tag})
                 toggle=registry.async_get_entity_id('input_boolean','input_boolean','fixture_dashboard_toggle')
                 owner=registry.async_get_entity_id('automation','automation','pilot_fixture_toggle_rule')
-                registry.async_update_entity(toggle,area_id=zone.area_id)
+                dynamic=labels.async_create('PilotSuite Light Dynamic').label_id
+                mood=labels.async_create('PilotSuite Light Mood').label_id
+                mood_helper=registry.async_get_entity_id('input_boolean','input_boolean','fixture_mood_preference')
+                registry.async_update_entity(mood_helper,area_id=zone.area_id,labels={tag,grant_tag,mood})
+                registry.async_update_entity(toggle,area_id=zone.area_id,labels={tag,grant_tag,dynamic})
                 registry.async_update_entity(owner,area_id=zone.area_id,labels={tag})
                 helper=registry.async_get_entity_id('input_number','input_number','fixture_dashboard_lux')
                 assert helper=='input_number.fixture_dashboard_lux'
@@ -377,6 +450,16 @@ async def main():
                         suggested_object_id=f'brain_zone_bulk_{index}')
                     registry.async_update_entity(extra.entity_id,labels={tag})
                     hass.states.async_set(extra.entity_id,'1')
+                older_rule=registry.async_get_entity_id('automation','automation','pilot_native_older_trace')
+                registry.async_update_entity(older_rule,labels={tag})
+                older=registry.async_get_or_create('binary_sensor','protocol_test','native_brain_older_probe',
+                    suggested_object_id='native_brain_older_probe')
+                registry.async_update_entity(older.entity_id,labels={tag})
+                hass.states.async_set(older.entity_id,'off',{'friendly_name':'Earlier Input Sensor'})
+                await hass.async_block_till_done()
+                hass.states.async_set(older.entity_id,'on',{'friendly_name':'Earlier Input Sensor'})
+                await hass.async_block_till_done()
+                await asyncio.sleep(.02)
                 sensor=registry.async_get_or_create('binary_sensor','protocol_test','native_brain_probe',
                     suggested_object_id='native_brain_probe')
                 registry.async_update_entity(sensor.entity_id,labels={tag})
@@ -388,6 +471,21 @@ async def main():
                 thermometer=registry.async_get_or_create('sensor','protocol_test','native_brain_temperature',
                     suggested_object_id='native_brain_temperature')
                 registry.async_update_entity(thermometer.entity_id,area_id=zone.area_id,labels={tag})
+                zone_readings={}
+                for kind,name,display,value in (
+                    ('zone','native_zone_00_temperatur','Fixture zone temperature','20.5'),
+                    ('room','native_zone_00_partroom_temperature','Fixture subroom temperature','19.5'),
+                ):
+                    meter=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name)
+                    registry.async_update_entity(meter.entity_id,area_id=zone.area_id,labels={tag})
+                    attrs={'friendly_name':display,'device_class':'temperature','unit_of_measurement':'°C'}
+                    zone_readings[kind]=(meter.entity_id,attrs)
+                    hass.states.async_set(meter.entity_id,value,attrs)
+                for index in range(7):
+                    key=f'native_inventory_sensor_{index}'
+                    meter=registry.async_get_or_create('sensor','protocol_test',key,suggested_object_id=key)
+                    registry.async_update_entity(meter.entity_id,area_id=zone.area_id,labels={tag})
+                    hass.states.async_set(meter.entity_id,str(index),{'friendly_name':f'Übersicht Fixture {index}'})
                 for sample in ('17.25','unavailable','18.75'):
                     hass.states.async_set(thermometer.entity_id,sample,{'friendly_name':'Native Brain Temperature',
                         'device_class':'temperature','unit_of_measurement':'°C'})
@@ -405,11 +503,17 @@ async def main():
                 hass.services.async_register('light','turn_on',inert_light_on)
                 binding,_=current(hass,anchor,light)
                 decisions=hass.data[component]
-                await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,binding,'turn_on'))
+                for action in ('turn_on','turn_off'):
+                    await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,binding,action))
                 from custom_components.pilotsuite_single_action.scene_scope import native_scene
                 scene=registry.async_get_entity_id('scene','homeassistant','pilot_native_scene_fixture')
                 role=labels.async_create('PilotSuite Zone Scene').label_id
                 registry.async_update_entity(scene,area_id=zone.area_id,labels={tag,role,'pilotsuite_control'})
+                room_scene=registry.async_get_entity_id('scene','homeassistant','pilot_room_scene_fixture')
+                foreign_scene=registry.async_get_entity_id('scene','homeassistant','pilot_other_scene_fixture')
+                registry.async_update_entity(room_scene,area_id=zone.area_id)
+                foreign_anchor=registry.async_get(native[1]['anchor'])
+                registry.async_update_entity(foreign_scene,area_id=foreign_anchor.area_id)
                 await hass.async_block_till_done()
                 scene_bound,_,_=native_scene(hass,anchor,scene,user)
                 lux_bound,_=current(hass,anchor,native_lux['helper'])
@@ -439,6 +543,76 @@ async def main():
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if browser_test and data.get('operation')=='native_workspace_presence':
+                    allowed={'off':('off',{}),'unknown':('unavailable',{}),
+                             'restored':('on',{'restored':True}),'on':('on',{})}
+                    value,attributes=allowed[data['value']]
+                    hass.states.async_set(native[0]['anchor'],value,{'device_class':'occupancy',**attributes})
+                    await hass.async_block_till_done()
+                    reply({'native_workspace_presence':data['value']});continue
+                if browser_test and data.get('operation')=='native_workspace_reading':
+                    entity,base=zone_readings[data['scope']]
+                    raw,override={
+                        'valid':('21.4',{}),'unavailable':('unavailable',{}),
+                        'unit_mismatch':('71',{'unit_of_measurement':'°F'}),'assumed':('22.6',{'assumed_state':True}),
+                        'restored':('22.5',{'restored':True}),'room_new':('19.8',{}),
+                        'room_zero':('0',{}),'room_negative':('-0.125',{}),'room_invalid':('nonnumeric',{}),
+                    }[data['value']]
+                    hass.states.async_set(entity,raw,{**base,**override})
+                    await hass.async_block_till_done()
+                    reply({'native_workspace_reading':data['value']});continue
+                if browser_test and data.get('operation')=='native_editor_rule_observation':
+                    value=data['value']
+                    assert value in ('on','off','unavailable','restored')
+                    entity=registry.async_get_entity_id('automation','automation','pilot_fixture_yaml_rule')
+                    previous=hass.states.get(entity)
+                    attrs={**previous.attributes}
+                    attrs.pop('restored',None)
+                    if value=='restored':attrs['restored']=True
+                    hass.states.async_set(entity,'on' if value=='restored' else value,attrs)
+                    await hass.async_block_till_done()
+                    reply({'native_editor_rule_observation':value});continue
+                if browser_test and data.get('operation')=='native_brain_rule_binding':
+                    assert data['value'] in ('removed','restored')
+                    rule_id=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
+                    zone_tag,=registry.async_get(native[0]['anchor']).labels-{'habitus_zone'}
+                    rule_labels=set(registry.async_get(rule_id).labels)
+                    if data['value']=='removed':
+                        assert zone_tag in rule_labels
+                        rule_labels.remove(zone_tag)
+                    else:
+                        assert zone_tag not in rule_labels
+                        rule_labels.add(zone_tag)
+                    registry.async_update_entity(rule_id,labels=rule_labels)
+                    await hass.async_block_till_done()
+                    reply({'native_brain_rule_binding':data['value']});continue
+                if browser_test and data.get('operation')=='native_brain_test_timer':
+                    entity=fixture_timer.entity_id
+                    value=data['value']
+                    if value=='active_without_time':
+                        hass.states.async_set(entity,'active')
+                    elif value=='active_invalid_time':
+                        hass.states.async_set(entity,'active',{'finishes_at':'defective'})
+                    else:
+                        command={'active':'start','extended':'start','paused':'pause','idle':'cancel'}[value]
+                        params={'entity_id':entity}
+                        if value=='extended':
+                            params['duration']='00:05:00'
+                        await hass.services.async_call('timer',command,params,blocking=True)
+                    await hass.async_block_till_done()
+                    state=hass.states.get(entity)
+                    reply({'native_brain_test_timer':state.state,'finishes_at':state.attributes.get('finishes_at')});continue
+                if browser_test and data.get('operation')=='native_brain_sensor_observation':
+                    value,extra={
+                        'unavailable':('unavailable',{}),
+                        'unit_mismatch':('66',{'unit_of_measurement':'°F'}),
+                        'restored':('24',{'restored':True}),
+                        'valid':('19.75',{}),'next':('19.9',{}),
+                    }[data['value']]
+                    hass.states.async_set(thermometer.entity_id,value,{'friendly_name':'Native Brain Temperature',
+                        'device_class':'temperature','unit_of_measurement':'°C',**extra})
+                    await hass.async_block_till_done()
+                    reply({'native_brain_sensor_observation':data['value']});continue
                 if browser_test and data=={'operation':'native_brain_sensor_only'}:
                     hass.states.async_set(thermometer.entity_id,'19.75',{'friendly_name':'Native Brain Temperature',
                         'device_class':'temperature','unit_of_measurement':'°C'})
@@ -450,10 +624,32 @@ async def main():
                     hass.states.async_set(sensor.entity_id,'on',{'friendly_name':'Native Brain Probe'})
                     await hass.async_block_till_done()
                     reply({'native_brain_trigger':True});continue
+                if browser_test and data.get('operation')=='native_mood_observation':
+                    value,extra={
+                        'on':('on',{}),'unknown':('unavailable',{}),
+                        'restored':('on',{'restored':True}),'assumed':('off',{'assumed_state':True}),'off':('off',{}),
+                    }[data['value']]
+                    hass.states.async_set(mood_helper,value,{'friendly_name':'Fixture Mood Preference',**extra})
+                    await hass.async_block_till_done()
+                    reply({'native_mood_observation':data['value']});continue
                 if browser_test and data=={'operation':'dashboard_toggle_audit'}:
                     await hass.async_block_till_done()
                     reply({'toggle_audit':True,'value':hass.states.get('input_boolean.fixture_dashboard_toggle').state,
                            'runs':events.count('dashboard-toggle')});continue
+                if browser_test and data.get('operation')=='dashboard_threshold_peer':
+                    value=data['value']
+                    assert value in ('removed','restored')
+                    owner=registry.async_get_entity_id('automation','automation','pilot_shared_lux_rule_1')
+                    anchor=registry.async_get(native[1]['anchor'])
+                    tag,=anchor.labels-{'habitus_zone'}
+                    tags=set(registry.async_get(owner).labels)
+                    if value=='removed':tags.remove(tag)
+                    else:tags.add(tag)
+                    registry.async_update_entity(owner,labels=tags)
+                    await hass.async_block_till_done()
+                    reply({'dashboard_threshold_peer':value,
+                           'threshold':hass.states.get('input_number.fixture_dashboard_lux').state})
+                    continue
                 if browser_test and data=={'operation':'dashboard_threshold_audit'}:
                     await hass.async_block_till_done()
                     before=[event for event in events if event.startswith('dashboard-lux-')]
@@ -465,6 +661,61 @@ async def main():
                 if browser_test and data=={'operation':'native_zone_button_audit'}:
                     await hass.async_block_till_done()
                     reply({'buttons':zone_button_calls});continue
+                if browser_test and data.get('operation')=='native_thermostat_observation':
+                    value=data['value']
+                    attrs={
+                        'running':{'current_temperature':19.5,'hvac_action':'heating'},
+                        'changed':{'current_temperature':19.5,'hvac_action':'idle','temperature':21},
+                        'reset':{},
+                    }.get(value)
+                    if attrs is not None:
+                        hass.states.async_set(thermostat.entity_id,'heat',thermostat_data|attrs)
+                    await hass.async_block_till_done()
+                    reply({'native_thermostat_observation':value,'calls':temperature_calls});continue
+                if browser_test and data.get('operation')=='native_media_group':
+                    a,b=speaker.entity_id,peer_speaker.entity_id
+                    a_list,b_list={
+                        'solo':([a],[b]),'partial':([a,b],[b]),'linked':([a,b],[a,b]),
+                        'conflict':([a,b],[b,a]),'unknown':([],[b]),
+                    }[data['value']]
+                    for entity,group in ((a,a_list),(b,b_list)):
+                        snapshot=hass.states.get(entity)
+                        friendly='Fixture Sonos Büro' if entity==a else 'Fixture Sonos Bad'
+                        attrs=dict(snapshot.attributes,group_members=group,friendly_name=friendly)
+                        hass.states.async_set(entity,snapshot.state,attrs)
+                    await hass.async_block_till_done()
+                    reply({'native_media_group':data['value'],'calls':len(media_calls)});continue
+                if browser_test and data.get('operation')=='native_media_observation':
+                    value,attributes={
+                        'playing':('playing',{'source':'Test-Radio','media_title':'Isolierter Titel','media_artist':'Fixture',
+                            'media_content_id':'https://example.invalid/never-read','friendly_name':'Fixture Sonos Büro'}),
+                        'paused':('paused',{'media_title':'Alter Titel','source':'Falsche Restquelle','friendly_name':'Fixture Sonos Büro'}),
+                        'assumed':('playing',{'media_title':'Nicht bestätigt','source':'Test-Radio','assumed_state':True,
+                            'friendly_name':'Unbestätigter Lautsprecher'}),
+                        'unavailable':('unavailable',{'friendly_name':'Alter Lautsprechername'}),
+                        'no_source':('playing',{'source':'x-sonosapi-stream:private','media_title':'<b>Nur Text</b>',
+                            'friendly_name':speaker.entity_id}),
+                    }[data['value']]
+                    hass.states.async_set(speaker.entity_id,value,attributes)
+                    await hass.async_block_till_done()
+                    reply({'native_media_observation':data['value'],'calls':len(media_calls)});continue
+                if browser_test and data.get('operation')=='native_light_observation':
+                    entity=native[0]['light']
+                    value=data['value']
+                    if value=='removed':
+                        hass.states.async_remove(entity)
+                    else:
+                        state,attributes={
+                            'restored':('on',{'restored':True}),
+                            'assumed':('on',{'assumed_state':True}),
+                            'unavailable':('unavailable',{}),
+                            'off':('off',{}),
+                        }[value]
+                        hass.states.async_set(entity,state,{'supported_features':0,**attributes})
+                    await hass.async_block_till_done()
+                    reply({'native_light_observation':value,'calls':len(native_light_calls)});continue
+                if browser_test and data=={'operation':'native_vacuum_audit'}:
+                    reply({'native_vacuum_submissions':vacuum_submissions,'state':hass.states.get(vacuum.entity_id).state});continue
                 if browser_test and data=={'operation':'native_light_audit'}:
                     await hass.async_block_till_done()
                     dummy=hass.states.get(native[0]['light'])

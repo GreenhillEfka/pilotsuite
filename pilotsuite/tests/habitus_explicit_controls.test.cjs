@@ -15,7 +15,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     setAttribute(){}
     addEventListener(name,fn){this[name]=fn}
     querySelector(tag){return this.querySelectorAll(tag)[0]}
-    querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}
+    querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):tag==='[data-ps-presence-anchor]'?Object.hasOwn(e.dataset,'psPresenceAnchor'):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}
   }
   const document={createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
@@ -28,7 +28,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
   const calls=[];
   const proofs=new Map(),reports=new Map();
   const dashboard=new implementation();
-  dashboard.ha={user:{id:'test'},connection:{connected:true,addEventListener(){},removeEventListener(){}},
+  dashboard.ha={user:{id:'test'},states:Object.fromEntries(targets.flatMap(({anchor,entity,state})=>[[anchor,{state}],[entity,{state}]])),connection:{connected:true,addEventListener(){},removeEventListener(){}},
     async callWS(request){
       calls.push(request);
       const row=targets.find(z=>z.anchor===request.anchor);
@@ -45,7 +45,9 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
       if(request.type.endsWith('/confirm')){
         const preview=proofs.get(request.proof);assert(preview);proofs.delete(request.proof);
         const context='observed-'+request.proof;
-        reports.set(preview.entity,{context,value:preview.action==='turn_on'?'on':'off'});
+        const state=preview.action==='turn_on'?'on':'off';
+        reports.set(preview.entity,{context,value:state});
+        dashboard.ha.states[preview.entity]={state,last_updated:context};
         return {context,status:'submitted'};
       }
       assert.fail('Unexpected (or mutating) call: '+request.type);
@@ -53,7 +55,10 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
   const byText=(root,txt)=>root.children.find(x=>x.textContent===txt);
   for(const row of targets){
     await dashboard.showWorkspace();
-    byText(dashboard.shadowRoot,row.name+' · '+(row.state==='on'?'anwesend':'nicht anwesend')).onclick();
+    const card=dashboard.shadowRoot.querySelector('.ps-zone-list').querySelectorAll('button')
+      .find(node=>node.querySelector('strong')?.textContent===row.name);
+    assert.equal(card.querySelector('.ps-zone-presence').textContent,row.state==='on'?'Anwesend':'Nicht anwesend');
+    card.onclick();
     await pending();
     const section=dashboard.shadowRoot.querySelectorAll('section').find(node=>node.querySelector('h2')?.textContent==='Licht');
     const device=section?.querySelector('.device-grid')?.children.find(e=>e instanceof implementation);
@@ -70,7 +75,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
       assert.equal(inspect.entity,row.entity);
       assert(!byText(device.shadowRoot,'Jetzt bestätigen'));
     }
-    byText(dashboard.shadowRoot,'Alle Zonen').onclick();
+    byText(dashboard.shadowRoot.querySelector('.ps-location-back'),'Alle Zonen').onclick();
     await pending();
   }
   assert.equal(calls.filter(r=>r.type.endsWith('/preview')).length,26);

@@ -27,7 +27,7 @@ async function exercise(directory, phase) {
     ]);
     clearTimeout(timeout);
     const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
-    browser = await (isWebKit?webkit:chromium).launch(!isWebKit&&process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
+    browser = await (isWebKit?webkit:chromium).launch({executablePath:isWebKit?process.env.PILOTSUITE_WEBKIT_PATH:process.env.PILOTSUITE_CHROMIUM});
     const viewports = [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
     const bases = ['attention','status-list','control-read-only','routine-review'].includes(phase) || process.argv.includes('--zone-doc') ? [workspace,root] : [workspace];
     const ruleCounts=async()=>{

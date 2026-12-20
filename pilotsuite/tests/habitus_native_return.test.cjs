@@ -38,3 +38,24 @@ test('native renderer is the canonical Brain renderer plus an ESM export',()=>{
   const native=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/shared_brain_scene.js'),'utf8');
   assert.equal(native,app+'\nexport {BrainScene};\n');
 });
+
+test('native transitions communicate one workspace change, never from an inline device panel',()=>{
+  let panel;
+  class N {
+    attachShadow(){this.shadowRoot={addEventListener(){}};}
+    dispatchEvent(event){this.events.push(event);}
+  }
+  class LocalEvent { constructor(type,{detail}){this.type=type;this.detail=detail;} }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
+    HTMLElement:N,CustomEvent:LocalEvent,customElements:{get(){},define(_,element){panel=element}}
+  });
+  const a=new panel();a.isConnected=true;a.events=[];
+  a.setNativeWorkspaceView('zones');a.setNativeWorkspaceView('brain');a.setNativeWorkspaceView('brain');
+  a.setNativeWorkspaceView('rules');a.setNativeWorkspaceView('zones');
+  assert.deepEqual(a.events.map(e=>e.detail),['brain','rules','zones']);
+  assert.ok(a.events.every(e=>e.type==='ps-native-workspace-view'));
+  a.embedded={anchor:'test',entity:'light.test'};
+  a.setNativeWorkspaceView('brain');
+  a.embedded=null;a.isConnected=false;a.setNativeWorkspaceView('zones');
+  assert.equal(a.events.length,3);
+});

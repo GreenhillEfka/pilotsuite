@@ -24,7 +24,7 @@
  // Native Home Assistant authorization for stock Supervisor Ingress only.
  // Never reuse frontend token storage or expose credentials to the app backend.
  const ingressNative=canonical&&/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(location.pathname);
- const nativeRoutes={ 'native-zones':'zones','native-rules':'rules','native-brain':'brain' };
+ const nativeRoutes={ 'native-zones':'zones','native-rules':'rules','native-brain':'brain','native-settings':'settings' };
  const nativeAuthKey='pilotsuite.ingress.oauth.v1';
  let nativePanel,nativeConnecting,nativeAuthError,nativeFacade,nativeHost;
  let connectionStatusNode, connectionHintNode, connectionSection;
@@ -42,13 +42,23 @@
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
  }
  const popupStatePrefix='pilot-'; // Only the authorization code crosses the same-origin window boundary.
- let nativeAuthWindow=null;
+ let nativeAuthWindow=null,nativeAuthInFlight=false;
+ const nativeBootstrapTypes=new Set(['auth/current_user','subscribe_events','get_config','get_states']);
+ const nativeBootstrapTimeout=12000,nativeRequestTimeout=45000;
  async function exchangeNativeAuth(code,verifier){
-  const reply=await fetch('/auth/token',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-   body:new URLSearchParams({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier})});
-  if(!reply.ok)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
-  const token=await reply.json();
-  if(typeof token.access_token!=='string'||!Number.isFinite(token.expires_in)||token.expires_in<=0)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),nativeBootstrapTimeout);
+  let token;
+  try{
+   const reply=await fetch('/auth/token',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
+    signal:controller.signal,body:new URLSearchParams({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier})});
+   if(!reply.ok)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
+   token=await reply.json();
+  }catch(error){
+   if(controller.signal.aborted)throw Error('Home Assistant hat die Anmeldung nicht rechtzeitig bestätigt. Bitte neu verbinden.');
+   throw error;
+  }finally{clearTimeout(timer);}
+  if(typeof token?.access_token!=='string'||!Number.isFinite(token.expires_in)||token.expires_in<=0)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
   return await nativeSocket(token.access_token);
  }
  function popupAuthorization(popup,state,authorize){
@@ -73,13 +83,13 @@
  }
  async function startNativeAuth(){
   if(!ingressNative||!crypto.subtle)throw Error('Für die sichere Home-Assistant-Anmeldung ist HTTPS erforderlich.');
-  if(nativeAuthWindow&&!nativeAuthWindow.closed){nativeAuthWindow.focus();return;}
+  if(nativeAuthInFlight){if(nativeAuthWindow&&!nativeAuthWindow.closed)nativeAuthWindow.focus();return;}
   const embedded=window.top!==window;
   // Home Assistant's authorize screen needs the query string of a top-level window.
   // Reserve a fresh window in the click event, before the asynchronous SHA-256 step.
   const popup=embedded?window.open('about:blank','_blank','popup'):null;
   if(embedded&&!popup)throw Error('Bitte erlaube das Anmeldefenster für Home Assistant und versuche es erneut.');
-  if(popup)nativeAuthWindow=popup;
+  nativeAuthInFlight=true;if(popup)nativeAuthWindow=popup;
   try{
    const state=(popup?popupStatePrefix:'')+randomUrl(24),verifier=randomUrl(32);
    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
@@ -94,7 +104,7 @@
    const code=await popupAuthorization(popup,state,url);
    nativeFacade=await exchangeNativeAuth(code,verifier);nativeAuthError=null;updateConnectionSettings();
    if(Object.hasOwn(nativeRoutes,view))await openNativeView(view);
-  }finally{if(popup){nativeAuthWindow=null;if(!popup.closed)popup.close();}}
+  }finally{nativeAuthInFlight=false;if(popup){nativeAuthWindow=null;if(!popup.closed)popup.close();}}
  }
  async function resumeNativeAuth(){
   if(!ingressNative)return null;
@@ -124,7 +134,7 @@
   const authDeadline=setTimeout(()=>{authFailed(Error('Home-Assistant-Verbindung nicht bestätigt.'));socket.close();},8000);
   socket.onclose=()=>{
    clearTimeout(authDeadline);access=null;conn.connected=false;authFailed(Error('Home-Assistant-Verbindung getrennt.'));
-   for(const slot of pending.values())slot.reject(Error('Verbindung getrennt. Kein Neuversuch.'));
+   for(const slot of pending.values()){clearTimeout(slot.timer);slot.reject(Error('Verbindung getrennt. Kein Neuversuch.'));}
    pending.clear();conn.dispatchEvent(new Event('disconnected'));
    if(facade){nativeFacade=null;nativePanel=null;nativeConnecting=null;updateConnectionSettings();nativeAuthError='Home-Assistant-Verbindung getrennt. Bitte neu verbinden.';if(Object.hasOwn(nativeRoutes,view))openNativeView(view);}
   };
@@ -133,7 +143,7 @@
    if(m.type==='auth_required'&&access){socket.send(JSON.stringify({type:'auth',access_token:access}));access=null;return;}
    if(m.type==='auth_invalid'){socket.close();return;}
    if(m.type==='auth_ok'){clearTimeout(authDeadline);conn.connected=true;authReady();return;}
-   if(m.type==='result'&&pending.has(m.id)){const slot=pending.get(m.id);pending.delete(m.id);if(m.success)slot.resolve(m.result);else slot.reject(Object.assign(Error(m.error?.message||'Home Assistant hat den Auftrag abgelehnt.'),{code:m.error?.code}));return;}
+   if(m.type==='result'&&pending.has(m.id)){const slot=pending.get(m.id);pending.delete(m.id);clearTimeout(slot.timer);if(m.success)slot.resolve(m.result);else slot.reject(Object.assign(Error(m.error?.message||'Home Assistant hat den Auftrag abgelehnt.'),{code:m.error?.code}));return;}
    if(m.type==='event'&&m.id===subscribeId&&m.event?.data?.entity_id){
     const row=m.event.data;if(!facade){if(buffer.length<4000)buffer.push(row);return;}
     facade.states={...facade.states};if(row.new_state)facade.states[row.entity_id]=row.new_state;else delete facade.states[row.entity_id];
@@ -143,7 +153,15 @@
   function call(message){
    if(!conn.connected)return Promise.reject(Error('Keine bestätigte Home-Assistant-Verbindung.'));
    const id=++serial;if(message.type==='subscribe_events')subscribeId=id;
-   return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});socket.send(JSON.stringify({...message,id}));});
+   return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{
+     pending.delete(id);
+     reject(Object.assign(Error('Keine rechtzeitige Antwort von Home Assistant. Kein automatischer Neuversuch.'),{code:'timeout'}));
+    },nativeBootstrapTypes.has(message.type)?nativeBootstrapTimeout:nativeRequestTimeout);
+    pending.set(id,{resolve,reject,timer});
+    try{socket.send(JSON.stringify({...message,id}));}
+    catch(error){clearTimeout(timer);pending.delete(id);reject(error);}
+   });
   }
   try{
    await complete;
@@ -156,26 +174,61 @@
    return facade;
   }catch(error){socket.close();throw error;}
  }
- async function openNativeView(next){
+ const zoneHistory=(next,location=nativePanel?.workspaceLocation?.())=>
+  next==='native-zones'&&location?{psNativeZone:location}:null;
+ const nativeLocation=next=>next==='native-zones'?history.state?.psNativeZone??null:
+  next==='native-brain'?history.state?.psNativeSensor??null:null;
+ async function openNativeView(next,locationHint=nativeLocation(next)){
   const active=()=>view===next&&!nativeHost.hidden;
-  if(nativePanel&&nativeFacade){nativePanel.openView(nativeRoutes[next]);return;}
+  if(nativePanel&&nativeFacade){nativePanel.openView(nativeRoutes[next],locationHint);return;}
   nativeHost.replaceChildren();
   if(!nativeConnecting&&!nativeFacade){
    nativeHost.append(E('p',nativeAuthError||'Home Assistant einmal für diese Sitzung verbinden.'));
    nativeHost.append(B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);})));
    return;
   }
-  nativeHost.append(E('p','Home-Assistant-Verbindung wird geprüft …'));
+  const loading=E('p',nativeFacade?'PilotSuite-Ansicht wird geladen …':'Home-Assistant-Verbindung wird geprüft …');
+  loading.setAttribute('role','status');nativeHost.append(loading);
+  let facade;
   try{
-   const facade=nativeFacade||await nativeConnecting;if(!active())return;
-   if(!facade){nativeConnecting=null;openNativeView(next);return;}
+   facade=nativeFacade||await nativeConnecting;if(!active())return;
+   if(!facade?.connection?.connected){if(nativeFacade===facade)nativeFacade=null;nativeConnecting=null;updateConnectionSettings();openNativeView(next);return;}
    nativeFacade=facade;nativeConnecting=null;updateConnectionSettings();
-   await import('/pilotsuite-single-action/zone-v27.js');if(!active())return;
+  }catch(error){
+   if(!active())return;
+   nativeConnecting=null;nativeAuthError=error.message;openNativeView(next);return;
+  }
+  loading.textContent='PilotSuite-Ansicht wird geladen …';
+  try{
+   await import('/pilotsuite-single-action/zone-v27.js');if(!active()||nativeFacade!==facade)return;
    nativePanel=document.createElement('ps-zone-action');
+   nativePanel.dataset.pilotAppShell='true';
    const style=new CSSStyleSheet();style.replaceSync('.shell-nav,.shell-toggle,.shell-close{display:none!important}.shell-body{grid-template-columns:1fr!important}');
    nativePanel.shadowRoot.adoptedStyleSheets=[...nativePanel.shadowRoot.adoptedStyleSheets,style];
-   nativeHost.replaceChildren(nativePanel);nativePanel.hass=facade;nativePanel.openView(nativeRoutes[next]);
-  }catch(error){if(!active())return;nativeConnecting=null;nativeFacade=null;nativePanel=null;nativeAuthError=error.message;openNativeView(next);}
+   nativePanel.addEventListener('ps-native-workspace-view',event=>{
+    if(event.currentTarget!==nativePanel||nativeHost.hidden)return;
+    const target='native-'+event.detail;
+    if(target===view||!Object.hasOwn(nativeRoutes,target))return;
+    markNativeRoute(target);
+    if(location.hash!=='#ps-'+target){
+     const sensor=target==='native-brain'?nativePanel.brainHistoryRequest:null;
+     history.pushState(sensor?{psNativeSensor:sensor}:zoneHistory(target),'','#ps-'+target);
+    }
+    if(target==='native-brain')title.focus();
+   });
+   nativePanel.addEventListener('ps-native-workspace-location',event=>{
+    if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-zones')return;
+    history.replaceState(zoneHistory(view,event.detail.before),'',location.href);
+    history.pushState(zoneHistory(view,event.detail.after),'',location.href);
+   });
+   nativeHost.replaceChildren(nativePanel);nativePanel.hass=facade;nativePanel.openView(nativeRoutes[next],locationHint);
+  }catch{
+   if(!active()||nativeFacade!==facade)return;
+   nativePanel=null;
+   const notice=E('p','Home Assistant ist verbunden. Die PilotSuite-Ansicht konnte nicht geladen werden.');
+   notice.setAttribute('role','status');
+   nativeHost.replaceChildren(notice,B('PilotSuite neu laden',()=>location.reload()));
+  }
  }
 
  const topbar=document.querySelector('.topbar');
@@ -1710,17 +1763,32 @@
   const doc={format:'pilotsuite-zone-documentation',zone:zone(),structure:structureData.profile,identities:structureData.member_identities,verification:currentVerification(),plans:structureData.plans||[],exported_at:new Date().toISOString()};
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
- function navigate(next,{focus=false,hash=true,openZone}={}){
+ function markNativeRoute(next){
+  view=next;title.textContent=next==='native-rules'?'Automationen & Szenen':next==='native-brain'?'3D-Brain':next==='native-settings'?'Zoneneinstellungen':'Habituszonen';
+  subtitle.textContent={
+   'native-rules':'Vorhandene Regeln, Helfer und Szenen pro Zone.',
+   'native-brain':'Zonen erkunden und bestätigte Regelwege nachvollziehen.',
+   'native-settings':'Vorhandene Einstellungen pro Zone prüfen und ändern.',
+   'native-zones':'Geräte, Messwerte und Aktionen deiner Habituszonen.',
+  }[next];
+  for(const a of sidebar.querySelectorAll('a')){
+   if(a.hash==='#ps-'+next)a.setAttribute('aria-current','page');
+   else if(next==='native-settings'&&a.hash==='#ps-native-zones')a.setAttribute('aria-current','location');
+   else a.removeAttribute('aria-current');
+  }
+ }
+ function navigate(next,{focus=false,hash=true,openZone,restoreNative=false}={}){
   if(ingressNative&&Object.hasOwn(nativeRoutes,next)){
    if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-   view=next;title.textContent=next==='native-rules'?'Automationen & Szenen':next==='native-brain'?'3D-Brain':'Habituszonen';
+   markNativeRoute(next);
    context.hidden=cockpit.hidden=setup.hidden=docs.hidden=true;nativeHost.hidden=false;if(connectionSection)connectionSection.hidden=true;
-   for(const a of sidebar.querySelectorAll('a')){if(a.hash==='#ps-'+next)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
-   if(hash)history.replaceState(null,'','#ps-'+next);if(focus)title.focus();void openNativeView(next);return true;
+   const restore=restoreNative?nativeLocation(next):null;
+   if(hash)history.replaceState(next==='native-brain'&&restore?{psNativeSensor:restore}:zoneHistory(next,restore),'','#ps-'+next);
+   if(focus)title.focus();void openNativeView(next,restore);return true;
   }
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
   if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-  nativeHost.hidden=true;context.hidden=false;if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
+  nativeHost.hidden=true;context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
   for(const a of sidebar.querySelectorAll('a')){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
@@ -1746,7 +1814,7 @@
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
    if(navigate(next,{focus:true,hash:false})){
-    history.pushState(null,'','#ps-'+next);
+    history.pushState(zoneHistory(next),'','#ps-'+next);
     if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
     if(opensDocumentation&&!operatorPreview)readBrief();
    }
@@ -1754,7 +1822,13 @@
   }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
  },true);
- window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(null,'','#ps-'+next);});
+ window.addEventListener('popstate',event=>{
+  if(ingressNative&&view==='native-zones'&&location.hash==='#ps-native-zones'&&event.state?.psNativeZone)
+   void openNativeView(view,event.state.psNativeZone);
+  else if(ingressNative&&view==='native-brain'&&location.hash==='#ps-native-brain')
+   void openNativeView(view,event.state?.psNativeSensor??null);
+ });
+ window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false,restoreNative:true}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(zoneHistory(next),'','#ps-'+next);});
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
@@ -1771,7 +1845,7 @@
  if(ingressNative&&(new URLSearchParams(location.search).has('code')||new URLSearchParams(location.search).has('error'))){
   nativeConnecting=resumeNativeAuth().catch(error=>{nativeAuthError=error.message;return null;});
  }
- navigate(route(location.hash||'#ps-'+(ingressNative?'native-zones':operatorPreview?'cockpit':prefs.view)),{focus:returningFromBrain});
+ navigate(route(location.hash||'#ps-'+(ingressNative?'native-zones':operatorPreview?'cockpit':prefs.view)),{focus:returningFromBrain,restoreNative:true});
  if(returningFromBrain)requestAnimationFrame(()=>{if(document.activeElement===document.body)title.focus({preventScroll:true});});
 
 })();
