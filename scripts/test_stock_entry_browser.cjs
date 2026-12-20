@@ -359,6 +359,14 @@ async function exercise(directory, phase) {
         } else {
           if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
           assert.equal(await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen',exact:true}).count(),0);
+          const navLinks=page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('link');
+          const rows=await navLinks.evaluateAll(links=>links.map(link=>{
+            const style=getComputedStyle(link), box=link.getBoundingClientRect();
+            return {direction:style.flexDirection,height:box.height,align:style.alignItems};
+          }));
+          assert.ok(rows.length>=4,'all main destinations are visible');
+          assert.ok(rows.every(row=>row.direction==='row'&&row.height>=44&&row.align==='center'),
+            'the navigation drawer keeps labels centered vertically in touch-sized rows');
           if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);

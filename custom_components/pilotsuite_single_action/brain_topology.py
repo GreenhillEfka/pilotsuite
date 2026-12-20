@@ -39,6 +39,78 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
     if type(triggers) not in (list,tuple) or len(triggers)>64 or type(actions) not in (list,tuple):
         return None
     sources=set();targets=set();steps={};timers=set();unresolved=False
+    conditions=[]; condition_budget=64; incomplete_conditions=False
+    def add_conditions(rows,path):
+        nonlocal condition_budget,incomplete_conditions
+        # The map is a bounded projection, not a YAML viewer or evaluator.
+        def one(row,depth):
+            nonlocal condition_budget,incomplete_conditions
+            condition_budget-=1
+            if condition_budget<0 or depth>6 or type(row) is not dict:
+                incomplete_conditions=True
+                return None
+            if row.get('enabled') is False:return {'kind':'disabled'}
+            kind=row.get('condition')
+            if type(kind) is not str:return None
+            if kind in ('and','or','not'):
+                children=row.get('conditions')
+                if type(children) not in (list,tuple) or len(children)>32:
+                    incomplete_conditions=True
+                    return {'kind':kind,'children':[]}
+                converted=[one(child,depth+1) for child in children if condition_budget>0]
+                if len(converted)!=len(children) or any(child is None for child in converted):
+                    incomplete_conditions=True
+                return {'kind':kind,'children':[child for child in converted if child is not None]}
+            if kind in ('state','numeric_state'):
+                ids=literal_ids(row.get('entity_id'),SENSOR)
+                if not ids:
+                    incomplete_conditions=True
+                    return {'kind':kind}
+                allowed=[entity for entity in ids if readable(entity)]
+                if len(allowed)!=len(ids):
+                    incomplete_conditions=True
+                    # Omit the entire compound comparison if any subject is private.
+                    return {'kind':kind}
+                result={'kind':kind,'entities':allowed}
+                if 'attribute' in row or 'value_template' in row:
+                    incomplete_conditions=True
+                    return result
+                value=row.get('state')
+                if kind=='state':
+                    if type(value) is str and value in ('on','off','home','not_home','active','idle','paused'):
+                        result['state']=value
+                    else:
+                        incomplete_conditions=True
+                if 'for' in row or 'match' in row:
+                    incomplete_conditions=True
+                if kind=='numeric_state':
+                    for key in ('above','below'):
+                        value=row.get(key)
+                        if type(value) in (float,int) and -1e12<=value<=1e12:result[key]=value
+                        elif type(value) is str and SENSOR.fullmatch(value) and readable(value):result[key]=value
+                        elif key in row:incomplete_conditions=True
+                return result
+            if kind in ('time','sun','zone','device','template','trigger'):
+                incomplete_conditions=True
+                return {'kind':kind}
+            incomplete_conditions=True
+            return {'kind':'other'}
+        if type(rows) is not list and type(rows) is not tuple:rows=[rows]
+        if len(rows)>32 or len(conditions)>=16:
+            incomplete_conditions=True
+            return
+        converted=[]
+        for row in rows:
+            if condition_budget<=0:
+                incomplete_conditions=True
+                break
+            value=one(row,0)
+            if value is not None:converted.append(value)
+            else:incomplete_conditions=True
+        if converted:conditions.append({'scope':path,'items':converted})
+    if 'conditions' in config or 'condition' in config:
+        add_conditions(config.get('conditions',config.get('condition')),'global')
+
     for row in triggers:
         if type(row) is not dict:return None
         kind=row.get('trigger',row.get('platform'))
@@ -62,6 +134,8 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
         if type(row) is not dict:
             unresolved=True
             continue
+        if 'condition' in row:add_conditions(row,path)
+        if 'if' in row:add_conditions(row['if'],path+'/if')
         service=row.get('action',row.get('service'))
         if service is not None:
             step=set()
@@ -91,12 +165,20 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
             branches=row[key] if key=='choose' else [row[key]]
             if type(branches) not in (list,tuple) or len(branches)>64:return None
             if any(type(branch) is not dict for branch in branches):return None
+            for index,branch in enumerate(branches):
+                if key=='choose' and 'conditions' in branch:
+                    add_conditions(branch['conditions'],f'{path}/choose/{index}')
+                if key=='repeat':
+                    for guard in ('while','until'):
+                        if guard in branch:add_conditions(branch[guard],f'{path}/repeat/{guard}')
             stack.extend(({'sequence':branch.get('sequence',[])},depth+1,
                           f'{path}/{key}/{index}' if key=='choose' else f'{path}/{key}')
                          for index,branch in reversed(list(enumerate(branches))))
         if len(targets)>64 or len(sources)>64:return None
     if len(steps)>64:return None
-    return {**({'timer_targets':sorted(timers)} if timers else {}),'steps':[{'path':path,'targets':members} for path,members in sorted(steps.items())],
+    return {**({'conditions':conditions} if conditions else {}),
+            **({'conditions_incomplete':True} if incomplete_conditions else {}),
+            **({'timer_targets':sorted(timers)} if timers else {}),'steps':[{'path':path,'targets':members} for path,members in sorted(steps.items())],
             'sources':[{'kind':kind,**({'entity':entity} if entity else {})}
                        for kind,entity in sorted(sources,key=lambda item:(item[0],item[1] or ''))],
             'targets':sorted(targets),'incomplete':unresolved}

@@ -225,7 +225,30 @@ class BrainScene {
     this.draw();
   }
 
-  setScope(letter, reset, structure = true, spatialOverview = false, goUp = null) {
+  highlightRegion(key) {
+    this.regionFocus=key;
+    this.draw();
+  }
+
+  drawZoneRegions(spheres, stack, width, height) {
+    const group=this.regionHulls??=svgObject('g');group.setAttribute('class','brain-zone-hulls');
+    group.setAttribute('aria-hidden','true');group.replaceChildren();
+    for(const node of [...spheres].sort((a,b)=>b.depth-a.depth)){
+      if(!node.button||node.x<0||node.y<0||node.x>width||node.y>height)continue;
+      const active=node.button.dataset.brainKey===this.regionFocus;
+      const nearest=spheres.reduce((best,n)=>n===node?best:Math.min(best,Math.hypot(n.x-node.x,n.y-node.y)),Infinity);
+      const radius=Math.min(active?33:22,Math.max(3,nearest*.43),width*.1);
+      if(radius<6&&!active)continue;
+      const points=[[1,0],[.67,.67],[-.10,.83],[-.75,.48],[-.91,-.14],[-.51,-.72],[.29,-.86],[.80,-.48]]
+        .map(([x,y])=>({x:node.x+x*radius,y:node.y+y*radius}));
+      const outline=svgObject('path');
+      outline.setAttribute('class',active?'brain-zone-hull is-focused':'brain-zone-hull');
+      outline.setAttribute('d',brainClosedPath(points));group.append(outline);
+    }
+    stack.push({element:group,depth:Infinity});
+  }
+
+  setScope(letter, reset, structure = true, spatialOverview = false, goUp = null, adopt = null) {
     this.layer.replaceChildren();
     this.scope = {
       structure, spatialOverview, goUp,
@@ -240,7 +263,9 @@ class BrainScene {
         return {...node, button, edge};
       }),
     };
-    if (reset) {
+    if (adopt && this.resumeGesture?.(adopt)) {
+      // Continue applying the same contact movement after the native read.
+    } else if (reset) {
       this.cancelGesture?.();
       this.camera = spatialOverview ? {...BRAIN_CAMERA_HOME,yaw:57,pitch:9} : {...BRAIN_SCOPE_HOME};
     }
@@ -315,7 +340,11 @@ class BrainScene {
     const scoped = this.scope && this.scopeLayout(width);
     const height = scoped?.height ?? stageHeight;
     this.svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    const project = brainPerspective(this.camera, width, height, scoped?.focal);
+    const lens = brainPerspective(this.camera, width, height, scoped?.focal);
+    const project = world => {
+      const p=lens(world);
+      return {...p,x:p.x+(this.camera.panX??0)*width,y:p.y+(this.camera.panY??0)*height};
+    };
     const spheres = (scoped?.nodes ?? [...this.zones, ...(this.replayVisible ? this.objects : [])]).map(item => {
       const point = project(item.world);
       const radius = point.scale * item.radius;
@@ -329,6 +358,7 @@ class BrainScene {
       this.surface ??= brainSurface();
       drawBrainSurface(this.surface,project);
       stack.push({element:this.surface.shape, depth:Infinity});
+      if(this.regions.dataset.zoneHulls==='symbolic')this.drawZoneRegions(spheres,stack,width,height);
     } else if (scoped) {
       const [anchor, ...children] = spheres;
       for (const {edge,x,y} of this.scope.structure ? children : []) {
@@ -355,8 +385,11 @@ class BrainScene {
         const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
         const resolved=proof?.resolved?.some(pair=>pair[0]===a&&pair[1]===b);
         const activeTimer=proof?.activeTimers?.some(pair=>pair[0]===a&&pair[1]===b);
-        line.setAttribute('class',activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
+        const running=proof?.running?.some(pair=>pair[0]===a&&pair[1]===b);
+        line.setAttribute('class',running?'brain-running-path':activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge'):
           resolved?'brain-resolved-target':'brain-configured-edge');
+        if(proof?.running?.length&&!running&&!activeTimer&&!verified&&!resolved)
+          line.setAttribute('opacity','.42');
         line.setAttribute('d',brainTraceDirection(left,right));
         this.graphEdges.append(line);
       }
@@ -474,7 +507,8 @@ class BrainScene {
       else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
     stage.addEventListener('wheel', event => {
-      if (!stage.contains(stage.getRootNode().activeElement) || !event.deltaY) return;
+      if (!stage.contains(stage.getRootNode().activeElement) || !event.deltaY
+          || event.target.closest('.brain-quick-history[data-pinned]')) return;
       event.preventDefault();
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
       const marker=event.target.closest('button[data-brain-key]');
@@ -487,19 +521,42 @@ class BrainScene {
   installGestures() {
     const {stage} = this;
     const pointers = new Map();
-    this.cancelGesture = () => pointers.clear();
+    this.cancelGesture = () => {pointers.clear();this.zoomTransfer=null;};
     let suppressClick = false, target, originalScope, pinchStart, startDistance, transitioned;
     const point = event => ({x:event.clientX, y:event.clientY});
     const span = () => {
       const [a,b] = pointers.values();
       return Math.hypot(a.x-b.x, a.y-b.y);
     };
+    const centeredMarker = () => {
+      const [a,b]=pointers.values();
+      const midpoint={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+      const hits=[...this.regions.querySelectorAll('button[data-brain-key]:not([hidden]):not([aria-hidden="true"])')]
+        .filter(marker=>this.scope?.spatialOverview||marker.dataset.nodeType==='rule')
+        .map(marker=>{
+          const box=marker.getBoundingClientRect();
+          return {marker,distance:Math.hypot(midpoint.x-box.x-box.width/2,midpoint.y-box.y-box.height/2)};
+        }).filter(hit=>hit.distance<=16).sort((a,b)=>a.distance-b.distance);
+      return hits.length===1 ? hits[0].marker : null;
+    };
+    this.resumeGesture = key=>{
+      const transfer=this.zoomTransfer;
+      if(transfer?.key!==key)return false;
+      this.zoomTransfer=null;
+      this.camera.panX=transfer.panX;this.camera.panY=transfer.panY;
+      if(pointers.size===2){
+        originalScope=this.scope;pinchStart=span();startDistance=this.camera.distance;
+        transitioned=false;target=null;
+      }
+      return true;
+    };
     const capture = id => stage.setPointerCapture(id);
     stage.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || pointers.size >= 2 ||
+      if (event.target.closest('.brain-quick-history[data-pinned]') || event.button !== 0 || pointers.size >= 2 ||
         (pointers.size && (event.pointerType !== 'touch' || [...pointers.values()][0].type !== 'touch'))) return;
       if (!pointers.size) {
         suppressClick = false;
+        this.zoomTransfer=null;
         target = event.target.closest('button[data-brain-key]');
         originalScope = this.scope;
         startDistance = this.camera.distance;
@@ -510,6 +567,9 @@ class BrainScene {
       if (pointers.size === 2) {
         suppressClick = true;
         pinchStart = span();
+        // Native panel: the pinch must visibly surround one openable marker.
+        // Never guess a distant or ambiguous marker from pinching blank space.
+        if(stage.dataset.cameraZoom==='anchored')target=centeredMarker();
         for (const id of pointers.keys()) capture(id);
       }
     });
@@ -523,9 +583,29 @@ class BrainScene {
         pointers.set(event.pointerId, current);
         const after = span();
         if (before > 0 && after > 0) {
-          if (stage.dataset.cameraZoom!=='continuous'&&((pinchStart > 0 && after/pinchStart > 1.25 && this.semanticZoom(true,target)) ||
-              (pinchStart > 0 && after/pinchStart < .75 && startDistance >= BRAIN_SCOPE_HOME.distance-.01 &&
-              this.semanticZoom(false)))) transitioned=true;
+          const anchored=stage.dataset.cameraZoom==='anchored';
+          // In a focused zone, allow the held pinch to acquire exactly one
+          // openable rule at its new midpoint. Start a fresh depth threshold
+          // there so the previous zone threshold cannot open a second level.
+          if(anchored&&!this.scope?.spatialOverview&&!target&&after>before){
+            const candidate=centeredMarker();
+            if(candidate){target=candidate;pinchStart=after;}
+          }
+          const inward=pinchStart>0&&after/pinchStart>1.25;
+          if(inward&&target&&anchored&&(this.scope?.spatialOverview||target.dataset.nodeType==='rule')){
+            const stageBox=stage.getBoundingClientRect(),box=target.getBoundingClientRect();
+            const pan=(value,origin,length)=>brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20);
+            this.zoomTransfer={key:target.dataset.brainKey,
+              panX:pan(box.x+box.width/2,stageBox.x,stageBox.width),
+              panY:pan(box.y+box.height/2,stageBox.y,stageBox.height)};
+            const opening=target;target=null;
+            // Do not suspend physical zoom while the exact anchor is read.
+            this.zoom(before/after);
+            if(this.regions.contains(opening))opening.click();else this.zoomTransfer=null;
+          }else if (stage.dataset.cameraZoom!=='continuous'&&((inward && this.semanticZoom(true,target)) ||
+              (pinchStart > 0 && after/pinchStart < .75 && (startDistance >= BRAIN_SCOPE_HOME.distance-.01 ||
+                stage.dataset.cameraZoom==='anchored' && this.camera.distance*before/after>=BRAIN_SCOPE_HOME.distance) &&
+              (stage.dataset.cameraZoom==='anchored' && this.scope?.goUp ? (this.scope.goUp(),true) : this.semanticZoom(false))))) transitioned=true;
           else this.zoom(before/after);
         }
       } else if (suppressClick || Math.hypot(dx,dy) >= 6) {

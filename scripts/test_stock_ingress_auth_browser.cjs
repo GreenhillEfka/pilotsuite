@@ -31,13 +31,17 @@ function start(script,args,find){
   const origin='http://127.0.0.1:'+data.port,appURL=new URL(app.workspace),ingress=appURL.pathname;
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const context=await browser.newContext({hasTouch:true,viewport:{width:393,height:852}});
+  const sceneRequests=[];
+  const deviceWrites=[];
   let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=false;
-  let failZoneEditorRead=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
+  let failZoneEditorRead=false,failEditorTopology=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
   const historyRequests=[];
   await context.routeWebSocket(url=>url.host===new URL(origin).host&&url.pathname==='/api/websocket',socket=>{
    const server=socket.connectToServer();
    socket.onMessage(message=>{
     const request=typeof message==='string'?JSON.parse(message):null;
+    if(['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(request?.type))
+      deviceWrites.push(request.type);
     if(holdConfig&&request?.type==='get_config'){heldConfig++;return;}
     if(request?.type==='pilotsuite_single_action/workspace'&&request.anchor&&request.include_rule_parameters){
      zoneEditorReads++;
@@ -47,14 +51,21 @@ function start(script,args,find){
       return;
      }
     }
+    if(request?.type==='pilotsuite_single_action/scene_existing')sceneRequests.push(request);
     if(failZoneEvidence&&request?.type==='pilotsuite_single_action/brain_runs'){
      failZoneEvidence=false;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture evidence fetch failed'}}));
      return;
     }
+    if(failEditorTopology&&request?.type==='pilotsuite_single_action/brain_topology'){
+     failEditorTopology=false;
+     socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture rule structure read failed'}}));
+     return;
+    }
     if(failBrainRead&&request&&(
      failBrainRead==='overview'&&request.type==='pilotsuite_single_action/workspace'&&!request.anchor||
-     failBrainRead==='zone'&&request.type==='pilotsuite_single_action/workspace'&&request.anchor||
+     failBrainRead==='zone'&&request.type==='pilotsuite_single_action/workspace'&&
+     request.anchor==='binary_sensor.native_presence_0'&&!request.include_history_sources&&!request.include_rule_parameters||
      failBrainRead==='topology'&&request.type==='pilotsuite_single_action/brain_topology')){
      failBrainRead=null;failedBrainReads++;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture read failure'}}));
@@ -88,6 +99,80 @@ function start(script,args,find){
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
+  const fallback=appFrame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true});
+  await fallback.waitFor();
+  const connectCard=appFrame.locator('.ps-native-connect');
+  await connectCard.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).waitFor();
+  await primary.setViewportSize({width:320,height:780});
+  assert.equal(await connectCard.evaluate(el=>{
+    const button=el.querySelector('button').getBoundingClientRect(),link=el.querySelector('a').getBoundingClientRect();
+    const width=el.ownerDocument.defaultView.innerWidth;
+    return button.height>=44&&link.height>=44&&button.left>=0&&button.right<=width&&link.right<=width&&button.bottom<=link.top;
+  }),true);
+  await primary.setViewportSize({width:393,height:852});
+  const fallbackUrl=new URL(await fallback.getAttribute('href'));
+  assert.equal(fallbackUrl.origin,origin);
+  assert.equal(fallbackUrl.pathname,ingress);
+  assert.equal(fallbackUrl.hash,'#ps-native-zones');
+  assert.equal(fallbackUrl.search,'');
+  const [fullApp]=await Promise.all([context.waitForEvent('page'),fallback.click()]);
+  await fullApp.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+  assert.equal(await fullApp.evaluate(()=>self===top&&!window.opener),true);
+  assert.equal(await fullApp.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true}).count(),0);
+  const closeFull=fullApp.locator('#app-release-notice[open] #app-release-close');
+  if(await closeFull.count())await closeFull.click();
+  await fullApp.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).click();
+  await fullApp.waitForURL(u=>u.pathname==='/auth/authorize');
+  await fullApp.locator('input[name="username"]').fill(data.browser.username);
+  await fullApp.locator('input[name="password"]').fill(data.browser.password);
+  await fullApp.locator('input[name="password"]').press('Enter');
+  await fullApp.getByRole('button',{name:/^native presence 0/}).first().waitFor({timeout:20000});
+  assert.equal(new URL(fullApp.url()).hash,'#ps-native-zones');
+  assert.equal(new URL(fullApp.url()).search,'');
+  const restoreRoom=fullApp.getByRole('heading',{name:'Fixture Subroom One',exact:true});
+  await fixture.ask({operation:'native_window_overview',value:'on'},'native_window_overview');
+  const savedWindows=fullApp.getByRole('button',{name:'Nur offene Fenster',exact:true});
+  await savedWindows.press('Enter');
+  await fullApp.getByText('1 Zone mit offenen Fenstern',{exact:true}).waitFor();
+  await fullApp.getByRole('searchbox',{name:'Habitus-Zonen suchen',exact:true}).fill('Fixture Subroom One');
+  await fullApp.getByRole('button',{name:'Teilraum öffnen: Fixture Subroom One',exact:true}).press('Enter');
+  await restoreRoom.waitFor();
+  const originalRoom=await fullApp.evaluate(()=>history.state.psNativeZone);
+  assert.deepEqual(originalRoom,{anchor:'binary_sensor.native_presence_0',room:'native_zone_00-first'});
+  await fullApp.reload();
+  await fullApp.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).click();
+  const nextPassword=fullApp.locator('input[name="password"]');
+  await nextPassword.or(restoreRoom).first().waitFor({timeout:20000});
+  if(await nextPassword.isVisible()){
+    await fullApp.locator('input[name="username"]').fill(data.browser.username);
+    await nextPassword.fill(data.browser.password);
+    await nextPassword.press('Enter');
+  }
+  await restoreRoom.waitFor({timeout:20000});
+  assert.deepEqual(await fullApp.evaluate(()=>history.state.psNativeZone),originalRoom);
+  assert.equal(new URL(fullApp.url()).search,'');
+  assert.equal(new URL(fullApp.url()).hash,'#ps-native-zones');
+  console.log('PASS supported same-tab reauthentication returns to the exact authorized subroom');
+  await fullApp.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+  assert.equal(await savedWindows.getAttribute('aria-pressed'),'true');
+  await fullApp.getByText('1 Zone mit offenen Fenstern',{exact:true}).waitFor();
+  const resetFilters=fullApp.getByRole('button',{name:'Filter zurücksetzen',exact:true});
+  const savedOverviewSearch=fullApp.getByRole('searchbox',{name:'Habitus-Zonen suchen',exact:true});
+  await savedOverviewSearch.fill('presence');
+  await resetFilters.press('Enter');
+  assert.equal(await savedWindows.getAttribute('aria-pressed'),'false');
+  assert.equal(await savedOverviewSearch.inputValue(),'presence');
+  assert.equal(await savedOverviewSearch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await resetFilters.waitFor({state:'hidden'});
+  await fixture.ask({operation:'native_window_overview',value:'off'},'native_window_overview');
+  console.log('PASS same-tab overview filter selection survives a reload and clears without removing the search');
+  await fullApp.close();
+  const invalidReturn=await context.newPage();
+  await invalidReturn.goto(origin+ingress+'?code=rejected&state=not-an-issued-state');
+  await invalidReturn.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+  assert.equal(new URL(invalidReturn.url()).search,'');
+  assert.equal(await invalidReturn.evaluate(()=>!!history.state?.psNativeZone),false);
+  await invalidReturn.close();
   const [login]=await Promise.all([primary.waitForEvent('popup'),appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).click()]);
   await login.waitForURL(u=>u.pathname==='/auth/authorize');
   assert.equal(await login.evaluate(()=>self===top),true);
@@ -95,8 +180,115 @@ function start(script,args,find){
   await login.locator('input[name="username"]').fill(data.browser.username);
   await login.locator('input[name="password"]').fill(data.browser.password);
   await login.locator('input[name="password"]').press('Enter');
-  const zone=appFrame.getByRole('button',{name:/native presence 0/}).first();
+  const zone=appFrame.getByRole('button',{name:/^native presence 0/}).first();
   await zone.waitFor({timeout:20000});
+  const zoneWindow=zone.locator('.ps-zone-window-status');
+  const anyOpenWindow=appFrame.locator('ul.ps-zone-list .ps-zone-window-status:visible');
+  await zoneWindow.waitFor({state:'attached'});
+  assert.equal(await anyOpenWindow.count(),0,'unassigned open contact does not create an overview status');
+  const setOverviewWindow=async value=>await fixture.ask(
+    {operation:'native_window_overview',value},'native_window_overview');
+  await setOverviewWindow('on');
+  await zoneWindow.getByText('Fenster offen',{exact:true}).waitFor();
+  assert.equal(await anyOpenWindow.count(),1);
+  await setOverviewWindow('restored');
+  await zoneWindow.waitFor({state:'hidden'});
+  await setOverviewWindow('on');
+  await zoneWindow.waitFor({state:'visible'});
+  const windowFilter=appFrame.getByRole('button',{name:'Nur offene Fenster',exact:true});
+  const windowBadge=windowFilter.locator('.ps-zone-filter-count');
+  await windowBadge.filter({hasText:/^1$/}).waitFor();
+  assert.equal(await windowFilter.getAttribute('aria-description'),'1 Zone hat offene Fenster');
+  await primary.setViewportSize({width:320,height:780});
+  assert.equal(await windowFilter.evaluate(el=>{
+    const row=el.parentElement.getBoundingClientRect(),box=el.getBoundingClientRect(),first=el.parentElement.firstElementChild.getBoundingClientRect();
+    return box.height>=44&&box.top>=first.bottom&&Math.abs(box.left-row.left)<=1&&Math.abs(box.right-row.right)<=1;
+  }),true);
+  await windowFilter.press('Enter');
+  await appFrame.getByText('1 Zone mit offenen Fenstern',{exact:true}).waitFor();
+  assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),1);
+  await zone.focus();
+  await setOverviewWindow('off');
+  await zoneWindow.waitFor({state:'hidden'});
+  await appFrame.getByText('Keine passende Zone mit offenen Fenstern.',{exact:true}).waitFor();
+  await windowBadge.waitFor({state:'hidden'});
+  assert.equal(await windowFilter.getAttribute('aria-description'),null);
+  assert.equal(await windowFilter.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await windowFilter.press('Enter');
+  assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),13);
+  console.log('PASS window filter stays current when a contact closes and preserves keyboard focus');
+  const overviewClimate=zone.locator('.ps-zone-climate-summary');
+  const overviewTemperature=overviewClimate.locator('[data-ps-sensor-reading="sensor.native_zone_00_temperatur"]');
+  await overviewTemperature.getByText('20,5 °C',{exact:true}).waitFor();
+  assert.equal(await overviewClimate.locator('[data-ps-sensor-reading="sensor.native_zone_00_partroom_temperature"]').count(),0);
+  const setOverviewTemperature=async value=>await fixture.ask(
+    {operation:'native_workspace_reading',scope:'zone',value},'native_workspace_reading');
+  await setOverviewTemperature('valid');
+  await overviewTemperature.getByText('21,4 °C',{exact:true}).waitFor();
+  await setOverviewTemperature('unit_mismatch');
+  await overviewTemperature.waitFor({state:'hidden'});
+  await setOverviewTemperature('baseline');
+  await overviewTemperature.getByText('20,5 °C',{exact:true}).waitFor();
+  const overviewHumidity=overviewClimate.locator('[data-ps-sensor-reading="sensor.native_zone_00_luftfeuchtigkeit"]');
+  await overviewHumidity.getByText('48 %',{exact:true}).waitFor();
+  await fixture.ask({operation:'native_workspace_reading',scope:'humidity',value:'humid'},'native_workspace_reading');
+  await overviewHumidity.getByText('53 %',{exact:true}).waitFor();
+  await primary.setViewportSize({width:320,height:780});
+  const climateLayout=await overviewClimate.evaluate(el=>{
+    const nodes=[...el.querySelectorAll('.ps-zone-climate-item')],boxes=nodes.map(n=>n.getBoundingClientRect());
+    return {boxes:boxes.map(box=>({left:box.left,right:box.right,top:box.top})),width:el.ownerDocument.defaultView.innerWidth,
+      weights:[...el.querySelectorAll('[data-ps-sensor-reading]')].map(n=>Number(getComputedStyle(n).fontWeight))};
+  });
+  const [outside,inside]=climateLayout.boxes;
+  assert.ok(outside&&inside&&outside.right<=inside.left+1&&inside.right<=climateLayout.width+1&&
+    Math.abs(outside.top-inside.top)<=1&&climateLayout.weights.every(weight=>weight>=650),JSON.stringify(climateLayout));
+  console.log('PASS overview shows exact dashboard reference temperature and humidity with readable mobile hierarchy');
+  const overviewMedia=zone.locator('.ps-zone-media-status');
+  const mediaInOverview=appFrame.locator('ul.ps-zone-list .ps-zone-media-status:visible');
+  await overviewMedia.getByText('♫ Musik läuft',{exact:true}).waitFor();
+  assert.equal(await mediaInOverview.count(),1,'only an explicitly assigned speaker appears; no switch needs to be on');
+  const setPeer=async value=>assert.equal((await fixture.ask(
+    {operation:'native_media_overview_peer',value},'native_media_overview_peer')).calls,0);
+  await setPeer('playing');
+  assert.equal(await mediaInOverview.count(),1,'unassigned playing speaker is not inferred from its name');
+  assert.equal(await appFrame.getByText('Nicht zugeordnet',{exact:false}).count(),0);
+  await setPeer('idle');
+  const setOverviewMedia=async value=>assert.equal((await fixture.ask(
+    {operation:'native_media_observation',value},'native_media_observation')).calls,0);
+  await setOverviewMedia('playing');
+  await overviewMedia.getByText('♫ Musik läuft · Isolierter Titel',{exact:true}).waitFor();
+  await setOverviewMedia('paused');
+  await overviewMedia.waitFor({state:'hidden'});
+  await setOverviewMedia('assumed');
+  assert.equal(await overviewMedia.isVisible(),false);
+  await setOverviewMedia('plain');
+  await overviewMedia.getByText('♫ Musik läuft',{exact:true}).waitFor();
+  assert.equal(await mediaInOverview.count(),1);
+  const musicFilter=appFrame.getByRole('button',{name:'Nur Zonen mit Musik',exact:true});
+  const musicBadge=musicFilter.locator('.ps-zone-filter-count');
+  await musicBadge.filter({hasText:/^1$/}).waitFor();
+  assert.equal(await musicFilter.getAttribute('aria-description'),'1 Zone spielt Musik');
+  await primary.setViewportSize({width:320,height:780});
+  const filterGroup=appFrame.locator('.ps-zone-filter-chips');
+  assert.equal(await filterGroup.evaluate(el=>{
+    const a=el.children[0].getBoundingClientRect(),b=el.children[1].getBoundingClientRect();
+    const status=el.parentElement.querySelector('[role=status]').getBoundingClientRect();
+    return a.height>=44&&b.height>=44&&a.right<=b.left&&b.right<=el.ownerDocument.defaultView.innerWidth&&status.bottom<=a.top;
+  }),true,'narrow phone: side-by-side filter chips are touch-sized and clear of the count');
+  await musicFilter.press('Enter');
+  await appFrame.getByText('1 Zone mit laufender Musik',{exact:true}).waitFor();
+  assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),1);
+  await zone.focus();
+  await setOverviewMedia('paused');
+  await appFrame.getByText('Keine passende Zone mit laufender Musik.',{exact:true}).waitFor();
+  await musicBadge.waitFor({state:'hidden'});
+  assert.equal(await musicFilter.getAttribute('aria-description'),null);
+  assert.equal(await musicFilter.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await setOverviewMedia('plain');
+  await appFrame.getByText('1 Zone mit laufender Musik',{exact:true}).waitFor();
+  await musicFilter.press('Enter');
+  assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),13);
+  console.log('PASS counts reflect only actual explicitly assigned zone states, hide when none, and preserve focus');
   const zoneSearch=appFrame.getByRole('searchbox',{name:'Habitus-Zonen suchen',exact:true});
   const visibleZoneCards=appFrame.locator('ul.ps-zone-list>li:not([hidden])');
   assert.equal(await visibleZoneCards.count(),13);
@@ -106,7 +298,7 @@ function start(script,args,find){
   await zoneSearch.fill('  NÁTIVE   12  ');
   await appFrame.getByText('1 von 13 Zonen',{exact:true}).waitFor();
   assert.equal(await visibleZoneCards.count(),1);
-  const filteredZone=visibleZoneCards.getByRole('button',{name:/native presence 12/});
+  const filteredZone=visibleZoneCards.locator('.ps-zone-open').filter({hasText:/native presence 12/});
   await filteredZone.waitFor();
   const clearZones=appFrame.getByRole('button',{name:'Suche leeren',exact:true});
   for(const control of [zoneSearch,clearZones])assert.equal(await control.evaluate(el=>{
@@ -122,10 +314,139 @@ function start(script,args,find){
   await zone.waitFor();
   assert.equal(await visibleZoneCards.count(),13);
   assert.equal(await zoneSearch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await zoneSearch.fill('Fixture Subroom One');
+  const roomResult=appFrame.getByRole('button',{name:'Teilraum öffnen: Fixture Subroom One',exact:true});
+  await roomResult.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  await visibleZoneCards.first().locator('.ps-zone-search-rooms-label').getByText('Teilräume',{exact:true}).waitFor();
+  assert.equal(await roomResult.evaluate(el=>{
+    const rect=el.getBoundingClientRect();return rect.height>=44&&rect.left>=0&&rect.right<=el.ownerDocument.defaultView.innerWidth;
+  }),true);
+  await roomResult.press('Enter');
+  await appFrame.getByRole('heading',{name:'Fixture Subroom One',exact:true}).waitFor();
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  await zoneSearch.waitFor();
+  assert.equal(await zoneSearch.inputValue(),'Fixture Subroom One');
+  await clearZones.click();
+  assert.equal(await visibleZoneCards.count(),13);
+  console.log('PASS overview search opens an assigned subroom directly and preserves the query on return');
+  await zoneSearch.fill('native 12 ZZ Fixture Leuchte 7');
+  assert.equal(await appFrame.getByRole('button',{name:/Lichtkarte öffnen: ZZ Fixture Leuchte 7/}).count(),0);
+  await zoneSearch.fill('LÉUCHTE 7');
+  const globalLight=appFrame.getByRole('button',{name:'Lichtkarte öffnen: ZZ Fixture Leuchte 7 · native presence 0',exact:true});
+  await globalLight.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  assert.equal(await globalLight.evaluate(el=>{
+    const rect=el.getBoundingClientRect();return rect.height>=44&&rect.left>=0&&rect.right<=el.ownerDocument.defaultView.innerWidth;
+  }),true);
+  await globalLight.press('Enter');
+  const globalLightCard=appFrame.locator('ps-zone-action[data-ps-device-card]').filter({
+    has:appFrame.getByRole('heading',{name:'ZZ Fixture Leuchte 7',exact:true})});
+  await globalLightCard.waitFor();
+  assert.equal(await globalLightCard.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal((await fixture.ask({operation:'native_light_audit'},'native_light_calls')).native_light_calls,0);
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  assert.equal(await zoneSearch.inputValue(),'LÉUCHTE 7');
+  await clearZones.click();
+  console.log('PASS overview finds an assigned light across zones and opens its card without sending a command');
+  await zoneSearch.fill('Fixture Relay Search');
+  assert.equal(await visibleZoneCards.count(),0,'ordinary switches are not presented as outlets');
+  await zoneSearch.fill('Fixture Socket Search');
+  const globalOutlet=appFrame.getByRole('button',{name:'Steckdosenkarte öffnen: ZZ Fixture Socket Search · native presence 1',exact:true});
+  await globalOutlet.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  const beforeOutletOpen=deviceWrites.length;
+  await globalOutlet.press('Enter');
+  const globalOutletCard=appFrame.locator('ps-zone-action[data-ps-device-card]').filter({
+    has:appFrame.getByRole('heading',{name:'ZZ Fixture Socket Search',exact:true})});
+  await globalOutletCard.waitFor();
+  assert.equal(await globalOutletCard.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(deviceWrites.length,beforeOutletOpen,'opening a device from search is read-only');
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  assert.equal(await zoneSearch.inputValue(),'Fixture Socket Search');
+  await clearZones.click();
+  console.log('PASS overview opens the correctly assigned outlet; an ordinary switch is not an outlet search result');
+  await zoneSearch.fill('Fixture subroom temperature');
+  assert.equal(await appFrame.locator('.ps-zone-search-devices[data-search-device-kind="history"]:visible').count(),0);
+  await zoneSearch.fill('Fixture zone temperature');
+  const globalHistory=appFrame.getByRole('button',{name:'Verlauf öffnen: Fixture zone temperature · native presence 0',exact:true});
+  await globalHistory.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  const oldHistoryCount=historyCalls;
+  await globalHistory.press('Enter');
+  await appFrame.getByRole('heading',{name:'Fixture zone temperature',exact:true}).waitFor();
+  const zoneHistory=appFrame.getByRole('region',{name:'Aufgezeichneter Verlauf',exact:true});
+  await zoneHistory.getByText(/^(Verlauf geladen\.|Keine Messwerte mit passender Einheit aufgezeichnet\.)$/).waitFor();
+  assert.equal(historyCalls,oldHistoryCount+1);
+  assert.deepEqual(historyRequests.at(-1).entity_ids,['sensor.native_zone_00_temperatur']);
+  await primary.evaluate(()=>history.back());
+  assert.equal(await zoneSearch.inputValue(),'Fixture zone temperature');
+  await clearZones.click();
+  console.log('PASS overview opens Recorder history of the exact explicit zone sensor and retains the search on Back');
+  await zoneSearch.fill('Native Room Scene Fixture');
+  assert.equal(await appFrame.locator('.ps-zone-search-devices[data-search-device-kind="scene"]:visible').count(),0);
+  await zoneSearch.fill('native 0 Native Scene Fixture');
+  const globalScene=appFrame.getByRole('button',{name:'Szenenkarte öffnen: Native Scene Fixture · native presence 0',exact:true});
+  await globalScene.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  const sceneCountBeforeJump=sceneRequests.length, beforeSceneJump=deviceWrites.length;
+  await globalScene.press('Enter');
+  const globalSceneCard=appFrame.locator('section[data-ps-scene-order]').filter({
+    has:appFrame.getByRole('heading',{name:'Native Scene Fixture',exact:true})});
+  await globalSceneCard.waitFor();
+  assert.equal(await globalSceneCard.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(deviceWrites.length,beforeSceneJump);
+  assert.equal(sceneRequests.length,sceneCountBeforeJump);
+  assert.equal(await globalSceneCard.getByRole('button',{name:/Jetzt starten/}).count(),0);
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  assert.equal(await zoneSearch.inputValue(),'native 0 Native Scene Fixture');
+  await clearZones.click();
+  console.log('PASS overview opens the correctly scoped scene card without preview or activation');
+  await zoneSearch.fill('Fixture Thermostat');
+  const globalThermostat=appFrame.getByRole('button',{name:'Thermostatkarte öffnen: Fixture Thermostat · native presence 0',exact:true});
+  await globalThermostat.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  await globalThermostat.press('Enter');
+  const globalClimate=appFrame.locator('article[data-ps-climate-card]').filter({
+    has:appFrame.getByRole('heading',{name:'Fixture Thermostat',exact:true})});
+  await globalClimate.waitFor();
+  assert.equal(await globalClimate.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.deepEqual(await globalClimate.locator('dt').allTextContents(),['Ist','Soll']);
+  assert.deepEqual((await fixture.ask({operation:'native_thermostat_observation',value:'read_only'},'native_thermostat_observation')).calls,[]);
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  assert.equal(await zoneSearch.inputValue(),'Fixture Thermostat');
+  await clearZones.click();
+  console.log('PASS overview opens the exact assigned thermostat card without editing its setpoint');
+  await zoneSearch.fill('Native Vacuum Fixture');
+  const globalVacuum=appFrame.getByRole('button',{name:'Saugerkarte öffnen: Native Vacuum Fixture · native presence 0',exact:true});
+  await globalVacuum.waitFor();
+  assert.equal(await visibleZoneCards.count(),1);
+  await globalVacuum.press('Enter');
+  const globalVacuumCard=appFrame.locator('section[data-ps-vacuum-card]').filter({
+    has:appFrame.getByRole('heading',{name:'Native Vacuum Fixture',exact:true})});
+  await globalVacuumCard.waitFor();
+  assert.equal(await globalVacuumCard.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await globalVacuumCard.getByText('An der Ladestation',{exact:true}).waitFor();
+  assert.deepEqual(await fixture.ask({operation:'native_vacuum_audit'},'native_vacuum_submissions'),
+    {native_vacuum_submissions:[],state:'docked'});
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+  assert.equal(await zoneSearch.inputValue(),'Native Vacuum Fixture');
+  await clearZones.click();
+  console.log('PASS overview opens the assigned cleaning robot card without starting a command');
+  const zoneFavorite=appFrame.getByRole('button',{name:'Favorit: native presence 12',exact:true});
+  assert.equal(await zoneFavorite.evaluate(el=>{
+    const r=el.getBoundingClientRect();return r.width>=44&&r.height>=44&&r.right<=el.ownerDocument.defaultView.innerWidth;
+  }),true);
+  await zoneFavorite.press('Enter');
+  assert.equal(await zoneFavorite.getAttribute('aria-pressed'),'true');
+  assert.equal(await zoneFavorite.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.match(await visibleZoneCards.first().locator('.ps-zone-open').textContent(),/native presence 12/);
+  assert.equal(await visibleZoneCards.count(),13);
+  assert.equal(await appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash),zoneListHash);
   await primary.setViewportSize({width:393,height:852});
   const zoneEvidence=appFrame.locator('details.ps-zone-runs');
   const openEvidence=()=>zoneEvidence.locator('summary').click();
-  await appFrame.getByRole('button',{name:/native presence 1(?:\s|$)/}).click();
+  await appFrame.getByRole('button',{name:/^native presence 1(?:\s|$)/}).click();
   failZoneEvidence=true;
   await openEvidence();
   await zoneEvidence.getByText('Regelspuren für diese Zone konnten nicht abgerufen werden.',{exact:true}).waitFor();
@@ -141,6 +462,11 @@ function start(script,args,find){
   await zoneEvidence.getByText(/0 Spuren angezeigt/).waitFor();
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
   await zone.waitFor();
+  assert.equal(await zoneFavorite.getAttribute('aria-pressed'),'true','favorite survives leaving and returning to overview');
+  assert.match(await visibleZoneCards.first().locator('.ps-zone-open').textContent(),/native presence 12/);
+  await zoneFavorite.press('Enter');
+  assert.equal(await zoneFavorite.getAttribute('aria-pressed'),'false');
+  assert.doesNotMatch(await visibleZoneCards.first().locator('.ps-zone-open').textContent(),/native presence 12/);
 
   const marker=appFrame.locator('ul.ps-zone-list [data-ps-presence-anchor="binary_sensor.native_presence_0"]');
   async function presence(value,expected,node){
@@ -148,15 +474,20 @@ function start(script,args,find){
    await node.filter({hasText:new RegExp('^'+expected+'$')}).waitFor({state:'attached'});
   }
   assert.equal(await marker.textContent(),'Anwesend');
+  const presenceSymbol=()=>marker.evaluate(el=>getComputedStyle(el,'::before').borderStyle);
+  assert.equal(await presenceSymbol(),'solid','confirmed presence has a solid indicator');
   await presence('off','Nicht anwesend',marker);
+  assert.equal(await presenceSymbol(),'solid','confirmed absence uses a solid empty outline');
   await presence('unknown','Anwesenheit unbekannt',marker);
+  assert.equal(await presenceSymbol(),'dashed','unknown is visually distinct from confirmed absence without relying on color');
+  assert.equal(await marker.evaluate(el=>getComputedStyle(el).outlineStyle),'dashed');
   await presence('off','Nicht anwesend',marker);
   await presence('restored','Anwesenheit unbekannt',marker);
   await presence('on','Anwesend',marker);
   const occupiedFilter=appFrame.getByRole('button',{name:'Nur anwesende Zonen',exact:true});
   await occupiedFilter.click();
   await zoneSearch.fill('native 0');
-  await visibleZoneCards.getByRole('button',{name:/native presence 0/}).focus();
+  await visibleZoneCards.locator('.ps-zone-open').filter({hasText:/native presence 0/}).focus();
   await presence('unknown','Anwesenheit unbekannt',marker);
   assert.equal(await zone.isVisible(),false);
   assert.equal(await occupiedFilter.evaluate(el=>el.getRootNode().activeElement===el),true);
@@ -227,15 +558,44 @@ function start(script,args,find){
   assert.equal(await zonePicker.inputValue(),'');
   assert.equal(await appFrame.getByRole('button',{name:'Nur anwesende Zonen',exact:true}).count(),0);
   await zonePicker.fill('native 12');
-  await visibleZoneCards.getByRole('button',{name:/native presence 12/}).press('Enter');
+  await visibleZoneCards.getByRole('button',{name:/^native presence 12/}).press('Enter');
   const otherRules=appFrame.getByRole('navigation',{name:'Zonen-Navigation: native presence 12',exact:true});
   await otherRules.waitFor();
+  const emptyRuleNotice=appFrame.locator('.ps-editor-notice[data-notice=empty]').filter({
+    hasText:'Keine bestätigten Automationen'});
+  await emptyRuleNotice.waitFor();
+  await primary.setViewportSize({width:320,height:852});
+  assert.equal(await emptyRuleNotice.evaluate(el=>el.scrollWidth<=el.clientWidth&&
+    el.getBoundingClientRect().right<=el.ownerDocument.defaultView.innerWidth),true);
+  assert.equal(await appFrame.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).count(),0);
+  await primary.setViewportSize({width:393,height:852});
   assert.equal(await appFrame.getByRole('navigation',{name:'In dieser Ansicht springen',exact:true}).count(),0);
   await otherRules.getByRole('button',{name:'Andere Zone wählen',exact:true}).click();
   await zonePicker.waitFor();
   assert.equal(await zonePicker.inputValue(),'');
-  await visibleZoneCards.getByRole('button',{name:/native presence 0/}).press('Enter');
+  failEditorTopology=true;
+  await visibleZoneCards.getByRole('button',{name:/^native presence 0/}).press('Enter');
   await editorNav.waitFor();
+  const failedStructure=appFrame.locator('.ps-editor-notice[data-notice=unavailable]');
+  await failedStructure.getByText('Abruf fehlgeschlagen',{exact:true}).waitFor();
+  assert.equal(await appFrame.getByRole('heading',{name:'Native Scene Fixture',exact:true}).count(),1);
+  const scenePin=appFrame.getByRole('button',{name:'Szenenfavorit: Native Room Scene Fixture',exact:true});
+  await primary.setViewportSize({width:320,height:852});
+  assert.equal(await scenePin.evaluate(el=>{
+    const rect=el.getBoundingClientRect(),card=el.closest('section'),title=card.querySelector('h3').getBoundingClientRect();
+    const action=card.querySelector('.ps-scene-submit').getBoundingClientRect();
+    return rect.width>=44&&rect.height>=44&&rect.left>=title.right&&rect.right<=el.ownerDocument.defaultView.innerWidth&&action.top>=rect.bottom;
+  }),true);
+  await scenePin.press('Enter');
+  assert.equal(await scenePin.getAttribute('aria-pressed'),'true');
+  assert.equal(await scenePin.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(sceneRequests.length,0,'marking a favorite does not dispatch a scene');
+  await failedStructure.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).press('Enter');
+  await failedStructure.waitFor({state:'hidden'});
+  assert.equal(await scenePin.getAttribute('aria-pressed'),'true','favorite survives rebuilding the authorized scene group');
+  assert.equal(await scenePin.evaluate(el=>el.closest('section').dataset.psScenePinned),'true');
+  assert.equal(await appFrame.getByRole('button',{name:'Szenenfavorit: Native Scene Fixture',exact:true}).count(),0);
+  console.log('PASS favorite scenes persist in their authorized group without activating anything');
   const editorJumps=appFrame.getByRole('navigation',{name:'In dieser Ansicht springen',exact:true});
   await primary.setViewportSize({width:320,height:852});
   const editorJumpHash=await appHash();
@@ -260,23 +620,10 @@ function start(script,args,find){
     return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
   await sceneStart.focus();
   await sceneStart.press('Enter');
-  const sceneDialog=roomScenes.getByRole('group',{name:'Szenenvorschau',exact:true});
-  const sceneCancel=sceneDialog.getByRole('button',{name:'Abbrechen',exact:true});
-  await sceneCancel.waitFor();
-  assert.equal(await sceneCancel.evaluate(el=>el.getRootNode().activeElement===el),true);
-  assert.equal(await sceneDialog.getByRole('button').evaluateAll(elements=>elements.every(el=>{
-    const box=el.getBoundingClientRect();return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;
-  })),true);
-  await sceneCancel.press('Escape');
-  await roomScenes.getByText('Nicht ausgeführt.',{exact:true}).waitFor();
+  await roomScenes.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();
+  assert.equal(await roomScenes.getByRole('group',{name:'Szenenvorschau',exact:true}).count(),0);
   assert.equal(await sceneStart.evaluate(el=>el.getRootNode().activeElement===el),true);
-  await sceneStart.press('Enter');
-  await sceneCancel.waitFor();
-  const otherSceneStart=zoneScenes.getByRole('button',{name:'Szene starten: Native Scene Fixture',exact:true});
-  await otherSceneStart.focus();
-  await roomScenes.getByText('Vorschau abgelaufen.',{exact:true}).waitFor();
-  assert.equal(await otherSceneStart.evaluate(el=>el.getRootNode().activeElement===el),true,
-    'an expiring confirmation must not steal focus from another card');
+  assert.deepEqual(sceneRequests.map(row=>row.execute),[true],'one deliberate action and no preview request');
   await primary.setViewportSize({width:393,height:852});
   const yamlCard=appFrame.locator('.zone-rule-card').filter({has:appFrame.getByRole('heading',{name:'Fixture Editable YAML',exact:true})});
   const yamlExpand=yamlCard.locator('.zone-yaml-mode summary');
@@ -291,12 +638,18 @@ function start(script,args,find){
   assert.notEqual(harmlessEdit,originalYaml);
   await yamlDraft.fill(harmlessEdit);
   const ruleEnabled=yamlCard.locator('.ps-rule-enabled');
-  await ruleEnabled.filter({hasText:/^Aktiviert$/}).waitFor();
+  await ruleEnabled.filter({hasText:/^In HA eingeschaltet$/}).waitFor();
+  assert.match(await ruleEnabled.getAttribute('title'),/keine Aussage über einen Regellauf/);
+  const configuredStyle=await ruleEnabled.evaluate(el=>getComputedStyle(el).backgroundColor);
   await yamlDraft.focus();
-  for(const [value,status] of [['off','Deaktiviert'],['restored','Nicht bestätigt'],
-    ['unavailable','Nicht bestätigt'],['on','Aktiviert']]){
+  for(const [value,status] of [['off','In HA ausgeschaltet'],['restored','HA-Status unbekannt'],
+    ['unavailable','HA-Status unbekannt'],['on','In HA eingeschaltet']]){
     await fixture.ask({operation:'native_editor_rule_observation',value},'native_editor_rule_observation');
     await ruleEnabled.filter({hasText:new RegExp('^'+status+'$')}).waitFor();
+    assert.equal(await ruleEnabled.evaluate(el=>getComputedStyle(el).backgroundColor),configuredStyle,
+      'a configured on/off value does not use a colored run-evidence highlight');
+    assert.equal(await ruleEnabled.evaluate(el=>getComputedStyle(el).borderStyle),
+      status==='HA-Status unbekannt'?'dashed':'solid');
     assert.equal(await yamlDraft.inputValue(),harmlessEdit);
     assert.equal(await yamlDraft.evaluate(el=>el.getRootNode().activeElement===el),true);
   }
@@ -339,6 +692,11 @@ function start(script,args,find){
   const resetDraftFilter=appFrame.getByRole('button',{name:'Automationsfilter zurücksetzen',exact:true});
   await draftFilter.fill('kein passender regelname');
   await appFrame.getByText('Keine passende Automation. Ein ungespeicherter Entwurf bleibt sichtbar. Szenen werden nicht gefiltert.',{exact:true}).waitFor();
+  const outsideDraft=yamlCard.getByText('Ungespeicherter Entwurf · außerhalb des Filters',{exact:true});
+  await outsideDraft.waitFor();
+  await primary.setViewportSize({width:320,height:780});
+  assert.equal(await outsideDraft.evaluate(el=>el.getBoundingClientRect().right<=el.ownerDocument.defaultView.innerWidth),true);
+  await primary.setViewportSize({width:393,height:852});
   await yamlCard.waitFor();
   assert.equal(await appFrame.locator('.zone-rule-card:not([hidden])').count(),1);
   await zoneScenes.getByText('Native Scene Fixture',{exact:true}).first().waitFor();
@@ -358,7 +716,7 @@ function start(script,args,find){
   await chooseZone.click();
   await discardAndLeave.click();
   await zonePicker.waitFor();
-  await visibleZoneCards.getByRole('button',{name:/native presence 0/}).press('Enter');
+  await visibleZoneCards.getByRole('button',{name:/^native presence 0/}).press('Enter');
   await editorNav.waitFor();
   await yamlExpand.click();
   await yamlDraft.waitFor();
@@ -438,7 +796,12 @@ function start(script,args,find){
   await zoneDevice.waitFor();
   assert.equal(await current('zones'),'page');
   await openEvidence();
-  await zoneEvidence.getByText(/Native Brain Probe.*Pilot Native Brain Fixture.*Wirkung nicht belegt/).first().waitFor();
+  const firstEvidence=zoneEvidence.locator('.ps-run-list li').first();
+  await firstEvidence.locator('dt').first().waitFor();
+  assert.deepEqual((await firstEvidence.locator('dt').allTextContents()).slice(0,2),['Sensor','Regel']);
+  await firstEvidence.getByText('Native Brain Probe',{exact:true}).waitFor();
+  await firstEvidence.getByText('Pilot Native Brain Fixture',{exact:true}).waitFor();
+  await firstEvidence.getByText('Gerätebefehl und Wirkung nicht belegt.',{exact:true}).waitFor();
   await zoneEvidence.locator('li time[datetime]').first().waitFor();
   await zoneEvidence.locator('.ps-run-check time[datetime]').waitFor();
   const evidenceList=zoneEvidence.locator('.ps-run-list');
@@ -478,6 +841,14 @@ function start(script,args,find){
   assert.equal(await current('zones'),'page');
 
   const zonePresence=appFrame.locator('.ps-zone-context .ps-zone-presence');
+  const zoneSummary=appFrame.getByRole('region',{name:'Auf einen Blick',exact:true});
+  await zoneSummary.getByRole('heading',{name:'Auf einen Blick',exact:true}).waitFor();
+  await zoneSummary.locator('.metric-grid').waitFor();
+  await primary.setViewportSize({width:320,height:820});
+  assert.equal(await zoneSummary.evaluate(el=>[...el.querySelectorAll('.metric-grid>div,.ps-zone-presence')].every(tile=>{
+    const rect=tile.getBoundingClientRect();return rect.left>=0&&rect.right<=el.ownerDocument.defaultView.innerWidth;
+  })),true);
+  await primary.setViewportSize({width:393,height:852});
   await presence('off','Nicht anwesend',zonePresence);
   await presence('on','Anwesend',zonePresence);
   const roomSection=appFrame.getByRole('region',{name:'Teilräume',exact:true});
@@ -532,6 +903,15 @@ function start(script,args,find){
   assert.equal(await zoneEvidence.count(),0,'no zone-wide activity is labeled as a subroom run');
   await appFrame.getByText('Teilraum von native presence 0 · Anwesenheit der Gesamtzone',{exact:true}).waitFor();
   const roomLink=appFrame.getByRole('button',{name:'Verlauf: Fixture subroom temperature',exact:true});
+  await primary.setViewportSize({width:320,height:820});
+  assert.equal(await roomLink.evaluate(el=>{
+    const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
+    const control=el.getBoundingClientRect(),width=el.ownerDocument.defaultView.innerWidth;
+    const contains=node=>{const box=node.getBoundingClientRect();return box.left>=0&&box.right<=width;};
+    return control.height>=44&&[el,label,value].every(contains)&&
+      Math.abs(control.y+control.height/2-(value.getBoundingClientRect().y+value.getBoundingClientRect().height/2))<2;
+  }),true,'sensor name, value and optional history share one usable row at 320px');
+  await primary.setViewportSize({width:393,height:852});
   await roomLink.press('Enter');
   const roomSensorTitle=appFrame.getByRole('heading',{name:'Fixture subroom temperature',exact:true});
   await roomSensorTitle.waitFor();
@@ -566,6 +946,15 @@ function start(script,args,find){
   await roomReading.filter({hasText:/^19,8 °C$/}).waitFor();
   const roomQuick=appFrame.getByRole('region',{name:'Aktionen im Teilraum'});
   await roomQuick.getByRole('button',{name:'Akzentlicht ein',exact:true}).waitFor();
+  const favoriteScenes=appFrame.getByRole('region',{name:'Szenenfavoriten',exact:true});
+  await favoriteScenes.getByRole('button',{name:'Szene starten: Native Room Scene Fixture',exact:true}).waitFor();
+  assert.equal(await appFrame.getByRole('button',{name:'Szene starten: Native Room Scene Fixture',exact:true}).count(),1);
+  const oldSceneRequests=sceneRequests.length;
+  await favoriteScenes.getByRole('button',{name:'Szenenfavorit: Native Room Scene Fixture',exact:true}).press('Enter');
+  await favoriteScenes.waitFor({state:'hidden'});
+  await appFrame.getByRole('region',{name:'Szenen',exact:true}).getByRole('button',{name:'Szene starten: Native Room Scene Fixture',exact:true}).waitFor();
+  assert.equal(sceneRequests.length,oldSceneRequests,'moving a favorite never starts it');
+  console.log('PASS favorite scenes appear once near the top and move back without command dispatch');
   assert.equal(await roomQuick.getByRole('button',{name:'Zone ein',exact:true}).count(),0);
   assert.equal(await appFrame.getByRole('region',{name:'Zonenende',exact:true}).count(),0);
   assert.equal(await appFrame.getByRole('region',{name:'Wiedergabe',exact:true}).count(),0);
@@ -607,6 +996,18 @@ function start(script,args,find){
   await chooseLamp.waitFor();
   await lightFinder.getByText('1 Gerät gefunden.',{exact:true}).waitFor();
   assert.equal(await mountedLights.count(),6,'typing never loads the previously unrendered device');
+  const inventoryState=async value=>assert.equal((await fixture.ask(
+    {operation:'native_inventory_observation',value},'native_inventory_observation')).calls,0);
+  await chooseLamp.focus();
+  await inventoryState('unavailable');
+  const inactiveMatch=lightFinder.getByRole('button',{name:/ZZ Fixture Leuchte 7.*Nicht erreichbar/});
+  await inactiveMatch.waitFor();
+  assert.equal(await inactiveMatch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await mountedLights.count(),6,'status does not mount a card, issue a call, or take focus');
+  await inventoryState('unknown');
+  await lightFinder.getByRole('button',{name:/ZZ Fixture Leuchte 7.*Status unbekannt/}).waitFor();
+  await inventoryState('off');
+  await chooseLamp.waitFor();
   assert.equal(await chooseLamp.evaluate(el=>{const box=el.getBoundingClientRect();return box.height>=44&&box.left>=0&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
   await chooseLamp.click();
   await wantedLamp.waitFor();
@@ -615,6 +1016,36 @@ function start(script,args,find){
   assert.equal(await wantedLamp.count(),1,'choosing a listed device twice reuses its existing card');
   assert.equal((await fixture.ask({operation:'native_light_audit'},'native_light_calls')).native_light_calls,0);
   assert.equal(await appHash(),'#ps-native-zones');
+  await lightFinder.getByText('Gerät finden',{exact:true}).click();
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+  await zone.waitFor();
+  await zone.click();
+  await lightSearch.waitFor();
+  assert.equal(await lightSearch.inputValue(),'LÉUCHTE 7','returning to the same zone restores its device search');
+  await chooseLamp.waitFor();
+  assert.equal(await wantedLamp.count(),0,'restoring a query does not load or activate a device');
+  const resetFinder=lightFinder.getByRole('button',{name:'Suche zurücksetzen',exact:true});
+  assert.equal(await resetFinder.evaluate(el=>{const box=el.getBoundingClientRect();return box.height>=44&&box.left>=0&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
+  await resetFinder.press('Enter');
+  assert.equal(await lightSearch.inputValue(),'');
+  assert.equal(await lightSearch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await chooseLamp.waitFor({state:'hidden'});
+  await lightFinder.getByText('Tippe einen Gerätenamen, um direkt zur Karte zu springen.',{exact:true}).waitFor();
+  await lightSearch.fill('Leuchte');
+  await lightSearch.press('Enter');
+  assert.equal(await wantedLamp.count(),0,'ambiguous Enter does not open a device');
+  const firstDeviceMatch=lightFinder.locator('li button').first();
+  await lightSearch.press('ArrowDown');
+  assert.equal(await firstDeviceMatch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await firstDeviceMatch.press('Escape');
+  assert.equal(await lightSearch.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await lightSearch.fill('LÉUCHTE 7');
+  await lightFinder.getByText('Mit Enter zur Karte',{exact:true}).waitFor();
+  await lightSearch.press('Enter');
+  await wantedLamp.waitFor();
+  assert.equal(await wantedLamp.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal((await fixture.ask({operation:'native_light_audit'},'native_light_calls')).native_light_calls,0);
+  console.log('PASS keyboard opens one exact device result, handles ambiguity, and never sends a device command');
   await lightFinder.getByText('Gerät finden',{exact:true}).click();
   const namesBeforeMore=await mountedLights.evaluateAll(cards=>cards.map(card=>card.getAttribute('aria-label')));
   const moreLights=lightSection.getByRole('button',{name:/^Weitere Geräte anzeigen/});
@@ -631,51 +1062,61 @@ function start(script,args,find){
   await primary.setViewportSize({width:393,height:852});
   const music=appFrame.locator('[data-ps-soundcloud]');
   await music.getByText('Sonos spielt',{exact:true}).waitFor();
-  await music.getByText(/SoundCloud-Schalter: Aus$/).waitFor();
-  const independentPlayback=music.getByText('Der SoundCloud-Schalter ist aus. Die Wiedergabe läuft trotzdem auf Sonos.',{exact:true});
-  await independentPlayback.waitFor();
-  await primary.setViewportSize({width:320,height:820});
-  assert.equal(await independentPlayback.evaluate(el=>{
-   const box=el.getBoundingClientRect();
-   return box.left>=0&&box.right<=el.ownerDocument.defaultView.innerWidth&&el.scrollWidth<=el.clientWidth;
-  }),true,'independent playback explanation fits narrow mobile without horizontal overflow');
-  await primary.setViewportSize({width:393,height:852});
+  const groupStatus=music.locator('.ps-media-group');
+  const groupDetails=music.locator('.ps-media-group-details');
+  const groupSummary=groupDetails.getByText('Wiedergabedetails',{exact:true});
+  const switchStatus=music.getByText(/Geteilter Sonos · SoundCloud-Schalter: Aus$/);
+  await groupSummary.waitFor();
+  assert.equal(await groupDetails.evaluate(el=>el.open),false,'switch and group details start collapsed');
+  assert.equal(await switchStatus.isVisible(),false,'the switch is not confused with live playback');
+  assert.equal(await music.locator('.ps-media-observation').isVisible(),false,'unreported source is not filler');
   const observeMedia=async value=>assert.equal((await fixture.ask(
    {operation:'native_media_observation',value},'native_media_observation')).calls,0);
-  await music.getByText('Quelle nicht gemeldet.',{exact:true}).waitFor();
   await observeMedia('playing');
   const speakerHeading=()=>music.getByRole('heading',{name:'Fixture Sonos Büro',exact:true});
   const genericSpeaker=()=>music.getByRole('heading',{name:'Sonos',exact:true});
   await speakerHeading().waitFor();
   const mediaDetails=music.locator('.ps-media-observation');
-  await mediaDetails.filter({hasText:/Isolierter Titel · Fixture · Quelle laut Sonos: Test-Radio/}).waitFor();
-  await music.getByText(/Geteilter Sonos · SoundCloud-Schalter: Aus$/).waitFor();
+  await mediaDetails.getByText('Isolierter Titel · Fixture',{exact:true}).waitFor();
+  await mediaDetails.getByText('Quelle: Test-Radio',{exact:true}).waitFor();
+  for(const [width,height] of [[320,820],[393,852]]){
+   await primary.setViewportSize({width,height});
+   assert.equal(await music.evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    const meta=el.querySelector('.ps-media-observation'), action=el.querySelector('button');
+    return box.left>=0&&box.right<=el.ownerDocument.defaultView.innerWidth&&el.scrollWidth<=el.clientWidth+1&&
+     meta.getBoundingClientRect().bottom<=action.getBoundingClientRect().top&&
+     action.getBoundingClientRect().height>=44;
+   }),true,'track and reachable main action fit both narrow mobile layouts');
+  }
   assert.doesNotMatch(await music.textContent(),/example.invalid/);
   await observeMedia('paused');
   await music.getByText('Sonos pausiert',{exact:true}).waitFor();
-  await independentPlayback.waitFor({state:'hidden'});
   await speakerHeading().waitFor();
   await mediaDetails.waitFor({state:'hidden'});
   assert.doesNotMatch(await music.textContent(),/Falsche Restquelle|Isolierter Titel/);
+  await observeMedia('off');
+  await music.getByText('Sonos ist aus',{exact:true}).waitFor();
+  await mediaDetails.waitFor({state:'hidden'});
   await observeMedia('assumed');
-  await music.getByText('Wiedergabe nicht bestätigt',{exact:true}).waitFor();
+  await music.getByText('Wiedergabe unbekannt',{exact:true}).waitFor();
   await genericSpeaker().waitFor();
   assert.doesNotMatch(await music.textContent(),/Unbestätigter Lautsprecher/);
   await observeMedia('playing');
   await speakerHeading().waitFor();
   await observeMedia('unavailable');
+  await music.getByText('Sonos nicht erreichbar',{exact:true}).waitFor();
   await genericSpeaker().waitFor();
   assert.doesNotMatch(await music.textContent(),/Alter Lautsprechername/);
   await mediaDetails.waitFor({state:'hidden'});
   await observeMedia('no_source');
-  await mediaDetails.filter({hasText:/<b>Nur Text<\/b> · Quelle nicht gemeldet/}).waitFor();
+  await mediaDetails.getByText('<b>Nur Text</b>',{exact:true}).waitFor();
   assert.equal(await mediaDetails.locator('b').count(),0);
   await genericSpeaker().waitFor();
   assert.doesNotMatch(await music.textContent(),/x-sonosapi|media_player\./);
   await observeMedia('playing');
-  const groupStatus=music.locator('.ps-media-group');
-  const groupDetails=music.locator('.ps-media-group-details');
-  const groupSummary=groupDetails.getByText('Gruppendetails',{exact:true});
+  await groupSummary.click();
+  await switchStatus.waitFor();
   await groupStatus.filter({hasText:/^Sonos-Gruppe nicht bestätigt$/}).waitFor();
   for(const [sample,result] of [
    ['solo','Einzelner Lautsprecher'],['partial','Sonos-Gruppe nicht bestätigt'],
@@ -684,19 +1125,15 @@ function start(script,args,find){
   ]){
    assert.equal((await fixture.ask({operation:'native_media_group',value:sample},'native_media_group')).calls,0);
    await groupStatus.filter({hasText:new RegExp('^'+result+'$')}).waitFor();
+   assert.equal(await groupDetails.evaluate(el=>el.open),true,'live group changes do not close the details');
    if(sample==='linked'){
-    await groupSummary.waitFor();
-    assert.equal(await groupDetails.evaluate(el=>el.open),false,'details are optional and do not open by themselves');
-    await groupSummary.click();
     await groupDetails.getByText('Fixture Sonos Büro · Gruppenkoordinator',{exact:true}).waitFor();
     await groupDetails.getByText('Fixture Sonos Bad',{exact:true}).waitFor();
     assert.doesNotMatch(await groupDetails.textContent(),/media_player\./);
    }else{
-    await groupSummary.waitFor({state:'hidden'});
     assert.equal(await groupDetails.locator('li').count(),0,'unconfirmed group never retains old names');
    }
   }
-  await groupSummary.click();
   const soundcloud=music.getByRole('button',{name:'SoundCloud starten',exact:true});
   const confirmMusic=music.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true});
   const mediaPreview=async()=>{
@@ -765,9 +1202,18 @@ function start(script,args,find){
   await jumps.getByRole('button',{name:'Reinigung',exact:true}).waitFor();
   const climate=appFrame.getByRole('region',{name:'Raumklima',exact:true});
   await climate.getByText('Modus: Heizen · Betrieb: Wartet',{exact:true}).waitFor();
-  const climateOpen=climate.getByRole('button',{name:'Fixture Thermostat · Solltemperatur',exact:true});
+  const climateOpen=climate.getByRole('button',{name:'Solltemperatur ändern',exact:true});
   await climateOpen.click();
   const draft=climate.getByRole('spinbutton',{name:/Solltemperatur/});
+  await draft.waitFor();
+  assert.equal(await climate.locator('hui-tile-card').count(),0,'single setpoint never duplicates the thermostat card');
+  assert.equal(await climate.getByRole('heading',{name:'Fixture Thermostat',exact:true}).count(),1);
+  assert.equal(await draft.evaluate(el=>el.getRootNode().activeElement===el),true);
+  for(const width of [320,393]){
+   await primary.setViewportSize({width,height:852});
+   assert.ok(await climate.locator('.ps-climate-editor').evaluate(el=>el.scrollWidth<=el.clientWidth+1),
+     'inline thermostat editor fits a narrow mobile viewport');
+  }
   await draft.fill('22');
   const observeClimate=value=>fixture.ask({operation:'native_thermostat_observation',value},'native_thermostat_observation');
   assert.deepEqual((await observeClimate('running')).calls,[]);
@@ -781,7 +1227,7 @@ function start(script,args,find){
   assert.deepEqual((await observeClimate('audit')).calls,[]);
   await climate.getByText(/Schritt 0,5/).waitFor();
   assert.equal(await draft.isDisabled(),true);
-  const reread=climate.getByRole('button',{name:'Aktuellen Sollwert neu lesen',exact:true});
+  const reread=climate.getByRole('button',{name:'Aktuellen Sollwert laden',exact:true});
   await reread.focus();
   await reread.press('Enter');
   await climate.getByText(/Aktueller Sollwert geladen/).waitFor();
@@ -790,10 +1236,57 @@ function start(script,args,find){
   assert.deepEqual((await observeClimate('audit')).calls,[]);
   await draft.fill('22.5');
   await climate.getByRole('button',{name:'Solltemperatur übernehmen',exact:true}).click();
-  await climate.getByText(/Auftrag an HA übergeben/).waitFor();
+  await climate.getByText('Solltemperatur: 22,5 °C.',{exact:true}).waitFor();
+  assert.equal(await draft.inputValue(),'22.5');
+  assert.equal(await draft.isDisabled(),false,'automatic readback leaves the same editor usable');
+  await climate.locator('dl').getByText('22,5 °C',{exact:true}).waitFor();
   assert.deepEqual((await observeClimate('audit')).calls,[22.5]);
   await climate.getByRole('button',{name:'Temperatureinstellung schließen',exact:true}).click();
+  await climate.locator('article').first().evaluate(el=>{
+   const win=el.ownerDocument.defaultView;
+   win.loadCardHelpers=async()=>({createCardElement:async config=>{
+    const tile=el.ownerDocument.createElement('hui-tile-card');
+    tile.dataset.fixtureFeature=config.features[0].type;
+    return tile;
+   }});
+  });
+  assert.deepEqual((await observeClimate('range')).calls,[22.5]);
+  await climate.locator('dl').getByText('18 °C – 24 °C',{exact:true}).waitFor();
+  await climateOpen.click();
+  const nativeRange=climate.locator('hui-tile-card');
+  await nativeRange.waitFor({state:'attached'});
+  assert.equal(await nativeRange.getAttribute('data-fixture-feature'),'target-temperature');
+  assert.equal(await draft.count(),0,'range-only state keeps the native HA control, not a single setpoint');
+  assert.deepEqual((await observeClimate('audit')).calls,[22.5]);
+  await climate.getByRole('button',{name:'Temperatureinstellung schließen',exact:true}).click();
+  assert.deepEqual((await observeClimate('reset')).calls,[22.5]);
+  await climate.locator('article').first().evaluate(el=>{delete el.ownerDocument.defaultView.loadCardHelpers;});
+
   const oldHistory=await primary.evaluate(()=>history.length);
+  const oldRecorderCalls=historyCalls;
+  const sensorJump=jumps.getByRole('button',{name:'Sensorwerte',exact:true});
+  await sensorJump.press('Enter');
+  const currentSensorList=appFrame.locator('details.ps-workspace-sensors');
+  assert.equal(await currentSensorList.evaluate(el=>el.open),true);
+  assert.equal(await currentSensorList.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await primary.evaluate(()=>history.length),oldHistory,'sensor jump stays in the exact zone');
+  assert.equal(historyCalls,oldRecorderCalls,'opening live readings does not load recorder history');
+  const returnToJumps=appFrame.getByRole('button',{name:'Zur Bereichsauswahl',exact:true});
+  assert.equal(await returnToJumps.count(),1);
+  assert.equal(await currentSensorList.evaluate(el=>el.nextElementSibling?.textContent),'Zur Bereichsauswahl');
+  await returnToJumps.press('Enter');
+  assert.equal(await sensorJump.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await returnToJumps.count(),0,'return button is removed once focus returns to its source');
+  assert.equal(await primary.evaluate(()=>history.length),oldHistory,'return does not create a navigation entry');
+  const runJump=jumps.getByRole('button',{name:'Regelspuren',exact:true});
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'rendering the zone does not open evidence');
+  await runJump.press('Enter');
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),true);
+  assert.equal(await zoneEvidence.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
+  await zoneEvidence.locator('.ps-run-check time').waitFor();
+  await returnToJumps.press('Enter');
+  assert.equal(await runJump.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await primary.evaluate(()=>history.length),oldHistory,'reading evidence does not leave the zone');
   await jumps.getByRole('button',{name:'Wiedergabe',exact:true}).click();
   const playback=appFrame.getByRole('heading',{name:'Wiedergabe',exact:true});
   assert.equal(await playback.evaluate(el=>el.getRootNode().activeElement===el),true);
@@ -883,7 +1376,14 @@ function start(script,args,find){
   await settleBrainSize();
   failBrainRead='zone';
   await mapCard.getByRole('button',{name:'In native presence 0 zoomen',exact:true}).click();
-  await appFrame.getByText('Die Zone konnte nicht geladen werden. Es werden keine alten Zonendaten angezeigt.',{exact:true}).waitFor();
+  await appFrame.getByText('Die Zone konnte nicht geladen werden. Es werden keine alten Zonendaten angezeigt.',{exact:true}).waitFor({timeout:8000}).catch(async error=>{
+    const snapshot=await appFrame.locator('ps-zone-action').first().evaluate(panel=>({
+      headings:[...panel.shadowRoot.querySelectorAll('h1,h2')].map(el=>el.textContent),
+      note:panel.shadowRoot.querySelector('.brain-historical-selection')?.textContent,
+      level:panel.shadowRoot.querySelector('.brain-panel')?.dataset.brainLevel,
+    }));
+    throw new Error('Zonen-Fehlerprobe: '+JSON.stringify({snapshot,failedBrainReads,failBrainRead}),{cause:error});
+  });
   assert.equal(await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).count(),0);
   assert.equal(failedBrainReads,2);
   assert.deepEqual(await scopeGeometry(),overviewBookmark);
@@ -900,7 +1400,7 @@ function start(script,args,find){
   await stage.focus();
   const panel=appFrame.locator('.brain-panel');
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
-  for(const label of ['Nur konfiguriert','Sensorwert geändert','Regelweg belegt','Nachlauf aktiv','Ziel aus Regelspur']){
+  for(const label of ['Nur konfiguriert','Sensorwert geändert','Regelweg belegt','Pfad läuft','Nachlauf aktiv','Ziel aus Regelspur']){
     await legend.getByText(label,{exact:true}).waitFor();
   }
   for(const colorScheme of ['light','dark']){
@@ -910,7 +1410,7 @@ function start(script,args,find){
      const sample=getComputedStyle(node,'::before');
      return [sample.backgroundImage,sample.backgroundColor,sample.borderRadius].join('|');
     }));
-    assert.equal(new Set(patterns).size,5,'map symbols remain visually distinct in '+colorScheme);
+    assert.equal(new Set(patterns).size,6,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
   const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
@@ -919,7 +1419,7 @@ function start(script,args,find){
     await primary.setViewportSize({width,height:852});
     await settleBrainSize();
     const geometryBeforeHelp=await scopeGeometry();
-    assert.equal(await legend.locator('li:visible').count(),5);
+    assert.equal(await legend.locator('li:visible').count(),6);
     assert.equal(await legendNote.isVisible(),false);
     assert.equal(await legendToggle.evaluate(el=>{const box=el.getBoundingClientRect();
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
@@ -985,6 +1485,33 @@ function start(script,args,find){
 
   await turnCamera();
   const zoneBookmark=await scopeGeometry();
+  const tempMarker=panel.locator('.native-brain-markers').getByRole('button',{name:/Native Brain Temperature/});
+  await tempMarker.focus();
+  const quickHistory=panel.getByRole('tooltip');
+  await quickHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 6 Stunden',exact:true}).waitFor();
+  await quickHistory.locator('.brain-sensor-current').getByText('18,75 °C',{exact:true}).waitFor();
+  assert.equal(await panel.getAttribute('data-brain-level'),'zone');
+  assert.deepEqual(await scopeGeometry(),zoneBookmark,'quick history does not reposition the map');
+  await tempMarker.press('Escape');
+  await quickHistory.waitFor({state:'hidden'});
+  await tempMarker.press('Enter');
+  const pinnedHistory=panel.getByRole('region',{name:'Verlauf: Native Brain Temperature',exact:true});
+  await pinnedHistory.waitFor();
+  const quickRange=pinnedHistory.getByRole('combobox',{name:'Zeitraum',exact:true});
+  await quickRange.waitFor();
+  assert.equal(await quickRange.inputValue(),'6');
+  assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await quickRange.dispatchEvent('pointerdown',{button:0,pointerId:51,pointerType:'touch'});
+  await quickRange.dispatchEvent('pointerup',{button:0,pointerId:51,pointerType:'touch'});
+  assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await quickRange.selectOption('24');
+  await pinnedHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 24 Stunden',exact:true}).waitFor();
+  assert.equal(await panel.getAttribute('data-brain-level'),'zone');
+  assert.deepEqual(await scopeGeometry(),zoneBookmark,'changing the pinned history period does not reposition the map');
+  await quickRange.press('Escape');
+  await pinnedHistory.waitFor({state:'hidden'});
+  assert.equal(await tempMarker.evaluate(el=>el.getRootNode().activeElement===el),true);
+  console.log('PASS pinned quick history changes 6/24 hours on the same Brain map and restores focus');
   await appFrame.getByText('Sensoren und Regeln als Liste',{exact:true}).click();
   const historyCallsBefore=historyCalls;
   failHistory=true;
@@ -1147,12 +1674,19 @@ function start(script,args,find){
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'reopening the same zone keeps its separate view');
   const newRun=appFrame.getByRole('button',{name:'Zum neu bestätigten Regelschritt',exact:true});
   await appFrame.locator('.brain-route-caption').getByText(/Letzter bestätigter Lauf:/).waitFor();
+  const verifiedLane=appFrame.locator('.brain-panel[data-brain-level="zone"] .brain-verified-lane');
+  await verifiedLane.getByRole('heading',{name:'Letzte belegte Läufe',exact:true}).waitFor();
+  await verifiedLane.getByText(/Native Brain Probe → Pilot Native Brain Fixture → Regelschritt/).waitFor();
+  assert.doesNotMatch(await verifiedLane.innerText(),/Neu bestätigt/);
+
   await fixture.ask({operation:'native_brain_sensor_observation',value:'next'},'native_brain_sensor_observation');
   await stage.locator('.brain-live-input-pulse').first().waitFor({state:'visible'});
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
   assert.equal(await newRun.count(),0,'state changes are not evidence of rule execution');
   await fixture.ask({operation:'native_brain_trigger'},'native_brain_trigger');
   await newRun.waitFor({timeout:15000});
+  await verifiedLane.getByText(/Neu bestätigt.*Native Brain Probe → Pilot Native Brain Fixture → Regelschritt 10/).waitFor();
+
   await newRun.click();
   const liveRule=appFrame.locator('.brain-panel[data-brain-level="rule"]');
   await liveRule.locator('[data-brain-key="branch:action/9"]').waitFor({state:'attached'});
@@ -1182,10 +1716,13 @@ function start(script,args,find){
   const neighbor=appFrame.locator('ps-zone-action').filter({has:appFrame.getByRole('heading',{name:/native light 1$/})}).last();
   await neighbor.getByText('Nur lesen.',{exact:true}).waitFor();
   assert.equal(await neighbor.getByRole('button',{name:'Einschalten',exact:true}).count(),0);
-  await music.getByText(/Geteilter Sonos · SoundCloud-Schalter: Aus$/).waitFor();
-  await independentPlayback.waitFor();
+  await music.getByText('Sonos spielt',{exact:true}).waitFor();
   await speakerHeading().waitFor();
-  await music.getByText(/Isolierter Titel · Fixture · Quelle laut Sonos: Test-Radio/).waitFor();
+  await mediaDetails.getByText('Isolierter Titel · Fixture',{exact:true}).waitFor();
+  await mediaDetails.getByText('Quelle: Test-Radio',{exact:true}).waitFor();
+  assert.equal(await groupDetails.evaluate(el=>el.open),false,'details are private to the opened card');
+  await groupSummary.click();
+  await switchStatus.waitFor();
   await groupStatus.filter({hasText:/^2 Lautsprecher in einer Sonos-Gruppe$/}).waitFor();
 
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
@@ -1196,22 +1733,19 @@ function start(script,args,find){
   const turnOn=permitted.getByRole('button',{name:'Einschalten',exact:true});
   await turnOn.waitFor();
   const turnOff=permitted.getByRole('button',{name:'Ausschalten',exact:true});
-  await turnOff.waitFor();
+  assert.equal(await turnOff.count(),0);
   const refreshDevice=permitted.getByRole('button',{name:'Zustand neu lesen',exact:true});
   assert.equal(await turnOn.getAttribute('data-primary'),'true');
-  assert.equal(await turnOff.getAttribute('data-primary'),'false');
+  assert.equal(await refreshDevice.count(),0);
   for(const colorScheme of ['light','dark']){
    await primary.emulateMedia({colorScheme});
-   const background=el=>el.evaluate(button=>getComputedStyle(button).backgroundColor);
-   assert.notEqual(await background(turnOn),await background(turnOff));
    assert.ok(await turnOn.evaluate(el=>el.getBoundingClientRect().height>=44));
-   assert.ok(await refreshDevice.evaluate(el=>getComputedStyle(el).textDecorationLine.includes('underline')));
   }
   await primary.emulateMedia({colorScheme:'light'});
   const observation=value=>fixture.ask({operation:'native_light_observation',value},'native_light_observation');
   const badge=permitted.locator('.device-state');
-  for(const [value,status] of [['restored','Status nicht bestätigt'],['assumed','Status nicht bestätigt'],
-    ['unavailable','Nicht erreichbar'],['removed','Status nicht bestätigt']]){
+  for(const [value,status] of [['restored','Status unbekannt'],['assumed','Status unbekannt'],
+    ['unavailable','Nicht erreichbar'],['removed','Status unbekannt']]){
     assert.equal((await observation(value)).calls,0);
     await badge.filter({hasText:new RegExp('^'+status+'$')}).waitFor();
     assert.equal(await turnOn.count(),0,'untrusted device state never offers an old action');
@@ -1230,9 +1764,8 @@ function start(script,args,find){
   assert.equal((await observation('off')).calls,0);
   await turnOn.waitFor();
   await turnOn.click();
-  await permitted.getByText(/Zustand im Auftragskontext bestätigt/).waitFor();
   await permitted.locator('button[data-device-command="turn_off"][data-primary="true"]').waitFor();
-  assert.equal(await turnOn.getAttribute('data-primary'),'false');
+  assert.equal(await turnOn.count(),0);
   assert.deepEqual(await fixture.ask({operation:'native_light_audit'},'native_light_calls'),
     {native_light_calls:1,matching_readback:true});
   assert.equal(await current('zones'),'page');
@@ -1271,12 +1804,12 @@ function start(script,args,find){
   await settingsNav.getByRole('button',{name:'Andere Zone einstellen',exact:true}).click();
   await zonePicker.waitFor();
   await zonePicker.fill('native 12');
-  await visibleZoneCards.getByRole('button',{name:/native presence 12/}).press('Enter');
+  await visibleZoneCards.getByRole('button',{name:/^native presence 12/}).press('Enter');
   await appFrame.getByRole('navigation',{name:'Zonen-Navigation: native presence 12',exact:true})
     .getByRole('button',{name:'Andere Zone einstellen',exact:true}).click();
   await zonePicker.waitFor();
   assert.equal(await zonePicker.inputValue(),'');
-  await visibleZoneCards.getByRole('button',{name:/native presence 0/}).press('Enter');
+  await visibleZoneCards.getByRole('button',{name:/^native presence 0/}).press('Enter');
   await settingsReturn.waitFor();
   assert.equal(await appHash(),'#ps-native-settings');
   assert.equal(await current('zones'),'location');
@@ -1329,8 +1862,9 @@ function start(script,args,find){
   await vacuum.getByRole('button',{name:'Zur Ladestation',exact:true}).click();
   await vacuum.getByText('An der Ladestation',{exact:true}).waitFor();
   await vacuum.getByRole('button',{name:'Jetzt bestätigen',exact:true}).click();
-  await vacuum.getByText(/Auftrag übergeben. Ausführung nicht bestätigt/).waitFor();
   await vacuum.getByText('Fährt zur Ladestation',{exact:true}).waitFor();
+  await vacuum.getByRole('button',{name:'Zur Ladestation',exact:true}).waitFor();
+  assert.equal(await vacuum.getByRole('button',{name:'Gerätestatus neu lesen',exact:true}).count(),0);
   assert.deepEqual(await vacuumAudit(),{native_vacuum_submissions:['return_to_base'],state:'returning'});
   holdConfig=true;
   const connectionPanel=appFrame.locator('ps-zone-action').first();
@@ -1347,13 +1881,25 @@ function start(script,args,find){
   await zone.waitFor();
   await zone.click();
   await appFrame.getByRole('button',{name:'Automationen und Szenen dieser Zone',exact:true}).click();
+  await filter.fill('fixture editable yaml');
   await viewRuleInBrain.click();
-  await appFrame.getByText('Konfigurierter Regelzweig. Kein Nachweis eines Regellaufs.',{exact:true}).waitFor();
+  await appFrame.getByText('Regelkonfiguration. Laufende Pfade erscheinen separat.',{exact:true}).waitFor();
+  await appFrame.locator('button[aria-pressed="true"]').filter({hasText:'Live beobachten'}).waitFor();
+  await appFrame.locator('.brain-active-path-message').getByText('Derzeit kein laufender Pfad belegt.',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Regelkarte: Fixture Editable YAML',exact:true}).waitFor();
   assert.equal(await appHash(),'#ps-native-brain');
   assert.equal(await appFrame.getByText('Neu bestätigt',{exact:true}).count(),0);
   assert.equal(await appFrame.getByText('Früher bestätigt',{exact:true}).count(),0);
-  await appFrame.getByRole('button',{name:'Zurück zum Automationseditor',exact:true}).click();
+  await primary.setViewportSize({width:320,height:820});
+  await appFrame.getByRole('button',{name:'Zurück zum Automationseditor',exact:true}).press('Enter');
+  const returnedRuleHeading=yamlCard.getByRole('heading',{name:'Fixture Editable YAML',exact:true});
+  await returnedRuleHeading.waitFor();
+  assert.equal(await returnedRuleHeading.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await filter.inputValue(),'fixture editable yaml');
+  await resetRuleFilter.click();
+  assert.equal(await filter.inputValue(),'');
+  assert.equal(await appHash(),'#ps-native-rules');
+  await primary.setViewportSize({width:393,height:852});
   await appFrame.getByRole('heading',{name:'Automationseditor · native presence 0',exact:true}).waitFor();
   assert.equal(await appHash(),'#ps-native-rules');
   const ruleChain=yamlCard.locator('.zone-rule-chain');
@@ -1435,7 +1981,10 @@ function start(script,args,find){
   await mapCard.getByRole('button',{name:'In native presence 0 zoomen',exact:true}).click();
   await brainPanel.getByRole('heading',{name:'Zonenkarte: native presence 0',exact:true}).waitFor();
   await assertListFallback();
-  await brainPanel.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/}).click();
+  const fallbackSensor=brainPanel.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/});
+  await fallbackSensor.focus();
+  assert.equal(await hasFocus(fallbackSensor),true);
+  await fallbackSensor.press('Enter');
   await brainPanel.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
   await appFrame.getByRole('button',{name:'Zurück zum Automationseditor',exact:true}).click();
   await yamlCard.evaluate(card=>{

@@ -62,7 +62,7 @@ async def check_threshold(hass, events):
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
-        browser_test = sys.argv[1:] == ['--native-browser']
+        browser_test = sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -103,7 +103,7 @@ async def main():
                 return {'type':'button','tap_action':{'action':'perform-action','perform_action':'scene.turn_on',
                          'target':{'entity_id':entity}}}
             fixture_dashboard={'views':[
-                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'sensor.native_zone_00_temperatur'},{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},accent_button('script.habitus_native_zone_00_akzentlicht_start'),room_link('native_zone_00-first'),room_link('native_zone_00-second')]},
+                {'path':'native_zone_00','title':'Fixture Zone','cards':[{'type':'tile','entity':'sensor.native_zone_00_temperatur'},{'type':'tile','entity':'sensor.native_zone_00_luftfeuchtigkeit'},{'type':'tile','entity':'input_number.fixture_dashboard_lux'},{'type':'tile','entity':'input_boolean.fixture_dashboard_toggle'},{'type':'tile','entity':'switch.sound_cloud_fixture'},accent_button('script.habitus_native_zone_00_akzentlicht_start'),room_link('native_zone_00-first'),room_link('native_zone_00-second')]},
                 {'path':'native_zone_00-first','title':'Fixture Subroom One','subview':True,
                  'back_path':'/habitus-zonen/native_zone_00',
                  'cards':[{'type':'tile','entity':'sensor.native_zone_00_partroom_temperature'},accent_button('script.habitus_native_zone_00_first_akzentlicht_start'),scene_button('scene.native_room_scene_fixture')]},
@@ -122,6 +122,7 @@ async def main():
             ]}
         if native_test:
             config[component]={'native_zones':True}
+            if '--native-sidebar' in sys.argv:config[component]['native_sidebar']=True
             config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
                 'sequence':[{'event':'pilot_protocol_zone_end'}]}}
             config['input_number']['protocol_native_lux']={'name':'Native Lux fixture','min':0,'max':200,
@@ -343,6 +344,14 @@ async def main():
                     registry.async_update_entity(inventory_light.entity_id,area_id=zone.area_id,labels={tag})
                     hass.states.async_set(inventory_light.entity_id,'off',
                         {'friendly_name':f'ZZ Fixture Leuchte {index}','supported_features':0})
+                outlet_zone=registry.async_get(native[1]['anchor'])
+                outlet_tag,=outlet_zone.labels-{'habitus_zone'}
+                for suffix,device_class in (('socket','outlet'),('relay','switch')):
+                    plug=registry.async_get_or_create('switch','protocol_test',f'pilot_search_{suffix}_fixture',
+                        suggested_object_id=f'native_search_{suffix}_fixture')
+                    registry.async_update_entity(plug.entity_id,area_id=outlet_zone.area_id,labels={outlet_tag})
+                    hass.states.async_set(plug.entity_id,'off',
+                        {'friendly_name':f'ZZ Fixture {suffix.title()} Search','device_class':device_class,'supported_features':0})
                 from homeassistant.components.vacuum import VacuumEntityFeature
                 vacuum=registry.async_get_or_create('vacuum','protocol_test','pilot_native_vacuum',
                     suggested_object_id='native_vacuum_fixture')
@@ -376,15 +385,22 @@ async def main():
                 assert fixture_role=='fixture'
                 speaker=registry.async_get_or_create('media_player','sonos','pilot_fixture_speaker',
                     suggested_object_id='native_sonos_fixture')
-                registry.async_update_entity(speaker.entity_id,labels={tag,media_tag,fixture_role})
+                registry.async_update_entity(speaker.entity_id,area_id=zone.area_id,labels={tag,media_tag,fixture_role})
                 hass.states.async_set(speaker.entity_id,'playing')
+                overview_window=registry.async_get_or_create('binary_sensor','protocol_test','pilot_fixture_window',
+                    suggested_object_id='native_zone_window')
+                registry.async_update_entity(overview_window.entity_id,area_id=zone.area_id,labels={tag})
+                hass.states.async_set(overview_window.entity_id,'off',{'device_class':'window'})
+                ambiguous_window=registry.async_get_or_create('binary_sensor','protocol_test','pilot_fixture_unassigned_window',
+                    suggested_object_id='native_unassigned_window')
+                hass.states.async_set(ambiguous_window.entity_id,'on',{'device_class':'window'})
                 peer_speaker=registry.async_get_or_create('media_player','sonos','pilot_fixture_peer_speaker',
                     suggested_object_id='native_sonos_peer')
                 hass.states.async_set(peer_speaker.entity_id,'idle',{'group_members':[peer_speaker.entity_id],'friendly_name':'Fixture Sonos Bad'})
                 thermostat=registry.async_get_or_create('climate','protocol_test','pilot_fixture_thermostat',
                     suggested_object_id='native_thermostat_fixture')
                 registry.async_update_entity(thermostat.entity_id,area_id=zone.area_id,labels={tag})
-                thermostat_data={'friendly_name':'Fixture Thermostat','supported_features':1,
+                thermostat_data={'friendly_name':'Fixture Thermostat','supported_features':3,
                                  'temperature':20,'current_temperature':19,'min_temp':10,'max_temp':30,
                                  'target_temp_step':0.5,'hvac_action':'idle'}
                 hass.states.async_set(thermostat.entity_id,'heat',thermostat_data)
@@ -481,6 +497,12 @@ async def main():
                     attrs={'friendly_name':display,'device_class':'temperature','unit_of_measurement':'°C'}
                     zone_readings[kind]=(meter.entity_id,attrs)
                     hass.states.async_set(meter.entity_id,value,attrs)
+                humidity=registry.async_get_or_create('sensor','protocol_test','native_zone_00_luftfeuchtigkeit',
+                    suggested_object_id='native_zone_00_luftfeuchtigkeit')
+                registry.async_update_entity(humidity.entity_id,area_id=zone.area_id,labels={tag})
+                humidity_attrs={'friendly_name':'Fixture zone humidity','device_class':'humidity','unit_of_measurement':'%'}
+                zone_readings['humidity']=(humidity.entity_id,humidity_attrs)
+                hass.states.async_set(humidity.entity_id,'48',humidity_attrs)
                 for index in range(7):
                     key=f'native_inventory_sensor_{index}'
                     meter=registry.async_get_or_create('sensor','protocol_test',key,suggested_object_id=key)
@@ -553,6 +575,7 @@ async def main():
                 if browser_test and data.get('operation')=='native_workspace_reading':
                     entity,base=zone_readings[data['scope']]
                     raw,override={
+                        'baseline':('20.5',{}),'humid':('53',{}),
                         'valid':('21.4',{}),'unavailable':('unavailable',{}),
                         'unit_mismatch':('71',{'unit_of_measurement':'°F'}),'assumed':('22.6',{'assumed_state':True}),
                         'restored':('22.5',{'restored':True}),'room_new':('19.8',{}),
@@ -666,10 +689,11 @@ async def main():
                     attrs={
                         'running':{'current_temperature':19.5,'hvac_action':'heating'},
                         'changed':{'current_temperature':19.5,'hvac_action':'idle','temperature':21},
+                        'range':{'supported_features':3,'temperature':None,'target_temp_low':18,'target_temp_high':24},
                         'reset':{},
                     }.get(value)
                     if attrs is not None:
-                        hass.states.async_set(thermostat.entity_id,'heat',thermostat_data|attrs)
+                        hass.states.async_set(thermostat.entity_id,'heat_cool' if value=='range' else 'heat',thermostat_data|attrs)
                     await hass.async_block_till_done()
                     reply({'native_thermostat_observation':value,'calls':temperature_calls});continue
                 if browser_test and data.get('operation')=='native_media_group':
@@ -685,20 +709,43 @@ async def main():
                         hass.states.async_set(entity,snapshot.state,attrs)
                     await hass.async_block_till_done()
                     reply({'native_media_group':data['value'],'calls':len(media_calls)});continue
+                if browser_test and data.get('operation')=='native_window_overview':
+                    value=data['value']
+                    assert value in ('on','off','unavailable','restored')
+                    hass.states.async_set(overview_window.entity_id,'on' if value=='restored' else value,
+                        {'device_class':'window',**({'restored':True} if value=='restored' else {})})
+                    await hass.async_block_till_done()
+                    reply({'native_window_overview':value});continue
+                if browser_test and data.get('operation')=='native_media_overview_peer':
+                    value=data['value']
+                    assert value in ('playing','idle')
+                    hass.states.async_set(peer_speaker.entity_id,value,
+                      {'friendly_name':'Fixture Sonos Bad','group_members':[peer_speaker.entity_id],'media_title':'Nicht zugeordnet'})
+                    await hass.async_block_till_done()
+                    reply({'native_media_overview_peer':value,'calls':len(media_calls)});continue
                 if browser_test and data.get('operation')=='native_media_observation':
                     value,attributes={
+                        'plain':('playing',{}),
                         'playing':('playing',{'source':'Test-Radio','media_title':'Isolierter Titel','media_artist':'Fixture',
                             'media_content_id':'https://example.invalid/never-read','friendly_name':'Fixture Sonos Büro'}),
                         'paused':('paused',{'media_title':'Alter Titel','source':'Falsche Restquelle','friendly_name':'Fixture Sonos Büro'}),
                         'assumed':('playing',{'media_title':'Nicht bestätigt','source':'Test-Radio','assumed_state':True,
                             'friendly_name':'Unbestätigter Lautsprecher'}),
                         'unavailable':('unavailable',{'friendly_name':'Alter Lautsprechername'}),
+                        'off':('off',{'friendly_name':'Fixture Sonos Büro','media_title':'Alter Titel'}),
                         'no_source':('playing',{'source':'x-sonosapi-stream:private','media_title':'<b>Nur Text</b>',
                             'friendly_name':speaker.entity_id}),
                     }[data['value']]
                     hass.states.async_set(speaker.entity_id,value,attributes)
                     await hass.async_block_till_done()
                     reply({'native_media_observation':data['value'],'calls':len(media_calls)});continue
+                if browser_test and data.get('operation')=='native_inventory_observation':
+                    value=data['value']
+                    assert value in ('off','unavailable','unknown')
+                    hass.states.async_set(inventory_light.entity_id,value,
+                        {'friendly_name':'ZZ Fixture Leuchte 7','supported_features':0})
+                    await hass.async_block_till_done()
+                    reply({'native_inventory_observation':value,'calls':len(native_light_calls)});continue
                 if browser_test and data.get('operation')=='native_light_observation':
                     entity=native[0]['light']
                     value=data['value']

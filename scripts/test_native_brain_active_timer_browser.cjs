@@ -13,19 +13,83 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     <main id="mount"></main><script type="module">
     import {mountNativeBrain} from '/native_brain.js';
     const zones=${JSON.stringify(keys)}.map((anchor,i)=>({anchor,name:'Testzone '+(i+1)}));
-    const inactive=(n)=>({entity:'automation.r'+n,name:'Regel '+n,sources:[],targets:[],steps:[]});
+    const inactive=(n)=>({entity:'automation.r'+n,name:'Regel '+n,
+      sources:n===1?[{kind:'state',entity:'sensor.fixture_lux'}]:[],
+      targets:[],steps:[]});
     const denseTargets=Array.from({length:11},(_,i)=>'light.output_'+i).concat('timer.after_hours');
     const active={entity:'automation.after_hours',name:'Nachlaufregel',sources:[],targets:denseTargets,
-      timer_targets:['timer.after_hours'],steps:Array.from({length:10},(_,i)=>({path:'action/'+i,targets:i===9?denseTargets:[]}))};
+      conditions:[{scope:'global',items:[{kind:'numeric_state',entities:['sensor.fixture_lux'],below:24}]},
+        {scope:'action/0/choose/0',items:[{kind:'or',children:[{kind:'state',entities:['binary_sensor.fixture_presence'],state:'on'},{kind:'time'}]}]}],
+      timer_targets:['timer.after_hours'],steps:Array.from({length:10},(_,i)=>({path:'action/'+i,targets:i===9?denseTargets:i===0?['timer.after_hours']:[]}))};
     const second={entity:'automation.second_timer',name:'Zweite Regel',sources:[],targets:['timer.second'],
       timer_targets:['timer.second'],steps:[{path:'action/0',targets:['timer.second']}]};
-    const inventories=[[0,1,2,3].map(inactive).concat(active,second),[]];
+    const running={entity:'automation.r0',name:'Sichtbare Laufregel',
+      sources:[{kind:'state',entity:'sensor.fixture_lux'}],targets:['timer.running','light.unlinked','switch.fixture_socket'],
+      steps:[{path:'action/0',targets:['timer.running']},{path:'action/1',targets:['light.unlinked']},{path:'action/0/then/1',targets:['light.unlinked']}]};
+    const another={entity:'automation.r1',name:'Zweite sichtbare Laufregel',
+      sources:[{kind:'state',entity:'binary_sensor.other_input'}],targets:['timer.other_running','light.other_light'],steps:[{path:'action/0/choose/3/sequence/2',targets:['light.other_light']}]};
+    const inventories=[[running,another,...[2,3].map(inactive),active,second],[]];
     let brain;
     brain=mountNativeBrain(document.querySelector('#mount'),zones,{
-      onSelect:()=>{},onSensorDetail:()=>{},memberName:id=>id==='timer.after_hours'?'Nachlaufzeit':id,
-      onDrill:anchor=>brain.showZone(anchor,inventories[zones.findIndex(row=>row.anchor===anchor)])
+      onSelect:()=>{},onSensorDetail:async(anchor,row,host,options)=>{
+        if(!options?.quick&&row.entity==='sensor.long_history'){const recorded=document.createElement('p');recorded.textContent='Aufgezeichneter Verlauf';host.append(recorded);return;}
+        window.quickLoad=(window.quickLoad||0)+1;
+        if(!options?.quick||anchor!==zones[0].anchor||row.entity!=='sensor.fixture_lux')throw Error('wrong preview');
+        host.textContent='Verlauf der letzten sechs Stunden';
+      },memberName:id=>id==='timer.after_hours'?'Nachlaufzeit':id,
+      onDrill:anchor=>brain.showZone(anchor,inventories[zones.findIndex(row=>row.anchor===anchor)],anchor===zones[0].anchor?[{entity:'sensor.fixture_lux',name:'Helligkeit',unit:'lx'}]:[],true,false,anchor===zones[0].anchor?[{entity:'light.unlinked',name:'Manuell schaltbare Testleuchte'},{entity:'switch.manual_only',name:'Manuelle Steckdose'}]:[])
     });
+    window.openLongSensorHistory=()=>{
+      const sensor={entity:'sensor.long_history',name:'TemperaturSensorMitEinemSehrLangenZusammengelegtenRaumnamen',unit:'°C'};
+      brain.showZone(zones[0].anchor,inventories[0],[sensor]);
+      if(!brain.showAssignedSensor(zones[0].anchor,sensor.entity,sensor.unit))throw Error('direct history not recognized');
+    };
+    window.testVerifiedReceipt=(live,anchor='binary_sensor.room_a',step='action/9')=>brain.showRun(anchor,live,{
+      input:'sensor.fixture_lux',rule:active.entity,action_path:step,started:new Date().toISOString(),
+      resolved_targets:['light.output_1']
+    });
+    window.testManyReceipts=()=>brain.showRecentRuns('binary_sensor.room_a',[
+      {input:'sensor.fixture_lux',rule:active.entity,action_path:'action/9',started:new Date().toISOString(),resolved_targets:['light.output_1']},
+      {input:'binary_sensor.fixture_motion',rule:second.entity,action_path:'action/0',started:new Date(Date.now()-10000).toISOString()},
+      {input:'binary_sensor.fixture_motion',rule:second.entity,action_path:'action/99',started:new Date().toISOString()}
+    ]);
+    window.clearVerifiedReceipt=()=>brain.clearRun();
     const timers={};
+    window.testLight=(state,attributes={},context='fixture_manual')=>{
+      timers['light.unlinked']={state,attributes,context:{id:context}};brain.updateSensors({...timers});
+    };
+    window.testSwitch=(state,attributes={})=>{
+      timers['switch.manual_only']={state,attributes,context:{id:'manual_switch_fixture'}};brain.updateSensors({...timers});
+    };
+    window.testActivePaths=(age=60000,distinct=false,waiting=false,steps=[])=>{
+      const ends=new Date(Date.now()+age).toISOString();
+      timers['timer.running']={state:'active',attributes:{finishes_at:ends}};
+      timers['light.unlinked']={state:'on',attributes:{},context:{id:'fixture_rule'}};
+      const current={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:ends,...(waiting!==false?{waiting}:{}),step_number:steps[0]};
+      timers['timer.other_running']={state:'active',attributes:{finishes_at:ends}};
+      timers['light.other_light']={state:'on',attributes:{}};
+      const next=distinct==='shared'?{...current,light:'light.other_light',step_number:steps[1]}:distinct?{input:'binary_sensor.other_input',rule:another.entity,timer:'timer.other_running',
+        light:'light.other_light',finishes_at:ends}:{...current,rule:second.entity};
+      brain.updateSensors({...timers});
+      brain.showActivePaths('binary_sensor.room_a',[current,current,next]);
+    };
+    window.changeOffPageWaiting=()=>{
+      const expires=timers['timer.running'].attributes.finishes_at;
+      const path={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:expires};
+      brain.showActivePaths('binary_sensor.room_a',[path,{...path,rule:second.entity,waiting:true}]);
+    };
+    window.testBranchContext=(pathA,pathB)=>{
+      window.testActivePaths(60000,true);
+      brain.showActivePaths('binary_sensor.room_a',[
+        {input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',
+          finishes_at:timers['timer.running'].attributes.finishes_at,step_number:2,output_step:pathA},
+        {input:'binary_sensor.other_input',rule:another.entity,timer:'timer.other_running',light:'light.other_light',
+          finishes_at:timers['timer.other_running'].attributes.finishes_at,step_number:3,output_step:pathB}
+      ]);
+    };
+    window.clearActivePaths=()=>brain.clearActivePaths();
+    window.beginActivePaths=()=>brain.beginActivePaths('binary_sensor.room_a');
+    window.emptyActivePaths=hadPaths=>brain.showActivePaths('binary_sensor.room_a',[],{snapshotHadPaths:hadPaths});
     window.testTimer=(state,attributes={},name='after_hours')=>{
       timers['timer.'+name]={state,attributes};brain.updateSensors({...timers});
     };
@@ -43,7 +107,333 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const page=await browser.newPage({viewport:{width:393,height:852},hasTouch:true});
     const runtimeErrors=[];page.on('pageerror',error=>runtimeErrors.push(error.message));
     await page.goto('http://127.0.0.1:'+server.address().port);
+    const narrow=await browser.newPage({viewport:{width:320,height:852},hasTouch:true});
+    await narrow.goto('http://127.0.0.1:'+server.address().port);
+    const regionMap=narrow.locator('.brain-figure');
+    const visibleRegion=narrow.locator('.native-brain-markers button:not([hidden])').first();
+    await visibleRegion.focus();
+    await regionMap.locator('.brain-zone-hull.is-focused').waitFor();
+    assert.equal(await regionMap.locator('.brain-zone-focus').textContent(),await visibleRegion.textContent());
+    assert.ok((await visibleRegion.boundingBox()).width>=44);
+    const geometry320=()=>regionMap.locator('.brain-zone-hull').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('d')).join(''));
+    const regionGeometry=await geometry320();
+    await regionMap.press('ArrowRight');
+    const changedRegion=await geometry320();
+    assert.notEqual(changedRegion,regionGeometry);
+    assert.equal(await regionMap.locator('.brain-edge').count(),0);
+    assert.equal(await narrow.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await narrow.getByRole('button',{name:'Ansicht zurücksetzen'}).click();
+    await narrow.close();
+
+    const scene=page.locator('.brain-figure');
+    const pinch=async(box,spread=true)=>{
+      await scene.evaluate((stage,{box,spread})=>{
+        const x=box.x+box.width/2,y=box.y+box.height/2;
+        // The browser routes real device capture; it has no active contacts
+        // for dispatched PointerEvents in this synthetic threshold test.
+        stage.setPointerCapture=()=>{};
+        const emit=(type,id,dx)=>stage.dispatchEvent(new PointerEvent(type,{
+          bubbles:true,pointerType:'touch',pointerId:id,button:0,clientX:x+dx,clientY:y,
+        }));
+        const from=spread?16:31,to=spread?31:14;
+        emit('pointerdown',1,-from);emit('pointerdown',2,from);
+        emit('pointermove',1,-to);emit('pointermove',2,to);
+        emit('pointerup',1,-to);emit('pointerup',2,to);
+      },{box,spread});
+    };
+    const marker=page.locator('.native-brain-markers button:not([hidden])').first();
+    await marker.scrollIntoViewIfNeeded();
+    const hit=await marker.boundingBox();
+    await scene.evaluate(node=>{window.fixtureContinuityStage=node;});
+    await scene.evaluate((stage,{x,y})=>{
+      stage.setPointerCapture=()=>{};
+      window.emitPinch=(type,id,dx)=>stage.dispatchEvent(new PointerEvent(type,{
+        bubbles:true,pointerType:'touch',pointerId:id,button:0,clientX:x+dx,clientY:y,
+      }));
+      emitPinch('pointerdown',1,-16);emitPinch('pointerdown',2,16);
+      emitPinch('pointermove',1,-21);emitPinch('pointermove',2,21);
+    },{x:hit.x+hit.width/2,y:hit.y+hit.height/2});
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    assert.equal(await scene.evaluate(node=>node===window.fixtureContinuityStage&&node.isConnected),true);
+    const geometry=()=>page.locator('.brain-objects g[transform]').first().getAttribute('transform');
+    const beforeMove=await geometry();
+    await page.evaluate(()=>{
+      emitPinch('pointermove',1,-25);emitPinch('pointermove',2,25);
+      emitPinch('pointerup',1,-25);emitPinch('pointerup',2,25);
+    });
+    assert.notEqual(await geometry(),beforeMove,'same two contacts still drive the zone camera after authorized data arrives');
+    const mapRule=page.locator('.native-brain-markers button[data-node-type="rule"]:not([hidden])').first();
+    await mapRule.scrollIntoViewIfNeeded();
+    const ruleHit=await mapRule.boundingBox();
+    await scene.evaluate((stage,{x,y})=>{
+      stage.setPointerCapture=()=>{};
+      window.emitRulePinch=(type,id,dx)=>stage.dispatchEvent(new PointerEvent(type,{
+        bubbles:true,pointerType:'touch',pointerId:id,button:0,clientX:x+dx,clientY:y,
+      }));
+      emitRulePinch('pointerdown',1,-16);emitRulePinch('pointerdown',2,16);
+      emitRulePinch('pointermove',1,-21);emitRulePinch('pointermove',2,21);
+    },{x:ruleHit.x+ruleHit.width/2,y:ruleHit.y+ruleHit.height/2});
+    await page.locator('.brain-panel[data-brain-level="rule"]').waitFor();
+    assert.equal(await scene.evaluate(node=>node===window.fixtureContinuityStage),true);
+    const ruleGeometry=await geometry();
+    await page.evaluate(()=>{
+      emitRulePinch('pointermove',1,-18);emitRulePinch('pointermove',2,18);
+      emitRulePinch('pointerup',1,-18);emitRulePinch('pointerup',2,18);
+    });
+    assert.notEqual(await geometry(),ruleGeometry,'held pinch remains active in the selected rule');
+    await pinch(await scene.boundingBox(),false);
+    await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await scene.scrollIntoViewIfNeeded();
+    await pinch(await scene.boundingBox(),false);
+    await page.locator('.brain-panel[data-brain-level="overview"]').waitFor();
     await page.locator('.native-brain-markers button').first().click();
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
+    const light=page.locator('.native-brain-markers [data-brain-key="light.unlinked"]');
+    await light.waitFor();
+    assert.equal(await light.locator('.brain-light-badge').isVisible(),false);
+    assert.equal(await light.evaluate(el=>getComputedStyle(el,':after').content.includes('💡')),true);
+    await page.setViewportSize({width:320,height:780});
+    const socket=scene.locator('[data-brain-key="switch.fixture_socket"]');
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme});
+      assert.equal(await socket.getAttribute('data-node-glyph'),'switch');
+      assert.equal(await socket.evaluate(el=>{
+        const r=el.getBoundingClientRect(),icon=getComputedStyle(el,':after');
+        return icon.content.includes('⏻')&&r.width>=44&&r.left>=0&&r.right<=window.innerWidth;
+      }),true);
+      assert.equal(await socket.getAttribute('data-light-state'),null);
+      assert.equal(await scene.locator('path.brain-running-path').count(),0);
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.setViewportSize({width:393,height:852});
+    await page.waitForFunction(()=>Number(document.querySelector('.brain-drawing').getAttribute('viewBox').split(' ')[2])>350);
+    const manualSwitch=scene.locator('[data-brain-key="switch.manual_only"]');
+    await manualSwitch.waitFor();
+    await page.evaluate(()=>window.testSwitch('on',{brightness:199}));
+    await manualSwitch.getByText('Ein',{exact:true}).waitFor();
+    assert.match(await manualSwitch.getAttribute('aria-label'),/Manuelle Steckdose · Ein$/);
+    assert.equal(await scene.locator('path.brain-running-path').count(),0);
+    await page.evaluate(()=>window.testSwitch('off'));
+    await manualSwitch.getByText('Aus',{exact:true}).waitFor();
+    await page.evaluate(()=>window.testSwitch('on',{restored:true}));
+    await manualSwitch.locator('.brain-light-badge').waitFor({state:'hidden'});
+    console.log('PASS Brain reads an independently assigned manual switch without creating a rule path');
+
+    const lightUpdateViewBox=await page.locator('.brain-drawing').getAttribute('viewBox');
+    await page.evaluate(()=>window.testLight('on',{brightness:153}));
+    await light.getByText('Ein · 60 %',{exact:true}).waitFor();
+    assert.match(await light.getAttribute('aria-label'),/Ein · 60 %$/);
+    assert.equal(await page.locator('.brain-verified-live').count(),0);
+    await page.evaluate(()=>window.testLight('on',{brightness:undefined}));
+    await light.getByText('Ein',{exact:true}).waitFor();
+    await page.evaluate(()=>window.testLight('on',{brightness:256}));
+    await light.getByText('Ein',{exact:true}).waitFor();
+    await page.evaluate(()=>window.testLight('off',{brightness:153}));
+    await light.getByText('Aus',{exact:true}).waitFor();
+    await page.evaluate(()=>window.testLight('unavailable',{brightness:153}));
+    await light.locator('.brain-light-badge').waitFor({state:'hidden'});
+    assert.equal(await light.getAttribute('data-light-state'),null);
+    assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),lightUpdateViewBox);
+    const activePaths=page.locator('.brain-active-paths'),activeEdges=page.locator('path.brain-running-path');
+    await page.setViewportSize({width:320,height:780});
+    const activeStatus=activePaths.getByRole('status');
+    await activeStatus.getByText('Kein aktueller Live-Stand verfügbar.').waitFor();
+    await page.evaluate(()=>window.beginActivePaths());
+    await activeStatus.getByText('Aktueller Stand wird geprüft …').waitFor();
+    await page.evaluate(()=>window.emptyActivePaths(false));
+    await activeStatus.getByText('Derzeit kein laufender Pfad belegt.').waitFor();
+    await page.evaluate(()=>window.emptyActivePaths(true));
+    await activeStatus.getByText('Kein aktueller Live-Stand verfügbar.').waitFor();
+    await page.evaluate(()=>window.testActivePaths());
+    await activePaths.waitFor();
+    assert.equal(await activePaths.locator('li').count(),2,'same tuple dedupes; off-page rule remains listed');
+    const waitingLabel=activePaths.locator('.brain-active-path-waiting');
+    assert.equal(await waitingLabel.count(),0,'legacy paths without waiting have no added status');
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme});
+      await page.evaluate(()=>window.testActivePaths(60000,true,true));
+      const waitingRow=activePaths.locator('.brain-active-path-row').filter({has:page.locator('.brain-active-path-waiting')});
+      await waitingRow.getByText('Regel wartet',{exact:true}).waitFor();
+      assert.equal(await waitingLabel.count(),1);
+      assert.equal(await activePaths.locator('.brain-active-path-row').count(),2);
+      assert.match(await waitingRow.locator('.brain-active-path-expiry').innerText(),/Regel wartet · Nachlauf bis/);
+      assert.equal(await waitingLabel.evaluate(el=>{
+        const r=el.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=window.innerWidth;
+      }),true);
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.evaluate(()=>window.testActivePaths(60000,true,'true'));
+    assert.equal(await waitingLabel.count(),0,'only literal true can mark a rule waiting');
+    await page.evaluate(()=>window.testActivePaths());
+    const secondPath=activePaths.locator('.brain-active-path-row').filter({hasText:'Zweite Regel'});
+    await secondPath.getByText('Pfad 2 · Nicht im Kartenausschnitt',{exact:true}).waitFor();
+    assert.deepEqual(await secondPath.locator('dt').allTextContents(),['Auslöser','Regel','Nachlauf','Licht']);
+    assert.deepEqual(await secondPath.locator('dd').allTextContents(),['sensor.fixture_lux','Zweite Regel','timer.running','light.unlinked']);
+    const offPageJump=secondPath.getByRole('button',{name:'Regel öffnen: Zweite Regel',exact:true});
+    await offPageJump.focus();
+    await page.evaluate(()=>window.changeOffPageWaiting());
+    assert.equal(await offPageJump.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await offPageJump.press('Enter');
+    await page.getByText('Regelkarte: Zweite Regel',{exact:true}).waitFor();
+    assert.equal(await scene.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Testzone 1',exact:true}).click();
+    await secondPath.getByRole('button',{name:'Regel öffnen: Zweite Regel',exact:true}).waitFor();
+    console.log('PASS opens the proven rule directly even outside the current map page');
+    assert.ok(Number.isFinite(Date.parse(await secondPath.locator('time').getAttribute('datetime'))));
+    assert.equal(await secondPath.evaluate(el=>[...el.querySelectorAll('dd,time')].every(node=>{
+      const rect=node.getBoundingClientRect();
+      return rect.left>=0&&rect.right<=window.innerWidth&&node.scrollWidth<=node.clientWidth;
+    })),true);
+    const mapView=await page.locator('.brain-drawing').getAttribute('viewBox');
+    await page.evaluate(()=>window.testActivePaths(60000,true));
+    const numbers=scene.locator('.brain-live-path-number');
+    assert.deepEqual(await numbers.allTextContents(),['1','2']);
+    assert.equal(await activeEdges.count(),6);
+    await activePaths.locator('.brain-active-path-row').filter({hasText:'Zweite sichtbare Laufregel'})
+      .getByText('Pfad 2',{exact:true}).waitFor();
+    assert.equal(await numbers.evaluateAll(nodes=>nodes.every(node=>{
+      const r=node.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=window.innerWidth;
+    })),true);
+    assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),mapView);
+    await page.evaluate(()=>window.testLight('off'));
+    assert.deepEqual(await numbers.allTextContents(),['2'],'the remaining path retains its number');
+    await activePaths.locator('.brain-active-path-row').getByText('Pfad 2',{exact:true}).waitFor();
+    const branchCues=activePaths.locator('.brain-active-path-branch-cue');
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme});
+      await page.evaluate(()=>window.testBranchContext('action/0/then/1','action/0/choose/3/sequence/2'));
+      assert.deepEqual(await branchCues.allTextContents(),['im Regelzweig','im Regelzweig']);
+      const jump=activePaths.getByRole('button',{name:'Zu Schritt 2: light.unlinked',exact:true});
+      await jump.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      const marker=await jump.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return {fits:r.height>=44&&r.left>=0&&r.right<=window.innerWidth,focus:getComputedStyle(el).outlineStyle};
+      });
+      assert.deepEqual(marker,{fits:true,focus:'solid'});
+      assert.equal(await branchCues.evaluateAll(nodes=>nodes.every(el=>el.getBoundingClientRect().right<=window.innerWidth)),true);
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.evaluate(()=>window.testBranchContext('action/1','action/0/else/2'));
+    assert.equal(await branchCues.count(),0,'flat and unsupported branches do not get a cue');
+    assert.equal(await activePaths.getByRole('button',{name:'Zu Schritt 2: light.unlinked',exact:true}).count(),1);
+    await page.evaluate(()=>window.clearActivePaths());
+    await page.evaluate(()=>window.testActivePaths(60000,true));
+    await page.evaluate(()=>window.testLight('off'));
+    const shared=activePaths.locator('.brain-active-path-shared-timer');
+    const steps=activePaths.locator('.brain-active-path-output-step');
+    assert.equal(await steps.count(),0,'legacy payloads do not get an inferred step');
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme});
+      await page.evaluate(()=>window.clearActivePaths());
+      await page.evaluate(()=>window.testActivePaths(60000,'shared',false,[2,5]));
+      assert.deepEqual(await steps.allTextContents(),['Schritt 2','Schritt 5']);
+      const paths=activePaths.locator('.brain-active-path-row');
+      assert.deepEqual(await paths.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 1','Pfad 2']);
+      assert.deepEqual(await paths.locator('dd:last-child').allTextContents(),[
+        'sensor.fixture_lux','Sichtbare Laufregel','timer.running','light.unlinked Schritt 2',
+        'sensor.fixture_lux','Sichtbare Laufregel','timer.running','light.other_light Schritt 5',
+      ]);
+      assert.equal(await steps.evaluateAll(nodes=>nodes.every(node=>{
+        const r=node.getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth&&node.scrollWidth<=node.clientWidth;
+      })),true);
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.evaluate(()=>window.testActivePaths(60000,'shared',false,['2',6]));
+    assert.equal(await steps.count(),0,'invalid or non-integer step numbers remain hidden');
+    await page.evaluate(()=>window.clearActivePaths());
+    await page.evaluate(()=>window.testActivePaths(60000,true));
+    await page.evaluate(()=>window.testLight('off'));
+
+    assert.equal(await shared.count(),0,'different rules do not imply shared ownership');
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme});
+      await page.evaluate(()=>window.clearActivePaths());
+      await page.evaluate(()=>window.testActivePaths(60000,'shared'));
+      await shared.first().getByText('Gemeinsamer Nachlauf',{exact:true}).waitFor();
+      assert.equal(await shared.count(),2);
+      assert.equal(await activePaths.locator('.brain-active-path-row').count(),2);
+      assert.equal(await shared.evaluateAll(rows=>rows.every(node=>{
+        const r=node.getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth&&node.scrollWidth<=node.clientWidth;
+      })),true);
+      await page.evaluate(()=>window.testLight('off'));
+      assert.equal(await shared.count(),0,'an invalidated output cannot leave a shared-timer label behind');
+      assert.equal(await activePaths.locator('.brain-active-path-row').count(),1);
+      await activePaths.locator('.brain-active-path-row').getByText('Pfad 2',{exact:true}).waitFor();
+      await page.evaluate(()=>window.testLight('on'));
+      assert.equal(await shared.count(),0,'manual reactivation does not reconstruct proof');
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.evaluate(()=>window.clearActivePaths());
+
+    await page.evaluate(()=>window.testActivePaths());
+    await page.setViewportSize({width:393,height:852});
+    assert.equal(await activeEdges.count(),3);
+    assert.equal(await scene.getAttribute('data-active-light-paths'),'');
+    // The animation redraws each SVG path. Read both sets in one snapshot
+    // rooted at the stable canvas, not through handles to individual paths.
+    const edgeStyles=await scene.evaluate(el=>({
+      active:[...el.querySelectorAll('path.brain-running-path')].map(edge=>getComputedStyle(edge).opacity),
+      configured:[...el.querySelectorAll('path.brain-configured-edge')].map(edge=>getComputedStyle(edge).opacity),
+    }));
+    assert.deepEqual(edgeStyles.active,['1','1','1']);
+    assert.ok(edgeStyles.configured.some(opacity=>opacity&&Number(opacity)<1),JSON.stringify(edgeStyles));
+    await page.evaluate(()=>window.testLight('off'));
+    await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden'});
+    assert.equal(await activeEdges.count(),0);
+    assert.equal(await numbers.count(),0);
+    assert.equal(await scene.getAttribute('data-active-light-paths'),null);
+    await page.evaluate(()=>window.testLight('on'));
+    assert.equal(await activeEdges.count(),0,'unrelated light on cannot restore invalidated proof');
+    await page.evaluate(()=>window.testActivePaths());
+    await activePaths.waitFor();
+    await page.evaluate(()=>window.testLight('on',{brightness:204},'fixture_manual_context'));
+    await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden'});
+    await page.evaluate(()=>window.testLight('on',{},'fixture_rule'));
+    assert.equal(await activeEdges.count(),0,'even a matching context cannot resurrect an invalidated receipt');
+    await page.evaluate(()=>window.testActivePaths(1300));
+    await activePaths.waitFor();
+    await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden',timeout:3500});
+    assert.equal(await activeEdges.count(),0,'lease expires without a state event');
+    await page.evaluate(()=>window.testActivePaths());
+    await activePaths.waitFor();
+    await page.evaluate(()=>window.clearActivePaths());
+    await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden'});
+    const lane=page.locator('.brain-verified-lane');
+    await lane.waitFor({state:'hidden'});
+    await page.evaluate(()=>window.testVerifiedReceipt(true));
+    await lane.getByRole('heading',{name:'Letzte belegte Läufe'}).waitFor();
+    assert.match(await lane.innerText(),/sensor\.fixture_lux → Nachlaufregel → Regelschritt 10 → Ziel aus Regelspur: light\.output_1/);
+    assert.match(await lane.innerText(),/Gerätebefehl und Wirkung sind nicht belegt/);
+    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'zone');
+    await page.evaluate(()=>window.testVerifiedReceipt(false));
+    assert.doesNotMatch(await lane.innerText(),/Neu bestätigt/);
+    await page.evaluate(()=>window.testManyReceipts());
+    await lane.getByText(/binary_sensor.fixture_motion → Zweite Regel → Regelschritt 1/).waitFor();
+    assert.equal(await lane.locator('li').count(),2);
+    assert.doesNotMatch(await lane.innerText(),/Neu bestätigt/);
+    await page.evaluate(()=>window.clearVerifiedReceipt());
+    await page.evaluate(()=>window.testVerifiedReceipt(true,'binary_sensor.room_b'));
+    await lane.waitFor({state:'hidden'});
+    await page.evaluate(()=>window.testVerifiedReceipt(true,'binary_sensor.room_a','action/99'));
+    await lane.waitFor({state:'hidden'});
+    await page.evaluate(()=>window.clearVerifiedReceipt());
+    const quickMarker=page.locator('.native-brain-markers button[data-brain-key="sensor.fixture_lux"]');
+    assert.equal(await quickMarker.getAttribute('data-node-glyph'),'sensor');
+    assert.match(await quickMarker.evaluate(el=>getComputedStyle(el,':after').content),/◉/);
+    const before=await page.locator('.brain-drawing').getAttribute('viewBox');
+    await quickMarker.focus();
+    await page.getByRole('tooltip').getByText('Verlauf der letzten sechs Stunden').waitFor();
+    assert.equal(await page.evaluate(()=>window.quickLoad),1);
+    await quickMarker.press('Escape');
+    await page.getByRole('tooltip').waitFor({state:'hidden'});
+    await quickMarker.tap();
+    const pinnedReading=page.getByRole('region',{name:'Verlauf: Helligkeit',exact:true});
+    await pinnedReading.getByText('Verlauf der letzten sechs Stunden').waitFor();
+    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'zone');
+    assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),before);
+    await quickMarker.tap();
+    await pinnedReading.waitFor({state:'hidden'});
     const panel=page.locator('.brain-panel'), region=page.getByRole('region',{name:'Aktive Timer dieser Zone'});
     const later=page.getByRole('button',{name:'Weitere Automationen',exact:true});
     await later.waitFor();await later.focus();
@@ -55,11 +445,27 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await region.waitFor();
     assert.equal(await later.evaluate(el=>document.activeElement===el),true);
     assert.equal(await page.locator('[data-brain-key="automation.after_hours"]').count(),0);
-    const firstJump=region.getByRole('button',{name:'Zu Nachlaufregel · Nachlaufzeit'});
+    const firstJump=region.getByRole('button',{name:'Zu Nachlaufregel · Schritt 10 · Nachlaufzeit'});
     const nextJump=region.getByRole('button',{name:'Zu Zweite Regel · timer.second'});
     const feedback=panel.locator('.brain-timer-feedback');
+    await page.setViewportSize({width:320,height:780});
+    assert.equal(await firstJump.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.height>=44&&r.left>=0&&r.right<=window.innerWidth&&getComputedStyle(el.parentElement).display==='grid';
+    }),true,'timer rule links fit a narrow viewport and remain touch-sized');
+    assert.equal(await region.locator('.brain-timer-end').textContent(),'Endzeit nicht gemeldet');
+    await page.setViewportSize({width:393,height:852});
     await page.evaluate(()=>window.testTimer('active',{},'second'));
+    await region.getByText('Home Assistant meldet diese Timer als aktiv. Welcher Regelschritt sie gestartet hat, ist daraus nicht ersichtlich.',{exact:true}).waitFor();
+    assert.equal(await region.locator('li+li').evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');
+    const timerNames=()=>region.locator('.brain-timer-label').allTextContents();
+    assert.deepEqual(await timerNames(),['Nachlaufzeit','timer.second'],'unreported end times retain their original order');
     await firstJump.focus();
+    await page.evaluate(()=>window.testTimer('active',{finishes_at:'2040-01-02T09:10:00Z'},'second'));
+    assert.deepEqual(await timerNames(),['timer.second','Nachlaufzeit'],'reported end appears before unknown');
+    await page.evaluate(()=>window.testTimer('active',{finishes_at:'2040-01-02T09:08:00Z'}));
+    assert.deepEqual(await timerNames(),['Nachlaufzeit','timer.second'],'next reported end comes first');
+    assert.equal(await firstJump.evaluate(el=>document.activeElement===el),true,'live reordering preserves keyboard focus');
     await page.evaluate(()=>window.testTimer('idle'));
     assert.equal(await nextJump.evaluate(el=>document.activeElement===el),true);
     assert.equal(await feedback.textContent(),'Nachlaufzeit · Nachlauf nicht mehr aktiv.');
@@ -74,13 +480,38 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await later.evaluate(el=>document.activeElement===el),true);
     assert.equal(await feedback.textContent(),'');
     await page.evaluate(()=>window.testTimer('active'));
+    const earlyJump=region.getByRole('button',{name:'Zu Nachlaufregel · Schritt 1 · Nachlaufzeit'});
+    await earlyJump.click();
+    await page.getByText('Regelschritte 1–8 von 10').waitFor();
     await firstJump.click();
+    const conditions=page.getByRole('region',{name:'Konfigurierte Bedingungen'});
+    await conditions.getByText('Grenzwert · sensor.fixture_lux · unter 24 lx',{exact:true}).waitFor();
+    await conditions.getByText('Schritt 1 · Auswahl 1',{exact:true}).waitFor();
+    assert.doesNotMatch(await conditions.textContent(),/action\//);
+    await conditions.getByText('Mindestens eine muss zutreffen (ODER)',{exact:true}).waitFor();
+    await conditions.getByText('Zustand · binary_sensor.fixture_presence · Ein',{exact:true}).waitFor();
+    await conditions.getByText(/Kein Nachweis/).waitFor();
+    const conditionPin=panel.locator('[data-condition-marker="configured"]');
+    assert.equal(await conditionPin.count(),1,'one badge is attached to the existing rule node, with no sequenced condition node');
+    await conditionPin.focus();
+    await conditionPin.press('Enter');
+    assert.equal(await conditions.evaluate(el=>document.activeElement===el),true);
+    assert.equal(await panel.getAttribute('data-brain-level'),'rule');
+    const conditionListButton=panel.locator('.native-brain-list').getByRole('button',{name:/Konfigurierte Bedingungen anzeigen/});
+    await panel.locator('.brain-index summary').click();
+    await conditionListButton.press('Enter');
+    assert.equal(await conditions.evaluate(el=>document.activeElement===el),true);
+    assert.equal(await page.locator('path.brain-verified-live').count(),0);
+
+
     assert.equal(await panel.getAttribute('data-brain-level'),'rule');
     await page.getByText('Regelschritte 9–10 von 10').waitFor();
     const density=panel.locator('.brain-density-note');
     assert.match(await density.textContent(),/Ausschnitt.*Ziele: 4/);
     await density.waitFor({state:'visible'});
     assert.equal(await panel.locator('[data-node-type="output"]').count(),8);
+    assert.equal(await panel.locator('[data-brain-key="timer.after_hours"]').getAttribute('data-node-glyph'),'timer');
+    assert.equal(await panel.locator('[data-brain-key="branch:action/9"]').getAttribute('data-node-glyph'),'rule');
     assert.equal(await panel.locator('[data-brain-key="timer.after_hours"]').count(),1,
       'a timer is not displaced by the first eight configured light targets');
     await page.locator('path.brain-timer-active').first().waitFor({state:'visible'});
@@ -94,6 +525,25 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await panel.getAttribute('data-brain-level'),'zone');
     assert.equal(await region.count(),0,'active state does not borrow a timer from a different zone');
     await density.waitFor({state:'hidden'});
+    await page.setViewportSize({width:320,height:780});
+    for(const dark of [false,true]){
+      await page.emulateMedia({colorScheme:dark?'dark':'light'});
+      await page.evaluate(dark=>{
+        document.documentElement.style.setProperty('--primary-color',dark?'#7fdbc5':'#006c61');
+        document.documentElement.style.setProperty('--secondary-background-color',dark?'#273a44':'#eef4f7');
+      },dark);
+      await page.keyboard.press('Tab');
+      await page.evaluate(()=>window.openLongSensorHistory());
+      const heading=panel.getByRole('heading',{name:/TemperaturSensorMitEinemSehrLangen/});
+      await heading.waitFor();
+      assert.equal(await panel.getAttribute('data-brain-level'),'sensor');
+      assert.equal(await heading.evaluate(el=>{
+        const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+        return el.getRootNode().activeElement===el&&s.outlineStyle==='solid'&&s.outlineWidth==='2px'&&
+          r.left>=0&&r.right<=window.innerWidth&&el.scrollWidth<=el.clientWidth;
+      }),true,'native direct sensor history focuses the wrapped exact sensor heading');
+      await page.getByText('Aufgezeichneter Verlauf',{exact:true}).waitFor();
+    }
     assert.deepEqual(runtimeErrors,[]);
     console.log('PASS '+(useChromium?'Chromium':'WebKit')+': active timer across rule pages, correct action branch, focus recovery on targeted expiry, idle removes the edge, another zone has no borrowed timer.');
   }finally{await browser?.close();server.close();}

@@ -253,7 +253,7 @@ def capable(hass, state, action):
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
-def workspace_readings(hass, registry, user, anchor, only=None):
+def workspace_readings(hass, registry, user, anchor, only=None, *, references_only=False):
     a=registry.async_get(anchor)
     if not a or not a.area_id:return []
     area=ar.async_get(hass).async_get_area(a.area_id)
@@ -270,12 +270,16 @@ def workspace_readings(hass, registry, user, anchor, only=None):
                 or only is not None and row.entity_id not in only
                 or not user.permissions.check_entity(row.entity_id,POLICY_READ)):continue
         state=hass.states.get(row.entity_id)
-        if not state or state.attributes.get('assumed_state') or state.attributes.get('restored'):continue
+        if not state or not references_only and (state.attributes.get('assumed_state') or state.attributes.get('restored')):continue
         kind=state.attributes.get('device_class');unit=state.attributes.get('unit_of_measurement')
         if unit=='%' and kind in (None,'') and ('pilotsuite_light_coverage' in row.labels
                 or row.entity_id.endswith('_raumausleuchtung')):
             kind='coverage'
         if kind not in units or not isinstance(unit,str) or unit not in units[kind]:continue
+        if references_only:
+            if kind in ('temperature','humidity'):
+                readings[kind].append({'entity':row.entity_id,'kind':kind,'unit':unit})
+            continue
         try:
             value=float(state.state)
         except (ValueError,TypeError,OverflowError):continue
@@ -383,7 +387,44 @@ def workspace_listing(hass, registry, user, anchor):
     if len(anchors)>128 or (anchor is not None and anchor not in anchors):
         return None
     if anchor is None:
-        zones=[{'anchor':key,**state} for key,state in anchors.items()]
+        # Overview state is offered only for one explicit zone label and a
+        # matching HA area, not from names, switch state or group guesses.
+        areas=ar.async_get(hass);devices=dr.async_get(hass);labels=lr.async_get(hass)
+        tag_owners={}
+        for row in registry.entities.values():
+            if row.domain!='binary_sensor' or 'habitus_zone' not in row.labels:
+                continue
+            area=areas.async_get_area(row.area_id) if row.area_id else None
+            if area:
+                for tag in (row.labels & area.labels)-{'habitus_zone'}:
+                    if labels.async_get_label(tag):
+                        tag_owners.setdefault(tag,[]).append(row.entity_id)
+        speakers={};windows={}
+        for row in registry.entities.values():
+            if row.domain not in ('media_player','binary_sensor') or row.disabled or row.hidden_by or not readable(row.entity_id):
+                continue
+            if row.domain=='media_player':
+                if row.platform!='sonos':continue
+                inventory=speakers
+            else:
+                state=hass.states.get(row.entity_id)
+                attrs=state.attributes if state else {}
+                if (row.platform in ('group','template') or 'entity_id' in attrs
+                        or (attrs.get('device_class') or getattr(row,'device_class',None)
+                            or getattr(row,'original_device_class',None))!='window'):continue
+                inventory=windows
+            dev=devices.async_get(row.device_id) if row.device_id else None
+            area_id=row.area_id or getattr(dev,'area_id',None)
+            area=areas.async_get_area(area_id) if area_id else None
+            tags=(row.labels | area.labels) & tag_owners.keys() if area else set()
+            if len(tags)!=1:
+                continue
+            tag=next(iter(tags))
+            owners=tag_owners[tag]
+            if tag in row.labels and tag in area.labels and len(owners)==1 and owners[0] in anchors:
+                inventory.setdefault(owners[0],[]).append(row.entity_id)
+        zones=[{'anchor':key,**state,'players':sorted(speakers.get(key,()))[:16],
+                'windows':sorted(windows.get(key,()))[:32]} for key,state in anchors.items()]
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
     members=[]
     thermostats=[]
@@ -421,6 +462,63 @@ def workspace_listing(hass, registry, user, anchor):
             'vacuums':sorted(vacuums,key=lambda row:(row['name'].casefold(),row['entity'])),
             'scenes':sorted(scenes,key=lambda row:(row['name'].casefold(),row['entity'])),
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
+
+
+def workspace_search_cards(hass, registry, user, zones):
+    # Expose only explicitly assigned cards that the existing zone UI can open.
+    # No groups/wrappers, extra state or inferred candidates.
+    anchors = {zone['anchor']:zone for zone in zones if zone['state'] in ('on','off')}
+    areas=ar.async_get(hass)
+    labels=lr.async_get(hass)
+    owners={}
+    for anchor in anchors:
+        row=registry.async_get(anchor)
+        area=areas.async_get_area(row.area_id) if row and row.area_id else None
+        tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+        if len(tags)==1:
+            tag,=tags
+            owners.setdefault(tag,[]).append(anchor)
+    devices=dr.async_get(hass)
+    total=0
+    for row in registry.entities.values():
+        if (row.domain not in ('light','switch','scene','climate','vacuum') or row.disabled or row.hidden_by
+                or row.platform in ('group','template','switch_as_x')
+                or row.domain=='scene' and SCENE_LABEL not in row.labels):
+            continue
+        device=devices.async_get(row.device_id) if row.device_id else None
+        tags=(row.labels | set(getattr(device,'labels',()))) & owners.keys()
+        if len(tags)!=1:continue
+        tag,=tags
+        if len(owners[tag])!=1 or not all(user.permissions.check_entity(row.entity_id,p) for p in (POLICY_READ,POLICY_CONTROL)):
+            continue
+        anchor=owners[tag][0]
+        kind={'light':'search_lights','switch':'search_outlets','scene':'search_scenes',
+              'climate':'search_thermostats','vacuum':'search_vacuums'}[row.domain]
+        entries=anchors[anchor].setdefault(kind,[])
+        if len(entries)>=64 or total>=384:
+            anchors[anchor]['search_cards_partial']=True
+            continue
+        if row.domain=='scene':
+            if any(item['entity']==row.entity_id for item in entries):continue
+            match=native_scene(hass,anchor,row.entity_id,user)
+        elif row.domain=='climate':
+            match=current(hass,anchor,row.entity_id,_stock_climate=True)
+            if not match or not match[1].attributes.get('supported_features',0)&3:continue
+        elif row.domain=='vacuum':
+            match=current(hass,anchor,row.entity_id,_stock_vacuum=True)
+            if not match:continue
+            features=match[1].attributes.get('supported_features',0)
+            if not any(features & flag and hass.services.has_service('vacuum',op)
+                       for op,flag in VACUUM_ACTIONS.items()):continue
+        else:
+            match=current(hass,anchor,row.entity_id,_inventory=True)
+        if not match:continue
+        entries.append({'entity':row.entity_id,'name':match[1].name[:160]})
+        total+=1
+    for zone in anchors.values():
+        for kind in ('search_lights','search_outlets','search_scenes','search_thermostats','search_vacuums'):
+            if kind in zone:
+                zone[kind].sort(key=lambda row:(row['name'].casefold(),row['entity']))
 
 
 def lighting_preferences(hass,registry,anchor,members):
@@ -609,7 +707,7 @@ def ordinary_grant_rows(hass, peer, user, anchors):
     return rows
 
 
-async def register(hass,source):
+async def register(hass,source,*,sidebar=False):
     peer=NativeBindings(hass)
     source.peer=peer
     executor=Executor(source,peer.fence)
@@ -631,7 +729,7 @@ async def register(hass,source):
         binding,state=result
         return user,binding,state
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -705,6 +803,52 @@ async def register(hass,source):
                     dashboard.append({'entity':entity,'name':state.name,'value':value,
                                       'unit':unit[:16] if isinstance(unit,str) else '',**metadata})
                 listing['dashboard_parameters']=dashboard
+        elif msg.get('include_overview_context') and len(listing['zones'])<=32:
+            from homeassistant.components.lovelace.const import LOVELACE_DATA
+            data=hass.data.get(LOVELACE_DATA)
+            dashboard=data.dashboards.get('habitus-zonen') if data else None
+            config=await structured_dashboard(dashboard,user)
+            latest=await source._principal(connection)
+            if not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active():
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            listing=workspace_listing(hass,registry,latest,None)
+            if listing is None:
+                connection.send_error(msg['id'],'unavailable','Not confirmed');return
+            if config is not None and len(listing['zones'])<=32:
+                areas=ar.async_get(hass)
+                for zone_row in listing['zones']:
+                    entry=registry.async_get(zone_row['anchor'])
+                    area=areas.async_get_area(entry.area_id) if entry and entry.area_id else None
+                    tags=(entry.labels & area.labels)-{'habitus_zone'} if area else set()
+                    if len(tags)!=1:continue
+                    tag=next(iter(tags))
+                    refs=zone_summary_refs(config,tag)
+                    if refs:
+                        zone_row['climate_summary']=workspace_readings(hass,registry,latest,zone_row['anchor'],refs,
+                                                                       references_only=True)
+                        # Search only explicit zone-level climate references. The
+                        # Brain revalidates read permission and source on opening.
+                        zone_row['search_history']=[
+                            {'entity':row['entity'],'unit':row['unit'],'name':sensor.name[:160]}
+                            for row in zone_row['climate_summary'] if (sensor:=hass.states.get(row['entity']))
+                        ]
+                    scene_matches={}
+                    for view,entity in existing_scene_calls(config,'habitus-zonen',tag,actor=latest.id):
+                        if view!=tag:continue
+                        if scoped:=dashboard_scene(hass,registry,latest,zone_row['anchor'],view,entity):
+                            scene_matches[entity]={'entity':entity,'name':scoped['name'][:160]}
+                    if scene_matches:
+                        zone_row['search_scenes']=list(scene_matches.values())[:32]
+                        if len(scene_matches)>32:zone_row['search_cards_partial']=True
+                    def readable_member(entity):
+                        member=registry.async_get(entity)
+                        return bool(member and not member.disabled and not member.hidden_by and tag in member.labels
+                                    and latest.permissions.check_entity(entity,POLICY_READ))
+                    zone_row['search_rooms']=[{'path':room['path'],'name':room['name']}
+                        for room in subrooms(config,'habitus-zonen',tag)
+                        if any(readable_member(entity) for entity in room['references'])]
+            if len(listing['zones'])<=32:
+                workspace_search_cards(hass,registry,latest,listing['zones'])
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -791,16 +935,19 @@ async def register(hass,source):
     @ws.websocket_command({'type':DOMAIN+'/brain_runs',vol.Required('anchor'):str})
     @ws.async_response
     async def brain_runs(_hass,connection,msg):
-        """Return recent confirmed input-to-rule runs, not device commands or raw traces."""
+        """Return recent run receipts and strictly scoped current HA-observed chains."""
         from datetime import timedelta
-        from homeassistant.components.trace.util import async_get_trace, async_list_traces
+        from itertools import islice
+        from homeassistant.components.trace.const import DATA_TRACE
+        from homeassistant.components.trace.util import async_get_trace, async_restore_traces
         from homeassistant.util import dt as dt_util
-        from .brain_provenance import bind_native_scope, read_brain_run
+        from .brain_provenance import bind_native_scope, configured_active_pairs, project_active_paths, read_brain_run
+        from .parameters import native_component
         anchor=msg['anchor']
         registry=er.async_get(hass)
         owner=await source._principal(connection)
 
-        async def bindings():
+        async def bindings(*, with_user=False):
             user=await source._principal(connection)
             if (not user or not owner or user.id!=owner.id or not user.is_admin or not source._active()
                     or not user.permissions.check_entity(anchor,POLICY_READ)):
@@ -827,8 +974,9 @@ async def register(hass,source):
                     st=hass.states.get(e.entity_id)
                     if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
             if len(result)>64 or len(sensors)>512:return None
-            return {key:binding for key,uid in result.items() if (binding:=bind_native_scope(
+            matched={key:binding for key,uid in result.items() if (binding:=bind_native_scope(
                 user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
+            return (user,matched) if with_user else matched
 
         def readable_target(actor,entity):
             entry=registry.async_get(entity)
@@ -838,8 +986,15 @@ async def register(hass,source):
         try:
             first=await bindings()
             if first is None:raise ValueError('scope')
+            await async_restore_traces(hass)
             newest=dt_util.utcnow()
             earliest=newest-timedelta(minutes=15)
+
+            def bounded_runs(binding):
+                bucket=hass.data[DATA_TRACE].get('automation.'+binding.native_rule_id)
+                # O(1) newest-first iterator; never traverse unbounded retained or
+                # not-triggered trace history, even when stored_traces is large.
+                return islice(reversed(bucket.runs.values()),24) if bucket else ()
             candidates=[]
             for name,binding in first.items():
                 # Core's last_triggered is a budget hint only, never evidence of a match.
@@ -847,9 +1002,8 @@ async def register(hass,source):
                 latest=state.attributes.get('last_triggered') if state else None
                 if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
                 if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
-                key='automation.'+binding.native_rule_id
-                rows=await async_list_traces(hass,'automation',key)
-                for run in rows:
+                for candidate in bounded_runs(binding):
+                    run=candidate.as_short_dict()
                     started=run.get('timestamp',{}).get('start')
                     if isinstance(started,str):started=dt_util.parse_datetime(started)
                     if (getattr(started,'tzinfo',None) and earliest<=started<=newest
@@ -866,14 +1020,87 @@ async def register(hass,source):
                 if proof:
                     proofs.append(dict(proof,started=started.isoformat()))
                 if len(proofs)==4:break
-            latest=await source._principal(connection)
-            if await bindings()!=first or not latest or latest.id!=owner.id:raise ValueError('scope changed')
+            final=await bindings(with_user=True)
+            if final is None or final[1]!=first:raise ValueError('scope changed')
+            latest=final[0]
+            # Refresh anchor, permissions and exact target membership after all awaits.
+            row=registry.async_get(anchor)
+            areas=ar.async_get(hass)
+            area=areas.async_get_area(row.area_id) if row and row.area_id else None
+            labels=lr.async_get(hass)
+            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+            others=[entry for entry in registry.entities.values()
+                    if entry.entity_id!=anchor and 'habitus_zone' in entry.labels]
+            foreign=set().union(*(entry.labels for entry in others))-{'habitus_zone'}
+            devices=dr.async_get(hass)
+            component=native_component(hass,'automation')
+            light_component=native_component(hass,'light')
+            active=[]
+            seen=set()
+            now=dt_util.utcnow()
+
+            def active_target(entity):
+                entry=registry.async_get(entity)
+                state=hass.states.get(entity)
+                if (not entry or not state or not readable_target(latest,entity)
+                        or not latest.permissions.check_entity(entity,POLICY_CONTROL)
+                        or len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels):
+                    return False
+                if entry.domain=='timer':
+                    # Use native timers only; no timer-like template or proxy.
+                    return entry.platform=='timer'
+                if entry.domain not in ('light','switch') or entry.platform in ('group','template','mqtt_template'):
+                    return False
+                if ('entity_id' in state.attributes or 'group' in state.attributes
+                        or state.attributes.get('is_hue_group') is True):
+                    return False
+                if entry.domain=='light' and entry.platform=='hue':
+                    native_light=light_component.get_entity(entity) if light_component else None
+                    if not native_light or hasattr(native_light,'hue_group'):return False
+                device=devices.async_get(entry.device_id) if entry.device_id else None
+                location_id=entry.area_id or getattr(device,'area_id',None)
+                location=areas.async_get_area(location_id) if location_id else None
+                return bool(location and tags<=location.labels and not foreign & location.labels)
+
+            for binding in first.values():
+                if not component or not all(latest.permissions.check_entity(entity,POLICY_READ)
+                                            for entity in (anchor,binding.rule)):
+                    continue
+                runtime=component.get_entity(binding.rule)
+                entry=registry.async_get(binding.rule)
+                if (not runtime or not entry or entry.disabled or entry.hidden_by or entry.platform!='automation'
+                        or entry.unique_id!=binding.native_rule_id or not tags<=entry.labels or foreign & entry.labels):
+                    continue
+                config=getattr(runtime,'raw_config',None)
+                current_contexts={}
+                for targets in configured_active_pairs(config):
+                    if targets in seen or not all(active_target(entity) for entity in targets):
+                        continue
+                    timer,output=(hass.states.get(entity) for entity in targets)
+                    context_id=timer.context.id
+                    if timer.state!='active' or output.state!='on' or not context_id or output.context.id!=context_id:
+                        continue
+                    current_contexts.setdefault(context_id,set()).add(targets)
+                if not current_contexts:
+                    continue
+                # One bounded scan per rule. Proof is selected by the outputs'
+                # current context, not the age of the historical run list.
+                for candidate in bounded_runs(binding):
+                    targets=current_contexts.pop(candidate.context.id,None)
+                    if targets:
+                        for path in project_active_paths(candidate.as_extended_dict(),binding,candidate.run_id,current_config=config,
+                                get_state=hass.states.get,can_use=active_target,now=now):
+                            if (pair:=(path['timer'],path.get('light') or path.get('switch'))) in targets:
+                                seen.add(pair)
+                                active.append(path)
+                    if not current_contexts:
+                        break
             for proof in proofs:
                 if not all(readable_target(latest,entity) for entity in proof.get('resolved_targets',[])):
                     proof.pop('resolved_targets',None)
         except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
             connection.send_error(msg['id'],'unavailable','No verified zone scope');return
-        connection.send_result(msg['id'],{'runs':proofs})
+        connection.send_result(msg['id'],{'runs':proofs,'active_paths':active})
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
                            vol.Optional('temperature'):vol.Any(float,int),vol.Optional('observed'):str})
@@ -1610,13 +1837,14 @@ async def register(hass,source):
         StaticPathConfig('/pilotsuite-single-action/brain-v7.js',str(Path(__file__).with_name('native_brain.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-scene-v5.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
-    # The app owns the only sidebar title; keep this compatibility URL out of navigation.
+    # Default to the hidden compatibility URL. The opt-in Core entry uses
+    # Home Assistant's existing browser session and matches the app admin gate.
     register_panel = frontend.async_register_built_in_panel
-    # Older Core versions infer sidebar visibility from the absence of title/icon.
-    visibility = {"show_in_sidebar": False} if "show_in_sidebar" in signature(register_panel).parameters else {}
+    visibility = {"show_in_sidebar": sidebar} if "show_in_sidebar" in signature(register_panel).parameters else {}
     register_panel(
-        hass, component_name="custom", sidebar_title=None, sidebar_icon=None,
-        sidebar_default_visible=False, frontend_url_path=PANEL, require_admin=False,
+        hass, component_name="custom", sidebar_title="PilotSuite" if sidebar else None,
+        sidebar_icon="mdi:home-automation" if sidebar else None,
+        sidebar_default_visible=sidebar, frontend_url_path=PANEL, require_admin=sidebar,
         config={
             "pilotsuite_control_protocol": 3,
             "_panel_custom": {

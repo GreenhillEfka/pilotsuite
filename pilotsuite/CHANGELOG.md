@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.123] - 2026-12-20
+
+- **Habituszonen:** Zonen, Teilräume, Lampen, Steckdosen, Thermostate, Saugroboter, Szenen und zugeordnete Sensorverläufe direkt finden. Favoriten und die Suche bleiben erhalten. Die Übersicht zeigt zugeordnete Raumwerte, offene Fenster und tatsächliche Sonos-Wiedergabe. Die Filter zeigen nur belegte Zustände.
+- **Bedienung:** Unterstützte Geräte übernehmen Zustände automatisch aus Home Assistant. Vorhandene freigegebene Szenen starten direkt, ohne zusätzliche Bestätigung. Das Öffnen einer Szene aus der Suche löst dagegen nichts aus.
+- **3D-Brain:** Vom Zonenüberblick in die Entitäten zoomen. Licht zeigt den gelesenen Zustand samt Dimmwert, auch wenn es manuell eingeschaltet wurde. Belegte Verbindungen bleiben für aktive Läufe und Nachläufe sichtbar; mehrere Ausgänge bleiben getrennt. Der Schritthinweis öffnet bei eindeutiger Zuordnung genau die Regelzeile.
+- **Sensorverlauf:** Verlauf direkt am Sensor als Vorschau oder angeheftet mit 6/24 Stunden öffnen. Ein verspäteter Abruf überschreibt keinen neueren Sensor; Bedienung der Zeitraumwahl bewegt die Karte nicht.
+- **Regeln und Navigation:** Browser-Zurück und -Vor führen im nativen Einstieg zur genauen Zone, Regel oder zum Sensor zurück. Ungespeicherte YAML-Entwürfe bleiben bei interner Navigation nur im Arbeitsspeicher; geänderte Originale erfordern weiterhin neue Prüfung und können nicht von einem älteren Entwurf überschrieben werden.
+- **Home Assistant:** Optionaler nativer Einstieg für berechtigte Nutzer mit bestehender Home-Assistant-Sitzung, ohne separate PilotSuite-Anmeldung. Der bisherige Einstieg bleibt bis zur Abnahme der neuen Seitenleiste verfügbar. Keine Änderung an der Sonos-Gruppierungsautomatik.
+- **Paket:** Begleitkomponente 0.1.7. Das Home-Assistant-Bedienprotokoll bleibt 3.
+
 ## [0.1.0-alpha.122] - 2026-12-20
 
 - **Habituszonen:** Anwesenheit und Messwerte auf einen Blick. Gesamtzone und Teilräume bleiben klar getrennt, Geräte sind gezielt auffindbar, und die Rückwege bleiben in PilotSuite. Nicht bestätigte Zustände werden ausdrücklich benannt.
