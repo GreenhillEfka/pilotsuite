@@ -652,9 +652,10 @@ class PilotSuiteAction extends HTMLElement {
       if(!active())return;
       status.textContent=text;
       const review=document.createElement('button');review.type='button';review.textContent='Szene und Freigabe neu prüfen';
+      let reading=false;
       review.onclick=async()=>{
-        if(!active()||review.disabled)return;
-        review.disabled=true;status.textContent='Szene und Freigabe werden erneut gelesen …';
+        if(!active()||reading)return;
+        reading=true;review.setAttribute('aria-disabled','true');status.textContent='Szene und Freigabe werden erneut gelesen …';
         try{
           const data=await this.call('workspace',{anchor});
           if(!active())return;
@@ -674,7 +675,7 @@ class PilotSuiteAction extends HTMLElement {
           if(this.shadowRoot.activeElement===review){button.disabled=false;button.focus();}
           review.remove();button.disabled=false;
         }catch{if(active())status.textContent='Szene konnte nicht neu gelesen werden. Der vorige Aufruf bleibt unbestätigt.';}
-        finally{if(active())review.disabled=false;}
+        finally{reading=false;if(active())review.removeAttribute('aria-disabled');}
       };
       box.append(review);
       if(this.shadowRoot.activeElement===status)review.focus({preventScroll:true});
