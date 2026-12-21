@@ -43,7 +43,12 @@ function start(script,args,find){
     if(['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(request?.type))
       deviceWrites.push(request.type);
     if(holdConfig&&request?.type==='get_config'){heldConfig++;return;}
-    if(request?.type==='pilotsuite_single_action/workspace'&&request.anchor&&request.include_rule_parameters){
+    const anchoredWorkspace=request?.type==='pilotsuite_single_action/workspace'&&!!request.anchor;
+    // The Brain now reads device scope and rule parameters together; keep its
+    // injected error disjoint from the zone editor's parameter-only request.
+    const brainZoneRead=anchoredWorkspace&&request.include_device_scope===true&&
+      request.include_rule_parameters===true&&!request.include_history_sources;
+    if(anchoredWorkspace&&request.include_rule_parameters&&!request.include_device_scope){
      zoneEditorReads++;
      if(failZoneEditorRead){
       failZoneEditorRead=false;
@@ -64,8 +69,7 @@ function start(script,args,find){
     }
     if(failBrainRead&&request&&(
      failBrainRead==='overview'&&request.type==='pilotsuite_single_action/workspace'&&!request.anchor||
-     failBrainRead==='zone'&&request.type==='pilotsuite_single_action/workspace'&&
-     request.anchor==='binary_sensor.native_presence_0'&&!request.include_history_sources&&!request.include_rule_parameters||
+     failBrainRead==='zone'&&brainZoneRead&&request.anchor==='binary_sensor.native_presence_0'||
      failBrainRead==='topology'&&request.type==='pilotsuite_single_action/brain_topology')){
      failBrainRead=null;failedBrainReads++;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture read failure'}}));
