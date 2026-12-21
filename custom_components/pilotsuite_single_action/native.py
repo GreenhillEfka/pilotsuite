@@ -772,6 +772,33 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
+
+    @ws.websocket_command({'type':DOMAIN+'/workspace_diagnostics'})
+    @ws.require_admin
+    @ws.async_response
+    async def workspace_diagnostics(_hass,connection,msg):
+        from homeassistant import loader
+        from .managed_scene_ws import entry_enabled
+
+        actor=await self_admin(connection)
+        if not actor:
+            connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
+        try:
+            integration=await loader.async_get_integration(hass,DOMAIN)
+            version=str(integration.version) if integration.version else None
+        except loader.IntegrationNotFound:
+            version=None
+        latest=await self_admin(connection)
+        if not latest or latest.id!=actor.id:
+            connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
+        connection.send_result(msg['id'],{
+            'integration_version':version,'core_version':CORE_VERSION,
+            'native_entry':source.workspace_entry_id is not None,
+            'wiki':frontend.async_panel_exists(hass,'pilotsuite-dokumentation'),
+            'swagger':frontend.async_panel_exists(hass,'pilotsuite-swagger'),
+            'light_http':http_origin is not None,'managed_scenes':entry_enabled(hass),
+            'backup':'backup' in hass.config.components,
+        })
     async def automation_identity(connection,anchor,entity,owner_id):
         actor=await self_admin(connection)
         return native_automation_identity(hass,actor,anchor,entity) if actor and actor.id==owner_id else None
@@ -2468,6 +2495,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,zone_label_membership,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
+    ws.async_register_command(hass,workspace_diagnostics)
     url='/pilotsuite-single-action/zone-v27.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
@@ -2517,7 +2545,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 "embed_iframe":False,"trust_external":False,"handle_safe_area":False}},
             **({"show_in_sidebar": False} if visibility else {}))
 
-    if http_origin is not None:
+    if sidebar or http_origin is not None:
         swagger_base='/pilotsuite-single-action/swagger'
         swagger_module=swagger_base+'/panel-v1.js'
         package=Path(__file__).parent
@@ -2528,5 +2556,6 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         ])
         register_panel(hass,component_name="custom",sidebar_title=None,
             sidebar_default_visible=False,frontend_url_path="pilotsuite-swagger",require_admin=True,
-            config={"_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
+            config={"pilotsuite_native_light_http":http_origin is not None,
+                "_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
                 "embed_iframe":False,"trust_external":False,"handle_safe_area":False}})

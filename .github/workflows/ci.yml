@@ -161,6 +161,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -208,6 +209,22 @@ jobs:
           python scripts/sync_native_app_openapi.py --check
           node scripts/test_native_swagger_panel_browser.cjs
           node scripts/test_native_wiki_browser.cjs
+          node scripts/test_native_styx_workspace_browser.cjs
+      - name: Build and verify the native PilotSuite installable ZIP
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python scripts/build_native_marketplace_zip.py --ref "$CANDIDATE_SHA" --output-dir native-package
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_probe.py
+          .ha-webkit-env/bin/python scripts/test_native_workspace_install_core.py --asset native-package/pilotsuite-native.zip
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.7
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.9
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pilotsuite-native-installable
+          path: native-package/pilotsuite-native.zip
+          if-no-files-found: error
+          retention-days: 7
 
   source:
     name: Reproducible source checkout

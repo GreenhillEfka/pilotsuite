@@ -3,6 +3,12 @@ const base='/pilotsuite-single-action/swagger';
 const api='pilotsuite_single_action/light/';
 class NativeSwagger extends HTMLElement {
   generation=0;
+  set panel(value){
+    const enabled=value?.config?.pilotsuite_native_light_http===true;
+    if(!this.panelReady||enabled!==(this.nativeLightHttp===true)){
+      this.panelReady=true;this.nativeLightHttp=enabled;this.mount();
+    }
+  }
   set hass(value){
     const changed=this.ha&&(this.ha.user?.id!==value.user?.id||this.ha.connection!==value.connection);
     this.ha=value;if(changed)this.mount();
@@ -10,16 +16,18 @@ class NativeSwagger extends HTMLElement {
   connectedCallback(){this.mount();}
   disconnectedCallback(){this.generation++;}
   mount(){
-    if(!this.isConnected)return;
+    if(!this.isConnected||!this.panelReady)return;
     const generation=++this.generation;
+    const interactive=this.nativeLightHttp===true;
     this.innerHTML=`<link rel="stylesheet" href="${base}/swagger-ui.css">
       <main class="swagger-ui"><div class="wrapper"><h1>PilotSuite · Swagger</h1>
       <p><a href="/pilotsuite-zone">Zurück zu PilotSuite</a></p>
       <div role="group" aria-label="API-Bereich">
-        <button class="btn" type="button" data-api-view="native" aria-pressed="true">Native Licht-API</button>
-        <button class="btn" type="button" data-api-view="app" aria-pressed="false">PilotSuite-App REST · Referenz</button>
+        <button class="btn" type="button" data-api-view="native" aria-pressed="${interactive}" ${interactive?'':'disabled'}>Native Licht-API</button>
+        <button class="btn" type="button" data-api-view="app" aria-pressed="${!interactive}">PilotSuite-App REST · Referenz</button>
       </div>
-      <section data-api-section="native">
+      ${interactive?'':'<p role="note">Die interaktive Licht-API ist auf diesem Home Assistant nicht eingerichtet.</p>'}
+      <section data-api-section="native" ${interactive?'':'hidden'}>
       <h2>Native Licht-API</h2><p>Einzelne freigegebene Leuchte prüfen und schalten.</p>
       <form><label>Habituszonen-Anker <input name="zone" required pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
       <label>Licht-Entität <input name="entity" required pattern="light[.][a-z0-9_]{1,128}"></label>
@@ -28,14 +36,14 @@ class NativeSwagger extends HTMLElement {
       <button class="btn" type="button" data-confirm disabled>Schaltung bestätigen</button>
       <p role="status" aria-live="polite"></p></form>
       <h3>Nativer API-Vertrag</h3><div data-swagger></div></section>
-      <section data-api-section="app" hidden>
+      <section data-api-section="app" ${interactive?'hidden':''}>
       <h2>PilotSuite-App REST · Referenz</h2>
       <p>Statischer App-Build: Chat, Konfiguration, Zonen und weitere registrierte REST-Endpunkte. Keine Anfragen an die App, kein Ausprobieren und keine Zusage über die laufende Installation.</p>
       <div data-app-swagger></div></section></div></main>`;
     const form=this.querySelector('form'), reading=form.querySelector('button[type=submit]');
     const preview=form.querySelector('[data-preview]'),confirm=form.querySelector('[data-confirm]');
     const status=form.querySelector('[role=status]');
-    let inspected=null,pending=null,busy=false,sequence=0,view='native';
+    let inspected=null,pending=null,busy=false,sequence=0,view=interactive?'native':'app';
     const scope=()=>({zone:form.elements.zone.value,entity:form.elements.entity.value});
     const same=(left,right)=>left.zone===right.zone&&left.entity===right.entity;
     const sync=()=>{reading.disabled=busy;preview.disabled=busy||!inspected;confirm.disabled=busy||!pending;};
@@ -43,7 +51,7 @@ class NativeSwagger extends HTMLElement {
       sequence++;inspected=pending=null;status.textContent='';sync();
     });
     const run=async(operation,body,handle,error)=>{
-      if(view!=='native'||busy||typeof this.ha?.callApi!=='function')return;
+      if(!interactive||view!=='native'||busy||typeof this.ha?.callApi!=='function')return;
       const request=++sequence,owner=this.ha.user?.id,connection=this.ha.connection;
       const valid=()=>request===sequence&&generation===this.generation&&this.isConnected&&
         this.ha?.user?.id===owner&&this.ha?.connection===connection&&same(scope(),body);
@@ -90,7 +98,8 @@ class NativeSwagger extends HTMLElement {
     const locations={native:'/api/'+api+'openapi.json',app:base+'/app-openapi.json'};
     const loaded=new Set();
     const load=id=>{
-      if(loaded.has(id)||typeof window.SwaggerUIBundle!=='function')return;
+      if(this.generation!==generation||!this.isConnected||(!interactive&&id==='native')||
+        loaded.has(id)||typeof window.SwaggerUIBundle!=='function')return;
       loaded.add(id);
       fetch(locations[id],{credentials:'same-origin',redirect:'error',cache:'no-store'})
         .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
@@ -104,6 +113,7 @@ class NativeSwagger extends HTMLElement {
         }).catch(()=>{if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
     };
     for(const id of ['native','app'])views[id].onclick=()=>{
+      if(id==='native'&&!interactive)return;
       if(view!==id){
         view=id;
         // Switching away never preserves a native inspection or write receipt.

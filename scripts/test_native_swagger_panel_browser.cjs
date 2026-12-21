@@ -16,6 +16,7 @@ const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'
    if(url.pathname==='/pilotsuite-swagger')return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><ps-native-swagger></ps-native-swagger>
     <script src="/pilotsuite-single-action/swagger/panel-v1.js"></script><script>
     window.calls=[];let state='off';const node=document.querySelector('ps-native-swagger');
+    node.panel={config:{pilotsuite_native_light_http:${!url.searchParams.has('reference')}}};
     node.hass={user:{id:'fixture'},connection:{},callApi:async(method,url,body)=>{
       calls.push({method,url,body});
       const action=state==='off'?'turn_on':'turn_off';
@@ -69,6 +70,14 @@ const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'
   assert.deepEqual(recorded.filter(row=>row.url.endsWith('/confirm')),[{method:'POST',
     url:'pilotsuite_single_action/light/confirm',body:{zone:'binary_sensor.lab',entity:'light.demo',
       receipt:'only-one',confirmed:true}}]);
+  requests.length=0;
+  await page.goto(origin+'/pilotsuite-swagger?reference');
+  await page.locator('[data-app-swagger] [data-path="/api/v1/chat"]').waitFor();
+  assert.equal(await page.getByRole('button',{name:'Native Licht-API',exact:true}).isDisabled(),true);
+  assert.equal(await page.getByText('Die interaktive Licht-API ist auf diesem Home Assistant nicht eingerichtet.').isVisible(),true);
+  await page.evaluate(()=>document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true})));
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  assert.equal(requests.some(([method,url])=>method!=='GET'||url.startsWith('/api/')),false);
   console.log('PASS native Swagger panel: local bundle, exact workflow, stale selection, no implicit or repeat dispatch');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

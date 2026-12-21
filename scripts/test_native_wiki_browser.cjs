@@ -41,10 +41,21 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
   assert.equal(await house.count(),1);
   assert.equal(await page.locator('ha-sidebar a[href="/pilotsuite-dokumentation"],ha-sidebar a[href="/pilotsuite-swagger"]').count(),0);
+  const nav=host.getByRole('navigation',{name:'PilotSuite',exact:true});
+  await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
+  await host.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).click();
+  const status=host.getByRole('status').filter({hasText:'PilotSuite-Integration'});
+  await status.getByText('0.1.10',{exact:true}).waitFor();
+  await status.getByText('Bestehende YAML-Einrichtung',{exact:true}).waitFor();
+  const diagnostics=await page.evaluate(()=>document.querySelector('home-assistant').hass.callWS({
+   type:'pilotsuite_single_action/workspace_diagnostics'}));
+  assert.deepEqual(Object.keys(diagnostics).sort(),
+   ['backup','core_version','integration_version','light_http','managed_scenes','native_entry','swagger','wiki']);
+  assert.equal(diagnostics.wiki,true);assert.equal(diagnostics.swagger,true);
+  await nav.getByRole('button',{name:'Zonen',exact:true}).click();
   await host.getByRole('button',{name:/^native presence 0(?:\s|$)/i}).click();
   const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
   await zone.waitFor();
-  const nav=host.getByRole('navigation',{name:'PilotSuite',exact:true});
   await nav.getByRole('link',{name:'Dokumentation',exact:true}).click();
   await page.waitForURL(origin+'/pilotsuite-dokumentation');
   await page.getByRole('heading',{name:'PilotSuite · Dokumentation',exact:true}).waitFor();

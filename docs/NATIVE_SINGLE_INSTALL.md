@@ -1,0 +1,28 @@
+# PilotSuite als eine Home-Assistant-Integration
+
+**Ziel:** ein Eintrag mit Haus-Symbol, dieselbe Home-Assistant-Anmeldung und ein unterstützter Installations- und Updatevorgang. Die Haus-Oberfläche bleibt der einzige dauerhafte Nutzereinstieg. Ein technischer Unterbau ist kein zweiter Menüpunkt.
+
+## Stand dieser Entwicklung
+
+- Das PilotSuite-Seitenpanel kann als eigener Home-Assistant-Konfigurationseintrag eingerichtet werden. Das gibt der Integration weder einen eigenen Dauer-Token noch Supervisor-Zugriff. Das Einrichten schaltet kein Gerät und legt keine Szene an.
+- Vorhandene YAML bleibt zuerst maßgeblich; eine neue Einrichtung überschreibt oder übernimmt sie nicht ungefragt. Verwaltete Szenen behalten ihre separate, optionale Freigabe mit demselben vorhandenen Speicher.
+- Nach einer bereits für Szenen geladenen Integration erfordert das erstmalige Aktivieren des Seitenpanels einen Home-Assistant-Neustart. Der Code registriert keine parallelen HTTP- oder WebSocket-Handler.
+- Eine entfernte native Einrichtung ist sofort widerrufen. Home Assistant kann zum vollständigen Entfernen seiner beim Start installierten Handler einen Neustart verlangen.
+- Die App-REST-Referenz und das Wiki sind auch bei einer frischen nativen Einrichtung im Haus-Menü verfügbar. Swagger bleibt ohne eingerichtete Licht-API eine reine Referenz. Interaktive Lichtaktionen brauchen ausdrücklich aktivierten, an den genauen Home-Assistant-Ursprung gebundenen HTTP-Zugriff; der neue Dialog aktiviert diesen nicht automatisch.
+
+## Vor der Umstellung einer vorhandenen Installation
+
+1. Funktionen, Daten und Rechte für den vorhandenen Stand belegen: native Zonen und Szenen, Styx-Anbieter, App-Konfiguration, Diagnostik, lokale Verläufe und gespeicherte Profile. App-Funktionen nicht kommentarlos verlieren oder als portiert ausweisen.
+2. Der Marketplace-Resolver von Core 2026.12.2 hat die native Integration im gemeinsamen Repository und das versionierte `pilotsuite-native.zip` im lokalen Test erkannt. Downloads, echte Marketplace-Aufnahme und die Freigabe auf einem Zielsystem stehen noch aus. Kein Installationsskript in einer App soll `homeassistant_config` beschreiben oder die Schutzfunktionen abschalten.
+3. Das native ZIP wurde in isoliertem Core von 0.1.7 und 0.1.9 auf 0.1.10 aktualisiert und jeweils zurückgerollt. Vorhandenes YAML und die HA-Szene blieben erhalten; bei 0.1.9 zusätzlich die verwaltete Szene sowie ihre Konfiguration mit unveränderter Kennung. Das ist kein App-Datenimport und kein Test am Zielsystem. Bei bestehender YAML vor jedem Wechsel die exakten Einstellungen anzeigen, sichern und die Übergabe bewusst bestätigen. Niemals einen zweiten aktiven Besitzer registrieren.
+4. Erst mit funktionierenden Rückwegen, bestätigter nativer Funktionsabdeckung und erfolgreichem Backup darf der alte App-Einstieg ausgeblendet werden. Beim nächsten Update darf der Betreiber keine Dateien von Hand zwischen zwei Release-Kanälen zusammenpassen müssen.
+
+### Getrennte Datenbereiche beim Rückweg
+
+| Bereich | Was erhalten bleiben muss |
+| --- | --- |
+| Home Assistant | YAML-Konfiguration und Zonen/Labels sowie vorhandene Recorder-Daten bleiben an Ort und Stelle. Native PilotSuite-Grants, Nachlaufphasen, gespeicherte Szenen und deren Automationsbindungen bleiben unter derselben Integrationskennung. |
+| Supervisor-App | Die App-Konfiguration, `selections.sqlite3` (unter anderem Auswahl und Kontext), Styx-Präferenzen sowie weitere App-Daten bleiben bis zur einzeln geprüften Übernahme erhalten. Die App-Sicherung und die Sicherung der Home-Assistant-Konfiguration sind nicht austauschbar. |
+| Styx-Zugangsdaten | `styx-provider-secrets` ist von regulären App-Sicherungen bewusst ausgeschlossen. Vor einem Abschalten des bisherigen App-Dienstes muss deshalb ein autorisierter Weg für den erneuten Provider-Zugang feststehen. Keine Schlüssel anzeigen oder in die Produktartefakte kopieren. |
+
+Die Freigabe vergleicht **alle vereinbarten Fähigkeiten**, nicht die Übernahme alter Simulationsläufe, Testdaten oder Auswertungsergebnisse. Ein neues Ergebnis muss im Produkt funktionieren; eine alte Ausgabe muss nicht mitmigriert werden. Operative Home-Assistant-Konfiguration bleibt bestehen.

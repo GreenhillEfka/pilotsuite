@@ -25,7 +25,7 @@
 - Der Haus-Einstieg enthält Dokumentation und Swagger in derselben Home-Assistant-Sitzung. Swagger trennt referenzierte App-REST-Routen von ausdrücklich ausführbaren nativen Lichtaktionen.
 - Der App-Menürückweg behält die bestehende Verbindung, ohne Anmeldedaten abzulegen.
 - Das fokussierte Brain nimmt stufenlose Trackpad-Gesten an; außerhalb bleibt normales Scrollen unverändert.
-- Passende Home-Assistant-Integration: 0.1.9. Verfügbarkeit, Installation und Ausblenden des alten App-Eintrags sind getrennt zu prüfen.
+- Gebündelte native Home-Assistant-Integration: 0.1.10. Bestehende Zonen und Szenen bleiben an Ort und Stelle. Alte Simulationsresultate sind kein Merkmal der Freigabe. Geprüfte Installation und Ausblenden des alten Eintrags auf dem Zielsystem bleiben von der GitHub-Vorschau getrennt.
 
 ## [0.1.0-alpha.124] - 2026-12-21
 

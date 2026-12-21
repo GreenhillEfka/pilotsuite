@@ -29,6 +29,7 @@ class FakeFlow:
         super().__init_subclass__()
     def __init__(self):
         self.duplicate=False
+        self.hass=types.SimpleNamespace(data={})
     def async_abort(self,**kwargs):
         return "abort",kwargs
     async def async_set_unique_id(self,uid):
@@ -38,6 +39,8 @@ class FakeFlow:
             raise AlreadyConfigured()
     def async_create_entry(self,**kwargs):
         return "entry",kwargs
+    def async_show_menu(self,**kwargs):
+        return "menu",kwargs
     def async_show_form(self,**kwargs):
         return "form",kwargs
 
@@ -67,20 +70,32 @@ class EntryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_stock_add_integration_is_passive_until_explicit_enrollment(self):
         self.assertTrue(lifecycle.STAGING_READY)
-        self.assertEqual((await flow.PilotSuiteConfigFlow().async_step_user())[0],"form")
+        self.assertEqual((await flow.PilotSuiteConfigFlow().async_step_user()),
+                         ("menu",{"step_id":"user","menu_options":["native_workspace","managed_scenes"]}))
         self.assertEqual(self.hass.data,{"pilotsuite_single_action":"existing-owner"})
         self.assertEqual(self.calls,[])
 
     async def test_enrollment_requires_explicit_checkbox_and_rejects_duplicate(self):
         with patch.object(lifecycle,"STAGING_READY",True):
             result=flow.PilotSuiteConfigFlow()
-            self.assertEqual((await result.async_step_user())[0],"form")
-            self.assertEqual((await result.async_step_user({"confirm":False}))[1]["errors"],
+            self.assertEqual((await result.async_step_managed_scenes())[0],"form")
+            self.assertEqual((await result.async_step_managed_scenes({"confirm":False}))[1]["errors"],
                              {"base":"confirmation_required"})
-            self.assertEqual((await result.async_step_user({"confirm":True}))[0],"entry")
+            self.assertEqual((await result.async_step_managed_scenes({"confirm":True}))[0],"entry")
             result.duplicate=True
             with self.assertRaises(AlreadyConfigured):
-                await result.async_step_user({"confirm":True})
+                await result.async_step_managed_scenes({"confirm":True})
+
+    async def test_workspace_is_explicit_and_never_takes_over_legacy_yaml(self):
+        dialog=flow.PilotSuiteConfigFlow()
+        self.assertEqual((await dialog.async_step_native_workspace())[0], "form")
+        self.assertEqual((await dialog.async_step_native_workspace({"confirm":False}))[0], "form")
+        self.assertEqual((await dialog.async_step_native_workspace({"confirm":True})),
+                         ("entry",{"title":"PilotSuite","data":{"kind":"native_workspace"}}))
+        self.assertEqual(dialog.uid,"pilotsuite_native_workspace")
+        dialog.hass.data[flow.workspace_entry.YAML_OWNER]=True
+        self.assertEqual((await dialog.async_step_native_workspace({"confirm":True})),
+                         ("abort",{"reason":"workspace_owned_by_yaml"}))
 
     async def test_single_platform_owner_unload_and_existing_state(self):
         with patch.object(lifecycle,"STAGING_READY",True):

@@ -2485,6 +2485,31 @@ class PilotSuiteAction extends HTMLElement {
         'Zone auswählen. Ein Öffnen oder Lesen ändert nichts.');
       if(!anchor){
         this.mountNativeLabelAdministration();
+        if(this.ha.user?.is_admin===true){
+          const {body}=this.workspaceSection('Diagnose','native-diagnostics');
+          const open=document.createElement('button'), result=document.createElement('div');
+          open.type='button';open.textContent='PilotSuite-Status prüfen';result.setAttribute('role','status');
+          open.onclick=async()=>{
+            if(seq!==this.seq||this.offline||!open.isConnected||open.disabled)return;
+            const current=()=>seq===this.seq&&open.isConnected&&!this.offline&&this.ha.user?.is_admin===true;
+            open.disabled=true;result.textContent='Status wird gelesen …';
+            try{
+              const status=await this.call('workspace_diagnostics');if(!current())return;
+              const lines=[['PilotSuite-Integration',status.integration_version??'Unbekannt'],
+                ['Home Assistant Core',status.core_version??'Unbekannt'],
+                ['Einrichtung',status.native_entry?'Home Assistant · Integration':'Bestehende YAML-Einrichtung'],
+                ['Dokumentation',status.wiki?'Verfügbar':'Nicht eingebunden'],
+                ['API-Referenz',status.swagger?'Verfügbar':'Nicht eingebunden'],
+                ['Licht-API',status.light_http?'Eingerichtet':'Nicht eingerichtet'],
+                ['Verwaltete Szenen',status.managed_scenes?'Eingerichtet':'Optionale Szenenplattform nicht geladen']];
+              const list=document.createElement('dl');
+              for(const [label,value] of lines){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;list.append(dt,dd);}
+              result.replaceChildren(list);
+              if(status.backup===true){const a=document.createElement('a');a.textContent='Sicherungen in Home Assistant öffnen';a.href='/config/backup/overview';result.append(a);}
+            }catch{if(current())result.textContent='PilotSuite-Status ist nicht verfügbar.';}
+            finally{if(current())open.disabled=false;}
+          };body.append(open,result);
+        }
         if(data.managed_scene_device_setup===true&&this.ha.user?.is_admin===true)this.mountNativeSceneDeviceSetup(seq);
         this.workspaceZoneCards(data.zones,{onSelect:anchor=>this.showNativeSettings(anchor)});
         if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
@@ -3618,22 +3643,45 @@ class PilotSuiteAction extends HTMLElement {
     period.onchange=()=>void read();
     await read();
   }
-  showNativeStyx(){
+  showNativeStyx({draft='',focus=false}={}){
     this.nativeView='styx';this.seq++;
-    this.draw('Styx · Zonenauskunft','Fragen zu Zonen und Gerätestatus. Nur lesend.');
+    this.draw('Styx · Zonenauskunft','Präsenzsignale und vorhandene Gerätefunktionen einer Habitus-Zone abfragen. Styx schaltet hier nichts.');
     if(this.offline)return;
     const form=document.createElement('form'),label=document.createElement('label'),input=document.createElement('input');
-    const submit=document.createElement('button');
+    const submit=document.createElement('button'),hint=document.createElement('p'),examples=document.createElement('div');
     label.textContent='Frage zur Zone';label.htmlFor='ps-native-question';
-    input.id=label.htmlFor;input.type='text';input.required=true;input.maxLength=2500;
+    input.id=label.htmlFor;input.type='text';input.required=true;input.maxLength=2500;input.value=draft;input.style.fontSize='max(16px,1em)';
+    hint.id='ps-native-question-hint';
+    hint.textContent='Verwende den Namen des Home-Assistant-Bereichs. Die Beispiele setzen nur Text ein. Freier Chat und Anbietereinstellungen sind nicht Teil dieser Auskunft.';
+    input.setAttribute('aria-describedby',hint.id);
     submit.type='submit';submit.textContent='Auskunft prüfen';
-    form.append(label,input,submit);
+    examples.setAttribute('role','group');examples.setAttribute('aria-label','Beispielfragen einsetzen');
+    for(const [caption,question] of [
+      ['Präsenzsignal','Ist die Präsenz in [Bereich] aktiv?'],
+      ['Lichtfunktionen','Was kann das Licht in [Bereich]?'],
+    ]){
+      const example=document.createElement('button');example.type='button';example.textContent=caption;
+      example.onclick=()=>{
+        if(!form.isConnected||this.offline)return;
+        input.value=question;input.setCustomValidity('');input.focus();
+        const start=question.indexOf('[Bereich]');input.setSelectionRange(start,start+'[Bereich]'.length);
+      };
+      examples.append(example);
+    }
+    input.oninput=()=>input.setCustomValidity('');
+    form.append(label,input,hint,examples,submit);
     form.onsubmit=event=>{
       event.preventDefault();
       const question=input.value.trim();
-      if(form.isConnected&&!this.offline&&question&&question.length<=2500)this.inquire(question);
+      if(!form.isConnected||this.offline||!question||question.length>2500)return;
+      if(question.includes('[Bereich]')){
+        input.setCustomValidity('Ersetze [Bereich] durch den Namen deines Home-Assistant-Bereichs.');
+        input.reportValidity();return;
+      }
+      this.inquire(question);
     };
     this.shadowRoot.append(form);
+    if(focus)input.focus({preventScroll:true});
   }
   async inquire(question,selection){
     const seq=++this.seq;this.draw('Styx','Aktuelle Zuordnung wird geprüft …');
@@ -3644,11 +3692,18 @@ class PilotSuiteAction extends HTMLElement {
       this.shadowRoot.querySelector('p').dataset.verdict=result.code;
       for(const row of result.choices)button(row.name,()=>this.inquire(question,row.selection));
       if(this.nativeView==='styx'){
-        button('Neue Frage',()=>this.showNativeStyx());
+        button('Frage bearbeiten',()=>this.showNativeStyx({draft:question,focus:true}));
+        button('Neue Frage',()=>this.showNativeStyx({focus:true}));
         if(this.anchor)button('Einstellungen der zuletzt geöffneten Zone',()=>this.showNativeSettings(this.anchor));
       }
       else button('Noch einmal prüfen',()=>this.inquire(question));
-    }catch{if(this.seq===seq)this.draw('Styx','Keine bestätigte Auskunft. Bitte HA-Anmeldung und Verbindung prüfen.')}
+    }catch{
+      if(this.seq!==seq)return;
+      const native=this.nativeView==='styx';
+      const button=this.draw(native?'Styx · Zonenauskunft':'Styx',
+        'Auskunft derzeit nicht verfügbar. Es wurde nichts erneut angefragt.');
+      if(native&&!this.offline)button('Frage bearbeiten',()=>this.showNativeStyx({draft:question,focus:true}));
+    }
   }
   draw(title,text,{shellHeading=false}={}){
     this.yamlReturnCleanup?.();
