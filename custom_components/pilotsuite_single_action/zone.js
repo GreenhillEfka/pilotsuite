@@ -1071,7 +1071,7 @@ class PilotSuiteAction extends HTMLElement {
     });
   }
 
-  mountNativeZoneActivity(anchor,seq){
+  mountNativeZoneActivity(anchor,data,seq){
     const details=document.createElement('details'),summary=document.createElement('summary');
     const body=document.createElement('div'),status=document.createElement('p');
     summary.textContent='Ereigniszeitleiste und Schaltaktionen';
@@ -1086,10 +1086,21 @@ class PilotSuiteAction extends HTMLElement {
         this.connection===connection&&this.ha.user?.id===actor&&details.isConnected&&details.open&&!this.offline;
       status.textContent='Letzte zwei Stunden werden gelesen …';
       try{
-        const [payload,ui]=await Promise.all([this.call('zone_activity',{anchor}),import('./zone-activity-v2.js')]);
+        const wantsProof=data?.timeline_run_preview===true&&this.ha.user?.is_admin===true;
+        const [payload,ui,proof]=await Promise.all([
+          this.call('zone_activity',wantsProof?{anchor,run_proofs:true}:{anchor}),
+          import('./zone-activity-v2.js'),
+          wantsProof?import('./zone-timeline-run-proof-v1.js').catch(()=>null):null,
+        ]);
         if(!current())return;
         if(payload?.zone!==anchor)throw Error('zone scope');
         view=ui.mountZoneActivity(body,{timeZone:this.ha.config?.time_zone,
+          proofFactory:proof?.createZoneTimelineRunProof,
+          readRunReceipt:proof?async({receipt})=>{
+            if(!current())return {status:'unavailable'};
+            const result=await this.call('timeline_run_receipt',{receipt});
+            return current()?result:{status:'unavailable'};
+          }:undefined,
           onRangePreview:payload.undo_range_preview===true?async({zone,ids})=>{
             if(zone!==anchor||!current())throw Error('zone scope');
             const preview=await this.call('zone_undo_range_preview',{anchor,ids});
@@ -1299,7 +1310,7 @@ class PilotSuiteAction extends HTMLElement {
         overview.context.insertBefore(values,overview.evidence);
       }
       if(!room)this.mountWorkspaceRooms(anchor,data.subrooms);
-      if(!room)this.mountNativeZoneActivity(anchor,seq);
+      if(!room)this.mountNativeZoneActivity(anchor,data,seq);
       if(!room)this.mountNativeMiniBrain(anchor,data,seq);
       if(!room)this.mountWorkspaceHabitusPreview(anchor,data,seq);
       if(!room)this.mountManualLightObservation(anchor,data,seq);

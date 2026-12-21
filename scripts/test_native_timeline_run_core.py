@@ -31,6 +31,9 @@ async def main():
             from custom_components.pilotsuite_single_action.native_timeline_run_ws import (
                 register_timeline_run_receipt,
             )
+            from custom_components.pilotsuite_single_action.native_timeline_service import (
+                TimelineScope, populate_timeline_receipts, recheck_timeline_receipt,
+            )
 
             owner = await hass.auth.async_create_user("Fixture owner", group_ids=[GROUP_ID_ADMIN])
             reader = await hass.auth.async_create_user("Fixture reader", group_ids=[GROUP_ID_USER])
@@ -52,19 +55,32 @@ async def main():
                     return user
                 return None
 
-            async def reread(_connection, user, source_event, source_step):
+            scope = TimelineScope(event.zone, owner.id, frozenset({event.entity}), frozenset({step.rule}))
+            async def resolve_scope(connection, anchor):
+                user = await authorize(connection)
+                return scope if user and user.id == owner.id and anchor == event.zone and scope_ok else None
+            async def read_steps(_scope):
+                return (step,)
+            async def verify_recorder(candidates):
+                return frozenset(item for item in candidates if item.context == event.context)
+            wiring = {"resolve_scope": resolve_scope, "read_steps": read_steps, "verify_recorder": verify_recorder}
+            async def reread(connection, user, source_event, source_step):
                 assert user.id == owner.id
                 reads.append((source_event, source_step))
-                return (event, step) if scope_ok else None
+                return await recheck_timeline_receipt(connection, user.id, source_event, source_step, **wiring)
 
             async with ClientSession() as client:
                 async with authenticated(client, hass, owner, origin) as ws:
                     assert not (await call(ws, 1, "timeline_run_receipt", receipt="z"*32))["success"]
                     register_timeline_run_receipt(hass, receipts, authorize=authorize, reread=reread)
                     assert (await call(ws, 2, "timeline_run_receipt", receipt="z"*32))["result"] == {"status": "unavailable"}
-                    receipt = receipts.issue(connections[owner.id], owner.id, event, [step],
-                                             zone=event.zone, readable_entities={event.entity},
-                                             readable_rules={step.rule})
+                    plain = {"zone": event.zone, "timeline": [
+                        {"at": event.at.isoformat(), "kind": "Zustand", "label": "light.test: off → on"},
+                        {"at": event.at.isoformat(), "kind": "Zustand", "label": "light.neighbor: off → on"}]}
+                    decorated = await populate_timeline_receipts(plain, connections[owner.id], event.zone,
+                                                                  receipts=receipts, **wiring)
+                    receipt = decorated["timeline"][0]["run_receipt"]
+                    assert decorated["timeline"][1] == plain["timeline"][1]
                     assert reads == []
                     async with authenticated(client, hass, reader, origin) as other:
                         assert not (await call(other, 1, "timeline_run_receipt", receipt=receipt))["success"]
@@ -72,7 +88,7 @@ async def main():
                     assert (await call(ws, 3, "timeline_run_receipt", receipt=receipt))["result"] == {
                         "status": "verified", "action": "turn_on",
                     }
-                    assert reads == [(event, step)]
+                    assert len(reads) == 1 and reads[0][0].entity == event.entity and reads[0][1] == step
                     scope_ok = False
                     assert (await call(ws, 4, "timeline_run_receipt", receipt=receipt))["result"] == {
                         "status": "unavailable",

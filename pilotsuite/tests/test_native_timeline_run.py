@@ -11,6 +11,7 @@ TimelineLightEvent = unit["TimelineLightEvent"]
 exact_run_step = unit["exact_run_step"]
 TimelineReceipts = unit["TimelineReceipts"]
 attach_timeline_receipts = unit["attach_timeline_receipts"]
+plan_timeline_probes = unit["plan_timeline_probes"]
 project_completed_light_steps = unit["project_completed_light_steps"]
 brain = run_path(str(Path(__file__).resolve().parents[2] /
                      "custom_components/pilotsuite_single_action/brain_provenance.py"))
@@ -91,6 +92,10 @@ class TimelineReceiptTest(unittest.IsolatedAsyncioTestCase):
         options = dict(receipts=TimelineReceipts(), connection=object(), actor="owner",
                        anchor=source.event.zone, readable_entities={source.event.entity},
                        readable_rules={source.step.rule})
+        probes = plan_timeline_probes(report, [source.step],
+            **{k: options[k] for k in ("anchor", "readable_entities", "readable_rules")})
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(probes[0], replace(source.event, event_id="row_0_0"))
         view = attach_timeline_receipts(report, [source.event], [source.step], **options)
         self.assertRegex(view["timeline"][0]["run_receipt"], r"^[A-Za-z0-9_-]{32}$")
         self.assertEqual(view["timeline"][1], other)

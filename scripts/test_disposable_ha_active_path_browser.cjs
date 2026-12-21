@@ -33,7 +33,9 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const origin='http://127.0.0.1:'+fixture.port;
     const outputDomain=process.argv.includes('--switch')?'switch':'light';
     browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
-    const page=await browser.newPage({...devices['iPhone 13'],locale:'en-US'});
+    const timeline=process.argv.includes('--timeline-route');
+    const page=await browser.newPage({...devices['iPhone 13'],locale:'en-US',
+      ...(timeline?{viewport:{width:320,height:740}}:{})});
     page.setDefaultTimeout(25000);
     const reads=[], inflight=new Set();
     let maxInflight=0;
@@ -61,6 +63,22 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
     await page.goto(origin+'/pilotsuite-zone');
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+    if(timeline){
+      await command('run',true);
+      await page.goto(origin+'/pilotsuite-zone?zone=binary_sensor.anchor');
+      const timelineHeading=page.locator('summary').filter({hasText:'Ereigniszeitleiste und Schaltaktionen'});
+      await timelineHeading.waitFor();
+      await timelineHeading.tap();
+      const open=page.getByRole('button',{name:'Laufbeleg öffnen',exact:true});
+      await open.waitFor();
+      assert.equal(await open.count(),1);
+      await open.press('Enter');
+      await page.getByText('Die Regelspur belegt einen Einschalt-Schritt.',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Zurück zum Ereignis',exact:true}).press('Enter');
+      assert.equal(await open.evaluate(el=>el.getRootNode().activeElement===el),true);
+      console.log('320: native HA login, zone timeline, exact receipt and return focus');
+      return;
+    }
     await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).tap();
     await page.locator('.native-brain-markers button:not([hidden])').first().press('+');
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();

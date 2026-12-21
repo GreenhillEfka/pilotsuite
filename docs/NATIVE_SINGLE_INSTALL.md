@@ -26,3 +26,21 @@
 | Styx-Zugangsdaten | `styx-provider-secrets` ist von regulären App-Sicherungen bewusst ausgeschlossen. Vor einem Abschalten des bisherigen App-Dienstes muss deshalb ein autorisierter Weg für den erneuten Provider-Zugang feststehen. Keine Schlüssel anzeigen oder in die Produktartefakte kopieren. |
 
 Die Freigabe vergleicht **alle vereinbarten Fähigkeiten**, nicht die Übernahme alter Simulationsläufe, Testdaten oder Auswertungsergebnisse. Ein neues Ergebnis muss im Produkt funktionieren; eine alte Ausgabe muss nicht mitmigriert werden. Operative Home-Assistant-Konfiguration bleibt bestehen.
+
+## Erster Start der nativen CI-Vorschau
+
+Das Vorschau-ZIP ist kein Store-Update und ersetzt die Supervisor-App nicht.
+Beginne erst, wenn das native Paket auf dem Testsystem eingerichtet ist.
+
+1. Öffne als Home-Assistant-Administrator **Einstellungen → Geräte & Dienste**.
+   Ist das PilotSuite-Seitenpanel bereits eingerichtet oder per YAML konfiguriert,
+   verwende diese Einrichtung. Gibt es keine PilotSuite-YAML und noch kein Panel,
+   füge die Integration hinzu und wähle den Einrichtungsweg für das Seitenpanel,
+   nicht für verwaltete Szenen. Ein vorhandener reiner Szeneneintrag ist kein Panel.
+2. Öffne **PilotSuite** mit dem Haus-Symbol. Die Home-Assistant-Anmeldung gilt
+   weiter. Lass die alte App samt Seitenleisten-Eintrag während der Vorschau
+   bestehen: Noch nicht alle App-Funktionen haben einen nativen Ersatz.
+3. Fehlt das Haus-Symbol, notiere die Vorschauversion und den Integrationsstatus.
+   Lösche nicht die vorhandene Einrichtung und lege keinen zweiten Eintrag an.
+4. Prüfe die Ansichten anhand der [Abnahmeliste](NATIVE_WORKSPACE_ACCEPTANCE.md).
+   Geräteaktionen sind separate Tests. Das Öffnen des Panels löst nichts aus.

@@ -202,3 +202,34 @@ def attach_timeline_receipts(report, verified_events, steps, *, receipts, connec
         if token is not None:
             result[i] = {**rows[i], "run_receipt": token}
     return {**report, "timeline": result}
+
+
+def plan_timeline_probes(report, steps, *, anchor, readable_entities, readable_rules):
+    """Use report rows to bound lookups; a planned probe is not a proof."""
+    rows = report.get("timeline") if isinstance(report, Mapping) and report.get("zone") == anchor else None
+    if not isinstance(rows, (tuple, list)) or len(rows) > 200 or len(steps) > 24:
+        return ()
+    planned = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, Mapping) or row.get("kind") != "Zustand":
+            continue
+        at = row.get("at")
+        try:
+            at = datetime.fromisoformat(at) if isinstance(at, str) else None
+        except ValueError:
+            continue
+        if at is None or at.utcoffset() is None:
+            continue
+        for step in steps:
+            if (not isinstance(step, AttestedLightStep) or step.zone != anchor
+                    or step.entity not in readable_entities or step.rule not in readable_rules
+                    or step.expected not in ("on", "off") or not step.started <= at <= step.ended):
+                continue
+            before = "off" if step.expected == "on" else "on"
+            if row.get("label") != f"{step.entity}: {before} → {step.expected}":
+                continue
+            planned.append(TimelineLightEvent(f"row_{i}_{len(planned)}", anchor, step.entity, at,
+                                              step.context, before, step.expected, False))
+            if len(planned) > 24:
+                return ()
+    return tuple(planned)
