@@ -51,6 +51,17 @@ class PilotSuiteNativeWiki extends HTMLElement {
     const copy=node=>{
       if(node.nodeType===3)return this.ownerDocument.createTextNode(text(node.textContent));
       if(!TAGS.has(node.tagName))return null;
+      // The bundled App Wiki describes its own host. Its "try" copy must not
+      // become a promise that the native panel calls arbitrary App APIs.
+      if(node.tagName==='P'&&node.parentElement?.id==='schnittstellen'&&
+         node.querySelector(':scope > a[href="swagger"]')){
+        const panel=this.element('p');
+        if(this.showSwagger){
+          const link=this.element('a','Swagger UI öffnen');link.href=this.destination(SWAGGER);
+          panel.append(link,this.ownerDocument.createTextNode(' Die App-REST-Referenz ist nur zum Nachschlagen. Wenn die native Licht-API eingerichtet ist, führt „Zur Lichtprüfung“ zum kontrollierten Ablauf: Zustand lesen, Vorschau, ausdrücklich bestätigen.'));
+        }else panel.textContent='Der native Swagger-Einstieg ist in dieser Installation nicht registriert. Die Angaben zum App-Build bleiben Dokumentation.';
+        return panel;
+      }
       const href=node.getAttribute('href');
       const el=this.element(node.tagName==='A'&&href==='swagger'&&!this.showSwagger?'span':node.tagName.toLowerCase());
       if(/^[a-z][a-z0-9-]*$/.test(node.id))el.id=node.id;
@@ -76,13 +87,6 @@ class PilotSuiteNativeWiki extends HTMLElement {
       }else{
         const item=copy(node);if(item)main.append(item);
       }
-    }
-    const apis=main.querySelector('#schnittstellen');
-    if(apis){
-      const note=this.element('p',this.showSwagger?
-        'In dieser Hausansicht öffnet Swagger die native Home-Assistant-Schnittstelle für freigegebene Leuchten. Die vollständige App-REST-Referenz und ihr Umfang sind unten getrennt beschrieben.':
-        'Die native Swagger-Schnittstelle ist in dieser Installation nicht registriert. Die Beschreibung unten dokumentiert den App-Build.');
-      apis.querySelector('h2')?.after(note);
     }
     this.shadowRoot.replaceChildren(this.style(),main);
   }

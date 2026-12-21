@@ -25,6 +25,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    const address=page.url();
    await nav.getByRole('button',{name:'Styx · Zonenauskunft',exact:true}).click();
    await page.getByText(/Freier Chat und Anbietereinstellungen sind nicht Teil/).waitFor();
+   await page.locator('ps-zone-action').evaluate(host=>{
+    const adjacent=document.createElement('output');
+    adjacent.textContent='Unberührter Nachbarbereich';
+    host.shadowRoot.append(adjacent);
+    window.styxAdjacent=adjacent;
+   });
    const field=page.getByRole('textbox',{name:'Frage zur Zone',exact:true});
    const send=page.getByRole('button',{name:'Auskunft prüfen',exact:true});
    const read=()=>page.evaluate(()=>window.reads);
@@ -46,6 +52,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    const question='Ist die Präsenz im Büro aktiv?';
    await field.fill(question);await send.click();
    await page.getByText(/Büro: Das Präsenzsignal ist aktiv/).waitFor();
+   assert.equal(await page.evaluate(()=>window.styxAdjacent.isConnected),true,'local answer preserves adjacent UI');
    assert.deepEqual(await read(),[{kind:'dialog',question}]);
    await page.getByRole('button',{name:'Frage bearbeiten',exact:true}).click();
    assert.equal(await field.inputValue(),question);
@@ -54,6 +61,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    await page.evaluate(()=>window.rejectStyx=true);
    await send.click();
    await page.getByText(/Auskunft derzeit nicht verfügbar/).waitFor();
+   assert.equal(await page.evaluate(()=>window.styxAdjacent.isConnected),true,'local error preserves adjacent UI');
    await page.getByRole('button',{name:'Frage bearbeiten',exact:true}).click();
    assert.equal(await field.inputValue(),question);
    assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement),true);

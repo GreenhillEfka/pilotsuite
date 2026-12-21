@@ -48,8 +48,16 @@ const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'
   assert.deepEqual(await page.evaluate(()=>window.calls),[],'App reference never uses HOME Assistant credentials or operations');
   assert.equal(requests.filter(([,url])=>url.endsWith('app-openapi.json')).length,1);
   assert.equal(requests.some(([method,url])=>method!=='GET'||url.startsWith('/api/v1/')),false);
-  await page.getByRole('button',{name:'Native Licht-API',exact:true}).click();
+  const lightWorkflow=page.getByRole('button',{name:'Zur Lichtprüfung',exact:true});
+  await page.getByText(/^Nur zum Nachschlagen:/).waitFor();
+  await lightWorkflow.click();
+  const nativeHeading=page.getByRole('heading',{name:'Native Licht-API',exact:true});
+  assert.equal(await nativeHeading.evaluate(el=>document.activeElement===el),true);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[],'opening the controlled workflow does not inspect or switch');
+  await page.getByRole('list',{name:'Schritte der Lichtprüfung',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Nativer API-Vertrag · Referenz',exact:true}).waitFor();
   await page.locator('[data-swagger] .info .title').filter({hasText:'Native light fixture'}).waitFor();
+  assert.equal(await page.locator('[data-swagger]').getByRole('button',{name:/Try it out|Authorize/}).count(),0);
   assert.equal(await page.getByRole('link',{name:'Zurück zu PilotSuite'}).getAttribute('href'),'/pilotsuite-zone');
   await page.getByLabel('Habituszonen-Anker').fill('binary_sensor.lab');
   await page.getByLabel('Licht-Entität').fill('light.demo');
@@ -61,6 +69,11 @@ const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'
   assert.equal((await page.evaluate(()=>calls)).length,2);
   await page.getByLabel('Licht-Entität').fill('light.other');
   assert.equal(await confirm.isDisabled(),true);
+  await appMode.click();
+  await lightWorkflow.click();
+  assert.equal(await preview.isDisabled(),true);
+  assert.equal(await confirm.isDisabled(),true);
+  assert.equal((await page.evaluate(()=>calls)).length,2,'switching views cannot reuse an old preview or send again');
   await page.getByLabel('Licht-Entität').fill('light.demo');
   await read.click();await preview.click();await confirm.click();
   assert.equal(await confirm.isDisabled(),true);
@@ -75,6 +88,8 @@ const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action'
   await page.locator('[data-app-swagger] [data-path="/api/v1/chat"]').waitFor();
   assert.equal(await page.getByRole('button',{name:'Native Licht-API',exact:true}).isDisabled(),true);
   assert.equal(await page.getByText('Die interaktive Licht-API ist auf diesem Home Assistant nicht eingerichtet.').isVisible(),true);
+  assert.equal(await lightWorkflow.count(),0,'no call-to-action when the workflow is not configured');
+  await page.getByText(/Die Lichtprüfung ist nur verfügbar/).waitFor();
   await page.evaluate(()=>document.querySelector('form').dispatchEvent(new Event('submit',{cancelable:true})));
   assert.deepEqual(await page.evaluate(()=>window.calls),[]);
   assert.equal(requests.some(([method,url])=>method!=='GET'||url.startsWith('/api/')),false);

@@ -174,6 +174,7 @@ jobs:
           PYTHON: python
         run: |
           node scripts/test_native_zone_controls_browser.cjs
+          node scripts/test_native_device_original_details_browser.cjs
           node scripts/test_stock_entry_browser.cjs
       - name: Exercise native Brain device navigation and timer recovery
         run: |
@@ -210,8 +211,11 @@ jobs:
           node scripts/test_native_swagger_panel_browser.cjs
           node scripts/test_native_wiki_browser.cjs
           node scripts/test_native_styx_workspace_browser.cjs
+          node scripts/test_styx_conversation_workspace_design_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_native_zone_membership_settings_browser.cjs
           node scripts/test_native_zone_editor_browser.cjs
+      - name: Verify the inactive Styx text transport with fake providers
+        run: .ha-webkit-env/bin/python scripts/test_native_styx_text_core.py
       - name: Build and verify the native PilotSuite installable ZIP
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

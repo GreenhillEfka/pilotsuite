@@ -102,6 +102,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    console.log(`native Wiki ${width}px: navigation ${layout.nav.client}/${layout.nav.scroll}px, ${layout.links.length} usable links`);
   }
   await wiki.getByRole('link',{name:'API, Swagger und MCP'}).click();
+  await wiki.getByText(/Die App-REST-Referenz ist nur zum Nachschlagen/).waitFor();
+  assert.equal(await wiki.getByText(/sieben geprüfte Leseoperationen/).count(),0,'App-only execution wording does not leak into native Wiki');
   assert.equal(new URL(page.url()).hash,'','local contents navigation does not affect the House history');
   await page.goBack();
   await page.waitForURL(origin+'/pilotsuite-zone');

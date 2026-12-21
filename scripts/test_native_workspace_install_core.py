@@ -26,12 +26,13 @@ async def no_adapters():
     return []
 
 
-async def boot(directory, *, yaml_owned=False, fixture_scene=False):
+async def boot(directory, *, yaml_owned=False, fixture_scene=False, port=None):
     hass = HomeAssistant(directory)
     loader.async_setup(hass)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    if port is None:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
     config = {"homeassistant": {"name": "Disposable PilotSuite", "latitude": 0, "longitude": 0,
                                 "elevation": 0, "time_zone": "UTC", "unit_system": "metric"},
               "http": {"server_host": "127.0.0.1", "server_port": port},

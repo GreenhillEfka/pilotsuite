@@ -30,17 +30,24 @@ class NativeSwagger extends HTMLElement {
       </div>
       ${interactive?'':'<p role="note">Die interaktive Licht-API ist auf diesem Home Assistant nicht eingerichtet.</p>'}
       <section data-api-section="native" ${interactive?'':'hidden'}>
-      <h2>Native Licht-API</h2><p>Einzelne freigegebene Leuchte prüfen und schalten.</p>
-      <form><label>Habituszonen-Anker <input name="zone" required pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
-      <label>Licht-Entität <input name="entity" required pattern="light[.][a-z0-9_]{1,128}"></label>
+      <h2 tabindex="-1">Native Licht-API</h2>
+      <p>Hier kannst du eine einzelne Leuchte prüfen, die für diese Zone freigegeben ist.</p>
+      <ol aria-label="Schritte der Lichtprüfung">
+        <li>Zonenanker und Licht-Entität eingeben und <strong>Zustand lesen</strong> wählen. Dabei wird nichts geschaltet.</li>
+        <li><strong>Vorschau</strong> zeigt den konkreten Ein- oder Ausschaltbefehl.</li>
+        <li>Nur <strong>Schaltung bestätigen</strong> sendet den Befehl an Home Assistant.</li>
+      </ol>
+      <form><label>Habituszonen-Anker <input name="zone" required placeholder="binary_sensor.beispielzone" pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
+      <label>Licht-Entität <input name="entity" required placeholder="light.beispiel" pattern="light[.][a-z0-9_]{1,128}"></label>
       <button class="btn" type="submit">Zustand lesen</button>
       <button class="btn" type="button" data-preview disabled>Vorschau</button>
       <button class="btn" type="button" data-confirm disabled>Schaltung bestätigen</button>
       <p role="status" aria-live="polite"></p></form>
-      <h3>Nativer API-Vertrag</h3><div data-swagger></div></section>
+      <h3>Nativer API-Vertrag · Referenz</h3><p>Die Endpunkte darunter sind Dokumentation. Ausgeführt wird nur über die Lichtprüfung oben.</p><div data-swagger></div></section>
       <section data-api-section="app" ${interactive?'hidden':''}>
       <h2>PilotSuite-App REST · Referenz</h2>
-      <p>Statischer App-Build: Chat, Konfiguration, Zonen und weitere registrierte REST-Endpunkte. Keine Anfragen an die App, kein Ausprobieren und keine Zusage über die laufende Installation.</p>
+      <p>Nur zum Nachschlagen: Chat, Konfiguration, Zonen und die weiteren REST-Endpunkte des dokumentierten App-Builds. Hier wird kein Endpunkt ausgeführt und nichts über die aktuelle Installation bestätigt.</p>
+      ${interactive?'<button class="btn" type="button" data-light-workflow>Zur Lichtprüfung</button>':'<p>Die Lichtprüfung ist nur verfügbar, wenn die native Licht-API für diese Installation eingerichtet ist. Die Referenz bleibt lesbar.</p>'}
       <div data-app-swagger></div></section></div></main>`;
     const form=this.querySelector('form'), reading=form.querySelector('button[type=submit]');
     const preview=form.querySelector('[data-preview]'),confirm=form.querySelector('[data-confirm]');
@@ -114,7 +121,7 @@ class NativeSwagger extends HTMLElement {
             requestInterceptor(){throw Error('API-Referenz ist nicht ausführbar.');}});
         }).catch(()=>{if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
     };
-    for(const id of ['native','app'])views[id].onclick=()=>{
+    const show=(id,{focus=false}={})=>{
       if(id==='native'&&!interactive)return;
       if(view!==id){
         view=id;
@@ -126,7 +133,11 @@ class NativeSwagger extends HTMLElement {
         }
       }
       load(view);
+      if(focus)sections[id].querySelector('h2')?.focus();
     };
+    for(const id of ['native','app'])views[id].onclick=()=>show(id);
+    const workflow=this.querySelector('[data-light-workflow]');
+    if(workflow)workflow.onclick=()=>show('native',{focus:true});
     if(typeof window.SwaggerUIBundle==='function')load(view);
     else {
       const script=document.createElement('script');
