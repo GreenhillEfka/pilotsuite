@@ -1,6 +1,5 @@
 """Read exact, already scoped timeline state transitions from Recorder."""
 from datetime import datetime, timezone
-from math import inf, nextafter
 import re
 
 from .native_timeline_run import TimelineLightEvent
@@ -36,17 +35,21 @@ def exact_timeline_events(session, events):
         query = select(states.c.state, states.c.last_changed_ts, states.c.context_id_bin,
                        states.c.context_user_id_bin, old.c.state, old.c.last_updated_ts,
                        states.c.last_updated_ts).select_from(joined)
-        # Core and datetime.timestamp can choose adjacent IEEE-754 values for
-        # the very same UTC microsecond. This is not a time-nearby match.
+        # Core conversion and datetime.timestamp can round the same microsecond
+        # differently. Fetch a tiny bounded superset, then require exact UTC
+        # microsecond equality before checking uniqueness, context and state.
         query = query.where(meta.c.entity_id == event.entity,
-                            states.c.last_updated_ts.between(nextafter(stamp, -inf), nextafter(stamp, inf))).limit(2)
+                            states.c.last_updated_ts.between(stamp-0.000001, stamp+0.000001)).limit(8)
         rows = session.execute(query).all()
-        if len(rows) != 1:
+        if len(rows) == 8:
             continue
-        after, changed, cid, user, before, previous_at, reported = rows[0]
-        same_microsecond = lambda value: datetime.fromtimestamp(value, timezone.utc) == event.at
-        if (after == event.after and same_microsecond(reported)
-                and (changed is None or same_microsecond(changed)) and cid == context and user is None
+        def same_microsecond(value):
+            return datetime.fromtimestamp(value, timezone.utc) == event.at
+        exact = [row for row in rows if same_microsecond(row[-1])]
+        if len(exact) != 1:
+            continue
+        after, changed, cid, user, before, previous_at, _ = exact[0]
+        if (after == event.after and (changed is None or same_microsecond(changed)) and cid == context and user is None
                 and before == event.before and isinstance(previous_at, (int, float)) and previous_at < stamp):
             confirmed.add(event)
     return frozenset(confirmed)

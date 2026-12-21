@@ -1115,8 +1115,8 @@ class PilotSuiteAction extends HTMLElement {
     const introduction=document.createElement('p'),controls=document.createElement('div'),status=document.createElement('p');
     introduction.textContent='Beobachtet 15 Minuten lang Ankünfte und belegte manuelle Einschaltungen in dieser Zone. Es wird nichts geschaltet oder aus fehlenden Ereignissen abgeleitet.';
     status.setAttribute('role','status');
-    const arrival=document.createElement('p');
-    arrival.hidden=true;
+    const confirmations=document.createElement('p'),arrival=document.createElement('p');
+    confirmations.hidden=true;arrival.hidden=true;
     const review=document.createElement('div'),draft=document.createElement('label');
     const yaml=document.createElement('textarea'),draftStatus=document.createElement('p');
     draft.textContent='Ungespeicherter Lichtregel-Entwurf';yaml.readOnly=true;yaml.rows=14;
@@ -1187,15 +1187,19 @@ class PilotSuiteAction extends HTMLElement {
       button.onclick=async()=>{
         if(!current())return;
         for(const item of buttons)item.disabled=true;
-        arrival.hidden=true;arrival.textContent='';resetDraft();
+        for(const row of [confirmations,arrival]){row.hidden=true;row.textContent='';}
+        resetDraft();
         try{
           const answer=await this.call('manual_light_observation',{anchor,operation});
           if(!current())return;
           if(operation==='start'&&answer?.status==='observing'&&answer.minutes===15)status.textContent='Beobachtung läuft für 15 Minuten.';
           else if(operation==='stop'&&answer?.status==='stopped')status.textContent='Beobachtung beendet.';
-          else if(operation==='read'&&answer?.status==='observing'&&answer.complete_coverage===false&&Number.isInteger(answer.positive_count)&&answer.positive_count>=0){
+          else if(operation==='read'&&answer?.status==='observing'&&answer.complete_coverage===false&&Number.isSafeInteger(answer.positive_count)&&answer.positive_count>=0){
             const n=answer.positive_count;
-            status.textContent=n===1?'1 belegte manuelle Einschaltung.':n+' belegte manuelle Einschaltungen.';
+            status.textContent='Beobachtung beim letzten Abruf aktiv.';
+            confirmations.textContent='Bisher in dieser Beobachtung bestätigt: '+n+
+              (n===1?' manuelle Einschaltung.':' manuelle Einschaltungen.');
+            confirmations.hidden=false;
             const count=answer.attested_arrival_count;
             if(Number.isSafeInteger(count)&&count>=0&&count<=n){
               arrival.textContent='Diagnose: '+count+(count===1?' belegte Ankunft':' belegte Ankünfte')+
@@ -1209,7 +1213,7 @@ class PilotSuiteAction extends HTMLElement {
       };
       controls.append(button);buttons.push(button);
     }
-    body.append(introduction,controls,status,arrival,review,draftStatus,draft);
+    body.append(introduction,controls,status,confirmations,arrival,review,draftStatus,draft);
   }
 
   mountWorkspaceHabitusPreview(anchor,data,seq){

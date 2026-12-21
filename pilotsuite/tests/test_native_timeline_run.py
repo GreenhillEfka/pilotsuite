@@ -10,6 +10,7 @@ AttestedLightStep = unit["AttestedLightStep"]
 TimelineLightEvent = unit["TimelineLightEvent"]
 exact_run_step = unit["exact_run_step"]
 TimelineReceipts = unit["TimelineReceipts"]
+attach_timeline_receipts = unit["attach_timeline_receipts"]
 project_completed_light_steps = unit["project_completed_light_steps"]
 brain = run_path(str(Path(__file__).resolve().parents[2] /
                      "custom_components/pilotsuite_single_action/brain_provenance.py"))
@@ -81,6 +82,25 @@ class TimelineRunTest(unittest.TestCase):
 
 
 class TimelineReceiptTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_exact_unique_existing_display_row_gets_opaque_link(self):
+        source = TimelineRunTest()
+        source.setUp()
+        row = {"kind": "Zustand", "at": source.at.isoformat(), "label": "light.test: off → on"}
+        other = row | {"label": "light.other: off → on"}
+        report = {"zone": source.event.zone, "timeline": [row, other], "actions": []}
+        options = dict(receipts=TimelineReceipts(), connection=object(), actor="owner",
+                       anchor=source.event.zone, readable_entities={source.event.entity},
+                       readable_rules={source.step.rule})
+        view = attach_timeline_receipts(report, [source.event], [source.step], **options)
+        self.assertRegex(view["timeline"][0]["run_receipt"], r"^[A-Za-z0-9_-]{32}$")
+        self.assertEqual(view["timeline"][1], other)
+        self.assertNotIn("run_receipt", report["timeline"][0])
+        self.assertNotIn(source.event.context, repr(view))
+        ambiguous = report | {"timeline": [row, row, other]}
+        self.assertEqual(attach_timeline_receipts(ambiguous, [source.event], [source.step], **options),
+                         ambiguous)
+        self.assertEqual(attach_timeline_receipts(report, [], [source.step], **options), report)
+
     async def test_bound_receipt_returns_no_private_ids_and_rechecks_after_await(self):
         source = TimelineRunTest()
         source.setUp()

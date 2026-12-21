@@ -162,3 +162,43 @@ class TimelineReceipts:
             return None
         return {"status": "verified",
                 "action": "turn_on" if row.event.after == "on" else "turn_off"}
+
+
+def attach_timeline_receipts(report, verified_events, steps, *, receipts, connection, actor,
+                             anchor, readable_entities, readable_rules):
+    """Attach tokens to existing rows only, after trusted native verification.
+
+    The presentation tuple is only an association to an already verified
+    server row. It cannot establish causation or cause an out-of-scope read.
+    """
+    rows = report.get("timeline") if isinstance(report, Mapping) and report.get("zone") == anchor else None
+    if not isinstance(rows, (list, tuple)) or len(rows) > 200 or len(verified_events) > 24:
+        return report
+
+    def row_key(row):
+        if not isinstance(row, Mapping) or row.get("kind") != "Zustand":
+            return None
+        at, label = row.get("at"), row.get("label")
+        return (at, label) if isinstance(at, str) and isinstance(label, str) else None
+
+    index = {}
+    for i, row in enumerate(rows):
+        key = row_key(row)
+        if key is not None:
+            index.setdefault(key, []).append(i)
+    candidates = {}
+    for event in verified_events:
+        if not isinstance(event, TimelineLightEvent) or not isinstance(event.at, datetime):
+            continue
+        key = (event.at.isoformat(), f"{event.entity}: {event.before} → {event.after}")
+        if len(index.get(key, ())) == 1:
+            candidates.setdefault(index[key][0], []).append(event)
+    result = list(rows)
+    for i, events in candidates.items():
+        if len(events) != 1:
+            continue
+        token = receipts.issue(connection, actor, events[0], steps, zone=anchor,
+                               readable_entities=readable_entities, readable_rules=readable_rules)
+        if token is not None:
+            result[i] = {**rows[i], "run_receipt": token}
+    return {**report, "timeline": result}

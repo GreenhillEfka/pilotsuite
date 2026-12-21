@@ -36,7 +36,7 @@ def main():
             recorded = Context().id if i == 2 else context
             # Recorder and datetime may differ by one representable float for
             # the same datetime; do not broaden to adjacent real timestamps.
-            reported = nextafter(at.timestamp(), inf) if i == 0 else at.timestamp()
+            reported = nextafter(nextafter(at.timestamp(), inf), inf) if i == 0 else at.timestamp()
             row = States(metadata_id=meta.metadata_id, state=after, last_updated_ts=reported,
                          old_state_id=old.state_id, context_id_bin=ulid_to_bytes_or_none(recorded),
                          context_user_id_bin=bytes(16) if i == 3 else None)
