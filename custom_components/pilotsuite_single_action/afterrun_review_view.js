@@ -244,13 +244,15 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
      !/^input_number\.[a-z0-9_]{1,128}$/.test(helper??'')||
      path!=='action/0/choose/6/sequence/0'||typeof readComparison!=='function')return null;
   const doc=host.ownerDocument,root=doc.createElement('section'),button=doc.createElement('button'),
-    results=doc.createElement('div'),status=doc.createElement('p');
+    current=doc.createElement('p'),results=doc.createElement('div'),status=doc.createElement('p');
   let generation=0,disposed=false,minutes=null;
   const active=()=>!disposed&&root.isConnected&&isCurrent();
   const valid=value=>Number.isSafeInteger(value)&&value>=1&&value<=120;
   button.type='button';button.textContent='Vorschau neu berechnen';button.disabled=true;
   status.setAttribute('role','status');
-  root.append(button);
+  const unknown='Aktuelle Obergrenze nicht bestätigt.';
+  current.textContent=unknown;
+  root.append(current,button);
   if(typeof openOriginal==='function'){
     const original=doc.createElement('button');
     original.type='button';original.textContent='Aktuellen Helfer in Home Assistant öffnen';
@@ -281,16 +283,16 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
     const next=valid(value)?value:null;
     if(next===minutes||disposed)return;
     minutes=next;
+    current.textContent=next===null?unknown:`Aktuelle Obergrenze im HA-Helfer: ${next} Min.`;
     const run=++generation;
     results.replaceChildren();
     if(next===null){
-      button.disabled=true;status.textContent='Die aktuelle Obergrenze ist nicht bestätigt.';return;
+      button.disabled=true;status.textContent='';return;
     }
     queueMicrotask(()=>{if(run===generation)void refresh();});
   }
 
   button.onclick=()=>void refresh();
   if(valid(currentMinutes))updateCurrentMinutes(currentMinutes);
-  else status.textContent='Die aktuelle Obergrenze ist nicht bestätigt.';
   return {updateCurrentMinutes,dispose(){disposed=true;generation++;root.remove();}};
 }

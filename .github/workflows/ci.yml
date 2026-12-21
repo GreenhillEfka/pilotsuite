@@ -215,6 +215,8 @@ jobs:
           node scripts/test_styx_provider_disclosure_design_browser.cjs
           node scripts/test_native_styx_text_panel_browser.cjs
           node scripts/test_native_release_status_browser.cjs
+          node scripts/test_brain_motion_routes_browser.cjs
+          node scripts/test_native_timeline_run_focus_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_native_zone_membership_settings_browser.cjs
           node scripts/test_native_zone_editor_browser.cjs
       - name: Verify the inactive Styx text transport with fake providers
@@ -316,6 +318,8 @@ jobs:
           .ha-wrapper-env/bin/python scripts/test_core_arrival_event_projection.py
           .ha-wrapper-env/bin/python scripts/test_core_native_arrival_diagnostic.py
           .ha-wrapper-env/bin/python scripts/test_native_undo_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_native_timeline_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --timeline-proof
           .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
           .ha-wrapper-env/bin/python scripts/test_installed_core_native_undo_range_routes.py
           .ha-wrapper-env/bin/python scripts/check_core_loaded_afterrun_sources.py

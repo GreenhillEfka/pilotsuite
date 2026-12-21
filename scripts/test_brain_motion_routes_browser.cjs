@@ -4,8 +4,8 @@ const path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
   const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
-  try{
-    const page=await browser.newPage({viewport:{width:320,height:900}});
+  const check=async width=>{
+    const page=await browser.newPage({viewport:{width,height:900}});
     await page.setContent('<main></main>');
     // Force module execution with a generated standalone script; avoid file-URL import restrictions.
     const source=require('fs').readFileSync(path.resolve(__dirname,'../custom_components/pilotsuite_single_action/brain_motion_routes_view.js'),'utf8');
@@ -21,6 +21,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         onOpenZone:key=>window.openedZones.push(key)});
 
     `);
+    const frequency=page.getByText('Balken und Prozentwerte zeigen den Anteil an allen beobachteten Abfolgen je Richtung für die gewählte Zone im Berichtszeitraum. Sie zeigen keine Live-Aktivität.',{exact:true});
+    await frequency.waitFor();
+    const bounds=await frequency.boundingBox();
+    assert.ok(bounds.height>0&&bounds.x>=0&&bounds.x+bounds.width<=width,'frequency explanation stays within the viewport');
     assert.equal(await page.getByText('Hinaus → Flur: 3 (75 %)').count(),1);
     assert.equal(await page.getByText('Beobachtete Folge · räumlich nicht bestätigt').count(),1);
     assert.equal(await page.getByText('foreign').count(),0);
@@ -28,6 +32,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await page.getByText('Arbeitszimmer / Oben ↔ Flur / Treppe',{exact:true}).isVisible(),true);
     await page.getByRole('button',{name:'Bewegungswege für Flur anzeigen'}).click();
     assert.equal(await page.getByRole('combobox',{name:'Habituszone'}).inputValue(),'b');
+    assert.equal(await page.getByText('Hinein ← Arbeitszimmer: 3 (100 %)',{exact:true}).count(),1);
     assert.match(await page.getByRole('status').textContent(),/kein Beweis für eine Sackgasse/);
     await page.getByRole('combobox',{name:'Habituszone'}).selectOption('c');
     assert.equal(await page.getByText('Hinaus → Arbeitszimmer: 2 (100 %)').count(),1);
@@ -61,6 +66,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>window.view.update(null));
     assert.match(await page.getByRole('status').textContent(),/Keine auswertbare/);
     assert.equal(await page.locator('section ul').count(),0);
+    assert.equal(await page.locator('section meter').count(),0);
+    assert.equal(await frequency.isVisible(),true);
     await page.evaluate(()=>window.view.update(null,[{key:'a',label:'Arbeitszimmer'}]));
     assert.equal(await page.getByRole('button',{name:'Automationen der Zone Bad öffnen'}).count(),0);
     await page.getByRole('button',{name:'Automationen der Zone Arbeitszimmer öffnen'}).click();
@@ -69,6 +76,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await page.getByRole('button',{name:/Automationen der Zone/}).count(),0);
     await page.evaluate(()=>window.view.destroy());
     assert.equal(await page.locator('[data-ps-motion-routes]').count(),0);
-    console.log('WebKit motion routes: scope, direction, ratios, candidate distinction, navigation, no-data and cleanup');
+    console.log(width+': WebKit historical route shares, opposite direction, same scope, unchanged no-data and cleanup');
+    await page.close();
+  };
+  try{
+    for(const width of [1280,320])await check(width);
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

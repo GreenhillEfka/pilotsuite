@@ -1,5 +1,5 @@
 /** Native zonal Activity UI; the owner supplies permission-scoped data and guarded callbacks. */
-export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm} = {}) {
+export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt} = {}) {
   const d = host.ownerDocument;
   const format = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? {timeZone} : {})
@@ -19,7 +19,24 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
   const timeline=el('section'), log=el('section'), status=el('p');
   status.setAttribute('role','status');
   root.append(timeline,log,status);host.append(root);
-  let snapshot=null,pending=false,closed=false,review=null;
+  let snapshot=null,pending=false,closed=false,review=null,timelineRows=[];
+  const mountedProofs=new Set();
+  const disposeProofs=()=>{
+    for(const proof of mountedProofs)proof.dispose?.();
+    mountedProofs.clear();
+  };
+  // Matching displayed rows is for keyboard focus ONLY. It neither finds nor
+  // verifies any evidence, and a duplicate identity is not matched.
+  const rowFocusKey=row=>JSON.stringify([row.at,row.label,row.kind]);
+  const nativeReceipt=token=>typeof token==='string'&&/^[A-Za-z0-9_-]{32}$/.test(token)?token:null;
+  function timelineFocus(zone){
+    if(typeof zone!=='string'||zone!==snapshot?.zone)return null;
+    const active=timeline.getRootNode().activeElement;
+    if(!active||!timeline.contains(active))return null;
+    const row=timelineRows.find(entry=>entry.item.contains(active));
+    const key=row?.key;
+    return {key:key!==undefined&&timelineRows.filter(entry=>entry.key===key).length===1?key:null};
+  }
 
   async function submit(rows, batch, view){
     if(closed||pending||view!==snapshot||typeof onUndo!=='function')return;
@@ -37,15 +54,36 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     }
   }
 
-  function renderTimeline(){
-    const items=el('ol');
-    for(const row of snapshot.timeline){
+  function renderTimeline(restore){
+    const view=snapshot;
+    disposeProofs();
+    timelineRows=[];
+    const items=el('ol'),heading=el('h3','Ereigniszeitleiste');
+    for(const row of view.timeline){
       const item=el('li');item.append(stamp(row.at),' · ',row.label);
       if(row.kind)item.append(' · ',row.kind);
-      items.append(item);
+      const entry={key:rowFocusKey(row),item,trigger:null};
+      if(row.receipt&&typeof proofFactory==='function'&&typeof readRunReceipt==='function'){
+        const active=()=>!closed&&view===snapshot&&item.isConnected;
+        const proof=proofFactory({document:d,receipt:row.receipt,active,
+          read:({receipt}={})=>active()&&receipt===row.receipt?
+            readRunReceipt({receipt}):Promise.resolve({status:'unavailable'})});
+        if(proof?.element){
+          item.append(proof.element);
+          entry.trigger=proof.element.querySelector('button[aria-controls]');
+          mountedProofs.add(proof);
+        }
+      }
+      timelineRows.push(entry);items.append(item);
     }
-    timeline.replaceChildren(el('h3','Ereigniszeitleiste'),
-      items.childElementCount?items:el('p','Keine Ereignisse im gewählten Zeitraum.'));
+    timeline.replaceChildren(heading,items.childElementCount?items:el('p','Keine Ereignisse im gewählten Zeitraum.'));
+    if(restore){
+      const rows=restore.key===null?[]:timelineRows.filter(entry=>entry.key===restore.key);
+      const row=rows.length===1?rows[0]:null;
+      const focus=row?.trigger??row?.item??heading;
+      if(focus===heading||focus===row?.item)focus.tabIndex=-1;
+      focus.focus({preventScroll:true});
+    }
   }
 
   function renderLog(){
@@ -178,10 +216,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     /** Each update cancels stale confirmation and may switch the scoped zone. */
     update({zone,revision,timeline:events=[],actions=[]}={}){
       if(closed)return;
+      const restore=timelineFocus(zone);
       const approved=new Set();
       snapshot={zone,revision,
         timeline:events.filter(row=>row&&typeof row.label==='string').slice(0,200)
-          .map(({at,label,kind})=>({at,label,kind:typeof kind==='string'?kind:''})),
+          .map(({at,label,kind,run_receipt})=>({at,label,kind:typeof kind==='string'?kind:'',receipt:nativeReceipt(run_receipt)})),
         actions:actions.filter(row=>row&&typeof row.label==='string'&&typeof row.id==='string'&&row.id&&
           !approved.has(row.id)&&approved.add(row.id)).slice(0,5)
           .map(({at,label,id,reversible,reason})=>({at,label,id,reversible,reason}))
@@ -190,8 +229,8 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         status.textContent='Verlauf geändert. Bitte Sammelauswahl erneut prüfen.';
         review=null;
       }
-      renderTimeline();renderLog();
+      renderTimeline(restore);renderLog();
     },
-    destroy(){closed=true;review=null;root.remove();}
+    destroy(){closed=true;review=null;disposeProofs();timelineRows=[];root.remove();}
   };
 }

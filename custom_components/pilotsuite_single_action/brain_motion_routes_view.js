@@ -12,6 +12,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   section.dataset.psMotionRoutes='';
   const heading=el('h3','Bewegungswege');
   const explanation=el('p','Pfeile zeigen zeitlich zusammenhängende Sensorfolgen, keine Personenwege. Eine häufige Folge bestätigt keine räumliche Verbindung.');
+  const frequency=el('p','Balken und Prozentwerte zeigen den Anteil an allen beobachteten Abfolgen je Richtung für die gewählte Zone im Berichtszeitraum. Sie zeigen keine Live-Aktivität.');
   const chooser=el('select');
   const label=el('label','Habituszone ');
   label.append(chooser);
@@ -23,7 +24,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   openZone.onclick=()=>{
     if(section.isConnected&&zoneNames.has(current)&&typeof onOpenZone==='function')onOpenZone(current);
   };
-  section.append(heading,explanation,label,openZone,status,output);
+  section.append(heading,explanation,frequency,label,openZone,status,output);
   host.append(section);
   let current=zone, currentRoom='';
   let zoneNames=new Map();

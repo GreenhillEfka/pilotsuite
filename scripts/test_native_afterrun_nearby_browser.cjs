@@ -7,7 +7,8 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
 (async()=>{
   const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   try{
-    const page=await browser.newPage();
+  for(const width of [1280,320]){
+    const page=await browser.newPage({viewport:{width,height:820}});
     await page.setContent('<!doctype html><meta charset="utf-8"><main></main>');
     await page.evaluate(async uri=>{
       const mod=await import(uri),host=document.querySelector('main');
@@ -45,10 +46,18 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
       };
     },'data:text/javascript;base64,'+source.toString('base64'));
     await page.waitForFunction(()=>capRequests.length===1);
+    const liveCap=minutes=>page.getByText(`Aktuelle Obergrenze im HA-Helfer: ${minutes} Min.`,{exact:true});
+    await liveCap(11).waitFor();
+    assert.equal(await page.getByRole('table').count(),0,'known HA value is visible before a model has returned');
+    const bounds=await liveCap(11).boundingBox();
+    assert.ok(bounds.height>0&&bounds.x>=0&&bounds.x+bounds.width<=width,'current helper value fits the viewport');
     await page.evaluate(()=>{mount.updateCurrentMinutes(11);mount.updateCurrentMinutes(12);});
     await page.waitForFunction(()=>capRequests.length===2);
+    await liveCap(12).waitFor();
+    assert.equal(await liveCap(11).count(),0);
     await page.evaluate(()=>respond(0,11));
     assert.equal(await page.getByText('11 Min. (aktuell)',{exact:true}).count(),0);
+    assert.equal(await liveCap(12).isVisible(),true);
     await page.evaluate(()=>respond(1,12,true));
     await page.getByText('12 Min. (aktuell)',{exact:true}).waitFor();
     await page.getByText('Keine automatische Empfehlung aus dieser Vorschau.').waitFor();
@@ -60,6 +69,19 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     await page.getByRole('button',{name:'Aktuellen Helfer in Home Assistant öffnen'}).click();
     assert.deepEqual(await page.evaluate(()=>originals),['input_number.cap']);
     assert.equal(await page.evaluate(()=>capRequests.length),2);
-    console.log('PASS nearby cap review: explicit scope, auto read, stale response rejected, no apply control');
+    await page.evaluate(()=>mount.updateCurrentMinutes(13));
+    await page.waitForFunction(()=>capRequests.length===3);
+    await page.evaluate(()=>capResponses[2](null));
+    await page.getByText('Für diesen Regelschritt ist noch kein belegter Vergleich verfügbar.',{exact:true}).waitFor();
+    assert.equal(await liveCap(13).isVisible(),true,'read failure must not hide a currently verified helper');
+    assert.equal(await page.getByRole('table').count(),0,'no stale comparison remains after failure');
+    await page.evaluate(()=>mount.updateCurrentMinutes(null));
+    await page.getByText('Aktuelle Obergrenze nicht bestätigt.',{exact:true}).waitFor();
+    assert.equal(await liveCap(13).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Vorschau neu berechnen'}).isDisabled(),true);
+    assert.equal(await page.evaluate(()=>capRequests.length),3,'invalid/restored helper does not read or write');
+    await page.close();
+    console.log(width+': verified helper cap stays visible independently of the read-only preview; unknown and delayed results fail closed');
+  }
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
