@@ -11,6 +11,7 @@ from secrets import token_urlsafe
 from time import monotonic
 import probatio as vol
 from homeassistant.core import Context, SupportsResponse
+from homeassistant.const import __version__ as CORE_VERSION
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from inspect import signature
 from homeassistant.components import websocket_api as ws, frontend
@@ -776,10 +777,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         return native_automation_identity(hass,actor,anchor,entity) if actor and actor.id==owner_id else None
 
     from .managed_scene_automation import SceneAutomationEnrollment,exact_scene_step
-    from .managed_scene_device_authority import DedicatedSceneAuthority,native_automation_identity
+    from .native_automation_identity import native_automation_identity
     from .managed_scene_device_config import (DEVICE_IDENTIFIER,KIND as SCENE_DEVICE_ACTION_KIND,
         exact_companion_device)
-    from .managed_scene_device_dispatch import DedicatedSceneDispatcher,RUNTIME_KEY as DEVICE_DISPATCH_KEY
     from .managed_scene_entry import INVOCATION_KEY as SCENE_INVOCATION_KEY,RUNTIME_KEY as SCENE_RUNTIME_KEY
     from homeassistant.helpers.storage import Store
 
@@ -836,32 +836,39 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def read_persisted_scene_device_grants():
         return await Store(hass,1,scene_device_grants_storage_key,private=True,read_only=True).async_load()
 
-    dedicated_scene_authority=DedicatedSceneAuthority(hass,source=source,
-        scene_adapter=managed_scenes.adapter)
+    scene_device_setup=scene_device_grants=None
+    DEVICE_DISPATCH_KEY=None
+    # The normal Companion and original automation editor support older Core.
+    # Load private trace/automation/device contracts only on their tested Core.
+    if CORE_VERSION=='2026.12.2':
+        from .managed_scene_device_authority import DedicatedSceneAuthority
+        from .managed_scene_device_dispatch import DedicatedSceneDispatcher,RUNTIME_KEY as DEVICE_DISPATCH_KEY
+        dedicated_scene_authority=DedicatedSceneAuthority(hass,source=source,
+            scene_adapter=managed_scenes.adapter)
 
-    async def dedicated_scene_relation(connection,anchor,entity,scene_uid,step):
-        owner=await self_admin(connection)
-        session=getattr(connection,'refresh_token_id',None)
-        if not owner or not session:return None
-        current_action=await dedicated_scene_authority.current(owner.id,anchor,entity,scene_uid,step)
-        latest=await self_admin(connection)
-        if not current_action or not latest or latest.id!=owner.id or connection.refresh_token_id!=session:
-            return None
-        return current_action.draft
+        async def dedicated_scene_relation(connection,anchor,entity,scene_uid,step):
+            owner=await self_admin(connection)
+            session=getattr(connection,'refresh_token_id',None)
+            if not owner or not session:return None
+            current_action=await dedicated_scene_authority.current(owner.id,anchor,entity,scene_uid,step)
+            latest=await self_admin(connection)
+            if not current_action or not latest or latest.id!=owner.id or connection.refresh_token_id!=session:
+                return None
+            return current_action.draft
 
-    scene_device_grants=SceneAutomationEnrollment(
-        Store(hass,1,scene_device_grants_storage_key,private=True,atomic_writes=True),
-        self_admin,dedicated_scene_relation,read_persisted=read_persisted_scene_device_grants,
-        action_kind=SCENE_DEVICE_ACTION_KIND)
+        scene_device_grants=SceneAutomationEnrollment(
+            Store(hass,1,scene_device_grants_storage_key,private=True,atomic_writes=True),
+            self_admin,dedicated_scene_relation,read_persisted=read_persisted_scene_device_grants,
+            action_kind=SCENE_DEVICE_ACTION_KIND)
 
-    # No device or grant is created by bootstrap. Scheduled execution uses
-    # only fresh native authority plus the dedicated durable owner grant.
-    hass.data[DEVICE_DISPATCH_KEY]=DedicatedSceneDispatcher(
-        hass,grant_lock=scene_device_grants.lock,read_persisted=read_persisted_scene_device_grants,
-        resolve_current=dedicated_scene_authority.resolve_current,validator=hass.data[SCENE_INVOCATION_KEY])
+        # No device or grant is created by bootstrap. Scheduled execution uses
+        # only fresh native authority plus the dedicated durable owner grant.
+        hass.data[DEVICE_DISPATCH_KEY]=DedicatedSceneDispatcher(
+            hass,grant_lock=scene_device_grants.lock,read_persisted=read_persisted_scene_device_grants,
+            resolve_current=dedicated_scene_authority.resolve_current,validator=hass.data[SCENE_INVOCATION_KEY])
 
-    from .managed_scene_device_setup import ManagedSceneDeviceSetup
-    scene_device_setup=ManagedSceneDeviceSetup(hass,self_admin,scene_device_grants.lock)
+        from .managed_scene_device_setup import ManagedSceneDeviceSetup
+        scene_device_setup=ManagedSceneDeviceSetup(hass,self_admin,scene_device_grants.lock)
 
     @ws.websocket_command({'type':DOMAIN+'/managed_scene_device_setup',
         vol.Required('operation'):vol.In(('status','preview','confirm')),
@@ -869,7 +876,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.require_admin
     @ws.async_response
     async def managed_scene_device_setup(_hass,connection,msg):
-        connection.send_result(msg['id'],await scene_device_setup.command(connection,msg))
+        reply=await scene_device_setup.command(connection,msg) if scene_device_setup else {'status':'unavailable'}
+        connection.send_result(msg['id'],reply)
 
     @ws.websocket_command({'type':DOMAIN+'/managed_scene_device_grant',
         vol.Required('operation'):vol.In(('preview','confirm','status','revoke')),
@@ -878,7 +886,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.require_admin
     @ws.async_response
     async def managed_scene_device_grant(_hass,connection,msg):
-        connection.send_result(msg['id'],await scene_device_grants.command(connection,msg))
+        reply=await scene_device_grants.command(connection,msg) if scene_device_grants else {'status':'unavailable'}
+        connection.send_result(msg['id'],reply)
 
     @ws.websocket_command({'type':DOMAIN+'/managed_scene_automation_link',
         vol.Required('operation'):vol.In(('preview','confirm','status','revoke')),
@@ -955,6 +964,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             limits=limits,whole=whole)
 
     from .native_afterrun_cap import register_afterrun_cap_comparison
+    if CORE_VERSION!='2026.12.2':afterrun_cap_source=None
     register_afterrun_cap_comparison(hass,principal=self_admin,
         capability_source=afterrun_cap_source,policy_read=POLICY_READ)
 
@@ -1231,6 +1241,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         user=await source._principal(connection)
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        latest=user  # The straight overview has no later await/re-authentication.
         registry=er.async_get(hass)
         anchor=msg.get('anchor')
         listing=workspace_listing(hass,registry,user,anchor)
@@ -1409,12 +1420,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             if anchor:
                 listing['managed_scene_catalog']=True
                 runtime=hass.data.get(SCENE_RUNTIME_KEY)
-                if runtime is not None and latest.is_admin and hass.data.get(DEVICE_DISPATCH_KEY) is not None:
+                if runtime is not None and latest.is_admin and DEVICE_DISPATCH_KEY and hass.data.get(DEVICE_DISPATCH_KEY) is not None:
                     device=dr.async_get(hass).async_get_device_by_identifier(DEVICE_IDENTIFIER,runtime.entry_id)
                     if exact_companion_device(device,runtime.entry_id):
                         listing['managed_scene_device_grants']=True
                         listing['managed_scene_device_id']=device.id
-            elif latest.is_admin:
+            elif latest.is_admin and scene_device_setup is not None:
                 listing['managed_scene_device_setup']=True
         if anchor and latest.is_admin and msg.get('include_habitus_availability'):
             # No complete arrival/absence cohort is produced by the native runtime.

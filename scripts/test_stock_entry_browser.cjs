@@ -358,15 +358,36 @@ async function exercise(directory, phase) {
           console.log(`${label}: one detected HA zone only after explicit inventory click; no saved zones and no clickable Styx choice on evidence page`);
         } else {
           if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
-          assert.equal(await page.getByRole('navigation', {name:'Arbeitsbereiche'}).getByRole('link', {name:'Belege und Wissen',exact:true}).count(),0);
-          const navLinks=page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('link');
-          const rows=await navLinks.evaluateAll(links=>links.map(link=>{
+          const mainNav=page.getByRole('navigation',{name:'Arbeitsbereiche'});
+          const mainLinks=mainNav.locator(':scope > a:visible');
+          const mainBranches=mainNav.locator(':scope > details > summary:visible');
+          const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
+          assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
+            ? ['3D-Brain','Automationen & Szenen','Styx'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx']);
+          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor']:[]);
+          const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
             const style=getComputedStyle(link), box=link.getBoundingClientRect();
             return {direction:style.flexDirection,height:box.height,align:style.alignItems};
           }));
-          assert.ok(rows.length>=4,'all main destinations are visible');
           assert.ok(rows.every(row=>row.direction==='row'&&row.height>=44&&row.align==='center'),
             'the navigation drawer keeps labels centered vertically in touch-sized rows');
+          if(ingress){
+            assert.ok(await mainBranches.evaluateAll(rows=>rows.every(row=>row.getBoundingClientRect().height>=44)));
+            const zones=mainNav.locator('.ps-sidebar-zones');
+            const zoneEditor=mainNav.locator('.ps-sidebar-zone-editor');
+            assert.equal(await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).isVisible(),false);
+            await zones.locator('summary').press('Enter');
+            await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
+            await zoneEditor.locator('summary').press('Enter');
+            await zoneEditor.getByRole('link',{name:'Geräte verwalten',exact:true}).waitFor();
+            assert.equal(await zoneEditor.getByRole('link',{name:'Labels verwalten',exact:true}).getAttribute('href'),'/config/labels');
+          }
+          const side=page.getByRole('complementary',{name:'PilotSuite Navigation'});
+          for(const [name,href] of [['Dokumentation','dokumentation'],['Swagger','swagger']]){
+            const link=side.getByRole('link',{name,exact:true});
+            await link.waitFor();
+            assert.equal(await link.getAttribute('href'),href);
+          }
           if (await page.locator('.ps-menu-close').isVisible()) await page.locator('.ps-menu-close').click();
           await page.getByRole('heading', {name:'In Home Assistant erkannte Habituszonen'}).waitFor();
           assert.equal(await page.locator('#ps-cockpit > [data-ps-native-module="atlas"] #ps-habitus-inventory').count(),1);
@@ -595,7 +616,10 @@ async function exercise(directory, phase) {
           if (inIngress) {
             await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
             if (await page.locator('.ps-menu-toggle[aria-expanded=false]').isVisible()) await page.locator('.ps-menu-toggle').click();
-            await page.getByRole('link',{name:'Einstellungen',exact:true}).click();
+            const settings = page.locator('.ps-sidebar-settings');
+            const connection = settings.getByRole('link',{name:'PilotSuite & Verbindung',exact:true});
+            if (!await connection.isVisible()) await settings.locator('summary').click();
+            await connection.click();
             await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).click();
             await page.locator('#ps-cockpit').waitFor();
           }

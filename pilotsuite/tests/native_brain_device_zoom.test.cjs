@@ -9,17 +9,31 @@ const {BrainScene,BRAIN_SCOPE_HOME}=vm.runInNewContext(src.replace('export {Brai
 
 test('semantic zoom prefers explicit device drill without firing the detail click',()=>{
   let zoomed=0,clicked=0;
-  const marker={brainZoom:()=>zoomed++,click:()=>clicked++};
+  let ariaHidden=null;
+  const marker={
+    dataset:{nodeType:'device'},
+    getAttribute:name=>name==='aria-hidden'?ariaHidden:null,
+    brainZoom:()=>zoomed++,
+    click:()=>clicked++,
+  };
   const scene={scope:{},regions:{contains:item=>item===marker}};
   const zoom=BrainScene.prototype.semanticZoom.bind(scene);
   assert.equal(zoom(true,marker),true);
   assert.deepEqual([zoomed,clicked],[1,0]);
   delete marker.brainZoom;
+  assert.equal(zoom(true,marker),false,'ordinary device detail is not an implicit zoom target');
+  assert.equal(clicked,0);
+  marker.dataset.nodeType='rule';
   assert.equal(zoom(true,marker),true);
   assert.deepEqual([zoomed,clicked],[1,1]);
+  ariaHidden='true';
+  assert.equal(zoom(true,marker),false,'aria-hidden marker cannot drill');
+  ariaHidden=null;
   marker.hidden=true;
   assert.equal(zoom(true,marker),false);
-  assert.equal(zoom(true,{}),false);
+  assert.equal(zoom(true,{dataset:{nodeType:'rule'},getAttribute:()=>null}),false,
+    'an unrelated DOM element is not a zoom target');
+  assert.deepEqual([zoomed,clicked],[1,1]);
 });
 
 test('outward semantic zoom uses the existing parent route only at its threshold',()=>{

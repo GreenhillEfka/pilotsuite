@@ -4,14 +4,11 @@ from copy import deepcopy
 from hashlib import sha256
 import re
 
-from homeassistant.components.automation.const import DATA_COMPONENT
 from homeassistant.const import __version__ as CORE_VERSION
-from homeassistant.components.automation.entity import AutomationEntity
-from homeassistant.helpers.template import HassLoader,_HASS_LOADER
 from jinja2 import Environment,TemplateSyntaxError,nodes
 
 from .automation_yaml import revision
-from .managed_scene_device_authority import native_automation_identity
+from .native_automation_identity import native_automation_identity
 
 _PATH="action/0/choose/6/sequence/0"
 _PROFILE="fp2_occupancy_steps_v1"
@@ -49,6 +46,10 @@ def attest_loaded_cap_sources(hass,user,scope,review):
         or not isinstance(review,Mapping) or type(scope) is not tuple or len(scope)!=4
         or scope!=review.get("scope") or scope[3]!=_PATH):
         return None
+    from homeassistant.components.automation.const import DATA_COMPONENT
+    from homeassistant.components.automation.entity import AutomationEntity
+    from homeassistant.helpers.template import HassLoader,_HASS_LOADER
+
     anchor,rule,helper,_=scope
     if any(not isinstance(item,str) or not re.fullmatch(domain+r"\.[a-z0-9_]{1,128}",item)
            for item,domain in zip(scope[:3],('binary_sensor','automation','input_number'),strict=True)):

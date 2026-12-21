@@ -1,5 +1,6 @@
 """Home Assistant exact config adapter and private optional dispatch connector."""
 import probatio as vol
+from homeassistant.const import __version__ as CORE_VERSION
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
@@ -34,6 +35,8 @@ async def async_get_actions(hass, device_id):
 
 
 async def async_call_action_from_config(hass, config, variables, context):
+    if CORE_VERSION!='2026.12.2':
+        raise HomeAssistantError("PilotSuite managed scene automation execution is not enabled")
     from .managed_scene_device_dispatch import DedicatedSceneDispatcher,RUNTIME_KEY
     runtime=hass.data.get(RUNTIME_KEY)
     if type(runtime) is not DedicatedSceneDispatcher or runtime.hass is not hass:

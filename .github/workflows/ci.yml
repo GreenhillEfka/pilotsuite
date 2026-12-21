@@ -284,6 +284,7 @@ jobs:
           .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
           .ha-wrapper-env/bin/python scripts/test_installed_core_native_undo_range_routes.py
           .ha-wrapper-env/bin/python scripts/check_core_loaded_afterrun_sources.py
+          .ha-wrapper-env/bin/python scripts/check_core_native_compatibility.py
           .ha-wrapper-env/bin/python scripts/check_core_afterrun_cap_helpers.py
           .ha-wrapper-env/bin/python scripts/check_core_afterrun_cap_helpers.py --native-recorder
           PILOTSUITE_REQUIRE_CORE_RECORDER=1 PYTHONPATH=pilotsuite/tests:pilotsuite .ha-wrapper-env/bin/python -m unittest test_native_afterrun_recorder
