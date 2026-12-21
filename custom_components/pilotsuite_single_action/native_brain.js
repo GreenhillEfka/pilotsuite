@@ -292,7 +292,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       m.append(badge);
     }
     if(node.quick){
-      if(!node.original)m.onclick=event=>{if(quickOwner===m&&quickPinned)closeQuick();else previewSensor(node.quick,m,true,event.detail===0);};
+      // The sensor pin is the quick-history action; the list keeps Originalentität separate.
+      m.onclick=event=>{if(quickOwner===m&&quickPinned)closeQuick();else previewSensor(node.quick,m,true,event.detail===0);};
       m.addEventListener('focus',()=>previewSensor(node.quick,m));
       m.addEventListener('blur',()=>{if(quickOwner===m&&!quickPinned)closeQuick();});
       m.addEventListener('pointerenter',event=>{

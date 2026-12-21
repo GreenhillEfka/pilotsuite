@@ -31,7 +31,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const inventories=[[running,another,...[2,3].map(inactive),active,second],[]];
     let brain;
     brain=mountNativeBrain(document.querySelector('#mount'),zones,{
-      onSelect:()=>{},onSensorDetail:async(anchor,row,host,options)=>{
+      onSelect:()=>{},onOriginalEntity:entity=>{window.originalEntity=entity;},onSensorDetail:async(anchor,row,host,options)=>{
         if(!options?.quick&&row.entity==='sensor.long_history'){const recorded=document.createElement('p');recorded.textContent='Aufgezeichneter Verlauf';host.append(recorded);return;}
         window.quickLoad=(window.quickLoad||0)+1;
         if(!options?.quick||anchor!==zones[0].anchor||row.entity!=='sensor.fixture_lux')throw Error('wrong preview');
@@ -434,9 +434,10 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await page.evaluate(()=>window.quickLoad),1);
     await quickMarker.press('Escape');
     await page.getByRole('tooltip').waitFor({state:'hidden'});
-    await quickMarker.tap();
+    await quickMarker.press('Enter');
     const pinnedReading=page.getByRole('region',{name:'Verlauf: Helligkeit',exact:true});
     await pinnedReading.getByText('Verlauf der letzten sechs Stunden').waitFor();
+    assert.equal(await page.evaluate(()=>window.originalEntity),undefined,'original-backed marker opens history, not HA more-info');
     assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'zone');
     assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),before);
     await quickMarker.tap();
