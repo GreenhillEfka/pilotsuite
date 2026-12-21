@@ -399,8 +399,9 @@ async function main() {
         await settingsBranch.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
         await heading('Einstellungen').waitFor();
         const settings = page.getByRole('region',{name:'Einstellungen in PilotSuite'});
-        assert.equal(await settings.getByRole('link',{name:'Styx-Einstellungen'}).getAttribute('href'),'chat#styx-settings');
-        assert.equal(await settings.getByRole('link',{name:'Diagnose und Sicherungen'}).getAttribute('href'),'maintenance');
+        assert.equal(await settings.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat#styx-settings');
+        assert.equal(await settings.getByRole('link',{name:'Sicherungen',exact:true}).getAttribute('href'),'maintenance#maintenance-backups');
+        assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
         if(screen === 'mobile') assert.equal(await sidebar.isVisible(),false);
         await page.goBack();
         await heading('Habituszonen').waitFor();
