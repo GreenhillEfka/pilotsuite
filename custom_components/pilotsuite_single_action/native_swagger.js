@@ -19,9 +19,11 @@ class NativeSwagger extends HTMLElement {
     if(!this.isConnected||!this.panelReady)return;
     const generation=++this.generation;
     const interactive=this.nativeLightHttp===true;
+    const search=this.ownerDocument.defaultView?.location.search??'';
+    const house='/pilotsuite-zone'+(/^\?ps-return=[a-f0-9]{32}$/.test(search)?search:'');
     this.innerHTML=`<link rel="stylesheet" href="${base}/swagger-ui.css">
       <main class="swagger-ui"><div class="wrapper"><h1>PilotSuite · Swagger</h1>
-      <p><a href="/pilotsuite-zone">Zurück zu PilotSuite</a></p>
+      <p><a href="${house}">Zurück zu PilotSuite</a></p>
       <div role="group" aria-label="API-Bereich">
         <button class="btn" type="button" data-api-view="native" aria-pressed="${interactive}" ${interactive?'':'disabled'}>Native Licht-API</button>
         <button class="btn" type="button" data-api-view="app" aria-pressed="${!interactive}">PilotSuite-App REST · Referenz</button>

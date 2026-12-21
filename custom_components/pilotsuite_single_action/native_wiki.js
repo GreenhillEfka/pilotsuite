@@ -26,7 +26,11 @@ class PilotSuiteNativeWiki extends HTMLElement {
   }
   disconnectedCallback(){this.generation++;}
   element(tag,text=''){const e=this.ownerDocument.createElement(tag);e.textContent=text;return e;}
-  home(text='Zurück zu PilotSuite'){const a=this.element('a',text);a.href=HOUSE;return a;}
+  destination(path){
+    const search=this.ownerDocument.defaultView?.location.search??'';
+    return path+(/^\?ps-return=[a-f0-9]{32}$/.test(search)?search:'');
+  }
+  home(text='Zurück zu PilotSuite'){const a=this.element('a',text);a.href=this.destination(HOUSE);return a;}
   status(message,failed=false){
     const main=this.element('main'),note=this.element('p',message);
     note.setAttribute('role','status');
@@ -52,8 +56,8 @@ class PilotSuiteNativeWiki extends HTMLElement {
       if(/^[a-z][a-z0-9-]*$/.test(node.id))el.id=node.id;
       if(node.tagName==='NAV')el.setAttribute('aria-label','Dokumentation-Inhaltsverzeichnis');
       if(node.tagName==='A'){
-        if(href==='./')el.href=HOUSE;
-        else if(href==='swagger'&&this.showSwagger)el.href=SWAGGER;
+        if(href==='./')el.href=this.destination(HOUSE);
+        else if(href==='swagger'&&this.showSwagger)el.href=this.destination(SWAGGER);
         else if(/^#[a-z][a-z0-9-]*$/.test(href??'')){
           el.href=href;
           el.onclick=event=>{

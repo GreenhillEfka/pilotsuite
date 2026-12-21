@@ -67,6 +67,7 @@ class PilotSuiteAction extends HTMLElement {
   start(){
     if(!this.isConnected||!this.ha)return;
     this.watch(this.ha.connection);
+    const utilityReturn=this.consumeUtilityReturn();
     const q=new URLSearchParams(location.search),anchor=this.embedded?.anchor??q.get('zone'),entity=this.embedded?.entity??q.get('device');
     if(!this.embedded&&q.get('dialog')==='1'){
       const key='dialog:'+this.ha.user?.id;
@@ -82,8 +83,14 @@ class PilotSuiteAction extends HTMLElement {
       const nativeWindow=this.nativeZoneHistoryWindow();
       if(nativeWindow){
         this.mountNativeZoneHistory(nativeWindow);
-        const saved=this.nativeZoneHistoryState(nativeWindow.history.state);
-        if(saved&&!this.offline){this.restoreNativeZoneHistory(saved);return;}
+        const saved=utilityReturn??this.nativeZoneHistoryState(nativeWindow.history.state);
+        if(saved&&!this.offline){
+          if(utilityReturn)try{
+            nativeWindow.history.replaceState({...nativeWindow.history.state,
+              psNativeHostZone:{...saved,actor:this.ha.user.id}},'',nativeWindow.location.href);
+          }catch{/* direct return remains usable */}
+          this.restoreNativeZoneHistory(saved);return;
+        }
       }
       if(this.offline)this.lost();else this.showWorkspace();return;
     }
@@ -712,6 +719,42 @@ class PilotSuiteAction extends HTMLElement {
     };
   }
   workspaceLocation(){return {anchor:this.anchor??null,room:this.room??null};}
+  consumeUtilityReturn(){
+    const win=this.ownerDocument?.defaultView;
+    if(this.embedded||this.dataset?.pilotAppShell==='true'||win?.location.pathname!=='/pilotsuite-zone')return null;
+    const token=/^\?ps-return=([a-f0-9]{32})$/.exec(win.location.search)?.[1];
+    if(!token||!this.ha?.user?.id)return null;
+    try{
+      // The fixed URL holds only an opaque token. No permission, draft or action is restored.
+      win.history.replaceState(win.history.state,'','/pilotsuite-zone');
+      const key='ps-native-utility-return';
+      const handoff=JSON.parse(win.sessionStorage.getItem(key)??'null');
+      if(handoff?.token!==token)return null;
+      win.sessionStorage.removeItem(key);
+      const age=Date.now()-handoff.created;
+      if(this.ha.user.is_admin!==true||!Number.isFinite(age)||age<0||age>30*60*1000)return null;
+      return this.nativeZoneHistoryState({psNativeHostZone:handoff.location});
+    }catch{return null;}
+  }
+  keepUtilityReturn(event,path){
+    const win=this.nativeZoneHistoryWindow();
+    if(!win||event.defaultPrevented||event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+      this.ha?.user?.is_admin!==true||!['/pilotsuite-dokumentation','/pilotsuite-swagger'].includes(path))return;
+    const saved=this.nativeZoneHistoryState(win.history.state);
+    const actor=this.ha.user?.id;
+    const candidate=saved??{view:'zones',...this.workspaceLocation()};
+    // Deliberately keep only the workspace destination, never an editor draft,
+    // a selected control, or an unfinished Swagger/zone action.
+    const {view,anchor,room}=candidate;
+    const location={view,anchor,room,actor};
+    if(!this.nativeZoneHistoryState({psNativeHostZone:location})||(!anchor&&view==='zones'))return;
+    try{
+      const token=Array.from(win.crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+      win.sessionStorage.setItem('ps-native-utility-return',JSON.stringify({token,created:Date.now(),location}));
+      event.preventDefault();
+      win.location.assign(path+'?ps-return='+token);
+    }catch{/* ordinary link remains a valid navigation */}
+  }
   nativeZoneHistoryWindow(){
     const win=this.ownerDocument?.defaultView;
     // The app shell already owns its own history. Only the normal, same-session
@@ -3782,6 +3825,7 @@ class PilotSuiteAction extends HTMLElement {
         for(const [caption,id] of [['Dokumentation','pilotsuite-dokumentation'],['Swagger','pilotsuite-swagger']]){
           if(this.ha?.user?.is_admin!==true||this.ha.panels?.[id]?.url_path!==id)continue;
           const link=document.createElement('a');link.textContent=caption;link.href='/'+id;
+          link.onclick=event=>this.keepUtilityReturn(event,'/'+id);
           link.style.cssText='display:inline-flex;align-items:center;min-height:44px;padding-inline:.65rem';
           nav.append(link);
         }

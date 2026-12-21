@@ -57,7 +57,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
   await zone.waitFor();
   await nav.getByRole('link',{name:'Dokumentation',exact:true}).click();
-  await page.waitForURL(origin+'/pilotsuite-dokumentation');
+  await page.waitForURL(url=>url.pathname==='/pilotsuite-dokumentation'&&/^\?ps-return=[a-f0-9]{32}$/.test(url.search));
   await page.getByRole('heading',{name:'PilotSuite · Dokumentation',exact:true}).waitFor();
   const wiki=page.locator('ps-native-wiki');
   await wiki.getByRole('heading',{name:'Soll / Ist: fünf Lieferstränge'}).waitFor();
@@ -107,7 +107,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await page.waitForURL(origin+'/pilotsuite-zone');
   await zone.waitFor();
   await nav.getByRole('link',{name:'Swagger',exact:true}).click();
-  await page.waitForURL(origin+'/pilotsuite-swagger');
+  await page.waitForURL(url=>url.pathname==='/pilotsuite-swagger'&&/^\?ps-return=[a-f0-9]{32}$/.test(url.search));
   await page.getByRole('heading',{name:'PilotSuite · Swagger',exact:true}).waitFor();
   await page.getByRole('button',{name:'PilotSuite-App REST · Referenz',exact:true}).click();
   const appCatalog=page.locator('[data-app-swagger]');
@@ -115,9 +115,50 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await appCatalog.locator('[data-path="/api/v1/chat/settings"]').first().waitFor();
   assert.equal(await appCatalog.getByRole('button',{name:/Try it out|Authorize/}).count(),0);
 
-  assert.equal(await page.getByRole('link',{name:'Zurück zu PilotSuite',exact:true}).getAttribute('href'),'/pilotsuite-zone');
+  const back=page.getByRole('link',{name:'Zurück zu PilotSuite',exact:true});
+  assert.equal(await back.getAttribute('href'),'/pilotsuite-zone'+new URL(page.url()).search);
+  await back.click();
+  await zone.waitFor();
+  await page.waitForURL(origin+'/pilotsuite-zone');
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('ps-native-utility-return')),null);
+
+  await host.getByRole('button',{name:'Fixture Subroom One',exact:true}).click();
+  const room=page.getByRole('heading',{name:'Fixture Subroom One',exact:true});
+  await room.waitFor();
+  await nav.getByRole('link',{name:'Dokumentation',exact:true}).click();
+  await wiki.getByRole('link',{name:'Swagger UI öffnen'}).click();
+  const returned=(await back.getAttribute('href'));
+  await back.click();
+  await room.waitFor();
+  await page.waitForURL(origin+'/pilotsuite-zone');
+  await page.reload();
+  await room.waitFor();
+
+  // Replay a consumed or foreign/expired capability: no restoration or action.
+  await page.goto(origin+returned);
+  const overview=page.getByRole('heading',{name:'Habitus-Zonen',exact:true});
+  await overview.waitFor();
+  await page.waitForURL(origin+'/pilotsuite-zone');
+  for(const foreign of [true,false]){
+   const token='f'.repeat(32);
+   await page.evaluate(({token,foreign})=>{
+    sessionStorage.setItem('ps-native-utility-return',JSON.stringify({token,
+     created:Date.now()-(foreign?0:60*60*1000),
+     location:{view:'zones',anchor:'binary_sensor.native_zone_00',room:null,
+      actor:foreign?'another-account':document.querySelector('home-assistant').hass.user.id}}));
+   },{token,foreign});
+   await page.goto(origin+'/pilotsuite-zone?ps-return='+token);
+   await page.waitForURL(origin+'/pilotsuite-zone');
+   await overview.waitFor();
+   assert.equal(await page.evaluate(()=>sessionStorage.getItem('ps-native-utility-return')),null);
+  }
+  await page.goto(origin+'/pilotsuite-dokumentation');
+  await wiki.getByRole('link',{name:'Swagger UI öffnen'}).click();
+  assert.equal(await back.getAttribute('href'),'/pilotsuite-zone');
+  await back.click();
+  await overview.waitFor();
   assert.deepEqual(auth,[],'no second login or Ingress through the house');
   assert.deepEqual(foreign,[]);
-  console.log('PASS native house → bundled Wiki and Swagger on one HA browser login; one sidebar, narrow layout, scoped browser Back.');
+  console.log('PASS native house → bundled Wiki and Swagger on one HA browser login; one sidebar, narrow layout, scoped Browser Back and explicit return.');
  }finally{if(browser)await browser.close();child.kill();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
