@@ -99,6 +99,27 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
     await page.close();
     continue;
   }
+  if(process.argv.includes('--fast-reopen')){
+    await load.press('Enter');
+    const prior=page.getByText(/Aufzeichnungen für 2 von 2/);
+    await prior.waitFor();
+    await page.evaluate(()=>window.deferRoutes=true);
+    await load.press('Enter');
+    await page.getByText(/Sensorfolgen werden gelesen.*Zuletzt geladener Stand · 21.12.26, 11:00 bis 21.12.26, 17:00/).waitFor();
+    await heading.evaluate(el=>{
+      const disclosure=el.parentElement;
+      disclosure.open=false;disclosure.open=true;
+      window.finishRoutes();window.deferRoutes=false;
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await prior.count(),1,'coalesced close/reopen must preserve the prior completed report');
+    assert.equal(await page.getByText(/Aufzeichnungen für 0 von 2/).count(),0);
+    assert.equal(await load.isEnabled(),true);
+    assert.equal(await reads(),2,'reopening must not trigger another read');
+    console.log(width+': closing and reopening before the browser toggle event discards the old response');
+    await page.close();
+    continue;
+  }
   for(const previous of [false,true]){
     if(previous){
       const beforePointer=await reads();

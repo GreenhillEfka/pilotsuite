@@ -247,7 +247,7 @@ const server=http.createServer(async(req,res)=>{
       }
       await page.evaluate(()=>window.loseTemp());
       assert.equal(await temp.locator('.brain-sensor-value').textContent(),'—');
-      assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar');
+      assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar: Verlauf anzeigen');
       assert.equal(await page.getByRole('button',{name:'Bedienen Andere Lampe'}).count(),0);
       assert.deepEqual(await page.evaluate(()=>window.sent),[]);
       await page.getByRole('button',{name:'Bedienen Retrolampe'}).click();

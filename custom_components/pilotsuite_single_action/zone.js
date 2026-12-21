@@ -3611,20 +3611,22 @@ class PilotSuiteAction extends HTMLElement {
       host.after(routes);
       let view=null,routesRequest=0,completedRoutesStatus='',routesPending=false;
       const routesZones=data.zones.map(row=>({key:row.anchor,label:row.name}));
-      routes.addEventListener('toggle',()=>{
-        if(routes.open||!routesPending)return;
+      // `toggle` can coalesce a close and reopen; the attribute records cannot.
+      const routeDisclosure=new MutationObserver(records=>{
+        if(!routesPending||!records.some(record=>record.oldValue!==null))return;
         routesRequest++;
         routesPending=false;
         routesStatus.textContent=completedRoutesStatus;
         routesRead.removeAttribute('aria-disabled');
       });
+      routeDisclosure.observe(routes,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
       routesRead.onclick=async()=>{
         if(this.seq!==seq||this.offline||!routes.open||routesPending)return;
         routesPending=true;
         routesRead.setAttribute('aria-disabled','true');
         const request=++routesRequest;
         routesStatus.textContent='Aufgezeichnete Sensorfolgen werden gelesen …'+
-          (view?' Die Karte zeigt noch den zuletzt geladenen Stand.':'');
+          (view?' '+completedRoutesStatus:'');
         const current=()=>this.seq===seq&&!this.offline&&request===routesRequest&&routes.isConnected&&routes.open;
         try{
           const [module,report]=await Promise.all([
@@ -3658,12 +3660,12 @@ class PilotSuiteAction extends HTMLElement {
           });
         }catch{
           if(current())routesStatus.textContent='Bewegungshistorie konnte nicht gelesen werden.'+
-            (view?' Die Karte zeigt noch den zuletzt geladenen Stand.':'');
+            (view?' '+completedRoutesStatus:'');
         }finally{
           if(current()){routesPending=false;routesRead.removeAttribute('aria-disabled');}
         }
       };
-      this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;routesRequest++;view?.destroy();cancel();brain.dispose();};
+      this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;routesRequest++;routeDisclosure.disconnect();view?.destroy();cancel();brain.dispose();};
       if(routeSelection){
         routes.open=true;routesTitle.focus({preventScroll:true});
         void routesRead.onclick();

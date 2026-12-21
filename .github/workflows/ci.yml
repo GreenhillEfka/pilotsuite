@@ -185,6 +185,7 @@ jobs:
           node scripts/test_managed_scene_device_setup_ui.cjs
           node scripts/test_native_habitus_draft_junction_browser.cjs
           node scripts/test_native_habitus_draft_junction_browser.cjs --pointer-only
+          node scripts/test_native_habitus_draft_junction_browser.cjs --fast-reopen
           node scripts/test_native_undo_range_browser.cjs
           node scripts/test_native_undo_range_execute_browser.cjs
           node scripts/test_native_afterrun_guard_review_browser.cjs

@@ -307,6 +307,7 @@ action.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/maintenance` | Read database, migration and savepoint status. |
+| `GET` | `/api/v1/maintenance/savepoint-summary` | Read savepoint counts and the latest valid timestamp via authorized App Ingress, without IDs, settings, or restore. |
 | `POST` | `/api/v1/maintenance/savepoints` | Create an application-data savepoint. |
 | `POST` | `/api/v1/maintenance/savepoints/{point_id}/preview` | Preview the bounded effects of restoring a savepoint. |
 | `POST` | `/api/v1/maintenance/savepoints/{point_id}/restore` | Restore after the endpoint's explicit confirmation and freshness checks. |
