@@ -43,9 +43,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   assert.equal(await page.locator('ha-sidebar a[href="/pilotsuite-dokumentation"],ha-sidebar a[href="/pilotsuite-swagger"]').count(),0);
   const nav=host.getByRole('navigation',{name:'PilotSuite',exact:true});
   await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
-  await host.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).click();
-  const status=host.getByRole('status').filter({hasText:'PilotSuite-Integration'});
+  const status=host.getByRole('region',{name:'Version und Sicherungen',exact:true});
+  await status.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).click();
   await status.getByText('0.1.10',{exact:true}).waitFor();
+  assert.equal(await status.getByText('Bestehende YAML-Einrichtung',{exact:true}).isVisible(),false);
+  await status.getByText('Technische Details',{exact:true}).click();
   await status.getByText('Bestehende YAML-Einrichtung',{exact:true}).waitFor();
   const diagnostics=await page.evaluate(()=>document.querySelector('home-assistant').hass.callWS({
    type:'pilotsuite_single_action/workspace_diagnostics'}));

@@ -11,6 +11,7 @@ class PilotSuiteAction extends HTMLElement {
   set hass(hass){
     if(this.ha&&(this.ha.user?.id!==hass.user?.id||this.ha.connection!==hass.connection)){
       this.disposeBrain?.();this.disposeBrain=null;
+      this.disposeStyxText?.();this.disposeStyxText=null;
     }
     if(this.ha?.user?.id!==hass.user?.id){
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.zoneEditorAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
@@ -35,7 +36,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.disposeStyxText?.();this.disposeStyxText=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -2631,29 +2632,55 @@ class PilotSuiteAction extends HTMLElement {
       if(!anchor){
         this.mountNativeLabelAdministration();
         if(this.ha.user?.is_admin===true){
-          const {body}=this.workspaceSection('Diagnose','native-diagnostics');
-          const open=document.createElement('button'), result=document.createElement('div');
-          open.type='button';open.textContent='PilotSuite-Status prüfen';result.setAttribute('role','status');
+          const {body}=this.workspaceSection('Version und Sicherungen','native-diagnostics');
+          const note=document.createElement('p'),open=document.createElement('button'),
+            feedback=document.createElement('p'),result=document.createElement('div');
+          note.textContent='Versionsangaben und Funktionen dieses Home Assistant. Es wird keine Sicherung erstellt oder wiederhergestellt.';
+          open.type='button';open.textContent='PilotSuite-Status prüfen';feedback.setAttribute('role','status');
+          const actor=this.ha.user.id,connection=this.ha.connection;
+          const current=()=>seq===this.seq&&open.isConnected&&!this.offline&&this.ha.user?.is_admin===true&&
+            this.ha.user.id===actor&&this.ha.connection===connection;
+          const list=rows=>{
+            const values=document.createElement('dl');
+            for(const [label,value] of rows){
+              const dt=document.createElement('dt'),dd=document.createElement('dd');
+              dt.textContent=label;dd.textContent=value;values.append(dt,dd);
+            }
+            return values;
+          };
+          let pending=false;
           open.onclick=async()=>{
-            if(seq!==this.seq||this.offline||!open.isConnected||open.disabled)return;
-            const current=()=>seq===this.seq&&open.isConnected&&!this.offline&&this.ha.user?.is_admin===true;
-            open.disabled=true;result.textContent='Status wird gelesen …';
+            if(!current()||pending)return;
+            pending=true;open.setAttribute('aria-disabled','true');
+            result.replaceChildren();feedback.textContent='Status wird gelesen …';
             try{
               const status=await this.call('workspace_diagnostics');if(!current())return;
-              const lines=[['PilotSuite-Integration',status.integration_version??'Unbekannt'],
+              result.append(list([
+                ['PilotSuite-Integration',status.integration_version??'Unbekannt'],
                 ['Home Assistant Core',status.core_version??'Unbekannt'],
+                ['Sicherungsfunktion von Home Assistant',status.backup===true?'Geladen':
+                  status.backup===false?'Nicht erkannt':'Unbekannt'],
+              ]));
+              const backupNote=document.createElement('p');
+              backupNote.textContent='Vorhandene Sicherungen, Umfang und Wiederherstellbarkeit wurden hier nicht geprüft.';
+              result.append(backupNote);
+              if(status.backup===true){
+                const a=document.createElement('a');a.textContent='Sicherungen in Home Assistant öffnen';
+                a.href='/config/backup/overview';result.append(a);
+              }
+              const details=document.createElement('details'),summary=document.createElement('summary');
+              summary.textContent='Technische Details';
+              details.append(summary,list([
                 ['Einrichtung',status.native_entry?'Home Assistant · Integration':'Bestehende YAML-Einrichtung'],
                 ['Dokumentation',status.wiki?'Verfügbar':'Nicht eingebunden'],
                 ['API-Referenz',status.swagger?'Verfügbar':'Nicht eingebunden'],
                 ['Licht-API',status.light_http?'Eingerichtet':'Nicht eingerichtet'],
-                ['Verwaltete Szenen',status.managed_scenes?'Eingerichtet':'Optionale Szenenplattform nicht geladen']];
-              const list=document.createElement('dl');
-              for(const [label,value] of lines){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;list.append(dt,dd);}
-              result.replaceChildren(list);
-              if(status.backup===true){const a=document.createElement('a');a.textContent='Sicherungen in Home Assistant öffnen';a.href='/config/backup/overview';result.append(a);}
-            }catch{if(current())result.textContent='PilotSuite-Status ist nicht verfügbar.';}
-            finally{if(current())open.disabled=false;}
-          };body.append(open,result);
+                ['Verwaltete Szenen',status.managed_scenes?'Eingerichtet':'Optionale Szenenplattform nicht geladen'],
+              ]));
+              result.append(details);feedback.textContent='Status gelesen.';
+            }catch{if(current())feedback.textContent='PilotSuite-Status ist nicht verfügbar.';}
+            finally{if(current()){pending=false;open.removeAttribute('aria-disabled');}}
+          };body.append(note,open,feedback,result);
         }
         if(data.managed_scene_device_setup===true&&this.ha.user?.is_admin===true)this.mountNativeSceneDeviceSetup(seq);
         this.workspaceZoneCards(data.zones,{onSelect:anchor=>this.showNativeSettings(anchor)});
@@ -2662,7 +2689,7 @@ class PilotSuiteAction extends HTMLElement {
           &&this.ha.config?.components?.includes('hassio')){
           const {body}=this.workspaceSection('Wartung','app-maintenance');
           const note=document.createElement('p'),link=document.createElement('a');
-          note.textContent='Sicherungen und App-Werkzeuge findest du in der Home-Assistant-App-Verwaltung.';
+          note.textContent='Installierte Apps und ihre Protokolle verwaltest du in Home Assistant.';
           link.href='/config/apps';link.textContent='App-Verwaltung in Home Assistant öffnen';
           link.className='ps-app-maintenance-link';body.append(note,link);
         }
@@ -3867,6 +3894,15 @@ class PilotSuiteAction extends HTMLElement {
       void inquire(question);
     };
     local.append(form,outcome);this.shadowRoot.append(local);
+    const textCapability=()=>current()&&this.nativeZoneEditorAvailable()&&this.ha?.user?.is_admin===true&&
+      this.ha?.panels?.['pilotsuite-zone']?.config?.pilotsuite_styx_text_preview===true;
+    if(textCapability()){
+      const slot=document.createElement('div');this.shadowRoot.append(slot);
+      void import('/pilotsuite-single-action/styx_native_text_panel.js').then(module=>{
+        if(textCapability()&&slot.isConnected)
+          this.disposeStyxText=module.mountStyxNativeTextPanel({document,slot,hass:this.ha,active:textCapability});
+      }).catch(()=>{slot.remove();});
+    }
     if(focus)input.focus({preventScroll:true});
   }
   async inquire(question,selection){
@@ -3894,6 +3930,7 @@ class PilotSuiteAction extends HTMLElement {
   draw(title,text,{shellHeading=false}={}){
     this.yamlReturnCleanup?.();
     this.disposeBrain?.();this.disposeBrain=null;
+    this.disposeStyxText?.();this.disposeStyxText=null;
     const root=this.shadowRoot;this.deviceTile=null;root.replaceChildren();
     const prior=this.ownedStyleSheets;
     const canAdopt=typeof CSSStyleSheet==='function'&&typeof CSSStyleSheet.prototype.replaceSync==='function'&&'adoptedStyleSheets' in root;

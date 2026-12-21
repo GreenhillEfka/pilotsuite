@@ -25,9 +25,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         local.innerHTML='<h2>Styx · Zonenauskunft</h2><label>Lokale Frage<input></label>';
         const available=mode!=='off';
         const providers=[
-          {id:'private',name:'Testanbieter',scope:'local',agents:[{id:'one',name:'Ein Agent',textOnly:true}]},
-          {id:'remote',name:'Testanbieter',scope:'external',agents:[{id:'two',name:'Zwei Agent',textOnly:true},
-            {id:'admin',name:'Geräte steuern',textOnly:false}]}
+          {id:'private',name:'Testanbieter',scope:'local',agents:[{id:'conversation.one',name:'Ein Agent',textOnly:true}]},
+          {id:'remote',name:'Testanbieter',scope:'external',agents:[{id:'conversation.two',name:'Zwei Agent',textOnly:true},
+            {id:'conversation.admin',name:'Geräte steuern',textOnly:false}]}
         ];
         window.widget=createStyxConversationWorkspace({document,local,
           conversation:{available,providers,send:packet=>{window.calls.push(packet);
@@ -57,7 +57,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await provider.selectOption('remote');
    await page.getByText(/verlässt ausschließlich der eingegebene Text/).waitFor();
    assert.equal(await agent.getByRole('option',{name:'Geräte steuern'}).count(),0);
-   await agent.selectOption('two');
+   await agent.selectOption('conversation.two');
    await page.getByRole('button',{name:'Zur Zonenauskunft',exact:true}).click();
    assert.equal(await local.evaluate(el=>document.activeElement===el),true);
    assert.equal(await page.getByRole('textbox',{name:'Lokale Frage'}).inputValue(),'Wohnbereich bleibt nur lokal');
@@ -66,7 +66,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.deepEqual(await page.evaluate(()=>window.calls),[],'opening, choices, local draft and Back send nothing');
    await send.click();
    await page.getByText('Nachricht wird gesendet …',{exact:true}).waitFor();
-   assert.deepEqual(await page.evaluate(()=>window.calls),[{provider:'remote',agent:'two',text:'Nur diese Nachricht'}]);
+   assert.deepEqual(await page.evaluate(()=>window.calls),[{provider:'remote',agent:'conversation.two',text:'Nur diese Nachricht'}]);
    assert.ok(await send.isDisabled());
    await page.evaluate(()=>window.reject(new Error('not known')));
    await page.getByText(/Es wurde nichts automatisch erneut gesendet/).waitFor();
@@ -74,7 +74,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await provider.selectOption('private');
    await page.getByText(/lokalen Anbieter Testanbieter/).waitFor();
    assert.ok(await send.isDisabled(),'switching provider never picks an agent automatically');
-   await agent.selectOption('one');
+   await agent.selectOption('conversation.one');
    await send.click();
    await page.evaluate(()=>window.resolve({text:'<b>Antwort</b>'}));
    await page.getByText('<b>Antwort</b>',{exact:true}).waitFor();
@@ -101,7 +101,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     el.value='remote';el.dispatchEvent(new Event('change'));
     el.value='private';el.dispatchEvent(new Event('change'));
    });
-   await agent.evaluate(el=>{el.value='one';el.dispatchEvent(new Event('change'));});
+   await agent.evaluate(el=>{el.value='conversation.one';el.dispatchEvent(new Event('change'));});
    assert.ok(await send.isDisabled());
    await page.evaluate(()=>window.resolve({text:'Verspätet nach Zielwechsel'}));
    await page.waitForFunction(()=>!document.querySelector('.ps-styx-chat-form button').disabled);

@@ -44,6 +44,7 @@ async def main():
         hass = await boot(temp, yaml_owned=True, port=port)
         try:
             from custom_components.pilotsuite_single_action import native_styx_text_ws as routes
+            from custom_components.pilotsuite_single_action.native import register_styx_panel_preview
             from custom_components.pilotsuite_single_action.native_styx_agent_registry import Selection
 
             owner = await hass.auth.async_create_user("Fixture owner", group_ids=[GROUP_ID_ADMIN])
@@ -66,8 +67,13 @@ async def main():
                   patch.object(routes, "resolve_text_selection",
                                lambda h, actor, key: {selected.entity_id: selected, second.entity_id: second}.get(key)),
                   patch.object(routes.conversation, "async_converse", inert_provider)):
-                routes.register_styx_text_routes(hass, authorize)
                 async with ClientSession() as client:
+                    module_url = origin + "/pilotsuite-single-action/styx_native_text_panel.js"
+                    async with client.get(module_url) as response:
+                        assert response.status == 404
+                    await register_styx_panel_preview(hass, authorize)
+                    async with client.get(module_url) as response:
+                        assert response.status == 200 and "mountStyxNativeTextPanel" in await response.text()
                     async with authenticated(client, hass, reader, origin) as ws:
                         assert not (await call(ws, 1, "styx_text_catalogue"))["success"]
                     async with authenticated(client, hass, owner, origin) as ws:

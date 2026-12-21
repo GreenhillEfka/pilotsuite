@@ -212,6 +212,9 @@ jobs:
           node scripts/test_native_wiki_browser.cjs
           node scripts/test_native_styx_workspace_browser.cjs
           node scripts/test_styx_conversation_workspace_design_browser.cjs
+          node scripts/test_styx_provider_disclosure_design_browser.cjs
+          node scripts/test_native_styx_text_panel_browser.cjs
+          node scripts/test_native_release_status_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_native_zone_membership_settings_browser.cjs
           node scripts/test_native_zone_editor_browser.cjs
       - name: Verify the inactive Styx text transport with fake providers

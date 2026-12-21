@@ -114,6 +114,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   }
   const legendHelp=elem('details','brain-legend-help');
   legendHelp.append(elem('summary','','Was bedeutet das?'),
+    elem('p','','In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.'),
     elem('p','','Ein aktiver Nachlauf ist ein von Home Assistant gemeldeter Timer. Er zeigt nicht, welche Regel ihn gestartet hat oder ob ein Gerät reagiert hat.'),
     elem('p','','Ein laufender Pfad verbindet einen belegten Regellauf mit dem aktiven Nachlauf und demselben eingeschalteten Gerät. Die Pfadnummer am Regelknoten verweist auf dieselbe Nummer in der Liste.'),
     elem('p','','Ein belegter Regelweg zeigt einen ausgeführten Schritt. Auch ein Ziel aus der Regelspur bestätigt für sich noch keine Gerätewirkung.'));

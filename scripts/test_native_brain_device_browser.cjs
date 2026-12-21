@@ -115,6 +115,25 @@ const server=http.createServer(async(req,res)=>{
       await page.evaluate(()=>window.overview());
       const volumes=page.locator('.brain-zone-hull');
       await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
+      const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
+      const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
+      const legendHelp=legend.locator('summary');
+      assert.equal(await explanation.isVisible(),false,'help does not push controls by default');
+      const cameraGeometry=()=>page.locator('.brain-camera').evaluate(element=>{
+        const {top,height}=element.getBoundingClientRect();
+        return {position:top+scrollY,height};
+      });
+      const cameraBefore=await cameraGeometry();
+      await legendHelp.press('Enter');
+      await explanation.waitFor();
+      const bounds=await explanation.boundingBox();
+      assert.ok(bounds.height>0&&bounds.x>=0&&bounds.x+bounds.width<=width,'legend copy fits the viewport');
+      assert.deepEqual(await cameraGeometry(),cameraBefore,'revealing help keeps map controls in place');
+      await legend.getByText('Sensorwert geändert',{exact:true}).waitFor();
+      await legend.getByText('Pfad läuft',{exact:true}).waitFor();
+      await legend.getByText('Nachlauf aktiv',{exact:true}).waitFor();
+      await legendHelp.press('Enter');
+      assert.equal(await explanation.isVisible(),false);
       const volumeData=()=>volumes.evaluateAll(paths=>paths.map(p=>[
         p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
       ]));

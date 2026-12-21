@@ -740,7 +740,21 @@ def ordinary_grant_rows(hass, peer, user, anchors):
     return rows
 
 
-async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None):
+async def register_styx_panel_preview(hass, authorize):
+    """Mount only the optional authenticated experiment, never the default panel."""
+    from .native_styx_text_ws import register_styx_text_routes
+
+    package=Path(__file__).parent
+    names=('styx_native_text_panel.js','styx_native_text_client.js',
+           'styx_conversation_workspace.js','styx_provider_disclosure.js')
+    await hass.http.async_register_static_paths([
+        StaticPathConfig('/pilotsuite-single-action/'+name,str(package/name),False)
+        for name in names
+    ])
+    register_styx_text_routes(hass,authorize)
+
+
+async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None,styx_text_preview=False):
     peer=NativeBindings(hass)
     source.peer=peer
     if http_origin is not None:
@@ -2517,6 +2531,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     ])
     # Default to the hidden compatibility URL. The opt-in Core entry uses
     # Home Assistant's existing browser session and matches the app admin gate.
+    styx_preview=sidebar is True and styx_text_preview is True
+    if styx_preview:
+        await register_styx_panel_preview(hass,self_admin)
     register_panel = frontend.async_register_built_in_panel
     visibility = {"show_in_sidebar": sidebar} if "show_in_sidebar" in signature(register_panel).parameters else {}
     register_panel(
@@ -2525,6 +2542,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         sidebar_default_visible=sidebar, frontend_url_path=PANEL, require_admin=sidebar,
         config={
             "pilotsuite_control_protocol": 3,
+            **({"pilotsuite_styx_text_preview": True} if styx_preview else {}),
             "_panel_custom": {
                 "name": "ps-zone-action", "module_url": url, "embed_iframe": False,
                 "trust_external": False, "handle_safe_area": False,

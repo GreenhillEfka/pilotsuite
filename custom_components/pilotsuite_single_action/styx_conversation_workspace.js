@@ -6,6 +6,7 @@
  */
 let instance=0;
 const key=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_.-]{0,95}$/.test(value);
+const agentKey=value=>typeof value==='string'&&/^conversation\.[a-z0-9_]{1,128}$/.test(value);
 const label=value=>typeof value==='string'&&value.trim()&&value.length<=100;
 function choices(config){
   if(config?.available!==true||typeof config.send!=='function'||!Array.isArray(config.providers))return new Map();
@@ -15,21 +16,21 @@ function choices(config){
        providers.has(provider.id)||!Array.isArray(provider.agents))continue;
     const agents=new Map();
     for(const agent of provider.agents.slice(0,20)){
-      if(key(agent?.id)&&label(agent.name)&&agent.textOnly===true&&!agents.has(agent.id))agents.set(agent.id,agent.name);
+      if(agentKey(agent?.id)&&label(agent.name)&&agent.textOnly===true&&!agents.has(agent.id))agents.set(agent.id,agent.name);
     }
     if(agents.size)providers.set(provider.id,{name:provider.name,scope:provider.scope,agents});
   }
   return providers;
 }
 
-export function createStyxConversationWorkspace({document,local,conversation,active=()=>true}){
+export function createStyxConversationWorkspace({document,local,conversation,active=()=>true,standalone=false}){
   const providers=choices(conversation);
   // No Chat label, login, placeholder or request when the provider facet has
   // not been verified. Reuse the original read-only view exactly as given.
   if(!providers.size)return {element:local,dispose(){}};
   const e=(tag,text='')=>{const el=document.createElement(tag);el.textContent=text;return el;};
   const button=text=>{const el=e('button',text);el.type='button';return el;};
-  const wrap=e('div'),stylesheet=e('style'),navigation=e('nav'),localMode=button('Zonenauskunft'),chatMode=button('Chat');
+  const wrap=e('div'),stylesheet=e('style'),navigation=e('nav'),localMode=button(standalone?'Chat schließen':'Zonenauskunft'),chatMode=button('Chat');
   navigation.setAttribute('aria-label','Styx-Modus');
   navigation.className='ps-styx-modes';navigation.append(localMode,chatMode);
   stylesheet.textContent=`
@@ -45,7 +46,7 @@ export function createStyxConversationWorkspace({document,local,conversation,act
     .ps-styx-answer{white-space:pre-wrap;overflow-wrap:anywhere}
   `;
   const localPanel=e('section'),chat=e('section'),heading=e('h2','Styx · Chat'),
-    about=e('p','Freier Textchat ohne Zugriff auf Zonen, Geräte oder Automationen.'),back=button('Zur Zonenauskunft');
+    about=e('p','Freier Textchat ohne Zugriff auf Zonen, Geräte oder Automationen.'),back=button(standalone?'Chat schließen':'Zur Zonenauskunft');
   chat.setAttribute('aria-label','Styx-Chat');heading.tabIndex=-1;
   localPanel.append(local);wrap.append(stylesheet,navigation,localPanel,chat);
   const form=e('form'),providerLabel=e('label','Anbieter'),provider=e('select'),
@@ -88,8 +89,9 @@ export function createStyxConversationWorkspace({document,local,conversation,act
     }
     mode=next;
     localPanel.hidden=mode!=='local';chat.hidden=mode!=='chat';
+    localMode.hidden=standalone;
     localMode.setAttribute('aria-pressed',String(mode==='local'));chatMode.setAttribute('aria-pressed',String(mode==='chat'));
-    if(focus)(mode==='chat'?heading:localMode).focus();
+    if(focus)(mode==='chat'?heading:(standalone?chatMode:localMode)).focus({preventScroll:true});
   };
   localMode.onclick=back.onclick=()=>{if(usable())display('local',true);};
   chatMode.onclick=()=>{if(usable())display('chat',true);};
