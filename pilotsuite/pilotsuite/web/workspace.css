@@ -247,3 +247,12 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
  body.ps-sidebar-navigation .ps-sidebar-foot{display:grid;justify-content:stretch;margin-top:auto;padding:0}
  body.ps-sidebar-navigation .ps-sidebar-foot a{max-width:none;font-size:.85rem}
 }
+.ps-sidebar-branch{min-width:0;padding-inline-start:.35rem}
+.ps-sidebar-branch>summary{min-height:44px;align-content:center;cursor:pointer;color:var(--ps-muted);font-size:.88rem;font-weight:650;overflow-wrap:anywhere}
+.ps-sidebar-branch>p{margin:.05rem .3rem .3rem;font-size:.78rem;color:var(--ps-muted);overflow-wrap:anywhere}
+.ps-sidebar-branch>p:empty{display:none}
+.ps-sidebar-zones ul{display:grid;gap:.12rem;list-style:none;padding:0;margin:0}
+.ps-sidebar-zones button{width:100%;min-height:44px;padding:.35rem .45rem;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ps-muted);font:inherit;font-size:.84rem;text-align:start;overflow-wrap:anywhere;cursor:pointer}
+.ps-sidebar-zones button:hover,.ps-sidebar-zones button[aria-current=location]{background:var(--ps-tint);color:var(--ps-accent)}
+.ps-sidebar-zones button[aria-current=location]{border-color:currentColor;font-weight:750}
+.ps-sidebar-branch :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:-2px}

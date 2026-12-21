@@ -1,0 +1,74 @@
+'use strict';
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+(async()=>{
+  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+  try{
+    const page=await browser.newPage({viewport:{width:320,height:900}});
+    await page.setContent('<main></main>');
+    // Force module execution with a generated standalone script; avoid file-URL import restrictions.
+    const source=require('fs').readFileSync(path.resolve(__dirname,'../custom_components/pilotsuite_single_action/brain_motion_routes_view.js'),'utf8');
+    await page.evaluate(source.replace('export function','function')+`
+      const zones=[{key:'a',label:'Arbeitszimmer'},{key:'b',label:'Flur'},{key:'c',label:'Bad'}];
+      const report={schema:'pilotsuite-motion-routes/1',zones:[
+        {a:'a',b:'b',confirmed:true,a_to_b:3,b_to_a:0},
+        {a:'a',b:'c',confirmed:false,a_to_b:1,b_to_a:2},
+        {a:'a',b:'foreign',confirmed:true,a_to_b:10,b_to_a:20}
+      ],places:[{a:{zone:'a',room:'Oben'},b:{zone:'b',room:'Treppe'},confirmed:true,a_to_b:3,b_to_a:0}]};
+      window.openedZones=[];
+      window.view=mountBrainMotionRoutes(document.querySelector('main'),{zones,zone:'a',report,
+        onOpenZone:key=>window.openedZones.push(key)});
+
+    `);
+    assert.equal(await page.getByText('Hinaus → Flur: 3 (75 %)').count(),1);
+    assert.equal(await page.getByText('Beobachtete Folge · räumlich nicht bestätigt').count(),1);
+    assert.equal(await page.getByText('foreign').count(),0);
+    await page.getByText('Teilräume',{exact:true}).click();
+    assert.equal(await page.getByText('Arbeitszimmer / Oben ↔ Flur / Treppe',{exact:true}).isVisible(),true);
+    await page.getByRole('button',{name:'Bewegungswege für Flur anzeigen'}).click();
+    assert.equal(await page.getByRole('combobox',{name:'Habituszone'}).inputValue(),'b');
+    assert.match(await page.getByRole('status').textContent(),/kein Beweis für eine Sackgasse/);
+    await page.getByRole('combobox',{name:'Habituszone'}).selectOption('c');
+    assert.equal(await page.getByText('Hinaus → Arbeitszimmer: 2 (100 %)').count(),1);
+    assert.deepEqual(await page.evaluate(()=>window.openedZones),[]);
+    await page.getByRole('button',{name:'Automationen der Zone Bad öffnen'}).click();
+    assert.deepEqual(await page.evaluate(()=>window.openedZones),['c']);
+    await page.evaluate(()=>window.view.update({
+      schema:'pilotsuite-motion-routes/1',zones:[],places:[
+        {a:{zone:'c',room:'Dusche'},b:{zone:'c',room:'WC'},confirmed:true,a_to_b:0,b_to_a:0},
+        {a:{zone:'foreign',room:'Verdeckt'},b:{zone:'c',room:'WC'},confirmed:true,a_to_b:90,b_to_a:0}
+      ]
+    }));
+    assert.equal(await page.getByText('Bad / Dusche ↔ Bad / WC',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByText('Bad / Dusche → Bad / WC: 0',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByText('Verdeckt',{exact:false}).count(),0);
+    assert.match(await page.getByRole('status').textContent(),/Wege innerhalb der Zone/);
+    await page.evaluate(()=>window.rooms={
+      schema:'pilotsuite-motion-routes/1',zones:[],places:[
+        {a:{zone:'c',room:'Dusche'},b:{zone:'c',room:'WC'},confirmed:true,a_to_b:0,b_to_a:0},
+        {a:{zone:'c',room:'Badregal'},b:{zone:'c',room:'WC'},confirmed:false,a_to_b:1,b_to_a:0}
+      ]
+    });
+    await page.evaluate(()=>window.view.update(window.rooms));
+    const room=page.getByRole('combobox',{name:'Teilraum'});
+    await room.selectOption('Dusche');
+    assert.equal(await page.getByText('1 räumlich bestätigt · 0 nur beobachtet',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByText('Bad / Badregal ↔ Bad / WC',{exact:true}).count(),0);
+    await page.evaluate(()=>window.view.update({...window.rooms,places:window.rooms.places.slice(1)}));
+    assert.equal(await room.inputValue(),'');
+    assert.equal(await page.getByText('0 räumlich bestätigt · 1 nur beobachtet',{exact:true}).isVisible(),true);
+    await page.evaluate(()=>window.view.update(null));
+    assert.match(await page.getByRole('status').textContent(),/Keine auswertbare/);
+    assert.equal(await page.locator('section ul').count(),0);
+    await page.evaluate(()=>window.view.update(null,[{key:'a',label:'Arbeitszimmer'}]));
+    assert.equal(await page.getByRole('button',{name:'Automationen der Zone Bad öffnen'}).count(),0);
+    await page.getByRole('button',{name:'Automationen der Zone Arbeitszimmer öffnen'}).click();
+    assert.deepEqual(await page.evaluate(()=>window.openedZones),['c','a']);
+    await page.evaluate(()=>window.view.update(null,[]));
+    assert.equal(await page.getByRole('button',{name:/Automationen der Zone/}).count(),0);
+    await page.evaluate(()=>window.view.destroy());
+    assert.equal(await page.locator('[data-ps-motion-routes]').count(),0);
+    console.log('WebKit motion routes: scope, direction, ratios, candidate distinction, navigation, no-data and cleanup');
+  }finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

@@ -1,0 +1,48 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from runpy import run_path
+from types import SimpleNamespace
+import unittest
+
+command=run_path(str(Path(__file__).resolve().parents[2] /
+                      'custom_components/pilotsuite_single_action/media_command.py'))['media_command']
+FEATURES={'play':16384,'pause':1,'volume':4}
+TIME=datetime(2026,12,21,tzinfo=timezone.utc)
+
+
+def player(mask=16389, state='playing', **attrs):
+    return SimpleNamespace(state=state,last_updated=TIME,attributes={'supported_features':mask,**attrs})
+
+
+class MediaCommandTest(unittest.TestCase):
+    def test_exact_native_actions_and_zero_volume(self):
+        for kind,name in [('play','media_play'),('pause','media_pause')]:
+            self.assertEqual(command(kind,None,player(),TIME.isoformat(),FEATURES),(name,{}))
+        self.assertEqual(command('volume',0,player(),TIME.isoformat(),FEATURES),('volume_set',{'volume_level':0}))
+
+    def test_unavailable_stale_or_unauthorized_shape_rejected(self):
+        for row in [player(mask=0),player(state='unavailable'),player(restored=True)]:
+            self.assertIsNone(command('play',None,row,TIME.isoformat(),FEATURES))
+        self.assertIsNone(command('play',None,player(),'2026-12-20T00:00:00Z',FEATURES))
+        self.assertIsNone(command('remote','HOME',player(),TIME.isoformat(),FEATURES))
+        for value in [True, float('nan'),2,'0.5']:
+            self.assertIsNone(command('volume',value,player(),TIME.isoformat(),FEATURES))
+
+    def test_controller_is_exact_unique_adb_remote_and_fixed_keys_only(self):
+        module=run_path(str(Path(__file__).resolve().parents[2] /
+                            'custom_components/pilotsuite_single_action/media_command.py'))
+        match,keys=module['matching_androidtv_remote'],module['ANDROIDTV_KEYS']
+        def row(entity,device='tv',entry='conf',area=None,platform='androidtv'):
+            return SimpleNamespace(entity_id=entity,domain=entity.split('.')[0],
+                device_id=device,config_entry_id=entry,area_id=area,platform=platform,disabled=False,hidden_by=None)
+        player=row('media_player.tv',area='office')
+        remote=row('remote.tv')
+        foreign=row('remote.foreign',device='other')
+        self.assertEqual(match(player,[remote,foreign],lambda _:True,lambda _:True),'remote.tv')
+        self.assertIsNone(match(player,[remote],lambda _:False,lambda _:True))
+        self.assertIsNone(match(player,[remote],lambda _:True,lambda _:False))
+        self.assertIsNone(match(player,[row('remote.other',entry='different')],lambda _:True,lambda _:True))
+        self.assertIsNone(match(player,[row('remote.other',area='other')],lambda _:True,lambda _:True))
+        self.assertIsNone(match(player,[remote,row('remote.ambiguous')],lambda _:True,lambda _:True))
+        self.assertEqual(keys['select'],'CENTER')
+        self.assertNotIn('shell',keys)

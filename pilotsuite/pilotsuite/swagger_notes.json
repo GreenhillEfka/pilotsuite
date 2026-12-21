@@ -1,0 +1,356 @@
+{
+  "DELETE /api/v1/chat/connections": [
+    "Same admission; removes only the App-managed Ollama Cloud credential, not owner provisioning, model preferences or the upstream account. For either mutation, `503 credentials_commit_uncertain` means publication occurred but directory sync failed: re-read state; do not retry automatically."
+  ],
+  "DELETE /api/v1/zones/{zone_id}/drafts/{draft_id}": [
+    "Delete one PilotSuite draft after revision validation."
+  ],
+  "DELETE /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes": [
+    "Delete the note with note, draft and zone revision checks."
+  ],
+  "DELETE /api/v1/zones/{zone_id}/observation-draft": [
+    "Withdraw the draft using `draft_revision`; the empty state gets a new revision. No source access or Home Assistant write."
+  ],
+  "GET /api/v1/architecture": [
+    "Immutable architecture and execution guardrails."
+  ],
+  "GET /api/v1/areas": [
+    "Home Assistant area inventory resolved by PilotSuite."
+  ],
+  "GET /api/v1/audit": [
+    "Append-only PilotSuite audit tail; optional `limit` query."
+  ],
+  "GET /api/v1/brain/decision-demo": [
+    "Canonical Ingress only. Fixed, explicitly synthetic presence example (`pilotsuite-decision-graph/1`); carries separate sensor, trace and device reports. Only the trace attests the branch edge; a device report does not attest physical effect. No query selectors, household data, dispatch or learning."
+  ],
+  "GET /api/v1/brain/galaxy": [
+    "Canonical PilotSuite Ingress only. Bounded fresh Habitus projection: confirmed zone anchors and directly admitted entities with unique Core registry entry IDs, grouped by confirmed device association (or unassigned). Opaque entry keys are navigation, not grants; no client selectors. The typed current reading, native `last_reported` (if valid), and inventory read time are distinct. Group edges use only the HA group integration's reported member list and admitted endpoints in the same zone. Foreign group references are omitted; gaps are marked. No history, dispatch or Atlas export. `400` for selectors; `503` without data on source loss or size limit."
+  ],
+  "GET /api/v1/brain/live-signals": [
+    "Canonical Ingress only. Required `zone` is the stable key from Brain inventory. A bounded opt-in wait yields one observed sensor pulse or independently observed control-eligible device state change (`device_pulse`) by member key, an opaque `trace_recorded` reference to a freshly archived and separately attested branch, `waiting`, or `unavailable`. Optional `seen` avoids replaying the latest receipt. No raw state, raw trace, or output authority."
+  ],
+  "GET /api/v1/brain/reviewed-playback": [
+    "Lists reviewed archived timestamps for one currently bound native zone; optional opaque `selection` retrieves one deterministic recording. Exact active area and sensor membership are required. No model or dispatch; a trace edge requires separate reader attestation."
+  ],
+  "GET /api/v1/brain/sensor-history": [
+    "Canonical Ingress only, with `X-PilotSuite-Brain: 1` from the same origin. Requires exact opaque `zone` and `member` keys; checks numeric sensor membership before and after the Recorder read. One sensor and the past 24 hours; points contain only timestamp and numeric value or an explicit gap. No persisted copy, recorder import, raw attributes, learning permission or dispatch."
+  ],
+  "GET /api/v1/chat/brain": [
+    "Opt-in brain catalog (`pilotsuite-brain-v1`): logical zones, declared areas and available replay scopes. Only current, reviewed area readbacks can confirm a binding; ambiguous, missing, unavailable and unverified are separate outcomes. Adds `evidence_views` metadata only with the injected synthetic evidence source. No live feed."
+  ],
+  "GET /api/v1/chat/connections": [
+    "Product admin Ingress: redacted connection status and saved cloud model IDs; never verifies an upstream key."
+  ],
+  "GET /api/v1/chat/incidents/{window}": [
+    "Opt-in synthetic Styx evidence; no model or HA lookup. Reads one explicit server-defined window only for the configured loopback operator, matching customer, instance and time grant. Incident profile: typed events, causes, gaps and canonical receipt links; a push non-call requires a fully contained historical branch attestation. SoundCloud lab profile: `pilotsuite-soundcloud-reply-v1` with scope, window, freshness, typed stages and canonical receipt links. `player_report_missing` leaves the outcome unconfirmed; `media_report_rejected` requires a separate player report matched to the recorded call and target. Neither establishes a cause or audible effect. Missing or denied windows return the same `404`."
+  ],
+  "GET /api/v1/chat/models": [
+    "Opt-in development chat: installed eligible models, configured cloud choices and `archive_scopes` for imported, current zone revisions."
+  ],
+  "GET /api/v1/chat/settings": [
+    "Product chat only: primary/fallback resolved against the current admitted catalog, configuration revision, installed local and provisioned online models, and separate suggestions. `withheld` flags a saved but no longer admitted choice without returning its identifier; if the primary is withheld, no fallback is exposed as active. No provider credentials or online calls."
+  ],
+  "GET /api/v1/entity-catalog": [
+    "Read the bounded entity catalog used by zone configuration."
+  ],
+  "GET /api/v1/golden-zone": [
+    "Golden-zone entities and observations."
+  ],
+  "GET /api/v1/habitus-follow-on-review": [
+    "`zone`: nativer Anker, `rule`: native Automation. Nur geprüfte lokale Nachlaufbelege mit aktueller Bindung; Ergebnis ist niemals ausführbar."
+  ],
+  "GET /api/v1/habitus-guidance": [
+    "Fixed editorial reading help, no parameters; the private Atlas Unix socket is disabled in stock Alpha.93. A separate development profile can replace only this text with an operator-pinned excerpt or a live editorial publication. Disabled, unavailable or invalid sources leave the same local text with a distinct `atlas_status`. No HA credentials, state reads, store or cache; never evidence. Existing admin Ingress only."
+  ],
+  "GET /api/v1/habitus-inventory": [
+    "Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes."
+  ],
+  "GET /api/v1/habitus-light-review": [
+    "Read-only evidence for manually added lights in one server-authorized zone and rule. No query or request body; no learning, configuration, or device action. Returns `403` when the exact scope is denied, `503` when source or evidence is unavailable."
+  ],
+  "GET /api/v1/habitus-routine-review": [
+    "`zone`: nativer Anker. Nur geprüfte lokale Routinebelege mit aktueller Bindung; keine Ausführung."
+  ],
+  "GET /api/v1/habitus-rule-graph": [
+    "Read one admitted native rule definition by `zone` and `rule`; return typed structural steps and reference resolution, not raw configuration or a run trace."
+  ],
+  "GET /api/v1/maintenance": [
+    "Read database, migration and savepoint status."
+  ],
+  "GET /api/v1/moods": [
+    "Deterministic mood scores and their evidence."
+  ],
+  "GET /api/v1/product-atlas": [
+    "Canonical Ingress: verified publication references, unknown count on loss and built-in offline help. No connection to Atlas."
+  ],
+  "GET /api/v1/product-atlas/current": [
+    "Canonical Ingress only, default off. One confirmed scoped lux reading as Atlas SDK/1 UTF-8 snapshot, manifest and one derivative. No query, cache, call to Atlas, or fallback on loss."
+  ],
+  "GET /api/v1/selections/{area_id}": [
+    "Read an entity-selection inventory. The parameter is the historical selection scope and is normally a zone ID."
+  ],
+  "GET /api/v1/status": [
+    "Consolidated runtime and connector status."
+  ],
+  "GET /api/v1/styx/openai/v1/model/info": [
+    "Same admission as model discovery; advertises the `chat` mode only."
+  ],
+  "GET /api/v1/styx/openai/v1/models": [
+    "Optional private LiteLLM model discovery; exact TCP peer and a separate bearer; advertises only `pilotsuite-styx`. No Ingress authority."
+  ],
+  "GET /api/v1/suggestions": [
+    "Current explainable suggestions."
+  ],
+  "GET /api/v1/world": [
+    "Bounded world-model summary."
+  ],
+  "GET /api/v1/zone-labels": [
+    "Explicit HA label read plus counts including device membership and the canonical Habitus role vocabulary. No write."
+  ],
+  "GET /api/v1/zone-labels/{label_id}": [
+    "Propose up to 500 direct/device-inherited members with roles, identity and disabled status. Never starts analysis or control."
+  ],
+  "GET /api/v1/zones": [
+    "List saved PilotSuite zones and their latest derived results."
+  ],
+  "GET /api/v1/zones/export": [
+    "Export zone definitions and selections."
+  ],
+  "GET /api/v1/zones/{zone_id}": [
+    "Read one saved zone definition, revision and its assigned Home Assistant entities."
+  ],
+  "GET /api/v1/zones/{zone_id}/audio": [
+    "Read the local Audio draft, current zone revision and the saved player's identity fingerprint if it resolves uniquely. Does not read player telemetry."
+  ],
+  "GET /api/v1/zones/{zone_id}/audio/diagnosis": [
+    "Optional digest-pinned synthetic `lab_north` capture. Without `window`, lists choices only; an exact `window` returns separate call/report evidence. Unknown scope, choice or disabled option returns 404; missing or changed source returns 503 without previous evidence. No live inference."
+  ],
+  "GET /api/v1/zones/{zone_id}/context": [
+    "Read roles, learning configuration, evidence summaries, patterns and drafts."
+  ],
+  "GET /api/v1/zones/{zone_id}/context/export": [
+    "Export the zone's owned learning evidence and configuration."
+  ],
+  "GET /api/v1/zones/{zone_id}/daily-brief": [
+    "Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call."
+  ],
+  "GET /api/v1/zones/{zone_id}/drafts": [
+    "List derived routine drafts for the current zone revision."
+  ],
+  "GET /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes": [
+    "Read the saved personal review note and its reference state."
+  ],
+  "GET /api/v1/zones/{zone_id}/learning-entry": [
+    "Stock Ingress: read learning status for the exact saved zone, anchor ID and revision only after fresh, unique HA registry binding. No bootstrap, evidence maintenance or opt-in."
+  ],
+  "GET /api/v1/zones/{zone_id}/observation-draft": [
+    "Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding."
+  ],
+  "GET /api/v1/zones/{zone_id}/ontology": [
+    "Current entity/label inventory and canonical Habitus roles."
+  ],
+  "GET /api/v1/zones/{zone_id}/organization": [
+    "Read role bindings, eligible inventory, naming proposals and existing plans."
+  ],
+  "GET /api/v1/zones/{zone_id}/organization/plans/{plan_id}": [
+    "Read a specific organization plan."
+  ],
+  "GET /api/v1/zones/{zone_id}/organization/run-evidence": [
+    "List eligible synthetic run-choice times for this zone; no detail read. Registered only with an in-process synthetic registry/evidence fixture."
+  ],
+  "GET /api/v1/zones/{zone_id}/presence": [
+    "Current typed presence, relevant live sources and configuration; `last_motion` is a session-only, scope-bound `{entity_id, observed_at}` or `null`. No HA writes."
+  ],
+  "GET /api/v1/zones/{zone_id}/presence-runtime": [
+    "Read the presence-foundation runtime configuration."
+  ],
+  "GET /api/v1/zones/{zone_id}/presence-shadow": [
+    "Read latest confirmed shadow state without starting collection or advancing its checkpoint."
+  ],
+  "GET /api/v1/zones/{zone_id}/product-runs": [
+    "Canonical run catalogue for a requested exact zone revision."
+  ],
+  "GET /api/v1/zones/{zone_id}/structure": [
+    "Read saved zone-label/member/role connection and explicit relevance decisions from existing stores."
+  ],
+  "GET /api/v1/zones/{zone_id}/zone-evidence": [
+    "Require exact `zone_revision` query (409 for unknown or changed scope); return `pilotsuite-zone-evidence-v1` with original source time/age, an event or explicit null, and typed optical evidence if bound. Stock reads process and cached sensor observations, not Recorder. An explicitly injected credential-free synthetic source may supply a bound run and a request/readback comparison. No mutation, collection, retry, or remote call. Not exposed by the isolated operator profile."
+  ],
+  "PATCH /api/v1/selections/{area_id}": [
+    "Save explicit entity decisions with revision checking."
+  ],
+  "PATCH /api/v1/zones/{zone_id}": [
+    "Replace a zone definition with revision checking."
+  ],
+  "PATCH /api/v1/zones/{zone_id}/context": [
+    "Save roles and explicit learning configuration; may reset owned evidence only when requested."
+  ],
+  "PATCH /api/v1/zones/{zone_id}/drafts/{draft_id}": [
+    "Save user-authored draft fields with revision checking."
+  ],
+  "PATCH /api/v1/zones/{zone_id}/learning-entry": [
+    "Local synthetic stop test only. Stock returns 403 (no production switch). With the test-only scope and the same Ingress and fresh binding checks as the read, explicitly turn both learning flags off for the pinned zone. No reset, evidence deletion, role change or HA write."
+  ],
+  "PATCH /api/v1/zones/{zone_id}/organization": [
+    "Save explicit role bindings and timing with revision checking."
+  ],
+  "PATCH /api/v1/zones/{zone_id}/presence-runtime": [
+    "Save presence runtime configuration with the endpoint's consent and revision checks."
+  ],
+  "POST /api/v1/chat": [
+    "Opt-in development chat; explicit provider/model and no model tools or provider fallback. Optional `archive: {zone_id, area_id, as_of}`, `brain` replay, or `scoped_evidence` context is local only and mutually exclusive. With an explicitly injected disposable reader, an exact reviewed recording scope can request a redacted rule/trace check and emits `brain.trace_status`. A missing trace does not remove Recorder evidence or prove device effect. The normal entrypoint does not inject a reader. Cloud requires consent on each general chat request."
+  ],
+  "POST /api/v1/chat/brain/recorder": [
+    "Opt-in read-only lab path for a server-reviewed Recorder binding. JSON `{zone_id, area_id, zone_revision, start, end}`; requires `X-PilotSuite-Chat: 1`."
+  ],
+  "POST /api/v1/habitus-follow-on-review": [
+    "Dieselben Query-Parameter; JSON mit `candidate`, `revision`, `decision` (`accepted`, `rejected`, `later`, `unset`). Erfordert same-origin Ingress und `X-PilotSuite-Intent: follow-on-feedback`. Speichert ausschließlich eine reversible lokale Bewertung zur exakten Beleg- und Regelrevision; kein HA-Schaltbefehl und keine Regelfreigabe."
+  ],
+  "POST /api/v1/habitus-native-profile": [
+    "Same-origin, explicit preview then confirmation. Creates one local observation profile for a current exclusive native zone label and anchor; no learning consent or change to HA."
+  ],
+  "POST /api/v1/habitus-routine-review": [
+    "Same zone query; same-origin intent header `routine-feedback`. Stores reversible local feedback against an exact current candidate and receipt revision. Never applies a routine."
+  ],
+  "POST /api/v1/maintenance/savepoints": [
+    "Create an application-data savepoint."
+  ],
+  "POST /api/v1/maintenance/savepoints/{point_id}/preview": [
+    "Preview the bounded effects of restoring a savepoint."
+  ],
+  "POST /api/v1/maintenance/savepoints/{point_id}/restore": [
+    "Restore after the endpoint's explicit confirmation and freshness checks."
+  ],
+  "POST /api/v1/plans": [
+    "Create a dry-run plan; never executes it."
+  ],
+  "POST /api/v1/product-atlas/detail": [
+    "Canonical Ingress exact allowlisted original; read-only `{reference}` and `X-PilotSuite-Read: 1`."
+  ],
+  "POST /api/v1/refresh": [
+    "Refresh the read-only Home Assistant snapshot."
+  ],
+  "POST /api/v1/styx/assist": [
+    "Private, default-off Core-to-Styx machine API v1. Requires the exact configured TCP peer and dedicated bearer; Ingress grants no access. Accepts only `{text}` (German utterance, at most 500 characters); returns `{speech}` for one pinned saved zone. The configured choice is local Ollama or the separately authenticated private Hermes inference broker; no fallback. `400` invalid request, `403` denied, `409` unavailable/stale scope, `429` busy, `503` model unavailable. No history, live HA read, model tools or dispatch."
+  ],
+  "POST /api/v1/styx/openai/v1/chat/completions": [
+    "Same admission; non-streaming text-only LiteLLM compatibility. Uses only the final user turn for the exact saved zone and pinned Styx provider; no tools, audio, history forwarding, live HA data or actions. See [private setup and rollback](STYX_LITELLM.md)."
+  ],
+  "POST /api/v1/transactions/{plan_id}/apply": [
+    "Retained hard read-only boundary; returns `409` in this release."
+  ],
+  "POST /api/v1/zone-candidates": [
+    "Read-only bounded member proposal from selected area_ids/entity_ids, including stable identities and existing roles. No selection or HA writes."
+  ],
+  "POST /api/v1/zones": [
+    "Create a validated PilotSuite zone definition."
+  ],
+  "POST /api/v1/zones/{zone_id}/audio/preview": [
+    "Validate `revision`, `basis`, and `spec` (`manual_hold_seconds`, `announcement_protection`), or `restore: true` instead of `spec`. Return the comparison and a short-lived confirmation bound to the exact operation; persist nothing."
+  ],
+  "POST /api/v1/zones/{zone_id}/automations/import": [
+    "Import one existing automation as a detached, non-executable review snapshot."
+  ],
+  "POST /api/v1/zones/{zone_id}/data": [
+    "Relevant raw history and numerical/state visualizations, no extra data consent."
+  ],
+  "POST /api/v1/zones/{zone_id}/drafts": [
+    "Create a draft from one owned pattern; never executes it."
+  ],
+  "POST /api/v1/zones/{zone_id}/drafts/{draft_id}/automation-inspection": [
+    "Re-read one selected automation for a current detailed inspection."
+  ],
+  "POST /api/v1/zones/{zone_id}/drafts/{draft_id}/automation-review": [
+    "Read and compare selected existing automations."
+  ],
+  "POST /api/v1/zones/{zone_id}/feedback": [
+    "Save a user decision for one owned pattern; does not change observation counts."
+  ],
+  "POST /api/v1/zones/{zone_id}/helpers/inspect": [
+    "Inspect selected helpers without changing them."
+  ],
+  "POST /api/v1/zones/{zone_id}/helpers/provision": [
+    "Execute the explicit helper-provisioning contract after its own validation."
+  ],
+  "POST /api/v1/zones/{zone_id}/history": [
+    "Read a bounded historical view without importing it."
+  ],
+  "POST /api/v1/zones/{zone_id}/history/import": [
+    "Import explicitly selected historical observations into the owned learning store."
+  ],
+  "POST /api/v1/zones/{zone_id}/learning-entry": [
+    "Reserved for isolated consent tests. Stock rejects this operation with 403; the integrated stock entry is read-only."
+  ],
+  "POST /api/v1/zones/{zone_id}/lighting-decision": [
+    "Explicit transient check of the current canonical zone roles, cached observations and freshly read related automation structures. Returns exactly one next step, never treats indoor lux as confirmed outdoor daylight, never infers physical measurement freshness from transport freshness, persists nothing and cannot execute."
+  ],
+  "POST /api/v1/zones/{zone_id}/lighting-preview": [
+    "Preview one allowlisted synthetic daylight/mood scenario without reading or changing HA, consent or stored state. `zone_inputs` separates configured/currently usable lights, indoor illuminance and binary brightness; `daylight_basis` states that scenario lux is synthetic and no configured signal is thereby confirmed as an outdoor daylight reference. The legacy aggregate `configured_reference_count` is only a configured-signal count, not provenance evidence."
+  ],
+  "POST /api/v1/zones/{zone_id}/native-lab-automation/preview": [
+    "Synthetic loopback only (not registered by default): preview one fixed disabled automation."
+  ],
+  "POST /api/v1/zones/{zone_id}/native-lab-automation/{plan_id}/{decision}": [
+    "Synthetic loopback only: exact digest and current server-side write-session binding required; proof rotation, revocation or session change require a fresh preview and confirmation. No activation, execution, existing-object modification or rollback."
+  ],
+  "POST /api/v1/zones/{zone_id}/ontology": [
+    "Preview custom display name and exact role labels; ID migration remains blocked."
+  ],
+  "POST /api/v1/zones/{zone_id}/ontology/{plan_id}/apply": [
+    "Lab/development only: apply exact metadata plan; no physical area or entity-ID mutation. Stock Alpha.93 blocks HA metadata writes."
+  ],
+  "POST /api/v1/zones/{zone_id}/ontology/{plan_id}/restore-preview": [
+    "Prepare a guarded metadata rollback only if the current after-image still matches."
+  ],
+  "POST /api/v1/zones/{zone_id}/organization/plans/{plan_id}/{operation}": [
+    "Run `restore-preview`. Confirmed HA `apply` is unavailable in stock Alpha.93."
+  ],
+  "POST /api/v1/zones/{zone_id}/organization/run-evidence": [
+    "Read one explicitly chosen synthetic presence-rule frame through the Styx resolver; does not modify or attest the current automation configuration. Same-origin JSON and `X-PilotSuite-Chat: 1` required."
+  ],
+  "POST /api/v1/zones/{zone_id}/organization/{operation}": [
+    "Run one allowed operation: `analyze`, `names` or `repair-preview`. Analysis is read-only; the preview operations create review plans but do not apply them."
+  ],
+  "POST /api/v1/zones/{zone_id}/presence-adoption/review": [
+    "Explicit read-only structural review. Saved organization bindings select existing-control mode; otherwise the legacy review remains compatible. No execution."
+  ],
+  "POST /api/v1/zones/{zone_id}/presence-runtime/replay": [
+    "Replay one allowlisted synthetic presence scenario without reading or changing HA, consent or stored runtime state."
+  ],
+  "POST /api/v1/zones/{zone_id}/presence-shadow": [
+    "Explicit revision-bound start/stop. Persists only settings/latest checkpoint, never learning consent, history or HA actions."
+  ],
+  "POST /api/v1/zones/{zone_id}/presence/package": [
+    "Prepare an explicitly reviewable owned output package or one missing Boolean/timer; no HA write."
+  ],
+  "POST /api/v1/zones/{zone_id}/presence/package/{plan_id}/apply": [
+    "Lab/development only: confirm exact helper-creation plan with durable receipts and no blind replay. Stock Alpha.93 blocks HA provisioning."
+  ],
+  "POST /api/v1/zones/{zone_id}/product-runs/resolve": [
+    "Read-only exact run resolution shared by Inspector and Styx. Stock Alpha.93 does not supply an authoritative bound run source."
+  ],
+  "POST /api/v1/zones/{zone_id}/structure/preview": [
+    "Preview the saved desired labels against the current registry. Durable `structure_labels` plan; apply and restore use the existing ontology endpoints."
+  ],
+  "PUT /api/v1/chat/connections": [
+    "Product admin Ingress, `X-PilotSuite-Chat: 1`: bounded JSON `{key,models}` to store/replace Ollama Cloud only; never returns the key or contacts Ollama."
+  ],
+  "PUT /api/v1/chat/settings": [
+    "Same-origin Ingress with `X-PilotSuite-Chat: 1`: validate every non-null selection against the current admitted catalog, including otherwise unchanged choices; an unadmitted ID returns `409` without changing preferences. No inference. See [settings and fallback](STYX_CHAT_SETTINGS.md)."
+  ],
+  "PUT /api/v1/zones/{zone_id}/audio": [
+    "Confirm the same previewed operation plus `confirmation`. Recheck the actual registry binding and atomically save or restore the local draft; conflicts return 409. No Home Assistant or media writes."
+  ],
+  "PUT /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes": [
+    "Re-inspect the referenced automation, then save the note only if revisions still match."
+  ],
+  "PUT /api/v1/zones/{zone_id}/lighting": [
+    "Save revision-bound light comparison settings in the existing ContextStore. Requires configured primary zone presence and stable relevant targets/sources. Compare or pause only; no actuator calls. Current proposals are part of the existing presence GET."
+  ],
+  "PUT /api/v1/zones/{zone_id}/observation-draft": [
+    "Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409."
+  ],
+  "PUT /api/v1/zones/{zone_id}/presence": [
+    "Revision-bound behavior save; publish requires an owned verified output package."
+  ]
+}

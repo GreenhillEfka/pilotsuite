@@ -70,7 +70,9 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
     const overview = async () => {
       await openMenuIfCollapsed();
       if (ingress) {
-        await page.getByRole('link',{name:'Einstellungen',exact:true}).click();
+        const settingsBranch=page.locator('.ps-sidebar-settings');
+        if(!await settingsBranch.evaluate(details=>details.open))await settingsBranch.locator('summary').press('Enter');
+        await settingsBranch.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
         await page.getByRole('link',{name:'Gespeicherte PilotSuite-Profile',exact:true}).click();
       } else {
         await page.getByRole('link',{name:'Habituszonen',exact:true}).click();

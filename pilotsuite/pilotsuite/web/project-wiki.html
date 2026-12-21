@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PilotSuite · Dokumentation</title><link rel="stylesheet" href="assets/styles.css"></head>
+<body>
+<main id="inhalt"><header class="panel"><p><a href="./">Zurück zu PilotSuite</a></p><h1>PilotSuite · Dokumentation</h1>
+<p>App-Version: <strong data-wiki-runtime>%%RUNTIME_VERSION%%</strong><br>
+Dokumentationsstand: <strong data-wiki-edition>Grundedition 1 · für %%DOC_TARGET%%</strong></p>
+<p data-wiki-version-note>%%EDITION_NOTE%%</p></header>
+<nav class="panel" aria-label="Dokumentation-Inhaltsverzeichnis"><h2>Inhalt</h2><ul>
+<li><a href="#architektur">Architektur und Zuständigkeiten</a></li>
+<li><a href="#zonen">Zonen, Geräte und Labels</a></li>
+<li><a href="#ablaeufe">Abläufe und Zustände</a></li>
+<li><a href="#lieferstand">Soll / Ist: fünf Lieferstränge</a></li>
+<li><a href="#versionen">Versions- und Abnahmeprozess</a></li>
+<li><a href="#schnittstellen">API, Swagger und MCP</a></li>
+</ul></nav>
+<section id="architektur" class="panel"><h2>Architektur und Zuständigkeiten</h2>
+<p>PilotSuite ergänzt Home Assistant. Sie ersetzt nicht dessen Geräteverwaltung, Berechtigungen oder Automationen.</p>
+<figure><figcaption>Datenweg: lesen, abgleichen, anzeigen</figcaption><ol>
+<li>Home Assistant führt Entitätsregister, Bereiche, Geräte, Labels und Nutzerrechte.</li>
+<li>Der PilotSuite-Companion liest im Auftrag der angemeldeten Sitzung den konkreten, aktuell erlaubten Ausschnitt.</li>
+<li>Recorder und Regelspuren ergänzen getrennt historische Beobachtungen und belegte Regelabläufe.</li>
+<li>Die PilotSuite-Oberfläche stellt Zone, Geräte, Zustände und belegte Beziehungen dar. Die Karte selbst sendet keine Gerätebefehle.</li>
+</ol></figure>
+<dl><dt>App und Ingress</dt><dd>Oberfläche, lokale PilotSuite-Daten, Einstellungen, Darstellung und Diagnose.</dd>
+<dt>Companion und native HA-Oberfläche</dt><dd>Originalentitäten, bestehende Regel-/Helferpfade, Sitzungs- und Rechteprüfung, bestätigte Aktionen.</dd>
+<dt>Styx</dt><dd>Getrennter Textdienst. Lokale und externe Anbieter nicht verwechseln; ein konfiguriertes Modell ist keine zusätzliche Geräteberechtigung.</dd>
+<dt>Wartung</dt><dd>Lokale Konfigurations-Speicherpunkte sind kein vollständiges HA-Backup. Vor einer Wiederherstellung Umfang und Folgen prüfen.</dd></dl>
+</section>
+<section id="zonen" class="panel"><h2>Zonen, Geräte und Labels</h2>
+<ul><li><strong>Habituszone:</strong> bestätigter nativer Anker und expliziter Zonen-Tag. Ein Raum, Dock oder ähnlicher Name allein genügt nicht.</li>
+<li><strong>Geräte und Entitäten:</strong> bewusst gemeinsam zugeordnete Entitäten behalten ihre eindeutige Home-Assistant-Identität. Geteilte Mitgliedschaft verleiht keine zusätzlichen Rechte.</li>
+<li><strong>Zoneneditor:</strong> Entität auswählen, native Zuordnung lesen, Vorschau prüfen und ausdrücklich speichern. Andere Tags bleiben erhalten. Allgemeine Labelpflege gehört in das native Home-Assistant-Register.</li>
+<li><strong>3D-Brain:</strong> Übersicht → Zone → Gerät → Entität. Optionale Labels erklären vorhandene Registrierung, bilden aber keine neue Automationsverbindung.</li></ul>
+</section>
+<section id="ablaeufe" class="panel"><h2>Abläufe und Zustände</h2>
+<figure><figcaption>Anwesenheit und Nachlauf</figcaption><ol>
+<li>Ein freigegebener Eingang wird gemeldet. Ein Impuls allein beweist weder einen Aufenthalt noch einen Regellauf.</li>
+<li>Der vorhandene Helfer kann Anwesenheit melden. Fehlende Daten werden nicht als Abwesenheit umgedeutet.</li>
+<li>Home Assistant kann einen Nachlauf melden. Ablauf und fortbestehende Anwesenheit (z. B. ein bestätigter Haltefall) sind getrennt.</li>
+<li>Gerätezustand und Regelspur getrennt lesen. Nur belegte Kanten gelten als ausgeführt.</li>
+</ol></figure>
+<figure><figcaption>Beobachtung bis zur ausdrücklichen Übernahme</figcaption><ol>
+<li>Nur zugeordnete, berechtigte Daten im passenden Zeitraum lesen.</li>
+<li>Wiederholungen, Gegenbeispiele und Lücken vergleichen. Unklare Schaltursachen bleiben unklar.</li>
+<li>Optional einen Entwurf oder eine Simulation öffnen. Das ändert keine Automation und kein Gerät.</li>
+<li>Eine Änderung nur am Original, mit aktueller Zuordnung und ausdrücklicher Freigabe speichern.</li>
+</ol></figure>
+<figure><figcaption>Szenen und Aktionen</figcaption><ol>
+<li>Aktuellen Zustand ausgewählter Geräte lesen, einschließlich „aus“. Nicht unterstützte Zustände sichtbar auslassen.</li>
+<li>Szene und Vorschau getrennt halten: Speichern bewahrt den Sollzustand; erst Start aktiviert ihn.</li>
+<li>Rückgängig nur bei belastbarem Vorzustand und unverändert passendem Gerätestand. Eine Sammelauswahl erst ausdrücklich bestätigen.</li>
+</ol></figure>
+</section>
+<section id="lieferstand" class="panel"><h2>Soll / Ist: fünf Lieferstränge</h2>
+<p>Die Beschreibung eines Zielpfads ist keine Aussage über deine Installation. Integrierte Vorabversion, isolierte Tests und echte Abnahme werden getrennt geführt.</p>
+<dl><dt>1 · Brain und Zonen</dt><dd><strong>Soll:</strong> räumliche Karte, Geräte-/Entitätsbedienung und Originaleditor. <strong>Nachweis:</strong> ausgewählte Zoom-, Fokus- und Statuspfade mit Testdaten geprüft. Die Abnahme aller nativen Pfade ist offen.</dd>
+<dt>2 · Nachlauf-Lernpilot</dt><dd><strong>Soll:</strong> paarweiser Vergleich und begrenzte Beobachtung am vorhandenen Helfer, Autonomie ausdrücklich separat. <strong>Nachweis:</strong> Die Vorschau am Originalregler vergleicht den aktuellen Maximalwert mit bis zu zwei Minuten in beide Richtungen. Der isolierte Core-Test lief bis zum Recorder, mit simulierten Zuständen. Die Vorschau ändert keinen Helfer; Recorder-Indizien allein sind keine Empfehlung.</dd>
+<dt>3 · Habitus und Einstellungen</dt><dd><strong>Soll:</strong> erklärbare lokale Befunde samt Gegenbeispielen; Styx, Updates und Sicherungen getrennt. <strong>Nachweis:</strong> Die freiwillig gestartete Zonenbeobachtung zeigt belegte manuelle Einschaltungen. Die separate Ankunftsdiagnose zählt nur Ankünfte mit eindeutig zugeordneter Lichtaktion; Datenlücken sind keine Nullwerte. Historische Habitus-Gegenbeispiele sind noch nicht angebunden.</dd>
+<dt>4 · Wege und Vorschläge</dt><dd><strong>Soll:</strong> gerichtete beobachtete Wege und explizite native Automationsentwürfe. <strong>Nachweis:</strong> Richtungen und Zonenzuordnung sind im isolierten Home Assistant geprüft. Die Ankunftsdiagnose ist keine Empfehlungsquote. Aus fehlenden Ereignissen wird kein Entwurf abgeleitet; eine echte Abnahme auf dem Zielsystem steht aus.</dd>
+<dt>5 · Aktivität, Szenen und Medien</dt><dd><strong>Soll:</strong> Zonenereignisse, sicheres Undo, dauerhafte native Szenen und kontrollierte Gerätedetails. <strong>Nachweis:</strong> Szenenregistrierung ohne Start und die ausdrücklich freigegebene Geräteaktion für eine Testleuchte sind in Core geprüft. Die bestätigte Sammel-Rücknahme prüft jeden ausgeführten Schritt einzeln und meldet Teilergebnisse. Bereits vorhandene Regeln werden nicht umgebaut. Keine gemeinsame Live-Abnahme.</dd></dl>
+</section>
+<section id="versionen" class="panel"><h2>Versions- und Abnahmeprozess</h2>
+<p><strong>Alpha 123:</strong> Referenz des Wiederanlaufs. Vorhandene Zonen-, Brain- und Regeloberflächen sind Ausgangspunkt, nicht der Nachweis des gesamten neuen Plans.</p>
+<p><strong>Gemeinsamer Kandidat:</strong> Die fünf Stränge bilden den nächsten zusammengeführten Lieferumfang. Eine zugesagte Versionsnummer oder ein Installationsstatus folgt nicht aus diesem Wiki.</p>
+<figure><figcaption>Vom Entwicklungsstand zur überprüften Installation</figcaption><ol>
+<li>Fünf Stränge zusammenführen. Jeweils Datenquelle, Rechte, Benutzerpfad und Rückweg nachweisen.</li>
+<li>Tests und Dokumentationsstand passend zur Revision festhalten. Changelog nach Strang aktualisieren.</li>
+<li>Zusammengehörige App und Companion anhand des Release- und Backup-Ablaufs prüfen.</li>
+<li>Echte Abnahme und verwendete Prüfart separat vermerken; Teiltests nie als Haushaltstest ausgeben.</li>
+</ol></figure>
+<p>Bei jeder veröffentlichten Version werden Zielversion, Änderungsnotizen und Soll/Ist-Aussagen gemeinsam aktualisiert und im gebauten App-Stand geprüft. Die Seite liest keine Haushaltsdaten und keine GitHub-Statusmeldungen.</p>
+</section></main>
+<section class="panel" id="schnittstellen"><h2>API, Swagger und MCP</h2>
+<p><a href="swagger">Swagger UI öffnen</a>: Swagger listet die registrierten REST-Endpunkte; sieben geprüfte Leseoperationen lassen sich einzeln ausprobieren. Das REST-Chat-Interface ist davon getrennt zu betrachten: Chat löst keine Geräteaktion aus. Beim Öffnen wird keine Operation ausgeführt. Zonenschalten bleibt vorerst in der authentifizierten Home-Assistant-Zonenansicht.</p>
+<p>PilotSuite betreibt keinen eigenen MCP-Server. Der bestehende Home-Assistant-MCP-Zugang ist eine getrennte Verbindung mit eigenem Werkzeugumfang. Zum Prüfen zuerst Verbindung und erlaubte Lesewerkzeuge bestätigen; weder die Ingress-Adresse noch den Supervisor-Token als MCP-Zugang verwenden. Ein MCP-Lesetest gewährt keine Steuerrechte.</p>
+</section>
+<footer><p><a href="#inhalt">Zur Inhaltsübersicht</a> · <a href="./">Zu PilotSuite</a></p></footer>
+</body></html>

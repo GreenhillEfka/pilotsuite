@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Von PilotSuite verwaltete Szenen",
+        "description": "Optionale Szenenplattform einrichten. Bestehende YAML-Dateien bleiben unverändert. Es wird kein Gerät geschaltet.",
+        "data": {
+          "confirm": "Szenenplattform einrichten"
+        }
+      }
+    },
+    "error": {
+      "confirmation_required": "Bitte bestätige die Einrichtung ausdrücklich."
+    },
+    "abort": {
+      "managed_scenes_unavailable": "Verwaltete Szenen sind in dieser PilotSuite-Version noch nicht verfügbar. Bestehende Einstellungen bleiben unverändert.",
+      "already_configured": "Die Szenenplattform ist bereits eingerichtet."
+    }
+  }
+}

@@ -31,7 +31,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const inventories=[[running,another,...[2,3].map(inactive),active,second],[]];
     let brain;
     brain=mountNativeBrain(document.querySelector('#mount'),zones,{
-      onSelect:()=>{},onSensorDetail:async(anchor,row,host,options)=>{
+      onSelect:()=>{},onOriginalEntity:entity=>{window.originalEntity=entity;},onSensorDetail:async(anchor,row,host,options)=>{
         if(!options?.quick&&row.entity==='sensor.long_history'){const recorded=document.createElement('p');recorded.textContent='Aufgezeichneter Verlauf';host.append(recorded);return;}
         window.quickLoad=(window.quickLoad||0)+1;
         if(!options?.quick||anchor!==zones[0].anchor||row.entity!=='sensor.fixture_lux')throw Error('wrong preview');
@@ -434,9 +434,10 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await page.evaluate(()=>window.quickLoad),1);
     await quickMarker.press('Escape');
     await page.getByRole('tooltip').waitFor({state:'hidden'});
-    await quickMarker.tap();
+    await quickMarker.press('Enter');
     const pinnedReading=page.getByRole('region',{name:'Verlauf: Helligkeit',exact:true});
     await pinnedReading.getByText('Verlauf der letzten sechs Stunden').waitFor();
+    assert.equal(await page.evaluate(()=>window.originalEntity),undefined,'original-backed marker opens history, not HA more-info');
     assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'zone');
     assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),before);
     await quickMarker.tap();
@@ -461,6 +462,47 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       return r.height>=44&&r.left>=0&&r.right<=window.innerWidth&&getComputedStyle(el.parentElement).display==='grid';
     }),true,'timer rule links fit a narrow viewport and remain touch-sized');
     assert.equal(await region.locator('.brain-timer-end').textContent(),'Endzeit nicht gemeldet');
+    const countdown=region.locator('.brain-timer-countdown');
+    assert.equal(await countdown.isVisible(),false);
+    await page.evaluate(()=>window.testTimer('active',{finishes_at:new Date(Date.now()+2200).toISOString()}));
+    await countdown.waitFor({state:'visible'});
+    assert.match(await countdown.textContent(),/^Noch 0:0[1-3]$/);
+    await countdown.getByText('Endzeit erreicht · Statusmeldung ausstehend').waitFor();
+    assert.equal(await region.count(),1,'the browser timer never pretends that HA changed state');
+    // Simulate a suspended view by moving only the clock read by the UI and
+    // delivering the visibility/state events. No HA server reconnect is implied.
+    await page.evaluate(()=>{
+      const now=Date.now(),read=Date.now;
+      let hidden=true;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+      window.jumpTimerClock=delta=>{Date.now=()=>now+delta;};
+      window.setTimerPageHidden=value=>{
+        hidden=value;
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      window.clearTimerClock=()=>{Date.now=read;delete document.hidden;};
+      window.testTimer('active',{finishes_at:new Date(now+2500).toISOString()});
+      window.testLight('on',{brightness:128});
+      window.setTimerPageHidden(true);
+      window.jumpTimerClock(15000);
+      window.setTimerPageHidden(false);
+    });
+    assert.match(await countdown.textContent(),/^Endzeit erreicht/);
+    const retainedLamp=page.locator('.native-brain-markers [data-brain-key="light.unlinked"]');
+    assert.equal(await retainedLamp.getAttribute('data-light-state'),'on','expiry is not lamp state');
+    await page.evaluate(()=>window.testTimer('active',{finishes_at:new Date(Date.now()+65000).toISOString()}));
+    assert.equal(await countdown.textContent(),'Noch 1:05','fresh extension replaces expired text without a click');
+    await page.evaluate(()=>{
+      window.setTimerPageHidden(true);
+      window.jumpTimerClock(120000);
+      window.testTimer('idle');
+      window.setTimerPageHidden(false);
+      window.clearTimerClock();
+    });
+    assert.equal(await region.count(),0,'a fresh cancellation received while hidden stays cancelled');
+    assert.equal(await retainedLamp.getAttribute('data-light-state'),'on');
+    await page.evaluate(()=>window.testTimer('active'));
+    assert.equal(await countdown.isVisible(),false);
     await page.setViewportSize({width:393,height:852});
     await page.evaluate(()=>window.testTimer('active',{},'second'));
     await region.getByText('Home Assistant meldet diese Timer als aktiv. Welcher Regelschritt sie gestartet hat, ist daraus nicht ersichtlich.',{exact:true}).waitFor();

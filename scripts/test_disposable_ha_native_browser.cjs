@@ -206,7 +206,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await sensorPulse.waitFor({state:'visible'});
     assert.equal(await page.locator('.brain-drawing .brain-verified-live').count(),0,'sensor change cannot prove a rule');
     await sensorPulse.waitFor({state:'detached'});
-    await page.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/}).tap();
+    const tempRow=brainIndex.locator('.native-brain-list li').filter({
+      has:page.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
+    });
+    await tempRow.getByRole('button',{name:'Verlauf',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
     await page.getByText(/19,75 °C · Letzte Meldung:/).waitFor();
     await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
@@ -293,6 +296,17 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('button',{name:'Regelstruktur erneut laden',exact:true}).tap();
     await page.getByRole('list',{name:'Ablauf: Fixture Editable YAML',exact:true}).waitFor();
     await page.getByRole('heading',{name:'Disposable Native Lux',exact:true}).waitFor();
+    const captureSceneState=()=>page.locator('ps-zone-action').first().evaluate(panel=>
+      panel.ha.states['scene.native_scene_fixture']?.last_changed);
+    const beforeCompare=await captureSceneState();
+    assert.ok(beforeCompare,'test scene exists before read-only comparison');
+    const sceneCard=page.locator('section.ps-device-frame').filter({
+      has:page.getByRole('heading',{name:'Native Scene Fixture',exact:true})
+    });
+    await sceneCard.getByText('Aktuell und Szene vergleichen',{exact:true}).tap();
+    await sceneCard.getByText('Nur Vorschau. Die Szene wurde nicht gestartet.',{exact:true}).waitFor();
+    assert.equal(await captureSceneState(),beforeCompare);
+    await sceneCard.getByText('Aktuell und Szene vergleichen',{exact:true}).tap();
     await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).tap();
     await page.getByRole('button',{name:'Jetzt starten',exact:true}).tap();
     await page.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();

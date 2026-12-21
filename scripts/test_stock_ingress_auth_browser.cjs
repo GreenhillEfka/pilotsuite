@@ -43,7 +43,12 @@ function start(script,args,find){
     if(['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(request?.type))
       deviceWrites.push(request.type);
     if(holdConfig&&request?.type==='get_config'){heldConfig++;return;}
-    if(request?.type==='pilotsuite_single_action/workspace'&&request.anchor&&request.include_rule_parameters){
+    const anchoredWorkspace=request?.type==='pilotsuite_single_action/workspace'&&!!request.anchor;
+    // The Brain now reads device scope and rule parameters together; keep its
+    // injected error disjoint from the zone editor's parameter-only request.
+    const brainZoneRead=anchoredWorkspace&&request.include_device_scope===true&&
+      request.include_rule_parameters===true&&!request.include_history_sources;
+    if(anchoredWorkspace&&request.include_rule_parameters&&!request.include_device_scope){
      zoneEditorReads++;
      if(failZoneEditorRead){
       failZoneEditorRead=false;
@@ -64,8 +69,7 @@ function start(script,args,find){
     }
     if(failBrainRead&&request&&(
      failBrainRead==='overview'&&request.type==='pilotsuite_single_action/workspace'&&!request.anchor||
-     failBrainRead==='zone'&&request.type==='pilotsuite_single_action/workspace'&&
-     request.anchor==='binary_sensor.native_presence_0'&&!request.include_history_sources&&!request.include_rule_parameters||
+     failBrainRead==='zone'&&brainZoneRead&&request.anchor==='binary_sensor.native_presence_0'||
      failBrainRead==='topology'&&request.type==='pilotsuite_single_action/brain_topology')){
      failBrainRead=null;failedBrainReads++;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture read failure'}}));
@@ -1515,7 +1519,9 @@ function start(script,args,find){
   await appFrame.getByText('Sensoren und Regeln als Liste',{exact:true}).click();
   const historyCallsBefore=historyCalls;
   failHistory=true;
-  await appFrame.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/}).click();
+  await appFrame.locator('.native-brain-list li').filter({
+    has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
+  }).getByRole('button',{name:'Verlauf',exact:true}).click();
   const currentSensor=appFrame.locator('.brain-sensor-current');
   await currentSensor.getByText('18,75 °C',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
@@ -1981,7 +1987,9 @@ function start(script,args,find){
   await mapCard.getByRole('button',{name:'In native presence 0 zoomen',exact:true}).click();
   await brainPanel.getByRole('heading',{name:'Zonenkarte: native presence 0',exact:true}).waitFor();
   await assertListFallback();
-  const fallbackSensor=brainPanel.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/});
+  const fallbackSensor=brainPanel.locator('.native-brain-list li').filter({
+    has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
+  }).getByRole('button',{name:'Verlauf',exact:true});
   await fallbackSensor.focus();
   assert.equal(await hasFocus(fallbackSensor),true);
   await fallbackSensor.press('Enter');

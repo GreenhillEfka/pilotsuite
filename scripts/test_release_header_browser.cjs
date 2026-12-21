@@ -110,7 +110,16 @@ async function run(browser, width, ingress, fixture, canonical) {
     assert.equal(await workspace.locator('a[href="/pilotsuite-zone"]').count(), 0, 'no departure to the separate HA panel');
     assert.equal(await workspace.getByRole('link', {name:'Belege und Wissen',exact:true}).count(), 0);
     if (canonical) {
-      const controlEntry = workspace.getByRole('link', {name:'Habituszonen',exact:true});
+      if (ingress) {
+        const zoneGroup = workspace.locator('details.ps-sidebar-zones');
+        assert.equal(await zoneGroup.locator('summary').textContent(), 'Habitus-Zonen');
+        await zoneGroup.locator('summary').click();
+        await zoneGroup.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
+        const editorGroup = workspace.locator('details.ps-sidebar-zone-editor');
+        assert.equal(await editorGroup.locator('summary').isVisible(), true);
+        assert.equal(await editorGroup.locator('summary').textContent(), 'Zonen-Editor');
+      }
+      const controlEntry = workspace.getByRole('link', {name:ingress?'Zonenübersicht':'Habituszonen',exact:true});
       const brainEntry = workspace.getByRole('link', {name:'3D-Brain',exact:true});
       assert.equal(await controlEntry.isVisible(), true);
       assert.equal(await brainEntry.isVisible(), true);
@@ -201,7 +210,7 @@ async function run(browser, width, ingress, fixture, canonical) {
         const fixture = JSON.parse(value);
         for (const width of [390, 1280]) for (const ingress of [false, true]) {
           try { await run(browser, width, ingress, fixture, canonical); }
-          catch (error) { results.push(error); console.error(`FAIL canonical=${canonical} ingress=${ingress} width=${width}`, error.message); }
+          catch (error) { results.push(error); console.error(`FAIL canonical=${canonical} ingress=${ingress} width=${width}`, error.stack); }
         }
       } finally {
         clearTimeout(timer);

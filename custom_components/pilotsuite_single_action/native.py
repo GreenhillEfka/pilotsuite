@@ -1,6 +1,8 @@
 """Core-owned direct memberships only. No app RPCs, credentials or grants inferred from labels."""
 from contextlib import asynccontextmanager
 import asyncio
+import re
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from math import isfinite
@@ -9,19 +11,31 @@ from secrets import token_urlsafe
 from time import monotonic
 import probatio as vol
 from homeassistant.core import Context, SupportsResponse
+from homeassistant.const import __version__ as CORE_VERSION
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from inspect import signature
 from homeassistant.components import websocket_api as ws, frontend
 from homeassistant.components.vacuum.const import VacuumEntityFeature
+from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
 from . import Binding, DOMAIN
 from .executor import Executor
 from .dashboard_thresholds import boolean_grid, bounded_grid, reference_kind, requested_value
 from .light_closure import LightNode, verify_light_closure
+from .brain_device_scope import project_devices, project_manual_lighting, project_players
+from .brain_entity_labels import project_entity_labels
+from .zone_label_membership import project_zone_label_membership
+from .zone_membership_review import project_zone_membership_review
+from .native_zone_label_edit import bind_membership, changed_labels, LabelPreviews
+from .brain_motion_routes import Place, recorded_motion_routes
+from .brain_motion_topology import read_confirmed_topology
 from .habitus_views import dashboard_zone_actions, existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
 from .switch_wrapper import wrapper_proof
+from .zone_activity_evidence import recorder_zone_activity
+from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, matching_androidtv_remote, media_command
+from .zone_scene_snapshot import capture_scene, compare_loaded_light_scene
 
 PANEL = 'pilotsuite-zone'
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
@@ -453,10 +467,29 @@ def workspace_listing(hass, registry, user, anchor):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
+    # Label membership is separate from controls and physical location.
+    areas=ar.async_get(hass);devices=dr.async_get(hass);labels=lr.async_get(hass)
+    ownership={};eligible=set()
+    if labels.async_get_label('habitus_zone'):
+        for row in registry.entities.values():
+            if row.domain!='binary_sensor' or 'habitus_zone' not in row.labels:
+                continue
+            device=devices.async_get(row.device_id) if row.device_id else None
+            area_id=row.area_id or getattr(device,'area_id',None)
+            area=areas.async_get_area(area_id) if area_id else None
+            keys={key for key in row.labels & area.labels
+                  if key!='habitus_zone' and labels.async_get_label(key)} if area else set()
+            for key in keys:
+                ownership.setdefault(key,set()).add(row.entity_id)
+            if len(keys)==1 and row.entity_id in anchors and not getattr(device,'disabled_by',None):
+                eligible.add(row.entity_id)
+    direct_membership=project_zone_label_membership(registry.entities.values(),anchor=anchor,
+        tag_owners=ownership,readable_anchors=eligible,can_read=readable)
     lighting=lighting_preferences(hass,registry,anchor,members)
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
             'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
             'sensors':workspace_sensors(hass,registry,user,anchor),
+            'label_membership':direct_membership,
             'lighting_preferences':lighting,
             'thermostats':sorted(thermostats,key=lambda row:(row['name'].casefold(),row['entity'])),
             'vacuums':sorted(vacuums,key=lambda row:(row['name'].casefold(),row['entity'])),
@@ -707,19 +740,279 @@ def ordinary_grant_rows(hass, peer, user, anchors):
     return rows
 
 
-async def register(hass,source,*,sidebar=False):
+async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None):
     peer=NativeBindings(hass)
     source.peer=peer
-    executor=Executor(source,peer.fence)
+    if http_origin is not None:
+        from .http_light_views import register_native_http_light_views
+        register_native_http_light_views(hass,source,peer,origin=http_origin,
+            registry=er.async_get(hass),workspace_listing=workspace_listing,
+            current=current,capable=capable,policy_read=POLICY_READ,policy_control=POLICY_CONTROL)
+    from .native_turnon_undo import NativeTurnOnUndo
+    turn_on_undo=NativeTurnOnUndo()
+    from .manual_light_witnesses import ManualLightWitnesses
+    witness_buffer=ManualLightWitnesses() if manual_light_evidence is True else None
+    executor=Executor(source,peer.fence,turn_on_undo=turn_on_undo,manual_light_witnesses=witness_buffer)
+    if witness_buffer is not None:
+        from .native_manual_observations import register_manual_observations
+        register_manual_observations(hass,source,witness_buffer,registry=er.async_get(hass),
+            workspace_listing=workspace_listing,current=current,
+            policy_read=POLICY_READ,policy_control=POLICY_CONTROL)
     reversals={}
     grant_plans={}
     button_receipts={}
     threshold_receipts={}
     threshold_fence=asyncio.Lock()
     yaml_previews={}
+    from .managed_scene_ws import register_managed_scene_routes
+    managed_scenes=register_managed_scene_routes(hass,source,
+        workspace_listing=workspace_listing,current=current,
+        policy_read=POLICY_READ,policy_control=POLICY_CONTROL)
+
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
+    async def automation_identity(connection,anchor,entity,owner_id):
+        actor=await self_admin(connection)
+        return native_automation_identity(hass,actor,anchor,entity) if actor and actor.id==owner_id else None
+
+    from .managed_scene_automation import SceneAutomationEnrollment,exact_scene_step
+    from .native_automation_identity import native_automation_identity
+    from .managed_scene_device_config import (DEVICE_IDENTIFIER,KIND as SCENE_DEVICE_ACTION_KIND,
+        exact_companion_device)
+    from .managed_scene_entry import INVOCATION_KEY as SCENE_INVOCATION_KEY,RUNTIME_KEY as SCENE_RUNTIME_KEY
+    from homeassistant.helpers.storage import Store
+
+    async def scene_automation_relation(connection,anchor,entity,scene_uid,step):
+        from .automation_yaml import native_edit_view,one_existing,revision
+        view=native_edit_view(hass)
+        authority=await managed_scenes.adapter._authorize(connection,anchor)
+        if not view or not authority:return None
+        owner,principal,_=authority
+        async with view.mutation_lock:
+            identity=await automation_identity(connection,anchor,entity,owner.id)
+            if not identity:return None
+            try:
+                rule=one_existing(await view.read_config(hass),identity[-1])
+                catalog=await managed_scenes.catalog(connection,anchor)
+                matches=[row for row in catalog.get('rows',()) if row['uid']==scene_uid]
+                latest=await managed_scenes.adapter._authorize(connection,anchor)
+                if (not rule or len(matches)!=1 or not latest or latest[1]!=principal
+                    or await automation_identity(connection,anchor,entity,owner.id)!=identity):
+                    return None
+                runtime=hass.data.get(SCENE_RUNTIME_KEY)
+                if runtime is None:return None
+                records=await hass.async_add_executor_job(runtime._load)
+                record=next((x for x in records if x.uid==scene_uid and x.zone==anchor),None)
+                scene=er.async_get(hass).async_get(matches[0]['entity'])
+                if (not record or not scene or not owner.permissions.check_entity(scene.entity_id,POLICY_CONTROL)):
+                    return None
+                if not exact_scene_step(rule,step,scene.entity_id):return None
+                final=await managed_scenes.adapter._authorize(connection,anchor)
+                if (not final or final[1]!=principal or final[2].bindings!=latest[2].bindings
+                    or hass.data.get(SCENE_RUNTIME_KEY) is not runtime
+                    or er.async_get(hass).async_get(scene.entity_id) is not scene
+                    or await automation_identity(connection,anchor,entity,owner.id)!=identity):
+                    return None
+                selected=sorted((binding.registry_id,binding.revision) for binding in final[2].bindings.values()
+                                if binding.registry_id in record.targets)
+                if len(selected)!=len(record.targets):return None
+                basis=(identity,revision(rule),scene.id,scene.entity_id,runtime.entry_id,step,selected,record.targets)
+                return revision(basis)
+            except (TypeError,ValueError,OSError):
+                return None
+
+    scene_relation_storage_key='pilotsuite_managed_scene_automation_links'
+    async def read_persisted_scene_relations():
+        # A writer can return with only its in-memory buffer during shutdown.
+        return await Store(hass,1,scene_relation_storage_key,private=True,read_only=True).async_load()
+
+    scene_relationships=SceneAutomationEnrollment(
+        Store(hass,1,scene_relation_storage_key,private=True,atomic_writes=True),
+        self_admin,scene_automation_relation,read_persisted=read_persisted_scene_relations)
+
+    scene_device_grants_storage_key='pilotsuite_managed_scene_device_grants'
+
+    async def read_persisted_scene_device_grants():
+        return await Store(hass,1,scene_device_grants_storage_key,private=True,read_only=True).async_load()
+
+    scene_device_setup=scene_device_grants=None
+    DEVICE_DISPATCH_KEY=None
+    # The normal Companion and original automation editor support older Core.
+    # Load private trace/automation/device contracts only on their tested Core.
+    if CORE_VERSION=='2026.12.2':
+        from .managed_scene_device_authority import DedicatedSceneAuthority
+        from .managed_scene_device_dispatch import DedicatedSceneDispatcher,RUNTIME_KEY as DEVICE_DISPATCH_KEY
+        dedicated_scene_authority=DedicatedSceneAuthority(hass,source=source,
+            scene_adapter=managed_scenes.adapter)
+
+        async def dedicated_scene_relation(connection,anchor,entity,scene_uid,step):
+            owner=await self_admin(connection)
+            session=getattr(connection,'refresh_token_id',None)
+            if not owner or not session:return None
+            current_action=await dedicated_scene_authority.current(owner.id,anchor,entity,scene_uid,step)
+            latest=await self_admin(connection)
+            if not current_action or not latest or latest.id!=owner.id or connection.refresh_token_id!=session:
+                return None
+            return current_action.draft
+
+        scene_device_grants=SceneAutomationEnrollment(
+            Store(hass,1,scene_device_grants_storage_key,private=True,atomic_writes=True),
+            self_admin,dedicated_scene_relation,read_persisted=read_persisted_scene_device_grants,
+            action_kind=SCENE_DEVICE_ACTION_KIND)
+
+        # No device or grant is created by bootstrap. Scheduled execution uses
+        # only fresh native authority plus the dedicated durable owner grant.
+        hass.data[DEVICE_DISPATCH_KEY]=DedicatedSceneDispatcher(
+            hass,grant_lock=scene_device_grants.lock,read_persisted=read_persisted_scene_device_grants,
+            resolve_current=dedicated_scene_authority.resolve_current,validator=hass.data[SCENE_INVOCATION_KEY])
+
+        from .managed_scene_device_setup import ManagedSceneDeviceSetup
+        scene_device_setup=ManagedSceneDeviceSetup(hass,self_admin,scene_device_grants.lock)
+
+    @ws.websocket_command({'type':DOMAIN+'/managed_scene_device_setup',
+        vol.Required('operation'):vol.In(('status','preview','confirm')),
+        vol.Optional('proof'):str,vol.Optional('confirmed'):bool})
+    @ws.require_admin
+    @ws.async_response
+    async def managed_scene_device_setup(_hass,connection,msg):
+        reply=await scene_device_setup.command(connection,msg) if scene_device_setup else {'status':'unavailable'}
+        connection.send_result(msg['id'],reply)
+
+    @ws.websocket_command({'type':DOMAIN+'/managed_scene_device_grant',
+        vol.Required('operation'):vol.In(('preview','confirm','status','revoke')),
+        vol.Required('anchor'):str,vol.Required('automation'):str,vol.Required('scene_uid'):str,
+        vol.Required('step'):int,vol.Optional('proof'):str,vol.Optional('confirmed'):bool})
+    @ws.require_admin
+    @ws.async_response
+    async def managed_scene_device_grant(_hass,connection,msg):
+        reply=await scene_device_grants.command(connection,msg) if scene_device_grants else {'status':'unavailable'}
+        connection.send_result(msg['id'],reply)
+
+    @ws.websocket_command({'type':DOMAIN+'/managed_scene_automation_link',
+        vol.Required('operation'):vol.In(('preview','confirm','status','revoke')),
+        vol.Required('anchor'):str,vol.Required('automation'):str,vol.Required('scene_uid'):str,
+        vol.Required('step'):int,vol.Optional('proof'):str,vol.Optional('confirmed'):bool})
+    @ws.require_admin
+    @ws.async_response
+    async def managed_scene_automation_link(_hass,connection,msg):
+        connection.send_result(msg['id'],await scene_relationships.command(connection,msg))
+
+    label_previews=LabelPreviews()
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_label_membership',
+        vol.Required('anchor'):str,vol.Required('entity'):str,
+        vol.Required('action'):vol.In(('inspect','preview','save')),
+        vol.Optional('present'):bool,vol.Optional('revision'):str,vol.Optional('preview'):str})
+    @ws.require_admin
+    @ws.async_response
+    async def zone_label_membership(_hass,connection,msg):
+        user=await self_admin(connection)
+        if not user:
+            connection.send_error(msg['id'],'unavailable','Label editor unavailable');return
+        registry=er.async_get(hass)
+        areas,devices,labels=ar.async_get(hass),dr.async_get(hass),lr.async_get(hass)
+        def area_for(row):
+            dev=devices.async_get(row.device_id) if row.device_id else None
+            if getattr(dev,'disabled_by',None):return None
+            area_id=row.area_id or getattr(dev,'area_id',None)
+            return areas.async_get_area(area_id) if area_id else None
+        def visible(anchor):
+            overview=workspace_listing(hass,registry,user,None)
+            return any(row['anchor']==anchor for row in (overview or {}).get('zones',()))
+        def binding():
+            return bind_membership(msg['anchor'],msg['entity'],lookup=registry.async_get,
+                entries=registry.entities.values,area_for=area_for,label_exists=labels.async_get_label,
+                can_read=lambda entity:user.permissions.check_entity(entity,POLICY_READ),
+                zone_visible=visible)
+        scope=binding()
+        if not scope:
+            connection.send_error(msg['id'],'unavailable','Label scope unavailable');return
+        result=scope.summary()
+        if msg['action']=='inspect':
+            connection.send_result(msg['id'],result);return
+        desired=msg.get('present')
+        if type(desired) is not bool or msg.get('revision')!=scope.revision or result['present']==desired:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        if msg['action']=='preview':
+            proof=label_previews.issue(connection,connection.refresh_token_id,user.id,scope,desired)
+            if not proof:
+                connection.send_error(msg['id'],'unavailable','Preview limit');return
+            connection.send_result(msg['id'],{**result,'desired':desired,'preview':proof});return
+        if not label_previews.consume(msg.get('preview'),connection,connection.refresh_token_id,user.id,scope,desired):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        # Core registry changes run synchronously on the same event loop.
+        # No await between fresh binding and replacing only this label set.
+        expected=changed_labels(scope,desired)
+        try:
+            registry.async_update_entity(scope.entity,labels=expected)
+            updated=binding()
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','Check native registry; no automatic retry');return
+        if not updated or updated.labels!=expected:
+            connection.send_error(msg['id'],'unconfirmed','Check native registry; no automatic retry');return
+        connection.send_result(msg['id'],updated.summary())
+
+    def exact_afterrun(user,anchor,rule,helper,path):
+        from .afterrun_native_scope import resolve_native_afterrun
+        return resolve_native_afterrun(user,anchor,rule,helper,path,
+            entity_read=lambda actor,entity:actor.permissions.check_entity(entity,POLICY_READ),
+            current=lambda scope,entity:current(hass,scope,entity),
+            lookup=er.async_get(hass).async_get,state_for=hass.states.get,
+            linked_rule=lambda actor,bound:linked_rule(hass,actor,bound),
+            minutes_source=lambda tag,scope,entity:minutes_source(hass,tag,scope,entity),
+            limits=limits,whole=whole)
+
+    from .native_afterrun_cap import register_afterrun_cap_comparison
+    if CORE_VERSION!='2026.12.2':afterrun_cap_source=None
+    register_afterrun_cap_comparison(hass,principal=self_admin,
+        capability_source=afterrun_cap_source,policy_read=POLICY_READ)
+
+    from .native_afterrun_guard_review import register_afterrun_guard_review
+    register_afterrun_guard_review(hass,principal=self_admin,resolve_current=exact_afterrun)
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/afterrun_review',vol.Required('anchor'):str,
+        vol.Required('rule'):str,vol.Required('helper'):str,vol.Required('path'):str,
+        vol.Required('candidate'):int})
+    @ws.async_response
+    async def afterrun_review(_hass,connection,msg):
+        from .afterrun_review import bind_afterrun_session, read_afterrun_review
+        async def unobserved(_proof):
+            return None  # No independently attested native episodes yet.
+        resolve=await bind_afterrun_session(connection,principal=self_admin,resolve_current=exact_afterrun)
+        request={k:msg[k] for k in ('anchor','rule','helper','path','candidate')}
+        reply=await read_afterrun_review(request,resolve=resolve,read_cases=unobserved) if resolve else None
+        if reply is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        connection.send_result(msg['id'],reply)
+
+    from .afterrun_trial_store import TrialStore, afterrun_trial_request
+
+    def afterrun_now():
+        return datetime.now(timezone.utc)
+
+    afterrun_trials=TrialStore(Store(hass,1,DOMAIN+'.afterrun_trials'),afterrun_now)
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/afterrun_trial',vol.Required('anchor'):str,
+        vol.Required('rule'):str,vol.Required('helper'):str,vol.Required('path'):str,
+        vol.Required('operation'):vol.In(('open','start')),vol.Optional('candidate'):int,vol.Optional('days'):int})
+    @ws.async_response
+    async def afterrun_trial(_hass,connection,msg):
+        from .afterrun_review import bind_afterrun_session
+        owner=await self_admin(connection)
+        if owner is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        resolve=await bind_afterrun_session(connection,principal=self_admin,resolve_current=exact_afterrun)
+        if resolve is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        request={k:v for k,v in msg.items() if k not in ('id','type')}
+        reply=await afterrun_trial_request(request,actor=owner.id,resolve=resolve,trials=afterrun_trials,now=afterrun_now)
+        if reply is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        connection.send_result(msg['id'],reply)
+
     schema={vol.Required('anchor'):str,vol.Required('entity'):str}
     async def load(connection,msg):
         user=await source._principal(connection)
@@ -729,7 +1022,218 @@ async def register(hass,source,*,sidebar=False):
         binding,state=result
         return user,binding,state
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool})
+    async def route_assignments(user):
+        registry=er.async_get(hass)
+        overview=workspace_listing(hass,registry,user,None)
+        if overview is None:return None
+        zones=overview.get('zones',[])
+        if len(zones)>24:return None
+        assignments={}
+        duplicates=set()
+        for row in zones:
+            anchor=row['anchor']
+            inputs=workspace_sensors(hass,registry,user,anchor,exclusive=True)
+            if inputs.get('truncated'):return None
+            eligible=set()
+            for item in inputs['items']:
+                entity=item['entity']
+                entry=registry.async_get(entity)
+                state=hass.states.get(entity)
+                if (entry and entry.domain=='binary_sensor' and
+                        ((state.attributes.get('device_class') if state else None)
+                         or entry.device_class or entry.original_device_class) in ('motion','occupancy','presence')):
+                    eligible.add(entity)
+            if not eligible:continue
+            rooms,_,_,_=await existing_subrooms(hass,registry,anchor,{'sensors':inputs},user)
+            for entity in eligible:
+                if entity in assignments:
+                    duplicates.add(entity);continue
+                names={room['name'] for room in rooms if entity in room['entities']}
+                assignments[entity]=Place(anchor,next(iter(names)) if len(names)==1 else '')
+        return {k:v for k,v in assignments.items() if k not in duplicates} if len(assignments)<=48 else None
+
+    @ws.websocket_command({'type':DOMAIN+'/brain_motion_routes'})
+    @ws.async_response
+    async def brain_motion_routes(_hass,connection,msg):
+        from homeassistant.components.recorder import get_instance, history
+
+        user=await source._principal(connection)
+        if not user or not source._active():
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        assignments=await route_assignments(user)
+        if assignments is None:
+            connection.send_error(msg['id'],'unavailable','Motion scope is not confirmed or exceeds the limit');return
+        end=datetime.now(timezone.utc)
+        start=end-timedelta(hours=6)
+        try:
+            if assignments:
+                rows=await get_instance(hass).async_add_executor_job(
+                    history.get_significant_states,hass,start,end,sorted(assignments),
+                    None,True,False,False,False,False)
+            else:rows={}
+            topology=await hass.async_add_executor_job(
+                read_confirmed_topology,hass.config.config_dir,set(assignments.values()))
+            report=await hass.async_add_executor_job(
+                recorded_motion_routes,rows,assignments,start.timestamp(),end.timestamp(),topology)
+        except (ValueError, KeyError, RuntimeError):
+            connection.send_error(msg['id'],'unavailable','Recorder history unavailable');return
+        latest=await source._principal(connection)
+        if (not latest or latest.id!=user.id or not source._active() or
+                await route_assignments(latest)!=assignments):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        verified_topology=await hass.async_add_executor_job(
+            read_confirmed_topology,hass.config.config_dir,set(assignments.values()))
+        latest=await source._principal(connection)
+        if (topology!=verified_topology or not latest or latest.id!=user.id or not source._active()
+                or await route_assignments(latest)!=assignments):
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        connection.send_result(msg['id'],report)
+
+    def zone_activity_scope(user,anchor):
+        registry=er.async_get(hass)
+        listing=workspace_listing(hass,registry,user,anchor)
+        if not listing or listing['sensors'].get('truncated'):return None
+        entities={anchor,*[row['entity'] for row in listing['members']],
+                  *[row['entity'] for row in listing['sensors']['items']]}
+        if len(entities)>128:return None
+        return {key for key in entities if user.permissions.check_entity(key,POLICY_READ)}
+
+    async def read_zone_activity(anchor,scope):
+        from homeassistant.components.recorder import get_instance, history
+        end=datetime.now(timezone.utc)
+        start=end-timedelta(hours=2)
+        rows=await get_instance(hass).async_add_executor_job(
+            history.get_significant_states,hass,start,end,sorted(scope),None,True,False,False,False,False)
+        return await hass.async_add_executor_job(recorder_zone_activity,anchor,rows,scope,start,end)
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_activity',vol.Required('anchor'):str})
+    @ws.async_response
+    async def zone_activity(_hass,connection,msg):
+        user=await source._principal(connection)
+        anchor=msg['anchor']
+        scope=zone_activity_scope(user,anchor) if user and source._active() else None
+        if not scope:
+            connection.send_error(msg['id'],'unavailable','Zone activity scope unavailable');return
+        try:
+            report=await read_zone_activity(anchor,scope)
+        except (ValueError,TypeError,KeyError,RuntimeError,AttributeError):
+            connection.send_error(msg['id'],'unavailable','Recorder history unavailable');return
+        latest=await source._principal(connection)
+        if not latest or latest.id!=user.id or not source._active() or zone_activity_scope(latest,anchor)!=scope:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        if undo_range_preview is True:
+            report['undo_range_preview']=True
+        connection.send_result(msg['id'],report)
+
+    if undo_range_preview is True:
+        from .native_undo_range_routes import register_native_undo_range
+        register_native_undo_range(hass,source,executor,turn_on_undo,
+            scope_for=zone_activity_scope,read_history=read_zone_activity,resolve=current,capable=capable,
+            preview_enabled=True,execute_enabled=undo_range_execute)
+
+    media_features={'play':MediaPlayerEntityFeature.PLAY,'pause':MediaPlayerEntityFeature.PAUSE,
+                    'volume':MediaPlayerEntityFeature.VOLUME_SET}
+
+    def media_scope(user,anchor):
+        registry=er.async_get(hass)
+        if not user or not source._active() or not workspace_listing(hass,registry,user,anchor):
+            return []
+        return project_players(anchor,list(registry.entities.values()),ar.async_get(hass).async_get_area,
+            dr.async_get(hass).async_get,lr.async_get(hass).async_get_label,
+            lambda entity:user.permissions.check_entity(entity,POLICY_READ))
+
+    def media_remote(user,entity):
+        if not hass.services.has_service('remote','send_command'):return None
+        registry=er.async_get(hass)
+        def available(key):
+            row=hass.states.get(key)
+            return bool(row and row.state not in ('unknown','unavailable') and
+                        not row.attributes.get('assumed_state') and not row.attributes.get('restored'))
+        return matching_androidtv_remote(registry.async_get(entity),registry.entities.values(),
+            lambda key:all(user.permissions.check_entity(key,p) for p in (POLICY_READ,POLICY_CONTROL)),available)
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_media_command',**schema,
+                           vol.Required('kind'):vol.In((*COMMANDS,'remote')),vol.Required('revision'):str,
+                           vol.Optional('key'):vol.In(tuple(ANDROIDTV_KEYS)),
+                           vol.Optional('value'):vol.Any(float,int)})
+    @ws.async_response
+    async def zone_media_command(_hass,connection,msg):
+        user=await source._principal(connection)
+        entity=msg['entity']
+        if (not user or not entity.startswith('media_player.') or
+                entity not in media_scope(user,msg['anchor']) or
+                not user.permissions.check_entity(entity,POLICY_CONTROL)):
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        if msg['kind']=='remote':
+            target=media_remote(user,entity)
+            row=hass.states.get(entity)
+            try:
+                fresh=bool(row and row.state not in ('unknown','unavailable') and
+                           not row.attributes.get('restored') and not row.attributes.get('assumed_state') and
+                           len(msg['revision'])<=50 and datetime.fromisoformat(msg['revision'])==row.last_updated)
+            except ValueError:
+                fresh=False
+            key=ANDROIDTV_KEYS.get(msg.get('key'))
+            if not target or not fresh or not key or 'value' in msg:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            domain='remote';service='send_command';args={'entity_id':target,'command':[key]}
+        else:
+            plan=media_command(msg['kind'],msg.get('value'),hass.states.get(entity),msg['revision'],media_features)
+            if 'key' in msg or not plan or not hass.services.has_service('media_player',plan[0]):
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            domain='media_player';service,values=plan;args={'entity_id':entity,**values}
+        try:
+            await hass.services.async_call(domain,service,args,
+                                           blocking=True,context=Context(user_id=user.id))
+        except Exception:
+            connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
+        connection.send_result(msg['id'],{'submitted':True})
+
+    def camera_scope(user,anchor,entity):
+        registry=er.async_get(hass)
+        if not user or not source._active() or not entity.startswith('camera.') or not workspace_listing(hass,registry,user,anchor):return None
+        candidates=project_players(anchor,list(registry.entities.values()),ar.async_get(hass).async_get_area,
+            dr.async_get(hass).async_get,lr.async_get(hass).async_get_label,
+            lambda key:user.permissions.check_entity(key,POLICY_READ),domain='camera')
+        row=hass.states.get(entity)
+        if (entity not in candidates or not row or row.state in ('unknown','unavailable') or
+                row.attributes.get('assumed_state') or row.attributes.get('restored')):return None
+        return registry.async_get(entity).id,row
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_camera_access',**schema})
+    @ws.async_response
+    async def zone_camera_access(_hass,connection,msg):
+        from homeassistant.components.camera import CameraEntityFeature
+        user=await source._principal(connection)
+        found=camera_scope(user,msg['anchor'],msg['entity'])
+        if not found:connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        row=found[1]
+        mask=row.attributes.get('supported_features')
+        connection.send_result(msg['id'],{'anchor':msg['anchor'],'entity':msg['entity'],'authorized':True,
+            'revision':row.last_updated.isoformat(),'canStream':type(mask) is int and bool(mask&CameraEntityFeature.STREAM)})
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_camera_stream',**schema,vol.Required('revision'):str})
+    @ws.async_response
+    async def zone_camera_stream(_hass,connection,msg):
+        from homeassistant.components.camera import CameraEntityFeature, async_request_stream
+        user=await source._principal(connection)
+        anchor,entity,revision=msg['anchor'],msg['entity'],msg['revision']
+        found=camera_scope(user,anchor,entity)
+        if not found or found[1].last_updated.isoformat()!=revision:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        row=found[1];mask=row.attributes.get('supported_features')
+        if type(mask) is not int or not mask&CameraEntityFeature.STREAM:
+            connection.send_error(msg['id'],'unavailable','Streaming unavailable');return
+        try:path=await async_request_stream(hass,entity,'hls')
+        except Exception:
+            connection.send_error(msg['id'],'unavailable','Streaming unavailable');return
+        latest=await source._principal(connection)
+        current=camera_scope(latest,anchor,entity) if latest and latest.id==user.id else None
+        if not current or current[0]!=found[0]:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
+
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -737,6 +1241,7 @@ async def register(hass,source,*,sidebar=False):
         user=await source._principal(connection)
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        latest=user  # The straight overview has no later await/re-authentication.
         registry=er.async_get(hass)
         anchor=msg.get('anchor')
         listing=workspace_listing(hass,registry,user,anchor)
@@ -749,6 +1254,31 @@ async def register(hass,source,*,sidebar=False):
             if (not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active()
                     or workspace_listing(hass,registry,latest,anchor)!=listing):
                 connection.send_error(msg['id'],'changed','Refresh required');return
+            if msg.get('include_zone_membership_review') and latest.is_admin:
+                areas,devices,labels=ar.async_get(hass),dr.async_get(hass),lr.async_get(hass)
+                def area_for(row):
+                    device=devices.async_get(row.device_id) if row.device_id else None
+                    if getattr(device,'disabled_by',None):return None
+                    area_id=row.area_id or getattr(device,'area_id',None)
+                    return areas.async_get_area(area_id) if area_id else None
+                def tags_for(row):
+                    area=area_for(row)
+                    return {key for key in row.labels & area.labels
+                            if key!='habitus_zone' and labels.async_get_label(key)} if area else set()
+                owner=registry.async_get(anchor)
+                exact=tags_for(owner) if owner and labels.async_get_label('habitus_zone') else set()
+                ownership={}
+                for row in registry.entities.values():
+                    if row.domain=='binary_sensor' and 'habitus_zone' in row.labels:
+                        for key in tags_for(row):ownership.setdefault(key,set()).add(row.entity_id)
+                tag=next(iter(exact)) if len(exact)==1 else None
+                if tag and ownership.get(tag)=={anchor}:
+                    listing['zone_membership_review']=project_zone_membership_review(registry.entities.values(),
+                        anchor=anchor,area_id=area_for(owner).id,tag=tag,all_zone_tags=set(ownership),
+                        device_lookup=devices.async_get,
+                        can_read=lambda entity:latest.permissions.check_entity(entity,POLICY_READ),
+                        name_for=lambda row:row.name or row.original_name or row.entity_id,
+                        label_lookup=labels.async_get_label)
             listing['subrooms']=rooms
             native_entries={row['entity'] for row in listing['scenes']}
             listing['scenes'].extend(row for row in scenes if row['entity'] not in native_entries)
@@ -757,6 +1287,38 @@ async def register(hass,source,*,sidebar=False):
                 listing['readings_origin']='existing_zone_summary'
             if msg.get('include_history_sources'):
                 listing['history_sources']=workspace_sensors(hass,registry,latest,anchor,exclusive=True)['items']
+            if msg.get('include_device_scope'):
+                surface=[item for key in ('members','vacuums','thermostats','scenes') for item in listing[key]]
+                surface.extend(listing['sensors']['items'])
+                entity_ids={item['entity'] for item in surface
+                            if latest.permissions.check_entity(item['entity'],POLICY_READ)}
+                device_lookup=dr.async_get(hass).async_get
+                can_read=lambda entity: latest.permissions.check_entity(entity,POLICY_READ)
+                players=project_players(anchor,list(registry.entities.values()),ar.async_get(hass).async_get_area,
+                                        device_lookup,lr.async_get(hass).async_get_label,can_read)
+                cameras=project_players(anchor,list(registry.entities.values()),ar.async_get(hass).async_get_area,
+                                         device_lookup,lr.async_get(hass).async_get_label,can_read,domain='camera')
+                listing['device_scope']=project_devices(entity_ids|set(players)|set(cameras),registry.async_get,device_lookup)
+                listing['device_scope']['cameras']=cameras
+                listing['device_scope']['players']=players
+                listing['device_scope']['entity_labels']=project_entity_labels(
+                    entity_ids|set(players)|set(cameras)|{anchor},
+                    get_entity=registry.async_get,get_label=lr.async_get(hass).async_get_label,can_read=can_read)
+                caps={}
+                for entity in players:
+                    sample=hass.states.get(entity)
+                    if sample and sample.state not in ('unknown','unavailable') and latest.permissions.check_entity(entity,POLICY_CONTROL):
+                        caps[entity]={kind:True for kind,service in COMMANDS.items()
+                                      if allowed_media(sample.attributes,kind,media_features)
+                                      and hass.services.has_service('media_player',service)}
+                        remote=media_remote(latest,entity)
+                        if remote:caps[entity]['remote']={'authorized':True,'anchor':anchor,
+                            'player':entity,'entity':remote,'keys':list(ANDROIDTV_KEYS)}
+                listing['device_scope']['media_capabilities']=caps
+                manual=project_manual_lighting(anchor,registry.entities.values(),ar.async_get(hass).async_get_area,
+                    lr.async_get(hass).async_get_label,can_read,{item['entity'] for item in listing['members']})
+                if manual:listing['device_scope']['manual_lighting']=manual
+
             if msg.get('include_rule_parameters'):
                 rows=[]
                 for helper in listing['members']:
@@ -771,7 +1333,12 @@ async def register(hass,source,*,sidebar=False):
                         continue
                     rule=hass.states.get(owner)
                     if not rule or rule.state!='on':continue
-                    rows.append({'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name})
+                    item={'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name}
+                    if limits(state) and not lux_limits(state) and not percent_limits(state):
+                        # linked_rule has proved the exact native minutes template and inputs.
+                        item.update(kind='afterrun_minutes',minutes=int(float(state.state)),
+                                    step_paths=['action/0/choose/0/sequence/0','action/1/then/0'])
+                    rows.append(item)
                 listing['rule_parameters']=rows
                 known={item['entity'] for item in rows}
                 dashboard=[]
@@ -849,6 +1416,28 @@ async def register(hass,source,*,sidebar=False):
                         if any(readable_member(entity) for entity in room['references'])]
             if len(listing['zones'])<=32:
                 workspace_search_cards(hass,registry,latest,listing['zones'])
+        if managed_scenes.writable(latest):
+            if anchor:
+                listing['managed_scene_catalog']=True
+                runtime=hass.data.get(SCENE_RUNTIME_KEY)
+                if runtime is not None and latest.is_admin and DEVICE_DISPATCH_KEY and hass.data.get(DEVICE_DISPATCH_KEY) is not None:
+                    device=dr.async_get(hass).async_get_device_by_identifier(DEVICE_IDENTIFIER,runtime.entry_id)
+                    if exact_companion_device(device,runtime.entry_id):
+                        listing['managed_scene_device_grants']=True
+                        listing['managed_scene_device_id']=device.id
+            elif latest.is_admin and scene_device_setup is not None:
+                listing['managed_scene_device_setup']=True
+        if anchor and latest.is_admin and msg.get('include_habitus_availability'):
+            # No complete arrival/absence cohort is produced by the native runtime.
+            # Motion history and optional positive manual-light witnesses cannot attest it.
+            listing['habitus_availability']={
+                'schema':'pilotsuite/habitus-availability/1','anchor':anchor,'actor':latest.id,
+                'status':'coverage_unavailable',
+            }
+        if anchor and afterrun_cap_source is not None and latest.is_admin:
+            listing['afterrun_cap_locations']=True
+        if anchor and witness_buffer is not None and latest.is_admin:
+            listing['manual_light_observation']=True
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -1240,6 +1829,57 @@ async def register(hass,source,*,sidebar=False):
             connection.send_error(msg['id'],'unconfirmed','No automatic retry');return
         connection.send_result(msg['id'],{'status':'submitted'})
 
+    @ws.websocket_command({'type':DOMAIN+'/scene_capture_preview',vol.Required('anchor'):str})
+    @ws.async_response
+    async def scene_capture_preview(_hass,connection,msg):
+        user=await source._principal(connection)
+        anchor=msg['anchor']
+        if not user or not source._active():
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        listing=workspace_listing(hass,er.async_get(hass),user,anchor)
+        if listing is None:
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        names={row['entity']:row['name'] for row in listing['members'] if row['entity'].startswith('light.')
+               and all(user.permissions.check_entity(row['entity'],p) for p in (POLICY_READ,POLICY_CONTROL))}
+        states={}
+        for entity in names:
+            found=current(hass,anchor,entity)
+            row=found[1] if found else None
+            if row:
+                states[entity]={'entity_id':entity,'state':row.state,'attributes':dict(row.attributes)}
+        captured=capture_scene(states,set(names),{'light'})
+        writable=bool(managed_scenes and managed_scenes.writable(user) and captured.entities)
+        result={'anchor':anchor,'rows':[
+            {'entity':key,'name':names[key],'state':value} for key,value in captured.entities.items()
+        ],'excluded':len(captured.skipped),'writable':writable}
+        if writable:
+            result['managed_save']={'schema':'pilotsuite/managed-scene-save/1',
+                'authorized':True,'anchor':anchor,'actor':user.id}
+        connection.send_result(msg['id'],result)
+
+    @ws.websocket_command({'type':DOMAIN+'/scene_difference',**schema,vol.Required('revision'):str})
+    @ws.async_response
+    async def scene_difference(_hass,connection,msg):
+        from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
+
+        user=await source._principal(connection)
+        entity=msg['entity']
+        found=native_scene(hass,msg['anchor'],entity,user) if user and source._active() else None
+        if not found or found[0].revision!=msg['revision']:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        platform=hass.data.get(DATA_PLATFORM)
+        obj=platform.entities.get(entity) if platform else None
+        if not isinstance(obj,HomeAssistantScene):
+            connection.send_error(msg['id'],'unavailable','Loaded native scene not available');return
+        live={key:hass.states.get(key) for key in found[2]}
+        changes=compare_loaded_light_scene(obj.scene_config.states,live,found[2])
+        if changes is None:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        connection.send_result(msg['id'],{'entity':entity,'revision':found[0].revision,'rows':[
+            {'entity':row.entity,'name':live[row.entity].name if live[row.entity] else row.entity,
+             'status':row.status,'current':row.current,'target':row.target} for row in changes
+        ]})
+
     @ws.websocket_command({'type':DOMAIN+'/scene_preview',**schema,vol.Required('revision'):str})
     @ws.async_response
     async def scene_preview(_hass,connection,msg):
@@ -1287,7 +1927,7 @@ async def register(hass,source,*,sidebar=False):
     async def automation_yaml(_hass,connection,msg):
         from homeassistant.components.config.view import _write as native_write
         from homeassistant.exceptions import HomeAssistantError
-        from .automation_yaml import (RULE_ID, TEXT_LIMIT, difference, native_edit_view, one_existing,
+        from .automation_yaml import (TEXT_LIMIT, difference, native_edit_view, one_existing,
                                       parse_draft, plain_yaml, revision as hash_rule, save_rollback)
         anchor,entity,operation=msg['anchor'],msg['entity'],msg['operation']
         reg=er.async_get(hass)
@@ -1297,25 +1937,7 @@ async def register(hass,source,*,sidebar=False):
             connection.send_error(msg['id'],'unavailable','Der Originaleditor ist hier nicht verfügbar.');return
 
         async def identity():
-            actor=await self_admin(connection)
-            a,entry=reg.async_get(anchor),reg.async_get(entity)
-            presence,state=hass.states.get(anchor),hass.states.get(entity)
-            area=ar.async_get(hass).async_get_area(a.area_id) if a and a.area_id else None
-            if (not actor or actor.id!=owner.id or not a or not entry or not area or not presence or not state
-                    or a.domain!='binary_sensor' or 'habitus_zone' not in a.labels or a.disabled or a.hidden_by
-                    or presence.attributes.get('device_class') not in ('presence','occupancy')
-                    or entry.domain!='automation' or entry.platform!='automation' or entry.disabled or entry.hidden_by
-                    or not isinstance(entry.unique_id,str) or not RULE_ID.fullmatch(entry.unique_id)
-                    or state.attributes.get('id')!=entry.unique_id or state.attributes.get('restored')
-                    or not actor.permissions.check_entity(anchor,POLICY_READ)
-                    or not all(actor.permissions.check_entity(entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
-                return None
-            labels=lr.async_get(hass)
-            tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
-            foreign=set().union(*(row.labels for row in reg.entities.values()
-                if row.entity_id!=anchor and 'habitus_zone' in row.labels))-{'habitus_zone'}
-            if len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels:return None
-            return (actor.id,a.id,area.id,entry.id,entry.unique_id)
+            return await automation_identity(connection,anchor,entity,owner.id)
 
         scope=await identity()
         if not scope:
@@ -1804,6 +2426,21 @@ async def register(hass,source,*,sidebar=False):
                     connection.send_result(msg['id'],{'proof':proof});return
         connection.send_error(msg['id'],'unavailable','Refresh required')
 
+    @ws.websocket_command({'type':DOMAIN+'/light_undo_preview',**schema,vol.Required('candidate'):str})
+    @ws.async_response
+    async def light_undo_preview(_hass,connection,msg):
+        found=await load(connection,msg)
+        candidate=msg['candidate']
+        if found and re.fullmatch(r'[A-Za-z0-9_-]{32}',candidate):
+            user,binding,state=found
+            row=er.async_get(hass).async_get(binding.member_id)
+            if (row and row.domain=='light' and row.platform not in ('group','switch_as_x','template')
+                    and capable(hass,state,'turn_off') and turn_on_undo.consume(candidate,connection,binding,state)):
+                proof=await executor.prepare(connection,binding,'turn_off',observed=state,undo=True)
+                if proof:
+                    connection.send_result(msg['id'],{'proof':proof,'action':'turn_off', 'seconds':10});return
+        connection.send_error(msg['id'],'unavailable','Undo not currently confirmed')
+
     @ws.websocket_command({'type':DOMAIN+'/confirm',vol.Required('proof'):str})
     @ws.async_response
     async def confirm(_hass,connection,msg):
@@ -1830,11 +2467,24 @@ async def register(hass,source,*,sidebar=False):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_preview,scene_existing,automation_yaml,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (workspace,zone_label_membership,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
     url='/pilotsuite-single-action/zone-v27.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v7.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-motion-routes-v1.js',str(Path(__file__).with_name('brain_motion_routes_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/zone-activity-v2.js',str(Path(__file__).with_name('zone_activity_panel.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/zone-media-detail-v1.js',str(Path(__file__).with_name('zone_media_detail.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/zone-camera-detail-v1.js',str(Path(__file__).with_name('zone_camera_detail.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/habitus-native-preview-v1.js',str(Path(__file__).with_name('habitus_native_preview.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/afterrun-review-v1.js',str(Path(__file__).with_name('afterrun_review_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/afterrun-guard-review-v1.js',str(Path(__file__).with_name('afterrun_guard_review_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/zone-scene-capture-v1.js',str(Path(__file__).with_name('zone_scene_capture_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/managed-scene-capture-v1.js',str(Path(__file__).with_name('managed_scene_capture.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/zone_scene_capture_view.js',str(Path(__file__).with_name('zone_scene_capture_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/managed_scene_catalog.js',str(Path(__file__).with_name('managed_scene_catalog.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/managed-scene-grant-v1.js',str(Path(__file__).with_name('managed_scene_grant_view.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/managed_scene_save_status.js',str(Path(__file__).with_name('managed_scene_save_status.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-scene-v5.js',str(Path(__file__).with_name('shared_brain_scene.js')),False),
     ])
     # Default to the hidden compatibility URL. The opt-in Core entry uses
@@ -1853,3 +2503,17 @@ async def register(hass,source,*,sidebar=False):
             },
         }, **visibility,
     )
+
+    if http_origin is not None:
+        swagger_base='/pilotsuite-single-action/swagger'
+        swagger_module=swagger_base+'/panel-v1.js'
+        package=Path(__file__).parent
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(swagger_module,str(package/'native_swagger.js'),False),
+            *[StaticPathConfig(swagger_base+'/'+file,str(package/'swagger_native'/file),False)
+              for file in ('swagger-ui.css','swagger-ui-bundle.js','swagger-ui-bundle.js.LICENSE.txt')],
+        ])
+        register_panel(hass,component_name="custom",sidebar_title=None,
+            sidebar_default_visible=False,frontend_url_path="pilotsuite-swagger",require_admin=True,
+            config={"_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
+                "embed_iframe":False,"trust_external":False,"handle_safe_area":False}})

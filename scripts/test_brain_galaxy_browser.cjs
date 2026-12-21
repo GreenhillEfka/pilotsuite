@@ -46,11 +46,13 @@ async function main() {
         await page.locator('body.ps-workspace-ready').waitFor();
         const sidebar = page.locator('#ps-sidebar');
         const toggle = page.locator('.ps-menu-toggle');
+        const zoneSummary=sidebar.locator('.ps-sidebar-zones > summary');
+        const zoneLink=sidebar.getByRole('link',{name:mode==='Ingress'?'Zonenübersicht':'Habituszonen',exact:true});
         if (screen === 'mobile') {
           assert.equal(await sidebar.isVisible(),false);
           await toggle.tap();
           await sidebar.waitFor();
-          await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).focus();
+          await (mode==='Ingress'?zoneSummary:zoneLink).focus();
           await page.keyboard.press('Escape');
           assert.equal(await sidebar.isVisible(),false);
           assert.equal(await toggle.evaluate(node => node === document.activeElement),true);
@@ -61,8 +63,10 @@ async function main() {
           assert.equal(await sidebar.isVisible(),false);
           await toggle.click();
         }
-        assert.equal(await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).getAttribute('aria-current'),'page');
-        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['Styx','chat'],['Einstellungen','#ps-config'],['Diagnose','maintenance']]) {
+        if(mode==='Ingress')await zoneSummary.press('Enter');
+        assert.equal(await zoneLink.getAttribute('aria-current'),'page');
+        await sidebar.locator('.ps-sidebar-settings > summary').press('Enter');
+        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['Styx','chat'],['PilotSuite & Verbindung','#ps-config'],['Diagnose','maintenance']]) {
           assert.equal(await sidebar.getByRole('link',{name:label,exact:true}).getAttribute('href'),href);
         }
         const brainEntry=sidebar.getByRole('link',{name:'3D-Brain',exact:true});
@@ -390,11 +394,14 @@ async function main() {
           assert.equal(await sidebar.isVisible(),false);
           await toggle.tap();
         }
-        await sidebar.getByRole('link',{name:'Einstellungen',exact:true}).click();
+        const settingsBranch=sidebar.locator('.ps-sidebar-settings');
+        if(!await settingsBranch.evaluate(details=>details.open))await settingsBranch.locator('summary').press('Enter');
+        await settingsBranch.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
         await heading('Einstellungen').waitFor();
         const settings = page.getByRole('region',{name:'Einstellungen in PilotSuite'});
-        assert.equal(await settings.getByRole('link',{name:'Styx-Einstellungen'}).getAttribute('href'),'chat#styx-settings');
-        assert.equal(await settings.getByRole('link',{name:'Diagnose und Sicherungen'}).getAttribute('href'),'maintenance');
+        assert.equal(await settings.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat#styx-settings');
+        assert.equal(await settings.getByRole('link',{name:'Sicherungen',exact:true}).getAttribute('href'),'maintenance#maintenance-backups');
+        assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
         if(screen === 'mobile') assert.equal(await sidebar.isVisible(),false);
         await page.goBack();
         await heading('Habituszonen').waitFor();

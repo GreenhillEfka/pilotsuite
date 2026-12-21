@@ -6,6 +6,7 @@ binding through entry into native Core dispatch. The final validator is local,
 synchronous and fail closed. No client can register or supply this guard.
 """
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from secrets import compare_digest, token_urlsafe
 from time import monotonic
 
@@ -29,20 +30,28 @@ class _Pending:
     observed: object = None
     amount: int | None = None
     undo: bool = False
+    strict_leaf: bool = False
 
 
 class Executor:
-    def __init__(self, source: Decisions, fence):
+    def __init__(self, source: Decisions, fence, *, manual_light_witnesses=None, turn_on_undo=None):
         self._source = source
         self._hass = source._hass
         self._fence = fence
+        self._manual_light_witnesses = manual_light_witnesses
+        self._turn_on_undo = turn_on_undo
         self._pending: dict[str, _Pending] = {}
 
-    async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False):
+    async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False, expected_undo_epoch=None):
         if ((amount is None and action not in ('turn_on','turn_off','end_zone'))
                 or (amount is not None and action not in ('set_brightness','set_minutes','set_lux','set_percent'))):return None
+        strict_leaf = expected_undo_epoch is not None
+        if strict_leaf and (type(expected_undo_epoch) is not int or expected_undo_epoch<0
+                or not undo or action!='turn_off' or observed is None or amount is not None
+                or type(binding) is not Binding or not (binding.member_id or '').startswith('light.')):
+            return None
         stamp = await self._source.prepare(connection, binding, action)
-        if stamp is None:
+        if stamp is None or (strict_leaf and stamp.epoch!=expected_undo_epoch):
             return None
         now = monotonic()
         for actor, request in tuple(self._pending.items()):
@@ -52,7 +61,7 @@ class Executor:
         if actor not in self._pending and len(self._pending) >= MAX_PENDING:
             return None
         proof = token_urlsafe(24)
-        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed, amount, undo)
+        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed, amount, undo, strict_leaf)
         return proof
 
     async def confirm(self, connection, proof, message):
@@ -75,6 +84,13 @@ class Executor:
                 async def submit(entry):
                     nonlocal ctx
                     state = self._hass.states.get(entry.entity_id)
+                    if request.strict_leaf and (
+                            entry.domain!='light' or entry.entity_id!=request.binding.member_id
+                            or entry.platform in ('group','template','switch_as_x')
+                            or entry.disabled or entry.hidden_by or entry.entity_category is not None
+                            or state is None or state.state!=STATE_ON or 'entity_id' in state.attributes
+                            or state.attributes.get('assumed_state') or state.attributes.get('restored')):
+                        return None
                     if entry.domain=='scene':
                         from .scene_scope import native_scene
                         found=native_scene(self._hass,request.binding.zone_id,entry.entity_id,connection.user)
@@ -108,7 +124,8 @@ class Executor:
                         return result
                     if request.observed is not None:
                         from .native import capable
-                        if (not state or state.last_updated != request.observed or entry.entity_id != request.binding.member_id
+                        if (not state or (state is not request.observed if request.undo else state.last_updated != request.observed)
+                                or entry.entity_id != request.binding.member_id
                                 or not capable(self._hass,state,request.action)):
                             return None
                     elif (state is None or state.state not in (STATE_ON, STATE_OFF)
@@ -129,6 +146,12 @@ class Executor:
                     elif state.state == desired:
                         return {'status': 'already_at_target'}
                     ctx = connection.context(message)
+                    witness_at = datetime.now(UTC) if (
+                        self._manual_light_witnesses is not None and request.action=='turn_on'
+                        and not request.undo and entry.domain=='light'
+                        and entry.platform not in ('group','switch_as_x') and isinstance(targets,str)
+                        and targets==request.binding.member_id and state.state==STATE_OFF
+                    ) else None
                     # At the pinned Core, blocking=False enters native dispatch and
                     # emits the contextual service event before yielding. Completion
                     # is not an effect receipt: the caller must read the exact target.
@@ -136,7 +159,25 @@ class Executor:
                         entry.domain, request.action, {'entity_id': targets},
                         blocking=False, context=ctx,
                     )
-                    return {'status': 'submitted', 'context': ctx.id}
+                    if witness_at is not None:
+                        # Evidence failure cannot change a submitted receipt or cause a retry.
+                        try:
+                            self._manual_light_witnesses.record_submitted(
+                                actor=actor,zone=request.binding.zone_id,entity=targets,
+                                context=ctx,started=witness_at,
+                            )
+                        except Exception:
+                            pass
+                    response={'status':'submitted','context':ctx.id}
+                    if (self._turn_on_undo is not None and not request.undo and request.action=='turn_on'
+                        and entry.domain=='light' and entry.platform not in ('group','switch_as_x','template')
+                        and isinstance(targets,str) and state.state==STATE_OFF):
+                        try:
+                            if undo_id:=self._turn_on_undo.record(connection,request.binding,state,ctx.id):
+                                response['undo_candidate']=undo_id
+                        except Exception:
+                            pass
+                    return response
 
                 result = await self._source._confirm(connection, request.stamp, consume=submit)
             return result
