@@ -20,7 +20,7 @@
 
 - **Brain-Gerätezoom (Teststand):** Geräteknoten öffnen per Klick die Details. Plus, Mausrad oder eine gezielte Zwei-Finger-Geste zoomen zu den Originalentitäten; der Rückweg bleibt in derselben Zone.
 
-## [0.1.0-alpha.125]
+## [0.1.0-alpha.125] - 2026-12-21
 
 - Der Haus-Einstieg enthält Dokumentation und Swagger in derselben Home-Assistant-Sitzung. Swagger trennt referenzierte App-REST-Routen von ausdrücklich ausführbaren nativen Lichtaktionen.
 - Der App-Menürückweg behält die bestehende Verbindung, ohne Anmeldedaten abzulegen.
