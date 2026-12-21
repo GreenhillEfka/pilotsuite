@@ -206,7 +206,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await sensorPulse.waitFor({state:'visible'});
     assert.equal(await page.locator('.brain-drawing .brain-verified-live').count(),0,'sensor change cannot prove a rule');
     await sensorPulse.waitFor({state:'detached'});
-    await page.locator('.native-brain-list').getByRole('button',{name:/Eingang · Native Brain Temperature/}).tap();
+    const tempRow=brainIndex.locator('.native-brain-list li').filter({
+      has:page.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
+    });
+    await tempRow.getByRole('button',{name:'Verlauf',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
     await page.getByText(/19,75 °C · Letzte Meldung:/).waitFor();
     await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
