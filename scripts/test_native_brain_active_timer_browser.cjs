@@ -126,6 +126,25 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await narrow.close();
 
     const scene=page.locator('.brain-figure');
+    await scene.locator('.brain-objects g[transform]').first().waitFor();
+    const trackpad=await scene.evaluate(stage=>{
+      const snapshot=()=>stage.querySelector('.brain-objects').innerHTML;
+      const wheel=()=>{const event=new WheelEvent('wheel',{deltaY:-9,ctrlKey:true,cancelable:true,bubbles:true});stage.dispatchEvent(event);return event.defaultPrevented;};
+      const gesture=(type,scale)=>{const event=new Event(type,{cancelable:true,bubbles:true});Object.defineProperty(event,'scale',{value:scale});stage.dispatchEvent(event);return event.defaultPrevented;};
+      const before=snapshot(),unfocusedConsumed=wheel(),unfocusedSame=snapshot()===before;
+      stage.focus({preventScroll:true});
+      const wheelConsumed=wheel(),wheelChanged=snapshot()!==before;
+      const starting=snapshot();const safariStart=gesture('gesturestart',1),safariDrag=gesture('gesturechange',1.14);
+      const safariChanged=snapshot()!==starting;
+      const held=snapshot();wheel();
+      const noDouble=snapshot()===held;
+      gesture('gestureend',1.14);
+      return {unfocusedConsumed,unfocusedSame,wheelConsumed,wheelChanged,safariStart,safariDrag,safariChanged,noDouble};
+    });
+    assert.deepEqual(trackpad,{unfocusedConsumed:false,unfocusedSame:true,wheelConsumed:true,wheelChanged:true,
+      safariStart:true,safariDrag:true,safariChanged:true,noDouble:true});
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
+
     const pinch=async(box,spread=true)=>{
       await scene.evaluate((stage,{box,spread})=>{
         const x=box.x+box.width/2,y=box.y+box.height/2;

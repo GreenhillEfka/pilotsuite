@@ -20,3 +20,16 @@ Bei der Vorbereitung jedes Releases:
    Rückweg, schmale Oberfläche, Diagramm-Textalternative und keine Netzwerk-
    Aktionen außerhalb des ausgelieferten Stylesheets. Das Werk dokumentiert
    das Produkt, nicht den Zustandsbericht einer konkreten Installation.
+
+Die native Hausansicht bietet dieselbe Fassung unter **Dokumentation**.
+Nach jeder Änderung am kanonischen HTML oder der Zielversion
+`python3 scripts/sync_native_wiki.py` ausführen und
+`custom_components/pilotsuite_single_action/project_wiki.json` mitveröffentlichen.
+Diese gebündelte Ausgabe liest keine Haushaltsdaten und verwendet die bestehende
+Home-Assistant-Sitzung. Der native Swagger-Link steht daneben, sofern registriert.
+
+Der native Swagger-Bereich enthält zusätzlich eine getrennte, nicht ausführbare
+Referenz des kanonischen App-REST-Routers. Vor Veröffentlichung
+`PYTHONPATH=pilotsuite python3 scripts/sync_native_app_openapi.py` ausführen.
+Die generierte Ausgabe wird gegen denselben registrierten Build geprüft; sie
+ist keine Schnittstellenabfrage der laufenden Home-Assistant-Installation.

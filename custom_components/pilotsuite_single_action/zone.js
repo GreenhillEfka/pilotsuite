@@ -1074,7 +1074,16 @@ class PilotSuiteAction extends HTMLElement {
       return allowed;
     };
     const prepareDraft=(answer)=>{
-      for(const {id,n} of readyTargets(answer)){
+      const targets=readyTargets(answer);
+      if(!targets.length){
+        const hint=document.createElement('p');
+        hint.textContent='Noch kein Lichtentwurf verfügbar. Ein fehlender Beleg sagt nicht, dass kein Licht eingeschaltet wurde. '+
+          'Für „Entwurf prüfen“ braucht dieselbe Lampe drei getrennte, abgeschlossene Ankünfte mit belegtem manuellem Einschalten. '+
+          'Prüfe erneut, solange die Beobachtung läuft.';
+        review.append(hint);
+        return;
+      }
+      for(const {id,n} of targets){
         const button=document.createElement('button');button.type='button';
         const label=this.ha.states?.[id]?.attributes?.friendly_name||id;
         button.textContent='Entwurf prüfen: '+label+' · '+n+' belegte Ankünfte';
@@ -3715,9 +3724,9 @@ class PilotSuiteAction extends HTMLElement {
           };
           nav.append(item);
         }
-        const swagger=this.ha?.panels?.['pilotsuite-swagger'];
-        if(this.ha?.user?.is_admin===true&&swagger?.url_path==='pilotsuite-swagger'){
-          const link=document.createElement('a');link.textContent='Swagger';link.href='/pilotsuite-swagger';
+        for(const [caption,id] of [['Dokumentation','pilotsuite-dokumentation'],['Swagger','pilotsuite-swagger']]){
+          if(this.ha?.user?.is_admin!==true||this.ha.panels?.[id]?.url_path!==id)continue;
+          const link=document.createElement('a');link.textContent=caption;link.href='/'+id;
           link.style.cssText='display:inline-flex;align-items:center;min-height:44px;padding-inline:.65rem';
           nav.append(link);
         }
@@ -3726,7 +3735,10 @@ class PilotSuiteAction extends HTMLElement {
       }
       const apps=Object.values(this.ha?.panels??{}).filter(panel=>panel?.component_name==='app'&&
         typeof panel.config?.addon==='string'&&/^[a-z0-9]+_pilotsuite$/.test(panel.config.addon)&&panel.url_path===panel.config.addon);
-      if(apps.length===1){
+      // The canonical native panel uses the current HA session. Avoid a
+      // switch to a different authenticated surface from every native screen.
+      const nativePrimary=this.ha?.panels?.['pilotsuite-zone']?.title==='PilotSuite';
+      if(apps.length===1&&!nativePrimary){
         const back=add('a','PilotSuite-Add-on separat öffnen');
         back.href='/'+apps[0].url_path;back.rel='noreferrer';
         back.style.cssText='display:flex;align-items:center;min-height:44px;margin-block-end:6px;color:var(--primary-text-color,#153135);font-weight:650;text-underline-offset:3px';

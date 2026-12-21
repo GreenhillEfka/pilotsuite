@@ -55,6 +55,20 @@ The native settings link is only shown when Supervisor is present. Remaining
 app-only profile, learning, and Styx provider settings need separate parity
 checks before the native entry can be the default.
 
+### Navigation and normal HA authorization
+
+The native house-icon panel uses the active Home Assistant session; it does not
+perform an App login. Its canonical sidebar no longer offers a shortcut into a
+second PilotSuite surface. The Supervisor App remains available through ordinary
+HA app administration where installation or maintenance is needed.
+
+Within the Supervisor App, Diagnose, documentation, Swagger and Styx open
+without replacing the authenticated workspace. Return to PilotSuite (including
+the browser's Back action) leaves the workspace and ongoing authorized connection
+intact when that document is still alive. Normal HA authorization still applies
+after reloading the document, closing the App or destroying the Supervisor
+frame. No credentials or application tokens are kept to bypass that boundary.
+
 ## Data preservation and recovery
 
 The app can own zones, selections, evidence, drafts, configuration and transaction

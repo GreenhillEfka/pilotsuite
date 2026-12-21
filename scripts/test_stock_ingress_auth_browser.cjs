@@ -2,8 +2,11 @@ const assert=require('node:assert/strict'), {webkit}=require(process.env.PLAYWRI
 const {once}=require('node:events');
 const {spawn}=require('node:child_process'), readline=require('node:readline'), fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'), python=process.env.HA_PROTOCOL_PYTHON;
+const menuOnly=process.env.PILOTSUITE_AUTH_MENU_ONLY==='1';
 function start(script,args,find){
- const child=spawn(script==='disposable_ha_fixture.py'?python:(process.env.PYTHON||'python3'),[path.join(root,'scripts',script),...args],
+ const isCore=script==='disposable_ha_fixture.py'||script==='menu_return_core_fixture.py';
+ const fixturePath=path.join(root,'scripts',script);
+ const child=spawn(isCore?python:(process.env.PYTHON||'python3'),[fixturePath,...args],
   {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const lines=readline.createInterface({input:child.stdout});
  const ready=new Promise((ok,fail)=>{const t=setTimeout(()=>fail(Error(script+' startup timeout')),150000);child.once('exit',()=>{clearTimeout(t);fail(Error(script+' exited'));});lines.on('line',l=>{const data=find(l);if(data){clearTimeout(t);ok(data)}});});
@@ -22,7 +25,9 @@ function start(script,args,find){
  return {child,ready,ask};
 }
 (async()=>{
- const fixture=start('disposable_ha_fixture.py',['--native-browser'],l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));
+ const coreScript=menuOnly?'menu_return_core_fixture.py':'disposable_ha_fixture.py';
+ const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:['--native-browser'];
+ const fixture=start(coreScript,coreArgs,l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));
  const dataStorage=fs.mkdtempSync('/tmp/ps-popup-fixture-');
  const actualApp=start('stock_entry_browser_fixture.py',[dataStorage,'empty'],l=>l.startsWith('{"workspace"')&&JSON.parse(l));
  let browser;
@@ -103,6 +108,7 @@ function start(script,args,find){
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
+  if(!menuOnly){
   const fallback=appFrame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true});
   await fallback.waitFor();
   const connectCard=appFrame.locator('.ps-native-connect');
@@ -177,6 +183,7 @@ function start(script,args,find){
   assert.equal(new URL(invalidReturn.url()).search,'');
   assert.equal(await invalidReturn.evaluate(()=>!!history.state?.psNativeZone),false);
   await invalidReturn.close();
+  }
   const [login]=await Promise.all([primary.waitForEvent('popup'),appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).click()]);
   await login.waitForURL(u=>u.pathname==='/auth/authorize');
   assert.equal(await login.evaluate(()=>self===top),true);
@@ -186,6 +193,48 @@ function start(script,args,find){
   await login.locator('input[name="password"]').press('Enter');
   const zone=appFrame.getByRole('button',{name:/^native presence 0/}).first();
   await zone.waitFor({timeout:20000});
+  if(menuOnly){
+   const menu=appFrame.getByRole('button',{name:'Menü öffnen',exact:true});
+   const appSettings=appFrame.getByText('Einstellungen',{exact:true}).filter({visible:true});
+   await zone.evaluate(node=>{node.ownerDocument.defaultView.menuDocumentMarker='same-workspace';});
+   await menu.click();
+   await appSettings.click();
+   await appFrame.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
+   await appFrame.getByText('Home Assistant verbunden',{exact:true}).waitFor();
+   await menu.click();
+   await appFrame.getByRole('navigation',{name:'Arbeitsbereiche',exact:true}).getByText('Habitus-Zonen',{exact:true}).click();
+   await appFrame.getByRole('link',{name:'Zonenübersicht',exact:true}).click();
+   await zone.waitFor();
+   await menu.click();
+   const diag=appFrame.getByRole('link',{name:'Diagnose',exact:true});
+   if(!await diag.isVisible())await appSettings.click();
+   await diag.click();
+   if(process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE==='1'){
+    await appFrame.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
+    await appFrame.getByRole('link',{name:'Zurück zum System'}).click();
+    await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+    console.log('REPRO Alpha124 full-document Diagnose → return loses the authenticated App workspace');
+    return;
+   }
+   const inner=appFrame.frameLocator('dialog[open] iframe[title="Diagnose"]');
+   await inner.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
+   await inner.getByRole('link',{name:'Zurück zum System'}).click();
+   await appFrame.locator('dialog[open]').waitFor({state:'hidden'});
+   await zone.waitFor();
+   assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
+   assert.equal(await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
+   await menu.click();
+   await appFrame.getByRole('link',{name:'Styx',exact:true}).click();
+   await appFrame.frameLocator('dialog[open] iframe[title="Styx"]').getByRole('link',{name:'Zu den Habituszonen'}).waitFor();
+   await primary.evaluate(()=>history.back());
+   await appFrame.locator('dialog[open]').waitFor({state:'hidden'});
+   await zone.waitFor();
+   assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
+   assert.deepEqual(deviceWrites,[]);
+   console.log('PASS actual Core authentication: native menu, Diagnose return and Styx browser Back retain the same App document');
+   return;
+  }
+
   const zoneWindow=zone.locator('.ps-zone-window-status');
   const anyOpenWindow=appFrame.locator('ul.ps-zone-list .ps-zone-window-status:visible');
   await zoneWindow.waitFor({state:'attached'});

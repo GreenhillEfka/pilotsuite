@@ -15,26 +15,35 @@ class NativeSwagger extends HTMLElement {
     this.innerHTML=`<link rel="stylesheet" href="${base}/swagger-ui.css">
       <main class="swagger-ui"><div class="wrapper"><h1>PilotSuite · Swagger</h1>
       <p><a href="/pilotsuite-zone">Zurück zu PilotSuite</a></p>
-      <p>Einzelne freigegebene Leuchte prüfen und schalten.</p>
+      <div role="group" aria-label="API-Bereich">
+        <button class="btn" type="button" data-api-view="native" aria-pressed="true">Native Licht-API</button>
+        <button class="btn" type="button" data-api-view="app" aria-pressed="false">PilotSuite-App REST · Referenz</button>
+      </div>
+      <section data-api-section="native">
+      <h2>Native Licht-API</h2><p>Einzelne freigegebene Leuchte prüfen und schalten.</p>
       <form><label>Habituszonen-Anker <input name="zone" required pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
       <label>Licht-Entität <input name="entity" required pattern="light[.][a-z0-9_]{1,128}"></label>
       <button class="btn" type="submit">Zustand lesen</button>
       <button class="btn" type="button" data-preview disabled>Vorschau</button>
       <button class="btn" type="button" data-confirm disabled>Schaltung bestätigen</button>
       <p role="status" aria-live="polite"></p></form>
-      <h2>API-Referenz</h2><div data-swagger></div></div></main>`;
+      <h3>Nativer API-Vertrag</h3><div data-swagger></div></section>
+      <section data-api-section="app" hidden>
+      <h2>PilotSuite-App REST · Referenz</h2>
+      <p>Statischer App-Build: Chat, Konfiguration, Zonen und weitere registrierte REST-Endpunkte. Keine Anfragen an die App, kein Ausprobieren und keine Zusage über die laufende Installation.</p>
+      <div data-app-swagger></div></section></div></main>`;
     const form=this.querySelector('form'), reading=form.querySelector('button[type=submit]');
     const preview=form.querySelector('[data-preview]'),confirm=form.querySelector('[data-confirm]');
     const status=form.querySelector('[role=status]');
-    let inspected=null,pending=null,busy=false,sequence=0;
+    let inspected=null,pending=null,busy=false,sequence=0,view='native';
     const scope=()=>({zone:form.elements.zone.value,entity:form.elements.entity.value});
     const same=(left,right)=>left.zone===right.zone&&left.entity===right.entity;
     const sync=()=>{reading.disabled=busy;preview.disabled=busy||!inspected;confirm.disabled=busy||!pending;};
     form.addEventListener('input',()=>{
-      sequence++;inspected=pending=null;busy=false;status.textContent='';sync();
+      sequence++;inspected=pending=null;status.textContent='';sync();
     });
     const run=async(operation,body,handle,error)=>{
-      if(busy||typeof this.ha?.callApi!=='function')return;
+      if(view!=='native'||busy||typeof this.ha?.callApi!=='function')return;
       const request=++sequence,owner=this.ha.user?.id,connection=this.ha.connection;
       const valid=()=>request===sequence&&generation===this.generation&&this.isConnected&&
         this.ha?.user?.id===owner&&this.ha?.connection===connection&&same(scope(),body);
@@ -43,7 +52,9 @@ class NativeSwagger extends HTMLElement {
         const result=await this.ha.callApi('POST',api+operation,body);
         if(valid())handle(result);
       }catch{if(valid())status.textContent=error;}
-      finally{if(valid()){busy=false;sync();}}
+      finally{
+        if(this.generation===generation&&this.isConnected){busy=false;sync();}
+      }
     };
     form.addEventListener('submit',event=>{
       event.preventDefault();if(busy)return;inspected=pending=null;
@@ -73,22 +84,42 @@ class NativeSwagger extends HTMLElement {
           :'Ergebnis nicht bestätigt. Nur Zustand neu lesen; nicht erneut senden.';
       },'Ergebnis nicht bestätigt. Nur Zustand neu lesen; nicht erneut senden.');
     };
-    const catalog=this.querySelector('[data-swagger]');
-    const load=()=>fetch('/api/'+api+'openapi.json',{credentials:'same-origin',redirect:'error',cache:'no-store'})
-      .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
-      .then(spec=>{
-        if(this.generation!==generation||!this.isConnected)return;
-        // Generic docs never get a bearer. The exact ordered flow above is
-        // the only executable surface and uses HA's own authenticated client.
-        delete spec.components?.securitySchemes;delete spec.security;
-        window.SwaggerUIBundle({spec,domNode:catalog,validatorUrl:null,queryConfigEnabled:false,
-          persistAuthorization:false,supportedSubmitMethods:[],tryItOutEnabled:false});
-      }).catch(()=>{if(this.generation===generation)catalog.textContent='API-Referenz nicht verfügbar.';});
-    if(typeof window.SwaggerUIBundle==='function')load();
+    const views=Object.fromEntries(['native','app'].map(id=>[id,this.querySelector('[data-api-view="'+id+'"]')]));
+    const sections=Object.fromEntries(['native','app'].map(id=>[id,this.querySelector('[data-api-section="'+id+'"]')]));
+    const catalogs={native:this.querySelector('[data-swagger]'),app:this.querySelector('[data-app-swagger]')};
+    const locations={native:'/api/'+api+'openapi.json',app:base+'/app-openapi.json'};
+    const loaded=new Set();
+    const load=id=>{
+      if(loaded.has(id)||typeof window.SwaggerUIBundle!=='function')return;
+      loaded.add(id);
+      fetch(locations[id],{credentials:'same-origin',redirect:'error',cache:'no-store'})
+        .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
+        .then(spec=>{
+          if(this.generation!==generation||!this.isConnected)return;
+          // Neither catalog receives a bearer or an executable generic request.
+          delete spec.components?.securitySchemes;delete spec.security;delete spec.servers;
+          window.SwaggerUIBundle({spec,domNode:catalogs[id],validatorUrl:null,queryConfigEnabled:false,
+            persistAuthorization:false,supportedSubmitMethods:[],tryItOutEnabled:false,
+            requestInterceptor(){throw Error('API-Referenz ist nicht ausführbar.');}});
+        }).catch(()=>{if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
+    };
+    for(const id of ['native','app'])views[id].onclick=()=>{
+      if(view!==id){
+        view=id;
+        // Switching away never preserves a native inspection or write receipt.
+        sequence++;inspected=pending=null;status.textContent='';sync();
+        for(const target of ['native','app']){
+          views[target].setAttribute('aria-pressed',String(target===view));
+          sections[target].hidden=target!==view;
+        }
+      }
+      load(view);
+    };
+    if(typeof window.SwaggerUIBundle==='function')load(view);
     else {
       const script=document.createElement('script');
-      script.src=base+'/swagger-ui-bundle.js';script.onload=load;
-      script.onerror=()=>{if(this.generation===generation)catalog.textContent='Swagger konnte nicht geladen werden.';};
+      script.src=base+'/swagger-ui-bundle.js';script.onload=()=>load(view);
+      script.onerror=()=>{if(this.generation===generation)catalogs[view].textContent='Swagger konnte nicht geladen werden.';};
       this.append(script);
     }
   }

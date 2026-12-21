@@ -199,6 +199,15 @@ jobs:
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_native_browser.cjs
+      - name: Verify the native House documentation and Swagger in one HA session
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+          PYTHONPATH: pilotsuite
+        run: |
+          python scripts/sync_native_wiki.py --check
+          python scripts/sync_native_app_openapi.py --check
+          node scripts/test_native_swagger_panel_browser.cjs
+          node scripts/test_native_wiki_browser.cjs
 
   source:
     name: Reproducible source checkout

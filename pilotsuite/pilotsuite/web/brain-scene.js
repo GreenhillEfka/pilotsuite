@@ -581,12 +581,36 @@ class BrainScene {
       if (action === 'reset') { this.camera = this.scope?.spatialOverview ? {...BRAIN_CAMERA_HOME,yaw:57,pitch:9} : {...(this.scope ? BRAIN_SCOPE_HOME : BRAIN_CAMERA_HOME)}; this.draw(); }
       else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
+    const stageFocused=()=>stage.contains(stage.getRootNode().activeElement);
+    const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
+      !event.target.closest('.brain-quick-history[data-pinned]');
+    let safariScale=null;
+    // Safari can deliver desktop trackpad pinches as GestureEvent rather
+    // than a control-modified wheel event. Do not zoom the browser elsewhere.
+    stage.addEventListener('gesturestart',event=>{
+      if(!acceptsPinch(event))return;
+      safariScale=1;event.preventDefault();
+    },{passive:false});
+    stage.addEventListener('gesturechange',event=>{
+      if(safariScale===null||!acceptsPinch(event)||!Number.isFinite(event.scale)||event.scale<=0)return;
+      event.preventDefault();
+      this.zoom(safariScale/event.scale);safariScale=event.scale;
+    },{passive:false});
+    stage.addEventListener('gestureend',event=>{
+      if(safariScale!==null&&acceptsPinch(event))event.preventDefault();
+      safariScale=null;
+    },{passive:false});
     stage.addEventListener('wheel', event => {
-      if (!event.deltaY || event.ctrlKey || event.metaKey ||
-          event.target.closest('.brain-quick-history[data-pinned]')) return;
+      if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned]')) return;
+      if(event.ctrlKey){
+        if(!acceptsPinch(event))return;
+        event.preventDefault();
+        if(safariScale===null)this.zoom(Math.exp(brainClamp(event.deltaY*.012,-.24,.24)));
+        return;
+      }
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
       const marker=event.target.closest('button[data-brain-key]');
-      const focused=stage.contains(stage.getRootNode().activeElement);
+      const focused=stageFocused();
       // Desktop arrival need not click a zone first. Only consume scroll
       // on an actionable zoom marker; unlabeled canvas still scrolls normally
       // until intentionally focused, and browser pinch/zoom remains native.

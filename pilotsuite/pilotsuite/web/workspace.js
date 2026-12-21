@@ -336,6 +336,51 @@
  const topbar=document.querySelector('.topbar');
  const smallScreen=matchMedia('(max-width:800px)');
  const link=(text,href)=>{const a=E('a',text);a.href=href;return a;};
+ const appUtilityRoutes=Object.freeze({maintenance:'Diagnose',dokumentation:'Dokumentation',swagger:'Swagger',chat:'Styx'});
+ let appUtility=null;
+ function closeAppUtility(){
+  const current=appUtility;if(!current)return;
+  appUtility=null;current.dialog.close();current.dialog.remove();
+  if(current.opener?.isConnected)current.opener.focus();
+ }
+ function returnFromAppUtility(){
+  if(!appUtility)return;
+  if(history.state?.psAppUtility===appUtility.route)history.back();
+  else closeAppUtility();
+ }
+ function openAppUtility(route,opener,{push=true}={}){
+  if(!ingressNative||!Object.hasOwn(appUtilityRoutes,route)||appUtility)return false;
+  const target=new URL(route,nativeBase);
+  if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
+  const dialog=E('dialog','','ps-app-utility'),header=E('header','','ps-app-utility-bar');
+  const label=E('strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
+  const frame=E('iframe','','ps-app-utility-frame');
+  dialog.setAttribute('aria-label',appUtilityRoutes[route]);frame.title=appUtilityRoutes[route];
+  header.append(label,back);dialog.append(header,frame);
+  appUtility={route,dialog,opener};
+  if(push)history.pushState({...history.state,psAppUtility:route},'',location.href);
+  dialog.addEventListener('cancel',event=>{event.preventDefault();returnFromAppUtility();});
+  frame.addEventListener('load',()=>{
+   if(appUtility?.dialog!==dialog)return;
+   try{
+    const child=frame.contentDocument;if(!child)return;
+    const here=new URL(child.URL);
+    if(here.origin===location.origin&&here.pathname===location.pathname){returnFromAppUtility();return;}
+    if(here.origin!==location.origin||!here.pathname.startsWith(location.pathname))return;
+    child.addEventListener('click',event=>{
+     const link=event.target.closest('a[href]');
+     if(!link||link.target||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+     const dest=new URL(link.href);
+     if(dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search){
+      event.preventDefault();returnFromAppUtility();
+     }
+    },true);
+   }catch{/* Same-origin boundary and existing navigation behavior remain intact. */}
+  });
+  frame.src=target.href;document.body.append(dialog);dialog.showModal();back.focus();
+  return true;
+ }
+
  const toggle=B('Menü öffnen',()=>setMenu(toggle.getAttribute('aria-expanded')!=='true'));
  toggle.className='ps-menu-toggle';toggle.setAttribute('aria-controls','ps-sidebar');
  const close=B('Menü schließen',()=>setMenu(false,{focus:true}));
@@ -1969,9 +2014,20 @@
    }
    return;
   }
+  const utility=a?.getAttribute('href');
+  if(ingressNative&&a&&sidebar.contains(a)&&Object.hasOwn(appUtilityRoutes,utility)&&
+     !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
+   event.preventDefault();event.stopImmediatePropagation();
+   if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
+   if(smallScreen.matches)setMenu(false);
+   openAppUtility(utility,smallScreen.matches?toggle:a);
+   return;
+  }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
  },true);
  window.addEventListener('popstate',event=>{
+  if(appUtility&&event.state?.psAppUtility!==appUtility.route){closeAppUtility();return;}
+  if(event.state?.psAppUtility&&openAppUtility(event.state.psAppUtility,toggle,{push:false}))return;
   if(ingressNative&&view==='native-zones'&&location.hash==='#ps-native-zones'&&event.state?.psNativeZone)
    void openNativeView(view,event.state.psNativeZone);
   else if(ingressNative&&view==='native-brain'&&location.hash==='#ps-native-brain')

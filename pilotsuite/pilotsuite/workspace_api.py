@@ -8,7 +8,7 @@ from . import VERSION
 ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 # Bump only after the release notes and verified/open statements were reviewed.
-PROJECT_WIKI_TARGET = "0.1.0-alpha.124"
+PROJECT_WIKI_TARGET = "0.1.0-alpha.125"
 
 def register_project_wiki(app: web.Application, web_dir: Path) -> None:
     async def documentation(request: web.Request) -> web.Response:

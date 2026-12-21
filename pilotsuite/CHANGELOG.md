@@ -20,9 +20,16 @@
 
 - **Brain-Gerätezoom (Teststand):** Geräteknoten öffnen per Klick die Details. Plus, Mausrad oder eine gezielte Zwei-Finger-Geste zoomen zu den Originalentitäten; der Rückweg bleibt in derselben Zone.
 
+## [0.1.0-alpha.125]
+
+- Der Haus-Einstieg enthält Dokumentation und Swagger in derselben Home-Assistant-Sitzung. Swagger trennt referenzierte App-REST-Routen von ausdrücklich ausführbaren nativen Lichtaktionen.
+- Der App-Menürückweg behält die bestehende Verbindung, ohne Anmeldedaten abzulegen.
+- Das fokussierte Brain nimmt stufenlose Trackpad-Gesten an; außerhalb bleibt normales Scrollen unverändert.
+- Passende Home-Assistant-Integration: 0.1.9. Verfügbarkeit, Installation und Ausblenden des alten App-Eintrags sind getrennt zu prüfen.
+
 ## [0.1.0-alpha.124] - 2026-12-21
 
-Lokaler Paketentwurf, nicht veröffentlicht. Zielsystem-Abnahme und noch offene Funktionen sind nicht freigegeben.
+Veröffentlicht mit sechs bestandenen GitHub-Prüfungen. Installation und Zielsystem-Abnahme sind davon getrennt.
 
 - Brain und Zonen: gemeinsame Navigation, Originaldetails und Rückwege.
 - Nachlauf: lesende Vorschau für fünf Werte am Originalhelfer; Recorder-Indizien lösen keine Übernahme aus.

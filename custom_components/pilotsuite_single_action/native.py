@@ -2504,6 +2504,19 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         }, **visibility,
     )
 
+    if sidebar:
+        wiki_module='/pilotsuite-single-action/wiki-v1.js'
+        package=Path(__file__).parent
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(wiki_module,str(package/'native_wiki.js'),False),
+            StaticPathConfig('/pilotsuite-single-action/project-wiki-v1.json',str(package/'project_wiki.json'),False),
+        ])
+        register_panel(hass,component_name="custom",sidebar_title=None,
+            sidebar_default_visible=False,frontend_url_path="pilotsuite-dokumentation",require_admin=True,
+            config={"_panel_custom":{"name":"ps-native-wiki","module_url":wiki_module,
+                "embed_iframe":False,"trust_external":False,"handle_safe_area":False}},
+            **({"show_in_sidebar": False} if visibility else {}))
+
     if http_origin is not None:
         swagger_base='/pilotsuite-single-action/swagger'
         swagger_module=swagger_base+'/panel-v1.js'
@@ -2511,7 +2524,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         await hass.http.async_register_static_paths([
             StaticPathConfig(swagger_module,str(package/'native_swagger.js'),False),
             *[StaticPathConfig(swagger_base+'/'+file,str(package/'swagger_native'/file),False)
-              for file in ('swagger-ui.css','swagger-ui-bundle.js','swagger-ui-bundle.js.LICENSE.txt')],
+              for file in ('swagger-ui.css','swagger-ui-bundle.js','swagger-ui-bundle.js.LICENSE.txt','app-openapi.json')],
         ])
         register_panel(hass,component_name="custom",sidebar_title=None,
             sidebar_default_visible=False,frontend_url_path="pilotsuite-swagger",require_admin=True,

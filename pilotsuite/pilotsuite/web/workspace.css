@@ -256,3 +256,12 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
 .ps-sidebar-zones button:hover,.ps-sidebar-zones button[aria-current=location]{background:var(--ps-tint);color:var(--ps-accent)}
 .ps-sidebar-zones button[aria-current=location]{border-color:currentColor;font-weight:750}
 .ps-sidebar-branch :is(summary,button):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+
+/* Product subpages leave the authenticated stock Ingress workspace mounted. */
+.ps-app-utility{width:min(calc(100vw - 1rem),80rem);height:calc(100dvh - 1rem);max-width:none;max-height:none;min-width:0;padding:0;border:1px solid var(--ps-border,#a9bbbd);border-radius:.8rem;background:var(--ps-bg,#fff);color:var(--ps-text,#18333a);overflow:hidden}
+.ps-app-utility[open]{display:flex;flex-direction:column}
+.ps-app-utility::backdrop{background:rgb(17 33 37 / 53%)}
+.ps-app-utility-bar{display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-height:44px;padding:.3rem .6rem;border-bottom:1px solid var(--ps-border,#a9bbbd)}
+.ps-app-utility-bar button{min-height:44px;margin:0}
+.ps-app-utility-frame{width:100%;flex:1 1 auto;min-height:0;border:0;background:var(--ps-bg,#fff)}
+@media(max-width:600px){.ps-app-utility{width:100vw;height:100dvh;border:0;border-radius:0}}
