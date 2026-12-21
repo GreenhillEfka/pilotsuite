@@ -75,6 +75,11 @@ async def main():
       original=fixture_native.read_text()
       assert original.count('timeline_run_preview=False):')==1
       fixture_native.write_text(original.replace('timeline_run_preview=False):','timeline_run_preview=True):'))
+      # CI also places the checkout on PYTHONPATH. Prefer the prepared copy
+      # so HA cannot import the unrelated (default-off) checkout module.
+      sys.path.insert(0,temp)
+      import custom_components
+      custom_components.__path__=[str(Path(temp)/'custom_components')]
     if timeline_proof:
       assert domain=='light'
       config['recorder']={'commit_interval':0}

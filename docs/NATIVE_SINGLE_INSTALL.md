@@ -44,3 +44,21 @@ Beginne erst, wenn das native Paket auf dem Testsystem eingerichtet ist.
    Lösche nicht die vorhandene Einrichtung und lege keinen zweiten Eintrag an.
 4. Prüfe die Ansichten anhand der [Abnahmeliste](NATIVE_WORKSPACE_ACCEPTANCE.md).
    Geräteaktionen sind separate Tests. Das Öffnen des Panels löst nichts aus.
+
+### Kurzer Rundgang im Desktop-Browser
+
+Bleib für den ersten Test in derselben Zone und ändere keine Einstellungen.
+
+- **3D-Brain:** In den Teilraum zoomen, eine Originalentität öffnen und mit
+  „Zurück“ zur vorherigen Ansicht und Auswahl zurückkehren.
+- **Nachlauf:** Am Originalregler die Vorschau bei ±1 und ±2 Minuten öffnen.
+  Aktuellen Wert und Obergrenze prüfen, nichts anwenden.
+- **Habitus:** Labels und den Status der Auswertung prüfen. Eine Beobachtung
+  muss für diesen Rundgang nicht gestartet werden.
+- **Wegkarte:** Vorhandene historische Richtungen getrennt betrachten. Einen
+  bereits angebotenen Entwurf ansehen, aber nicht speichern.
+- **Zeitleiste:** Ereignisse und letzte Schaltaktionen ansehen, Szenenvorschau
+  öffnen und Medien-/Kameradetails aufrufen, ohne eine Aktion auszulösen.
+- **Wiki und Swagger:** Die Referenz öffnen und ohne erneute Anmeldung in
+  dieselbe Zone zurückkehren. Optionale, noch nicht aktive Funktionen sind
+  nicht Teil dieses Rundgangs.
