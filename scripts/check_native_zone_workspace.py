@@ -2,13 +2,14 @@
 import ast
 from math import isfinite
 from pathlib import Path
+from runpy import run_path
 from types import SimpleNamespace as N
 
 path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
 fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
        and node.name in ("workspace_listing", "workspace_readings", "workspace_sensors", "lighting_preferences")]
-namespace = {}
+namespace = {'project_zone_label_membership': run_path(str(path.with_name('zone_label_membership.py')))['project_zone_label_membership']}
 exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
 
@@ -35,7 +36,10 @@ user = N(permissions=N(check_entity=lambda entity, policy: not entity.endswith((
 seen = []
 
 
-def current(_hass, anchor, entity, *, _inventory=False):
+def current(_hass, anchor, entity, *, _inventory=False, _stock_vacuum=False):
+    if _stock_vacuum:
+        assert entity.startswith("vacuum.")
+        return None
     assert _inventory, "Workspace discovery must explicitly request inventory, not an action binding"
     seen.append((anchor, entity))
     if anchor.removeprefix("binary_sensor.zone") == entity.removeprefix("light.lamp"):
@@ -116,3 +120,27 @@ for i in range(13):
     entities[mood].labels.add('pilotsuite_light_dynamic')
     assert lighting(N(states=states),reg,anchor,admitted)=={'dynamic':None,'mood':None}
 print("PASS: 13 zone memberships, with unauthorized/disabled anchors and unproved targets excluded")
+
+# These use actual workspace_listing with fixture registries, no HA instance.
+for index in (0, 1):
+    anchor = entities[f'binary_sensor.zone{index}']
+    anchor.area_id = f'physical_area_{index}'
+    areas[anchor.area_id] = N(labels={f'tag{index}'})
+for entity in ('media_player.shared', 'vacuum.shared', 'sensor.private', 'sensor.area_name_only'):
+    row(entity)
+    entities[entity].labels = {'tag0', 'tag1'} if not entity.endswith('only') else {'physical_area_0'}
+for index in (0, 1):
+    result = read(f'binary_sensor.zone{index}')
+    shared = [item for item in result['label_membership']['items'] if item['relation'] == 'shared_service']
+    assert shared == [
+        {'entity': 'media_player.shared', 'label_ids': [f'tag{index}'], 'relation': 'shared_service'},
+        {'entity': 'vacuum.shared', 'label_ids': [f'tag{index}'], 'relation': 'shared_service'},
+    ]
+    assert not result['vacuums']
+    assert all(not item['entity'].endswith(('private', 'only')) for item in result['label_membership']['items'])
+# Ambiguous ownership of a single label is not intentional membership in distinct zones.
+entities['binary_sensor.zone12'].area_id = 'physical_area_0'
+entities['binary_sensor.zone12'].labels.add('tag0')
+assert read('binary_sensor.zone0')['label_membership']['items'] == []
+assert any(item['entity']=='vacuum.shared' for item in read('binary_sensor.zone1')['label_membership']['items'])
+print("PASS: explicit shared native labels preserve entity IDs without inferring location or controls")

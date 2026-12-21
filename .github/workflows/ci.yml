@@ -174,8 +174,18 @@ jobs:
         run: |
           node scripts/test_native_zone_controls_browser.cjs
           node scripts/test_stock_entry_browser.cjs
-      - name: Exercise active timer navigation and focus in the Brain
-        run: node scripts/test_native_brain_active_timer_browser.cjs
+      - name: Exercise native Brain device navigation and timer recovery
+        run: |
+          node scripts/test_native_brain_device_browser.cjs
+          node scripts/test_native_brain_active_timer_browser.cjs
+          node scripts/test_native_manual_observation_panel.cjs
+          node scripts/test_native_scene_grant_view_browser.cjs
+          node scripts/test_managed_scene_device_setup_ui.cjs
+          node scripts/test_native_habitus_draft_junction_browser.cjs
+          node scripts/test_native_undo_range_browser.cjs
+          node scripts/test_native_undo_range_execute_browser.cjs
+          node scripts/test_native_afterrun_guard_review_browser.cjs
+          node scripts/test_native_afterrun_nearby_browser.cjs
       - name: Set up disposable Home Assistant Core
         run: |
           python -m venv .ha-webkit-env
@@ -246,3 +256,34 @@ jobs:
           python -m venv .ha-wrapper-env
           .ha-wrapper-env/bin/python -m pip install --disable-pip-version-check 'homeassistant==2026.12.2'
           .ha-wrapper-env/bin/python scripts/check_native_switch_wrapper.py
+      - name: Verify native timer, scene registration and guarded light HTTP transport
+        env:
+          PYTHONPATH: ".:pilotsuite"
+        run: |
+          .ha-wrapper-env/bin/python scripts/test_disposable_ha_timer_witness.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_registry.py
+          .ha-wrapper-env/bin/python scripts/test_installed_core_native_http_light.py
+          .ha-wrapper-env/bin/python scripts/test_core_manual_observation_sessions.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_action_origin.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_device_grant.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_device_dispatch.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_native_authority.py
+          .ha-wrapper-env/bin/python scripts/check_core_managed_scene_device_setup.py
+          .ha-wrapper-env/bin/python scripts/check_core_afterrun_native_run_gate.py
+          .ha-wrapper-env/bin/python scripts/test_native_undo_range.py
+      - name: Validate Wegkarte against Core SQLite Recorder
+        env:
+          PYTHONPATH: ".:pilotsuite"
+        run: |
+          .ha-wrapper-env/bin/python -c 'import json; import homeassistant; from pathlib import Path; print("\n".join(json.loads((Path(homeassistant.__file__).parent/"components/recorder/manifest.json").read_text())["requirements"]))' > .ha-wrapper-env/recorder-requirements.txt
+          .ha-wrapper-env/bin/python -m pip install --disable-pip-version-check -r .ha-wrapper-env/recorder-requirements.txt
+          .ha-wrapper-env/bin/python scripts/check_core_motion_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_core_arrival_event_projection.py
+          .ha-wrapper-env/bin/python scripts/test_core_native_arrival_diagnostic.py
+          .ha-wrapper-env/bin/python scripts/test_native_undo_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
+          .ha-wrapper-env/bin/python scripts/test_installed_core_native_undo_range_routes.py
+          .ha-wrapper-env/bin/python scripts/check_core_loaded_afterrun_sources.py
+          .ha-wrapper-env/bin/python scripts/check_core_afterrun_cap_helpers.py
+          .ha-wrapper-env/bin/python scripts/check_core_afterrun_cap_helpers.py --native-recorder
+          PILOTSUITE_REQUIRE_CORE_RECORDER=1 PYTHONPATH=pilotsuite/tests:pilotsuite .ha-wrapper-env/bin/python -m unittest test_native_afterrun_recorder

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Brain-Nachlauf (Prüfung):** Browser-Rückkehr nach der Endzeit, eine später gemeldete Verlängerung und die Aufhebung des Nachlaufs sind abgedeckt. Der Lichtzustand bleibt davon getrennt.
+
+- **Brain-Nachlauf (Teststand):** Restzeit aus der gemeldeten Endzeit anzeigen, ohne neue Abfragen oder Schaltvorgänge. Nach dem Ablauf wartet die Anzeige auf die Statusmeldung von Home Assistant.
+
+- **Native Entitätsdetails (Teststand):** Zugeordnete Brain-Entitäten öffnen die Originaldetails von Home Assistant. Sensorverlauf bleibt separat zugänglich; das Öffnen sendet keinen Schaltauftrag.
+
+- **Brain-Regelverbindungen (Teststand):** Gerätezoom zeigt direkte Verbindungen auch bei Regeln mit vielen anderen Zielen. Fremde Ziele werden vor der Begrenzung der Karte aussortiert.
+
+- **Brain-Navigation (Teststand):** Beim Zurückzoomen bleibt die Zone erhalten. Der Fokus kehrt zum Geräteknoten oder zum vorherigen Einstieg in der Geräteliste zurück.
+
+- **Brain-Medienstatus (Teststand):** Direkt zugeordnete Player zeigen Wiedergabe oder Pause unabhängig von Automationspfaden, mit Titel und Lautstärke, sofern gemeldet.
+
+- **Brain-Multisensoren (Teststand):** Zugeordnete aktuelle Messwerte erscheinen gebündelt auf Gerätehöhe und im Detail; fehlende oder unzuverlässige Werte bleiben weg.
+
+- **Brain-Bedienung (Teststand):** Licht und Steckdosen verwenden im Gerätezoom dieselben Bedienelemente wie in der Zone. Auswahl und Zoomen allein schalten nicht.
+
+- **Brain-Gerätezoom (Teststand):** Geräteknoten öffnen per Klick die Details. Plus, Mausrad oder eine gezielte Zwei-Finger-Geste zoomen zu den Originalentitäten; der Rückweg bleibt in derselben Zone.
+
+## [0.1.0-alpha.124] - 2026-12-21
+
+Lokaler Paketentwurf, nicht veröffentlicht. Zielsystem-Abnahme und noch offene Funktionen sind nicht freigegeben.
+
+- Brain und Zonen: gemeinsame Navigation, Originaldetails und Rückwege.
+- Nachlauf: lesende Vorschau für fünf Werte am Originalhelfer; Recorder-Indizien lösen keine Übernahme aus.
+- Habitus und Wegkarte: nach ausdrücklichem Start belegte Ankünfte anzeigen. Nach drei bestätigten Ankünften mit derselben manuellen Lichtaktion ist ein Ein-Licht-Entwurf prüfbar, ohne ihn zu speichern. Fehlende Ereignisse werden nicht als Gegenbelege gewertet.
+- Zeitleiste und Szenen: bestätigte Rücknahme und getrennte Einrichtung, Speicherung und Ausführung.
+- Paket: Companion 0.1.8 mit unverändertem Home-Assistant-Bedienprotokoll 3.
+
 ## [0.1.0-alpha.123] - 2026-12-20
 
 - **Habituszonen:** Zonen, Teilräume, Lampen, Steckdosen, Thermostate, Saugroboter, Szenen und zugeordnete Sensorverläufe direkt finden. Favoriten und die Suche bleiben erhalten. Die Übersicht zeigt zugeordnete Raumwerte, offene Fenster und tatsächliche Sonos-Wiedergabe. Die Filter zeigen nur belegte Zustände.

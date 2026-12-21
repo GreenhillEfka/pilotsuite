@@ -1,0 +1,23 @@
+'use strict';
+const fs=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const src=fs.readFileSync(require('node:path').join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8');
+const Native=vm.runInNewContext(src+'\n;PilotSuiteAction',{HTMLElement:class{},customElements:{get:()=>true},CustomEvent});
+test('native details only emit for an exact currently exposed entity, without actuation',()=>{
+  const received=[], origin=new EventTarget();
+  origin.isConnected=true;
+  origin.addEventListener('hass-more-info',event=>received.push([event.detail.entityId,event.composed,event.bubbles]));
+  const panel={ha:{states:{'light.fixture':{},'sensor.real':{}},callWS(){throw new Error('device called');}}};
+  const open=id=>Native.prototype.openNativeEntity.call(panel,id,origin);
+  assert.equal(open('light.fixture'),true);
+  assert.equal(open('sensor.other'),false);
+  assert.equal(open('light.fixture '),false);
+  panel.offline=true;
+  assert.equal(open('sensor.real'),false);
+  panel.offline=false;
+  origin.isConnected=false;
+  assert.equal(open('sensor.real'),false);
+  assert.deepEqual(received,[['light.fixture',true,true]]);
+});

@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .ledger import Ledger
 from .binding_peer import BindingPeer, valid_host
+from .decision_revalidation import revalidate_decision
 
 DOMAIN = 'pilotsuite_single_action'
 DATABASE = 'pilotsuite_single_action.sqlite3'
@@ -36,10 +37,22 @@ def _peer_host(value):
     return value
 
 
+def _native_http_origin(value):
+    from .http_light_views import valid_origin
+    if not valid_origin(value):
+        raise vol.Invalid("expected an exact HTTPS Home Assistant origin (HTTP only for loopback)")
+    return value
+
+
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): vol.Any(None, {
     vol.Optional('binding_peer_host'): _peer_host,
     vol.Optional('native_zones'): bool,
     vol.Optional('native_sidebar'): bool,
+    vol.Optional('habitus_manual_light_evidence'): bool,
+    vol.Optional('native_http_origin'): _native_http_origin,
+    vol.Optional('native_undo_range_preview'): bool,
+    vol.Optional('native_undo_range_execute'): bool,
+    vol.Optional('native_afterrun_cap_preview'): bool,
 })}, extra=vol.ALLOW_EXTRA)
 
 
@@ -157,34 +170,20 @@ class Decisions:
         if (binding.member_id or '').startswith('script.') != (action == 'end_zone'):return None
         if (binding.member_id or '').startswith('scene.') and action!='turn_on':return None
         key = self._key(connection.user.id, binding, action)
+        def parameter_source(user, scope):
+            from .parameters import allowed_source
+            return allowed_source(self._hass,user,scope)
+
         async with self._guard:
-            try:
-                if not self._active():
-                    return None
-                epoch = await self._hass.async_add_executor_job(self._ledger.decision, key)
-                if epoch is None or (stamp is not None and (stamp.key != key or stamp.epoch != epoch)):
-                    return None
-                user = await self._principal(connection)
-                if user is None or user.id != key[0] or not self._active():
-                    return None
-                if not await self._binding_matches(binding):
-                    return None
-                user = await self._principal(connection)
-                if user is None or user.id != key[0] or not self._active():
-                    return None
-                if action in ('set_minutes','set_lux','set_percent'):
-                    from .parameters import allowed_source
-                    if not allowed_source(self._hass,user,binding):return None
-                entry = self._registry_entry(binding.registry_id)
-                allow = getattr(self.peer, 'allows', None)
-                if (allow is not None and not allow(user,binding)):
-                    return None
-                if (entry is None or (getattr(self.peer, 'domains', None) and not user.permissions.check_entity(binding.zone_id,POLICY_READ))
-                        or not user.permissions.check_entity(entry.entity_id, POLICY_READ)
-                        or not user.permissions.check_entity(entry.entity_id, POLICY_CONTROL)):
-                    return None
-            except Exception:  # Source/auth failure must not be interpreted as permission.
+            verified = await revalidate_decision(
+                self, key=key, binding=binding, action=action, stamp=stamp,
+                read_principal=lambda: self._principal(connection),
+                allow_parameter_source=parameter_source,
+                policy_read=POLICY_READ, policy_control=POLICY_CONTROL,
+            )
+            if verified is None:
                 return None
+            epoch,entry = verified
             if consume is not None:
                 # The policy guard stays held until the native submission enters Core.
                 return await consume(entry)
@@ -312,7 +311,14 @@ async def async_setup(hass, config):
     native_config=config.get(DOMAIN) or {}
     native = native_config.get('native_zones') is True
     sidebar = native_config.get('native_sidebar') is True
-    if sidebar and not native:
+    http_origin = native_config.get('native_http_origin')
+    manual_light_evidence = native_config.get('habitus_manual_light_evidence') is True
+    undo_range_preview = native_config.get('native_undo_range_preview') is True
+    undo_range_execute = native_config.get('native_undo_range_execute') is True
+    cap_preview = native_config.get('native_afterrun_cap_preview') is True
+    if undo_range_execute and not undo_range_preview:
+        return False
+    if (sidebar or http_origin is not None or manual_light_evidence or undo_range_preview or cap_preview) and not native:
         return False
     if native and (config.get(DOMAIN) or {}).get('binding_peer_host'):
         return False
@@ -326,7 +332,13 @@ async def async_setup(hass, config):
     host = (config.get(DOMAIN) or {}).get('binding_peer_host')
     if native:
         from .native import register as register_native
-        await register_native(hass, source, sidebar=sidebar)
+        cap_source = None
+        if cap_preview:
+            from .native_afterrun_cap_reviews import load_cap_preview_source
+            cap_source = await load_cap_preview_source(hass)
+        await register_native(hass, source, sidebar=sidebar, http_origin=http_origin,
+                              manual_light_evidence=manual_light_evidence,undo_range_preview=undo_range_preview,
+                              undo_range_execute=undo_range_execute,afterrun_cap_source=cap_source)
     if host is not None:
         try:
             peer = await BindingPeer.open(hass, host)
@@ -339,3 +351,13 @@ async def async_setup(hass, config):
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, peer.close)
             register(hass, source, peer)
     return True
+
+
+async def async_setup_entry(hass, entry):
+    from .managed_scene_entry import setup_managed_entry
+    return await setup_managed_entry(hass, entry)
+
+
+async def async_unload_entry(hass, entry):
+    from .managed_scene_entry import unload_managed_entry
+    return await unload_managed_entry(hass, entry)

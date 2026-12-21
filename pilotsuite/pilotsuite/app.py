@@ -134,7 +134,14 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                brain_reviewed_areas=None, brain_evidence_source=None, synthetic_incidents=None,
                native_lab_adapter: NativeLabAdapter | None = None,
                native_lab_authority: NativeLabAuthority | None = None,
-               lab_scoped_styx=False, product_run_fixture_authority=None) -> web.Application:
+               lab_scoped_styx=False, product_run_fixture_authority=None,
+               habitus_light_authorize=None, habitus_light_read_evidence=None,
+               habitus_light_load_recorder_report=None) -> web.Application:
+    if habitus_light_load_recorder_report is not None:
+        if habitus_light_authorize is None or habitus_light_read_evidence is not None:
+            raise ValueError('Recorder review requires one explicit authorizer and one evidence source')
+        from .habitus_recorder_review_source import bind_recorder_review_source
+        habitus_light_read_evidence = bind_recorder_review_source(habitus_light_load_recorder_report)
     resolved = settings or Settings.load()
     if product_run_fixture_authority is not None and resolved.supervisor_token:
         raise ValueError('Run authority fixture cannot use Home Assistant credentials')
@@ -169,6 +176,9 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.on_cleanup.append(_cleanup)
     app.router.add_get("/", _index, name="pilot-workspace")
     if resolved.canonical_build:
+        from .habitus_light_review_api import register_habitus_light_review
+        register_habitus_light_review(app, authorize=habitus_light_authorize,
+                                      read_evidence=habitus_light_read_evidence)
         from .brain_galaxy_api import register_brain_galaxy
         register_brain_galaxy(app, WEB_DIR, _brain_galaxy_inventory,
                               shared_assets=True, service_key=SERVICE_KEY, read_playback_binding=_brain_playback_binding,
@@ -278,6 +288,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.router.add_post("/api/v1/refresh", _refresh)
     app.router.add_post("/api/v1/plans", _create_plan)
     app.router.add_post("/api/v1/transactions/{plan_id}/apply", _apply_plan)
+    from .swagger_api import register_swagger
+    register_swagger(app, WEB_DIR)
     return app
 
 

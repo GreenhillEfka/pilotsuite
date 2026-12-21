@@ -1,0 +1,350 @@
+'use strict';
+// Isolated browser fixture: exercises the production Brain, not a household or HA Core.
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const http=require('node:http');
+const path=require('node:path');
+const {once}=require('node:events');
+const {webkit,chromium}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_action');
+const routes={'/brain.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js',
+  '/zone-media-detail-v1.js':'zone_media_detail.js','/zone-camera-detail-v1.js':'zone_camera_detail.js'};
+const fixture=`
+import {mountNativeBrain} from '/brain.js';
+const anchor='binary_sensor.work';
+const revision='2026-12-21T08:30:00+00:00';
+const members=[{entity:'light.desk',name:'Retrolampe'},{entity:'light.other',name:'Andere Lampe'}];
+const inventory={entity_labels:{'media_player.office':['Audio','<b>Lesen</b>'],'light.external':['Fremdes Label']},manual_lighting:{helper:'input_boolean.test_manual',targets:['light.desk','light.external']},players:['media_player.office'],devices:[{
+ id:'desk',name:'Arbeitsplatz',entities:['light.desk','sensor.temp','sensor.humidity']
+}]};
+const states={
+ 'light.desk':{state:'on',attributes:{brightness:128}},
+ 'light.other':{state:'on',attributes:{}},
+ 'light.external':{state:'on',attributes:{}},
+ 'sensor.temp':{state:'21.4',attributes:{device_class:'temperature',unit_of_measurement:'°C'}},
+ 'sensor.humidity':{state:'0',attributes:{device_class:'humidity',unit_of_measurement:'%'}},
+ 'media_player.office':{entity_id:'media_player.office',state:'playing',attributes:{media_title:'Testtitel',volume_level:.25}},
+ 'media_player.other':{state:'playing',attributes:{media_title:'Fremder Titel'}}
+};
+window.sent=[];window.opened=[];window.parameters=[];window.mediaSent=[];window.cameraCalls=[];
+const zones=[{anchor,name:'Arbeitsbereich'},...Array.from({length:12},(_,i)=>({anchor:'binary_sensor.zone_'+i,name:'Testzone '+i}))];
+const brain=mountNativeBrain(document.querySelector('main'),zones,{
+ embedded:location.search==='?mini',onSelect:()=>{},onDrill:()=>show(),memberName:id=>id,
+ onOriginalEntity:id=>window.opened.push(id),
+ onMediaAction:request=>{window.mediaSent.push(request);return {submitted:true};},
+ cameraAdapter:{
+   access:async(anchor,entity)=>{window.cameraCalls.push(['auth',anchor,entity]);return {
+     anchor,entity,authorized:window.allowCamera===true,revision:'camera-fixture',canStream:false
+   };},
+   snapshot:async ({anchor,entity,revision})=>{window.cameraCalls.push(['still',anchor,entity]);return {
+     anchor,entity,revision,authorized:true,blob:new Blob([new Uint8Array([0x89,0x50,0x4e,0x47])],{type:'image/png'})
+   };},
+   stream:()=>{window.cameraCalls.push(['stream']);return null;},
+ },
+ onRuleParameter:(zone,row,path,origin,camera)=>{
+   window.parameters.push([zone,row.entity,path]);window.restore={path,helper:row.entity,camera};
+ },
+ createDeviceControl:(zone,row)=>{
+   const button=document.createElement('button');button.textContent='Bedienen '+row.name;
+   button.onclick=()=>window.sent.push([zone,row.entity]);return button;
+ }
+});
+const crowdedRule={entity:'automation.crowded',name:'Regel mit vielen Zielen',sources:[],steps:[],
+ targets:[...Array.from({length:12},(_,i)=>'light.unrelated_'+i),'light.desk']};
+window.showCrowded=()=>brain.showZone(anchor,[crowdedRule],[],true,false,members,inventory);
+window.showCamera=(allowed)=>{
+ window.allowCamera=allowed;
+ brain.showZone(anchor,[],[],true,false,members,{...inventory,cameras:['camera.office'],devices:[]});
+ brain.updateSensors(states);
+};
+
+window.showMediaDevice=(canControl=false)=>{
+ states['media_player.office']={entity_id:'media_player.office',state:'playing',last_updated:revision,attributes:{media_title:'Zonentitel',source:'TV',volume_level:0}};
+ brain.showZone(anchor,[],[],true,false,members,{...inventory,media_capabilities:canControl?{'media_player.office':{pause:true,volume:true}}:{},devices:[{
+   id:'radio',name:'Zonenplayer',entities:['media_player.office','media_player.other']
+ }]});
+ brain.updateSensors(states);
+};
+
+window.showAfterrun=()=>{
+ const rule={entity:'automation.timer_rule',name:'Nachlauf Arbeitsbereich',sources:[],targets:[],steps:[
+   {path:'action/0/choose/0/sequence/0',targets:['light.desk']},{path:'action/2',targets:['light.other']}
+ ]};
+ brain.showZone(anchor,[rule],[],true,false,members,{...inventory,parameters:[
+   {kind:'afterrun_minutes',minutes:10,entity:'input_number.afterrun',rule:rule.entity,step_paths:[rule.steps[0].path]},
+   {kind:'afterrun_minutes',minutes:7,entity:'input_number.foreign',rule:'automation.other',step_paths:[rule.steps[1].path]}
+ ]});
+ brain.showConfiguredRule(anchor,rule.entity);
+ window.restoreAfterrun=(helper)=>brain.showConfiguredRule(anchor,rule.entity,{...window.restore,helper:helper??window.restore.helper});
+
+};
+
+function show(){brain.showZone(anchor,[],[],true,false,members,inventory);}
+window.pause=()=>{states['media_player.office']={state:'paused',attributes:{}};brain.updateSensors(states)};
+window.overview=()=>brain.showOverview();
+window.presence=(state,attributes={})=>{
+  states[anchor]={state,attributes};brain.updateSensors(states);
+};
+window.manual=(state,attributes={})=>{
+  states['input_boolean.test_manual']={state,attributes};brain.updateSensors(states);
+};
+window.loseTemp=()=>{delete states['sensor.temp'];brain.updateSensors(states);};
+show();brain.updateSensors(states);window.fixtureReady=true;
+`;
+const server=http.createServer(async(req,res)=>{
+  try{
+    res.setHeader('content-security-policy',"default-src 'self'; style-src 'self'");
+    if(req.url==='/'||req.url==='/?mini'){res.setHeader('content-type','text/html');return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module" src="/fixture.js"></script>');}
+    if(req.url==='/fixture.js'){res.setHeader('content-type','text/javascript');return res.end(fixture);}
+    if(!Object.hasOwn(routes,req.url)){res.statusCode=404;return res.end();}
+    res.setHeader('content-type','text/javascript');res.end(await fs.readFile(path.join(source,routes[req.url])));
+  }catch{res.statusCode=500;res.end();}
+});
+(async()=>{
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  let browser;
+  try{
+    browser=process.env.PILOTSUITE_BROWSER_ENGINE==='chromium'?
+      await chromium.launch({executablePath:process.env.PILOTSUITE_CHROMIUM_PATH}):
+      await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+    for(const width of [1280,320]){
+      const page=await browser.newPage({viewport:{width,height:900}});
+      const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+      await page.goto('http://127.0.0.1:'+server.address().port);
+      await page.waitForFunction(()=>window.fixtureReady,{},{timeout:5000});
+      await page.evaluate(()=>window.overview());
+      const volumes=page.locator('.brain-zone-hull');
+      await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
+      const volumeData=()=>volumes.evaluateAll(paths=>paths.map(p=>[
+        p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
+      ]));
+      const presencePin=page.locator('.native-brain-markers button[data-brain-key="binary_sensor.work"]');
+      const presenceHull=page.locator('.brain-zone-hull[data-zone-volume="binary_sensor.work"]');
+      const animation=()=>presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName);
+      await page.evaluate(()=>window.presence('on'));
+      assert.equal(await presencePin.getAttribute('data-presence-arrival'),null);
+      assert.equal(await presenceHull.getAttribute('data-presence'),'on');
+      assert.equal(await presencePin.getAttribute('aria-description'),'Anwesend');
+      if(width===320)await page.emulateMedia({reducedMotion:'reduce'});
+      await page.evaluate(()=>{window.presence('off');window.presence('on');});
+      assert.equal(await presencePin.getAttribute('data-presence-arrival'),'');
+      assert.equal(await animation(),width===320?'none':'ps-zone-arrival');
+      await page.evaluate(()=>window.presence('on',{restored:true}));
+      assert.equal(await presencePin.getAttribute('data-presence-arrival'),null);
+      assert.equal(await presenceHull.getAttribute('data-presence'),'unknown');
+      assert.equal(await presencePin.getAttribute('aria-description'),'Anwesenheit unbekannt');
+      const first=await volumeData();
+      let returnedView=first;
+      const stage=page.locator('.brain-figure');
+      if(width===1280){
+        for(let i=0;i<6;i++)await stage.press('ArrowRight');
+        const turned=await volumeData();
+        assert.equal(turned.length,13);
+        assert.notDeepEqual(turned.map(row=>row[0]),first.map(row=>row[0]));
+        const expected=new Map(first.map(row=>[row[0],row.slice(1)]));
+        for(const [key,fill,shape] of turned){
+          assert.equal(fill,expected.get(key)[0]);
+          assert.notEqual(shape,expected.get(key)[1]);
+        }
+        const pin=page.locator('.native-brain-markers button[data-brain-key="binary_sensor.work"]');
+        for(let i=0;i<24&&!(await pin.isVisible());i++)await stage.press('ArrowRight');
+        returnedView=await volumeData();
+        await stage.evaluate(el=>el.blur());
+        assert.equal(await stage.evaluate(el=>el.contains(document.activeElement)),false);
+        await pin.hover();
+        assert.equal(await pin.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{
+          deltaY:-120,ctrlKey:true,bubbles:true,cancelable:true
+        }))),true);
+        await page.mouse.wheel(0,-120);
+        await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
+        await stage.hover();
+        await page.mouse.wheel(0,120);
+        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor({timeout:5000});
+        assert.deepEqual(await volumeData(),returnedView);
+        await pin.hover();
+        await page.mouse.wheel(0,-120);
+        await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
+      }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
+      assert.equal(await volumes.count(),0);
+      const tags=page.getByRole('checkbox',{name:'Tags anzeigen'});
+      const tagChips=page.locator('.brain-tag-chip:not([hidden])');
+      assert.equal(await tags.isChecked(),false);
+      assert.equal(await tagChips.count(),0);
+      await tags.check();
+      assert.equal(await tagChips.first().textContent(),'Audio +1');
+      assert.match(await page.locator('[data-brain-key="media_player.office"]').getAttribute('aria-description'),/<b>Lesen<\/b>/);
+      assert.equal(await page.locator('.brain-tag-list b').count(),0);
+      assert.equal(await page.getByText('Fremdes Label').count(),0);
+      await tags.uncheck();
+      assert.equal(await tagChips.count(),0);
+      assert.equal(await page.locator('[data-brain-key="media_player.office"]').getAttribute('aria-description'),null);
+      const manualEdges=page.locator('.brain-manual-path');
+      assert.equal(await manualEdges.count(),0);
+      await page.evaluate(()=>window.manual('on'));
+      assert.equal(await manualEdges.count(),1);
+      assert.equal(await page.locator('.brain-verified-edge,.brain-running-path').count(),0);
+      assert.match(await page.getByText('Kein Nachweis',{exact:false}).textContent(),/1 zugeordnete/);
+      await page.evaluate(()=>window.manual('on',{restored:true}));
+      assert.equal(await manualEdges.count(),0);
+      await page.evaluate(()=>window.manual('off'));
+      assert.equal(await manualEdges.count(),0);
+      const device=page.locator('.native-brain-markers button[data-node-type="device"]');
+      const media=page.locator('.native-brain-markers button[data-node-glyph="media"]');
+      assert.match(await media.getAttribute('aria-label'),/Testtitel · 25 %/);
+      assert.equal(await page.locator('.brain-configured-edge').count(),0);
+      if(width===1280){
+        await stage.focus(); // Camera wheel behavior depends on focus inside the scene.
+        const light=page.locator('.native-brain-markers button[data-brain-key="light.desk"]');
+        const noOpen=await light.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true,cancelable:true})));
+        assert.equal(noOpen,false); // focused canvas still zooms, but never opens the light's dialog
+        assert.deepEqual(await page.evaluate(()=>window.opened),[]);
+        await light.click();
+        assert.deepEqual(await page.evaluate(()=>window.opened),['light.desk']);
+        await page.evaluate(()=>{window.opened.length=0;});
+      }
+      assert.equal(await page.getByText('Fremder Titel').count(),0);
+      await page.evaluate(()=>window.pause());
+      assert.equal(await media.getAttribute('aria-label'),'media_player.office · Pausiert');
+      if(width===1280){
+        await device.press('Enter');
+        assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
+        await device.press('+');
+      }else{
+        await page.locator('.brain-zone-device-index > summary').click();
+        await page.locator('.brain-scoped-device > summary').click();
+        await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      }
+      await page.getByRole('heading',{name:'Gerätekarte: Arbeitsplatz'}).waitFor();
+      assert.match(await page.locator('.brain-device-readings:not([hidden])').textContent(),/21,4 °C Temperatur · 0 % Luftfeuchte/);
+      const temp=page.locator('.native-brain-markers button[data-brain-key="sensor.temp"]');
+      const humidity=page.locator('.native-brain-markers button[data-brain-key="sensor.humidity"]');
+      assert.equal(await temp.locator('.brain-sensor-value').textContent(),'21,4 °C');
+      assert.equal(await temp.getAttribute('title'),'sensor.temp · 21,4 °C');
+      assert.equal(await humidity.locator('.brain-sensor-value').textContent(),'0 %');
+      if(width===1280){
+        await temp.click();
+        assert.deepEqual(await page.evaluate(()=>window.opened),['sensor.temp']);
+        await page.evaluate(()=>{window.opened.length=0;});
+      }
+      await page.evaluate(()=>window.loseTemp());
+      assert.equal(await temp.locator('.brain-sensor-value').textContent(),'—');
+      assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar');
+      assert.equal(await page.getByRole('button',{name:'Bedienen Andere Lampe'}).count(),0);
+      assert.deepEqual(await page.evaluate(()=>window.sent),[]);
+      await page.getByRole('button',{name:'Bedienen Retrolampe'}).click();
+      assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
+      await page.locator('.native-brain-markers button[data-brain-key="light.desk"]').click();
+      assert.deepEqual(await page.evaluate(()=>window.opened),['light.desk']);
+      await page.locator('.native-brain-crumbs').getByRole('button',{name:'Arbeitsbereich'}).click();
+      await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();
+      if(width===1280){
+        assert.equal(await page.evaluate(()=>document.activeElement?.dataset.brainKey),'device:desk');
+      }else{
+        assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Gerät im Brain öffnen');
+        assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
+      }
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.evaluate(()=>window.showCrowded());
+      await page.locator('.brain-zone-device-index > summary').click();
+      await page.locator('.brain-scoped-device > summary').click();
+      await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      await page.locator('.brain-configured-edge').first().waitFor({state:'attached'});
+      assert.equal(await page.locator('.brain-configured-edge').count(),1);
+      assert.equal(await page.locator('[data-brain-key^="light.unrelated_"]').count(),0);
+      await page.locator('.native-brain-crumbs').getByRole('button',{name:'Gesamtübersicht'}).click();
+      await volumes.first().waitFor({state:'attached'});
+      assert.deepEqual(await volumeData(),returnedView); // restore orbit, not just colors
+      await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
+      await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();
+      assert.equal((await page.evaluate(()=>window.sent)).length,1);
+      await page.evaluate(()=>window.showAfterrun());
+      await page.getByRole('heading',{name:'Regelkarte: Nachlauf Arbeitsbereich'}).waitFor();
+      const index=page.locator('.brain-index');
+      if(await index.getAttribute('open')===null)await index.locator('summary').click();
+      const step=page.getByRole('button',{name:'Regelschritt 1 hervorheben',exact:true});
+      const second=page.getByRole('button',{name:'Regelschritt 2 hervorheben',exact:true});
+      assert.equal(await step.getAttribute('aria-pressed'),'false');
+      await step.press('Enter');
+      assert.equal(await step.getAttribute('aria-pressed'),'true');
+      assert.equal(await page.locator('.brain-configured-edge[data-step-focus="selected"]').count(),2);
+      assert.equal(await page.locator('.brain-configured-edge[data-step-focus="other"]').count(),2);
+      assert.equal(await page.locator('.brain-verified-edge,.brain-running-path').count(),0);
+      await second.click();
+      assert.equal(await step.getAttribute('aria-pressed'),'false');
+      assert.equal(await second.getAttribute('aria-pressed'),'true');
+      assert.equal(await page.locator('.brain-configured-edge[data-step-focus="selected"]').count(),2);
+      await second.press('Enter');
+      assert.equal(await page.locator('[data-step-focus]').count(),0);
+      assert.equal((await page.evaluate(()=>window.sent)).length,1);
+      const helper=page.getByRole('button',{name:'Nachlauf · 10 Min. im Editor öffnen'});
+      assert.equal(await helper.count(),1);
+      assert.equal(await page.getByRole('button',{name:'Nachlauf · 7 Min. im Editor öffnen'}).count(),0);
+      await stage.press('ArrowRight');
+      const positions=()=>page.locator('.brain-objects g[transform]').evaluateAll(nodes=>nodes.map(el=>el.getAttribute('transform')));
+      const saved=await positions();
+      await helper.click();
+      assert.deepEqual(await page.evaluate(()=>window.parameters),[['binary_sensor.work','input_number.afterrun','action/0/choose/0/sequence/0']]);
+      await stage.press('ArrowLeft');
+      assert.notDeepEqual(await positions(),saved);
+      assert.equal(await page.evaluate(()=>window.restoreAfterrun()),true);
+      assert.deepEqual(await positions(),saved);
+      assert.equal(await page.evaluate(()=>document.activeElement?.dataset.brainHelper),'input_number.afterrun');
+      assert.equal(await page.evaluate(()=>window.restoreAfterrun('input_number.other')),false);
+      await page.evaluate(()=>window.showMediaDevice());
+      await page.locator('.brain-zone-device-index > summary').click();
+      await page.locator('.brain-scoped-device > summary').click();
+      await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      const mediaPanel=page.locator('.ps-media-detail');
+      await mediaPanel.getByText('Wiedergabe · Zonentitel · Quelle: TV',{exact:true}).waitFor();
+      await mediaPanel.getByText('Lautstärke 0 %',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ps-media-detail').count(),1);
+      assert.equal(await mediaPanel.getByRole('button').count(),0);
+      assert.equal((await page.evaluate(()=>window.sent)).length,1);
+      await page.locator('.native-brain-crumbs').getByRole('button',{name:'Arbeitsbereich'}).click();
+      assert.equal(await mediaPanel.count(),0);
+      await page.evaluate(()=>window.showMediaDevice(true));
+      await page.locator('.brain-zone-device-index > summary').click();
+      await page.locator('.brain-scoped-device > summary').click();
+      await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      const pause=mediaPanel.getByRole('button',{name:'Pause',exact:true});
+      await pause.waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.mediaSent),[]);
+      await pause.click();
+      assert.deepEqual(await page.evaluate(()=>window.mediaSent),[{
+        anchor:'binary_sensor.work',entity:'media_player.office',revision:'2026-12-21T08:30:00+00:00',kind:'pause'
+      }]);
+      assert.equal(await mediaPanel.getByRole('group',{name:'Fernbedienung'}).count(),0);
+
+      const cameraOpen=async allowed=>{
+        await page.evaluate(value=>window.showCamera(value),allowed);
+        await page.locator('.brain-zone-device-index > summary').click();
+        await page.locator('.brain-scoped-device > summary').click();
+        await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      };
+      assert.deepEqual(await page.evaluate(()=>window.cameraCalls),[]);
+      await cameraOpen(false);
+      await page.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.cameraCalls),[['auth','binary_sensor.work','camera.office']]);
+      await cameraOpen(true);
+      await page.getByText('Standbild. Livebild nicht verfügbar.',{exact:true}).waitFor();
+      assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(1),[
+        ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office']
+      ]);
+      await page.locator('.native-brain-crumbs').getByRole('button',{name:'Arbeitsbereich'}).click();
+      assert.equal(await page.locator('.ps-camera-detail').count(),0);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      console.log(width+': device zoom, exact entities, media status, no command on open, return verified');
+    }
+    const mini=await browser.newPage({viewport:{width:1280,height:900}});
+    await mini.goto('http://127.0.0.1:'+server.address().port+'/?mini');
+    await mini.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();
+    assert.equal(await mini.locator('.native-brain-crumbs').getByRole('button',{name:'Gesamtübersicht'}).count(),0);
+    const stage=mini.locator('.brain-figure');
+    await stage.press('-');await stage.press('-');
+    assert.equal(await mini.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).count(),1);
+    assert.deepEqual(await mini.evaluate(()=>window.sent),[]);
+    await mini.close();
+    console.log('Mini profile: scoped renderer stays within its zone and performs no action.');
+  }finally{await browser?.close();server.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

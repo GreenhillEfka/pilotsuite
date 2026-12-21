@@ -1,0 +1,5 @@
+Swagger UI Distribution 5.32.0, Apache-2.0
+Source: https://registry.npmjs.org/swagger-ui-dist/-/swagger-ui-dist-5.32.0.tgz
+Tarball SHA512 (hex):
+9ca641d0eb83bda701d2cfe50b681b81ef918a062f1911a92cb316305c5a4d4c1f33e09f9dd564f5387621a4e29ea5e2cfa327dba18adb3ae20a9bfaffee66dd
+Only the unchanged CSS, browser bundle, copyright notices and licenses are shipped.

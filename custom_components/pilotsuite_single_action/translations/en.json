@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PilotSuite managed scenes",
+        "description": "Enroll the optional managed-scene platform. Existing YAML is not changed. This does not turn on any device.",
+        "data": {
+          "confirm": "Enroll the managed-scene platform"
+        }
+      }
+    },
+    "error": {
+      "confirmation_required": "Explicit confirmation is required."
+    },
+    "abort": {
+      "managed_scenes_unavailable": "Managed scenes are not available in this PilotSuite version. Existing settings are unchanged.",
+      "already_configured": "The managed-scene platform is already configured."
+    }
+  }
+}

@@ -2,18 +2,31 @@
 const PILOT_STATIC_STYLES=new Map();
 class PilotSuiteAction extends HTMLElement {
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;
-    this.shadowRoot.addEventListener('focusout',()=>queueMicrotask(()=>this.queueDeviceRefresh()));}
+    this.shadowRoot.addEventListener('focusout',()=>queueMicrotask(()=>{this.queueDeviceRefresh();this.queueWorkspaceLabelRefresh();}));
+    // Do not discard an edited draft or an in-progress action even after
+    // focus leaves the card. A deliberate workspace navigation reads fresh.
+    for(const event of ['input','change','click'])
+      this.shadowRoot.addEventListener(event,()=>{if(this.workspace&&!this.nativeView)this.workspaceLabelInteracted=true;},true);
+  }
   set hass(hass){
+    if(this.ha&&(this.ha.user?.id!==hass.user?.id||this.ha.connection!==hass.connection)){
+      this.disposeBrain?.();this.disposeBrain=null;
+    }
     if(this.ha?.user?.id!==hass.user?.id){
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
     }
-    this.ha=hass;this.start();this.brainSensorFeed?.(hass.states);
+    const old=this.ha;
+    this.ha=hass;this.start();
+    if(old&&old.user?.id===hass.user?.id&&old.connection===hass.connection)
+      this.observeWorkspaceRegistryLabels(old.entities,hass.entities);
+    this.brainSensorFeed?.(hass.states);
     this.syncDeviceTile();
     this.syncWorkspacePresence();
     for(const value of this.shadowRoot.querySelectorAll('[data-ps-sensor-reading]'))value.syncReading(hass.states);
     for(const node of this.shadowRoot.querySelectorAll('[data-ps-device-finder-status]'))node.syncState?.();
     for(const node of this.shadowRoot.querySelectorAll('[data-ps-soundcloud]'))node.syncState?.(hass.states);
     for(const node of this.shadowRoot.querySelectorAll('[data-ps-rule-enabled]'))node.syncState?.(hass.states);
+    for(const node of this.shadowRoot.querySelectorAll('[data-ps-nearby-cap]'))node.syncCap?.(hass.states);
     for(const node of this.shadowRoot.querySelectorAll('[data-ps-light-preference]'))node.syncState?.(hass.states);
     for(const control of this.shadowRoot.querySelectorAll('ps-zone-action'))control.hass=hass;
     for(const card of this.shadowRoot.querySelectorAll('[data-ps-thermostat]'))card.hass=hass;
@@ -22,7 +35,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){clearTimeout(this.deviceRefresh);this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeBrain?.();this.disposeBrain=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -31,13 +44,13 @@ class PilotSuiteAction extends HTMLElement {
   }
   watch(connection){
     if(connection===this.connection)return;
-    this.unwatch();this.connection=connection;this.key=null;this.zoneMenuRows=null;
+    this.unwatch();clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.connection=connection;this.key=null;this.zoneMenuRows=null;
     this.lost=()=>{
       if(this.connection!==connection)return;
       this.zoneMenuRows=null;
       if(this.endInFlight)this.endOutcomeUnknown=true;
       this.endInFlight=false;
-      clearTimeout(this.deviceRefresh);this.stopDialog();this.seq++;this.offline=true;
+      clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.stopDialog();this.seq++;this.offline=true;
       this.draw('Verbindung getrennt',this.endOutcomeUnknown?'Voriger Skriptaufruf nicht bestätigt. Kein erneuter Aufruf.':
         this.last?`Zuletzt bekannt: ${this.last}. Kein aktueller Nachweis.`:'Kein aktueller Nachweis.');
     };
@@ -115,6 +128,12 @@ class PilotSuiteAction extends HTMLElement {
     const status=document.createElement('span');
     status.className='ps-zone-presence';status.dataset.psPresenceAnchor=anchor;
     return status;
+  }
+  openNativeEntity(entity,origin=this){
+    if(this.offline||!origin.isConnected||typeof entity!=='string'||
+       !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entity)||!Object.hasOwn(this.ha?.states??{},entity))return false;
+    origin.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:entity},bubbles:true,composed:true}));
+    return true;
   }
   mountWorkspaceReading(node,row,{metric=false,stampNode=null,hideInvalid=null}={}){
     if(!/^(sensor|binary_sensor)\.[a-z0-9_]+$/.test(row.entity))return;
@@ -896,10 +915,15 @@ class PilotSuiteAction extends HTMLElement {
       const item=document.createElement('div'), label=document.createElement('dt'),value=document.createElement('dd');
       label.textContent=row.name;this.mountWorkspaceReading(value,row);item.append(label,value);
       const link=this.workspaceHistoryButton(anchor,room,row);
-      if(link){
-        const action=document.createElement('dd');
-        item.dataset.historyAvailable='';action.className='ps-sensor-history-action';action.append(link);item.append(action);
-      }
+      const action=document.createElement('dd'),details=document.createElement('button');
+      action.className='ps-sensor-history-action';
+      details.type='button';details.textContent='Details';details.className='ps-native-entity-details';
+      details.setAttribute('aria-label','Home-Assistant-Details: '+row.name);
+      details.onclick=()=>{
+        if(this.anchor===anchor&&(this.room??null)===(room??null))this.openNativeEntity(row.entity,details);
+      };
+      action.append(details);item.append(action);
+      if(link){item.dataset.historyAvailable='';action.append(link);}
       list.append(item);
       items.push({item,name:this.workspaceSearchKey(row.name)});
     }
@@ -928,9 +952,218 @@ class PilotSuiteAction extends HTMLElement {
     if(room)detail.open=true;
     this.shadowRoot.append(detail);
   }
+  mountNativeMiniBrain(anchor,data,seq){
+    const actor=this.ha.user?.id,connection=this.ha.connection;
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    const body=document.createElement('div'),status=document.createElement('p'),expand=document.createElement('button');
+    summary.textContent='Mini-Brain für diese Zone';
+    expand.type='button';expand.textContent='Im großen Brain öffnen';
+    expand.hidden=true;
+    const samePanel=()=>seq===this.seq&&details.isConnected&&!this.offline&&this.anchor===anchor&&
+      !this.room&&!!actor&&this.ha.user?.id===actor&&this.ha.connection===connection;
+    expand.onclick=()=>{if(details.open&&samePanel())void this.showNativeBrain(anchor);};
+    status.setAttribute('role','status');
+    details.append(summary,expand,status,body);this.shadowRoot.append(details);
+    let load=0,view=null,feed=null;
+    const unmount=()=>{
+      if(feed&&this.brainSensorFeed===feed)this.brainSensorFeed=null;
+      feed=null;view?.dispose();view=null;
+    };
+    this.disposeBrain=()=>{load++;unmount();body.replaceChildren();status.textContent='';};
+    details.addEventListener('toggle',async()=>{
+      const request=++load;
+      const hadFocus=body.contains(this.shadowRoot.activeElement);
+      unmount();body.replaceChildren();expand.hidden=!details.open;
+      if(!details.open){status.textContent='';if(hadFocus&&samePanel())summary.focus();return;}
+      const current=()=>request===load&&details.open&&samePanel();
+      if(!current())return;
+      status.textContent='Zonenstruktur wird geladen …';
+      try{
+        const [ui,scope,topology]=await Promise.all([
+          import('./brain-v7.js'),this.call('workspace',{anchor,include_device_scope:true}),
+          this.ha.user?.is_admin?this.call('brain_topology',{anchor}).catch(()=>null):{rules:[]}
+        ]);
+        if(!current())return;
+        if(!scope||typeof scope.zone!=='string')throw Error('scope');
+        view=ui.mountNativeBrain(body,[{anchor,name:scope.zone}],{
+          embedded:true,observePaths:false,
+          memberName:id=>this.ha.states?.[id]?.attributes?.friendly_name||id,
+          onSelect:()=>{},onDrill:()=>{},
+          onOriginalEntity:(id,origin)=>{if(current())this.openNativeEntity(id,origin??summary);},
+          onSensorDetail:(id,row,host,options)=>current()&&id===anchor?
+            this.showBrainSensorDetail(anchor,row,host,ui,seq,options):undefined,
+        });
+        view.showZone(anchor,topology?.rules??[],scope.sensors?.items??[],false,false,scope.members??[],scope.device_scope??null);
+        feed=states=>{
+          if(current())view?.updateSensors(states);
+          else if(request===load){unmount();body.replaceChildren();status.textContent='';}
+        };
+        this.brainSensorFeed=feed;feed(this.ha.states);
+        status.textContent=topology?'Zonenstruktur und aktuelle Entitäten.':'Regelstruktur nicht verfügbar. Lesbare Entitäten bleiben sichtbar.';
+      }catch{if(current()){unmount();status.textContent='Mini-Brain konnte nicht geladen werden.';}}
+    });
+  }
+
+  mountNativeZoneActivity(anchor,seq){
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    const body=document.createElement('div'),status=document.createElement('p');
+    summary.textContent='Ereigniszeitleiste und Schaltaktionen';
+    status.setAttribute('role','status');
+    details.append(summary,status,body);this.shadowRoot.append(details);
+    let load=0,view=null;
+    details.addEventListener('toggle',async()=>{
+      const request=++load;
+      if(!details.open){view?.destroy();view=null;body.replaceChildren();status.textContent='';return;}
+      const actor=this.ha.user?.id,connection=this.connection;
+      const current=()=>request===load&&seq===this.seq&&this.anchor===anchor&&
+        this.connection===connection&&this.ha.user?.id===actor&&details.isConnected&&details.open&&!this.offline;
+      status.textContent='Letzte zwei Stunden werden gelesen …';
+      try{
+        const [payload,ui]=await Promise.all([this.call('zone_activity',{anchor}),import('./zone-activity-v2.js')]);
+        if(!current())return;
+        if(payload?.zone!==anchor)throw Error('zone scope');
+        view=ui.mountZoneActivity(body,{timeZone:this.ha.config?.time_zone,
+          onRangePreview:payload.undo_range_preview===true?async({zone,ids})=>{
+            if(zone!==anchor||!current())throw Error('zone scope');
+            const preview=await this.call('zone_undo_range_preview',{anchor,ids});
+            if(!current())throw Error('zone scope');
+            return preview;
+          }:undefined,
+          onRangeConfirm:payload.undo_range_preview===true?async({zone,receipt,fingerprint,confirmed})=>{
+            if(zone!==anchor||!current()||confirmed!==true)throw Error('zone scope');
+            const result=await this.call('zone_undo_range_confirm',{anchor,receipt,fingerprint,confirmed});
+            if(!current())throw Error('zone scope');
+            return result;
+          }:undefined});
+        view.update(payload);
+        status.textContent='Letzte zwei Stunden · Aufgezeichnete Zustandswechsel';
+      }catch{if(current())status.textContent='Der Zonenverlauf ist gerade nicht verfügbar.';}
+    });
+  }
+
+  mountManualLightObservation(anchor,data,seq,{editor=false}={}){
+    const actor=this.ha.user?.id,connection=this.ha.connection;
+    if(data?.manual_light_observation!==true||this.ha.user?.is_admin!==true||!actor||!connection)return;
+    const {body}=this.workspaceSection('Habitus · Beobachtung','manual-light-observation');
+    const introduction=document.createElement('p'),controls=document.createElement('div'),status=document.createElement('p');
+    introduction.textContent='Beobachtet 15 Minuten lang Ankünfte und belegte manuelle Einschaltungen in dieser Zone. Es wird nichts geschaltet oder aus fehlenden Ereignissen abgeleitet.';
+    status.setAttribute('role','status');
+    const arrival=document.createElement('p');
+    arrival.hidden=true;
+    const review=document.createElement('div'),draft=document.createElement('label');
+    const yaml=document.createElement('textarea'),draftStatus=document.createElement('p');
+    draft.textContent='Ungespeicherter Lichtregel-Entwurf';yaml.readOnly=true;yaml.rows=14;
+    draft.append(yaml);draft.hidden=true;draftStatus.setAttribute('role','status');
+    const assigned=new Set((Array.isArray(data.members)?data.members:[]).map(row=>row?.entity));
+    let draftRequest=0;
+    const resetDraft=()=>{draftRequest++;review.replaceChildren();draft.hidden=true;yaml.value='';draftStatus.textContent='';};
+    const readyTargets=answer=>{
+      const proof=answer?.arrival_draft_readiness;
+      if(answer?.status!=='observing'||answer.complete_coverage!==false||
+        !Number.isSafeInteger(answer.positive_count)||answer.positive_count<0||
+        proof?.minimum_distinct_completed_arrivals!==3||!Array.isArray(proof.targets)||proof.targets.length>32||
+        !/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor))return [];
+      const seen=new Set(),allowed=[];
+      for(const row of proof.targets){
+        const id=row?.entity,n=row?.attested_completed_arrivals;
+        if(typeof id!=='string'||!/^light\.[a-z0-9_]{1,128}$/.test(id)||seen.has(id))return [];
+        seen.add(id);
+        if(assigned.has(id)&&row.ready_for_review===true&&Number.isSafeInteger(n)&&n>=3&&n<=answer.positive_count)
+          allowed.push({id,n});
+      }
+      return allowed;
+    };
+    const prepareDraft=(answer)=>{
+      for(const {id,n} of readyTargets(answer)){
+        const button=document.createElement('button');button.type='button';
+        const label=this.ha.states?.[id]?.attributes?.friendly_name||id;
+        button.textContent='Entwurf prüfen: '+label+' · '+n+' belegte Ankünfte';
+        button.onclick=async()=>{
+          if(!current()||button.disabled)return;
+          const request=++draftRequest;
+          button.disabled=true;draft.hidden=true;yaml.value='';
+          draftStatus.textContent='Beleg und Zonenzuordnung werden erneut geprüft …';
+          try{
+            const fresh=await this.call('manual_light_observation',{anchor,operation:'read'});
+            if(!current()||request!==draftRequest)return;
+            if(!readyTargets(fresh).some(row=>row.id===id&&row.n>=n)){
+              draftStatus.textContent='Beleg nicht mehr bestätigt. Kein Entwurf vorbereitet.';return;
+            }
+            yaml.value=['alias: Habitus - Licht nach Ankunft','triggers:',
+              '  - trigger: state','    entity_id: '+anchor,'    from: "off"','    to: "on"',
+              'conditions:','  - condition: state','    entity_id: '+id,'    state: "off"',
+              'actions:','  - action: light.turn_on','    target:','      entity_id: '+id,
+              'mode: single',''].join('\n');
+            draft.hidden=false;yaml.focus();
+            draftStatus.textContent='Nur prüfen oder kopieren. Keine Automation gespeichert oder aktiviert.';
+          }catch{if(current()&&request===draftRequest)draftStatus.textContent='Entwurf nicht bestätigt. Nichts geändert.';}
+          finally{if(current()&&button.isConnected)button.disabled=false;}
+        };
+        review.append(button);
+      }
+    };
+    const current=()=>seq===this.seq&&!this.offline&&body.isConnected&&
+      (editor?this.nativeView==='rules'&&this.rulesAnchor===anchor:this.anchor===anchor&&!this.room)&&
+      this.ha.user?.id===actor&&this.ha.connection===connection&&this.ha.user?.is_admin===true;
+    const buttons=[];
+    for(const [operation,label] of [['start','Beobachtung starten'],['read','Beobachtung prüfen'],['stop','Beobachtung beenden']]){
+      const button=document.createElement('button');button.type='button';button.textContent=label;
+      button.onclick=async()=>{
+        if(!current())return;
+        for(const item of buttons)item.disabled=true;
+        arrival.hidden=true;arrival.textContent='';resetDraft();
+        try{
+          const answer=await this.call('manual_light_observation',{anchor,operation});
+          if(!current())return;
+          if(operation==='start'&&answer?.status==='observing'&&answer.minutes===15)status.textContent='Beobachtung läuft für 15 Minuten.';
+          else if(operation==='stop'&&answer?.status==='stopped')status.textContent='Beobachtung beendet.';
+          else if(operation==='read'&&answer?.status==='observing'&&answer.complete_coverage===false&&Number.isInteger(answer.positive_count)&&answer.positive_count>=0){
+            const n=answer.positive_count;
+            status.textContent=n===1?'1 belegte manuelle Einschaltung.':n+' belegte manuelle Einschaltungen.';
+            const count=answer.attested_arrival_count;
+            if(Number.isSafeInteger(count)&&count>=0&&count<=n){
+              arrival.textContent='Diagnose: '+count+(count===1?' belegte Ankunft':' belegte Ankünfte')+
+                ' mit manueller Lichtaktion. Keine Aussage über andere Ankünfte.';
+              arrival.hidden=false;
+            }
+            prepareDraft(answer);
+          }else status.textContent='Keine laufende Beobachtung bestätigt.';
+        }catch{if(current())status.textContent='Keine laufende Beobachtung bestätigt.';}
+        finally{if(current())for(const item of buttons)item.disabled=false;}
+      };
+      controls.append(button);buttons.push(button);
+    }
+    body.append(introduction,controls,status,arrival,review,draftStatus,draft);
+  }
+
+  mountWorkspaceHabitusPreview(anchor,data,seq){
+    const cap=data?.habitus_preview;
+    const actor=this.ha.user?.id;
+    if(this.ha.user?.is_admin!==true||typeof actor!=='string'||!actor||cap?.schema!=='pilotsuite/habitus-preview/1'||
+      cap.anchor!==anchor||cap.actor!==actor||cap.authorized!==true||typeof cap.revision!=='string'||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(cap.revision)||cap.preview?.status!=='preview'||cap.preview.apply_supported!==false)return;
+    const panel=this.workspaceSection('Habitus-Vorschläge','habitus-preview',{hidden:true});
+    const current=()=>seq===this.seq&&this.anchor===anchor&&!this.room&&!this.offline&&panel.body.isConnected&&
+      this.ha.user?.id===actor&&this.ha.user?.is_admin===true;
+    void (async()=>{
+      try{
+        const ui=await import('./habitus-native-preview-v1.js');
+        if(!current())return;
+        const card=ui.mountHabitusNativePreview(panel.body,{
+          getCurrentZone:()=>current()?anchor:null,
+          labelFor:id=>this.ha.states?.[id]?.attributes?.friendly_name||id,
+          readPreview:async ({zone,suggestion})=>current()&&zone===anchor&&suggestion===cap.revision?cap.preview:null,
+        });
+        if(await card.show(anchor,cap.revision)&&current())panel.section.hidden=false;
+        else card.invalidate();
+      }catch{if(current())panel.section.remove();}
+    })();
+  }
   async showWorkspace({focus=false,device=null}={}){
     this.setNativeWorkspaceView('zones');
     const seq=++this.seq,anchor=this.anchor;
+    clearTimeout(this.workspaceLabelTimer);
+    this.workspaceLabelPending=null;this.workspaceLabelInteracted=false;this.workspaceLabelScope=null;
     this.draw('Habitus-Zonen','Zonen und Geräte werden geprüft …');
     // Preserve a deliberate focus move away from the loading view.
     const expectedFocus=focus?this.ownerDocument?.activeElement:null;
@@ -944,10 +1177,14 @@ class PilotSuiteAction extends HTMLElement {
     try{
       const data=await this.call('workspace',anchor?{anchor}:{include_overview_context:true});
       if(seq!==this.seq||this.offline)return;
+      this.workspaceLabelScope=anchor?new Set([anchor,...(data.members??[]).map(row=>row.entity)]):
+        new Set((data.zones??[]).map(row=>row.anchor));
       if(!anchor){
         this.zoneMenuRows=data.zones;
+        if(this.dataset.pilotAppShell==='true')this.dispatchEvent(new CustomEvent('ps-native-zone-menu',{detail:data.zones}));
         this.draw('Habitus-Zonen',data.zones.length?'Anwesenheit auf einen Blick. Öffne eine Zone für Geräte und Messwerte.':'Keine bestätigten Zonen verfügbar.');
         this.workspaceZoneCards(data.zones);focusLocation();
+        this.workspaceLabelReady=seq;this.queueWorkspaceLabelRefresh();
         return;
       }
       const room=(data.subrooms??[]).find(row=>row.path===this.room);
@@ -982,13 +1219,22 @@ class PilotSuiteAction extends HTMLElement {
         overview.context.insertBefore(values,overview.evidence);
       }
       if(!room)this.mountWorkspaceRooms(anchor,data.subrooms);
+      if(!room)this.mountNativeZoneActivity(anchor,seq);
+      if(!room)this.mountNativeMiniBrain(anchor,data,seq);
+      if(!room)this.mountWorkspaceHabitusPreview(anchor,data,seq);
+      if(!room)this.mountManualLightObservation(anchor,data,seq);
+
       const summaryIds=new Set(readings.map(row=>row.entity).filter(Boolean));
       const assignedSensors=(data.sensors?.items??[]).filter(inRoom);
       const visibleSensors=assignedSensors.filter(row=>!summaryIds.has(row.entity));
       if(visibleSensors.length||data.sensors?.truncated)
         this.mountWorkspaceSensors(visibleSensors,{anchor,room:room?.path??null,
           additional:assignedSensors.length>visibleSensors.length,truncated:!!data.sensors?.truncated});
-      if(data.presence==='unknown'){button('Bedienung erneut prüfen',()=>this.showWorkspace());return;}
+      if(data.presence==='unknown'){
+        button('Bedienung erneut prüfen',()=>this.showWorkspace());
+        this.workspaceLabelReady=seq;this.queueWorkspaceLabelRefresh();
+        return;
+      }
       const quick=this.workspaceSection(room?'Aktionen im Teilraum':'Schnellaktionen','quick',{hidden:true});
       quick.body.className='ps-action-grid';
       const media=this.workspaceSection('Wiedergabe','media',{hidden:true,grid:true});
@@ -1120,6 +1366,7 @@ class PilotSuiteAction extends HTMLElement {
           sceneTarget.tabIndex=-1;sceneTarget.focus({preventScroll:true});sceneTarget.scrollIntoView({block:'start'});openedDevice=true;
         }
       }
+      if(!room&&this.ha.user?.is_admin)this.mountNativeSceneCapture(anchor,seq);
       if(device&&!openedDevice){
         const note=document.createElement('p');note.setAttribute('role','status');
         note.textContent=(device.startsWith('scene.')?'Die Szenenkarte':'Die Gerätekarte')+' ist in dieser Zone nicht mehr verfügbar.';
@@ -1130,6 +1377,7 @@ class PilotSuiteAction extends HTMLElement {
         this.zoneEndStatus(anchor,body,seq);
       }
       syncJumps?.();
+      this.workspaceLabelReady=seq;this.queueWorkspaceLabelRefresh();
 
     }catch{
       if(seq!==this.seq||this.offline)return;
@@ -1159,6 +1407,49 @@ class PilotSuiteAction extends HTMLElement {
     }};
     this.scenePins.set(anchor,cache);
     return cache;
+  }
+  mountNativeSceneCapture(anchor,seq){
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    const status=document.createElement('p'),slot=document.createElement('div');
+    summary.textContent='So gefällt’s mir · Szenenvorschau';
+    status.setAttribute('role','status');
+    details.append(summary,status,slot);this.shadowRoot.append(details);
+    let load=0,managed=null;
+    details.addEventListener('toggle',async()=>{
+      const request=++load;
+      managed?.destroy();managed=null;
+      if(!details.open){slot.replaceChildren();status.textContent='';return;}
+      const actor=this.ha?.user?.id,connection=this.connection;
+      const active=()=>request===load&&seq===this.seq&&this.anchor===anchor&&
+        this.connection===connection&&this.ha?.user?.id===actor&&this.ha?.user?.is_admin===true&&details.isConnected&&details.open&&!this.offline;
+      status.textContent='Aktuelle Lichtzustände werden gelesen …';
+      try{
+        const [ui,preview]=await Promise.all([
+          import('./zone-scene-capture-v1.js'),this.call('scene_capture_preview',{anchor})
+        ]);
+        if(!active())return;
+        if(preview?.anchor!==anchor||!Array.isArray(preview.rows))throw Error('scope');
+        // Only a positively enrolled native backend may advertise this.
+        const capability=preview.managed_save;
+        if(typeof actor==='string'&&actor&&capability?.schema==='pilotsuite/managed-scene-save/1'&&
+           capability.authorized===true&&capability.anchor===anchor&&capability.actor===actor){
+          const api=await import('./managed-scene-capture-v1.js');
+          if(!active())return;
+          const invoke=(op,fields)=>{
+            if(!active())throw Error('scene capture no longer current');
+            return this.call(op,fields);
+          };
+          managed=api.mountManagedSceneCapture(slot,{anchor,preview,isCurrent:active,
+            prepare:fields=>invoke('managed_scene_prepare',fields),
+            submit:fields=>invoke('managed_scene_confirm',fields),
+            read:({anchor,receipt})=>invoke('managed_scene_status',{anchor,receipt}),
+          });
+        }
+        if(!active())return;
+        if(!managed)ui.drawZoneSceneCapture(slot,preview);
+        status.textContent='';
+      }catch{if(active())status.textContent='Szenenvorschau derzeit nicht verfügbar.';}
+    });
   }
   mountScene(anchor,row,seq,parent=this.shadowRoot,{replace=null,notice='',focusNotice=false,onPinChange=null}={}){
     const box=document.createElement('section'),button=document.createElement('button'),status=document.createElement('p');
@@ -1295,6 +1586,38 @@ class PilotSuiteAction extends HTMLElement {
       sync();header.append(title,pin);box.append(header);
     }else box.append(title);
     box.append(button,status);
+    if(!existing){
+      const diff=document.createElement('details'),summary=document.createElement('summary'),out=document.createElement('div');
+      summary.textContent='Aktuell und Szene vergleichen';
+      out.setAttribute('role','status');diff.append(summary,out);box.append(diff);
+      let request=0;
+      const describe=value=>{
+        if(!value||!['on','off'].includes(value.state))return 'Nicht vergleichbar';
+        if(value.state==='off')return 'Aus';
+        return 'Ein'+(Number.isInteger(value.brightness)?' · '+Math.round(value.brightness*100/255)+' %':'');
+      };
+      diff.addEventListener('toggle',async()=>{
+        const id=++request;
+        if(!diff.open){out.replaceChildren();return;}
+        const current=()=>id===request&&active()&&diff.open;
+        out.textContent='Gespeicherte und aktuelle Zustände werden verglichen …';
+        try{
+          const values=await this.call('scene_difference',scope);
+          if(!current())return;
+          if(values?.entity!==row.entity||values?.revision!==row.revision||!Array.isArray(values.rows))throw Error('scene');
+          const list=document.createElement('ul'),description=document.createElement('p');
+          description.textContent='Nur Vorschau. Die Szene wurde nicht gestartet.';
+          const statusLabels={changed:'Ändert sich',unchanged:'Unverändert',unknown:'Nicht vergleichbar'};
+          for(const change of values.rows.slice(0,32)){
+            if(!Object.hasOwn(statusLabels,change.status))continue;
+            const item=document.createElement('li');
+            item.textContent=change.name+': '+describe(change.current)+' → '+describe(change.target)+' · '+statusLabels[change.status];
+            list.append(item);
+          }
+          out.replaceChildren(description,list);
+        }catch{if(current())out.textContent='Vergleich nicht verfügbar. Die Szene wurde nicht gestartet.';}
+      });
+    }
     if(replace)replace.replaceWith(box);else parent.append(box);
     sorter();if(replace)onPinChange?.();
     if(focusNotice)status.focus({preventScroll:true});
@@ -1929,6 +2252,213 @@ class PilotSuiteAction extends HTMLElement {
     if(anchor)button('Zur Zone',()=>this.selectWorkspaceLocation(anchor));
     if(anchor)button(chooseLabel,choose);
   }
+  mountNativeZoneMembership(anchor,data,seq){
+    const {section,body}=this.workspaceSection('Entitäten und Zonen-Tags','zone-membership');
+    const note=document.createElement('p');
+    note.textContent='Aktuell lesbare native Home-Assistant-Zuordnungen. Eine Entität kann ausdrücklich mehreren Habituszonen angehören. Lokale PilotSuite-Profile werden hier nicht bearbeitet.';
+    body.append(note);
+    const members=Array.isArray(data.members)?data.members.filter(row=>
+      typeof row?.entity==='string'&&/^[a-z0-9_]+\.[a-z0-9_]{1,128}$/.test(row.entity)):[];
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    summary.textContent='Zugeordnete Entitäten · '+(Array.isArray(data.members)?members.length:'nicht bestätigt');
+    details.append(summary);
+    if(members.length){
+      const list=document.createElement('ul');
+      for(const row of members){
+        const item=document.createElement('li');
+        item.textContent=typeof row.name==='string'&&row.name!==row.entity?row.name+' · '+row.entity:row.entity;
+        list.append(item);
+      }
+      details.append(list);
+    }
+    body.append(details);
+    if(this.ha.user?.is_admin!==true||typeof this.ha.user.id!=='string'||!this.ha.user.id)return section;
+    const label=document.createElement('label'), entity=document.createElement('input'), inspect=document.createElement('button');
+    label.textContent='Entität hinzufügen oder Tag-Zuordnung ändern';entity.type='text';entity.maxLength=160;
+    entity.autocomplete='off';entity.autocapitalize='none';entity.spellcheck=false;entity.placeholder='light.beispiel';
+    label.append(entity);inspect.type='button';inspect.textContent='Native Tag-Zuordnung prüfen';
+    const status=document.createElement('p'), actions=document.createElement('div');
+    status.setAttribute('role','status');
+    const review=data.zone_membership_review;
+    const verified=review?.schema==='pilotsuite/zone-membership-review/1'&&review.anchor===anchor;
+    const validRow=row=>typeof row?.entity==='string'&&/^[a-z0-9_]+\.[a-z0-9_]{1,128}$/.test(row.entity)
+      &&typeof row.name==='string'&&row.name.length>0&&row.name.length<=160;
+    const picker=document.createElement('details'), pickerTitle=document.createElement('summary');
+    pickerTitle.textContent='Entität nach Namen suchen';picker.append(pickerTitle);
+    const searchLabel=document.createElement('label'), search=document.createElement('input');
+    searchLabel.textContent='Name oder Entitäts-ID';search.type='search';search.maxLength=160;
+    search.autocomplete='off';searchLabel.append(search);
+    const resultNote=document.createElement('p'),results=document.createElement('ul');
+    resultNote.setAttribute('role','status');
+    const choices=new Map(members.filter(validRow).map(row=>[row.entity,row]));
+    for(const row of verified&&Array.isArray(review.candidates)?review.candidates.slice(0,256):[]){
+      if(validRow(row))choices.set(row.entity,row);
+    }
+    const filterLabel=document.createElement('label'), filter=document.createElement('select');
+    filterLabel.append('Nach vorhandenem HA-Tag filtern',filter);
+    const anyTag=document.createElement('option');anyTag.value='';anyTag.textContent='Alle vorhandenen Tags';filter.append(anyTag);
+    const labelOptions=new Map(), byEntityLabels=new Map();
+    for(const row of choices.values()){
+      const keys=new Set();
+      for(const tag of Array.isArray(row.labels)?row.labels.slice(0,32):[]){
+        if(typeof tag?.id!=='string'||!/^[a-z0-9_]{1,128}$/.test(tag.id)||
+           typeof tag.name!=='string'||!tag.name.trim()||tag.name.length>80)continue;
+        labelOptions.set(tag.id,tag.name);keys.add(tag.id);
+      }
+      byEntityLabels.set(row.entity,keys);
+    }
+    const nameCounts=new Map();
+    for(const name of labelOptions.values())nameCounts.set(name,(nameCounts.get(name)||0)+1);
+    for(const [id,name] of [...labelOptions].sort((a,b)=>a[1].localeCompare(b[1],'de')||a[0].localeCompare(b[0]))){
+      const option=document.createElement('option');option.value=id;
+      option.textContent=nameCounts.get(name)>1?name+' ('+id+')':name;filter.append(option);
+    }
+    filterLabel.hidden=!labelOptions.size;
+    const select=row=>{
+      if(seq!==this.seq||this.offline||!section.isConnected||this.ha.user?.is_admin!==true)return;
+      entity.value=row.entity;entity.dispatchEvent(new Event('input'));
+      status.textContent=row.name+' ausgewählt. Die native Tag-Zuordnung wird erst beim Prüfen gelesen.';
+      inspect.focus({preventScroll:true});
+    };
+    const addRow=(list,row,reason='')=>{
+      const li=document.createElement('li'),choose=document.createElement('button');
+      choose.type='button';choose.textContent=row.name+' · '+row.entity;choose.onclick=()=>select(row);
+      li.append(choose);
+      if(reason){const caption=document.createElement('p');caption.textContent=reason;li.append(caption);}
+      list.append(li);
+    };
+    const searchRows=()=>{
+      const q=search.value.trim().toLocaleLowerCase('de');
+      results.replaceChildren();
+      const selectedTag=filter.value;
+      const found=q||selectedTag?[...choices.values()].filter(row=>(!q||(row.name+' '+row.entity).toLocaleLowerCase('de').includes(q))
+        &&(!selectedTag||byEntityLabels.get(row.entity)?.has(selectedTag))):[];
+      for(const row of found.slice(0,12))addRow(results,row);
+      resultNote.textContent=!q&&!selectedTag?'Suchbegriff eingeben oder nach einem vorhandenen Tag filtern.':!found.length?'Keine bestätigte lesbare Entität gefunden.':
+        found.length>12?'Die ersten 12 passenden Entitäten. Suche bei Bedarf verfeinern.':found.length+' passende Entität(en).';
+    };
+    search.addEventListener('input',searchRows);filter.addEventListener('change',searchRows);
+    searchRows();picker.append(searchLabel,filterLabel,resultNote,results);
+    const suggestions=document.createElement('details'),suggestionTitle=document.createElement('summary');
+    suggestionTitle.textContent='Zuordnungsvorschläge prüfen';suggestions.append(suggestionTitle);
+    const proposed=document.createElement('ul');
+    for(const row of verified&&Array.isArray(review.suggestions)?review.suggestions.slice(0,32):[]){
+      if(validRow(row)&&typeof row.reason==='string'&&row.reason.length>0&&row.reason.length<=240&&
+        choices.has(row.entity)&&!members.some(member=>member.entity===row.entity))addRow(proposed,row,row.reason);
+    }
+    if(proposed.childElementCount)suggestions.append(proposed);
+    else{const none=document.createElement('p');none.textContent='Keine bestätigten Vorschläge für diese Zone.';suggestions.append(none);}
+    body.append(picker,suggestions,label,inspect,status,actions);
+    const actor=this.ha.user.id,connection=this.connection;
+    let generation=0;
+    const current=(request,id)=>generation===request&&seq===this.seq&&section.isConnected&&!this.offline&&
+      actor===this.ha.user?.id&&this.ha.user.is_admin===true&&this.connection===connection&&entity.value.trim()===id;
+    const button=text=>{const el=document.createElement('button');el.type='button';el.textContent=text;actions.append(el);return el;};
+    const matches=(row,id)=>row?.anchor===anchor&&row.entity===id&&typeof row.label==='string'&&
+      typeof row.present==='boolean'&&typeof row.revision==='string'&&row.revision.length>0;
+    entity.addEventListener('input',()=>{generation++;inspect.disabled=false;actions.replaceChildren();status.textContent='';});
+    inspect.onclick=async()=>{
+      const id=entity.value.trim(),request=++generation;
+      actions.replaceChildren();
+      if(!/^[a-z0-9_]+\.[a-z0-9_]{1,128}$/.test(id)){
+        status.textContent='Bitte eine vollständige Home-Assistant-Entitäts-ID eingeben.';return;
+      }
+      inspect.disabled=true;status.textContent='Native Tag-Zuordnung wird gelesen …';
+      try{
+        const row=await this.call('zone_label_membership',{anchor,entity:id,action:'inspect'});
+        if(!current(request,id))return;
+        if(!matches(row,id))throw Error();
+        status.textContent=id+' · '+row.label+(row.present?' ist zugeordnet.':' ist nicht zugeordnet.');
+        const wanted=!row.present;
+        const preview=button(wanted?'Hinzufügen vorbereiten':'Entfernen vorbereiten');
+        preview.onclick=async()=>{
+          if(!current(request,id)||preview.disabled)return;
+          preview.disabled=true;
+          try{
+            const prospect=await this.call('zone_label_membership',{anchor,entity:id,action:'preview',present:wanted,revision:row.revision});
+            if(!current(request,id))return;
+            if(!matches(prospect,id)||prospect.label!==row.label||prospect.revision!==row.revision||prospect.present!==row.present||
+              prospect.desired!==wanted||typeof prospect.preview!=='string'||!prospect.preview)throw Error();
+            actions.replaceChildren();
+            status.textContent='Vorschau: '+id+' · direkten Tag '+row.label+(wanted?' hinzufügen.':' entfernen.')+' Andere Tags und Geräte-Zuordnungen bleiben erhalten.';
+            const save=button('Tag-Änderung in Home Assistant speichern');
+            const cancel=button('Abbrechen');
+            cancel.onclick=()=>{generation++;actions.replaceChildren();status.textContent='Abgebrochen. Nichts geändert.';inspect.focus();};
+            save.onclick=async()=>{
+              if(!current(request,id)||save.disabled)return;
+              save.disabled=true;cancel.disabled=true;
+              try{
+                const result=await this.call('zone_label_membership',{anchor,entity:id,action:'save',present:wanted,
+                  revision:row.revision,preview:prospect.preview});
+                if(!current(request,id))return;
+                if(!matches(result,id)||result.label!==row.label||result.present!==wanted)throw Error();
+                actions.replaceChildren();status.textContent='Native Tag-Zuordnung bestätigt. Einstellungen erneut öffnen, um die Mitgliederliste neu zu lesen.';
+              }catch{if(current(request,id)){actions.replaceChildren();status.textContent='Speicherung nicht bestätigt. Bitte native Zuordnung erneut prüfen.';}}
+            };
+          }catch{if(current(request,id)){actions.replaceChildren();status.textContent='Vorschau nicht bestätigt. Bitte Zuordnung erneut prüfen.';}}
+        };
+      }catch{if(current(request,id))status.textContent='Native Tag-Zuordnung ist hier nicht bestätigt oder nicht verfügbar.';}
+      finally{if(current(request,id))inspect.disabled=false;}
+    };
+    return section;
+  }
+  mountNativeLabelAdministration(){
+    // Native HA owns global label CRUD and bulk entity assignment. These
+    // are fixed same-origin routes, not an app credential or duplicate API.
+    if(this.ha.user?.is_admin!==true||this.ha.panels?.['pilotsuite-zone']?.title!=='PilotSuite')return;
+    const {body}=this.workspaceSection('Allgemeine Home-Assistant-Tags','native-label-administration');
+    const note=document.createElement('p'),links=document.createElement('ul');
+    note.textContent='Globale Tags werden direkt im Home-Assistant-Register verwaltet. Dort kannst du für ausgewählte Entitäten nach vorhandenen Tags suchen. Der Tag-Filter im Zonen-Editor ändert keine Zuordnung.';
+    for(const [href,text] of [
+      ['/config/labels','Tags in Home Assistant verwalten'],
+      ['/config/entities','Tags an Home-Assistant-Entitäten zuweisen'],
+    ]){
+      const item=document.createElement('li'),link=document.createElement('a');
+      link.href=href;link.textContent=text;item.append(link);links.append(item);
+    }
+    body.append(note,links);
+  }
+  mountNativeSceneDeviceSetup(seq){
+    const actor=this.ha.user?.id,connection=this.connection;
+    const {body}=this.workspaceSection('Szenenaktionen','managed-scene-actions-setup');
+    const status=document.createElement('p'),controls=document.createElement('div');
+    status.setAttribute('role','status');body.append(status,controls);
+    const active=()=>seq===this.seq&&body.isConnected&&!this.offline&&
+      actor===this.ha.user?.id&&this.ha.user?.is_admin===true&&connection===this.connection;
+    let request=0;
+    const button=(label,action)=>{
+      const node=document.createElement('button');node.type='button';node.textContent=label;
+      node.onclick=()=>{if(active()&&node.isConnected&&!node.disabled){node.disabled=true;action();}};
+      controls.append(node);return node;
+    };
+    const call=async(operation,fields={})=>{
+      const id=++request;
+      controls.replaceChildren();status.textContent='Einrichtung wird geprüft …';
+      try{
+        const result=await this.call('managed_scene_device_setup',{operation,...fields});
+        if(!active()||id!==request)return;
+        if(result.status==='provisioned'){
+          status.textContent='PilotSuite-Szenenaktionsgerät vorhanden. Keine Szene wurde gestartet.';
+        }else if(result.status==='not_provisioned'){
+          status.textContent='Optionales Home-Assistant-Gerät für Szenenaktionen. Dabei wird nichts geschaltet.';
+          button('Geräte-Einrichtung prüfen',()=>call('preview'));
+        }else if(result.status==='preview'&&typeof result.proof==='string'){
+          status.textContent='Nur das virtuelle Szenenaktionsgerät anlegen? Szenen, Regeln und Freigaben bleiben unverändert.';
+          button('Virtuelles Gerät anlegen',()=>call('confirm',{proof:result.proof,confirmed:true})).focus();
+          button('Abbrechen',()=>call('status'));
+        }else{
+          status.textContent=result.status==='conflict'?'Zuordnung nicht eindeutig. Kein Gerät wurde geändert.':
+            'Einrichtung nicht bestätigt. Kein Auftrag wird automatisch wiederholt.';
+          button('Status neu prüfen',()=>call('status'));
+        }
+      }catch{if(active()&&id===request){
+        status.textContent='Keine Rückmeldung. Kein Auftrag wird automatisch wiederholt.';
+        button('Status neu prüfen',()=>call('status'));
+      }}
+    };
+    button('Szenenaktionsgerät prüfen',()=>call('status'));
+  }
+
   async showNativeSettings(anchor=this.anchor??null,{focus=false}={}){
     this.setNativeWorkspaceView('settings',anchor);const seq=++this.seq;this.settingsAnchor=anchor;
     this.draw('Einstellungen','Vorhandene Home-Assistant-Zuordnungen werden gelesen …');
@@ -1939,12 +2469,14 @@ class PilotSuiteAction extends HTMLElement {
       heading.focus({preventScroll:true});heading.scrollIntoView({block:'start'});
     };
     try{
-      const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{});
+      const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true,include_zone_membership_review:true}:{});
       if(seq!==this.seq||this.offline)return;
       const button=this.draw('Einstellungen',anchor?
         'PilotSuite verwendet vorhandene Home-Assistant-Helfer.' :
         'Zone auswählen. Ein Öffnen oder Lesen ändert nichts.');
       if(!anchor){
+        this.mountNativeLabelAdministration();
+        if(data.managed_scene_device_setup===true&&this.ha.user?.is_admin===true)this.mountNativeSceneDeviceSetup(seq);
         this.workspaceZoneCards(data.zones,{onSelect:anchor=>this.showNativeSettings(anchor)});
         if(this.ha.user?.is_admin&&data.zones.length)button('Licht und Steckdosen: Freigaben prüfen',()=>this.showGrantReview(data.zones));
         if(this.ha.user?.is_admin===true&&this.ha.panels?.['pilotsuite-zone']?.title==='PilotSuite'
@@ -1958,6 +2490,7 @@ class PilotSuiteAction extends HTMLElement {
         return;
       }
       this.mountZoneViewNavigation(anchor,data.zone,'Andere Zone einstellen',()=>this.showNativeSettings(null));
+      this.mountNativeZoneMembership(anchor,data,seq);
       const {section,body}=this.workspaceSection('Lichtautomatik · '+data.zone,'lighting');
       const heading=section.querySelector('h2');
       if(data.presence==='unknown'){
@@ -2036,14 +2569,66 @@ class PilotSuiteAction extends HTMLElement {
     }
     this.showWorkspace({focus:id==='zones'&&!!location});
   }
-  async showNativeRules(anchor=null,requestedHelper=null,returnRule=null){
+  mountNativeEditorHabitusDraft(anchor,data,seq,{focus=false}={}){
+    const actor=this.ha.user?.id,connection=this.ha.connection;
+    if(this.ha.user?.is_admin!==true||(!data?.habitus_preview&&!focus))return;
+    const {section,body}=this.workspaceSection('Habitus-Entwurf prüfen','editor-habitus-draft');
+    const status=document.createElement('p'),open=document.createElement('button');
+    open.type='button';open.textContent='Geprüften Vorschlag öffnen';open.hidden=true;
+    status.setAttribute('role','status');status.textContent='Vorschlag für diese Zone wird geprüft …';
+    body.append(status,open);
+    const current=()=>seq===this.seq&&section.isConnected&&!this.offline&&this.rulesAnchor===anchor&&
+      !!actor&&actor===this.ha.user?.id&&this.ha.user?.is_admin===true&&this.ha.connection===connection;
+    void (async()=>{
+      try{
+        const ui=await import('./habitus-native-preview-v1.js');
+        if(!current())return;
+        const draft=ui.scopedHabitusDraft(data.habitus_preview,{
+          anchor,actor,members:data.members,sensors:data.sensors?.items
+        });
+        if(!draft){
+          const availability=data?.habitus_availability;
+          const noCoverage=availability?.schema==='pilotsuite/habitus-availability/1'&&
+            availability.anchor===anchor&&availability.actor===actor&&availability.status==='coverage_unavailable';
+          status.textContent=noCoverage
+            ?'Kein bestätigter historischer Entwurf für diese Zone. Eine durchgängige Auswertung von Ankünften mit und ohne anschließendes Schalten ist noch nicht verfügbar.'
+            :'Kein bestätigter Entwurf für diese Zone. Bewegungswege allein sind kein Automationsvorschlag.';
+          return;
+        }
+        status.textContent='Für diese Zone liegt ein geprüfter Entwurf vor. Öffnen speichert oder aktiviert nichts.';
+        open.hidden=false;
+        const card=ui.mountHabitusNativePreview(body,{
+          getCurrentZone:()=>current()?anchor:null,
+          labelFor:id=>this.ha.states?.[id]?.attributes?.friendly_name||id,
+          readPreview:async ({zone,suggestion})=>current()&&zone===anchor&&suggestion===draft.revision?draft.preview:null,
+          recheckDraft:async ({zone,suggestion})=>{
+            if(!current()||zone!==anchor||suggestion!==draft.revision)return null;
+            const latest=await this.call('workspace',{anchor});
+            if(!current())return null;
+            const check=ui.scopedHabitusDraft(latest.habitus_preview,{
+              anchor,actor,members:latest.members,sensors:latest.sensors?.items
+            });
+            return check?.revision===suggestion?check.preview:null;
+          },
+        });
+        open.onclick=async()=>{
+          if(!current()||open.disabled)return;
+          open.disabled=true;
+          try{await card.show(anchor,draft.revision);}finally{if(current())open.disabled=false;}
+        };
+      }catch{if(current())status.textContent='Die Vorschau konnte nicht geladen werden. Nichts wurde geändert.';}
+    })();
+  }
+  async showNativeRules(anchor=null,requestedHelper=null,returnRule=null,{habitusReview=false}={}){
+    const actor=this.ha.user?.id,connection=this.ha.connection;
     this.setNativeWorkspaceView('rules',anchor);const seq=++this.seq;this.rulesAnchor=anchor;
     const title='Automationen und Szenen';
     this.draw(title,'Vorhandene Zuordnungen werden gelesen …');
     const loadingFocus=returnRule?this.ownerDocument.activeElement:null;
     try{
       const [data,topology]=await Promise.all([
-        this.call('workspace',anchor?{anchor,include_rule_parameters:true}:{}),
+        this.call('workspace',anchor?{anchor,include_rule_parameters:true,
+          ...(habitusReview&&this.ha.user?.is_admin===true?{include_habitus_availability:true}:{})}:{}),
         anchor&&this.ha.user?.is_admin
           ?this.call('brain_topology',{anchor}).then(result=>Array.isArray(result?.rules)
             ?{kind:'available',rules:result.rules}:{kind:'unavailable',rules:[]}).catch(()=>({kind:'unavailable',rules:[]}))
@@ -2056,6 +2641,17 @@ class PilotSuiteAction extends HTMLElement {
         return;
       }
       const leaveEditor=this.mountZoneViewNavigation(anchor,data.zone,'Andere Zone wählen',()=>this.showNativeRules(),{protectYaml:true});
+      if(habitusReview){
+        const back=document.createElement('button');back.type='button';back.textContent='Zurück zur Wegkarte';
+        back.onclick=()=>{
+          if(seq!==this.seq||!back.isConnected||this.offline||this.rulesAnchor!==anchor||
+             actor!==this.ha.user?.id||connection!==this.ha.connection)return;
+          leaveEditor(back,()=>this.showNativeBrain(null,null,null,{routeSelection:anchor}));
+        };
+        this.shadowRoot.append(back);
+      }
+      this.mountNativeEditorHabitusDraft(anchor,data,seq,{focus:habitusReview});
+      if(habitusReview)this.mountManualLightObservation(anchor,data,seq,{editor:true});
       const mountHeading=(tag,text,parent=this.shadowRoot)=>{
         const e=document.createElement(tag);e.textContent=text;parent.append(e);return e;
       };
@@ -2093,6 +2689,25 @@ class PilotSuiteAction extends HTMLElement {
       showSceneGroup(null,rooms.length?'Weitere Szenen der Zone':'Szenen dieser Zone');
       for(const room of rooms)showSceneGroup(room.path,'Teilraum: '+room.name);
       if(!sceneIds.size)editorNotice('empty','Keine bestätigten Szenen','Keine bestätigte Szene für diese Zone.');
+      if(data.managed_scene_catalog===true&&this.ha.user?.is_admin){
+        const owner=this.ha.user.id,connection=this.connection,slot=mountHeading('div','');
+        void Promise.all([this.call('managed_scene_catalog',{anchor}),
+          import('/pilotsuite-single-action/managed_scene_catalog.js')]).then(([payload,module])=>{
+          if(seq!==this.seq||!slot.isConnected||this.offline||this.connection!==connection||
+             this.ha.user?.id!==owner||this.ha.user?.is_admin!==true)return;
+          module.mountManagedSceneCatalog(slot,{payload,anchor,actor:owner,existingEntities:[...sceneIds]});
+          if(data.managed_scene_device_grants===true&&topology.kind==='available'){
+            void import('/pilotsuite-single-action/managed-scene-grant-v1.js').then(grant=>{
+              const isCurrent=()=>seq===this.seq&&slot.isConnected&&!this.offline&&this.connection===connection&&
+                this.ha.user?.id===owner&&this.ha.user?.is_admin===true&&this.rulesAnchor===anchor;
+              if(!isCurrent())return;
+              grant.mountManagedSceneGrant(slot,{catalog:payload,anchor,actor:owner,rules:topology.rules,isCurrent,
+                deviceId:data.managed_scene_device_id,
+                request:params=>this.call('managed_scene_device_grant',params)});
+            }).catch(()=>{});
+          }
+        }).catch(()=>{});
+      }
       const rulesTitle=mountHeading('h2','Automationseditor · '+data.zone);
       if(sceneIds.size&&(topology.rules.length||data.rule_parameters?.length||
           data.dashboard_parameters?.some(row=>row.editable))){
@@ -2171,26 +2786,91 @@ class PilotSuiteAction extends HTMLElement {
         }
         this.mountNativeYamlLink(anchor,rule,node,seq);
       }
+      if(data.afterrun_cap_locations===true&&this.ha.user?.is_admin===true&&topology.kind==='available'){
+        const current=()=>seq===this.seq&&this.rulesAnchor===anchor&&!this.offline&&this.ha.user?.id===actor&&
+          this.ha.connection===connection&&this.ha.user?.is_admin===true;
+        void Promise.all([this.call('afterrun_cap_locations',{anchor}),import('./afterrun-review-v1.js')])
+          .then(([payload,module])=>{
+            if(!current()||payload?.anchor!==anchor||!Array.isArray(payload.locations)||payload.locations.length>12)return;
+            const mounted=new Set();
+            for(const scope of payload.locations){
+              if(scope?.anchor!==anchor||!rules.has(scope.rule)||mounted.has(scope.rule)||
+                scope.path!=='action/0/choose/6/sequence/0'||!/^input_number\.[a-z0-9_]{1,128}$/.test(scope.helper)||
+                !Number.isInteger(scope.maximum)||scope.maximum<1||scope.maximum>120)continue;
+              mounted.add(scope.rule);
+              const slot=mountHeading('div','',rules.get(scope.rule));
+              slot.dataset.psNearbyCap='';
+              const panel=module.mountProgressiveCapComparison(slot,{
+                anchor,rule:scope.rule,helper:scope.helper,path:scope.path,currentMinutes:scope.maximum,
+                isCurrent:()=>current()&&slot.isConnected,
+                readComparison:req=>current()?this.call('afterrun_cap_comparison',req):null,
+                openOriginal:(entity,origin)=>{if(current()&&entity===scope.helper)this.openNativeEntity(entity,origin);},
+              });
+              if(panel)slot.syncCap=states=>{
+                if(!current())return;
+                const state=states?.[scope.helper];
+                panel.updateCurrentMinutes(state?.attributes?.restored||state?.attributes?.assumed_state?null:Number(state?.state));
+              };
+            }
+          }).catch(()=>{});
+      }
+      const requestedControls=[];
       for(const row of data.rule_parameters??[]){
         const node=ruleNode(row.rule,row.rule_name),group=document.createElement('details');
         mountHeading('summary',row.name,group);node.append(group);
         remember(row.rule,row.name,row.entity);
+        if(requestedHelper?.source==='brain'&&requestedHelper.entity===row.entity&&requestedHelper.rule===row.rule&&
+            row.kind==='afterrun_minutes'&&row.step_paths?.includes(requestedHelper.path))requestedControls.push(group);
+        let comparison=null,mountGeneration=0;
         group.ontoggle=()=>{
-          if(!group.open){group.querySelector('ps-zone-action')?.remove();return;}
+          const generation=++mountGeneration;
+          if(!group.open){
+            comparison?.dispose();comparison=null;group.querySelector('ps-zone-action')?.remove();return;
+          }
           if(!group.isConnected||this.offline||group.querySelector('ps-zone-action'))return;
           const control=document.createElement('ps-zone-action');
           control.embedded={anchor,entity:row.entity};control.hass=this.ha;group.append(control);
+          const actor=this.ha.user?.id,connection=this.ha.connection;
+          const supported=['action/0/choose/0/sequence/0','action/1/then/0'];
+          const path=requestedHelper?.entity===row.entity&&requestedHelper?.rule===row.rule&&
+            row.step_paths?.includes(requestedHelper.path)&&supported.includes(requestedHelper.path)?requestedHelper.path:
+            supported.find(id=>row.step_paths?.includes(id));
+          if(row.kind!=='afterrun_minutes'||!path||!actor||this.ha.user?.is_admin!==true||
+             !Number.isInteger(row.minutes)||row.minutes<5||row.minutes>30)return;
+          const active=()=>generation===mountGeneration&&group.open&&group.isConnected&&seq===this.seq&&
+            !this.offline&&this.ha.user?.id===actor&&this.ha.connection===connection&&this.ha.user?.is_admin===true;
+          void (async()=>{
+            try{
+              const ui=await import('./afterrun-review-v1.js');
+              if(!active())return;
+              const preview=ui.mountAfterrunEditorComparison(group,{anchor,rule:row.rule,helper:row.entity,path,
+                minutes:row.minutes,scope:()=>data.rule_parameters,isCurrent:active,
+                readReview:req=>active()?this.call('afterrun_review',req):null,
+              });
+              let trial,guardReview;
+              comparison={dispose(){preview.dispose();trial?.dispose();guardReview?.dispose();}};
+              trial=ui.mountAfterrunTrial(group,{anchor,rule:row.rule,helper:row.entity,path,
+                minutes:row.minutes,isCurrent:active,
+                readTrial:req=>active()?this.call('afterrun_trial',req):null,
+              });
+              const guards=await import('./afterrun-guard-review-v1.js');
+              if(active())guardReview=guards.mountAfterrunGuardReview(group,{anchor,rule:row.rule,helper:row.entity,path,
+                isCurrent:active,labelFor:entity=>this.ha.states?.[entity]?.attributes?.friendly_name,
+                request:req=>active()?this.call('afterrun_guard_review',req):null,
+              });
+            }catch{/* Original editor remains available. */}
+          })();
         };
       }
       if(!(data.rule_parameters?.length||data.dashboard_parameters?.some(row=>row.rule)))
         mountHeading('p','Keine bestehenden Grenzwert-Helfer sind einer Automation eindeutig zugeordnet.');
-      const unconfirmed=[],requestedControls=[];
+      const unconfirmed=[];
       for(const row of data.dashboard_parameters??[]){
         if(row.editable){
           const detail=this.mountDashboardThreshold(anchor,row,row.rule?ruleNode(row.rule,row.rule_name):
             ruleNode('existing-unmapped','Weitere vorhandene Helfer'),seq);
           if(row.rule)remember(row.rule,row.name,row.entity);
-          if(requestedHelper?.entity===row.entity&&requestedHelper.rule===(row.rule??null))
+          if(requestedHelper?.source!=='brain'&&requestedHelper?.entity===row.entity&&requestedHelper.rule===(row.rule??null))
             requestedControls.push(detail);
         }else unconfirmed.push(row);
       }
@@ -2256,9 +2936,13 @@ class PilotSuiteAction extends HTMLElement {
         render();
       }
       if(requestedHelper){
-        const backToSettings=mountHeading('button','Zurück zu den Zoneneinstellungen');
+        const fromBrain=requestedHelper.source==='brain';
+        const backToSettings=mountHeading('button',fromBrain?'Zurück zur Regel im Brain':'Zurück zu den Zoneneinstellungen');
         backToSettings.type='button';
-        backToSettings.onclick=()=>leaveEditor(backToSettings,()=>this.showNativeSettings(anchor));
+        backToSettings.onclick=()=>leaveEditor(backToSettings,()=>fromBrain?
+          this.showNativeBrain(anchor,null,{rule:requestedHelper.rule,returnContext:{
+            path:requestedHelper.path,helper:requestedHelper.entity,camera:requestedHelper.camera
+          }}):this.showNativeSettings(anchor));
         if(requestedControls.length===1){
           const detail=requestedControls[0],summary=detail.querySelector('summary');
           detail.open=true;summary.focus({preventScroll:true});summary.scrollIntoView({block:'center'});
@@ -2280,7 +2964,7 @@ class PilotSuiteAction extends HTMLElement {
         const heading=confirmed?rules.get(returnRule)?.querySelector('h3'):null;
         if(!heading&&topology.kind==='available')
           mountHeading('p','Die im Brain gewählte Regel ist hier nicht mehr bestätigt.');
-        if(loadingFocus&&this.ownerDocument.activeElement===loadingFocus){
+        if(!requestedControls.length&&loadingFocus&&this.ownerDocument.activeElement===loadingFocus){
           const target=heading??rulesTitle;
           target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start',inline:'nearest'});
         }
@@ -2526,7 +3210,7 @@ class PilotSuiteAction extends HTMLElement {
     };
     return detail;
   }
-  async showNativeBrain(preselect=null,requestedRun=null,requestedDetail=null){
+  async showNativeBrain(preselect=null,requestedRun=null,requestedDetail=null,{routeSelection=null}={}){
     this.brainHistoryRequest=requestedDetail?{anchor:preselect,...requestedDetail}:null;
     this.setNativeWorkspaceView('brain',preselect,requestedDetail);const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
@@ -2560,7 +3244,7 @@ class PilotSuiteAction extends HTMLElement {
           if(!observing)setHistoricalStatus(wanted?'Historischer Beleg wird erneut geprüft …':detail?.rule?'Regelzuordnung wird geprüft …':detail?'Sensorzuordnung wird geprüft …':'Zonendaten werden gelesen …');
           try{
             const [zone,graph,recent]=await Promise.all([
-              this.call('workspace',{anchor}),
+              this.call('workspace',{anchor,include_device_scope:true,include_rule_parameters:true}),
               this.ha.user?.is_admin?this.call('brain_topology',{anchor}).catch(()=>null):{rules:[]},
               wanted&&this.ha.user?.is_admin?this.workspaceRuns(anchor).catch(()=>[]):[],
             ]);
@@ -2572,7 +3256,8 @@ class PilotSuiteAction extends HTMLElement {
               .filter(entity=>typeof entity==='string'&&/^timer\.[a-z0-9_]{1,128}$/.test(entity)))]:[];
             // Only native scoped topology, never target names or arbitrary state churn.
             timerScope=timers.length<=64?{anchor,timers}:null;
-            brain.showZone(anchor,available?graph.rules:[],zone.sensors?.items??[],true,false,zone.members??[]);
+            brain.showZone(anchor,available?graph.rules:[],zone.sensors?.items??[],true,false,zone.members??[],
+              {...zone.device_scope,parameters:zone.rule_parameters??[]});
             brain.updateSensors(this.ha.states);
             if(detail&&!detail.rule){
               const scopeOk=!detail.room||zone.subrooms?.some(room=>room.path===detail.room&&room.entities?.includes(detail.entity));
@@ -2590,8 +3275,9 @@ class PilotSuiteAction extends HTMLElement {
             }
             if(detail?.rule){
               pauseObservation?.();
-              const opened=brain.showConfiguredRule(anchor,detail.rule);
+              const opened=brain.showConfiguredRule(anchor,detail.rule,detail.returnContext);
               setHistoricalStatus(opened?'Regelkonfiguration. Laufende Pfade erscheinen separat.':
+                detail.returnContext?'Der ursprüngliche Regelbaustein oder Helfer ist nicht mehr eindeutig bestätigt.':
                 'Diese Regel ist in der Zone nicht mehr bestätigt oder nicht lesbar.');
               if(opened)followZone?.(anchor);
               return;
@@ -2616,6 +3302,38 @@ class PilotSuiteAction extends HTMLElement {
           }}
       };
       const brain=ui.mountNativeBrain(host,data.zones,{
+        createDeviceControl:(anchor,row)=>{
+          if(this.seq!==seq||this.offline||!Object.hasOwn(this.ha.states??{},row.entity))return null;
+          const control=document.createElement('ps-zone-action');
+          control.embedded={anchor,entity:row.entity,name:row.name,inline:true};
+          control.dataset.psDeviceCard='';
+          control.setAttribute('role','group');control.setAttribute('aria-label',row.name);
+          control.hass=this.ha;
+          return control;
+        },
+        onOriginalEntity:(entity,origin)=>{
+          if(this.seq===seq)this.openNativeEntity(entity,origin??host);
+        },
+        onMediaAction:request=>this.seq===seq&&!this.offline?this.call('zone_media_command',request):null,
+        cameraAdapter:{
+          access:(anchor,entity)=>this.seq===seq&&!this.offline?this.call('zone_camera_access',{anchor,entity}):null,
+          snapshot:async ({anchor,entity,revision,signal})=>{
+            if(this.seq!==seq||this.offline||signal.aborted||typeof this.ha.fetchWithAuth!=='function')return null;
+            const access=await this.call('zone_camera_access',{anchor,entity});
+            if(this.seq!==seq||signal.aborted||access?.anchor!==anchor||access.entity!==entity||
+              access.authorized!==true||access.revision!==revision||!/^camera\.[a-z0-9_]+$/.test(entity))return null;
+            const response=await this.ha.fetchWithAuth('/api/camera_proxy/'+entity,{signal,cache:'no-store',redirect:'error'});
+            if(!response?.ok||signal.aborted)return null;
+            const blob=await response.blob();
+            return signal.aborted?null:{anchor,entity,revision,authorized:true,blob};
+          },
+          stream:({anchor,entity,revision,signal})=>this.seq===seq&&!this.offline&&!signal.aborted?
+            this.call('zone_camera_stream',{anchor,entity,revision}):null,
+        },
+        onRuleParameter:(anchor,row,path,origin,camera)=>{
+          if(this.seq===seq&&!this.offline)this.showNativeRules(anchor,
+            {entity:row.entity,rule:row.rule,path,camera,source:'brain'},row.rule);
+        },
         observePaths:this.ha.user?.is_admin===true,
         onSelect:anchor=>{
           if(this.seq!==seq||this.offline)return;
@@ -2639,7 +3357,51 @@ class PilotSuiteAction extends HTMLElement {
       const cancel=()=>{capture++;clearTimeout(timer);timer=null;timerFeed=null;pendingRefresh=null;};
       this.brainSensorFeed=states=>{brain.updateSensors(states);timerFeed?.(states);};
       this.brainSensorFeed(this.ha.states);
-      this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;cancel();brain.dispose();};
+      const routes=document.createElement('details'),routesTitle=document.createElement('summary');
+      routesTitle.textContent='Historische Bewegungswege';routes.append(routesTitle);
+      const routesRead=document.createElement('button'),routesStatus=document.createElement('p');
+      routesRead.type='button';routesRead.textContent='Letzte sechs Stunden laden';
+      routesStatus.setAttribute('role','status');
+      const routesBody=document.createElement('div');routes.append(routesRead,routesStatus,routesBody);
+      host.after(routes);
+      let view=null,routesRequest=0;
+      const routesZones=data.zones.map(row=>({key:row.anchor,label:row.name}));
+      routesRead.onclick=async()=>{
+        if(this.seq!==seq||this.offline||routesRead.disabled)return;
+        routesRead.disabled=true;const request=++routesRequest;
+        routesStatus.textContent='Aufgezeichnete Sensorfolgen werden gelesen …';
+        view?.update(null);
+        const current=()=>this.seq===seq&&!this.offline&&request===routesRequest&&routes.isConnected;
+        try{
+          const [module,report]=await Promise.all([
+            import('./brain-motion-routes-v1.js'),this.call('brain_motion_routes',{})
+          ]);
+          if(!current())return;
+          if(report?.schema!=='pilotsuite-motion-routes/1')throw Error('routes');
+          const topologyText=report.topology_configured?'Bestätigte und beobachtete Verbindungen sind getrennt.':
+            report.topology_status==='invalid'?'Räumliche Zuordnungen sind ungültig.':
+            report.topology_status==='unavailable'?'Räumliche Zuordnungen konnten nicht gelesen werden.':
+            'Keine bestätigten räumlichen Verbindungen im sichtbaren Bereich.';
+          routesStatus.textContent='Letzte sechs Stunden · Aufzeichnungen für '+report.recorded_inputs+
+            ' von '+report.assigned_inputs+' zugeordneten Sensoren. '+topologyText;
+          if(view)view.update(report,routesZones);
+          else view=module.mountBrainMotionRoutes(routesBody,{report,zones:routesZones,zone:routeSelection??preselect,
+            onOpenZone:anchor=>{
+              if(this.seq===seq&&!this.offline&&routes.isConnected&&routesZones.some(row=>row.key===anchor))
+                this.showNativeRules(anchor,null,null,{habitusReview:true});
+            },
+          });
+        }catch{
+          if(current())routesStatus.textContent='Bewegungshistorie konnte nicht gelesen werden.';
+        }finally{
+          if(current())routesRead.disabled=false;
+        }
+      };
+      this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;routesRequest++;view?.destroy();cancel();brain.dispose();};
+      if(routeSelection){
+        routes.open=true;routesTitle.focus({preventScroll:true});
+        void routesRead.onclick();
+      }
       if(this.ha.user?.is_admin&&data.zones.length){
         const region=document.createElement('section'),title=document.createElement('h2');
         const label=document.createElement('label'),select=document.createElement('select');
@@ -2767,11 +3529,21 @@ class PilotSuiteAction extends HTMLElement {
       }
       this.zoneMenuRows=data.zones;
       if(preselect&&data.zones.some(row=>row.anchor===preselect))drill(preselect,requestedRun,null,requestedDetail);
-      else if(requestedDetail)setHistoricalStatus('Die zugehörige Zone ist nicht mehr lesbar.');
+      else if(preselect||requestedDetail||requestedRun){
+        setHistoricalStatus('Die verlinkte Zone ist nicht verfügbar. Du kannst unten eine andere Habituszone öffnen.');
+        const overview=document.createElement('button');overview.type='button';overview.textContent='Zur Brain-Gesamtübersicht';
+        overview.onclick=()=>{
+          if(!overview.isConnected||seq!==this.seq||this.offline)return;
+          this.setNativeWorkspaceView('brain');
+          this.brainHistoryRequest=null;
+          setHistoricalStatus('');overview.remove();brain.showOverview(true);
+        };
+        host.insertBefore(overview,retryDrill);
+      }
     }catch{
       if(this.seq!==seq||this.offline)return;
       this.draw('3D-Brain','Die Zonenübersicht konnte nicht geladen werden.')(
-        'Zonenübersicht neu lesen',()=>this.showNativeBrain(preselect,requestedRun,requestedDetail));
+        'Zonenübersicht neu lesen',()=>this.showNativeBrain(preselect,requestedRun,requestedDetail,{routeSelection}));
     }
   }
   async showBrainSensorDetail(anchor,row,host,ui,seq,{quick=false}={}){
@@ -2892,7 +3664,7 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`[data-ps-location-heading]{scroll-margin-block-start:1rem}[data-ps-location-heading]:focus-visible{outline:2px solid var(--primary-color,#006c61);outline-offset:.25rem;border-radius:.2rem}`);
     add('style',`h1[data-ps-location-heading="zone"]{min-width:0;max-width:100%;overflow-wrap:anywhere}h1[data-ps-location-heading="zone"]:focus-visible{outline:2px solid var(--primary-color,#006c61);outline-offset:.15rem;border-radius:.28rem;background:var(--secondary-background-color,#eef4f7)}`);
     add('style',`.ps-run-check:not([hidden]){display:inline-block;margin:.35rem 0;padding:.2rem .5rem;border-radius:.45rem;background:var(--secondary-background-color,#eef4f7);color:var(--secondary-text-color,#436168);font-size:.82rem}.ps-run-message{margin:.35rem 0;color:var(--secondary-text-color,#436168)}.ps-zone-runs button[aria-disabled=true]{opacity:.62;cursor:progress}.ps-run-list{list-style:none;padding:0;margin:.45rem 0}.ps-run-list li{margin:.45rem 0;padding:.6rem .65rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:var(--card-background-color,#fff);overflow-wrap:anywhere}.ps-run-list li p{margin:.2rem 0 .4rem}.ps-run-fields{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:.2rem .65rem;margin:.5rem 0}.ps-run-fields dt,.ps-run-caveat{color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-run-fields dt{max-inline-size:8rem}.ps-run-fields dd{margin:0;min-width:0}.ps-run-fields dt:nth-of-type(2)+dd{font-weight:650}.ps-run-list li time{font-variant-numeric:tabular-nums;font-weight:650}.ps-run-list li button{margin:0;min-height:44px;max-width:100%}`);
-    add('style',`.ps-workspace-sensors{margin:.8rem 0 1.15rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);padding:0 .8rem;background:var(--card-background-color,#fff)}.ps-workspace-sensors summary{min-height:44px;align-content:center;cursor:pointer;font-weight:650}.ps-workspace-sensors dl{margin:0 0 .45rem}.ps-workspace-sensors dl>div{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:baseline;gap:.45rem;padding:.45rem 0;border-top:1px solid var(--divider-color,#a9bbbd);overflow-wrap:anywhere}.ps-workspace-sensors dt{color:var(--secondary-text-color,#436168)}.ps-workspace-sensors dd{margin:0;text-align:end;font-weight:650;font-variant-numeric:tabular-nums}.ps-sensor-history-link{min-height:44px;margin:.2rem 0}.ps-workspace-sensors dl>div[data-history-available]{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) max-content;align-items:center;gap:.45rem}.ps-workspace-sensors .ps-sensor-history-action .ps-sensor-history-link{min-width:44px;margin:0;padding:.3rem .42rem;border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);box-shadow:none;font-size:.81rem}.ps-workspace-sensors [hidden]{display:none!important}.ps-sensor-search input{font-size:max(16px,1em)}.ps-sensor-search p{color:var(--secondary-text-color,#436168);font-size:.875rem}`);
+    add('style',`.ps-workspace-sensors{margin:.8rem 0 1.15rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);padding:0 .8rem;background:var(--card-background-color,#fff)}.ps-workspace-sensors summary{min-height:44px;align-content:center;cursor:pointer;font-weight:650}.ps-workspace-sensors dl{margin:0 0 .45rem}.ps-workspace-sensors dl>div{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:baseline;gap:.45rem;padding:.45rem 0;border-top:1px solid var(--divider-color,#a9bbbd);overflow-wrap:anywhere}.ps-workspace-sensors dt{color:var(--secondary-text-color,#436168)}.ps-workspace-sensors dd{margin:0;text-align:end;font-weight:650;font-variant-numeric:tabular-nums}.ps-sensor-history-link{min-height:44px;margin:.2rem 0}.ps-workspace-sensors dl>div[data-history-available]{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) max-content;align-items:center;gap:.45rem}.ps-workspace-sensors .ps-sensor-history-action{display:flex;flex-wrap:wrap;gap:.3rem}.ps-sensor-history-action :is(.ps-sensor-history-link,.ps-native-entity-details){min-width:44px;min-height:44px;margin:0;padding:.3rem .42rem;border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);box-shadow:none;font-size:.81rem}.ps-workspace-sensors [hidden]{display:none!important}.ps-sensor-search input{font-size:max(16px,1em)}.ps-sensor-search p{color:var(--secondary-text-color,#436168);font-size:.875rem}`);
     add('style',`.ps-zone-search button[aria-pressed]{min-height:44px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);border:1px solid var(--divider-color,#9baeb9);box-shadow:none}.ps-zone-search button[aria-pressed=true]{background:var(--ps-status-active-bg,#bcebe2);color:var(--ps-status-active,#174c45);font-weight:750}`);
     add('style',`.ps-zone-list>li[hidden],.ps-zone-search [hidden]{display:none!important}.ps-zone-search .ps-zone-search-status{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.25rem .65rem}.ps-zone-search .ps-zone-search-status p{color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-zone-search .ps-zone-search-status button{margin:0 0 .1rem;padding:.3rem .6rem}.zone-rule-search.ps-zone-search input{font-size:max(16px,1em)}`);
     add('style',`.ps-zone-search-status>.ps-zone-filter-chips{display:flex;flex-wrap:wrap;gap:.32rem;max-width:100%;min-width:0}.ps-zone-search-status>.ps-zone-filter-chips>button,.ps-zone-search-status>.ps-zone-filter-chips~button{box-sizing:border-box;min-width:44px;min-height:44px}.ps-zone-search-status>.ps-zone-filter-chips>button{margin:0;padding:.3rem .6rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:var(--card-background-color,#fff);color:var(--primary-text-color,#182c32);font-size:.875rem;line-height:1.2;text-align:start;white-space:normal;overflow-wrap:anywhere}.ps-zone-search-status>.ps-zone-filter-chips>button[aria-pressed=true]{border:2px solid currentColor;padding:calc(.3rem - 1px) calc(.6rem - 1px);background:var(--ps-accent-soft,var(--secondary-background-color,#eef4f7));font-weight:750}.ps-zone-search-status>.ps-zone-filter-chips>button:focus-visible{outline:2px solid currentColor;outline-offset:2px}@media(max-width:365px){.ps-zone-search-status>.ps-zone-filter-chips{flex:1 0 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.ps-zone-search-status>.ps-zone-filter-chips>button:nth-child(3 of button:not([hidden])){grid-column:1/-1}}`);
@@ -2943,6 +3715,12 @@ class PilotSuiteAction extends HTMLElement {
           };
           nav.append(item);
         }
+        const swagger=this.ha?.panels?.['pilotsuite-swagger'];
+        if(this.ha?.user?.is_admin===true&&swagger?.url_path==='pilotsuite-swagger'){
+          const link=document.createElement('a');link.textContent='Swagger';link.href='/pilotsuite-swagger';
+          link.style.cssText='display:inline-flex;align-items:center;min-height:44px;padding-inline:.65rem';
+          nav.append(link);
+        }
         add('style','.shell-nav{display:flex;gap:.4rem;flex-wrap:wrap; margin-bottom:.8rem}.shell-nav button{margin:0;min-height:44px;padding:.45rem .65rem}.shell-nav button[aria-pressed=true]{background:var(--primary-color,#006c61);color:var(--text-primary-color,#fff)}form label,form input{display:block;width:100%;box-sizing:border-box}form input{padding:.65rem;font:inherit}');
         add('style',`.shell-nav>button[aria-pressed]{position:relative;max-width:100%;white-space:normal;overflow-wrap:anywhere}.shell-nav>button[aria-pressed=true]:after{content:'';position:absolute;inset:auto auto .26rem 50%;transform:translateX(-50%);width:min(50%,1.4rem);height:2px;border-radius:1px;background:currentColor;pointer-events:none}`);
       }
@@ -2970,7 +3748,7 @@ class PilotSuiteAction extends HTMLElement {
       add('style',`:host{box-sizing:border-box;min-width:0;width:100%;margin:0;padding:1rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);background:var(--card-background-color,#fff);display:flex;flex-direction:column;gap:.45rem}h2{font-size:1.04rem;line-height:1.25;margin:0}.device-kind{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase}.device-state{display:flex;align-items:center;gap:.45rem;width:fit-content;padding:.15rem .55rem;border-radius:20px;font-size:.88rem;font-weight:650;background:var(--secondary-background-color,#eef4f7)}.device-state:before{content:'';border-radius:50%;width:.5rem;height:.5rem;background:currentColor}.device-state[data-state=on]{color:var(--ps-status-active,#174c45);background:var(--ps-status-active-bg,var(--ps-accent-soft,#bcebe2))}.device-controls[hidden],.dim-level[hidden]{display:none!important}.device-controls{display:flex;flex-wrap:wrap;gap:.4rem}.device-controls button{min-height:44px;margin:0;padding:.48rem .7rem}
       .device-controls button[data-device-command]:not([data-primary=true]){background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);border:1px solid var(--divider-color,#a9bbbd);box-shadow:none}
       .device-controls button[data-primary=true]{font-weight:750}
-      .device-controls button[data-device-refresh]{background:transparent;color:var(--secondary-text-color,#3c5a5c);box-shadow:none;font-size:.81rem;text-decoration:underline;text-underline-offset:.2rem;padding-inline:.35rem}
+      .device-controls button[data-device-undo],.device-controls button[data-device-refresh]{background:transparent;color:var(--secondary-text-color,#3c5a5c);box-shadow:none;font-size:.81rem;text-decoration:underline;text-underline-offset:.2rem;padding-inline:.35rem}
       .device-note{margin:0;font-size:.84rem;color:var(--secondary-text-color,#3c5a5c)}.dim-level{margin:.35rem 0 0}.dim-level input{height:44px}`);
       const kind=add('small',this.scope?.entity?.startsWith('light.')?'Licht':'Schalter');kind.className='device-kind';
       add('h2',title);
@@ -2984,7 +3762,7 @@ class PilotSuiteAction extends HTMLElement {
       add('h1',title);
     }
     if(text||!shellHeading)add('p',text).setAttribute('role','status');
-    return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()}};
+    return (caption,fn)=>{const b=add('button',caption);b.onclick=()=>{if(!b.isConnected||b.disabled)return;b.disabled=true;fn()};return b};
   }
   async call(op,data,timeoutMs=13000){
     let timer;
@@ -2992,6 +3770,37 @@ class PilotSuiteAction extends HTMLElement {
       this.ha.callWS({type:'pilotsuite_single_action/'+op,...data}),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),timeoutMs);}),
     ]);}finally{clearTimeout(timer);}
+  }
+  observeWorkspaceRegistryLabels(before,after){
+    // Native frontend supplies authenticated EntityRegistryDisplayEntry objects
+    // with labels. Never infer assignments from this data; re-read workspace.
+    if(!this.workspace||this.nativeView||this.offline||!before||!after||before===after||
+       typeof before!=='object'||typeof after!=='object'||Array.isArray(before)||Array.isArray(after))return;
+    const labels=row=>Array.isArray(row?.labels)?row.labels.filter(id=>typeof id==='string').sort():[];
+    const anchor=this.anchor,scope=this.workspaceLabelScope;
+    const candidateTags=new Set([...labels(before[anchor]),...labels(after[anchor])].filter(id=>id!=='habitus_zone'));
+    const keys=new Set([...Object.keys(before),...Object.keys(after)]);
+    if(![...keys].some(key=>{
+      const old=labels(before[key]),next=labels(after[key]);
+      if(JSON.stringify(old)===JSON.stringify(next))return false;
+      if(key===anchor||scope?.has(key))return true;
+      if(!anchor)return key.startsWith('binary_sensor.')&&[...old,...next].includes('habitus_zone');
+      // Client registry data is only an invalidation hint. Possible new
+      // members are fetched from the server with the unchanged native scope.
+      return [...old,...next].some(id=>candidateTags.has(id));
+    }))return;
+    this.workspaceLabelPending={seq:this.seq,anchor:this.anchor,room:this.room,actor:this.ha.user?.id,connection:this.connection};
+    this.queueWorkspaceLabelRefresh();
+  }
+  queueWorkspaceLabelRefresh(){
+    const pending=this.workspaceLabelPending;
+    const ready=()=>pending&&this.workspaceLabelPending===pending&&this.workspace&&
+      !this.nativeView&&!this.offline&&this.isConnected&&this.seq===pending.seq&&this.workspaceLabelReady===pending.seq&&
+      this.anchor===pending.anchor&&this.room===pending.room&&this.ha.user?.id===pending.actor&&
+      this.connection===pending.connection&&!this.workspaceLabelInteracted&&!this.shadowRoot.activeElement;
+    if(!ready())return;
+    clearTimeout(this.workspaceLabelTimer);
+    this.workspaceLabelTimer=setTimeout(()=>{if(ready())this.showWorkspace();},220);
   }
   queueDeviceRefresh(){
     const tile=this.deviceTile;
@@ -3079,7 +3888,8 @@ class PilotSuiteAction extends HTMLElement {
       const msg=receipt?(d.aggregate?'Gruppenstatus gelesen; einzelne Leuchten nicht bestätigt. Kein erneuter Befehl. ':
         matched?(changedHelper?'Helferwert aus Home Assistant bestätigt. Regel unverändert. ':'Zustand im Auftragskontext bestätigt. '):'Wirkung nicht bestätigt. Kein erneuter Befehl. '):'';
       const actions=Array.isArray(d.actions)?d.actions:(d.action?[d.action]:[]);
-      const feedback=receipt?(everyday?'':'Letzter Auftrag: '+msg.trim()):preservedFeedback;
+      const feedback=prior?.lightUndo&&receipt?(matched?'Leuchte ausgeschaltet.':'Rücknahme nicht bestätigt. Kein erneuter Befehl.'):
+        receipt?(everyday?'':'Letzter Auftrag: '+msg.trim()):preservedFeedback;
       const btn=this.draw(d.name,this.embedded?.inline?
         [!actions.length&&!d.parameter?'Nur lesen.':'',feedback].filter(Boolean).join(' '):
         `${d.zone} · ${d.entity} · ${state}.${linked} ${target}${everyday?feedback||'':msg||preservedFeedback||''}${actions.length||d.parameter?'':'Keine Freigabe oder passende Funktion für diese Aktion.'}`);
@@ -3119,6 +3929,12 @@ class PilotSuiteAction extends HTMLElement {
           if(input.reportValidity())preview(input.valueAsNumber);
           else label.nextElementSibling.disabled=false;
         });
+      }
+      if(matched&&prior?.action==='turn_on'&&d.entity===scope.entity&&d.entity.startsWith('light.')&&
+         actions.includes('turn_off')&&typeof receipt.undo_candidate==='string'&&
+         /^[A-Za-z0-9_-]{32}$/.test(receipt.undo_candidate)&&!this.offline){
+        const undo=btn('Einschalten rückgängig machen',()=>this.previewLightUndo(d,receipt.undo_candidate));
+        if(undo){undo.dataset.deviceUndo='';setTimeout(()=>undo.remove(),120000);}
       }
       if(Number.isInteger(d.undo)&&(!receipt||matched))btn('Rücknahme prüfen',()=>this.preview({...d,action:d.parameter,amount:d.undo,undo:true}));
       const review=d.review_parameter;
@@ -3174,6 +3990,37 @@ class PilotSuiteAction extends HTMLElement {
         await this.read(undefined,d,feedback);
       }
     }
+  }
+  async previewLightUndo(d,candidate){
+    const scope=this.scope,connection=this.connection,actor=this.ha.user?.id,seq=++this.seq;
+    const active=n=>n===this.seq&&this.isConnected&&!this.offline&&scope===this.scope&&
+      !!actor&&actor===this.ha.user?.id&&connection===this.connection;
+    const unavailable='Rücknahme nicht mehr möglich. Zustand oder Berechtigung haben sich möglicherweise geändert.';
+    this.draw(d.name,'Rücknahme wird geprüft …');
+    try{
+      const result=await this.call('light_undo_preview',{...scope,candidate});
+      if(!active(seq))return;
+      if(result?.action!=='turn_off'||typeof result.proof!=='string'||result.seconds!==10){
+        await this.read(undefined,d,unavailable);return;
+      }
+      const btn=this.draw(d.name,'Ein → Aus. Schaltet nur diese Leuchte aus. Vorschau 10 Sekunden gültig.');
+      const timer=setTimeout(()=>{if(active(seq))this.read(undefined,d,'Rücknahmevorschau abgelaufen.');},10000);
+      btn('Ausschalten bestätigen',async()=>{
+        if(!active(seq))return;
+        clearTimeout(timer);
+        const send=++this.seq;this.draw(d.name,'Rücknahme wird übergeben …');
+        try{
+          const receipt=await this.call('confirm',{proof:result.proof});
+          if(!active(send))return;
+          await this.read(receipt?.status==='submitted'?receipt:undefined,{...d,action:'turn_off',lightUndo:true},
+            'Rücknahme nicht bestätigt. Kein erneuter Befehl.');
+        }catch(error){
+          if(active(send))await this.read(undefined,d,error?.code==='refused'?unavailable:
+            'Keine Rückmeldung zur Rücknahme. Kein erneuter Befehl.');
+        }
+      });
+      btn('Abbrechen',()=>{clearTimeout(timer);if(active(seq))this.read();});
+    }catch{if(active(seq))await this.read(undefined,d,unavailable);}
   }
   async preview(d){
     const seq=++this.seq;const {action,revision,reported}=d;

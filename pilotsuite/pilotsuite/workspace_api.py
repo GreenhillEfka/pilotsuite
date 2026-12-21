@@ -7,6 +7,21 @@ from . import VERSION
 
 ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
+# Bump only after the release notes and verified/open statements were reviewed.
+PROJECT_WIKI_TARGET = "0.1.0-alpha.124"
+
+def register_project_wiki(app: web.Application, web_dir: Path) -> None:
+    async def documentation(request: web.Request) -> web.Response:
+        template = (web_dir / "project-wiki.html").read_text(encoding="utf-8")
+        note = ("Auslieferungsstand dieses App-Builds; kein Nachweis des Live-Zustands oder einer Abnahme."
+                if VERSION == PROJECT_WIKI_TARGET else
+                "Diese Dokumentationsedition passt nicht zur App-Version. Aussagen vor der Verwendung abgleichen.")
+        html = (template.replace("%%RUNTIME_VERSION%%", escape(VERSION))
+                .replace("%%DOC_TARGET%%", escape(PROJECT_WIKI_TARGET))
+                .replace("%%EDITION_NOTE%%", escape(note)))
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+    app.router.add_get("/dokumentation", documentation, allow_head=False)
+
 
 
 def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = False,
@@ -76,4 +91,5 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         if name not in ASSETS:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
+    register_project_wiki(app, web_dir)
     app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js}', asset)

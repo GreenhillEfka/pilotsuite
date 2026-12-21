@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- **Brain-Navigation:** Nicht verfügbare Ziele veralteter Links werden erklärt. Der Rückweg führt in dieselbe Brain-Gesamtübersicht zurück.
+
+## [0.1.0-alpha.124] - 2026-12-21
+
+Lokaler Paketentwurf, nicht veröffentlicht. Zielsystem-Abnahme und noch offene Funktionen sind nicht freigegeben.
+
+- Brain und Zonen: gemeinsame Navigation, Originaldetails und Rückwege.
+- Nachlauf: lesende Vorschau für fünf Werte am Originalhelfer; Recorder-Indizien lösen keine Übernahme aus.
+- Habitus und Wegkarte: nach ausdrücklichem Start belegte Ankünfte anzeigen. Nach drei bestätigten Ankünften mit derselben manuellen Lichtaktion ist ein Ein-Licht-Entwurf prüfbar, ohne ihn zu speichern. Fehlende Ereignisse werden nicht als Gegenbelege gewertet.
+- Zeitleiste und Szenen: bestätigte Rücknahme und getrennte Einrichtung, Speicherung und Ausführung.
+- Paket: Companion 0.1.8 mit unverändertem Home-Assistant-Bedienprotokoll 3.
+
 ## [0.1.0-alpha.123] - 2026-12-20
 
 - **Habituszonen:** Zonen, Teilräume, Lampen, Steckdosen, Thermostate, Saugroboter, Szenen und zugeordnete Sensorverläufe direkt finden. Favoriten und die Suche bleiben erhalten. Die Übersicht zeigt zugeordnete Raumwerte, offene Fenster und tatsächliche Sonos-Wiedergabe. Die Filter zeigen nur belegte Zustände.

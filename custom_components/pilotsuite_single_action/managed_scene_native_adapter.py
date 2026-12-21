@@ -1,0 +1,179 @@
+"""Native Companion scene save/readback, gated by an active loaded entry.
+
+The adapter saves metadata only. It never requests reload, activation or HA
+device commands.
+"""
+from collections.abc import Mapping
+from hashlib import sha256
+import json
+import re
+from time import monotonic
+
+from .managed_scene_receipts import Principal,SceneSaveReceipts
+from .managed_scene_save import Preview,ScopeBinding
+from .zone_scene_snapshot import capture_scene
+
+_DOMAIN="pilotsuite_single_action"
+_ROUTE=_DOMAIN+"/managed_scene_save"
+_TOKEN=re.compile(r"[A-Za-z0-9_-]{32}")
+_SCENE=re.compile(r"scene\.[a-z0-9_]{1,248}")
+_MAX_STATUS=64
+_STATUS_TTL=15*60
+
+
+class ManagedSceneNativeAdapter:
+    """Require live enrollment in production; permit explicitly isolated fixtures."""
+
+    def __init__(self,hass,source,store,*,registry,workspace_listing,current,
+                 policy_read,policy_control,teststand=False,enabled_check=None,clock=monotonic):
+        if teststand is not True and not callable(enabled_check):
+            raise ValueError("native_loaded_entry_check_required")
+        self._enabled=enabled_check if callable(enabled_check) else lambda:True
+        self.hass=hass
+        self.source=source
+        self.store=store
+        self.registry=registry
+        self._workspace=workspace_listing
+        self._current=current
+        self._read=policy_read
+        self._control=policy_control
+        self._clock=clock
+        self._receipts=SceneSaveReceipts(store,clock=clock)
+        self._status={}
+
+    async def _authorize(self,connection,anchor):
+        if (self._enabled() is not True or not self.source._active() or
+            not isinstance(anchor,str) or not anchor.startswith("binary_sensor.")):
+            return None
+        user=await self.source._principal(connection)
+        if not user or not user.is_admin or not self.source._active() or self._enabled() is not True:
+            return None
+        session=connection.refresh_token_id
+        if not isinstance(session,str) or not session:
+            return None
+        scope=self.current_scope(user,anchor)
+        if not scope:
+            return None
+        epoch,bindings,targets=scope
+        principal=Principal(connection,user.id,session)
+        return user,principal,Preview(user.id,session,anchor,epoch,bindings,targets)
+
+    def current_scope(self,user,anchor):
+        """Check the existing native scope for an already freshly resolved HA user."""
+        if (self._enabled() is not True or not self.source._active()
+            or not user or not user.is_admin or getattr(user,"is_active",True) is False
+            or getattr(user,"system_generated",False)
+            or not isinstance(anchor,str) or not anchor.startswith("binary_sensor.")):
+            return None
+        allowed=lambda entity:user.permissions.check_entity(entity,self._read)
+        listing=self._workspace(self.hass,self.registry,user,anchor)
+        zone=self.registry.async_get(anchor)
+        if (not isinstance(listing,Mapping) or not zone or zone.entity_id!=anchor or
+            not isinstance(zone.id,str) or not zone.id or not allowed(anchor)):
+            return None
+        bindings,states={},{}
+        members=listing.get("members",())
+        if not isinstance(members,(list,tuple)) or len(members)>512:
+            return None
+        for row in members:
+            entity=row.get("entity") if isinstance(row,Mapping) else None
+            if (not isinstance(entity,str) or not entity.startswith("light.") or not allowed(entity)
+                or not user.permissions.check_entity(entity,self._control)):
+                continue
+            entry=self.registry.async_get(entity)
+            if (not entry or entry.platform in ("group","switch_as_x","template") or
+                entry.disabled or entry.hidden_by or entry.entity_id!=entity):
+                continue
+            exact=self._current(self.hass,anchor,entity)
+            if not exact or not exact[0]:
+                # A normally eligible but currently unknowable leaf cannot
+                # yield an authoritative full-scope revision.
+                return None
+            binding,state=exact
+            if binding.registry_id!=entry.id or binding.zone_id!=anchor or binding.member_id!=entity:
+                return None
+            if entity in bindings or len(bindings)>=128:
+                return None
+            bindings[entity]=ScopeBinding(entry.id,binding.revision)
+            states[entity]={"entity_id":entity,"state":state.state,"attributes":dict(state.attributes)}
+        if not bindings:
+            return None
+        capture=capture_scene(states,set(bindings),{"light"})
+        epoch=sha256(json.dumps([zone.id,anchor,sorted(bindings)],
+                               separators=(",",":")).encode()).hexdigest()
+        return epoch,bindings,capture.entities
+
+    async def prepare(self,connection,*,anchor,name,selected):
+        # This is the selection-bound review; only after this should the UI
+        # display exact selected rows for explicit save confirmation.
+        result=await self._authorize(connection,anchor)
+        if not result:
+            return {"status":"unavailable"}
+        _,principal,preview=result
+        try:
+            issue=self._receipts.issue(principal,preview,name=name,selected=selected)
+        except (ValueError,TypeError):
+            return {"status":"refresh_required"}
+        return {"status":"ready","anchor":anchor,"receipt":issue.receipt,"seconds":issue.expires_in,
+                "name":name.strip(),"selected":list(selected),
+                "rows":[{"entity":entity,"state":dict(preview.targets[entity])} for entity in selected]}
+
+    async def confirm(self,connection,*,anchor,receipt,confirmed):
+        async with self.source._guard:
+            result=await self._authorize(connection,anchor)
+            if not result or not connection.refresh_token_id:
+                return {"status":"unavailable"}
+            _,principal,_=result
+            async def reauthorize(_,zone):
+                latest=await self._authorize(connection,zone)
+                return (latest[1],latest[2]) if latest else (None,None)
+            outcome=await self._receipts.confirm(principal,receipt,route=_ROUTE,zone=anchor,
+                confirmed=confirmed,resolve_current=reauthorize,
+                run_storage=self._run_storage)
+            if outcome.scene_uid:
+                now=self._clock()
+                for key,row in tuple(self._status.items()):
+                    if now>=row[4]:self._status.pop(key)
+                if len(self._status)>=_MAX_STATUS:
+                    self._status.pop(next(iter(self._status)))
+                self._status[receipt]=(principal.actor,principal.refresh,anchor,outcome.scene_uid,now+_STATUS_TTL)
+            return {"status":outcome.status,"sceneUid":outcome.scene_uid}
+
+    async def _run_storage(self,write):
+        if self._enabled() is not True:
+            from .managed_scene_save import SaveRefused
+            raise SaveRefused("managed_scene_entry_unloaded")
+        return await self.hass.async_add_executor_job(write)
+
+    async def read_status(self,connection,*,anchor,receipt):
+        if not isinstance(receipt,str) or not _TOKEN.fullmatch(receipt):
+            return {"status":"unavailable"}
+        authority=await self._authorize(connection,anchor)
+        status=self._status.get(receipt)
+        if not authority or not status:
+            return {"status":"unavailable"}
+        user,principal,preview=authority
+        if status[:3]!=(principal.actor,principal.refresh,anchor) or status[4]<=self._clock():
+            return {"status":"unavailable"}
+        _,_,_,uid,_=status
+        try:
+            records=await self.hass.async_add_executor_job(self.store.list)
+        except Exception:
+            return {"status":"unavailable"}
+        latest=await self._authorize(connection,anchor)
+        if not latest or latest[1]!=principal or latest[2].bindings!=preview.bindings:
+            return {"status":"unavailable"}
+        record=next((x for x in records if x.uid==uid and x.zone==anchor),None)
+        if record is None:
+            return {"status":"storage_unconfirmed","anchor":anchor,"receipt":receipt,"sceneUid":uid}
+        if not set(record.targets)<= {x.registry_id for x in latest[2].bindings.values()}:
+            return {"status":"unavailable"}
+        current_user=latest[0]
+        entity=self.registry.async_get_entity_id("scene",_DOMAIN,uid)
+        entry=self.registry.async_get(entity) if isinstance(entity,str) and _SCENE.fullmatch(entity) else None
+        live=self.hass.states.get(entity) if entry else None
+        if (entry and not entry.disabled and entry.unique_id==uid and entry.platform==_DOMAIN and live
+            and live.state!="unavailable" and not live.attributes.get("restored")
+            and current_user.permissions.check_entity(entity,self._read)):
+            return {"status":"available","anchor":anchor,"receipt":receipt,"sceneUid":uid,"entity":entity}
+        return {"status":"stored_registration_pending","anchor":anchor,"receipt":receipt,"sceneUid":uid}

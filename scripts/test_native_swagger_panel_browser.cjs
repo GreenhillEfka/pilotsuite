@@ -1,0 +1,57 @@
+'use strict';
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const dir=path.resolve(__dirname,'../custom_components/pilotsuite_single_action');
+(async()=>{
+ const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+ try {
+  const page=await browser.newPage();
+  const origin='http://127.0.0.1:18443';
+  await page.route('**/*',async route=>{
+   const url=new URL(route.request().url());
+   assert.equal(url.origin,origin);
+   if(url.pathname==='/pilotsuite-swagger')return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8"><ps-native-swagger></ps-native-swagger>
+    <script src="/pilotsuite-single-action/swagger/panel-v1.js"></script><script>
+    window.calls=[];let state='off';const node=document.querySelector('ps-native-swagger');
+    node.hass={user:{id:'fixture'},connection:{},callApi:async(method,url,body)=>{
+      calls.push({method,url,body});
+      const action=state==='off'?'turn_on':'turn_off';
+      if(url.endsWith('/inspect'))return {...body,status:'read',value:state,action,revision:'r1',reported:'t1'};
+      if(url.endsWith('/preview'))return {...body,status:'preview',receipt:'only-one'};
+      if(url.endsWith('/confirm')){state=state==='off'?'on':'off';return {status:'submitted'};}
+      throw Error('unexpected');
+    }};
+    </script>`});
+   if(url.pathname.endsWith('/panel-v1.js'))return route.fulfill({path:path.join(dir,'native_swagger.js'),contentType:'application/javascript; charset=utf-8'});
+   if(url.pathname.endsWith('/swagger-ui-bundle.js'))return route.fulfill({path:path.join(dir,'swagger_native/swagger-ui-bundle.js'),contentType:'application/javascript; charset=utf-8'});
+   if(url.pathname.endsWith('/swagger-ui.css'))return route.fulfill({path:path.join(dir,'swagger_native/swagger-ui.css'),contentType:'text/css'});
+   if(url.pathname.endsWith('/openapi.json'))return route.fulfill({json:{openapi:'3.0.3',info:{title:'Native light fixture',version:'1'},paths:{}}});
+   return route.abort();
+  });
+  await page.goto(origin+'/pilotsuite-swagger');
+  await page.locator('[data-swagger] .info .title').filter({hasText:'Native light fixture'}).waitFor({timeout:15000});
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  assert.equal(await page.getByRole('link',{name:'Zurück zu PilotSuite'}).getAttribute('href'),'/pilotsuite-zone');
+  await page.getByLabel('Habituszonen-Anker').fill('binary_sensor.lab');
+  await page.getByLabel('Licht-Entität').fill('light.demo');
+  const read=page.getByRole('button',{name:'Zustand lesen'});
+  const preview=page.getByRole('button',{name:'Vorschau'});
+  const confirm=page.getByRole('button',{name:'Schaltung bestätigen'});
+  await read.click();await preview.click();
+  await page.getByText('Vorschau: light.demo einschalten.').waitFor();
+  assert.equal((await page.evaluate(()=>calls)).length,2);
+  await page.getByLabel('Licht-Entität').fill('light.other');
+  assert.equal(await confirm.isDisabled(),true);
+  await page.getByLabel('Licht-Entität').fill('light.demo');
+  await read.click();await preview.click();await confirm.click();
+  assert.equal(await confirm.isDisabled(),true);
+  await read.click();
+  await page.getByText('light.demo: Ein.',{exact:true}).waitFor();
+  const recorded=await page.evaluate(()=>calls);
+  assert.deepEqual(recorded.filter(row=>row.url.endsWith('/confirm')),[{method:'POST',
+    url:'pilotsuite_single_action/light/confirm',body:{zone:'binary_sensor.lab',entity:'light.demo',
+      receipt:'only-one',confirmed:true}}]);
+  console.log('PASS native Swagger panel: local bundle, exact workflow, stale selection, no implicit or repeat dispatch');
+ }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

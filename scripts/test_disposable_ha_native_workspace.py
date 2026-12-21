@@ -17,10 +17,12 @@ async def main():
                     info=json.loads(line.partition(b':')[2]);break
             else:
                 raise RuntimeError('No native companion startup receipt')
+        token=info.pop('token')
+        address=f"ws://127.0.0.1:{info['port']}/api/websocket"
         async with ClientSession() as session:
-            async with session.ws_connect(f"ws://127.0.0.1:{info['port']}/api/websocket") as socket:
+            async with session.ws_connect(address) as socket:
                 assert (await socket.receive_json())['type']=='auth_required'
-                await socket.send_json({'type':'auth','access_token':info.pop('token')})
+                await socket.send_json({'type':'auth','access_token':token})
                 assert (await socket.receive_json())['type']=='auth_ok'
                 seq=0
                 async def read(kind, *, success=True, **fields):
@@ -108,6 +110,18 @@ async def main():
                 assert (await read(prefix+'end_status',anchor=end['anchor']))['available'] is True
                 proof=await read(prefix+'end_preview',anchor=end['anchor'])
                 assert proof['entity']==end['script']
+                assert await fixture_command('native_zone_end_audit')=={'end_events':0}
+                # An identical live HA actor and credential on a different
+                # native connection still cannot consume this proof. A Swagger
+                # REST bearer likewise cannot replace the original socket.
+                async with session.ws_connect(address) as second:
+                    assert (await second.receive_json())['type']=='auth_required'
+                    await second.send_json({'type':'auth','access_token':token})
+                    assert (await second.receive_json())['type']=='auth_ok'
+                    await second.send_json({'id':1,'type':prefix+'confirm','proof':proof['proof']})
+                    denied=await second.receive_json(timeout=8)
+                    assert denied.get('id')==1 and denied.get('success') is False,denied
+                    assert denied['error']['code']=='refused',denied
                 assert await fixture_command('native_zone_end_audit')=={'end_events':0}
                 assert (await read(prefix+'confirm',proof=proof['proof']))['status']=='submitted'
                 assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'

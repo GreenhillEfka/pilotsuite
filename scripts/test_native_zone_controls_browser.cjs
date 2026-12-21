@@ -7,11 +7,24 @@ async function main() {
   const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
   const browser = await (isWebKit?webkit:chromium).launch({executablePath:isWebKit?process.env.PILOTSUITE_WEBKIT_PATH:process.env.PILOTSUITE_CHROMIUM});
   try {
-    for (const [label, opts] of [['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]]) {
+    const profiles=[['Desktop', {viewport:{width:1440,height:960}}], ['iPhone 13', devices['iPhone 13']]];
+    const selected=process.env.PILOTSUITE_VIEWPORT;
+    if(selected&&!profiles.some(([name])=>name===selected))throw Error('Unknown fixture viewport');
+    for (const [label, opts] of profiles.filter(([name])=>!selected||name===selected)) {
       const page = await browser.newPage(opts);
       page.setDefaultTimeout(5000);
-      await page.route('**/*', route => route.abort());
-      await page.setContent('<ps-zone-action></ps-zone-action>');
+      let habitusImports=0;
+      await page.route('**/*', route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!=='http://pilot-fixture.test')return route.abort();
+        if(url.pathname==='/native-panel')return route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'});
+        if(url.pathname==='/habitus-native-preview-v1.js'){
+          habitusImports++;
+          return route.fulfill({contentType:'application/javascript',path:path.join(__dirname,'..','custom_components','pilotsuite_single_action','habitus_native_preview.js')});
+        }
+        return route.abort();
+      });
+      await page.goto('http://pilot-fixture.test/native-panel');
       await page.addScriptTag({path:path.join(__dirname,'..','custom_components','pilotsuite_single_action','zone.js')});
       await page.evaluate(() => {
         const zones=Array.from({length:13},(_,i)=>({anchor:`binary_sensor.test_zone_${i}`,name:`Testzone ${i+1}`,state:i%2?'off':'on'}));
@@ -53,6 +66,12 @@ async function main() {
           }
           if(op==='confirm'){
             assertFixture(proofs.has(req.proof)); const entity=proofs.get(req.proof);proofs.delete(req.proof);
+            if(req.proof==='fixture-light-undo'){
+              if(window.fixture.undoMode==='stale')throw Object.assign(Error('stale'),{code:'refused'});
+              if(window.fixture.undoMode==='lost')throw Error('missing response');
+              states.set(entity,'off');observed[entity]={state:'off'};
+              return {status:'submitted',context:'fixture-off'};
+            }
             if(req.proof==='fixture-dim'){
               assertFixture(entity==='light.fixture_2'&&!dimmed);dimmed=true;
               observed[entity]={state:'on',attributes:{brightness:153}};
@@ -70,15 +89,27 @@ async function main() {
             if(entity==='light.fixture_10')throw Object.assign(Error('revoked'),{code:'refused'});
             states.set(entity,'on');
             observed[entity]={state:'on',...(entity==='light.fixture_2'?{attributes:{brightness:128}}:{})};
-            return {status:'submitted',context:entity==='light.fixture_11'?'wrong-context':'fixture-on'};
+            return {status:'submitted',context:entity==='light.fixture_11'?'wrong-context':'fixture-on',
+              ...(window.fixture.undoMode&&entity==='light.fixture_0'?{undo_candidate:'a'.repeat(32)}:{})};
           }
           const i=zones.findIndex(row=>row.anchor===req.anchor);
           assertFixture(i>=0);
           const entity=`light.fixture_${i}`,name=`Leuchte ${i+1}`;
+          if(op==='light_undo_preview'){
+            assertFixture(i===0&&req.entity===entity&&req.candidate==='a'.repeat(32));
+            if(window.fixture.undoMode==='denied')throw Object.assign(Error('denied'),{code:'unavailable'});
+            proofs.set('fixture-light-undo',entity);
+            return {proof:'fixture-light-undo',action:'turn_off',seconds:10};
+          }
           if(op==='workspace'){
             observed['sensor.room_fixture']={state:i===12?'unavailable':String(40+i),attributes:{device_class:'illuminance',unit_of_measurement:'lx'}};
             observed['input_boolean.test_dynamic_'+i]={state:i===12?'off':'on'};
-            return {zone:zones[i].name,members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'},
+            return {zone:zones[i].name,
+              ...(i===1?{habitus_preview:{schema:'pilotsuite/habitus-preview/1',anchor:zones[i].anchor,actor:'fixture',
+                authorized:true,revision:'fixture-preview-v1',preview:{status:'preview',apply_supported:false,definition:{
+                  triggers:[{trigger:'state',entity_id:zones[i].anchor,from:'off',to:'on'}],conditions:[],
+                  actions:[{action:'light.turn_on',target:{entity_id:['light.fixture_1','light.fixture_second_1']}}],
+                }}}}:{}),members:[{entity,name},...(i===0?[{entity:helper,name:'Test-Nachlauf'},
             {entity:percent,name:'Test-Ausleuchtungsziel'},
             {entity:'switch.test_outlet',name:'Test-Steckdose'}]:[])],
             vacuums:i===0?[{entity:'vacuum.fixture',name:'Test-Sauger',state:'docked',revision:'vacuum-r1',
@@ -104,6 +135,14 @@ async function main() {
           if(op==='vacuum'){
             assertFixture(i===0&&req.entity==='vacuum.fixture'&&req.revision==='vacuum-r1'&&req.action==='return_to_base'&&req.expected_state==='paused');
             return {status:'submitted'};
+          }
+          if(op==='scene_difference'){
+            assertFixture(req.entity==='scene.fixture'&&req.revision==='scene-r1');
+            return {entity:req.entity,revision:window.fixture.staleDifference?'foreign-revision':req.revision,rows:[
+              {name:'Test-Deckenlicht',status:'changed',current:{state:'on',brightness:128},target:{state:'off'}},
+              {name:'Test-Retrolampe',status:'unchanged',current:{state:'on',brightness:89},target:{state:'on',brightness:89}},
+              {name:'Test-unbekannt',status:'unknown',current:null,target:{}},
+            ]};
           }
           if(op==='scene_preview'){
             assertFixture(i===0&&req.entity==='scene.fixture'&&req.revision==='scene-r1');
@@ -165,6 +204,10 @@ async function main() {
           observed['vacuum.fixture']={state,attributes,last_changed:String(Date.now())};
           document.querySelector('ps-zone-action').hass=hass;
         };
+        window.fixture.resetUndo=mode=>{
+          window.fixture.undoMode=mode;const entity='light.fixture_0';
+          states.set(entity,'off');observed[entity]={state:'off'};
+        };
         function assertFixture(v){if(!v)throw Error('wrong fixture binding')}
         document.querySelector('ps-zone-action').hass=hass;
       });
@@ -172,7 +215,12 @@ async function main() {
       assert.equal(await page.getByRole('link',{name:/PilotSuite-Add-on separat öffnen/}).getAttribute('href'),'/0d79c5e8_pilotsuite');
       await page.getByRole('button',{name:/^Testzone 1(?:\s|$)/}).click();
       await page.getByText('Habitus-Zonen wechseln',{exact:true}).click();
+      assert.equal(await page.getByRole('region',{name:'Habitus-Regelvorschlag'}).count(),0);
+      assert.equal(habitusImports,0);
       await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:'Testzone 2',exact:true}).click();
+      await page.getByText('Ungespeichert · reine Vorschau',{exact:true}).waitFor();
+      assert.equal(habitusImports,1);
+      assert.equal(await page.getByRole('region',{name:'Habitus-Regelvorschlag'}).getByRole('button').count(),0);
       await page.getByRole('heading',{name:'Testzone 2',exact:true}).waitFor();
       assert.equal(page.url(),url,'changing zone stays inside the same native panel');
       assert.equal(page.context().pages().length,1,'no separate window or panel is opened');
@@ -342,6 +390,22 @@ async function main() {
       const sceneSubmissions=()=>page.evaluate(()=>window.fixture.sceneSubmissions);
       const nativeScene=page.locator('section.ps-device-frame').filter({has:page.getByRole('heading',{name:'Test-Lichtszene',exact:true})});
       const startNative=nativeScene.getByRole('button',{name:'Szenenvorschau öffnen: Test-Lichtszene',exact:true});
+      const comparison=nativeScene.getByText('Aktuell und Szene vergleichen',{exact:true});
+      const beforeComparison=await sceneSubmissions();
+      await comparison.press('Enter');
+      await nativeScene.getByText('Test-Deckenlicht: Ein · 50 % → Aus · Ändert sich',{exact:true}).waitFor();
+      await nativeScene.getByText('Test-Retrolampe: Ein · 35 % → Ein · 35 % · Unverändert',{exact:true}).waitFor();
+      await nativeScene.getByText('Nur Vorschau. Die Szene wurde nicht gestartet.',{exact:true}).waitFor();
+      assert.equal(await sceneSubmissions(),beforeComparison);
+      await comparison.click();
+      await page.evaluate(()=>window.fixture.staleDifference=true);
+      await comparison.click();
+      await nativeScene.getByText('Vergleich nicht verfügbar. Die Szene wurde nicht gestartet.',{exact:true}).waitFor();
+      assert.equal(await nativeScene.getByText('Test-Deckenlicht',{exact:false}).count(),0);
+      assert.equal(await sceneSubmissions(),beforeComparison);
+      await comparison.click();
+      await page.evaluate(()=>window.fixture.staleDifference=false);
+
       const confirmScene=card=>card.getByRole('button',{name:'Jetzt starten',exact:true});
       for(let expected=1;expected<=2;expected++){
         await startNative.click();
@@ -414,6 +478,34 @@ async function main() {
       await page.getByText('1 Aktion freigegeben. Keine Geräte geschaltet.',{exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),previousDeviceActions);
       assert.equal(page.url(),url);
+      for(const mode of ['denied','stale','lost','success']){
+        await page.evaluate(mode=>window.fixture.resetUndo(mode),mode);
+        await page.getByRole('button',{name:'Zonen',exact:true}).click();
+        const allZones=page.getByRole('button',{name:'Alle Zonen',exact:true});
+        const zoneOne=page.getByRole('button',{name:/^Testzone 1(?:\s|$)/});
+        // Zonen deliberately restores an open zone; go to the list if it did.
+        await allZones.or(zoneOne).first().waitFor();
+        if(await allZones.isVisible())await allZones.click();
+        await zoneOne.click();
+        await page.getByRole('button',{name:'Einschalten',exact:true}).click();
+        const undo=page.getByRole('button',{name:'Einschalten rückgängig machen',exact:true});
+        await undo.click();
+        const confirm=page.getByRole('button',{name:'Ausschalten bestätigen',exact:true});
+        if(mode==='denied'){
+          await page.getByText(/^Rücknahme nicht mehr möglich/).waitFor();
+          assert.equal(await confirm.count(),0);
+        }else{
+          await page.getByText(/^Ein → Aus/).waitFor();
+          await confirm.click();
+          await page.getByText(mode==='success'?'Leuchte ausgeschaltet.':
+            mode==='stale'?/^Rücknahme nicht mehr möglich/:/^Keine Rückmeldung zur Rücknahme/).waitFor();
+        }
+        assert.equal(await undo.count(),0,'no visible candidate retry');
+        assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='light_undo_preview').length),
+          ['denied','stale','lost','success'].indexOf(mode)+1);
+        assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),
+          previousDeviceActions+({denied:1,stale:3,lost:5,success:7})[mode]);
+      }
       await page.close();
       console.log(`${isWebKit?'WebKit':'Chromium'} / ${label}: 13 native zone entries, inline preview/confirm, denied target and disconnect verified`);
     }

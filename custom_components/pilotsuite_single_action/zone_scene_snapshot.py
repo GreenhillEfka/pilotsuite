@@ -1,0 +1,155 @@
+"""Pure zone scene planning. Never saves or applies a Home Assistant scene."""
+from collections.abc import Mapping, Set
+from dataclasses import dataclass
+import math
+import re
+
+_DOMAINS = {"light", "switch", "media_player"}
+_ENTITY = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+_COLORS = {"hs": ("hs_color", (360, 100)), "xy": ("xy_color", (1, 1)),
+           "rgb": ("rgb_color", (255,) * 3), "rgbw": ("rgbw_color", (255,) * 4),
+           "rgbww": ("rgbww_color", (255,) * 5)}
+
+
+@dataclass(frozen=True)
+class Capture:
+    entities: dict[str, dict]
+    skipped: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Difference:
+    entity: str
+    status: str
+    current: dict | None
+    target: dict
+
+
+def _number(value, maximum):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= maximum
+
+
+def _domain(entity):
+    if isinstance(entity, str) and _ENTITY.fullmatch(entity):
+        return entity.partition(".")[0]
+    return None
+
+
+def _serialize(entity, row, qualified):
+    domain = _domain(entity)
+    if domain not in _DOMAINS or not isinstance(row, Mapping) or row.get("entity_id") != entity:
+        return None
+    state, attrs = row.get("state"), row.get("attributes")
+    if not isinstance(attrs, Mapping) or attrs.get("restored") or attrs.get("assumed_state"):
+        return None
+    if state not in ("off", "on"):
+        return None
+    if domain != "light":
+        # Explicit runtime allowlist provided by the native permission/safety
+        # adapter. Generic switches must not silently capture arbitrary loads.
+        if entity not in qualified or (domain == "media_player" and state != "off"):
+            return None
+        return {"state": state}
+    if attrs.get("entity_id"):  # no virtual/group light payload
+        return None
+    data = {"state": state}
+    if state == "off":
+        return data
+    mode = attrs.get("color_mode")
+    if not isinstance(mode, str) or attrs.get("effect") not in (None, "off"):
+        return None
+    data["color_mode"] = mode
+    if mode == "onoff":
+        return data
+    brightness = attrs.get("brightness")
+    if type(brightness) is not int or not 1 <= brightness <= 255:
+        return None
+    data["brightness"] = brightness
+    if mode in ("brightness", "white"):
+        return data
+    if mode == "color_temp":
+        kelvin = attrs.get("color_temp_kelvin")
+        if type(kelvin) is not int or not 1 <= kelvin <= 20000:
+            return None
+        lo, hi = attrs.get("min_color_temp_kelvin"), attrs.get("max_color_temp_kelvin")
+        if (type(lo) is int and kelvin < lo) or (type(hi) is int and kelvin > hi):
+            return None
+        data["color_temp_kelvin"] = kelvin
+        return data
+    if mode not in _COLORS:
+        return None
+    key, ranges = _COLORS[mode]
+    color = attrs.get(key)
+    if (not isinstance(color, (list, tuple)) or len(color) != len(ranges)
+        or not all(_number(v, m) and (mode in ("xy","hs") or type(v) is int)
+                   for v, m in zip(color,ranges))):
+        return None
+    data[key] = list(color)
+    return data
+
+
+def capture_scene(
+    states: Mapping,
+    scope: Set[str],
+    categories: Set[str],
+    *,
+    selected: Set[str] | None = None,
+    qualified: Set[str] = frozenset(),
+) -> Capture:
+    """Return sanitized native scene entity targets for the explicit zone scope.
+
+    Scope must be precomputed from authorized assigned leaf entities, including
+    subrooms only when allowed. Ineligible scoped selections are reported but
+    excluded. External IDs never enter either result.
+    """
+    eligible = scope if selected is None else scope & selected
+    concepts, skipped = {}, {}
+    for entity in sorted(eligible):
+        domain = _domain(entity)
+        if domain not in _DOMAINS or domain not in categories:
+            continue
+        payload = _serialize(entity, states.get(entity), qualified)
+        if payload is None:
+            skipped[entity] = "not_reliably_restorable"
+        else:
+            concepts[entity] = payload
+    return Capture(concepts, skipped)
+
+
+def compare_scene(targets: Mapping, states: Mapping, scope: Set[str], *,
+                  qualified: Set[str] = frozenset()) -> tuple[Difference, ...]:
+    """Read-only comparison; an unknown current property is not a change."""
+    results = []
+    for entity in sorted(scope.intersection(targets)):
+        target = targets[entity]
+        if _domain(entity) not in _DOMAINS or not isinstance(target, Mapping) or not target:
+            continue
+        current = _serialize(entity, states.get(entity), qualified)
+        if current is None or ("state" not in target or target["state"] not in ("on","off")):
+            status = "unknown"
+        elif current["state"] != target["state"]:
+            status = "changed"
+        elif any(key not in current for key in target):
+            status = "unknown"
+        else:
+            status = "unchanged" if all(current[key] == value for key,value in target.items()) else "changed"
+        results.append(Difference(entity,status,current,dict(target)))
+    return tuple(results)
+
+
+def compare_loaded_light_scene(saved, live, leaves):
+    """Compare exact HA State objects, without letting arbitrary attributes escape."""
+    scope=set(leaves)
+    if not scope or not isinstance(saved,Mapping) or set(saved)!=scope or not all(_domain(k)=='light' for k in scope):
+        return None
+
+    def snapshot(row,entity):
+        if getattr(row,'entity_id',None)!=entity:
+            return None
+        return {'entity_id':entity,'state':row.state,'attributes':row.attributes}
+
+    old={key:snapshot(saved[key],key) for key in scope}
+    now={key:snapshot(live.get(key),key) for key in scope}
+    targets=capture_scene(old,scope,{'light'}).entities
+    known={diff.entity:diff for diff in compare_scene(targets,now,scope)}
+    return tuple(known.get(entity, Difference(entity,'unknown',None,{})) for entity in sorted(scope))
