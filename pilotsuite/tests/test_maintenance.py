@@ -113,6 +113,26 @@ class MaintenanceAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(200,(await self.client.get('/maintenance')).status)
         self.assertEqual(200,(await self.client.get('/assets/maintenance.js')).status)
 
+    async def test_savepoint_summary_is_ingress_only_metadata_without_ha_io(self):
+        from dataclasses import replace
+        from pilotsuite.core.selections import InvalidSelection
+
+        path = '/api/v1/maintenance/savepoint-summary'
+        r = await self.client.get(path)
+        self.assertEqual('no-store', r.headers['Cache-Control'])
+        self.assertEqual({'status':'available','count':0,'unreadable_count':0,'latest_at':None}, await r.json())
+        point = await self.service.plans.create_savepoint('Private test label')
+        r = await self.client.get(path)
+        self.assertEqual({'status':'available','count':1,'unreadable_count':0,'latest_at':point['created_at']},
+                         await r.json())
+        self.service.client.snapshot.assert_not_awaited()
+        self.service.client.helper_collection.assert_not_awaited()
+        with unittest.mock.patch.object(self.service.plans,'savepoints',AsyncMock(side_effect=InvalidSelection('disk unavailable'))):
+            self.assertEqual({'status':'unavailable'}, await (await self.client.get(path)).json())
+        self.assertEqual(405,(await self.client.post(path,json={})).status)
+        self.service.settings=replace(self.service.settings,ingress_allowed_peers=('172.30.32.2',))
+        self.assertEqual(403,(await self.client.get(path)).status)
+
     async def test_maintenance_reports_only_effective_operating_options(self):
         response = await self.client.get('/api/v1/maintenance')
         self.assertEqual(200, response.status)

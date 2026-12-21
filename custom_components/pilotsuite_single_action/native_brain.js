@@ -213,7 +213,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       quickOwner?.removeAttribute('aria-controls');
       if(!quickHistory.hidden)quickOwner?.setAttribute('aria-describedby',quickHistory.id);
     }
-    const awaiting=quickHistory.querySelector('.brain-quick-history-waiting');
+    const awaiting=quickHistory.querySelector('.brain-quick-history-waiting,[data-ps-history-status]');
     if(quickPinned)awaiting?.setAttribute('role','status');
     else awaiting?.removeAttribute('role');
     const label=quickHistory.querySelector('[data-ps-quick-period]');
@@ -294,6 +294,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     }
     if(node.quick){
       // The sensor pin is the quick-history action; the list keeps Originalentität separate.
+      m.setAttribute('aria-label',node.label+': Verlauf anzeigen');
       m.onclick=event=>{if(quickOwner===m&&quickPinned)closeQuick();else previewSensor(node.quick,m,true,event.detail===0);};
       m.addEventListener('focus',()=>previewSensor(node.quick,m));
       m.addEventListener('blur',()=>{if(quickOwner===m&&!quickPinned)closeQuick();});
@@ -990,7 +991,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         const text=(index+1)+' · '+({input:'Eingang',rule:'Automation',branch:'Zweig',output:'Ziel',device:'Gerät'}[node.kind])+' · '+node.label;
         if(node.original){
           const original=button(li,text,()=>onOriginalEntity(node.key,original));
-          if(node.quick)button(li,'Verlauf',()=>showSensor(node.quick));
+          original.setAttribute('aria-label',text+': in Home Assistant öffnen');
+          if(node.quick)button(li,'Verlauf',()=>showSensor(node.quick)).setAttribute('aria-label','Verlauf: '+node.label);
         }else if(node.open)button(li,text,node.open);else li.textContent=text;
         const allowed=scopedConcrete.has(node.key)||(node.kind==='rule'&&rules.some(row=>row.entity===node.key));
         const raw=allowed&&rawEntityLabels&&Object.hasOwn(rawEntityLabels,node.key)?rawEntityLabels[node.key]:null;
@@ -1330,7 +1332,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       const full=label+(valid?' · '+value:knownNumeric?' · Messwert nicht verfügbar':'');
       if(badge.textContent!==value)badge.textContent=value;
       badge.hidden=!value;
-      if(pin.title!==full){pin.title=full;pin.setAttribute('aria-label',full);}
+      if(pin.title!==full)pin.title=full;
+      const accessible=full+': Verlauf anzeigen';
+      if(pin.getAttribute('aria-label')!==accessible)pin.setAttribute('aria-label',accessible);
     }
     for(const [key,{pin,badge,value,label,dimmable}] of lightRows){
       const row=states?.[key], attrs=row?.attributes, brightness=attrs?.brightness;

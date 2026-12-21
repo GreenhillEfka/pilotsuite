@@ -1388,7 +1388,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'changed','Refresh required');return
         connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -1582,6 +1582,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                         listing['managed_scene_device_id']=device.id
             elif latest.is_admin and scene_device_setup is not None:
                 listing['managed_scene_device_setup']=True
+        if anchor and msg.get('include_styx_example') is True:
+            from .dialog import scoped_presence_example
+            example=scoped_presence_example(hass,registry,latest,anchor)
+            if example is not None:
+                listing['styx_presence_example']=example
         if anchor and latest.is_admin and msg.get('include_habitus_availability'):
             # No complete arrival/absence cohort is produced by the native runtime.
             # Motion history and optional positive manual-light witnesses cannot attest it.

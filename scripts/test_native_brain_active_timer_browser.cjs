@@ -446,6 +446,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await page.evaluate(()=>window.clearVerifiedReceipt());
     const quickMarker=page.locator('.native-brain-markers button[data-brain-key="sensor.fixture_lux"]');
     assert.equal(await quickMarker.getAttribute('data-node-glyph'),'sensor');
+    assert.match(await quickMarker.getAttribute('aria-label'),/^Helligkeit.*: Verlauf anzeigen$/);
     assert.match(await quickMarker.evaluate(el=>getComputedStyle(el,':after').content),/◉/);
     const before=await page.locator('.brain-drawing').getAttribute('viewBox');
     await quickMarker.focus();

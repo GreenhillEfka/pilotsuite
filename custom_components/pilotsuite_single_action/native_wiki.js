@@ -58,7 +58,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
         const panel=this.element('p');
         if(this.showSwagger){
           const link=this.element('a','Swagger UI öffnen');link.href=this.destination(SWAGGER);
-          panel.append(link,this.ownerDocument.createTextNode(' Die App-REST-Referenz ist nur zum Nachschlagen. Wenn die native Licht-API eingerichtet ist, führt „Zur Lichtprüfung“ zum kontrollierten Ablauf: Zustand lesen, Vorschau, ausdrücklich bestätigen.'));
+          panel.append(link,this.ownerDocument.createTextNode(' Die App-REST-Referenz ist nur zum Nachschlagen. Nur im separat eingerichteten Abschnitt „Native Licht-API“ kannst du eine freigegebene Leuchte prüfen: Zustand lesen, Vorschau öffnen und erst dann ausdrücklich schalten.'));
         }else panel.textContent='Der native Swagger-Einstieg ist in dieser Installation nicht registriert. Die Angaben zum App-Build bleiben Dokumentation.';
         return panel;
       }

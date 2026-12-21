@@ -105,6 +105,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   }
   await wiki.getByRole('link',{name:'API, Swagger und MCP'}).click();
   await wiki.getByText(/Die App-REST-Referenz ist nur zum Nachschlagen/).waitFor();
+  await wiki.getByText(/Nur im separat eingerichteten Abschnitt „Native Licht-API“/).waitFor();
   assert.equal(await wiki.getByText(/sieben geprüfte Leseoperationen/).count(),0,'App-only execution wording does not leak into native Wiki');
   assert.equal(new URL(page.url()).hash,'','local contents navigation does not affect the House history');
   await page.goBack();

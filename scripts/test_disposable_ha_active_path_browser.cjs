@@ -34,15 +34,18 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const outputDomain=process.argv.includes('--switch')?'switch':'light';
     browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
     const timeline=process.argv.includes('--timeline-route');
-    const page=await browser.newPage({...devices['iPhone 13'],locale:'en-US',
-      ...(timeline?{viewport:{width:320,height:740}}:{})});
+    const originalModal=process.argv.includes('--original-modal');
+    const page=await browser.newPage(originalModal?{viewport:{width:1280,height:900},locale:'en-US'}:
+      {...devices['iPhone 13'],locale:'en-US',...(timeline?{viewport:{width:320,height:740}}:{})});
     page.setDefaultTimeout(25000);
-    const reads=[], inflight=new Set();
+    const reads=[], inflight=new Set(), serviceCalls=[];
     let maxInflight=0;
     page.on('websocket',socket=>{
       socket.on('framesent',frame=>{
         if(typeof frame.payload!=='string')return;
         const row=JSON.parse(frame.payload);
+        if(row.type==='call_service')serviceCalls.push(row.domain+'.'+row.service);
+        if(row.type==='pilotsuite_single_action/confirm')serviceCalls.push(row.type);
         if(row.type!=='pilotsuite_single_action/brain_runs')return;
         reads.push(Date.now());inflight.add(row.id);
         maxInflight=Math.max(maxInflight,inflight.size);
@@ -59,7 +62,8 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.goto(origin+'/profile/general');
     await page.locator('input[name="username"]').fill(fixture.username);
     await page.locator('input[name="password"]').fill(fixture.password);
-    await page.getByRole('button',{name:/^(log in|sign in)$/i}).tap();
+    const signIn=page.getByRole('button',{name:/^(log in|sign in)$/i});
+    if(originalModal)await signIn.press('Enter');else await signIn.tap();
     await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
     await page.goto(origin+'/pilotsuite-zone');
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
@@ -77,6 +81,42 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       await page.getByRole('button',{name:'Zurück zum Ereignis',exact:true}).press('Enter');
       assert.equal(await open.evaluate(el=>el.getRootNode().activeElement===el),true);
       console.log('320: native HA login, zone timeline, exact receipt and return focus');
+      return;
+    }
+    if(originalModal){
+      await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).press('Enter');
+      await page.locator('.native-brain-markers button:not([hidden])').first().press('+');
+      const brain=page.locator('.brain-panel[data-brain-level="zone"]');
+      await brain.waitFor();
+      await brain.locator('summary').filter({hasText:'Sensoren und Regeln als Liste'}).press('Enter');
+      const original=brain.getByRole('button',{name:/Ziel · Chain fixture.*in Home Assistant öffnen/i}).first();
+      await original.waitFor();
+      const before=await brain.evaluate(node=>({level:node.dataset.brainLevel,
+        viewport:node.querySelector('.brain-drawing')?.getAttribute('viewBox')}));
+      const beforeActions=serviceCalls.length;
+      const beforeState=await page.evaluate(()=>document.querySelector('home-assistant').hass.states['light.chain_fixture'].state);
+      const visibleName=await original.textContent();
+      for(const colorScheme of ['light','dark']){
+        await page.emulateMedia({colorScheme});
+        await original.press('Enter');
+        const modal=page.locator('ha-more-info-dialog');
+        await modal.getByText('Chain fixture',{exact:true}).first().waitFor();
+        await page.keyboard.press('Escape');
+        await modal.getByText('Chain fixture',{exact:true}).first().waitFor({state:'hidden'});
+        assert.deepEqual(await original.evaluate(el=>{
+          const style=getComputedStyle(el);
+          return [el.getRootNode().activeElement===el,el.matches(':focus-visible'),
+            style.outlineStyle!=='none'&&parseFloat(style.outlineWidth)>=2];
+        }),[true,true,true],colorScheme+' focus must be visible after closing the dialog');
+        assert.equal(await original.textContent(),visibleName);
+        assert.deepEqual(await brain.evaluate(node=>({level:node.dataset.brainLevel,
+          viewport:node.querySelector('.brain-drawing')?.getAttribute('viewBox')})),before);
+      }
+      const afterActions=serviceCalls.slice(beforeActions);
+      assert.deepEqual(afterActions.filter(name=>!/^(frontend|logbook)\./.test(name)),[],
+        'dialog must not send a device or automation command: '+afterActions.join(', '));
+      assert.equal(await page.evaluate(()=>document.querySelector('home-assistant').hass.states['light.chain_fixture'].state),beforeState);
+      console.log('1280: exact native original-entity dialog, focus and graph restored, no device call');
       return;
     }
     await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).tap();

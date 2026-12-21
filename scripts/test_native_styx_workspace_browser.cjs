@@ -67,6 +67,35 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement),true);
    assert.deepEqual(await read(),[{kind:'dialog',question},{kind:'dialog',question}]);
    assert.equal(page.url(),address,'same native panel');
+   assert.equal(await example.getByRole('button',{name:/Aktuelle Zone einsetzen/}).count(),0);
+   await page.locator('ps-zone-action').evaluate(host=>{
+    host.ha.connection={};
+    host.anchor='binary_sensor.buero';
+    window.reads=[];
+    host.call=(kind,payload)=>{
+      window.reads.push({kind,...payload});
+      return new Promise(resolve=>{window.resolveExample=resolve;});
+    };
+    host.showNativeStyx({focus:true});
+   });
+   await field.fill('Was kann das Licht im Büro?');
+   await field.evaluate(e=>{e.focus();e.setSelectionRange(13,18);});
+   await page.evaluate(()=>window.resolveExample({styx_presence_example:{area:'Büro',draft:'„Büro“: Ist das Präsenzsignal aktiv?'}}));
+   const contextual=example.getByRole('button',{name:'Aktuelle Zone einsetzen: Büro'});
+   await contextual.waitFor();
+   assert.equal(await field.inputValue(),'Was kann das Licht im Büro?');
+   assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement&&e.selectionStart===13&&e.selectionEnd===18),true);
+   await contextual.press('Enter');
+   assert.equal(await field.inputValue(),'„Büro“: Ist das Präsenzsignal aktiv?');
+   assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement&&e.selectionStart===e.value.length),true);
+   assert.deepEqual(await read(),[{kind:'workspace',anchor:'binary_sensor.buero',include_styx_example:true}]);
+   await page.locator('ps-zone-action').evaluate(host=>{
+    host.showNativeStyx({draft:'Meine eigene Frage',focus:true});
+    host.anchor='binary_sensor.terrasse';
+    window.resolveExample({styx_presence_example:{area:'Büro',draft:'„Büro“: Ist das Präsenzsignal aktiv?'}});
+   });
+   assert.equal(await contextual.count(),0,'a late result from another zone must not appear');
+   assert.equal(await field.inputValue(),'Meine eigene Frage');
    await page.close();
    console.log(`native Styx ${width}px: optional examples, no placeholder request, read only on submit, original question restored after answer/error`);
   }

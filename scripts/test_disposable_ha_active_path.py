@@ -142,6 +142,19 @@ async def main():
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
 
+    if '--styx-example' in sys.argv:
+      from custom_components.pilotsuite_single_action.dialog import scoped_presence_example, answer
+      zone='binary_sensor.anchor'
+      sample=scoped_presence_example(hass,reg,admin,zone)
+      assert sample=={'area':area.name,'draft':f'„{area.name}“: Ist das Präsenzsignal aktiv?'},sample
+      assert answer(hass,admin,sample['draft'],None)['code']=='presence'
+      assert scoped_presence_example(hass,reg,admin,motion) is None
+      reg.async_update_entity(zone,labels={top})
+      assert scoped_presence_example(hass,reg,admin,zone) is None
+      print('PASS native Styx draft follows the current authenticated HA mapping',flush=True)
+      await hass.async_stop()
+      return
+
     def snap():
       return {k:{'state':hass.states.get(k).state,'context':hass.states.get(k).context.as_dict(),
                  'finishes_at':hass.states.get(k).attributes.get('finishes_at')} for k in (motion,timer,light)}

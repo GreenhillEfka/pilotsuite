@@ -60,7 +60,7 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     assert.equal(await liveCap(12).isVisible(),true);
     await page.evaluate(()=>respond(1,12,true));
     await page.getByText('12 Min. (aktuell)',{exact:true}).waitFor();
-    await page.getByText('Keine automatische Empfehlung aus dieser Vorschau.').waitFor();
+    await page.getByText('Keine Empfehlung aus dieser Recorder-Vorschau.').waitFor();
     assert.deepEqual(await page.evaluate(()=>capRequests.map(Object.keys)),[
       ['anchor','rule','helper','path'],['anchor','rule','helper','path'],
     ]);

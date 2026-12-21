@@ -209,7 +209,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const tempRow=brainIndex.locator('.native-brain-list li').filter({
       has:page.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
     });
-    await tempRow.getByRole('button',{name:'Verlauf',exact:true}).tap();
+    await tempRow.getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
     await page.getByText(/19,75 °C · Letzte Meldung:/).waitFor();
     await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();

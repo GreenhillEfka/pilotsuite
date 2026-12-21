@@ -221,7 +221,7 @@ export function drawNearbyCaps(host,report){
   }
   const selected=report.variants.find(row=>row.minutes===report.suggested_minutes&&row.minutes!==report.maximum);
   out.append(table,el('p',selected?`Prüfvorschlag: ${selected.minutes} Min. · nichts automatisch übernommen.`:
-    (indicative?'Keine automatische Empfehlung aus dieser Vorschau.':
+    (indicative?'Keine Empfehlung aus dieser Recorder-Vorschau.':
       'Kein ausreichend besserer Wert. Aktuelle Obergrenze beibehalten.')),
     el('p','Der Index gewichtet beobachtete Rückkehr stärker als Nachlauf ohne Anwesenheit. Er misst weder Stromverbrauch noch Lichtschaltungen.'));
   const example=report.example;

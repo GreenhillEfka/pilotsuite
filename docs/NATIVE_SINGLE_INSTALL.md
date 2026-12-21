@@ -62,3 +62,13 @@ Bleib für den ersten Test in derselben Zone und ändere keine Einstellungen.
 - **Wiki und Swagger:** Die Referenz öffnen und ohne erneute Anmeldung in
   dieselbe Zone zurückkehren. Optionale, noch nicht aktive Funktionen sind
   nicht Teil dieses Rundgangs.
+
+### Test beenden oder zurückrollen
+
+Nur den Rundgang beenden? Schließe das Haus-Panel. Ein Zurücksetzen ist dafür
+nicht nötig. Wenn du auf dem Testsystem die native Vorschau bereits installiert
+hast und zur vorherigen Version zurückwillst, verwende die vor dem Test
+gesicherte native Version und die für dieses Testsystem vorgesehene
+Wiederherstellung. Lösche dafür weder den Integrationseintrag noch YAML oder
+Szenen und setze die Supervisor-App nicht mit zurück. Die unterschiedlichen
+Sicherungsbereiche stehen im [Freigabe- und Rückwegplan](RELEASE_RUNBOOK.md).

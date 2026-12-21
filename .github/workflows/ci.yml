@@ -184,6 +184,7 @@ jobs:
           node scripts/test_native_scene_grant_view_browser.cjs
           node scripts/test_managed_scene_device_setup_ui.cjs
           node scripts/test_native_habitus_draft_junction_browser.cjs
+          node scripts/test_native_habitus_draft_junction_browser.cjs --pointer-only
           node scripts/test_native_undo_range_browser.cjs
           node scripts/test_native_undo_range_execute_browser.cjs
           node scripts/test_native_afterrun_guard_review_browser.cjs
@@ -201,6 +202,10 @@ jobs:
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_native_browser.cjs
+      - name: Verify the native Brain original-entity dialog and keyboard return
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: node scripts/test_disposable_ha_active_path_browser.cjs --original-modal
       - name: Verify the native House documentation and Swagger in one HA session
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
@@ -217,8 +222,13 @@ jobs:
           node scripts/test_native_release_status_browser.cjs
           node scripts/test_brain_motion_routes_browser.cjs
           node scripts/test_native_timeline_run_focus_browser.cjs
+          node scripts/test_native_brain_history_status_browser.cjs
+          node scripts/test_native_savepoint_reader.cjs
+          node scripts/test_native_savepoint_summary_browser.cjs
+          node scripts/test_native_savepoint_bridge_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_native_zone_membership_settings_browser.cjs
           node scripts/test_native_zone_editor_browser.cjs
+          node scripts/test_native_workspace_empty_browser.cjs
       - name: Verify the inactive Styx text transport with fake providers
         run: .ha-webkit-env/bin/python scripts/test_native_styx_text_core.py
       - name: Build and verify the native PilotSuite installable ZIP
@@ -320,6 +330,7 @@ jobs:
           .ha-wrapper-env/bin/python scripts/test_native_undo_recorder.py
           .ha-wrapper-env/bin/python scripts/test_native_timeline_recorder.py
           .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --timeline-route
+          .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --styx-example
           .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
           .ha-wrapper-env/bin/python scripts/test_installed_core_native_undo_range_routes.py
           .ha-wrapper-env/bin/python scripts/check_core_loaded_afterrun_sources.py

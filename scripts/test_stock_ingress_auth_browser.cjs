@@ -1543,6 +1543,7 @@ function start(script,args,find){
   const quickHistory=panel.getByRole('tooltip');
   await quickHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 6 Stunden',exact:true}).waitFor();
   await quickHistory.locator('.brain-sensor-current').getByText('18,75 °C',{exact:true}).waitFor();
+  assert.equal(await quickHistory.getByRole('status').count(),0,'passive hover must not announce changes');
   assert.equal(await panel.getAttribute('data-brain-level'),'zone');
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'quick history does not reposition the map');
   await tempMarker.press('Escape');
@@ -1559,6 +1560,8 @@ function start(script,args,find){
   assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
   await quickRange.selectOption('24');
   await pinnedHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 24 Stunden',exact:true}).waitFor();
+  assert.equal(await pinnedHistory.getByRole('status').count(),1,'only pinned history announces load status');
+  assert.equal(await pinnedHistory.locator('.brain-sensor-current').getAttribute('role'),null);
   assert.equal(await panel.getAttribute('data-brain-level'),'zone');
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'changing the pinned history period does not reposition the map');
   await quickRange.press('Escape');
@@ -1570,7 +1573,7 @@ function start(script,args,find){
   failHistory=true;
   await appFrame.locator('.native-brain-list li').filter({
     has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
-  }).getByRole('button',{name:'Verlauf',exact:true}).click();
+  }).getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true}).click();
   const currentSensor=appFrame.locator('.brain-sensor-current');
   await currentSensor.getByText('18,75 °C',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
@@ -2038,7 +2041,7 @@ function start(script,args,find){
   await assertListFallback();
   const fallbackSensor=brainPanel.locator('.native-brain-list li').filter({
     has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
-  }).getByRole('button',{name:'Verlauf',exact:true});
+  }).getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true});
   await fallbackSensor.focus();
   assert.equal(await hasFocus(fallbackSensor),true);
   await fallbackSensor.press('Enter');

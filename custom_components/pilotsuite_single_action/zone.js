@@ -824,10 +824,15 @@ class PilotSuiteAction extends HTMLElement {
   }
   mountNativeZoneHistory(win){
     if(this.nativeHistoryCleanup)return;
+    this.nativeHistoryLocation=this.nativeZoneHistoryState(win.history.state);
     const restore=event=>{
       if(!this.isConnected||this.offline||this.nativeZoneHistoryWindow()!==win)return;
       const state=this.nativeZoneHistoryState(event.state);
       if(!state)return;
+      // HA's original-entity dialog can use its own browser-history entry.
+      // Returning to the same PilotSuite destination must not redraw the map.
+      if(JSON.stringify(state)===JSON.stringify(this.nativeHistoryLocation))return;
+      this.nativeHistoryLocation=state;
       if(this.nativeView==='rules'){
         for(const card of this.shadowRoot.querySelectorAll('[data-rule-draft]'))card.keepNativeHistoryDraft?.();
       }
@@ -848,6 +853,7 @@ class PilotSuiteAction extends HTMLElement {
       // Write read-only navigation only, never actions, authentication data or drafts.
       win.history.replaceState(value(before),'',win.location.href);
       win.history.pushState(value(after),'',win.location.href);
+      this.nativeHistoryLocation=this.nativeZoneHistoryState(win.history.state);
     }catch{ /* navigation still works if browser history is unavailable */ }
   }
   selectWorkspaceLocation(anchor,room=null,device=null){
@@ -1273,7 +1279,18 @@ class PilotSuiteAction extends HTMLElement {
       if(!anchor){
         this.zoneMenuRows=data.zones;
         if(this.dataset.pilotAppShell==='true')this.dispatchEvent(new CustomEvent('ps-native-zone-menu',{detail:data.zones}));
-        this.draw('Habitus-Zonen',data.zones.length?'Anwesenheit auf einen Blick. Öffne eine Zone für Geräte und Messwerte.':'Keine bestätigten Zonen verfügbar.');
+        this.draw('Habitus-Zonen',data.zones.length?'Anwesenheit auf einen Blick. Öffne eine Zone für Geräte und Messwerte.':
+          'Keine bestätigten Habitus-Zonen verfügbar.');
+        if(!data.zones.length&&this.ha.user?.is_admin===true){
+          const help=document.createElement('p');
+          help.textContent='Prüfe in Home Assistant die Bereichszuordnung des Präsenzsensors und die Habitus-Labels. PilotSuite legt hier keine Zone an.';
+          if(this.ha.panels?.['pilotsuite-dokumentation']?.url_path==='pilotsuite-dokumentation'){
+            const link=document.createElement('a');
+            link.href='/pilotsuite-dokumentation';link.textContent='PilotSuite-Dokumentation öffnen';
+            help.append(' ',link,' und im Inhaltsverzeichnis „Zonen, Geräte und Labels“ wählen.');
+          }
+          this.shadowRoot.append(help);
+        }
         this.workspaceZoneCards(data.zones);focusLocation();
         this.workspaceLabelReady=seq;this.queueWorkspaceLabelRefresh();
         return;
@@ -3586,20 +3603,29 @@ class PilotSuiteAction extends HTMLElement {
       this.brainSensorFeed=states=>{brain.updateSensors(states);timerFeed?.(states);};
       this.brainSensorFeed(this.ha.states);
       const routes=document.createElement('details'),routesTitle=document.createElement('summary');
-      routesTitle.textContent='Historische Bewegungswege';routes.append(routesTitle);
+      routesTitle.textContent='Historische Bewegungswege';routesTitle.tabIndex=0;routes.append(routesTitle);
       const routesRead=document.createElement('button'),routesStatus=document.createElement('p');
       routesRead.type='button';routesRead.textContent='Letzte sechs Stunden laden';
       routesStatus.setAttribute('role','status');
       const routesBody=document.createElement('div');routes.append(routesRead,routesStatus,routesBody);
       host.after(routes);
-      let view=null,routesRequest=0;
+      let view=null,routesRequest=0,completedRoutesStatus='',routesPending=false;
       const routesZones=data.zones.map(row=>({key:row.anchor,label:row.name}));
+      routes.addEventListener('toggle',()=>{
+        if(routes.open||!routesPending)return;
+        routesRequest++;
+        routesPending=false;
+        routesStatus.textContent=completedRoutesStatus;
+        routesRead.removeAttribute('aria-disabled');
+      });
       routesRead.onclick=async()=>{
-        if(this.seq!==seq||this.offline||routesRead.disabled)return;
-        routesRead.disabled=true;const request=++routesRequest;
-        routesStatus.textContent='Aufgezeichnete Sensorfolgen werden gelesen …';
-        view?.update(null);
-        const current=()=>this.seq===seq&&!this.offline&&request===routesRequest&&routes.isConnected;
+        if(this.seq!==seq||this.offline||!routes.open||routesPending)return;
+        routesPending=true;
+        routesRead.setAttribute('aria-disabled','true');
+        const request=++routesRequest;
+        routesStatus.textContent='Aufgezeichnete Sensorfolgen werden gelesen …'+
+          (view?' Die Karte zeigt noch den zuletzt geladenen Stand.':'');
+        const current=()=>this.seq===seq&&!this.offline&&request===routesRequest&&routes.isConnected&&routes.open;
         try{
           const [module,report]=await Promise.all([
             import('./brain-motion-routes-v1.js'),this.call('brain_motion_routes',{})
@@ -3610,8 +3636,19 @@ class PilotSuiteAction extends HTMLElement {
             report.topology_status==='invalid'?'Räumliche Zuordnungen sind ungültig.':
             report.topology_status==='unavailable'?'Räumliche Zuordnungen konnten nicht gelesen werden.':
             'Keine bestätigten räumlichen Verbindungen im sichtbaren Bereich.';
-          routesStatus.textContent='Letzte sechs Stunden · Aufzeichnungen für '+report.recorded_inputs+
+          let windowText='Zeitraum nicht ausgewiesen';
+          if(Number.isFinite(report.window_start)&&Number.isFinite(report.window_end)&&
+             report.window_start<report.window_end){
+            try{
+              const format=new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',
+                timeZone:this.ha.config?.time_zone});
+              windowText=format.format(new Date(report.window_start*1000))+' bis '+
+                format.format(new Date(report.window_end*1000));
+            }catch{}
+          }
+          completedRoutesStatus='Zuletzt geladener Stand · '+windowText+' · Aufzeichnungen für '+report.recorded_inputs+
             ' von '+report.assigned_inputs+' zugeordneten Sensoren. '+topologyText;
+          routesStatus.textContent=completedRoutesStatus;
           if(view)view.update(report,routesZones);
           else view=module.mountBrainMotionRoutes(routesBody,{report,zones:routesZones,zone:routeSelection??preselect,
             onOpenZone:anchor=>{
@@ -3620,9 +3657,10 @@ class PilotSuiteAction extends HTMLElement {
             },
           });
         }catch{
-          if(current())routesStatus.textContent='Bewegungshistorie konnte nicht gelesen werden.';
+          if(current())routesStatus.textContent='Bewegungshistorie konnte nicht gelesen werden.'+
+            (view?' Die Karte zeigt noch den zuletzt geladenen Stand.':'');
         }finally{
-          if(current())routesRead.disabled=false;
+          if(current()){routesPending=false;routesRead.removeAttribute('aria-disabled');}
         }
       };
       this.disposeBrain=()=>{this.brainSensorFeed=null;drillRequest++;routesRequest++;view?.destroy();cancel();brain.dispose();};
@@ -3778,10 +3816,12 @@ class PilotSuiteAction extends HTMLElement {
     const status=document.createElement('p'),value=document.createElement('strong'),
       stamp=document.createElement('time'),chart=document.createElement('div'),history=document.createElement('section'),
       loading=document.createElement('p'),retry=document.createElement('button');
-    status.setAttribute('role','status');status.className='brain-sensor-current';
+    status.className='brain-sensor-current';
     status.append('Aktueller Wert: ',value,' ',stamp);
     history.setAttribute('aria-label','Aufgezeichneter Verlauf');history.tabIndex=-1;
-    loading.setAttribute('role','status');loading.hidden=true;
+    loading.dataset.psHistoryStatus='';
+    if(!quick)loading.setAttribute('role','status');
+    loading.hidden=true;
     retry.type='button';retry.textContent='Verlauf erneut laden';retry.hidden=true;
     history.append(loading,chart,retry);host.append(status,history);
     this.mountWorkspaceReading(value,row,{stampNode:stamp});
@@ -3909,6 +3949,26 @@ class PilotSuiteAction extends HTMLElement {
       void inquire(question);
     };
     local.append(form,outcome);this.shadowRoot.append(local);
+    const exampleAnchor=this.anchor;
+    const exampleCurrent=()=>current()&&this.anchor===exampleAnchor;
+    if(actor&&connection&&typeof exampleAnchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(exampleAnchor)){
+      void this.call('workspace',{anchor:exampleAnchor,include_styx_example:true}).then(data=>{
+        const example=data?.styx_presence_example;
+        if(!exampleCurrent()||typeof example?.area!=='string'||!example.area||example.area.length>120||
+           example.draft!=='„'+example.area+'“: Ist das Präsenzsignal aktiv?')return;
+        const use=document.createElement('button');
+        use.type='button';use.textContent='Aktuelle Zone einsetzen';
+        use.setAttribute('aria-label','Aktuelle Zone einsetzen: '+example.area);
+        use.onclick=()=>{
+          if(!exampleCurrent()||form.hidden)return;
+          input.value=example.draft;
+          input.setCustomValidity('');
+          input.focus({preventScroll:true});
+          input.setSelectionRange(input.value.length,input.value.length);
+        };
+        examples.append(use);
+      }).catch(()=>{});
+    }
     const textCapability=()=>current()&&this.nativeZoneEditorAvailable()&&this.ha?.user?.is_admin===true&&
       this.ha?.panels?.['pilotsuite-zone']?.config?.pilotsuite_styx_text_preview===true;
     if(textCapability()){
