@@ -1830,7 +1830,7 @@ function start(script,args,find){
   assert.equal(await appFrame.locator('a[href="/pilotsuite-zone"]').count(),0);
   const luxAudit=await fixture.ask({operation:'dashboard_threshold_audit'},'threshold_audit');
   assert.deepEqual([Number(luxAudit.value),luxAudit.before,luxAudit.after],[57,[],['dashboard-lux-0','dashboard-lux-1']]);
-  const settingsFromZone=appFrame.getByRole('button',{name:'Lichtautomatik dieser Zone einstellen',exact:true});
+  const settingsFromZone=appFrame.getByRole('button',{name:'Einstellungen dieser Zone',exact:true});
   failZoneEditorRead=true;
   await settingsFromZone.click();
   await appFrame.getByText(/^Diese Zone konnte nicht geladen werden/).waitFor();

@@ -131,7 +131,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       await wholeZone.waitFor();
       assert.deepEqual(secondLogins,[]);
       console.log('PASS native browser restores the exact configured rule without inventing a live run or asking for a second sign-in');
-      await page.getByRole('button',{name:'Lichtautomatik dieser Zone einstellen',exact:true}).tap();
+      await page.getByRole('button',{name:'Einstellungen dieser Zone',exact:true}).tap();
       const lightingHere=page.getByRole('heading',{name:'Lichtautomatik · native presence 0',exact:true});
       await lightingHere.waitFor();
       await page.evaluate(()=>history.back());

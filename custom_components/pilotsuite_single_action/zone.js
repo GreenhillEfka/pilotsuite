@@ -13,7 +13,7 @@ class PilotSuiteAction extends HTMLElement {
       this.disposeBrain?.();this.disposeBrain=null;
     }
     if(this.ha?.user?.id!==hass.user?.id){
-      this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
+      this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.zoneEditorAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
     }
     const old=this.ha;
     this.ha=hass;this.start();
@@ -777,7 +777,7 @@ class PilotSuiteAction extends HTMLElement {
     const actor=this.ha?.user?.id;
     if(typeof actor!=='string'||!actor||!value||value.actor!==actor)return null;
     const view=value.view??'zones';
-    if(!['zones','brain','rules','settings'].includes(view))return null;
+    if(!['zones','brain','rules','editor','settings'].includes(view)||(view==='editor'&&!this.nativeZoneEditorAvailable()))return null;
     if(value.anchor===null&&value.room===null)return {view,anchor:null,room:null};
     if(typeof value.anchor!=='string'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(value.anchor))return null;
     if(value.room!==null&&(typeof value.room!=='string'||!/^[a-z0-9][a-z0-9_-]{0,95}$/.test(value.room)))return null;
@@ -795,6 +795,7 @@ class PilotSuiteAction extends HTMLElement {
       this.anchor=state.anchor;this.room=state.room;
       if(state.view==='brain')this.showNativeBrain(state.anchor,null,state.rule?{rule:state.rule}:state.sensor??null);
       else if(state.view==='rules')this.showNativeRules(state.anchor);
+      else if(state.view==='editor')this.showNativeZoneEditor(state.anchor);
       else if(state.view==='settings')this.showNativeSettings(state.anchor,{focus:true});
       else this.showWorkspace({focus:true});
     }finally{this.nativeHistoryRestoring=false;}
@@ -816,7 +817,7 @@ class PilotSuiteAction extends HTMLElement {
   rememberNativeZoneHistory(before,after){
     const win=this.nativeZoneHistoryWindow(),actor=this.ha?.user?.id;
     const beforeView=before.view??'zones',afterView=after.view??'zones';
-    if(!win||typeof actor!=='string'||!actor||!['zones','brain','rules','settings'].includes(afterView)||
+    if(!win||typeof actor!=='string'||!actor||!['zones','brain','rules','editor','settings'].includes(afterView)||
       beforeView===afterView&&before.anchor===after.anchor&&before.room===after.room&&before.rule===after.rule&&
         before.sensor?.entity===after.sensor?.entity&&before.sensor?.unit===after.sensor?.unit&&
         before.sensor?.room===after.sensor?.room)return;
@@ -853,8 +854,9 @@ class PilotSuiteAction extends HTMLElement {
       views.setAttribute('role','group');views.setAttribute('aria-label','Ansichten dieser Zone');
       add(views,'Diese Zone im Brain',()=>this.showNativeBrain(anchor));
       add(views,'Automationen und Szenen dieser Zone',()=>this.showNativeRules(anchor));
-      if(Object.values(data.lighting_preferences??{}).some(Boolean))
-        add(views,'Lichtautomatik dieser Zone einstellen',()=>this.showNativeSettings(anchor));
+      const hasLighting=Object.values(data.lighting_preferences??{}).some(Boolean);
+      if(this.ha.user?.is_admin===true||hasLighting)
+        add(views,'Einstellungen dieser Zone',()=>this.showNativeSettings(anchor,{focus:true}));
       navigation.append(views);
     }
     this.shadowRoot.append(navigation);
@@ -2307,7 +2309,8 @@ class PilotSuiteAction extends HTMLElement {
   mountNativeZoneMembership(anchor,data,seq){
     const {section,body}=this.workspaceSection('Entitäten und Zonen-Tags','zone-membership');
     const note=document.createElement('p');
-    note.textContent='Aktuell lesbare native Home-Assistant-Zuordnungen. Eine Entität kann ausdrücklich mehreren Habituszonen angehören. Lokale PilotSuite-Profile werden hier nicht bearbeitet.';
+    note.textContent='Die Zuordnungen stammen aus Home Assistant. Eine Entität kann zu mehreren Zonen gehören.'+
+      (this.ha.user?.is_admin===true?' Suchen und Filtern ändert keine Zuordnung.':'');
     body.append(note);
     const members=Array.isArray(data.members)?data.members.filter(row=>
       typeof row?.entity==='string'&&/^[a-z0-9_]+\.[a-z0-9_]{1,128}$/.test(row.entity)):[];
@@ -2336,7 +2339,7 @@ class PilotSuiteAction extends HTMLElement {
     const validRow=row=>typeof row?.entity==='string'&&/^[a-z0-9_]+\.[a-z0-9_]{1,128}$/.test(row.entity)
       &&typeof row.name==='string'&&row.name.length>0&&row.name.length<=160;
     const picker=document.createElement('details'), pickerTitle=document.createElement('summary');
-    pickerTitle.textContent='Entität nach Namen suchen';picker.append(pickerTitle);
+    pickerTitle.textContent='Entität nach Namen oder Tag suchen';picker.open=true;picker.append(pickerTitle);
     const searchLabel=document.createElement('label'), search=document.createElement('input');
     searchLabel.textContent='Name oder Entitäts-ID';search.type='search';search.maxLength=160;
     search.autocomplete='off';searchLabel.append(search);
@@ -2369,8 +2372,8 @@ class PilotSuiteAction extends HTMLElement {
     const select=row=>{
       if(seq!==this.seq||this.offline||!section.isConnected||this.ha.user?.is_admin!==true)return;
       entity.value=row.entity;entity.dispatchEvent(new Event('input'));
-      status.textContent=row.name+' ausgewählt. Die native Tag-Zuordnung wird erst beim Prüfen gelesen.';
-      inspect.focus({preventScroll:true});
+      status.textContent=row.name+' ausgewählt. Die Zuordnung wird erst beim Prüfen gelesen.';
+      inspect.focus();
     };
     const addRow=(list,row,reason='')=>{
       const li=document.createElement('li'),choose=document.createElement('button');
@@ -2390,7 +2393,9 @@ class PilotSuiteAction extends HTMLElement {
         found.length>12?'Die ersten 12 passenden Entitäten. Suche bei Bedarf verfeinern.':found.length+' passende Entität(en).';
     };
     search.addEventListener('input',searchRows);filter.addEventListener('change',searchRows);
-    searchRows();picker.append(searchLabel,filterLabel,resultNote,results);
+    const filters=document.createElement('div');filters.className='ps-membership-filters';
+    filters.append(searchLabel,filterLabel);
+    searchRows();picker.append(filters,resultNote,results);
     const suggestions=document.createElement('details'),suggestionTitle=document.createElement('summary');
     suggestionTitle.textContent='Zuordnungsvorschläge prüfen';suggestions.append(suggestionTitle);
     const proposed=document.createElement('ul');
@@ -2454,13 +2459,14 @@ class PilotSuiteAction extends HTMLElement {
     };
     return section;
   }
-  mountNativeLabelAdministration(){
+  mountNativeLabelAdministration({editor=false}={}){
     // Native HA owns global label CRUD and bulk entity assignment. These
     // are fixed same-origin routes, not an app credential or duplicate API.
     if(this.ha.user?.is_admin!==true||this.ha.panels?.['pilotsuite-zone']?.title!=='PilotSuite')return;
-    const {body}=this.workspaceSection('Allgemeine Home-Assistant-Tags','native-label-administration');
+    const {body}=this.workspaceSection(editor?'Labels verwalten':'Allgemeine Home-Assistant-Tags','native-label-administration');
     const note=document.createElement('p'),links=document.createElement('ul');
-    note.textContent='Globale Tags werden direkt im Home-Assistant-Register verwaltet. Dort kannst du für ausgewählte Entitäten nach vorhandenen Tags suchen. Der Tag-Filter im Zonen-Editor ändert keine Zuordnung.';
+    note.textContent=editor?'Globale Labels legst du im Home-Assistant-Register an. Zonen-Zuordnungen prüfst du oben unter Geräte und Entitäten.':
+      'Globale Tags werden in Home Assistant verwaltet. Einzelne Zonen-Zuordnungen sind im Zonen-Editor zu finden.';
     for(const [href,text] of [
       ['/config/labels','Tags in Home Assistant verwalten'],
       ['/config/entities','Tags an Home-Assistant-Entitäten zuweisen'],
@@ -2511,6 +2517,72 @@ class PilotSuiteAction extends HTMLElement {
     button('Szenenaktionsgerät prüfen',()=>call('status'));
   }
 
+  nativeZoneEditorAvailable(){
+    return !this.embedded&&this.dataset?.pilotAppShell!=='true'&&
+      this.ha?.panels?.['pilotsuite-zone']?.title==='PilotSuite';
+  }
+  showNativeZoneEditor(anchor=null){
+    if(!this.nativeZoneEditorAvailable()||this.offline)return;
+    const valid=typeof anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor);
+    this.zoneEditorAnchor=valid?anchor:null;
+    this.setNativeWorkspaceView('editor',this.zoneEditorAnchor);
+    const seq=++this.seq;
+    this.draw('Zonen-Editor','Zuordnungen und Labels bleiben in Home Assistant. Beim Öffnen wird nichts geändert.');
+    const {body}=this.workspaceSection('Geräte und Entitäten','zone-editor-devices');
+    const note=document.createElement('p'),controls=document.createElement('div'),status=document.createElement('p');
+    status.setAttribute('role','status');
+    body.append(note,controls,status);
+    const name=this.zoneMenuRows?.find(row=>row.anchor===this.zoneEditorAnchor)?.name;
+    note.textContent=this.zoneEditorAnchor?
+      (typeof name==='string'&&name?'Zone: '+name:'Die zuletzt geöffnete Zone ist vorausgewählt.'):'Wähle die Zone, deren Zuordnungen du prüfen möchtest.';
+    const current=()=>seq===this.seq&&body.isConnected&&!this.offline&&this.nativeView==='editor';
+    const action=(caption,run)=>{
+      const el=document.createElement('button');el.type='button';el.textContent=caption;
+      el.onclick=()=>{if(current()&&el.isConnected&&!el.disabled){el.disabled=true;void run();}};
+      controls.append(el);return el;
+    };
+    const load=async(selected)=>{
+      if(!current())return;
+      const request=++this.zoneEditorRead;
+      const matching=()=>current()&&request===this.zoneEditorRead;
+      controls.replaceChildren();status.textContent=selected?'Zuordnungen werden gelesen …':'Zonen werden gelesen …';
+      try{
+        const payload=selected?{anchor:selected}:{};
+        if(selected&&this.ha.user?.is_admin===true)payload.include_zone_membership_review=true;
+        const data=await this.call('workspace',payload);
+        if(!matching())return;
+        if(!selected){
+          if(!Array.isArray(data?.zones))throw Error();
+          status.textContent=data.zones.length?'Zone auswählen:':'Keine bestätigten Zonen verfügbar.';
+          for(const row of data.zones.filter(row=>typeof row?.name==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(row.anchor??'')))
+            action(row.name,()=>load(row.anchor));
+          if(this.zoneEditorAnchor)action('Zur gewählten Zone',()=>load(this.zoneEditorAnchor));
+          return;
+        }
+        if(typeof data?.zone!=='string'||!data.zone)throw Error();
+        this.zoneEditorAnchor=selected;this.setNativeWorkspaceView('editor',selected);
+        note.textContent='Zone: '+data.zone;status.textContent='';
+        const old=this.shadowRoot.querySelector('[data-ps-section="zone-membership"]');
+        old?.remove();
+        action('Andere Zone auswählen',()=>{this.shadowRoot.querySelector('[data-ps-section="zone-membership"]')?.remove();return load(null);});
+        const membership=this.mountNativeZoneMembership(selected,data,seq);
+        this.shadowRoot.querySelector('[data-ps-section="native-label-administration"]')?.before(membership);
+        const title=membership.querySelector('h2');
+        if(title){title.tabIndex=-1;title.focus();}
+      }catch{
+        if(!matching())return;
+        status.textContent=selected?'Diese Zuordnung ist nicht verfügbar. Es werden keine alten Ergebnisse angezeigt.':'Zonenliste nicht verfügbar.';
+        action('Erneut versuchen',()=>load(selected));
+        if(selected)action('Andere Zone auswählen',()=>load(null));
+      }
+    };
+    this.zoneEditorRead=0;
+    action(this.zoneEditorAnchor?'Geräte und Entitäten öffnen':'Zone auswählen',()=>load(this.zoneEditorAnchor));
+    if(this.zoneEditorAnchor)action('Andere Zone auswählen',()=>load(null));
+    this.mountNativeLabelAdministration({editor:true});
+    const heading=this.shadowRoot.querySelector('h1');
+    if(heading){heading.tabIndex=-1;heading.focus();}
+  }
   async showNativeSettings(anchor=this.anchor??null,{focus=false}={}){
     this.setNativeWorkspaceView('settings',anchor);const seq=++this.seq;this.settingsAnchor=anchor;
     this.draw('Einstellungen','Vorhandene Home-Assistant-Zuordnungen werden gelesen …');
@@ -2524,7 +2596,7 @@ class PilotSuiteAction extends HTMLElement {
       const data=await this.call('workspace',anchor?{anchor,include_rule_parameters:true,include_zone_membership_review:true}:{});
       if(seq!==this.seq||this.offline)return;
       const button=this.draw('Einstellungen',anchor?
-        'PilotSuite verwendet vorhandene Home-Assistant-Helfer.' :
+        'Zone: '+data.zone+' · Entitäten, Tags und vorhandene Lichtautomatik.' :
         'Zone auswählen. Ein Öffnen oder Lesen ändert nichts.');
       if(!anchor){
         this.mountNativeLabelAdministration();
@@ -2638,6 +2710,13 @@ class PilotSuiteAction extends HTMLElement {
       return;
     }
     if(id==='rules'){this.showNativeRules(this.nativeView==='rules'?this.rulesAnchor:this.anchor??null);return;}
+    if(id==='editor'&&this.nativeZoneEditorAvailable()){
+      const win=this.nativeZoneHistoryWindow(),view=this.nativeView??'zones';
+      const location=this.nativeZoneHistoryState(win?.history.state);
+      const selected=location?.view===view?location.anchor:this.anchor;
+      this.showNativeZoneEditor(selected??this.zoneEditorAnchor);
+      return;
+    }
     if(id==='settings'){this.showNativeSettings(this.nativeView==='settings'?this.settingsAnchor:this.anchor??null);return;}
     if(id==='zones'&&location&&
        (location.anchor===null||typeof location.anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(location.anchor))){
@@ -3777,6 +3856,7 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`.ps-zone-search-status>.ps-zone-filter-chips{display:flex;flex-wrap:wrap;gap:.32rem;max-width:100%;min-width:0}.ps-zone-search-status>.ps-zone-filter-chips>button,.ps-zone-search-status>.ps-zone-filter-chips~button{box-sizing:border-box;min-width:44px;min-height:44px}.ps-zone-search-status>.ps-zone-filter-chips>button{margin:0;padding:.3rem .6rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:var(--card-background-color,#fff);color:var(--primary-text-color,#182c32);font-size:.875rem;line-height:1.2;text-align:start;white-space:normal;overflow-wrap:anywhere}.ps-zone-search-status>.ps-zone-filter-chips>button[aria-pressed=true]{border:2px solid currentColor;padding:calc(.3rem - 1px) calc(.6rem - 1px);background:var(--ps-accent-soft,var(--secondary-background-color,#eef4f7));font-weight:750}.ps-zone-search-status>.ps-zone-filter-chips>button:focus-visible{outline:2px solid currentColor;outline-offset:2px}@media(max-width:365px){.ps-zone-search-status>.ps-zone-filter-chips{flex:1 0 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.ps-zone-search-status>.ps-zone-filter-chips>button:nth-child(3 of button:not([hidden])){grid-column:1/-1}}`);
     add('style',`.ps-zone-filter-chips>button>.ps-zone-filter-count{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:1.28rem;margin-inline-start:.3rem;padding:.04rem .23rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.45rem;background:var(--secondary-background-color,#eef4f7);color:var(--primary-text-color,#182c32);font-size:.73rem;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.15;vertical-align:baseline;white-space:nowrap}.ps-zone-filter-chips>button>.ps-zone-filter-count[hidden]{display:none!important}`);
     add('style',`.ps-zone-search .ps-zone-search-status>.ps-zone-reset-filters{box-sizing:border-box;min-width:44px;min-height:44px;margin:0;padding:.3rem .6rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:transparent;color:var(--primary-text-color,#182c32);font-size:.875rem;line-height:1.2;white-space:normal;overflow-wrap:anywhere}.ps-zone-search .ps-zone-search-status>.ps-zone-reset-filters:hover{background:var(--secondary-background-color,#eef4f7)}.ps-zone-search .ps-zone-search-status>.ps-zone-reset-filters:focus-visible{outline:2px solid currentColor;outline-offset:2px}@media(max-width:365px){.ps-zone-search-status:has(>.ps-zone-reset-filters:not([hidden]))>button:is(.ps-zone-reset-filters,:last-child){max-width:calc((100% - .65rem)/2);margin:0;align-self:stretch;white-space:normal;overflow-wrap:anywhere}}`);
+    add('style',`.ps-membership-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.5rem .75rem;margin:.5rem 0}.ps-membership-filters>label{display:grid;align-content:start;gap:.2rem;min-width:0}.ps-membership-filters>label[hidden]{display:none}.ps-membership-filters input,.ps-membership-filters select{box-sizing:border-box;width:100%;min-width:0;min-height:44px;font:inherit;font-size:max(16px,1em);color:var(--primary-text-color,#153135);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#9baeb9);border-radius:var(--ps-radius-control,11px);padding:.45rem .6rem}`);
     add('style',`.ps-subrooms>p{margin:0 0 .45rem;color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-subrooms .ps-subroom-list{margin:.45rem 0;gap:.45rem}.ps-subroom-list>li{min-width:0}.ps-subrooms .ps-subroom-list button{min-height:44px;gap:.45rem;padding:.65rem .75rem}.ps-subrooms .ps-subroom-list .ps-zone-chevron{grid-row:1}.ps-subroom-list button:hover{border-color:var(--primary-color,#006c61)}`);
     add('style',`.ps-workspace-section[data-ps-section="app-maintenance"]{min-width:0;margin:1.35rem 0 1rem;padding-block-start:.9rem;border-block-start:1px solid var(--divider-color,#9baeb9)}.ps-workspace-section[data-ps-section="app-maintenance"]>h2{font-size:1.04rem;line-height:1.3;margin:0 0 .28rem}.ps-workspace-section[data-ps-section="app-maintenance"] p{color:var(--secondary-text-color,#436168);font-size:.875rem;line-height:1.4;margin:0 0 .35rem;overflow-wrap:anywhere}.ps-workspace-section[data-ps-section="app-maintenance"] .ps-app-maintenance-link{display:inline-flex;align-items:center;box-sizing:border-box;min-height:44px;min-width:44px;max-width:100%;margin:0;padding:.35rem .65rem;background:transparent;color:var(--primary-text-color,#182c32);border:1px solid var(--divider-color,#9baeb9);border-radius:.6rem;font-size:.875rem;font-weight:650;line-height:1.25;text-decoration:underline;text-underline-offset:.18em;white-space:normal;overflow-wrap:anywhere}.ps-workspace-section[data-ps-section="app-maintenance"] .ps-app-maintenance-link:hover{background:var(--secondary-background-color,#eef4f7)}.ps-workspace-section[data-ps-section="app-maintenance"] .ps-app-maintenance-link:focus-visible{outline:2px solid currentColor;outline-offset:2px}`);
     add('style',`.ps-app-maintenance-link{display:inline-flex;align-items:center;min-height:44px;max-width:100%;overflow-wrap:anywhere;color:var(--primary-color,#006c61);text-underline-offset:.18em}`);
@@ -3813,7 +3893,7 @@ class PilotSuiteAction extends HTMLElement {
     if(!this.embedded&&!this.dialog){
       if(this.workspace&&!this.offline){
         const nav=add('nav','');nav.className='shell-nav';nav.setAttribute('aria-label','PilotSuite');
-        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Automationen und Szenen','rules'],['Styx · Zonenauskunft','styx'],['Einstellungen','settings']]){
+        for(const [caption,id] of [['Zonen','zones'],['3D-Brain','brain'],['Automationen und Szenen','rules'],['Styx · Zonenauskunft','styx'],...(this.nativeZoneEditorAvailable()?[['Zonen-Editor','editor']]:[]),['Einstellungen','settings']]){
           const item=document.createElement('button');item.type='button';item.textContent=caption;
           item.setAttribute('aria-pressed',String((this.nativeView??'zones')===id));
           item.onclick=()=>{
