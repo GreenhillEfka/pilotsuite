@@ -224,7 +224,9 @@ function start(script,args,find){
    assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
    assert.equal(await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
    await menu.click();
-   await appFrame.getByRole('link',{name:'Styx',exact:true}).click();
+   const styxMenu=appFrame.locator('details.ps-sidebar-styx');
+   if(!await styxMenu.evaluate(el=>el.open))await styxMenu.locator('summary').click();
+   await styxMenu.getByRole('link',{name:'Chat',exact:true}).click();
    await appFrame.frameLocator('dialog[open] iframe[title="Styx"]').getByRole('link',{name:'Zu den Habituszonen'}).waitFor();
    await primary.evaluate(()=>history.back());
    await appFrame.locator('dialog[open]').waitFor({state:'hidden'});

@@ -1,5 +1,5 @@
 /** Native zonal Activity UI; the owner supplies permission-scoped data and guarded callbacks. */
-export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt} = {}) {
+export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt, originalFactory} = {}) {
   const d = host.ownerDocument;
   const format = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? {timeZone} : {})
@@ -73,6 +73,10 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
           entry.trigger=proof.element.querySelector('button[aria-controls]');
           mountedProofs.add(proof);
         }
+      }
+      if(row.original&&typeof originalFactory==='function'){
+        const original=originalFactory({ref:row.original,isCurrent:()=>!closed&&view===snapshot&&item.isConnected});
+        if(original)item.append(original);
       }
       timelineRows.push(entry);items.append(item);
     }
@@ -231,7 +235,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
       const approved=new Set();
       snapshot={zone,revision,
         timeline:events.filter(row=>row&&typeof row.label==='string').slice(0,200)
-          .map(({at,label,kind,run_receipt})=>({at,label,kind:typeof kind==='string'?kind:'',receipt:nativeReceipt(run_receipt)})),
+          .map(({at,label,kind,run_receipt,original})=>({at,label,kind:typeof kind==='string'?kind:'',
+           receipt:nativeReceipt(run_receipt),
+           original:typeof originalFactory==='function'&&original&&/^light[.][a-z0-9_]{1,128}$/.test(original.entity??'')&&
+             typeof original.registry==='string'&&original.registry.length>0&&original.registry.length<=128
+             ?{entity:original.entity,registry:original.registry}:null})),
         actions:actions.filter(row=>row&&typeof row.label==='string'&&typeof row.id==='string'&&row.id&&
           !approved.has(row.id)&&approved.add(row.id)).slice(0,5)
           .map(({at,label,id,reversible,reason})=>({at,label,id,reversible,reason}))

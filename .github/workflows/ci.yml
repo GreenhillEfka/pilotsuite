@@ -29,10 +29,19 @@ jobs:
       - name: Validate versioned release source
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          PUBLISHED_SHA="$(python -c 'import json; d=json.load(open("docs/RELEASE_STATE.json")); print(d.get("published_source", d["release"])["commit"])')"
-          python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$PUBLISHED_SHA" --allow-unchanged
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            # This baseline is the exact target of the PR, not a Store receipt.
+            [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$PR_BASE_SHA" "$CANDIDATE_SHA"
+            COMPARISON_SHA="$PR_BASE_SHA"
+          else
+            COMPARISON_SHA="$(python -c 'import json; d=json.load(open("docs/RELEASE_STATE.json")); print(d.get("published_source", d["release"])["commit"])')"
+          fi
+          python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$COMPARISON_SHA" --allow-unchanged
       - name: Check frontend syntax and selection model
         run: |
           node --check pilotsuite/pilotsuite/web/zone-presence.js
@@ -50,6 +59,8 @@ jobs:
           node --check pilotsuite/pilotsuite/web/review_compass.js
           node --check pilotsuite/pilotsuite/web/selections.js
           node --test pilotsuite/tests/*.test.cjs
+          python scripts/sync_app_panel_assets.py --check
+          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs
       - name: Install runtime dependencies
         run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt
       - name: Compile Python
@@ -156,7 +167,7 @@ jobs:
   mobile-webkit:
     name: Zone operation and navigation on WebKit
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -194,6 +205,40 @@ jobs:
           node scripts/test_native_undo_range_execute_browser.cjs
           node scripts/test_native_afterrun_guard_review_browser.cjs
           node scripts/test_native_afterrun_nearby_browser.cjs
+      - name: Verify the App-owned panel against isolated legacy and stock fixtures
+        env:
+          PYTHON: python
+          PILOTSUITE_EXPECT_LEGACY_SCENE_CAPTURE: "1"
+          PILOTSUITE_EXPECT_LEGACY_TIMELINE: "1"
+          PILOTSUITE_EXPECT_LEGACY_TIMELINE_ORIGINAL: "1"
+        run: |
+          node scripts/test_stock_brain_app_ingress.cjs
+          node scripts/test_styx_group_app_ingress.cjs
+          PILOTSUITE_EXPECT_AUTH_RELOAD=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          for mode in modern legacy denied no-http no-panel; do
+            PILOTSUITE_TEST_SWAGGER_HANDOFF="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          node scripts/test_stock_inventory_history_browser.cjs
+          node scripts/test_stock_brain_browser.cjs
+          node scripts/test_stock_device_details_browser.cjs
+          node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_LEGACY_RETURN_GAPS=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_LEGACY_RETURN_GAPS=1 PILOTSUITE_EXPECT_LEGACY_GAP_HISTORY=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_MODERN_AFTERRUN_CAP=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          for mode in legacy modern modern-mismatch; do
+            PILOTSUITE_TEST_ZONE_SCENES="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          for width in 1280 320; do
+            PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" PILOTSUITE_TEST_LEGACY_BRAIN_CONTROL=1 node scripts/test_legacy_habitus_app_ingress.cjs
+            PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" PILOTSUITE_TEST_LEGACY_BRAIN_DEVICES=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          for width in 1280 320; do
+            for mode in legacy native native-mismatch native-no-entry stock; do
+              PILOTSUITE_EDITOR_TEST_WIDTH="$width" PILOTSUITE_EDITOR_TEST_MODE="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+            done
+          done
+          node scripts/test_legacy_zone_activity_browser.cjs
+          node scripts/test_legacy_habitus_panel.cjs
       - name: Set up disposable Home Assistant Core
         run: |
           python -m venv .ha-webkit-env

@@ -2,7 +2,7 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.125"
+    "version": "0.1.0-alpha.135"
   },
   "openapi": "3.0.3",
   "paths": {

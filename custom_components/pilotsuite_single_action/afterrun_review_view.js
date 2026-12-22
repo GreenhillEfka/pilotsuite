@@ -238,14 +238,14 @@ export function drawNearbyCaps(host,report){
 }
 
 /** Automatically read around the current cap, never mutate the original automation. */
-export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCurrent,readComparison,currentMinutes,openOriginal}){
+export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCurrent,readComparison,currentMinutes,currentRange,openOriginal}){
   if(!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||
      !/^automation\.[a-z0-9_]{1,128}$/.test(rule??'')||
      !/^input_number\.[a-z0-9_]{1,128}$/.test(helper??'')||
      path!=='action/0/choose/6/sequence/0'||typeof readComparison!=='function')return null;
   const doc=host.ownerDocument,root=doc.createElement('section'),button=doc.createElement('button'),
     current=doc.createElement('p'),results=doc.createElement('div'),status=doc.createElement('p');
-  let generation=0,disposed=false,minutes=null;
+  let generation=0,disposed=false,minutes=null,range=null;
   const active=()=>!disposed&&root.isConnected&&isCurrent();
   const valid=value=>Number.isSafeInteger(value)&&value>=1&&value<=120;
   button.type='button';button.textContent='Vorschau neu berechnen';button.disabled=true;
@@ -253,11 +253,24 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
   const unknown='Aktuelle Obergrenze nicht bestätigt.';
   current.textContent=unknown;
   root.append(current,button);
+  let originalButton=null,originalStatus=null;
   if(typeof openOriginal==='function'){
-    const original=doc.createElement('button');
-    original.type='button';original.textContent='Aktuellen Helfer in Home Assistant öffnen';
-    original.onclick=()=>{if(active())openOriginal(helper,original);};
-    root.append(original);
+    const original=originalButton=doc.createElement('button');
+    originalStatus=doc.createElement('p');originalStatus.setAttribute('role','status');
+    original.type='button';original.textContent='Aktuellen Helfer in Home Assistant öffnen';original.disabled=true;
+    original.onclick=async()=>{
+      if(!active()||!valid(minutes)||original.getAttribute('aria-disabled')==='true')return;
+      const expected=minutes;
+      original.setAttribute('aria-disabled','true');originalStatus.textContent='';
+      let outcome='unavailable';
+      try{outcome=await openOriginal(helper,original);}catch{/* exact proof unavailable */}
+      original.removeAttribute('aria-disabled');
+      if(!active()||expected!==minutes)return;
+      originalStatus.textContent=outcome==='opened'?'Original in einem neuen Tab geöffnet.':
+        outcome==='blocked'?'Neuer Tab wurde vom Browser blockiert.':
+        outcome==='unavailable'?'Aktueller Helfer nicht bestätigt.':'';
+    };
+    root.append(original,originalStatus);
   }
   root.append(status,results);host.append(root);
 
@@ -272,7 +285,9 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
     button.removeAttribute('aria-disabled');
     const scoped=reply?.anchor===anchor&&reply.rule===rule&&reply.helper===helper&&reply.path===path&&
       reply.execution_available===false;
-    if(scoped&&['preview','indicative_preview'].includes(reply.status)&&reply.comparison?.status===reply.status&&
+    const withinRange=range===null||reply?.comparison?.variants?.every?.(row=>
+      Number.isInteger(row?.minutes)&&row.minutes>=range.min&&row.minutes<=range.max)===true;
+    if(scoped&&withinRange&&['preview','indicative_preview'].includes(reply.status)&&reply.comparison?.status===reply.status&&
        reply.comparison.maximum===expected&&drawNearbyCaps(results,reply.comparison)){
       status.textContent='Nur Vorschau. Die Automation bleibt unverändert.';
     }else{
@@ -280,20 +295,26 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
     }
   }
 
-  function updateCurrentMinutes(value){
+  function updateCurrentMinutes(value,bounds=null){
     const next=valid(value)?value:null;
-    if(next===minutes||disposed)return;
-    minutes=next;
-    current.textContent=next===null?unknown:`Aktuelle Obergrenze im HA-Helfer: ${next} Min.`;
+    const nextRange=next!==null&&bounds?{min:bounds.min,max:bounds.max}:null;
+    const sameRange=range?.min===nextRange?.min&&range?.max===nextRange?.max;
+    if((next===minutes&&sameRange)||disposed)return;
+    const rangeOnly=next===minutes&&next!==null;
+    minutes=next;range=nextRange;
+    if(originalButton){originalButton.disabled=next===null;originalStatus.textContent='';}
+    current.textContent=next===null?unknown:'Aktuelle Obergrenze im HA-Helfer: '+next+' Min.';
     const run=++generation;
-    results.replaceChildren();
-    if(next===null){
-      button.disabled=true;button.removeAttribute('aria-disabled');status.textContent='';return;
+    results.replaceChildren();button.removeAttribute('aria-disabled');
+    if(next===null){button.disabled=true;status.textContent='';return;}
+    if(rangeOnly){
+      button.disabled=false;status.textContent='Der zulässige Bereich hat sich geändert. Vorschau bei Bedarf neu berechnen.';
+      return;
     }
     queueMicrotask(()=>{if(run===generation)void refresh();});
   }
 
   button.onclick=()=>{if(button.getAttribute('aria-disabled')!=='true')void refresh();};
-  if(valid(currentMinutes))updateCurrentMinutes(currentMinutes);
+  if(valid(currentMinutes))updateCurrentMinutes(currentMinutes,currentRange);
   return {updateCurrentMinutes,dispose(){disposed=true;generation++;root.remove();}};
 }

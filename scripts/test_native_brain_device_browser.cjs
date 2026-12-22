@@ -116,6 +116,15 @@ const server=http.createServer(async(req,res)=>{
       await page.evaluate(()=>window.overview());
       const volumes=page.locator('.brain-zone-hull');
       await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
+      const swatches=page.locator('.brain-overview-swatch circle');
+      assert.equal(await swatches.count(),13);
+      const fills=await swatches.evaluateAll(rows=>rows.map(row=>row.getAttribute('fill')).sort());
+      assert.equal(new Set(fills).size,13);
+      assert.deepEqual(fills,await volumes.evaluateAll(rows=>rows.map(row=>row.getAttribute('fill')).sort()));
+      const caption=page.locator('.brain-overview-name').filter({hasText:'Arbeitsbereich'});
+      assert.equal(await caption.textContent(),'1 · Arbeitsbereich');
+      assert.equal(await caption.locator('svg').getAttribute('aria-hidden'),'true');
+
       const mapControls=page.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
       await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
       assert.equal(await page.getByRole('group',{name:'Kamera bedienen',exact:true}).count(),0);
@@ -136,6 +145,14 @@ const server=http.createServer(async(req,res)=>{
       await legend.getByText('Sensorwert geändert',{exact:true}).waitFor();
       await legend.getByText('Pfad läuft',{exact:true}).waitFor();
       await legend.getByText('Nachlauf aktiv',{exact:true}).waitFor();
+      await legend.getByText('Manueller Modus · Licht an',{exact:true}).waitFor();
+      await legend.getByText(/Sie zeigt weder eine Person noch die Ursache des Einschaltens/).waitFor();
+      const sample=kind=>legend.locator('.brain-legend-'+kind+' .brain-legend-sample')
+        .evaluate(el=>getComputedStyle(el,'::before').backgroundImage);
+      assert.match(await sample('manual'),/255, 209, 135/);
+      assert.notEqual(await sample('manual'),await sample('target'),'short manual dashes differ from the trace target');
+      assert.notEqual(await sample('manual'),await sample('configured'),'manual is not configured-only structure');
+
       await legendHelp.press('Enter');
       assert.equal(await explanation.isVisible(),false);
       const volumeData=()=>volumes.evaluateAll(paths=>paths.map(p=>[
@@ -220,6 +237,8 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await manualEdges.count(),0);
       await page.evaluate(()=>window.manual('on'));
       assert.equal(await manualEdges.count(),1);
+      assert.equal(await manualEdges.evaluate(el=>getComputedStyle(el).stroke),'rgb(255, 209, 135)');
+      assert.match(await manualEdges.evaluate(el=>getComputedStyle(el).strokeDasharray),/2px,? 4px/);
       assert.equal(await page.locator('.brain-verified-edge,.brain-running-path').count(),0);
       assert.match(await page.getByText('Kein Nachweis',{exact:false}).textContent(),/1 zugeordnete/);
       await page.evaluate(()=>window.manual('on',{restored:true}));

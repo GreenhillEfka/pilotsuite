@@ -1,5 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),path=require('node:path');
+const legacyWayfinding=process.argv.includes('--legacy-rule-wayfinding');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_single_action',file);
 const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js',
@@ -19,15 +20,17 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       });
       await page.goto('http://r2-fixture.test/fixture');
       const ids={anchor:'binary_sensor.fixture_zone',rule:'automation.fixture_timer',helper:'input_number.fixture_minutes',
-        path:'action/0/choose/0/sequence/0'};
+        path:'action/0/choose/0/sequence/0',legacyWayfinding};
       await page.evaluate(ids=>{
         const {anchor,rule,helper,path}=ids, actor='fixture-admin';
         const zones=[{anchor,name:'Arbeitszimmer',state:'on'},
           {anchor:'binary_sensor.fixture_other',name:'Andere Zone',state:'off'}];
-        const parameter={kind:'afterrun_minutes',minutes:10,name:'Original-Nachlauf',entity:helper,rule,
-          rule_name:'Nachlauf Arbeitszimmer',step_paths:[path]};
+        const parameter={name:'Original-Nachlauf',entity:helper,rule,rule_name:'Nachlauf Arbeitszimmer',
+          ...(ids.legacyWayfinding?{}:{kind:'afterrun_minutes',minutes:10,step_paths:[path]})};
         const rules=[{entity:rule,name:parameter.rule_name,sources:[{entity:anchor,kind:'state'}],
-          targets:['timer.fixture'],timer_targets:['timer.fixture'],steps:[{path,targets:['timer.fixture']}]}];
+          targets:['timer.fixture'],timer_targets:['timer.fixture'],steps:[{path,targets:['timer.fixture']}],
+          conditions:[{scope:'global',items:[{kind:'state',entities:[anchor],state:'on'}]},
+            {scope:'action/0/choose/0',items:[{kind:'disabled'}]}],conditions_incomplete:true}];
         const panel=document.createElement('ps-zone-action');
         panel.start=()=>{};
         window.panel=panel;window.calls=[];window.errors=[];
@@ -52,14 +55,62 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
           }
           window.errors.push([type,data]);throw Error('unexpected command '+type);
         };
-        panel.ha={user:{id:actor,is_admin:true},connection,states:{
+        panel.ha={user:{id:actor,is_admin:true},connection,panelContract:{legacy:ids.legacyWayfinding},states:{
           [anchor]:{entity_id:anchor,state:'on',attributes:{}},
           [helper]:{entity_id:helper,state:'10',attributes:{unit_of_measurement:'min'}}
         },callWS:serve};
         document.body.append(panel);
-        void panel.showNativeBrain(anchor,null,{rule});
+        void panel.showNativeBrain(anchor,null,ids.legacyWayfinding?null:{rule});
       },ids);
+      const verifyConfiguredRead=async()=>{
+        const visible=page.getByRole('button',{name:'Auslöser, Bedingungen und Ziele',exact:true});
+        await visible.waitFor();
+        assert(await visible.evaluate(el=>Boolean(el.compareDocumentPosition(el.getRootNode().querySelector('.brain-figure'))&
+          Node.DOCUMENT_POSITION_FOLLOWING)));
+        const summary=page.locator('.brain-configured-targets>summary');
+        assert.equal(await summary.evaluate(el=>el.parentElement.open),false,'targets stay collapsed during ordinary zoom');
+        await visible.press('Enter');
+        const panel=page.getByRole('region',{name:'Konfigurierte Bedingungen',exact:true});
+        assert(await panel.evaluate(el=>el.getRootNode().activeElement===el));
+        await panel.getByText('Konfigurierte Auslöser',{exact:true}).waitFor();
+        await panel.getByText('Zustand · fixture zone',{exact:true}).waitFor();
+        await panel.getByText('Vor der Ausführung',{exact:true}).waitFor();
+        await panel.getByText('Zustand · fixture zone · Ein',{exact:true}).waitFor();
+        await panel.getByText('Schritt 1 · Auswahl 1',{exact:true}).waitFor();
+        await panel.getByText('Deaktiviert',{exact:true}).waitFor();
+        await panel.getByText('Weitere oder komplexe Details sind in der Karte nicht aufgelöst.',{exact:true}).waitFor();
+        assert.equal(await summary.evaluate(el=>el.parentElement.open),true,'explicit all-sections shortcut reveals targets');
+        await panel.getByText('Schritt 1 · Auswahl 1 · Teilaktion 1 · fixture',{exact:true}).waitFor();
+        await panel.getByText('Das sind Ziele aus der Konfiguration, keine bestätigten Geräteaktionen.',{exact:true}).waitFor();
+        await panel.getByRole('button',{name:'Zur Regelkarte',exact:true}).click();
+        assert(await visible.evaluate(el=>el.getRootNode().activeElement===el));
+        assert.equal(await page.evaluate(()=>window.calls.some(([op])=>op==='brain_runs')),false);
+      };
+      if(legacyWayfinding){
+        await page.getByText('Zonenkarte: Arbeitszimmer',{exact:true}).waitFor();
+        const guide=page.getByText('Grau gestrichelt: konfiguriert. Grün: belegte Regelspur. Türkis: belegter, laufender Pfad.',{exact:true});
+        await guide.waitFor();
+        const rules=page.getByRole('button',{name:'Regeln dieser Zone anzeigen',exact:true});
+        assert(await rules.evaluate(el=>Boolean(el.compareDocumentPosition(el.getRootNode().querySelector('.brain-figure'))&
+          Node.DOCUMENT_POSITION_FOLLOWING)));
+        await rules.click();
+        const entry=page.locator('button[data-brain-configured-rule="automation.fixture_timer"]');
+        assert.equal(await entry.evaluate(el=>el.getRootNode().activeElement===el),true);
+        await entry.press('Enter');
+        await page.getByText('Regelkarte: Nachlauf Arbeitszimmer',{exact:true}).waitFor();
+        await guide.waitFor();
+        await verifyConfiguredRead();
+        assert.equal(await page.locator('.brain-verified-edge,.brain-running-path').count(),0);
+        await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Arbeitszimmer',exact:true}).click();
+        await page.getByText('Zonenkarte: Arbeitszimmer',{exact:true}).waitFor();
+        assert.equal(await entry.evaluate(el=>el.getRootNode().activeElement===el),true);
+        assert.equal(await page.evaluate(()=>window.calls.some(([op])=>op==='brain_runs')),false);
+        await page.close();
+        console.log(width+': legacy rule list visible before map; precise scoped rule and back to same focus without trace read');
+        continue;
+      }
       await page.getByText('Regelkarte: Nachlauf Arbeitszimmer',{exact:true}).waitFor();
+      await verifyConfiguredRead();
       const stage=page.locator('.brain-figure'), positions=()=>page.locator('.brain-objects g[transform]')
         .evaluateAll(rows=>rows.map(row=>row.getAttribute('transform')));
       await stage.press('ArrowRight');
@@ -85,8 +136,9 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       assert.deepEqual(await positions(),saved);
       const receipt=await page.evaluate(ids=>({helpers:window.calls.filter(([op])=>op==='afterrun_review'||op==='afterrun_trial'),
         errors:window.errors,state:panel.ha.states[ids.helper].state,actor:panel.ha.user.id}),ids);
-      assert.deepEqual(receipt.helpers,[['afterrun_trial',{...ids,operation:'open'}],['afterrun_review',{...ids,candidate:12}],
-        ['afterrun_trial',{...ids,operation:'start',candidate:7,days:2}]]);
+      const {legacyWayfinding:_,...scope}=ids;
+      assert.deepEqual(receipt.helpers,[['afterrun_trial',{...scope,operation:'open'}],['afterrun_review',{...scope,candidate:12}],
+        ['afterrun_trial',{...scope,operation:'start',candidate:7,days:2}]]);
       assert.deepEqual(receipt.errors,[]);
       assert.equal(receipt.state,'10');
       assert.equal(receipt.actor,'fixture-admin');

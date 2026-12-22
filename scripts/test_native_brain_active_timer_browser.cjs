@@ -276,6 +276,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const activePaths=page.locator('.brain-active-paths'),activeEdges=page.locator('path.brain-running-path');
     await page.setViewportSize({width:320,height:780});
     const activeStatus=activePaths.getByRole('status');
+    const activeCue=page.locator('.brain-active-path-cue');
+    await activeCue.waitFor({state:'hidden'});
     await activeStatus.getByText('Kein aktueller Live-Stand verfügbar.').waitFor();
     await page.evaluate(()=>window.beginActivePaths());
     await activeStatus.getByText('Aktueller Stand wird geprüft …').waitFor();
@@ -286,6 +288,11 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await page.evaluate(()=>window.testActivePaths());
     await activePaths.waitFor();
     assert.equal(await activePaths.locator('li').count(),2,'same tuple dedupes; off-page rule remains listed');
+    await activeCue.getByText('2 belegte, laufende Pfade · Zur Pfadliste',{exact:true}).waitFor();
+    await activeCue.press('Enter');
+    const activeHeading=activePaths.getByRole('heading',{name:'Belegte, laufende Pfade',exact:true});
+    assert(await activeHeading.evaluate(el=>document.activeElement===el));
+
     const waitingLabel=activePaths.locator('.brain-active-path-waiting');
     assert.equal(await waitingLabel.count(),0,'legacy paths without waiting have no added status');
     for(const colorScheme of ['light','dark']){

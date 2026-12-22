@@ -1,0 +1,457 @@
+/* Explicit, read-only adapter for the legacy native workspace and one current HA state stream. */
+import {startLegacyHabitusObservation} from './legacy-habitus-observer.js';
+
+const anchorId=id=>typeof id==='string'&&/^binary_sensor[.][a-z0-9_]{1,128}$/.test(id);
+const lightId=id=>typeof id==='string'&&/^light[.][a-z0-9_]{1,128}$/.test(id);
+const same=(a,b)=>a.length===b.length&&a.every((id,i)=>id===b[i]);
+const ordinary=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const safeState=(id,state)=>state?.entity_id===id&&['off','on'].includes(state.state)&&
+  !state.attributes?.restored&&!state.attributes?.assumed_state&&!Object.hasOwn(state.attributes??{},'entity_id');
+const row=(entry,id)=>ordinary(entry)&&entry.entity_id===id&&typeof entry.id==='string'&&!!entry.id&&
+  !entry.disabled_by&&!entry.hidden_by&&typeof entry.platform==='string'&&!!entry.platform&&
+  Array.isArray(entry.labels)&&entry.labels.every(tag=>typeof tag==='string'&&!!tag);
+const TARGETS=32;
+const durations=new Set([5*60000,15*60000,30*60000]);
+
+export async function inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty=false,onlyLight=null}={}){
+  if(!anchorId(anchor)||!isCurrent?.())return null;
+  try{
+    const workspace=await callWS({type:'pilotsuite_single_action/workspace',anchor});
+    if(!isCurrent()||typeof workspace?.zone!=='string'||!workspace.zone.trim()||!Array.isArray(workspace.members)||
+       workspace.members.length>128||!['off','on'].includes(workspace.presence))return null;
+    const all=workspace.members.map(item=>item?.entity).filter(lightId).sort();
+    if(onlyLight!==null&&(!lightId(onlyLight)||all.filter(id=>id===onlyLight).length!==1))return null;
+    const ids=onlyLight===null?all:[onlyLight];
+    if((!ids.length&&!allowEmpty)||ids.length>TARGETS||new Set(ids).size!==ids.length)return null;
+    const expected=[anchor,...ids];
+    const entries=await callWS({type:'config/entity_registry/get_entries',entity_ids:expected});
+    if(!isCurrent()||!ordinary(entries)||!Object.keys(entries).every(id=>expected.includes(id)))return null;
+    const home=entries[anchor],presence=getState(anchor);
+    if(!row(home,anchor)||!safeState(anchor,presence)||!['occupancy','presence'].includes(presence.attributes?.device_class)||
+       home.labels.length!==2||!home.labels.includes('habitus_zone'))return null;
+    // The successful native anchored workspace proves a unique matching area
+    // and zone label. Require the anchor's only other label to identify it.
+    const tag=home.labels.find(label=>label!=='habitus_zone');
+    if(!tag)return null;
+    const direct=[],identities=[home.id],baseline=new Map([[anchor,presence.state]]);
+    for(const id of ids){
+      const entry=entries[id],state=getState(id);
+      // A missing catalog entry is a coverage gap, not a removable obstacle.
+      if(!ordinary(entry)||entry.entity_id!==id||!Array.isArray(entry.labels))return null;
+      if(!entry.labels.includes(tag))continue; // inherited membership, not direct
+      if(['group','switch_as_x','template'].includes(entry.platform)||Object.hasOwn(state?.attributes??{},'entity_id'))continue;
+      if(!row(entry,id)||entry.labels.includes('habitus_zone')||!safeState(id,state)||identities.includes(entry.id))return null;
+      direct.push(id);identities.push(entry.id);baseline.set(id,state.state);
+    }
+    return direct.length||allowEmpty?{direct,identities,tag,baseline}:null;
+  }catch{return null;}
+}
+
+function sameScope(a,b){
+  return !!a&&!!b&&a.tag===b.tag&&same(a.identities,b.identities)&&same(a.direct,b.direct);
+}
+
+export async function captureLegacySceneSnapshot({anchor,callWS,getState,isCurrent,includeScope=false}={}){
+  const first=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent});
+  if(!isCurrent?.()||!first||first.direct.length>5)return null;
+  const before=new Map();
+  for(const id of first.direct){
+    const state=getState(id);
+    if(!safeState(id,state)||state.state!==first.baseline.get(id))return null;
+    before.set(id,state);
+  }
+  const check=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent});
+  if(!isCurrent()||!sameScope(first,check))return null;
+  const snapshot=[];
+  for(const [entity,initial] of before){
+    const fresh=getState(entity);
+    // App's existing stream replaces the individual state object on every update.
+    // Even a quick off→on→off or amplitude-only change invalidates this snapshot.
+    if(fresh!==initial||!safeState(entity,fresh)||fresh.state!==check.baseline.get(entity))return null;
+    const row={entity,state:fresh.state};
+    if(fresh.state==='on'&&Object.hasOwn(fresh.attributes??{},'brightness')){
+      const brightness=fresh.attributes.brightness;
+      if(!Number.isInteger(brightness)||brightness<1||brightness>255)return null;
+      row.brightness=brightness;
+    }
+    snapshot.push(Object.freeze(row));
+  }
+  const rows=Object.freeze(snapshot);
+  if(!includeScope)return rows;
+  // Retain only selected identities and the displayed scene snapshot in memory.
+  const scope=Object.freeze({direct:Object.freeze([...check.direct]),
+    identities:Object.freeze([...check.identities]),tag:check.tag});
+  return Object.freeze({rows,scope});
+}
+
+export function compareLegacySceneSnapshots(initial,current){
+  if(!initial?.scope||!current?.scope||!sameScope(initial.scope,current.scope)||
+     !Array.isArray(initial.rows)||!Array.isArray(current.rows)||initial.rows.length!==current.rows.length)return null;
+  const rows=[];
+  for(let i=0;i<initial.rows.length;i++){
+    const before=initial.rows[i],after=current.rows[i];
+    if(before.entity!==after.entity||!['on','off'].includes(before.state)||!['on','off'].includes(after.state))return null;
+    const kind=before.state!==after.state?'different':before.state==='off'?'same':
+      before.brightness===undefined||after.brightness===undefined?'unknown':
+       before.brightness===after.brightness?'same':'different';
+    rows.push(Object.freeze({entity:before.entity,kind,before,after}));
+  }
+  return Object.freeze(rows);
+}
+
+export async function readLegacyZoneActivity({anchor,callWS,getState,isCurrent,normalize,wall=Date.now}={}){
+  if(typeof normalize!=='function'||!isCurrent?.())return null;
+  try{
+    const first=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true});
+    if(!isCurrent()||!first)return null;
+    const end=wall(),start=end-7200000;
+    if(!Number.isSafeInteger(end)||start<0||end>8.64e15)return null;
+    const ids=[anchor,...first.direct];
+    const raw=await callWS({type:'history/history_during_period',
+      start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),entity_ids:ids,
+      include_start_time_state:false,minimal_response:true,no_attributes:true,significant_changes_only:false});
+    if(!isCurrent())return null;
+    const latest=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true});
+    if(!isCurrent()||!sameScope(first,latest))return null;
+    const names=Object.fromEntries(ids.flatMap(id=>{
+      const name=getState(id)?.attributes?.friendly_name;
+      return typeof name==='string'&&name.trim()&&name.length<=128?[[id,name]]:[];
+    }));
+    const result=normalize(raw,{anchor,lights:first.direct,names,start,end,includeEntity:true});
+    if(!Array.isArray(result?.timeline))return null;
+    const identities=new Map(latest.direct.map((id,i)=>[id,latest.identities[i+1]]));
+    const timeline=result.timeline.map(({entity,...row})=>identities.has(entity)
+      ?{...row,original:{entity,registry:identities.get(entity)}}:row);
+    const dimLights=latest.direct.map(entity=>({entity,registry:identities.get(entity),name:names[entity]??entity}));
+    return {...result,timeline,dimLights};
+  }catch{return null;}
+}
+
+export async function resolveLegacyTimelineOriginal({anchor,entity,registry,callWS,getState,isCurrent}={}){
+  if(!lightId(entity)||typeof registry!=='string'||!registry||registry.length>128||!isCurrent?.())return false;
+  const fresh=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,onlyLight:entity});
+  if(!fresh||!isCurrent())return false;
+  const i=fresh.direct.indexOf(entity);
+  return i>=0&&fresh.identities[i+1]===registry&&safeState(entity,getState(entity));
+}
+
+const helperId=id=>typeof id==='string'&&/^input_number[.][a-z0-9_]{1,128}$/.test(id);
+const ruleId=id=>typeof id==='string'&&/^automation[.][a-z0-9_]{1,128}$/.test(id);
+export function legacyMinuteGrid(current,bounds){
+  if(!Array.isArray(bounds)||bounds.length!==3||!bounds.every(Number.isSafeInteger)||!Number.isSafeInteger(current))return null;
+  const [min,max,step]=bounds;
+  const fits=value=>value>=min&&value<=max&&(value-min)%step===0;
+  if(min<0||max>120||step<1||step>max-min||current<1||!fits(current))return null;
+  return [-2,-1,0,1,2].map(offset=>({offset,minutes:current+offset,eligible:fits(current+offset)}));
+}
+
+export function createReturnGapObservation({initial,deadline,grid}){
+  let state=initial,left=null,observed=0,last=null,dropped=false;
+  const counts=grid.map(()=>0);
+  return {
+    cancel(){dropped=true;left=null;observed=0;counts.fill(0);},
+    read({before,after,at}){
+      if(dropped||!Number.isSafeInteger(at)||at>=deadline||(last!==null&&at<last)||
+         !['on','off'].includes(after)||state!==before){this.cancel();return false;}
+      last=at;
+      if(before===after)return true;
+      state=after;
+      if(after==='off'){left=at;return true;}
+      if(left!==null){
+        const gap=at-left;left=null;
+        if(!gap||++observed>4096){this.cancel();return false;}
+        grid.forEach(({eligible,minutes},i)=>{if(eligible&&gap<=minutes*60000)counts[i]++;});
+      }
+      return true;
+    },
+    finish(at){
+      if(dropped||at<deadline)return null;
+      const result=Object.freeze({observed,variants:Object.freeze(grid.map((row,i)=>
+        Object.freeze({...row,covered:observed&&row.eligible?counts[i]:null})))});
+      this.cancel();
+      return result;
+    },
+  };
+}
+
+// Compare timestamps of closed Recorder observations, not the underlying timer,
+// historical helper configuration, or continuity across unrecorded interruptions.
+export function compareRecordedReturnGaps(raw,{anchor,start,end,grid}={}){
+  if(!anchorId(anchor)||!ordinary(raw)||Object.keys(raw).some(key=>key!==anchor)||
+     !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end-start!==7200000||
+     !Array.isArray(grid)||grid.length!==5)return null;
+  const samples=Object.hasOwn(raw,anchor)?raw[anchor]:[];
+  if(!Array.isArray(samples)||samples.length>1500)return null;
+  const points=[];
+  let previousStamp=-1;
+  for(const sample of samples){
+    if(!ordinary(sample)||(sample.entity_id!==undefined&&sample.entity_id!==anchor)||
+       (sample.ei!==undefined&&sample.ei!==anchor))return null;
+    const updated=sample.lu??sample.last_updated;
+    const updatedAt=typeof updated==='number'?Math.round(updated*1000):
+      typeof updated==='string'&&/(?:Z|[+-]\d\d:\d\d)$/.test(updated)?Date.parse(updated):NaN;
+    if(!Number.isSafeInteger(updatedAt)||updatedAt<start||updatedAt>end||updatedAt<previousStamp)return null;
+    previousStamp=updatedAt;
+    const attr=sample.a??sample.attributes,value=sample.s??sample.state;
+    const changed=sample.lc??sample.last_changed??updated;
+    const changedAt=typeof changed==='number'?Math.round(changed*1000):
+      typeof changed==='string'&&/(?:Z|[+-]\d\d:\d\d)$/.test(changed)?Date.parse(changed):NaN;
+    if(!Number.isSafeInteger(changedAt)||changedAt>updatedAt)return null;
+    const state=ordinary(attr)&&!attr.restored&&!attr.assumed_state&&
+      ['occupancy','presence'].includes(attr.device_class)&&['on','off'].includes(value)?value:null;
+    points.push({updatedAt,changedAt,state});
+  }
+  let observed=0,gaps=0,previous=null,left=null;
+  const counts=grid.map(()=>0);
+  for(let i=0;i<points.length;){
+    const point=points[i++];
+    let unambiguous=point.state!==null;
+    while(i<points.length&&points[i].updatedAt===point.updatedAt){
+      const other=points[i++];if(other.state!==point.state||other.changedAt!==point.changedAt)unambiguous=false;
+    }
+    const {state,changedAt,updatedAt}=point;
+    if(!unambiguous){gaps++;previous=null;left=null;continue;}
+    if(previous===state)continue;
+    if(previous!==null&&changedAt!==updatedAt){gaps++;previous=state;left=null;continue;}
+    if(state==='off')left=previous==='on'?changedAt:null;
+    else if(previous==='off'&&left!==null){
+      const gap=changedAt-left;left=null;
+      if(gap>0){
+        observed++;grid.forEach(({eligible,minutes},i)=>{if(eligible&&gap<=minutes*60000)counts[i]++;});
+      }
+    }
+    previous=state;
+  }
+  return Object.freeze({observed,gaps,variants:Object.freeze(grid.map((row,i)=>
+    Object.freeze({...row,covered:observed&&row.eligible?counts[i]:null})))});
+}
+
+async function inspectReturnGapBasis({anchor,rule,helper,current,callWS,getState}){
+  if(!anchorId(anchor)||!ruleId(rule)||!helperId(helper)||!current())return null;
+  const workspace=await callWS({type:'pilotsuite_single_action/workspace',anchor,include_rule_parameters:true});
+  if(!current()||typeof workspace?.zone!=='string'||!Array.isArray(workspace.rule_parameters)||
+     workspace.rule_parameters.length>128||!['off','on'].includes(workspace.presence))return null;
+  const sameRule=workspace.rule_parameters.filter(row=>row?.rule===rule);
+  if(sameRule.length!==1||sameRule[0].entity!==helper||sameRule[0].kind!=null||sameRule[0].step_paths!=null||
+     workspace.rule_parameters.filter(row=>row?.entity===helper).length!==1)return null;
+  const proof=await callWS({type:'pilotsuite_single_action/inspect',anchor,entity:helper});
+  if(!current()||proof?.entity!==helper||proof.unit!=='min'||proof.parameter!=='set_minutes'||
+     proof.rule_parameter?.entity!==rule||typeof proof.revision!=='string'||!proof.revision||
+     typeof proof.reported!=='string'||!Number.isFinite(Date.parse(proof.reported))||
+     typeof proof.context!=='string'||!proof.context||typeof proof.registry_id!=='string'||!proof.registry_id)return null;
+  const timerBase=getState(helper),ruleState=getState(rule),presence=getState(anchor);
+  const number=Number(proof.value),grid=legacyMinuteGrid(number,proof.bounds);
+  if(!grid||!grid.some(row=>row.offset!==0&&row.eligible)||typeof proof.value!=='string'||!/^\d+(?:[.]0+)?$/.test(proof.value)||
+     timerBase?.entity_id!==helper||Number(timerBase.state)!==number||timerBase.attributes?.unit_of_measurement!=='min'||
+     timerBase.attributes?.restored||timerBase.attributes?.assumed_state||
+     timerBase.context?.id!==proof.context||Date.parse(timerBase.last_updated)!==Date.parse(proof.reported)||
+     !same(proof.bounds,['min','max','step'].map(key=>Number(timerBase.attributes?.[key])))||
+     ruleState?.entity_id!==rule||ruleState.state!=='on'||ruleState.attributes?.restored||ruleState.attributes?.assumed_state||
+     !safeState(anchor,presence)||!['occupancy','presence'].includes(presence.attributes?.device_class))return null;
+  return {proof:[proof.revision,proof.registry_id,proof.reported,proof.context,proof.value,...proof.bounds],grid,presence:presence.state};
+}
+
+export function createLegacyHabitusSession({callWS,getState,isCurrent,watchRegistry,now=()=>Math.floor(performance.now())}){
+  let pending=null;
+  function cancel(){
+    const active=pending;pending=null;
+    active?.observer?.cancel();active?.gaps?.cancel();active?.watch?.stop();
+  }
+  async function prepare({anchor,isCurrent:ui}={}){
+    const passes=()=>isCurrent()&&ui?.()===true;
+    const scope=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent:passes});
+    return passes()&&scope?Object.freeze([...scope.direct]):null;
+  }
+  async function begin({anchor,ids,durationMs,isCurrent:ui}={}){
+    if(pending||!isCurrent()||ui?.()!==true||!anchorId(anchor)||!durations.has(durationMs)||
+       !Array.isArray(ids)||!ids.length||ids.length>TARGETS||!ids.every(lightId)||new Set(ids).size!==ids.length)return null;
+    const candidate={anchor,ids:new Set([anchor,...ids]),observer:null,watch:null,token:{},finishRequested:false};
+    pending=candidate;
+    const alive=()=>pending===candidate&&isCurrent()&&ui?.()===true;
+    candidate.alive=alive;
+    const stop=()=>{if(pending===candidate)cancel();};
+    try{
+      candidate.watch=watchRegistry(stop);
+      if(!candidate.watch||await candidate.watch.ready!==true||!alive()){stop();return null;}
+      const scope=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent:alive});
+      if(!alive()||!scope||!same(scope.direct,[...ids].sort())){stop();return null;}
+      candidate.witness=new Map(scope.baseline);
+      candidate.started=now();
+      candidate.deadline=candidate.started+durationMs;
+      candidate.observer=startLegacyHabitusObservation({optedIn:true,anchor,lights:scope.direct,scopeToken:candidate.token,
+       baseline:scope.baseline,now:candidate.started,durationMs});
+      if(!candidate.observer){stop();return null;}
+      return Object.freeze({cancel:stop,finish:async()=>{
+        if(!alive()||candidate.finishRequested){stop();return null;}
+        candidate.finishRequested=true;
+        const finishTime=now();
+        if(finishTime<candidate.deadline){stop();return null;}
+        const newest=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent:alive});
+        if(!alive()||!newest||newest.tag!==scope.tag||!same(newest.identities,scope.identities)||!same(newest.direct,scope.direct)||
+           [...candidate.witness].some(([id,value])=>newest.baseline.get(id)!==value)){
+          stop();return null;
+        }
+        const result=candidate.observer.finish(now(),candidate.token);
+        stop();return result;
+      }});
+    }catch{stop();return null;}
+  }
+  async function capture({anchor,isCurrent:ui}={}){
+    const passes=()=>isCurrent()&&ui?.()===true;
+    const snapshot=current=>captureLegacySceneSnapshot({anchor,callWS,getState,isCurrent:current,includeScope:true});
+    const initial=await snapshot(passes);
+    if(!initial||!passes())return null;
+    return Object.freeze({rows:initial.rows,compare:async()=>{
+      if(!passes())return null;
+      const latest=await snapshot(passes);
+      return passes()?compareLegacySceneSnapshots(initial,latest):null;
+    }});
+  }
+
+  async function beginGaps({anchor,rule,helper,durationMs,isCurrent:ui}={}){
+    if(pending||!isCurrent()||ui?.()!==true||!anchorId(anchor)||!ruleId(rule)||!helperId(helper)||!durations.has(durationMs))return null;
+    const candidate={anchor,helper,rule,ids:new Set([anchor,helper,rule]),gaps:null,watch:null,finishRequested:false};
+    pending=candidate;
+    const alive=()=>pending===candidate&&isCurrent()&&ui?.()===true;
+    candidate.alive=alive;
+    const stop=()=>{if(pending===candidate)cancel();};
+    const read=()=>inspectReturnGapBasis({anchor,rule,helper,current:alive,callWS,getState});
+    try{
+      candidate.watch=watchRegistry(stop);
+      if(!candidate.watch||await candidate.watch.ready!==true||!alive()){stop();return null;}
+      const basis=await read();
+      if(!alive()||!basis){stop();return null;}
+      candidate.deadline=now()+durationMs;
+      candidate.gaps=createReturnGapObservation({initial:basis.presence,deadline:candidate.deadline,grid:basis.grid});
+      return Object.freeze({cancel:stop,finish:async()=>{
+        if(!alive()||candidate.finishRequested){stop();return null;}
+        candidate.finishRequested=true;
+        if(now()<candidate.deadline){stop();return null;}
+        try{
+          const newest=await read();
+          if(!alive()||!newest||!same(basis.proof,newest.proof)){stop();return null;}
+          const result=candidate.gaps.finish(now());stop();return result;
+        }catch{stop();return null;}
+      }});
+    }catch{stop();return null;}
+  }
+  async function historyGaps({anchor,rule,helper,isCurrent:ui}={}){
+    const current=()=>isCurrent()&&ui?.()===true;
+    if(!current())return null;
+    const read=()=>inspectReturnGapBasis({anchor,rule,helper,current,callWS,getState});
+    const exactAnchor=async()=>{
+      const entries=await callWS({type:'config/entity_registry/get_entries',entity_ids:[anchor]});
+      if(!current()||!ordinary(entries)||Object.keys(entries).length!==1)return null;
+      const entry=entries[anchor];
+      if(!row(entry,anchor)||entry.labels.length!==2||!entry.labels.includes('habitus_zone'))return null;
+      return [entry.id,entry.platform,...[...entry.labels].sort()];
+    };
+    try{
+      const first=await read();
+      if(!first||!current())return null;
+      const helperSample=getState(helper);
+      const original=await exactAnchor();
+      if(!original||!current())return null;
+      const end=Date.now(),start=end-7200000;
+      const raw=await callWS({type:'history/history_during_period',
+        start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),entity_ids:[anchor],
+        include_start_time_state:false,minimal_response:false,no_attributes:false,significant_changes_only:false});
+      if(!current())return null;
+      const latest=await read();
+      if(!latest||!same(first.proof,latest.proof)||!current())return null;
+      const identity=await exactAnchor();
+      if(!identity||!same(original,identity)||!current()||getState(helper)!==helperSample||getState(rule)?.state!=='on')return null;
+      return compareRecordedReturnGaps(raw,{anchor,start,end,grid:first.grid});
+    }catch{return null;}
+  }
+
+  async function history({anchor,isCurrent:ui}={}){
+    const passes=()=>isCurrent()&&ui?.()===true;
+    if(!passes())return null;
+    try{
+      const {normalizeLegacyZoneHistory:normalize}=await import('./legacy-zone-history.js');
+      return await readLegacyZoneActivity({anchor,callWS,getState,isCurrent:passes,normalize});
+    }catch{return null;}
+  }
+  async function detailHistory({anchor,entity,registry,isCurrent:ui}={},association=false){
+    const current=()=>isCurrent()&&ui?.()===true;
+    if(!anchorId(anchor)||!lightId(entity)||typeof registry!=='string'||!registry||registry.length>128||!current())return null;
+    const scope=()=>inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent:current,onlyLight:entity});
+    try{
+      const first=await scope();
+      if(!first||!current()||first.direct[0]!==entity||first.identities[1]!==registry)return null;
+      const end=Date.now(),start=end-7200000;
+      const raw=await callWS({type:'history/history_during_period',
+        start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),entity_ids:association?[anchor,entity]:[entity],
+        include_start_time_state:false,minimal_response:false,no_attributes:false,significant_changes_only:false});
+      if(!current())return null;
+      const history=await import('./legacy-zone-history.js');
+      const normalize=association?history.normalizeLegacyHabitusHistory:history.normalizeLegacyDimHistory;
+      const latest=await scope();
+      if(!current()||!sameScope(first,latest)||!safeState(entity,getState(entity)))return null;
+      return normalize(raw,{anchor,entity,start,end});
+    }catch{return null;}
+  }
+  const dimHistory=request=>detailHistory(request);
+  const habitusHistory=request=>detailHistory(request,true);
+
+  async function motionSources({a,b,isCurrent:ui}={}){
+    const current=()=>isCurrent()&&ui?.()===true;
+    if(!anchorId(a)||!anchorId(b)||a===b||!current())return null;
+    const source=async anchor=>{
+      const data=await callWS({type:'pilotsuite_single_action/workspace',anchor,include_history_sources:true});
+      if(!current()||typeof data?.zone!=='string'||!data.zone.trim()||!Array.isArray(data.history_sources)||
+         data.history_sources.length>512||!['on','off'].includes(data.presence))return null;
+      const candidates=data.history_sources.map(item=>item?.entity).filter(anchorId);
+      if(new Set(candidates).size!==candidates.length||candidates.includes(anchor))return null;
+      const motions=candidates.filter(id=>getState(id)?.attributes?.device_class==='motion');
+      if(motions.length!==1||!safeState(motions[0],getState(motions[0])))return null;
+      return motions[0];
+    };
+    try{
+      const [x,y]=await Promise.all([source(a),source(b)]);
+      if(!current()||!x||!y||new Set([a,b,x,y]).size!==4)return null;
+      const ids=[a,b,x,y];
+      const entries=await callWS({type:'config/entity_registry/get_entries',entity_ids:ids});
+      if(!current()||!ordinary(entries)||Object.keys(entries).length!==ids.length||
+         ids.some(id=>!row(entries[id],id)||!safeState(id,getState(id)))||
+         new Set(ids.map(id=>entries[id].id)).size!==ids.length||
+         ![x,y].every(id=>getState(id)?.attributes?.device_class==='motion'&&
+           !['group','switch_as_x','template'].includes(entries[id].platform)))return null;
+      const anchorTag=id=>entries[id].labels.length===2&&entries[id].labels.includes('habitus_zone')?
+        entries[id].labels.find(label=>label!=='habitus_zone'):null;
+      const first=anchorTag(a),second=anchorTag(b);
+      if(!first||!second||first===second||!entries[x].labels.includes(first)||entries[x].labels.includes(second)||
+         !entries[y].labels.includes(second)||entries[y].labels.includes(first)||
+         [x,y].some(id=>entries[id].labels.includes('habitus_zone')))return null;
+      return {a:x,b:y,identity:JSON.stringify(ids.map(id=>[id,entries[id].id,entries[id].platform,...[...entries[id].labels].sort()]))};
+    }catch{return null;}
+  }
+
+  function original({anchor,entity,registry,isCurrent:ui}={}){
+    const passes=()=>isCurrent()&&ui?.()===true;
+    return resolveLegacyTimelineOriginal({anchor,entity,registry,callWS,getState,isCurrent:passes});
+  }
+  function stateChanged(event){
+    const active=pending;
+    if(!active||!active.ids.has(event?.entity_id)||(!active.observer&&!active.gaps))return;
+    if(!active.alive()){cancel();return;}
+    const received=now();
+    if(received>=active.deadline)return;
+    const id=event.entity_id,before=event.old_state,after=event.new_state;
+    if(active.gaps){
+      if(id===active.helper){cancel();return;} // a changed value/report invalidates the original basis
+      if(id===active.rule){
+        if(!before||!after||before.state!=='on'||after.state!=='on'||before.attributes?.id!==after.attributes?.id||
+           after.attributes?.restored||after.attributes?.assumed_state)cancel();
+        return;
+      }
+      if(!safeState(id,before)||!safeState(id,after)||!active.gaps.read({before:before.state,after:after.state,at:received}))cancel();
+      return;
+    }
+    if(!safeState(id,before)||!safeState(id,after)||active.witness.get(id)!==before.state){cancel();return;}
+    active.witness.set(id,after.state);
+    active.observer.observe({entity:id,before:before.state,after:after.state},received,active.token);
+  }
+  return Object.freeze({prepare,begin,beginGaps,historyGaps,capture,history,dimHistory,habitusHistory,motionSources,original,cancel,stateChanged});
+}

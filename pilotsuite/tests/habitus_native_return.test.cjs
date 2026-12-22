@@ -36,7 +36,7 @@ test('native redraws keep one safe return link, not inside embedded controls',()
 test('native renderer is the canonical Brain renderer plus an ESM export',()=>{
   const app=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/brain-scene.js'),'utf8');
   const native=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/shared_brain_scene.js'),'utf8');
-  assert.equal(native,app+'\nexport {BrainScene};\n');
+  assert.equal(native,app+'\nexport {BrainScene,brainZoneColors};\n');
 });
 
 test('native transitions communicate one workspace change, never from an inline device panel',()=>{

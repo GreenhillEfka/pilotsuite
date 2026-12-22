@@ -136,6 +136,11 @@ function brainZoneAnchors(keys) {
   }));
 }
 
+// Keep colors consistent for the same roster, regardless of display order.
+function brainZoneColors(keys){
+  return new Map([...keys].sort().map((key,index)=>[key,`hsl(${Math.round(index*137.508)%360} 72% 54%)`]));
+}
+
 class BrainScene {
   constructor(view, regions, onFailure) {
     this.view = view;
@@ -267,7 +272,7 @@ class BrainScene {
     group.setAttribute('aria-hidden','true');
     const order=[...spheres].sort((a,b)=>b.depth-a.depth);
     const keep=new Set();
-    const palette=new Map((this.scope?.nodes??this.zones).map((node,index)=>[node.button,Math.round(index*137.508)%360]));
+    const palette=brainZoneColors((this.scope?.nodes??this.zones).map(node=>node.button.dataset.brainKey));
     for(const node of order){
       if(!node.button||node.x<0||node.y<0||node.x>width||node.y>height)continue;
       const key=node.button.dataset.brainKey;
@@ -276,8 +281,7 @@ class BrainScene {
       let volume=existing.get(key);
       if(!volume){
         volume=svgObject('path');
-        const hue=palette.get(node.button)??0;
-        volume.setAttribute('fill',`hsl(${hue} 72% 54%)`);
+        volume.setAttribute('fill',palette.get(key)??'hsl(0 72% 54%)');
         volume.setAttribute('data-zone-volume',key);
         existing.set(key,volume);
       }
@@ -591,28 +595,62 @@ class BrainScene {
     const stageFocused=()=>stage.contains(stage.getRootNode().activeElement);
     const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
       !event.target.closest('.brain-quick-history[data-pinned]');
-    let safariScale=null;
+    let safariScale=null,safariMarker=null;
+    // Safari can finish a gesture outside the map after focus moved to a
+    // nearby control. Do not retain its scale and swallow the next pinch.
+    stage.addEventListener('focusout',()=>{
+      queueMicrotask(()=>{
+        if(!stageFocused())safariScale=safariMarker=null;
+      });
+    },{signal:this.lifetime.signal});
+    const intentionalMarker=event=>{
+      const marker=event.target.closest('button[data-brain-key]');
+      return marker===stage.getRootNode().activeElement&&this.regions.contains(marker)?marker:null;
+    };
+    const trackpadZoom=(factor,marker)=>{
+      const before=this.camera.distance;
+      const after=brainClamp(before*factor,3.2,8);
+      // A focused region/device can open deeper, but ordinary entity,
+      // original-detail, rule and actuator buttons never receive a click.
+      const inward=before>=3.9&&after<3.9&&marker&&!marker.hidden&&
+        marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker)&&
+        (this.scope?.spatialOverview||marker.dataset.nodeType==='device'&&typeof marker.brainZoom==='function');
+      const outward=before<5.7&&after>=5.7&&this.scope?.goUp;
+      const enabled=stage.dataset.cameraSemanticWheel==='true'&&!this.zoomTransfer;
+      if(enabled&&inward){
+        const map=stage.getBoundingClientRect(),target=marker.getBoundingClientRect();
+        const pan=(value,origin,length)=>brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20);
+        this.zoomTransfer={key:marker.dataset.brainKey,
+          panX:pan(target.x+target.width/2,map.x,map.width),
+          panY:pan(target.y+target.height/2,map.y,map.height)};
+        this.zoom(factor);
+        if(!this.semanticZoom(true,marker))this.zoomTransfer=null;
+      }else if(enabled&&outward){
+        this.zoom(factor);
+        this.semanticZoom(false);
+      }else this.zoom(factor);
+    };
     // Safari can deliver desktop trackpad pinches as GestureEvent rather
     // than a control-modified wheel event. Do not zoom the browser elsewhere.
     stage.addEventListener('gesturestart',event=>{
       if(!acceptsPinch(event))return;
-      safariScale=1;event.preventDefault();
+      safariScale=1;safariMarker=intentionalMarker(event);event.preventDefault();
     },{passive:false});
     stage.addEventListener('gesturechange',event=>{
       if(safariScale===null||!acceptsPinch(event)||!Number.isFinite(event.scale)||event.scale<=0)return;
       event.preventDefault();
-      this.zoom(safariScale/event.scale);safariScale=event.scale;
+      trackpadZoom(safariScale/event.scale,safariMarker);safariScale=event.scale;
     },{passive:false});
     stage.addEventListener('gestureend',event=>{
       if(safariScale!==null&&acceptsPinch(event))event.preventDefault();
-      safariScale=null;
+      safariScale=safariMarker=null;
     },{passive:false});
     stage.addEventListener('wheel', event => {
       if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned]')) return;
       if(event.ctrlKey){
         if(!acceptsPinch(event))return;
         event.preventDefault();
-        if(safariScale===null)this.zoom(Math.exp(brainClamp(event.deltaY*.012,-.24,.24)));
+        if(safariScale===null)trackpadZoom(Math.exp(brainClamp(event.deltaY*.012,-.24,.24)),intentionalMarker(event));
         return;
       }
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
@@ -755,4 +793,4 @@ class BrainScene {
   }
 }
 
-export {BrainScene};
+export {BrainScene,brainZoneColors};

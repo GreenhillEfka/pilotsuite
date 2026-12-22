@@ -67,6 +67,38 @@ async function exercise(directory, phase) {
         await page.goto(phase==='fresh'&&!process.argv.includes('--published')?base:retainedCockpit);
         await page.locator('body.ps-workspace-ready').waitFor();
         await page.getByRole('heading', {name:'Habituszonen', exact:true}).waitFor();
+        if(process.argv.includes('--menu-help')){
+          const sidebar=page.getByRole('complementary',{name:'PilotSuite Navigation'});
+          const menu=page.locator('.ps-menu-toggle');
+          const reveal=async()=>{if(await menu.getAttribute('aria-expanded')==='false')await menu.click();};
+          await page.evaluate(()=>window.psUtilitySameDocument=true);
+          for(const [name,route,title] of [
+            ['Dokumentation','dokumentation','PilotSuite · Dokumentation'],
+            ['Swagger','swagger','PilotSuite · Swagger'],
+          ]){
+            await reveal();
+            await sidebar.getByRole('navigation',{name:'Arbeitsbereiche',exact:true}).waitFor();
+            const utility=sidebar.getByRole('navigation',{name:'Wiki und API',exact:true});
+            const entry=utility.getByRole('link',{name,exact:true});
+            await entry.waitFor();
+            assert.equal(await sidebar.getByRole('link',{name,exact:true}).count(),1);
+            assert.equal(await entry.getAttribute('href'),route);
+            assert.ok(await entry.evaluate(el=>el.getBoundingClientRect().height>=44));
+            await entry.click();
+            const dialog=page.getByRole('dialog',{name,exact:true});
+            await dialog.waitFor();
+            await dialog.frameLocator('iframe').getByRole('heading',{name:title,exact:true}).waitFor();
+            await dialog.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
+            await dialog.waitFor({state:'hidden'});
+            assert.equal(await page.evaluate(()=>window.psUtilitySameDocument),true);
+            const returnControl=await menu.getAttribute('aria-expanded')==='false'?menu:entry;
+            assert.equal(await returnControl.evaluate(el=>document.activeElement===el),true);
+          }
+          assert.deepEqual(errors,[]);
+          assert(paths.every(row=>row.method==='GET'&&row.url.startsWith(base)));
+          console.log(label+': Wiki and Swagger visible in one named App menu; both return to same document and control');
+          continue;
+        }
         if (await page.locator('#ps-native-workspace').isVisible()) {
           await page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
           assert.equal(await page.locator('a[href="/pilotsuite-zone"]').count(),0);
@@ -363,8 +395,8 @@ async function exercise(directory, phase) {
           const mainBranches=mainNav.locator(':scope > details > summary:visible');
           const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
           assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
-            ? ['3D-Brain','Automationen & Szenen','Styx'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx']);
-          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor']:[]);
+            ? ['3D-Brain','Automationen & Szenen'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx']);
+          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx']:[]);
           const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
             const style=getComputedStyle(link), box=link.getBoundingClientRect();
             return {direction:style.flexDirection,height:box.height,align:style.alignItems};
@@ -373,13 +405,19 @@ async function exercise(directory, phase) {
             'the navigation drawer keeps labels centered vertically in touch-sized rows');
           if(ingress){
             assert.ok(await mainBranches.evaluateAll(rows=>rows.every(row=>row.getBoundingClientRect().height>=44)));
+            const styxGroup=mainNav.locator('.ps-sidebar-styx');
+            assert.equal(await styxGroup.count(),1);
+            await styxGroup.locator('summary').press('Enter');
+            await styxGroup.getByRole('link',{name:'Chat',exact:true}).waitFor();
+            await styxGroup.getByRole('link',{name:'Zonenauskunft',exact:true}).waitFor();
+            await styxGroup.locator('summary').press('Enter');
             const zones=mainNav.locator('.ps-sidebar-zones');
             const zoneEditor=mainNav.locator('.ps-sidebar-zone-editor');
             assert.equal(await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).isVisible(),false);
             await zones.locator('summary').press('Enter');
             await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
             await zoneEditor.locator('summary').press('Enter');
-            await zoneEditor.getByRole('link',{name:'Geräte verwalten',exact:true}).waitFor();
+            await zoneEditor.getByRole('link',{name:'Habitus-Zonen öffnen',exact:true}).waitFor();
             assert.equal(await zoneEditor.getByRole('link',{name:'Labels verwalten',exact:true}).getAttribute('href'),'/config/labels');
           }
           const side=page.getByRole('complementary',{name:'PilotSuite Navigation'});
