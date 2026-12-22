@@ -166,7 +166,7 @@ jobs:
 
   mobile-webkit:
     name: Zone operation and navigation on WebKit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
