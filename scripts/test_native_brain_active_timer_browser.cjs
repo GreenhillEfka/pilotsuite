@@ -408,6 +408,16 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.deepEqual(layers.slice(-3),[true,true,true],'running paths paint after configured paths');
     assert.deepEqual(edgeStyles.active,['1','1','1']);
     assert.ok(edgeStyles.configured.some(opacity=>opacity&&Number(opacity)<1),JSON.stringify(edgeStyles));
+    // A user must be able to tell the two paths apart without their hue.
+    const cues=await scene.evaluate(el=>{
+      const style=selector=>getComputedStyle(el.querySelector(selector));
+      const live=style('path.brain-running-path'),configured=style('path.brain-configured-edge');
+      return {liveWidth:parseFloat(live.strokeWidth),configuredWidth:parseFloat(configured.strokeWidth),
+        liveDash:live.strokeDasharray,configuredDash:configured.strokeDasharray};
+    });
+    assert.ok(cues.liveWidth>cues.configuredWidth,'live path remains visibly thicker');
+    assert.notEqual(cues.liveDash,cues.configuredDash,'line patterns differ independently of color');
+
     await page.evaluate(()=>window.testLight('off'));
     await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden'});
     assert.equal(await activeEdges.count(),0);
