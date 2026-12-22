@@ -52,6 +52,33 @@ Source association for the normal Store workflow:
 Store metadata alone is not a cryptographic source proof. Do not invent one.
 Alpha.16's concrete association and limitation remain in Git history.
 
+### Fast local browser-contract check before pushing
+
+For changes to the App menu, native asset ownership or Brain live behavior,
+run the existing focused browser fixtures on the exact candidate **before**
+starting remote CI. Use the same installed Python dependencies, Playwright
+and browser as CI where available. These commands start disposable loopback
+fixtures; no Home Assistant account, Store access or real devices are needed.
+
+    python scripts/sync_app_panel_assets.py --check
+    PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_stock_entry_browser.cjs --phase=fresh
+    PILOTSUITE_EXPECT_BRAIN_PATH_TRANSPORT=1 PILOTSUITE_TEST_BRAIN_ACTIVE_PATH_CUE=1 \
+      PILOTSUITE_TEST_LEGACY_BRAIN_CONTROL=1 PILOTSUITE_EDITOR_TEST_WIDTH=320 \
+      node scripts/test_legacy_habitus_app_ingress.cjs
+
+The stock fixture checks the actual local Ingress navigation and pre-login
+visibility of the label link. The focused Brain fixture checks the authorized
+state stream and counts trace requests (no poll after a raw presence change;
+one refresh for a scoped timer event; no refresh after leaving or disconnect).
+For an App module move, also check the existing framed fault injection in
+`scripts/test_stock_ingress_auth_browser.cjs` targets the URL the App actually
+imports, not the Companion module with the same filename. Run that framed
+check with disposable Core when available. Run
+`node scripts/test_brain_galaxy_browser.cjs` for Brain/legend navigation if
+Chromium is available; its mobile gesture test requires Chromium CDP.
+Record any unavailable runner as untested. Do not substitute these checks
+for exact-commit remote CI or target-system acceptance.
+
 ### Paired app and native Home Assistant component
 
 If the native zone panel protocol changes, the app and `pilotsuite_single_action` are

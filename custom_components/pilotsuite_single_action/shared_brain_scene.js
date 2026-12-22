@@ -258,8 +258,12 @@ class BrainScene {
   }
 
   highlightRegion(key) {
+    // Focus is presentation-only: do not recalculate the stage height or
+    // marker positions during pointerdown/focus before the click completes.
     this.regionFocus=key;
-    this.draw();
+    for (const [region, volume] of this.zoneVolumes??[]) {
+      volume.classList.toggle('is-focused',region===key);
+    }
   }
 
   setZonePresence(key, state) {

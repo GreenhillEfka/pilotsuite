@@ -411,8 +411,27 @@ async function main() {
         const settings = page.getByRole('region',{name:'Einstellungen in PilotSuite'});
         assert.equal(await settings.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat#styx-settings');
         assert.equal(await settings.getByRole('link',{name:'Sicherungen',exact:true}).getAttribute('href'),'maintenance#maintenance-backups');
-        assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
+        const diagnosis=settings.getByRole('link',{name:'Diagnose',exact:true});
         if(screen === 'mobile') assert.equal(await sidebar.isVisible(),false);
+        if(mode==='Ingress'){
+          assert.equal(await diagnosis.count(),0);
+          if(screen==='mobile')await toggle.tap();
+          if(!await settingsBranch.evaluate(details=>details.open))await settingsBranch.locator('summary').press('Enter');
+          const menuDiagnosis=settingsBranch.getByRole('link',{name:'Diagnose',exact:true});
+          await menuDiagnosis.waitFor();
+          assert.equal(await menuDiagnosis.getAttribute('href'),'maintenance');
+          const settingsUrl=page.url();
+          await menuDiagnosis.click();
+          const diagnostic=page.getByRole('dialog',{name:'Diagnose',exact:true});
+          await diagnostic.waitFor();
+          assert.equal(await diagnostic.locator('iframe').evaluate(el=>el.src),new URL('maintenance',base).href);
+          await diagnostic.frameLocator('iframe').getByRole('heading',{name:'Versionen & Speicherpunkte',exact:true}).waitFor();
+          await diagnostic.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
+          await diagnostic.waitFor({state:'hidden'});
+          assert.equal(page.url(),settingsUrl);
+          await heading('Einstellungen').waitFor();
+          if(screen==='mobile')assert.equal(await sidebar.isVisible(),false);
+        }else assert.equal(await diagnosis.getAttribute('href'),'maintenance');
         await page.goBack();
         await heading('Habituszonen').waitFor();
 

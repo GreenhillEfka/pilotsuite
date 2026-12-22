@@ -133,6 +133,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   const crumbs=elem('nav','native-brain-crumbs');crumbs.setAttribute('aria-label','Brain-Zoomstufe');
   const controls=elem('div',''), instructions=elem('p',''), detail=elem('section','');
   const mapActions=elem('div','brain-map-actions');
+  const ruleReceiptNote=elem('p','brain-timer-note brain-rule-receipt-note');ruleReceiptNote.hidden=true;
   const verifiedLane=elem('section','brain-active-timers brain-verified-lane'),
     verifiedHeading=elem('h3','','Letzte belegte Läufe'),verifiedPath=elem('ul','');
   let recentReceipts=null,activePaths=[],activePathsTimeout,activePathsLease=0,activePathStatus='unavailable';
@@ -597,12 +598,19 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     const oldEntries=Array.from(verifiedPath.children,item=>item.textContent);
     if(JSON.stringify(oldEntries)!==JSON.stringify(entries))
       verifiedPath.replaceChildren(...entries.map(text=>elem('li','',text)));
+    ruleReceiptNote.hidden=true;
     if(!links)return;
     const pairs=[];
     if(run){
       if(links.some(([a,b])=>a===run.input&&b===run.rule))pairs.push([run.input,run.rule]);
       const step='branch:'+run.action_path;
       if(links.some(([a,b])=>a===run.rule&&b===step))pairs.push([run.rule,step]);
+    }
+    if(!embedded&&!mapFailed&&!selectedSensor&&selected&&run?.rule===selected.entity&&pairs.length){
+      const label=receipt.live?'Neu bestätigt':'Historische Regelspur';
+      const text=label+' · Kein Nachweis für den aktuellen Gerätezustand.';
+      if(ruleReceiptNote.textContent!==text)ruleReceiptNote.textContent=text;
+      ruleReceiptNote.hidden=false;
     }
     for(const [key,note] of stepProofLabels){
       const label=run?.rule===selected?.entity&&key==='branch:'+run?.action_path?
@@ -726,18 +734,24 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       focusName.textContent=row?.label??'Eine Zone fokussieren, um ihren Namen zu sehen.';
       scene?.highlightRegion(row?.key??null);
     };
+    let focusedZone=null;
+    const linkRegionFocus=(control,row)=>{
+      control.addEventListener('focus',()=>{focusedZone=row;focusRegion(row);});
+      control.addEventListener('blur',()=>{focusedZone=null;focusRegion();});
+    };
     for(const [index,row] of clean.entries()){
       const drill=()=>onDrill(row.key);
       const pin=marker({...row,open:drill},index);
-      pin.addEventListener('focus',()=>focusRegion(row));
-      pin.addEventListener('blur',()=>focusRegion());
+      linkRegionFocus(pin,row);
       pin.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse')focusRegion(row);});
-      pin.addEventListener('pointerleave',()=>{if(scope.activeElement!==pin)focusRegion();});
+      pin.addEventListener('pointerleave',()=>focusRegion(focusedZone));
       const li=elem('li','brain-overview-zone'), label=elem('span','brain-overview-name');
       label.append(zoneSwatch(row.key),doc.createTextNode((index+1)+' · '+row.label));
       const occupancy=elem('span','brain-overview-presence'),actions=elem('div','brain-overview-actions');
-      button(actions,'Im Brain öffnen',drill).setAttribute('aria-label','In '+row.label+' zoomen');
-      button(actions,'Bedienen',()=>onSelect(row.key)).setAttribute('aria-label',row.label+' bedienen');
+      const zoom=button(actions,'Im Brain öffnen',drill),operate=button(actions,'Bedienen',()=>onSelect(row.key));
+      zoom.setAttribute('aria-label','In '+row.label+' zoomen');
+      operate.setAttribute('aria-label',row.label+' bedienen');
+      for(const control of [zoom,operate])linkRegionFocus(control,row);
       li.append(label,occupancy,actions);list.append(li);
       overviewRows.set(row.key,{pin,occupancy,label:row.label,number:index+1,row:li,searchName:searchKey(row.label)});
     }
@@ -1074,6 +1088,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       if(!embedded){
         const configured=button(mapActions,'Auslöser, Bedingungen und Ziele',()=>showConditionPanel({showTargets:true}));
         configured.dataset.brainRuleConfig='';
+        mapActions.append(ruleReceiptNote);
       }
     }
     indexTitle.textContent=selected?'Regelschritte und Ziele als Liste':selectedDevice?'Entitäten und Regeln als Liste':'Sensoren und Regeln als Liste';
@@ -1203,6 +1218,19 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         (!selectedDevice||ownedIds.has(node.key));
       return {...node,original,...(owned?{quick:owned,open:()=>showSensor(owned)}:{})};
     });
+    const deviceOriginal=!embedded&&selectedDevice?.entities.length===1?
+      currentNodes.find(node=>node.key===selectedDevice.entities[0]&&node.original&&!node.key.startsWith('camera.')):null;
+    if(deviceOriginal){
+      const target=originalButton(mapActions,deviceOriginal.key,'Original in Home Assistant öffnen',
+        (memberName?.(deviceOriginal.key)||deviceOriginal.label)+': in Home Assistant öffnen');
+      target.classList.add('brain-device-original');
+    }else if(!embedded&&selectedDevice){
+      const count=new Set(currentNodes.filter(node=>node.original).map(node=>node.key)).size;
+      if(count>1)button(mapActions,count+' Originalentitäten anzeigen',()=>{
+        if(!indexTitle.isConnected||index.hidden)return;
+        index.open=true;indexTitle.focus({preventScroll:true});indexTitle.scrollIntoView({block:'nearest'});
+      });
+    }
     if(!embedded&&!mapFailed)instructions.textContent+=' Trackpad: Beim Aufziehen an einem fokussierten Zonen- oder Gerätepunkt geht es eine Ebene tiefer; beim Zuziehen zurück.';
     if(selected?.incomplete)instructions.textContent+=' Dynamische oder nicht lesbare Ziele bleiben offen.';
     if(currentNodes.length){
@@ -1211,7 +1239,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         const li=elem('li','');
         const text=(index+1)+' · '+({input:'Eingang',rule:'Automation',branch:'Zweig',output:'Ziel',device:'Gerät'}[node.kind])+' · '+node.label;
         if(node.original){
-          originalButton(li,node.key,text,text+': in Home Assistant öffnen');
+          if(node===deviceOriginal)li.append(elem('span','',text));
+          else originalButton(li,node.key,text,text+': in Home Assistant öffnen');
           if(node.quick)button(li,'Verlauf',()=>showSensor(node.quick)).setAttribute('aria-label','Verlauf: '+node.label);
         }else if(node.kind==='rule'&&node.open&&!selected&&!selectedDevice&&!embedded){
           const open=button(li,text,()=>{

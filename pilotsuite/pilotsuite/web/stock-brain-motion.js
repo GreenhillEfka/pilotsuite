@@ -130,7 +130,37 @@ export function mountStockMotionComparison(host,{zones,facade,active,read=(a,b,c
   const go=el('button','Vergleich lesen'), result=el('p'), directions=el('ul');
   go.type='button';go.disabled=true;directions.hidden=true;
   directions.className='stock-motion-direction-pairs';directions.setAttribute('aria-label','Beobachtete Folgen je Richtung');
-  const clear=()=>{result.textContent='';directions.hidden=true;directions.replaceChildren();};
+  const map=el('figure');map.className='stock-motion-history-map';map.hidden=true;
+  const caption=el('figcaption','Historischer Vergleich · keine Live-Pfade');
+  const diagram=el('div');diagram.setAttribute('aria-hidden','true');
+  const names=el('div'), lanes=el('div');
+  names.className='stock-motion-map-names';lanes.className='stock-motion-map-lanes';
+  diagram.append(names,lanes);map.append(caption,diagram);
+  function showHistoricalPair(first,second,counts){
+    names.replaceChildren(el('strong',first),el('strong',second));
+    lanes.replaceChildren();
+    for(const [direction,count] of [['forward',counts.aToB],['reverse',counts.bToA]]){
+      const lane=el('div'),svg=doc.createElementNS('http://www.w3.org/2000/svg','svg');
+      lane.dataset.motionDirection=direction;
+      svg.setAttribute('viewBox','0 0 100 14');svg.setAttribute('preserveAspectRatio','none');
+      if(count>0){
+        const line=doc.createElementNS(svg.namespaceURI,'path'),tip=doc.createElementNS(svg.namespaceURI,'path');
+        line.setAttribute('d','M 4 7 H 96');line.setAttribute('stroke-dasharray','4 3');
+        tip.setAttribute('d',direction==='forward'?'M 89 2 L 96 7 L 89 12':'M 11 2 L 4 7 L 11 12');
+        for(const glyph of [line,tip]){
+          glyph.setAttribute('fill','none');glyph.setAttribute('stroke','currentColor');
+          glyph.setAttribute('stroke-width','2');glyph.setAttribute('vector-effect','non-scaling-stroke');
+        }
+        svg.append(line,tip);
+      }
+      lane.append(svg,el('b',String(count)));lanes.append(lane);
+    }
+    map.hidden=false;
+  }
+  const clear=()=>{
+    result.textContent='';directions.hidden=map.hidden=true;
+    directions.replaceChildren();names.replaceChildren();lanes.replaceChildren();
+  };
   function showDirection(from,to,count){
     const row=el('li'), route=el('span'), arrow=el('span','→'), badge=el('strong',
       count===1?'1 beobachtete Folge':count+' beobachtete Folgen');
@@ -157,11 +187,12 @@ export function mountStockMotionComparison(host,{zones,facade,active,read=(a,b,c
       const first=a.selectedOptions[0].text,second=b.selectedOptions[0].text;
       showDirection(first,second,counts.aToB);
       showDirection(second,first,counts.bToA);
+      showHistoricalPair(first,second,counts);
       directions.hidden=false;
       result.textContent=(counts.gaps?'Datenlücken vorhanden. ':'')+
         'Vollständige Abdeckung und nicht erkannte Bewegungen sind unbekannt. Null bedeutet: keine passende Folge in den verfügbaren Meldungen.';
     }finally{pending=false;sync();}
   };
-  box.append(go,directions,result);host.replaceChildren(box);
+  box.append(go,map,directions,result);host.replaceChildren(box);
   return ()=>{generation++;clear();};
 }

@@ -45,6 +45,18 @@
 
 - **Brain-Navigation:** Nicht verfügbare Ziele veralteter Links werden erklärt. Der Rückweg führt in dieselbe Brain-Gesamtübersicht zurück.
 
+## [0.1.0-alpha.136] - 2026-12-22
+
+Gemeinsamer PilotSuite-App-Kandidat. Welche Funktionen verfügbar sind, hängt weiterhin von der vorhandenen Home-Assistant-Anbindung und den Berechtigungen ab.
+
+- **Einstellungen:** Eine gemeinsame Navigation für Verbindung, Diagnose, Updates und Sicherungen. Bestehende Update- und Sicherungsansichten öffnen in der App, ohne das aktuelle Menü durch eine neue Seite zu ersetzen.
+- **Brain und Zonen:** Die aktuelle Habituszone bleibt in der Navigation erkennbar. Der Tastaturfokus auf einer Zone in der Liste hebt ihren Punkt auf der Karte hervor, ohne die Zone zu öffnen. Ein eindeutig zugeordnetes Einzelgerät führt direkt zum Original in Home Assistant; bei Geräten mit mehreren Entitäten bleibt die Auswahl der Originale sichtbar. Öffnen schaltet nichts.
+- **Wegkarte:** Beobachtete historische Folgen zwischen zwei bewusst gewählten Zonen werden als Richtungspaar gezeigt. Keine Personenverfolgung, keine behauptete Live-Verbindung und kein daraus abgeleiteter Vorschlag.
+- **Nachlauf:** Der bestehende Modellindex für die moderne Obergrenzen-Vorschau erklärt jetzt, welche Richtung besser bewertet wird und warum. Die älteren beobachteten Rückkehrabstände bleiben ohne Qualitätswert. Keine Übernahme oder Aussage über Energieverbrauch oder tatsächliche Schaltungen.
+- **Habitus:** Die Gesamtdauer der Beobachtung ist klar von der Restzeit getrennt.
+
+Die App ersetzt keine Home-Assistant-Integration. Die Versionsangabe allein bestätigt weder Veröffentlichung noch Installation.
+
 ## [0.1.0-alpha.135] - 2026-12-22
 
 Gemeinsamer PilotSuite-App-Kandidat; die vorhandene native Anbindung bestimmt den verfügbaren Funktionsumfang.

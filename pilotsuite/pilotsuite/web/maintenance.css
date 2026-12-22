@@ -27,3 +27,11 @@ main{max-width:1100px}.ps-maintenance h1{font-size:var(--ps-title,clamp(1.4rem,3
   /* Keep the browser's focus scroll clear of the fixed maintenance dock. */
   html:has(body.ps-maintenance){scroll-padding-bottom:calc(68px + env(safe-area-inset-bottom));}
 }
+
+/* The App provides the outer navigation and the one return action. */
+.ps-maintenance-in-app .ps-sidebar,.ps-maintenance-in-app .topbar>a{display:none!important}
+.ps-maintenance-in-app :is(.topbar,main,footer){margin-inline:clamp(12px,3vw,32px)}
+.ps-maintenance-in-app footer{padding-bottom:1.5rem}
+html:has(body.ps-maintenance-in-app){scroll-padding-bottom:0}
+.ps-maintenance-contents{display:flex;flex-wrap:wrap;gap:.32rem .55rem;margin:0 0 1rem}
+.ps-maintenance-contents a{display:inline-flex;align-items:center;min-height:44px;padding:.25rem .55rem;box-sizing:border-box;border:1px solid var(--ps-line);border-radius:8px;color:var(--ps-accent)}

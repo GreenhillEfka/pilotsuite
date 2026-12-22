@@ -54,6 +54,10 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       {input:'binary_sensor.fixture_motion',rule:second.entity,action_path:'action/99',started:new Date().toISOString()}
     ]);
     window.clearVerifiedReceipt=()=>brain.clearRun();
+    window.openReceiptRule=live=>brain.showAttestedStep('binary_sensor.room_a',{
+      input:'sensor.fixture_lux',rule:active.entity,action_path:'action/9',started:new Date().toISOString(),
+      resolved_targets:['light.output_1']
+    },live);
     const timers={};
     window.testLight=(state,attributes={},context='fixture_manual')=>{
       timers['light.unlinked']={state,attributes,context:{id:context}};brain.updateSensors({...timers});
@@ -468,6 +472,21 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'zone');
     await page.evaluate(()=>window.testVerifiedReceipt(false));
     assert.doesNotMatch(await lane.innerText(),/Neu bestätigt/);
+    const context=page.locator('.brain-rule-receipt-note');
+    for(const width of [1280,320]){
+      await page.setViewportSize({width,height:852});
+      assert.equal(await page.evaluate(()=>window.openReceiptRule(false)),true);
+      await context.getByText('Historische Regelspur · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
+      assert.equal(await page.locator('.brain-verified-live').count(),0);
+      assert.ok(await context.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      assert.equal(await page.evaluate(()=>window.openReceiptRule(true)),true);
+      await context.getByText('Neu bestätigt · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
+      assert.ok(await page.locator('.brain-verified-live').count()>0);
+      await page.evaluate(()=>window.clearVerifiedReceipt());
+      await context.waitFor({state:'hidden'});
+    }
+    await page.setViewportSize({width:393,height:852});
+    await page.getByRole('button',{name:'Testzone 1',exact:true}).click();
     await page.evaluate(()=>window.testManyReceipts());
     await lane.getByText(/binary_sensor.fixture_motion → Zweite Regel → Regelschritt 1/).waitFor();
     assert.equal(await lane.locator('li').count(),2);

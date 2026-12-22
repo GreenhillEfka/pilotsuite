@@ -124,6 +124,20 @@ const server=http.createServer(async(req,res)=>{
       const caption=page.locator('.brain-overview-name').filter({hasText:'Arbeitsbereich'});
       assert.equal(await caption.textContent(),'1 · Arbeitsbereich');
       assert.equal(await caption.locator('svg').getAttribute('aria-hidden'),'true');
+      const fullName=page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true});
+      const focusName=page.locator('.brain-zone-focus');
+      const area=page.locator('.brain-zone-hull[data-zone-volume="binary_sensor.work"]');
+      const shape=await area.getAttribute('d');
+      for(const colorScheme of ['light','dark']){
+        await page.emulateMedia({colorScheme});
+        await fullName.focus();
+        await focusName.getByText('Arbeitsbereich',{exact:true}).waitFor();
+        assert.equal(await area.evaluate(el=>el.classList.contains('is-focused')),true);
+        assert.equal(await area.getAttribute('d'),shape,'focus does not move the hull');
+        assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'overview');
+        await page.locator('.brain-figure').focus();
+        assert.equal(await area.evaluate(el=>el.classList.contains('is-focused')),false);
+      }
 
       const mapControls=page.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
       await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
