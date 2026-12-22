@@ -1731,6 +1731,10 @@ function start(script,args,find){
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'reopening the same zone keeps its separate view');
   const newRun=appFrame.getByRole('button',{name:'Zum neu bestätigten Regelschritt',exact:true});
+  const resumedEvidence=appFrame.getByRole('button',{name:'Live beobachten',exact:true});
+  await resumedEvidence.waitFor();
+  assert.equal(await resumedEvidence.getAttribute('aria-pressed'),'false','reopening a zone must not resume recurring trace reads');
+  await resumedEvidence.click();
   await appFrame.locator('.brain-route-caption').getByText(/Letzter bestätigter Lauf:/).waitFor();
   const verifiedLane=appFrame.locator('.brain-panel[data-brain-level="zone"] .brain-verified-lane');
   await verifiedLane.getByRole('heading',{name:'Letzte belegte Läufe',exact:true}).waitFor();
