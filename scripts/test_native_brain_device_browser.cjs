@@ -52,6 +52,7 @@ const brain=mountNativeBrain(document.querySelector('main'),zones,{
 const crowdedRule={entity:'automation.crowded',name:'Regel mit vielen Zielen',sources:[],steps:[],
  targets:[...Array.from({length:12},(_,i)=>'light.unrelated_'+i),'light.desk']};
 window.showCrowded=()=>brain.showZone(anchor,[crowdedRule],[],true,false,members,inventory);
+window.showSensorOnly=()=>brain.showZone(anchor,[],[],true,false,[],{devices:[{id:'air',name:'Raumfühler',entities:['sensor.temp']}]});
 window.showCamera=(allowed)=>{
  window.allowCamera=allowed;
  brain.showZone(anchor,[],[],true,false,members,{...inventory,cameras:['camera.office'],devices:[]});
@@ -200,7 +201,7 @@ const server=http.createServer(async(req,res)=>{
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
       }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
       assert.equal(await volumes.count(),0);
-      await page.getByText('Zum Steuern wähle', {exact:false}).waitFor();
+      await page.getByText('Zugeordnete Leuchten und Schalter lassen sich dort bedienen', {exact:false}).waitFor();
       const tags=page.getByRole('checkbox',{name:'Tags anzeigen'});
       const tagChips=page.locator('.brain-tag-chip:not([hidden])');
       assert.equal(await tags.isChecked(),false);
@@ -281,6 +282,14 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
       }
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.evaluate(()=>window.showSensorOnly());
+      await page.getByText('Öffne eine Gerätekarte für Messwerte und Originalentitäten.').waitFor();
+      await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+      await page.locator('.brain-scoped-device > summary').click();
+      await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      await page.getByRole('heading',{name:'Gerätekarte: Raumfühler'}).waitFor();
+      assert.equal(await page.getByRole('region',{name:'Gerätesteuerung im Brain'}).count(),0);
+      assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
       await page.evaluate(()=>window.showCrowded());
       await page.locator('.brain-zone-device-index > summary').click();
       await page.locator('.brain-scoped-device > summary').click();

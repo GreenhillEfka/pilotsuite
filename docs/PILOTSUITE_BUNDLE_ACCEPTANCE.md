@@ -16,3 +16,11 @@ Eine installierbare PilotSuite, ein Eintrag mit Haus-Symbol und eine normale Hom
 | Installation | Native ZIP-Version, GitHub-Funktionsprüfung und App-Version aus dem getesteten Stand zuordnen. Neuinstallation, Update und Rückweg mit vorhandenen HA-Objekten testen. Erst nach echter Zielsystemprüfung den alten Einstieg ausblenden; die App nicht löschen, solange sie benötigte Funktionen erfüllt. |
 
 **Nachweise getrennt nennen:** Quellstand, Tests mit simulierten Zuständen, echter isolierter HA Core, GitHub-Release/Store und tatsächlich installierte Zielversion. Ein Prüfpunkt kann einen getesteten Vorabdownload liefern, ohne Store oder Haushalt zu verändern. Was noch fehlt, bleibt mit dem konkreten nächsten Schritt in dieser Liste sichtbar.
+
+## Brain: kurzer manueller Abnahmelauf für Alpha 125
+
+1. Im Haus-Panel die Gesamtkarte öffnen. Zonenname und Farbe müssen auch bei Drehung zusammenbleiben. Auf dem iPhone langsam mit zwei Fingern zoomen; auf dem Mac mit kleinen Trackpadbewegungen. Innerhalb der Karte soll der Ausschnitt den Zwischenstufen folgen, außerhalb bleibt die Seitennavigation normal. WebKit-Simulation ist kein Ersatz für diesen Gerätetest.
+2. In einer Zone eine belastbare laufende Regel und eine rein konfigurierte Verbindung vergleichen. Eine beobachtete Spur muss sich vom ruhenden Regelgerüst abheben. Eine kurze Linie ohne Pfeil belegt keine Richtung. Eine manuell eingeschaltete Leuchte darf keinen Automationspfad vortäuschen.
+3. Aus der Zonenansicht ins Brain springen, dann einen Regelschritt oder die Originalentität ansehen und zurückgehen. Dieselbe Zone und der gewählte Kontext müssen erhalten bleiben, ohne neue Anmeldung.
+4. Über „Geräte im Brain auswählen“ eine Gerätekarte öffnen und „Gerätesteuerung im Brain“ finden. Bis hierher darf kein Schaltbefehl entstehen. Eine Schaltwirkung gegebenenfalls separat prüfen, nicht aus der geöffneten Karte ableiten.
+5. Das zweite Dashboard zählt erst als erledigt, wenn alle benötigten Wege im Haus-Panel erreichbar sind. Insbesondere freier Styx-Chat sowie App-Profile und Sicherungspunkte bleiben getrennte Funktionsprüfungen. Kein alter Eintrag wird allein aufgrund eines grünen Brain-Tests ausgeblendet.

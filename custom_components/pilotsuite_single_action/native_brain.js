@@ -897,7 +897,11 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       deviceSummary.tabIndex=0;
       devices.append(deviceSummary);
       if(!embedded){
-        controls.append(elem('p','brain-device-control-hint','Zum Steuern wähle ein Gerät und öffne seine Gerätekarte.'));
+        const hasSwitchableDevice=scopedDevices.some(device=>brainDeviceControlRows(device,lights).length>0);
+        const deviceHint=hasSwitchableDevice
+          ?'Öffne eine Gerätekarte. Zugeordnete Leuchten und Schalter lassen sich dort bedienen.'
+          :'Öffne eine Gerätekarte für Messwerte und Originalentitäten.';
+        controls.append(elem('p','brain-device-control-hint',deviceHint));
         button(controls,'Geräte im Brain auswählen',()=>{
           devices.open=true;deviceSummary.focus({preventScroll:true});deviceSummary.scrollIntoView({block:'nearest'});
         });

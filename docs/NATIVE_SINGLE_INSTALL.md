@@ -45,6 +45,12 @@ Beginne erst, wenn das native Paket auf dem Testsystem eingerichtet ist.
 4. Prüfe die Ansichten anhand der [Abnahmeliste](NATIVE_WORKSPACE_ACCEPTANCE.md).
    Geräteaktionen sind separate Tests. Das Öffnen des Panels löst nichts aus.
 
+### Warum in der Vorschau noch zwei PilotSuite-Einträge sichtbar sind
+
+- **Haus-Symbol:** Hier den Vorschau-Stand prüfen, insbesondere Brain und Zonen.
+- **Gehirn-Symbol:** Das ist die bestehende Supervisor-App. Für Wege ohne vollständigen nativen Ersatz bleibt sie vorerst erhalten. Ein sichtbarer Wartungslink im Haus-Panel ist noch kein Ersatz für freien Styx-Chat, App-Profile oder App-Sicherungspunkte.
+- Die native Einstellung **Wartung → App-Verwaltung in Home Assistant öffnen** führt mit Admin-Rechten und vorhandenem Supervisor zur Home-Assistant-App-Verwaltung. Ob darüber alle verbleibenden App-Funktionen im Zielsystem ohne neue Anmeldung erreichbar sind, muss separat geprüft werden. Der Link allein erfüllt die Ein-Panel-Abnahme nicht.
+
 ### Kurzer Rundgang im Desktop-Browser
 
 Bleib für den ersten Test in derselben Zone und ändere keine Einstellungen.
