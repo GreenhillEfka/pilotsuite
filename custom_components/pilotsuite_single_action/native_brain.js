@@ -660,7 +660,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     crumb(true,'Gesamtübersicht',()=>{});
     indexTitle.textContent='Zonen nach Namen';
     index.open=true;list.dataset.scope='overview';
-    instructions.textContent=mapFailed?'Wähle eine Zone in der Namensliste.':'Symbolische Zonenregionen, kein Grundriss. Ziehen dreht die Karte. Eine Zone anklicken oder per Zoom öffnen.';
+    instructions.textContent=mapFailed?'Wähle eine Zone in der Namensliste.':'Symbolische Zonenregionen, kein Grundriss. Ziehen dreht die Karte. Für den Zoom mit Maus oder Trackpad zuerst eine freie Stelle der Karte anklicken. Zum Öffnen eine Zone auswählen.';
     regions.dataset.zoneHulls='symbolic';
     const focusName=elem('p','brain-zone-focus','Eine Zone fokussieren, um ihren Namen zu sehen.');
     focusName.setAttribute('aria-live','polite');stage.append(focusName);

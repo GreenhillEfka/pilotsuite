@@ -184,7 +184,9 @@ const server=http.createServer(async(req,res)=>{
         })),deltaY);
         assert.equal(await wheel(-12),true,'unfocused trackpad scroll remains native');
         assert.deepEqual(await volumeData(),returnedView);
-        await stage.focus();
+        await page.getByText('zuerst eine freie Stelle der Karte anklicken',{exact:false}).waitFor();
+        await stage.click({position:{x:6,y:6}});
+        assert.equal(await stage.evaluate(el=>document.activeElement===el),true);
         assert.equal(await wheel(-12),false);
         const zoom1=await volumeData();
         assert.notDeepEqual(zoom1,returnedView);
