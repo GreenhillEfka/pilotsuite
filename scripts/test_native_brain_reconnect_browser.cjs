@@ -21,6 +21,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    window.ops=[];
    host.hass={connection:current,user:{id:'fixture',is_admin:false},states:{},callWS:async req=>{
     window.ops.push(req);
+    if(req.type.endsWith('/brain_topology'))return {rules:[]};
     return req.anchor?{zone:'Arbeitszimmer',presence:'off',members:[],sensors:{items:[]}}:
       {zones:[{anchor,name:'Arbeitszimmer',state:'off'}]};
    }};
@@ -48,6 +49,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.ok(positions[0]<=positions[1],'live controls precede the map');
   assert.equal(await page.evaluate(()=>window.ops.every(req=>req.type.endsWith('/workspace'))),true,
                'overview does not automatically start observation');
+  await page.getByRole('button',{name:'In Arbeitszimmer zoomen',exact:true}).click();
+  await scene.waitFor();
+  await activity.getByText('Regelspuren lesen oder Live-Beobachtung bewusst starten.',{exact:true}).waitFor();
+  assert.equal(await activity.getByRole('button',{name:'Live beobachten',exact:true}).getAttribute('aria-pressed'),'false');
+  assert.equal(await page.evaluate(()=>window.ops.every(req=>req.type.endsWith('/workspace')||req.type.endsWith('/brain_topology'))),true,
+               'entering the zone does not automatically start recurring trace reads');
   console.log('Brain anchor-only handoff and reconnect restore the same zone with only scoped reads at 320px');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

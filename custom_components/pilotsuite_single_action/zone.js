@@ -3804,7 +3804,8 @@ class PilotSuiteAction extends HTMLElement {
         followZone=anchor=>{
           if(![...select.options].some(option=>option.value===anchor))return;
           if(select.value===anchor&&live.getAttribute('aria-pressed')==='true')return;
-          select.value=anchor;scan(true);
+          reset();select.value=anchor;
+          caption.textContent='Regelspuren lesen oder Live-Beobachtung bewusst starten.';
         };
         read.onclick=()=>scan(false);
         live.onclick=()=>live.getAttribute('aria-pressed')==='true'?reset():scan(true);

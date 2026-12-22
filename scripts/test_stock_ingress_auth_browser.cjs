@@ -1942,6 +1942,10 @@ function start(script,args,find){
   await filter.fill('fixture editable yaml');
   await viewRuleInBrain.click();
   await appFrame.getByText('Regelkonfiguration. Laufende Pfade erscheinen separat.',{exact:true}).waitFor();
+  const liveEvidence=appFrame.getByRole('button',{name:'Live beobachten',exact:true});
+  await liveEvidence.waitFor();
+  assert.equal(await liveEvidence.getAttribute('aria-pressed'),'false','rule navigation does not start repeated evidence reads');
+  await liveEvidence.click();
   await appFrame.locator('button[aria-pressed="true"]').filter({hasText:'Live beobachten'}).waitFor();
   await appFrame.locator('.brain-active-path-message').getByText('Derzeit kein laufender Pfad belegt.',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Regelkarte: Fixture Editable YAML',exact:true}).waitFor();
