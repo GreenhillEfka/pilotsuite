@@ -113,8 +113,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
       const size=el('input');size.type='range';size.min='2';size.max=String(view.actions.length);size.value='2';
       const count=el('span',size.value),label=el('label','Anzahl der letzten Aktionen: ');
       const projected=el('div');let attempt=0,spent=false;
+      count.setAttribute('aria-hidden','true');
+      const describeSize=()=>size.setAttribute('aria-valuetext','Letzte '+size.value+' Aktionen');
+      describeSize();
       label.append(size,' ',count);
-      size.oninput=()=>{attempt++;count.textContent=size.value;projected.replaceChildren();};
+      size.oninput=()=>{attempt++;count.textContent=size.value;describeSize();projected.replaceChildren();};
       const check=makeButton('Sammel-Undo prüfen',async()=>{
         if(spent)return;
         const run=++attempt, ids=view.actions.slice(0,Number(size.value)).map(row=>row.id);
@@ -139,9 +142,13 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
           }
           const apply=makeButton('Letzte '+ids.length+' Aktionen rückgängig machen',async()=>{
             if(spent||closed||view!==snapshot||run!==attempt)return;
+            const hadFocus=apply.getRootNode()?.activeElement===apply;
             spent=true;apply.disabled=size.disabled=check.disabled=true;
-            projected.replaceChildren(el('p','Bestätigt. Gerätezustände werden geprüft …'));
-            const unknown=()=>el('p','Ergebnis nicht bestätigt. Bitte erst den Zonenverlauf neu öffnen und Zustände prüfen.');
+            const progress=el('p','Bestätigt. Gerätezustände werden geprüft …');
+            progress.tabIndex=-1;progress.setAttribute('role','status');
+            projected.replaceChildren(progress);
+            if(hadFocus)progress.focus();
+            const unknown='Ergebnis nicht bestätigt. Bitte erst den Zonenverlauf neu öffnen und Zustände prüfen.';
             try{
               const outcome=await onRangeConfirm({zone:view.zone,receipt:answer.receipt,
                 fingerprint:answer.fingerprint,confirmed:true});
@@ -149,7 +156,7 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
               const states={restored:'Zurückgesetzt und geprüft',changed:'Nicht ausgeführt: Zustand oder Freigabe geändert',
                 unconfirmed:'Wirkung nicht bestätigt',not_attempted:'Nicht versucht'};
               if(outcome?.status==='refused'&&outcome.atomic===false){
-                projected.replaceChildren(el('p','Nicht freigegeben. Bitte erst den Zonenverlauf neu öffnen.'));
+                progress.textContent='Nicht freigegeben. Bitte erst den Zonenverlauf neu öffnen.';
                 return;
               }
               if(!['restored','stopped'].includes(outcome?.status)||outcome.atomic!==false||
@@ -161,10 +168,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
                 const item=el('li');item.append(stamp(answer.actions[i].at),' · ',row.entity,' · ',states[row.status]);
                 results.append(item);
               }
-              projected.replaceChildren(el('p',outcome.status==='restored'?
-                'Ausgewählte Aktionen wurden zurückgesetzt.':'Rückgängig gestoppt. Zustände zuerst prüfen.'),results);
+              progress.textContent=outcome.status==='restored'?
+                'Ausgewählte Aktionen wurden zurückgesetzt.':'Rückgängig gestoppt. Zustände zuerst prüfen.';
+              projected.append(results);
             }catch{
-              if(!closed&&view===snapshot&&run===attempt)projected.replaceChildren(unknown());
+              if(!closed&&view===snapshot&&run===attempt)progress.textContent=unknown;
             }
           });
           const cancel=makeButton('Abbrechen',()=>{
@@ -184,8 +192,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     chooser.max=String(view.actions.length);chooser.value=String(review?.length??2);
     chooser.disabled=!available;
     const label=el('label','Anzahl der letzten Aktionen: ');
-    const count=el('span',chooser.value);label.append(chooser,' ',count);
-    chooser.oninput=()=>{count.textContent=chooser.value;review=null;confirmation.replaceChildren();};
+    const count=el('span',chooser.value);count.setAttribute('aria-hidden','true');
+    const describeSize=()=>chooser.setAttribute('aria-valuetext','Letzte '+chooser.value+' Aktionen');
+    describeSize();
+    label.append(chooser,' ',count);
+    chooser.oninput=()=>{count.textContent=chooser.value;describeSize();review=null;confirmation.replaceChildren();};
     const confirmation=el('div');confirmation.className='ps-zone-undo-confirmation';
     const preview=makeButton('Sammel-Undo prüfen',()=>{
       review=view.actions.slice(0,Number(chooser.value));showConfirmation();});
