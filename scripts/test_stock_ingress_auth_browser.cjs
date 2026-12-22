@@ -2094,9 +2094,10 @@ function start(script,args,find){
   await assertListFallback();
   await appFrame.getByRole('button',{name:'Zurück zum Automationseditor',exact:true}).click();
   console.log('PASS 3D rendering and setup failures preserve list navigation, live presence and sensor access');
-  // The account can authenticate even if the companion's UI script cannot load.
+  // The authenticated Ingress App owns this UI module, not the Companion.
+  // Intercept the App's exact module URL before the broader Ingress fixture route.
   let blockedUI=0;
-  await context.route(origin+'/pilotsuite-single-action/zone-v27.js',route=>{
+  await context.route(origin+ingress+'assets/app-panel/zone-v27.js',route=>{
    blockedUI++;
    return route.fulfill({status:503,contentType:'text/javascript',body:''});
   });
