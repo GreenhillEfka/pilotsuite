@@ -896,9 +896,12 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       const deviceSummary=elem('summary','', 'Geräte in dieser Zone · '+scopedDevices.length);
       deviceSummary.tabIndex=0;
       devices.append(deviceSummary);
-      if(!embedded)button(controls,'Geräte im Brain auswählen',()=>{
-        devices.open=true;deviceSummary.focus({preventScroll:true});deviceSummary.scrollIntoView({block:'nearest'});
-      });
+      if(!embedded){
+        controls.append(elem('p','brain-device-control-hint','Zum Steuern wähle ein Gerät und öffne seine Gerätekarte.'));
+        button(controls,'Geräte im Brain auswählen',()=>{
+          devices.open=true;deviceSummary.focus({preventScroll:true});deviceSummary.scrollIntoView({block:'nearest'});
+        });
+      }
       for(const row of scopedDevices){
         const device=elem('details','brain-scoped-device');
         const summary=elem('summary','',row.name);

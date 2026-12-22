@@ -200,6 +200,7 @@ const server=http.createServer(async(req,res)=>{
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
       }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
       assert.equal(await volumes.count(),0);
+      await page.getByText('Zum Steuern wähle', {exact:false}).waitFor();
       const tags=page.getByRole('checkbox',{name:'Tags anzeigen'});
       const tagChips=page.locator('.brain-tag-chip:not([hidden])');
       assert.equal(await tags.isChecked(),false);
