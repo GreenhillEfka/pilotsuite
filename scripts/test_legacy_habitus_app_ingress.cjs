@@ -27,6 +27,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const sensorPinned=process.env.PILOTSUITE_TEST_BRAIN_PINNED_CLOSE==='1';
   const sensorOriginal=sensorPinned||process.env.PILOTSUITE_TEST_MODERN_BRAIN_SENSOR_ORIGINAL==='1';
   const mediaOriginal=process.env.PILOTSUITE_TEST_MODERN_BRAIN_MEDIA_ORIGINAL==='1';
+  const multiDevice=mediaOriginal&&process.env.PILOTSUITE_TEST_MODERN_BRAIN_MULTI_DEVICE==='1';
   const climateOriginal=process.env.PILOTSUITE_TEST_MODERN_BRAIN_CLIMATE_ORIGINAL==='1';
   const vacuumOriginal=process.env.PILOTSUITE_TEST_MODERN_BRAIN_VACUUM_ORIGINAL==='1';
   const cameraOriginal=process.env.PILOTSUITE_TEST_MODERN_BRAIN_CAMERA_ORIGINAL==='1';
@@ -36,6 +37,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const brainControl=brainDevices||process.env.PILOTSUITE_TEST_LEGACY_BRAIN_CONTROL==='1';
   const ruleConfig=process.env.PILOTSUITE_TEST_RULE_CONFIG_SHORTCUT==='1';
   const pathCue=process.env.PILOTSUITE_TEST_BRAIN_ACTIVE_PATH_CUE==='1';
+  const pathTransport=process.env.PILOTSUITE_EXPECT_BRAIN_PATH_TRANSPORT==='1';
   const brainForward=process.env.PILOTSUITE_TEST_BRAIN_FORWARD_ZONE==='1';
   const timerId='timer.fixture_path',expires=new Date(Date.now()+90000).toISOString(),
     reports=new Date().toISOString();
@@ -182,7 +184,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&swaggerMode&&swaggerMode!=='legacy')
      send({core_version:'fixture',integration_version:'fixture',native_entry:true,
       swagger:swaggerMode!=='no-panel',light_http:swaggerMode!=='no-http'});
-    else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&(modernCap||modernBrainOriginal||ruleEditor==='modern'))
+    else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&(modernCap||modernBrainOriginal||ruleEditor==='modern'||pathTransport))
      send({core_version:'2026.12.2',integration_version:'fixture-modern',native_entry:true});
     else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&
      (editorMode?.startsWith('native')||sceneMode?.startsWith('modern')))
@@ -211,7 +213,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      members:fixtureMembers.filter(entity=>!originalRevoked||entity!==light)
       .map(entity=>({entity,name:stored[entity].attributes.friendly_name})),
      ...(mediaOriginal&&row.include_device_scope===true?{device_scope:{players:originalRevoked?[]:[originalEntity],
-      devices:[{id:'fixture-speaker',name:'Testlautsprecher',entities:[originalEntity]}]}}:{}),
+      devices:[{id:'fixture-speaker',name:'Testlautsprecher',entities:multiDevice?[originalEntity,light]:[originalEntity]}]}}:{}),
      ...(climateOriginal&&row.include_device_scope===true?{device_scope:{devices:[{id:'fixture-thermostat',name:'Testthermostat',entities:[originalEntity]}]}}:{}),
      ...(vacuumOriginal&&row.include_device_scope===true?{device_scope:{devices:[{id:'fixture-cleaner',name:'Teststaubsauger',entities:[originalEntity]}]}}:{}),
      ...(cameraOriginal&&row.include_device_scope===true?{device_scope:{cameras:originalRevoked?[]:[originalEntity],
@@ -481,6 +483,41 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    console.log(width+': actual App modern original editor route; stale, wrong scope and denial fail closed; no writes');
    return;
   }
+  if(process.env.PILOTSUITE_TEST_MAINTENANCE_RETURN==='1'){
+   const menu=page.locator('.ps-menu-toggle'),settings=page.locator('.ps-sidebar-settings');
+   const zone=panel.getByRole('button',{name:/Laborbüro/}).first();
+   await zone.click();
+   const zoneHeading=panel.getByRole('heading',{name:'Laborbüro',exact:true}).first();
+   await zoneHeading.waitFor();
+   const before=await page.evaluate(()=>location.hash);
+   if(!await settings.isVisible()&&await menu.isVisible())await menu.click();
+   await settings.locator('summary').press('Enter');
+   const launch=settings.getByRole('link',{name:'Diagnose',exact:true});
+   await launch.press('Enter');
+   const utility=page.getByRole('dialog',{name:'Diagnose',exact:true});
+   const frame=utility.frameLocator('iframe');
+   const contents=frame.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true});
+   await contents.waitFor();
+   assert.equal(await frame.getByRole('complementary',{name:'PilotSuite Wartung'}).count(),0);
+   assert.equal(await frame.getByRole('link',{name:/Bestand.*Ordnung|Zurück zum System|Cockpit/}).count(),0);
+   for(const [name,id] of [['Überblick','overview'],['Updates','updates'],['Sicherungen','backups'],['Helfer','helpers'],['Recovery','recovery']])
+    assert.equal(await contents.getByRole('link',{name,exact:true}).getAttribute('href'),'#maintenance-'+id);
+   await contents.getByRole('link',{name:'Sicherungen',exact:true}).press('Enter');
+   assert.match(await frame.locator('body').evaluate(el=>el.ownerDocument.location.hash),/#maintenance-backups$/);
+   const contextLink=frame.getByRole('link',{name:'Globale Funktionsauswahl (neuer Tab)',exact:true});
+   assert.equal(await contextLink.getAttribute('target'),'_blank');
+   assert.equal(await contextLink.getAttribute('href'),'./#ps-config');
+   assert.ok(await contents.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await utility.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).press('Enter');
+   await utility.waitFor({state:'hidden'});await zoneHeading.waitFor();
+   assert.equal(await page.evaluate(()=>location.hash),before);
+   const returnFocus=width<800?menu:launch;
+   assert.ok(await returnFocus.evaluate(el=>el.getRootNode().activeElement===el));
+   assert.equal(calls.filter(row=>row.type==='auth').length,1);
+   assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
+   console.log(width+': actual App diagnosis has only one return, local section navigation, and exact prior zone/focus');
+   return;
+  }
   if(connectionMode){
    const menu=page.locator('.ps-menu-toggle'),settings=page.locator('details.ps-sidebar-settings');
    const expected={
@@ -494,14 +531,38 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    else await panel.getByRole('button',{name:/Laborbüro/}).first().waitFor();
    const probesBefore=calls.filter(row=>row.type.startsWith('pilotsuite_single_action/')).length;
    if(!await settings.isVisible()&&await menu.isVisible())await menu.click();
-   if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
-   await settings.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
+   assert.equal(await settings.count(),1);
+   assert.equal(await settings.evaluate(el=>el.parentElement.matches('nav.ps-nav')),true);
+   assert.equal(await page.getByText('Einrichtung und System',{exact:true}).count(),0);
+   const help=page.getByRole('navigation',{name:'Wiki und API',exact:true});
+   assert.equal(await help.getByRole('link',{name:'Dokumentation',exact:true}).getAttribute('href'),'dokumentation');
+   assert.equal(await help.getByRole('link',{name:'Swagger',exact:true}).getAttribute('href'),'swagger');
+   if(!await settings.evaluate(el=>el.open))await settings.locator('summary').press('Enter');
+   assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
+   await settings.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).press('Enter');
    const status=page.locator('#ps-connection-settings');
    await status.getByText('Home Assistant verbunden',{exact:true}).waitFor();
    await status.getByText(expected,{exact:false}).waitFor();
    assert.equal(await status.getByRole('button',{name:/verbinden|installieren/i}).count(),0);
    assert.equal(calls.filter(row=>row.type.startsWith('pilotsuite_single_action/')).length,probesBefore);
    assert.equal(calls.filter(row=>row.type==='auth').length,1);
+   if(process.env.PILOTSUITE_TEST_SETTINGS_SECTIONS==='1'){
+    const hub=page.getByRole('region',{name:'Einstellungen in PilotSuite'});
+    assert.equal(await hub.getByRole('link',{name:'Diagnose',exact:true}).count(),0);
+    for(const [name,target] of [['PilotSuite & Updates','updates'],['Sicherungen','backups']]){
+     const entry=hub.getByRole('link',{name,exact:true});
+     await entry.press('Enter');
+     const modal=page.getByRole('dialog',{name:'Diagnose',exact:true}),child=modal.frameLocator('iframe');
+     await child.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true}).waitFor();
+     assert.equal(await child.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-'+target);
+     assert.equal(await page.evaluate(()=>location.hash),'#ps-config');
+     await modal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).press('Enter');
+     await modal.waitFor({state:'hidden'});await hub.waitFor();
+     assert.ok(await entry.evaluate(el=>el.ownerDocument.activeElement===el));
+    }
+    assert.equal(calls.filter(row=>row.type.startsWith('pilotsuite_single_action/')).length,probesBefore);
+    assert.equal(calls.filter(row=>row.type==='auth').length,1);
+   }
    console.log(width+': App settings capability status '+connectionMode+' reuses established state');
    return;
   }
@@ -593,6 +654,33 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const menu=page.locator('.ps-menu-toggle'),brain=page.locator('a[href="#ps-native-brain"]');
    if(!await brain.isVisible()&&await menu.isVisible())await menu.click();
    await brain.click();
+   if(process.env.PILOTSUITE_TEST_ZONE_SIDEBAR_SELECTION==='1'){
+    const group=page.locator('.ps-sidebar-zones');
+    const showMenu=async()=>{if(!await group.isVisible()&&await menu.isVisible())await menu.click();};
+    await showMenu();await group.getByText('Habitus-Zonen',{exact:true}).press('Enter');
+    const list=group.getByRole('list',{name:'Direkt zur Habitus-Zone',exact:true});
+    const overview=group.getByRole('link',{name:'Zonenübersicht',exact:true});
+    assert.equal(await list.getByRole('link').count(),0);
+    const office=list.getByRole('button',{name:'Laborbüro',exact:true});
+    await office.press('Enter');
+    await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
+    await showMenu();
+    assert.equal(await list.getByRole('button').count(),13);
+    assert.deepEqual(await group.locator('[aria-current]').allTextContents(),['Laborbüro']);
+    assert.equal(await office.getAttribute('aria-current'),'location');
+    await overview.press('Enter');
+    await panel.getByRole('button',{name:/Laborbüro/}).first().waitFor();
+    await showMenu();
+    assert.deepEqual(await group.locator('[aria-current]').allTextContents(),['Zonenübersicht']);
+    assert.equal(await overview.getAttribute('aria-current'),'page');
+    await page.goBack();
+    await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
+    assert.deepEqual(await group.locator('[aria-current]').allTextContents(),['Laborbüro']);
+    assert.equal(await calls.filter(row=>row.type==='auth').length,1);
+    assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
+    console.log(width+': actual App sidebar highlights only the exact current zone or the separate overview');
+    return;
+   }
    const toggle=panel.getByText('Wegkarte · Beobachtete Sensorfolgen',{exact:true});
    await toggle.waitFor();
    assert.equal(await panel.locator('.brain-overview-zone').count(),13);
@@ -611,6 +699,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await second.selectOption(kitchen);assert.equal(history().length,0);
    await compare.click();
    await directions.waitFor();
+   const historical=panel.locator('.stock-motion-history-map');
+   await historical.getByText('Historischer Vergleich · keine Live-Pfade',{exact:true}).waitFor();
+   assert.deepEqual(await historical.locator('.stock-motion-map-names strong').allTextContents(),['Laborbüro','Laborküche']);
+   assert.deepEqual(await historical.locator('[data-motion-direction] b').allTextContents(),['1','1']);
+   assert.deepEqual(await historical.locator('[data-motion-direction] svg path:nth-child(2)').evaluateAll(rows=>rows.map(el=>el.getAttribute('d'))),
+    ['M 89 2 L 96 7 L 89 12','M 11 2 L 4 7 L 11 12']);
+   assert.ok(await historical.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().width<=el.ownerDocument.defaultView.innerWidth));
+
    assert(await directions.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&[...el.children].every(row=>row.scrollWidth<=row.clientWidth+1)));
    assert.equal(await directions.getByRole('img',{name:'gefolgt von'}).count(),2);
    await panel.getByText(/keine Live-Aktivität, Wege von Personen oder Regelverbindungen/).waitFor();
@@ -630,6 +726,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.ok(releaseMotion);registry[motionB].id='changed-motion-id';releaseMotion();
    await panel.getByText(/Kein auswertbarer Vergleich/).waitFor();
    assert.equal(await directions.isVisible(),false);
+   assert.equal(await historical.isVisible(),false);
    assert.equal(history().length,2);
    assert.deepEqual([...subscriptions.keys()],['state_changed']);
    assert(!calls.some(row=>row.type==='call_service'||row.type.endsWith('/confirm')||row.type.endsWith('/brain_motion_routes')));
@@ -943,6 +1040,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const variants=cap.getByRole('table').locator('tbody th');
    assert.deepEqual(await variants.allTextContents(),['9 Min. (−2)','10 Min. (−1)','11 Min. (aktuell)','12 Min. (+1)','13 Min. (+2)']);
    await cap.getByText('Keine Empfehlung aus dieser Recorder-Vorschau.',{exact:true}).waitFor();
+   const explanation=cap.getByText(/Ein höherer Index ist im Modell günstiger.*Stromverbrauch und Lichtschaltungen wurden damit nicht gemessen/);
+   await explanation.waitFor();
+   assert.ok(await explanation.evaluate(el=>Boolean(el.compareDocumentPosition(el.parentElement.querySelector('table'))&
+    Node.DOCUMENT_POSITION_FOLLOWING)));
+   assert.ok(await cap.getByRole('table').evaluate(el=>el.getBoundingClientRect().width<=el.parentElement.clientWidth+1));
+
    if(capRange){
     const read=cap.getByRole('button',{name:'Vorschau neu berechnen',exact:true});
     const rangeChanged=cap.getByText('Der zulässige Bereich hat sich geändert. Vorschau bei Bedarf neu berechnen.',{exact:true});
@@ -1014,6 +1117,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    return;
   }
   if(afterrun){
+   assert.equal(await panel.locator('[data-ps-nearby-cap]').count(),0,'legacy cannot pretend to offer the modeled cap index');
    const menu=page.locator('.ps-menu-toggle');
    const editor=page.locator('a[href="#ps-native-rules"]');
    if(!await editor.isVisible()&&await menu.isVisible())await menu.click();
@@ -1117,11 +1221,33 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    }
    const deviceName=cameraOriginal?'Testkamera':vacuumOriginal?'Teststaubsauger':climateOriginal?'Testthermostat':mediaOriginal?'Testlautsprecher':null;
    const original=cameraOriginal?panel.locator('.brain-camera-original').getByRole('button',{name:'Kamera in Home Assistant öffnen: Testkamera',exact:true}):
-    deviceName?panel.locator('.brain-scoped-device').getByRole('button',{name:deviceName,exact:true}):
+    multiDevice?panel.locator('.native-brain-list').getByRole('button',{name:/Testlautsprecher: in Home Assistant öffnen$/}):
+    deviceName?panel.locator('.brain-map-actions').getByRole('button',{name:deviceName+': in Home Assistant öffnen',exact:true}):
     panel.locator('.native-brain-list').getByRole('button',{name:sensorOriginal?/Testtemperatur: in Home Assistant öffnen/:/Testlicht: in Home Assistant öffnen/});
    if(deviceName){
     await panel.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
     await panel.locator('.brain-scoped-device summary').filter({hasText:deviceName}).click();
+    if(!cameraOriginal){
+     const card=panel.locator('.brain-scoped-device').filter({hasText:deviceName});
+     await card.getByRole('button',{name:'Gerät im Brain öffnen',exact:true}).click();
+     if(multiDevice){
+      const list=panel.locator('.brain-index'),summary=list.locator('summary');
+      const shortcut=panel.getByRole('button',{name:'2 Originalentitäten anzeigen',exact:true});
+      await shortcut.waitFor();
+      assert.equal(await panel.locator('.brain-device-original').count(),0);
+      assert.ok((await shortcut.boundingBox()).height>=44);
+      const before=calls.length;
+      await shortcut.press('Enter');
+      assert.ok(await summary.evaluate(el=>el.getRootNode().activeElement===el));
+      await list.getByRole('button',{name:/Testlicht: in Home Assistant öffnen$/}).waitFor();
+      assert.equal(calls.length,before,'opening the existing list needs no additional read');
+      assert.deepEqual(brainOriginalVisits,[]);
+     }else{
+      await original.waitFor();
+      assert.equal(await panel.locator('.native-brain-list').getByRole('button',{name:new RegExp(deviceName+': in Home Assistant öffnen')}).count(),0);
+      assert.ok((await original.boundingBox()).height>=44);
+     }
+    }
    }else if(!await original.isVisible())await panel.locator('.brain-index summary').click();
    if(cameraOriginal){
     const card=panel.locator('.brain-scoped-device').filter({hasText:deviceName});
@@ -1146,7 +1272,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await panel.getByText('Dieses Original ist in der aktuellen Zone nicht bestätigt.',{exact:true}).waitFor();
    assert.equal(brainOriginalVisits.length,1);
    assert.deepEqual(calls.filter(row=>realCommands.has(row.type)||row.type==='pilotsuite_single_action/zone_media_command'),[]);
-   await panel.getByText(cameraOriginal?'Gerätekarte: Testkamera':'Zonenkarte: Laborbüro',{exact:true}).waitFor();
+   await panel.getByText(deviceName?'Gerätekarte: '+deviceName:'Zonenkarte: Laborbüro',{exact:true}).waitFor();
    console.log(width+': actual modern App opens exact same-origin Brain original, retains zone/focus, denies revoked scope, no commands');
    if(cameraOriginal){
     assert(!calls.some(row=>/camera_access|camera_proxy|stream/.test(row.type)));
@@ -1276,6 +1402,49 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     console.log(width+': actual App Brain Browser Back/Forward restores exact zone without trace or command');
     return;
    }
+   if(pathCue&&pathTransport){
+    const live=panel.getByRole('button',{name:'Live beobachten',exact:true});
+    const scans=()=>calls.filter(row=>row.type==='pilotsuite_single_action/brain_runs');
+    let awaitSocket=0;
+    while(!active&&awaitSocket++<50)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(active);
+    await page.clock.install();
+    const report=async(entity,new_state)=>{
+      const old_state=stored[entity];stored[entity]=new_state;
+      active.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:entity,old_state,new_state}}}));
+      await panel.evaluate((el,[id,context])=>new Promise((resolve,reject)=>{
+        const until=Date.now()+2500;
+        const check=()=>el.ha.states[id]?.context?.id===context?resolve():
+          Date.now()>until?reject(Error('mock sample not received')):setTimeout(check,10);
+        check();
+      }),[entity,new_state.context.id]);
+    };
+    assert.equal(scans().length,0);
+    await live.click();
+    await panel.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.',{exact:true}).waitFor();
+    assert.equal(scans().length,1);
+    await report(anchor,{...stored[anchor],state:'on',context:{id:'raw-presence'}});
+    await page.clock.runFor(4500);assert.equal(scans().length,1);
+    await report(timerId,{...stored[timerId],context:{id:'next-timer'}});
+    await page.clock.runFor(1500);
+    for(let i=0;scans().length<2&&i<50;i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(scans().length,2);
+    assert.deepEqual(scans().map(row=>row.anchor),[anchor,anchor]);
+    await report(timerId,{...stored[timerId]});
+    await page.clock.runFor(4500);assert.equal(scans().length,2);
+    const menu=page.locator('.ps-menu-toggle'),wiki=page.getByRole('navigation',{name:'Wiki und API',exact:true}).getByRole('link',{name:'Dokumentation',exact:true});
+    if(!await wiki.isVisible()&&await menu.isVisible())await menu.click();
+    await wiki.click();await page.getByRole('dialog',{name:'Dokumentation',exact:true}).waitFor();
+    await report(timerId,{...stored[timerId],context:{id:'hidden-timer'}});
+    await page.clock.runFor(4500);assert.equal(scans().length,2);
+    assert.equal(calls.filter(row=>row.type==='auth').length,1);
+    assert.deepEqual([...subscriptions.keys()],['state_changed']);
+    assert(!calls.some(row=>realCommands.has(row.type)));
+    await active.close();
+    await page.clock.runFor(4500);assert.equal(scans().length,2);
+    console.log(width+': actual App modern timer-only trace wake: baseline once, no raw sensor/duplicate/utility/disconnect reads, exactly one scoped timer refresh');
+    return;
+   }
    if(pathCue){
     const map=panel.locator('.brain-figure'),cue=panel.locator('.brain-active-path-cue');
     await cue.waitFor({state:'hidden'});
@@ -1368,8 +1537,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert(calls.slice(calls.findIndex(row=>row.type==='pilotsuite_single_action/confirm')+1)
     .some(row=>row.type==='pilotsuite_single_action/inspect'&&row.anchor===anchor&&row.entity===light));
    if(brainDevices){
-    const original=panel.locator('.native-brain-list').getByRole('button',{name:/Testlicht: in Home Assistant öffnen/});
-    if(!await original.isVisible())await panel.locator('.brain-index summary').click();
+    const original=panel.locator('.brain-map-actions').getByRole('button',{name:'Testlicht: in Home Assistant öffnen',exact:true});
     const originalRequest=page.waitForEvent('popup');await original.click();
     const popup=await originalRequest;
     await popup.getByRole('heading',{name:'Isoliertes Originalgerät',exact:true}).waitFor({timeout:8000});
@@ -1423,8 +1591,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     assert.deepEqual(calls.slice(beforeSocket).filter(row=>realCommands.has(row.type)).map(row=>row.type),
      ['pilotsuite_single_action/preview','pilotsuite_single_action/confirm']);
     assert(calls.slice(beforeSocket).some(row=>row.type==='pilotsuite_single_action/inspect'&&row.entity===socketId));
-    const socketOriginal=panel.locator('.native-brain-list').getByRole('button',{name:/Teststeckdose: in Home Assistant öffnen/});
-    if(!await socketOriginal.isVisible())await panel.locator('.brain-index summary').click();
+    const socketOriginal=panel.locator('.brain-map-actions').getByRole('button',{name:'Teststeckdose: in Home Assistant öffnen',exact:true});
     const socketRequest=page.waitForEvent('popup');await socketOriginal.click();
     const socketTab=await socketRequest;
     await socketTab.getByRole('heading',{name:'Isoliertes Originalgerät',exact:true}).waitFor({timeout:8000});
@@ -1710,7 +1877,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   assert.deepEqual([...subscriptions.keys()],['state_changed']);
   const start=panel.getByRole('button',{name:'Beobachtung starten',exact:true});
   await start.click();
-  await panel.getByText(/Beobachtung läuft/).waitFor();
+  await panel.getByText('Beobachtung läuft · gewählte Dauer ab Start: 5 Minuten.',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Beobachtung abbrechen',exact:true}).waitFor();
   assert.deepEqual([...subscriptions.keys()].sort(),['area_registry_updated','device_registry_updated','entity_registry_updated','label_registry_updated','state_changed']);
   const inject=async(id,value)=>{
    const old_state=stored[id],new_state=state(id,value,old_state.attributes);
@@ -1727,7 +1895,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   await panel.getByText(/Beobachtung abgeschlossen.*Anwesenheitsbeginn: 1.*Gemeldete Licht-Einschaltungen insgesamt: 1.*Vollständige 120-Sekunden-Fenster: 1.*Davon mit beobachteter Einschaltung: 1.*Davon ohne beobachtete Einschaltung \(Gegenbeispiele\): 0.*Nicht vollständig beobachtete Fenster \(unklar\): 0/).waitFor();
   assert.deepEqual([...subscriptions.keys()],['state_changed']);
   await start.click();
-  await panel.getByText(/Beobachtung läuft/).waitFor();
+  await panel.getByText('Beobachtung läuft · gewählte Dauer ab Start: 5 Minuten.',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Beobachtung abbrechen',exact:true}).waitFor();
   const invalidation=subscriptions.get('entity_registry_updated');
   assert.equal(typeof invalidation,'number');
   // Use an opaque notice: any membership metadata change discards this run.

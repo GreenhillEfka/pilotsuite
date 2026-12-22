@@ -201,6 +201,7 @@ export function drawNearbyCaps(host,report){
   out.append(el('h3','Maximalen Nachlauf vergleichen'),
     el('p',`Basis: ${report.baseline} Min. · Obergrenze: ${report.maximum} Min. · gleiche ${report.cases} Fälle je Variante.`));
   if(indicative)out.append(el('p','Modell aus Recorder-Daten. Keine lückenlose Beobachtung und kein Übernahmevorschlag.'));
+  out.append(el('p','Ein höherer Index ist im Modell günstiger: Erkannte Rückkehr zählt stärker als Nachlauf ohne Anwesenheit. Die Minuten sind berechnet; Stromverbrauch und Lichtschaltungen wurden damit nicht gemessen.'));
   const table=el('table'),caption=el('caption','Modellvergleich des Präsenz-Nachlaufs');
   const first=el('tr');
   for(const column of ['Obergrenze','Index (0–100)','Rückkehr abgedeckt','Nachlauf ohne Präsenz im Vergleich']){
@@ -222,8 +223,7 @@ export function drawNearbyCaps(host,report){
   const selected=report.variants.find(row=>row.minutes===report.suggested_minutes&&row.minutes!==report.maximum);
   out.append(table,el('p',selected?`Prüfvorschlag: ${selected.minutes} Min. · nichts automatisch übernommen.`:
     (indicative?'Keine Empfehlung aus dieser Recorder-Vorschau.':
-      'Kein ausreichend besserer Wert. Aktuelle Obergrenze beibehalten.')),
-    el('p','Der Index gewichtet beobachtete Rückkehr stärker als Nachlauf ohne Anwesenheit. Er misst weder Stromverbrauch noch Lichtschaltungen.'));
+      'Kein ausreichend besserer Wert. Aktuelle Obergrenze beibehalten.')));
   const example=report.example;
   const m=seconds=>number.format(seconds/60);
   if(example&&validInt(example.occupied_seconds,0,14*86400)&&validInt(example.recorded_timer_seconds,60,report.maximum*60)&&

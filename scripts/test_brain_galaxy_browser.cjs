@@ -411,7 +411,11 @@ async function main() {
         const settings = page.getByRole('region',{name:'Einstellungen in PilotSuite'});
         assert.equal(await settings.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat#styx-settings');
         assert.equal(await settings.getByRole('link',{name:'Sicherungen',exact:true}).getAttribute('href'),'maintenance#maintenance-backups');
-        assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
+        const diagnosis=settings.getByRole('link',{name:'Diagnose',exact:true});
+        if(mode==='Ingress'){
+          assert.equal(await diagnosis.count(),0);
+          assert.equal(await settingsBranch.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
+        }else assert.equal(await diagnosis.getAttribute('href'),'maintenance');
         if(screen === 'mobile') assert.equal(await sidebar.isVisible(),false);
         await page.goBack();
         await heading('Habituszonen').waitFor();

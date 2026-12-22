@@ -60,11 +60,15 @@
   const current=stockView;stockView=null;current?.dispose?.();
   current?.section.remove();
  }
- let zoneNav,zoneNavList,zoneNavStatus,zoneNavPending,zoneNavFacade;
+ let zoneNav,zoneNavOverview,zoneNavList,zoneNavStatus,zoneNavPending,zoneNavFacade;
  let zoneNavRows=new Map();
  function markNativeZoneSidebar(){
   if(!zoneNavList)return;
   const anchor=view==='native-zones'?nativePanel?.workspaceLocation?.()?.anchor:null;
+  if(view==='native-zones'&&zoneNavOverview){
+   if(anchor)zoneNavOverview.removeAttribute('aria-current');
+   else zoneNavOverview.setAttribute('aria-current','page');
+  }
   for(const item of zoneNavList.querySelectorAll('button')){
    if(item.dataset.zoneAnchor===anchor)item.setAttribute('aria-current','location');
    else item.removeAttribute('aria-current');
@@ -658,6 +662,10 @@
  const link=(text,href)=>{const a=E('a',text);a.href=href;return a;};
  const appUtilityRoutes=Object.freeze({maintenance:'Diagnose',dokumentation:'Dokumentation',swagger:'Swagger',chat:'Styx'});
  const localStyxHash='#ps-native-styx';
+ const settingsMaintenanceLinks=new Map([
+  ['maintenance#maintenance-updates','#maintenance-updates'],
+  ['maintenance#maintenance-backups','#maintenance-backups'],
+ ]);
  function closeChatLocalStyx({focus=true}={}){
   const current=appUtility,local=current?.localStyx;
   if(!local)return false;
@@ -732,14 +740,17 @@
   if(history.state?.psAppUtility===appUtility.route)history.back();
   else closeAppUtility();
  }
- function openAppUtility(route,opener,{push=true}={}){
+ function openAppUtility(route,opener,{push=true,section=''}={}){
   if(!ingressNative||!Object.hasOwn(appUtilityRoutes,route)||appUtility)return false;
   const target=new URL(route,nativeBase);
   if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
+  const maintenanceSection=route==='maintenance'&&[...settingsMaintenanceLinks.values()].includes(section)?section:'';
+  if(maintenanceSection)target.hash=maintenanceSection;
   nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
   const dialog=E('dialog','','ps-app-utility'),header=E('header','','ps-app-utility-bar');
   const label=E('strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
   const frame=E('iframe','','ps-app-utility-frame');
+  if(route==='maintenance')frame.dataset.psMaintenancePanel='true';
   dialog.setAttribute('aria-label',appUtilityRoutes[route]);frame.title=appUtilityRoutes[route];
   header.append(label,back);dialog.append(header);
   let swagger=null;
@@ -755,7 +766,7 @@
   dialog.append(frame);
   appUtility={route,dialog,opener,frame,label,back,localStyx:null,localStyxOpener:null,swagger};
   updateSwaggerHandoff();
-  if(push)history.pushState({...history.state,psAppUtility:route},'',location.href);
+  if(push)history.pushState({...history.state,psAppUtility:route,...(maintenanceSection?{psAppUtilitySection:maintenanceSection}:{})},'',location.href);
   dialog.addEventListener('cancel',event=>{event.preventDefault();returnFromAppUtility();});
   frame.addEventListener('load',()=>{
    if(appUtility?.dialog!==dialog)return;
@@ -806,7 +817,6 @@
  }
  sidebar.append(nav);
  let styxNav=null;
- const sections=E('div','','ps-sidebar-sections');sections.append(E('small','Einrichtung und System'));
  if(canonical){
   document.body.classList.add('ps-sidebar-navigation');
   topbar.prepend(toggle);sidebar.prepend(close);
@@ -816,7 +826,8 @@
    zoneNav=E('details','','ps-sidebar-branch ps-sidebar-zones');
    zoneNavList=E('ul');zoneNavList.setAttribute('aria-label','Direkt zur Habitus-Zone');
    zoneNavStatus=E('p','Mit Home Assistant verbinden, um die Zonen zu lesen.');zoneNavStatus.setAttribute('role','status');
-   zoneNav.append(E('summary','Habitus-Zonen'),A('Zonenübersicht','native-zones'),zoneNavStatus,zoneNavList);
+   zoneNavOverview=A('Zonenübersicht','native-zones');
+   zoneNav.append(E('summary','Habitus-Zonen'),zoneNavOverview,zoneNavStatus,zoneNavList);
    zoneNav.addEventListener('toggle',loadNativeZoneSidebar);
    const zoneEditor=E('details','','ps-sidebar-branch ps-sidebar-zone-editor');
    zoneEditorMenuLink=A('Habitus-Zonen öffnen','native-zones');
@@ -842,7 +853,7 @@
   helpNav.setAttribute('aria-label','Wiki und API');
   helpNav.append(E('small','Wiki und API'),link('Dokumentation','dokumentation'),link('Swagger','swagger'));
   sidebar.append(helpNav);
-  sections.append(settingsNav);
+  nav.append(settingsNav);
   productEvidence.remove();
   setMenu(!smallScreen.matches);
   smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
@@ -856,7 +867,7 @@
  const foot=E('div','','ps-sidebar-foot'),theme=E('select');theme.setAttribute('aria-label','Farbschema');
  for(const [id,title] of [['auto','Systemdarstellung'],['light','Hell'],['dark','Dunkel']])theme.append(new Option(title,id));
  theme.value=prefs.theme;theme.addEventListener('change',()=>{prefs.theme=theme.value;appearance();savePrefs();});
- if(canonical)foot.append(sections,theme);
+ if(canonical)foot.append(theme);
  else foot.append(theme,link('Sicherung & Wiederherstellung','maintenance'));
  sidebar.append(foot);
  document.body.insertBefore(sidebar,topbar);
@@ -1592,6 +1603,7 @@
    ['Sicherungen','maintenance#maintenance-backups','Lokale Konfigurations-Speicherpunkte von nativen Home-Assistant-Sicherungen unterscheiden.'],
    ['Diagnose','maintenance','Status und vorhandene Verbindungen prüfen, ohne Schlüssel anzuzeigen.'],
   ]){
+   if(ingressNative&&href==='maintenance')continue; // Already in the main Settings menu.
    const item=E('li');item.append(link(label,href),E('p',help,'ps-muted'));links.append(item);
   }
   if(ingressNative){
@@ -2463,21 +2475,25 @@
   const a=event.target.closest('a');if(a?.getAttribute('href')?.startsWith('#')){
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
-   const editorZone=next==='native-editor'?{anchor:exactZone(nativePanel?.workspaceLocation?.()?.anchor)}:null;
-   if(navigate(next,{focus:true,hash:false,nativeZone:editorZone})){
-    history.pushState(zoneHistory(next,editorZone??undefined),'','#ps-'+next);
+   if(a===zoneNavOverview&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
+   const destination=a===zoneNavOverview?{anchor:null,room:null}:
+    next==='native-editor'?{anchor:exactZone(nativePanel?.workspaceLocation?.()?.anchor)}:null;
+   if(navigate(next,{focus:true,hash:false,nativeZone:destination})){
+    history.pushState(zoneHistory(next,destination??undefined),'','#ps-'+next);
     if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
     if(opensDocumentation&&!operatorPreview)readBrief();
    }
    return;
   }
-  const utility=a?.getAttribute('href');
-  if(ingressNative&&a&&sidebar.contains(a)&&Object.hasOwn(appUtilityRoutes,utility)&&
+  const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),section=
+   view==='config'&&a?.closest('.ps-settings-intro')?settingsMaintenanceLinks.get(href):null;
+  const utility=section?'maintenance':sidebarUtility?href:null;
+  if(ingressNative&&Object.hasOwn(appUtilityRoutes,utility)&&
      !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
    event.preventDefault();event.stopImmediatePropagation();
    if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
-   if(smallScreen.matches)setMenu(false);
-   openAppUtility(utility,smallScreen.matches?toggle:a);
+   if(sidebarUtility&&smallScreen.matches)setMenu(false);
+   openAppUtility(utility,sidebarUtility&&smallScreen.matches?toggle:a,{section});
    return;
   }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
@@ -2488,7 +2504,7 @@
    if(event.state?.psChatLocalStyx===true){openChatLocalStyx(appUtility.localStyxOpener,{push:false});return;}
    if(closeChatLocalStyx())return;
   }
-  if(event.state?.psAppUtility&&openAppUtility(event.state.psAppUtility,toggle,{push:false})){
+  if(event.state?.psAppUtility&&openAppUtility(event.state.psAppUtility,toggle,{push:false,section:event.state.psAppUtilitySection})){
    if(event.state?.psAppUtility==='chat'&&event.state.psChatLocalStyx===true)openChatLocalStyx(null,{push:false});
    return;
   }

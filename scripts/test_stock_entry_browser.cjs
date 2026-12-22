@@ -396,7 +396,7 @@ async function exercise(directory, phase) {
           const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
           assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
             ? ['3D-Brain','Automationen & Szenen'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx']);
-          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx']:[]);
+          assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx','Einstellungen']:['Einstellungen']);
           const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
             const style=getComputedStyle(link), box=link.getBoundingClientRect();
             return {direction:style.flexDirection,height:box.height,align:style.alignItems};

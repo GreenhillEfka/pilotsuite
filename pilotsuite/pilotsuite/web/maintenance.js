@@ -1,6 +1,37 @@
 'use strict';
 (() => {
   const byId = id => document.getElementById(id);
+  // The host's modal already owns the return to the exact App view.
+  if(window.frameElement?.dataset.psMaintenancePanel==='true'){
+    document.body.classList.add('ps-maintenance-in-app');
+    const contents=document.querySelector('.ps-sidebar .ps-nav');
+    if(contents){
+      contents.className='ps-maintenance-contents';
+      contents.setAttribute('aria-label','Auf dieser Diagnoseseite');
+      contents.querySelector('a[href="./#ps-cockpit"]')?.remove();
+      contents.addEventListener('click',event=>{
+        const link=event.target.closest('a[href^="#maintenance-"]');
+        if(!link||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+        const section=byId(link.hash.slice(1));
+        if(!section)return;
+        event.preventDefault();
+        // A default iframe hash jump adds a joint-session history entry and
+        // swallows the App's first Back. Keep this focus jump local.
+        history.replaceState(history.state,'',link.hash);
+        section.tabIndex=-1;
+        section.focus({preventScroll:true});
+        section.scrollIntoView({block:'start'});
+      });
+      document.querySelector('main')?.prepend(contents);
+    }
+    const globalHelpers=document.querySelector('#maintenance-helpers a[href="./#ps-config"]');
+    if(globalHelpers){
+      globalHelpers.textContent='Globale Funktionsauswahl (neuer Tab)';
+      globalHelpers.target='_blank';
+      globalHelpers.rel='noopener noreferrer';
+    }
+  }
+
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
   let helperRead = 0, busy = false, data = null, preview = null, zones = [];
   let previewOpener = null, writeOutcome = '';
