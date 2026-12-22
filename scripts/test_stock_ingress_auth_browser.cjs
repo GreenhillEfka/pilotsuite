@@ -1455,9 +1455,18 @@ function start(script,args,find){
   await stage.focus();
   const panel=appFrame.locator('.brain-panel');
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
-  for(const label of ['Nur konfiguriert','Sensorwert geändert','Regelweg belegt','Pfad läuft','Nachlauf aktiv','Ziel aus Regelspur']){
+  const expectedLegend=[
+    ['configured','Nur konfiguriert'],['pulse','Sensorwert geändert'],
+    ['verified','Regelweg belegt'],['active-path','Pfad läuft'],
+    ['timer','Nachlauf aktiv'],['target','Ziel aus Regelspur'],
+    ['manual','Manueller Modus · Licht an'],
+  ];
+  const legendRows=legend.locator('.brain-legend-list > li');
+  for(const [kind,label] of expectedLegend){
     await legend.getByText(label,{exact:true}).waitFor();
+    assert.equal(await legend.locator('.brain-legend-'+kind).innerText(),label);
   }
+  assert.equal(await legendRows.count(),expectedLegend.length,'only the expected semantic legend kinds');
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});
     assert.equal(await legend.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
@@ -1465,7 +1474,7 @@ function start(script,args,find){
      const sample=getComputedStyle(node,'::before');
      return [sample.backgroundImage,sample.backgroundColor,sample.borderRadius].join('|');
     }));
-    assert.equal(new Set(patterns).size,6,'map symbols remain visually distinct in '+colorScheme);
+    assert.equal(new Set(patterns).size,expectedLegend.length,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
   const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
@@ -1474,7 +1483,7 @@ function start(script,args,find){
     await primary.setViewportSize({width,height:852});
     await settleBrainSize();
     const geometryBeforeHelp=await scopeGeometry();
-    assert.equal(await legend.locator('li:visible').count(),6);
+    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
     assert.equal(await legendNote.isVisible(),false);
     assert.equal(await legendToggle.evaluate(el=>{const box=el.getBoundingClientRect();
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
