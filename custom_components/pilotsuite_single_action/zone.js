@@ -1080,13 +1080,15 @@ class PilotSuiteAction extends HTMLElement {
   mountNativeZoneActivity(anchor,data,seq){
     const details=document.createElement('details'),summary=document.createElement('summary');
     const body=document.createElement('div'),status=document.createElement('p');
-    summary.textContent='Ereigniszeitleiste und Schaltaktionen';
+    summary.textContent='Ereigniszeitleiste und Schaltaktionen';summary.tabIndex=0;
     status.setAttribute('role','status');
     details.append(summary,status,body);this.shadowRoot.append(details);
     let load=0,view=null;
-    details.addEventListener('toggle',async()=>{
+    const reset=()=>{
+      load++;view?.destroy();view=null;body.replaceChildren();status.textContent='';
+    };
+    const open=async()=>{
       const request=++load;
-      if(!details.open){view?.destroy();view=null;body.replaceChildren();status.textContent='';return;}
       const actor=this.ha.user?.id,connection=this.connection;
       const current=()=>request===load&&seq===this.seq&&this.anchor===anchor&&
         this.connection===connection&&this.ha.user?.id===actor&&details.isConnected&&details.open&&!this.offline;
@@ -1122,7 +1124,13 @@ class PilotSuiteAction extends HTMLElement {
         view.update(payload);
         status.textContent='Letzte zwei Stunden · Aufgezeichnete Zustandswechsel';
       }catch{if(current())status.textContent='Der Zonenverlauf ist gerade nicht verfügbar.';}
-    });
+    };
+    // A close and reopen can be coalesced into one toggle event.
+    new MutationObserver(records=>{
+      if(!details.isConnected)return;
+      if(records.some(record=>record.oldValue!==null))reset();
+      if(details.open)void open();
+    }).observe(details,{attributes:true,attributeFilter:['open'],attributeOldValue:true});
   }
 
   mountManualLightObservation(anchor,data,seq,{editor=false}={}){

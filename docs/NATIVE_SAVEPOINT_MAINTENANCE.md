@@ -38,3 +38,19 @@ Anzeige- und Lesetest, samt nicht verfügbarer Route, entfallender Anzahl und
 erhaltenem Tastaturfokus. Die Rollenwechseltests verwenden bewusst Simulation.
 Kein echter Supervisor ist damit nachgewiesen; der Adapter wird nicht als
 native Standardfunktion aktiviert.
+
+## Gemeinsamer Nachweis für rein lesende App-Karten
+
+Der Ingress-Code von Core 2026.12.2 prüft beim Lesen der App-Information und
+beim Anlegen einer Ingress-Sitzung den zugelassenen Nutzer. Das zeigt, wie
+Home Assistant sein eigenes App-Panel öffnet, aber noch nicht, dass eine
+native Haus-Karte denselben unterstützten Weg ohne zweite Oberfläche nutzen
+kann. Eine App-Adresse allein ist keine autorisierte Sitzung.
+
+Vor Aktivierung der Speicherpunkt- oder Profilkarte ist mit einem isolierten
+Supervisor zu prüfen, dass der Abruf als derselbe Nutzer funktioniert, eine
+abweichende oder fehlende App abgelehnt wird und eine erneute Anmeldung
+weder heimlich ausgelöst noch vorgetäuscht wird. Beim Lesefehler bleiben die
+nativen Zoneneinstellungen benutzbar. Keine private Login- oder
+Browser-Sitzung lesen, speichern oder kopieren. Fehlt der Nachweis, bleibt
+die jeweilige Karte unverbunden; der vorhandene App-Einstieg bleibt verfügbar.

@@ -19,3 +19,8 @@ Profilliste und keine Profilanlage beim Öffnen.
 Die Projektion und Browser-Karte sind isoliert getestet. Es gibt noch keinen
 angeschlossenen App-Reader: erst mit einem nachgewiesenen, autorisierten
 Home-Assistant-/Supervisor-Pfad am echten Hauseinstieg aktivieren.
+
+Der Nachweis für die App-Anbindung ist unter
+[rein lesende App-Karten](NATIVE_SAVEPOINT_MAINTENANCE.md#gemeinsamer-nachweis-für-rein-lesende-app-karten)
+festgelegt. Ein Ausfall dieser Anbindung darf die nativen
+Zoneneinstellungen nicht sperren.

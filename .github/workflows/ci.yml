@@ -223,6 +223,7 @@ jobs:
           node scripts/test_native_release_status_browser.cjs
           node scripts/test_brain_motion_routes_browser.cjs
           node scripts/test_native_timeline_run_focus_browser.cjs
+          node scripts/test_native_timeline_disclosure_browser.cjs
           node scripts/test_native_brain_history_status_browser.cjs
           node scripts/test_native_savepoint_reader.cjs
           node scripts/test_native_savepoint_summary_browser.cjs
