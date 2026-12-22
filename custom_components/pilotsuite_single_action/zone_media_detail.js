@@ -47,9 +47,16 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   }
 
   function render(){
-    const view=snapshot;
-    root.replaceChildren(make('h3',view?.name||'Mediengerät'));
-    if(!view||!view.available){root.append(make('p','Medienstatus nicht verfügbar.'));return;}
+    const view=snapshot,active=root.getRootNode()?.activeElement;
+    const keep=root.contains(active)?active?.dataset?.mediaControl:null;
+    const heading=make('h3',view?.name||'Mediengerät');heading.tabIndex=-1;
+    root.replaceChildren(heading);
+    const restore=()=>{
+      if(!keep)return;
+      const matching=[...root.querySelectorAll('[data-media-control]')].find(el=>el.dataset.mediaControl===keep);
+      (matching&&!matching.disabled?matching:heading).focus({preventScroll:true});
+    };
+    if(!view||!view.available){root.append(make('p','Medienstatus nicht verfügbar.'));restore();return;}
     root.append(make('p',view.status+(view.title?' · '+view.title:'')
       +(view.source?' · Quelle: '+view.source:'')));
     if(view.cover){
@@ -58,9 +65,13 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       cover.onerror=()=>cover.remove();root.append(cover);
     }
     const group=make('div');group.setAttribute('role','group');group.setAttribute('aria-label','Mediensteuerung');
-    const enabled=!pending&&typeof onAction==='function'&&Boolean(view.revision);
+    const enabled=typeof onAction==='function'&&Boolean(view.revision);
+    const mark=(node,key)=>{
+      node.dataset.mediaControl=key;node.disabled=!enabled;
+      if(pending&&enabled)node.setAttribute('aria-disabled','true');
+    };
     const button=(label,action)=>{
-      const node=make('button',label);node.type='button';node.disabled=!enabled;
+      const node=make('button',label);node.type='button';mark(node,action.kind);
       node.onclick=()=>void send(view,action);group.append(node);
     };
     if(view.play&&view.playback!=='playing')button('Wiedergabe',{kind:'play'});
@@ -68,10 +79,17 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     if(view.volume!==null&&view.volumeSet){
       const label=make('label','Lautstärke ');
       const slider=make('input');slider.type='range';slider.min='0';slider.max='100';
-      slider.step='1';slider.value=String(Math.round(view.volume*100));slider.disabled=!enabled;
-      const number=make('span',slider.value+' %');
-      slider.oninput=()=>{number.textContent=slider.value+' %';};
+      const reported=String(Math.round(view.volume*100));
+      slider.step='1';slider.value=reported;mark(slider,'volume');
+      const number=make('span');number.setAttribute('aria-hidden','true');
+      const describe=()=>{
+        number.textContent=slider.value+' %';
+        slider.setAttribute('aria-valuetext',slider.value+' Prozent');
+      };
+      describe();
+      slider.oninput=()=>{if(pending)slider.value=reported;describe();};
       slider.onchange=()=>{
+        if(pending)return;
         const value=slider.valueAsNumber/100;
         if(safeVolume(value))void send(view,{kind:'volume',value});
       };
@@ -81,11 +99,12 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     if(view.remoteKeys.length){
       const remote=make('div');remote.setAttribute('role','group');remote.setAttribute('aria-label','Fernbedienung');
       for(const key of view.remoteKeys){
-        const node=make('button',KEY_LABELS[key]);node.type='button';node.disabled=!enabled;
+        const node=make('button',KEY_LABELS[key]);node.type='button';mark(node,'remote:'+key);
         node.onclick=()=>void send(view,{kind:'remote',key});remote.append(node);
       }
       root.append(remote);
     }
+    restore();
   }
 
   render();

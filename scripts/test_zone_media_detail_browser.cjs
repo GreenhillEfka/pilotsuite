@@ -32,6 +32,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.getByText('Wiedergabe · Testtitel · Quelle: HDMI 1').waitFor();
     assert.match(await page.getByRole('img',{name:'Albumcover'}).getAttribute('src'),/token=sample/);
     assert.equal(await page.getByRole('slider').inputValue(),'0');
+    assert.equal(await page.getByRole('slider',{name:'Lautstärke',exact:true}).getAttribute('aria-valuetext'),'0 Prozent');
     assert.equal(await page.getByRole('button',{name:'shell'}).count(),0);
     assert.equal(await page.getByRole('button',{name:'OK',exact:true}).count(),1);
     assert.deepEqual(await page.evaluate(()=>window.sent),[]);
@@ -41,6 +42,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.getByRole('status').getByText('Befehl gesendet.').waitFor();
     await page.getByRole('slider').press('ArrowRight');
     await page.getByRole('status').getByText('Befehl gesendet.').waitFor();
+    assert.equal(await page.getByRole('slider').evaluate(el=>document.activeElement===el),true);
+
     assert.deepEqual((await page.evaluate(()=>window.sent)).map(({kind,key,value})=>[kind,key??value??null]),
       [['pause',null],['remote','select'],['volume',0.01]]);
     await page.evaluate(()=>{
@@ -53,6 +56,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>{window.delay=true;});
     await page.getByRole('button',{name:'Pause'}).click();
     await page.getByRole('status').getByText('Befehl wird geprüft …').waitFor();
+    await page.getByRole('slider').evaluate(el=>{
+      el.value='3';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    assert.equal(await page.getByRole('slider').inputValue(),'0');
+    assert.equal(await page.evaluate(()=>window.sent.length),4);
     await page.evaluate(()=>window.detail.update({...window.data,entity:'media_player.foreign'}));
     await page.getByText('Medienstatus nicht verfügbar.').waitFor();
     assert.equal(await page.getByRole('button').count(),0);
