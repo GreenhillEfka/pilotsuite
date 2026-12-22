@@ -220,7 +220,9 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:/^native presence 0$/i}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     assert.equal(await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).count(),0);
-
+    assert.equal(await page.getByRole('button',{name:'Live beobachten',exact:true}).getAttribute('aria-pressed'),'false');
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor();
 
     const chooseBrain=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Brain Fixture/});
     const moreBrain=page.getByRole('button',{name:'Weitere Automationen',exact:true});
