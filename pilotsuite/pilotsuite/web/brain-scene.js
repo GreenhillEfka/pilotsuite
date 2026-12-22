@@ -262,6 +262,7 @@ class BrainScene {
     group.setAttribute('aria-hidden','true');
     const order=[...spheres].sort((a,b)=>b.depth-a.depth);
     const keep=new Set();
+    const palette=new Map((this.scope?.nodes??this.zones).map((node,index)=>[node.button,Math.round(index*137.508)%360]));
     for(const node of order){
       if(!node.button||node.x<0||node.y<0||node.x>width||node.y>height)continue;
       const key=node.button.dataset.brainKey;
@@ -270,9 +271,8 @@ class BrainScene {
       let volume=existing.get(key);
       if(!volume){
         volume=svgObject('path');
-        let hash=0;
-        for(const char of key)hash=(Math.imul(31,hash)+char.charCodeAt(0))>>>0;
-        volume.setAttribute('fill',`hsl(${hash%360} 46% 46%)`);
+        const hue=palette.get(node.button)??0;
+        volume.setAttribute('fill',`hsl(${hue} 72% 54%)`);
         volume.setAttribute('data-zone-volume',key);
         existing.set(key,volume);
       }
@@ -430,6 +430,7 @@ class BrainScene {
       const {links,proof}=this.semanticGraph;
       const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
       this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+      const paint=[];
       for(const [a,b] of links){
         const left=byKey.get(a),right=byKey.get(b);
         if(!left||!right)continue;
@@ -449,8 +450,9 @@ class BrainScene {
           line.setAttribute('opacity','.42');
         if(focused)line.style.strokeWidth=running||activeTimer||verified||resolved?'4':'3';
         line.setAttribute('d',brainTraceDirection(left,right));
-        this.graphEdges.append(line);
+        paint.push({line,rank:running?4:activeTimer?3:verified?2:resolved?1:0});
       }
+      this.graphEdges.append(...paint.sort((a,b)=>a.rank-b.rank).map(item=>item.line));
       this.svg.insertBefore(this.graphEdges,this.layer);
     }else this.graphEdges?.remove();
     if(this.manualEdges?.length&&!this.scope?.spatialOverview){
@@ -611,6 +613,13 @@ class BrainScene {
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
       const marker=event.target.closest('button[data-brain-key]');
       const focused=stageFocused();
+      if(stage.dataset.cameraZoom==='anchored'){
+        // Trackpad scrolling changes camera distance, not logical selection.
+        if(!focused)return;
+        event.preventDefault();
+        this.zoom(Math.exp(brainClamp(pixels*.002,-.35,.35)));
+        return;
+      }
       // Desktop arrival need not click a zone first. Only consume scroll
       // on an actionable zoom marker; unlabeled canvas still scrolls normally
       // until intentionally focused, and browser pinch/zoom remains native.

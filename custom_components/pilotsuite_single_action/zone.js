@@ -14,7 +14,7 @@ class PilotSuiteAction extends HTMLElement {
       this.disposeStyxText?.();this.disposeStyxText=null;
     }
     if(this.ha?.user?.id!==hass.user?.id){
-      this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.zoneEditorAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
+      this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.brainResume=null;this.zoneEditorAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
     }
     const old=this.ha;
     this.ha=hass;this.start();
@@ -58,7 +58,10 @@ class PilotSuiteAction extends HTMLElement {
     this.ready=()=>{
       if(this.connection!==connection||!this.offline)return;
       this.offline=false;
-      if(this.workspace){this.openView(this.nativeView);return}
+      if(this.workspace){
+        // Re-read the destination after the same connection returns, not a command, draft, or live observer.
+        this.openView(this.nativeView,this.nativeView==='brain'?this.brainResume:null);return;
+      }
       if(this.dialog){this.draw('Styx','Bitte stelle die Frage nach dem Verbindungswechsel erneut.');return}this.read();
     };
     connection.addEventListener('disconnected',this.lost);
@@ -2803,7 +2806,7 @@ class PilotSuiteAction extends HTMLElement {
       else if(anchored&&this.historySource(location)&&
          (location.room===null||typeof location.room==='string'&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(location.room)))
         this.showNativeBrain(location.anchor,null,{entity:location.entity,unit:location.unit,room:location.room});
-      else this.showNativeBrain();
+      else this.showNativeBrain(anchored?location.anchor:null);
       return;
     }
     if(id==='rules'){this.showNativeRules(this.nativeView==='rules'?this.rulesAnchor:this.anchor??null);return;}
@@ -3465,6 +3468,8 @@ class PilotSuiteAction extends HTMLElement {
   }
   async showNativeBrain(preselect=null,requestedRun=null,requestedDetail=null,{routeSelection=null}={}){
     this.brainHistoryRequest=requestedDetail?{anchor:preselect,...requestedDetail}:null;
+    this.brainResume=preselect?{anchor:preselect,...(this.nativeHistoryRule(requestedDetail?.rule)?
+      {rule:requestedDetail.rule}:this.nativeHistorySensor(requestedDetail)??{})}:null;
     this.setNativeWorkspaceView('brain',preselect,requestedDetail);const seq=++this.seq;
     this.draw('3D-Brain','Habituszonen werden gelesen …');
     try{
@@ -3594,8 +3599,9 @@ class PilotSuiteAction extends HTMLElement {
         },
         memberName:entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity.split('.').at(-1).replaceAll('_',' '),
         onSensorDetail:(anchor,row,host,options)=>{host.hidden=false;return this.showBrainSensorDetail(anchor,row,host,ui,seq,options);},
-        onDrill:anchor=>drill(anchor),
+        onDrill:anchor=>{this.brainResume={anchor};return drill(anchor);},
         onOverview:()=>{
+          this.brainResume=null;
           drillRequest++;timerScope=null;retryDrill.hidden=true;retryDrill.onclick=null;setHistoricalStatus('');pauseObservation?.();
         },
       });

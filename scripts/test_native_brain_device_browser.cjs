@@ -156,6 +156,7 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await presenceHull.getAttribute('data-presence'),'unknown');
       assert.equal(await presencePin.getAttribute('aria-description'),'Anwesenheit unbekannt');
       const first=await volumeData();
+      assert.equal(new Set(first.map(row=>row[1])).size,13,'each zone in the 13-zone fixture has its own color');
       let returnedView=first;
       const stage=page.locator('.brain-figure');
       if(width===1280){
@@ -177,14 +178,25 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await pin.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{
           deltaY:-120,ctrlKey:true,bubbles:true,cancelable:true
         }))),true);
-        await page.mouse.wheel(0,-120);
-        await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
-        await stage.hover();
-        await page.mouse.wheel(0,120);
-        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor({timeout:5000});
+        const wheel=deltaY=>pin.evaluate((el,deltaY)=>el.dispatchEvent(new WheelEvent('wheel',{
+          deltaY,bubbles:true,cancelable:true
+        })),deltaY);
+        assert.equal(await wheel(-12),true,'unfocused trackpad scroll remains native');
         assert.deepEqual(await volumeData(),returnedView);
-        await pin.hover();
-        await page.mouse.wheel(0,-120);
+        await stage.focus();
+        assert.equal(await wheel(-12),false);
+        const zoom1=await volumeData();
+        assert.notDeepEqual(zoom1,returnedView);
+        assert.equal(await wheel(-12),false);
+        assert.notDeepEqual(await volumeData(),zoom1);
+        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
+        await wheel(24);
+        const roundHull=rows=>rows.map(([key,fill,shape])=>[
+          key,fill,shape.replace(/-?\d+(?:\.\d+)?/g,value=>Number(value).toFixed(6))
+        ]);
+        assert.deepEqual(roundHull(await volumeData()),roundHull(returnedView));
+        returnedView=await volumeData();
+        await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
       }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
       assert.equal(await volumes.count(),0);
@@ -232,7 +244,9 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
         await device.press('+');
       }else{
-        await page.locator('.brain-zone-device-index > summary').click();
+        await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+        assert.equal(await page.locator('.brain-zone-device-index').getAttribute('open'),'');
+        assert.deepEqual(await page.evaluate(()=>window.sent),[]);
         await page.locator('.brain-scoped-device > summary').click();
         await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
       }
@@ -253,7 +267,7 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar: Verlauf anzeigen');
       assert.equal(await page.getByRole('button',{name:'Bedienen Andere Lampe'}).count(),0);
       assert.deepEqual(await page.evaluate(()=>window.sent),[]);
-      await page.getByRole('button',{name:'Bedienen Retrolampe'}).click();
+      await page.getByRole('region',{name:'Gerätesteuerung im Brain'}).getByRole('button',{name:'Bedienen Retrolampe'}).click();
       assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
       await page.locator('.native-brain-markers button[data-brain-key="light.desk"]').click();
       assert.deepEqual(await page.evaluate(()=>window.opened),['light.desk']);
