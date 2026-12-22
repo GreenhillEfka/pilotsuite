@@ -5,7 +5,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
-  const page=await browser.newPage({viewport:{width:320,height:820}});
+  for(const width of [1280,320]){
+ const page=await browser.newPage({viewport:{width,height:820}});
   const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_single_action',name);
   const assets={'brain-v7.js':'native_brain.js','brain-scene-v5.js':'shared_brain_scene.js'};
   await page.route('http://brain-jump.test/**',r=>{
@@ -55,6 +56,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.equal(await activity.getByRole('button',{name:'Live beobachten',exact:true}).getAttribute('aria-pressed'),'false');
   assert.equal(await page.evaluate(()=>window.ops.every(req=>req.type.endsWith('/workspace')||req.type.endsWith('/brain_topology'))),true,
                'entering the zone does not automatically start recurring trace reads');
-  console.log('Brain anchor-only handoff and reconnect restore the same zone with only scoped reads at 320px');
+  console.log(`Brain anchor-only handoff and reconnect restore the same zone with only scoped reads at ${width}px`);
+  await page.close();
+ }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
