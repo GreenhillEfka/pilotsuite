@@ -32,6 +32,34 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1,html.count('id="'+identity+'"'))
         self.assertIn("script-src 'self'",response.headers['Content-Security-Policy'])
         self.assertEqual(404,(await self.client.get('/assets/workspace-unlisted.js')).status)
+    async def test_store_bundle_companion_assets_are_exact_and_read_only(self):
+        from pilotsuite.panel_assets import PANEL_ASSETS
+        ingress='/assets/app-panel/'  # Supervisor removes its prefix before forwarding.
+        for name in PANEL_ASSETS:
+            response=await self.client.get(ingress+name)
+            self.assertEqual(200,response.status,name)
+            self.assertEqual("no-cache",response.headers["Cache-Control"])
+            module=await response.text()
+            self.assertNotIn("import('/pilotsuite-single-action/",module)
+        self.assertEqual(404,(await self.client.get(ingress+'not-listed.js')).status)
+        self.assertEqual(405,(await self.client.post(ingress+'zone-v27.js')).status)
+        js=await (await self.client.get('/assets/workspace.js')).text()
+        self.assertIn("new URL('assets/app-panel/zone-v27.js', nativeBase).href",js)
+        self.assertNotIn("import('/pilotsuite-single-action/zone-v27.js')",js)
+    async def test_stock_inventory_module_is_served_by_the_app(self):
+        path='/assets/stock-habitus-inventory.js'
+        response=await self.client.get(path)
+        self.assertEqual(200,response.status)
+        self.assertIn('export function mountStockHabitusInventory', await response.text())
+        self.assertEqual(405,(await self.client.post(path)).status)
+        response=await self.client.get('/assets/stock-brain.js')
+        self.assertEqual(200,response.status)
+        self.assertIn('export function mountStockBrain',await response.text())
+        css=await (await self.client.get('/assets/workspace.css')).text()
+        self.assertIn('.stock-brain .brain-figure',css)
+        html=await self.client.get('/')
+        self.assertIn("style-src 'self';",html.headers['Content-Security-Policy'])
+        self.assertEqual(405,(await self.client.post('/assets/stock-brain.js')).status)
     async def test_habitus_inventory_without_source_is_not_an_empty_house(self):
         path = '/api/v1/habitus-inventory'
         response = await self.client.get(path)

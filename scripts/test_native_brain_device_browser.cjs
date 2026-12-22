@@ -52,6 +52,7 @@ const brain=mountNativeBrain(document.querySelector('main'),zones,{
 const crowdedRule={entity:'automation.crowded',name:'Regel mit vielen Zielen',sources:[],steps:[],
  targets:[...Array.from({length:12},(_,i)=>'light.unrelated_'+i),'light.desk']};
 window.showCrowded=()=>brain.showZone(anchor,[crowdedRule],[],true,false,members,inventory);
+window.showSensorOnly=()=>brain.showZone(anchor,[],[],true,false,[],{devices:[{id:'air',name:'Raumfühler',entities:['sensor.temp']}]});
 window.showCamera=(allowed)=>{
  window.allowCamera=allowed;
  brain.showZone(anchor,[],[],true,false,members,{...inventory,cameras:['camera.office'],devices:[]});
@@ -115,6 +116,45 @@ const server=http.createServer(async(req,res)=>{
       await page.evaluate(()=>window.overview());
       const volumes=page.locator('.brain-zone-hull');
       await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
+      const swatches=page.locator('.brain-overview-swatch circle');
+      assert.equal(await swatches.count(),13);
+      const fills=await swatches.evaluateAll(rows=>rows.map(row=>row.getAttribute('fill')).sort());
+      assert.equal(new Set(fills).size,13);
+      assert.deepEqual(fills,await volumes.evaluateAll(rows=>rows.map(row=>row.getAttribute('fill')).sort()));
+      const caption=page.locator('.brain-overview-name').filter({hasText:'Arbeitsbereich'});
+      assert.equal(await caption.textContent(),'1 · Arbeitsbereich');
+      assert.equal(await caption.locator('svg').getAttribute('aria-hidden'),'true');
+
+      const mapControls=page.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
+      await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
+      assert.equal(await page.getByRole('group',{name:'Kamera bedienen',exact:true}).count(),0);
+      const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
+      const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
+      const legendHelp=legend.locator('summary');
+      assert.equal(await explanation.isVisible(),false,'help does not push controls by default');
+      const cameraGeometry=()=>page.locator('.brain-camera').evaluate(element=>{
+        const {top,height}=element.getBoundingClientRect();
+        return {position:top+scrollY,height};
+      });
+      const cameraBefore=await cameraGeometry();
+      await legendHelp.press('Enter');
+      await explanation.waitFor();
+      const bounds=await explanation.boundingBox();
+      assert.ok(bounds.height>0&&bounds.x>=0&&bounds.x+bounds.width<=width,'legend copy fits the viewport');
+      assert.deepEqual(await cameraGeometry(),cameraBefore,'revealing help keeps map controls in place');
+      await legend.getByText('Sensorwert geändert',{exact:true}).waitFor();
+      await legend.getByText('Pfad läuft',{exact:true}).waitFor();
+      await legend.getByText('Nachlauf aktiv',{exact:true}).waitFor();
+      await legend.getByText('Manueller Modus · Licht an',{exact:true}).waitFor();
+      await legend.getByText(/Sie zeigt weder eine Person noch die Ursache des Einschaltens/).waitFor();
+      const sample=kind=>legend.locator('.brain-legend-'+kind+' .brain-legend-sample')
+        .evaluate(el=>getComputedStyle(el,'::before').backgroundImage);
+      assert.match(await sample('manual'),/255, 209, 135/);
+      assert.notEqual(await sample('manual'),await sample('target'),'short manual dashes differ from the trace target');
+      assert.notEqual(await sample('manual'),await sample('configured'),'manual is not configured-only structure');
+
+      await legendHelp.press('Enter');
+      assert.equal(await explanation.isVisible(),false);
       const volumeData=()=>volumes.evaluateAll(paths=>paths.map(p=>[
         p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
       ]));
@@ -134,6 +174,7 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await presenceHull.getAttribute('data-presence'),'unknown');
       assert.equal(await presencePin.getAttribute('aria-description'),'Anwesenheit unbekannt');
       const first=await volumeData();
+      assert.equal(new Set(first.map(row=>row[1])).size,13,'each zone in the 13-zone fixture has its own color');
       let returnedView=first;
       const stage=page.locator('.brain-figure');
       if(width===1280){
@@ -155,17 +196,31 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await pin.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{
           deltaY:-120,ctrlKey:true,bubbles:true,cancelable:true
         }))),true);
-        await page.mouse.wheel(0,-120);
-        await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
-        await stage.hover();
-        await page.mouse.wheel(0,120);
-        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor({timeout:5000});
+        const wheel=deltaY=>pin.evaluate((el,deltaY)=>el.dispatchEvent(new WheelEvent('wheel',{
+          deltaY,bubbles:true,cancelable:true
+        })),deltaY);
+        assert.equal(await wheel(-12),true,'unfocused trackpad scroll remains native');
         assert.deepEqual(await volumeData(),returnedView);
-        await pin.hover();
-        await page.mouse.wheel(0,-120);
+        await page.getByText('zuerst eine freie Stelle der Karte anklicken',{exact:false}).waitFor();
+        await stage.click({position:{x:6,y:6}});
+        assert.equal(await stage.evaluate(el=>document.activeElement===el),true);
+        assert.equal(await wheel(-12),false);
+        const zoom1=await volumeData();
+        assert.notDeepEqual(zoom1,returnedView);
+        assert.equal(await wheel(-12),false);
+        assert.notDeepEqual(await volumeData(),zoom1);
+        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
+        await wheel(24);
+        const roundHull=rows=>rows.map(([key,fill,shape])=>[
+          key,fill,shape.replace(/-?\d+(?:\.\d+)?/g,value=>Number(value).toFixed(6))
+        ]);
+        assert.deepEqual(roundHull(await volumeData()),roundHull(returnedView));
+        returnedView=await volumeData();
+        await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
       }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
       assert.equal(await volumes.count(),0);
+      await page.getByText('Zugeordnete Leuchten und Schalter lassen sich dort bedienen', {exact:false}).waitFor();
       const tags=page.getByRole('checkbox',{name:'Tags anzeigen'});
       const tagChips=page.locator('.brain-tag-chip:not([hidden])');
       assert.equal(await tags.isChecked(),false);
@@ -182,6 +237,8 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await manualEdges.count(),0);
       await page.evaluate(()=>window.manual('on'));
       assert.equal(await manualEdges.count(),1);
+      assert.equal(await manualEdges.evaluate(el=>getComputedStyle(el).stroke),'rgb(255, 209, 135)');
+      assert.match(await manualEdges.evaluate(el=>getComputedStyle(el).strokeDasharray),/2px,? 4px/);
       assert.equal(await page.locator('.brain-verified-edge,.brain-running-path').count(),0);
       assert.match(await page.getByText('Kein Nachweis',{exact:false}).textContent(),/1 zugeordnete/);
       await page.evaluate(()=>window.manual('on',{restored:true}));
@@ -210,7 +267,9 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
         await device.press('+');
       }else{
-        await page.locator('.brain-zone-device-index > summary').click();
+        await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+        assert.equal(await page.locator('.brain-zone-device-index').getAttribute('open'),'');
+        assert.deepEqual(await page.evaluate(()=>window.sent),[]);
         await page.locator('.brain-scoped-device > summary').click();
         await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
       }
@@ -228,10 +287,10 @@ const server=http.createServer(async(req,res)=>{
       }
       await page.evaluate(()=>window.loseTemp());
       assert.equal(await temp.locator('.brain-sensor-value').textContent(),'—');
-      assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar');
+      assert.equal(await temp.getAttribute('aria-label'),'sensor.temp · Messwert nicht verfügbar: Verlauf anzeigen');
       assert.equal(await page.getByRole('button',{name:'Bedienen Andere Lampe'}).count(),0);
       assert.deepEqual(await page.evaluate(()=>window.sent),[]);
-      await page.getByRole('button',{name:'Bedienen Retrolampe'}).click();
+      await page.getByRole('region',{name:'Gerätesteuerung im Brain'}).getByRole('button',{name:'Bedienen Retrolampe'}).click();
       assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
       await page.locator('.native-brain-markers button[data-brain-key="light.desk"]').click();
       assert.deepEqual(await page.evaluate(()=>window.opened),['light.desk']);
@@ -244,6 +303,14 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
       }
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.evaluate(()=>window.showSensorOnly());
+      await page.getByText('Öffne eine Gerätekarte für Messwerte und Originalentitäten.').waitFor();
+      await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+      await page.locator('.brain-scoped-device > summary').click();
+      await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
+      await page.getByRole('heading',{name:'Gerätekarte: Raumfühler'}).waitFor();
+      assert.equal(await page.getByRole('region',{name:'Gerätesteuerung im Brain'}).count(),0);
+      assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
       await page.evaluate(()=>window.showCrowded());
       await page.locator('.brain-zone-device-index > summary').click();
       await page.locator('.brain-scoped-device > summary').click();

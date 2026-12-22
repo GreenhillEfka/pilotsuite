@@ -62,7 +62,8 @@ async def check_threshold(hass, events):
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
-        browser_test = sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
+        browser_test = wiki_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -123,6 +124,7 @@ async def main():
         if native_test:
             config[component]={'native_zones':True}
             if '--native-sidebar' in sys.argv:config[component]['native_sidebar']=True
+            if wiki_test:config[component]['native_http_origin']=f'http://127.0.0.1:{port}'
             config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
                 'sequence':[{'event':'pilot_protocol_zone_end'}]}}
             config['input_number']['protocol_native_lux']={'name':'Native Lux fixture','min':0,'max':200,

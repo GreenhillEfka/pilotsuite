@@ -33,15 +33,12 @@ def changed():
     return reply('changed','Die Auswahl hat sich geändert. Bitte erneut prüfen.')
 
 
-def answer(hass,user,text,selection):
-    from .native import current, capable
-    registry=er.async_get(hass);devices=dr.async_get(hass);areas=ar.async_get(hass)
+def visible_rooms(hass,registry,user):
+    devices=dr.async_get(hass);areas=ar.async_get(hass)
     def readable(row):return user.permissions.check_entity(row.entity_id,POLICY_READ)
     def device(row):return devices.async_get(row.device_id) if row.device_id else None
-    query=tokens(text)
     markers=[e for e in registry.entities.values() if e.domain=='binary_sensor' and 'habitus_zone' in e.labels]
     visible=[e for e in markers if readable(e)]
-    if markers and not visible:return denied()
     rooms=[]
     for e in visible:
         if e.disabled or e.hidden_by or not e.unique_id:continue
@@ -56,6 +53,31 @@ def answer(hass,user,text,selection):
         name=area.name
         if not name or not name.isprintable() or len(name)>120:continue
         rooms.append((name,e,tag,state))
+    return markers,visible,rooms
+
+
+def scoped_presence_example(hass,registry,user,anchor):
+    """Offer text only for the same unique native mapping the answer uses."""
+    _,_,rooms=visible_rooms(hass,registry,user)
+    scoped=[room for room in rooms if room[1].entity_id==anchor]
+    if len(scoped)!=1:return None
+    name=scoped[0][0]
+    draft=f'„{name}“: Ist das Präsenzsignal aktiv?'
+    query=tokens(draft)
+    if any(re.fullmatch(pattern,word) for pattern in WORDS.values() for word in query):
+        return None
+    exact=[room for room in rooms if matches(query,room[0])]
+    return {'area':name,'draft':draft} if exact==scoped else None
+
+
+def answer(hass,user,text,selection):
+    from .native import current, capable
+    registry=er.async_get(hass);devices=dr.async_get(hass)
+    def readable(row):return user.permissions.check_entity(row.entity_id,POLICY_READ)
+    def device(row):return devices.async_get(row.device_id) if row.device_id else None
+    query=tokens(text)
+    markers,visible,rooms=visible_rooms(hass,registry,user)
+    if markers and not visible:return denied()
     exact=[r for r in rooms if matches(query,r[0])]
     # A missing qualifier must not silently resolve to a different room.
     def short_name(room):

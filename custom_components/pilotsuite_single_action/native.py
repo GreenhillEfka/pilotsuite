@@ -740,7 +740,79 @@ def ordinary_grant_rows(hass, peer, user, anchors):
     return rows
 
 
-async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None):
+def native_brain_trace_bindings(hass,registry,user,anchor):
+    """Resolve existing direct, read-scoped zone inputs and native rules."""
+    from .brain_provenance import bind_native_scope
+    row=registry.async_get(anchor)
+    area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
+    presence=hass.states.get(anchor)
+    labels=lr.async_get(hass)
+    if (not area or not presence or row.domain!='binary_sensor' or row.disabled or row.hidden_by
+            or 'habitus_zone' not in row.labels or presence.attributes.get('device_class') not in ('presence','occupancy')):
+        return None
+    tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1:return None
+    tag,=tags
+    all_anchors=[e for e in registry.entities.values() if 'habitus_zone' in e.labels]
+    if any(e.entity_id!=anchor and tag in e.labels for e in all_anchors):return None
+    foreign=set().union(*(e.labels for e in all_anchors if e.entity_id!=anchor))-{'habitus_zone'}
+    sensors={anchor}
+    result={}
+    for e in registry.entities.values():
+        if tag not in e.labels or e.disabled or e.hidden_by or bool(foreign & e.labels):continue
+        if e.domain in ('sensor','binary_sensor') and e.entity_id!=anchor:sensors.add(e.entity_id)
+        if e.domain=='automation' and e.platform=='automation' and e.unique_id:
+            st=hass.states.get(e.entity_id)
+            if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
+    if len(result)>64 or len(sensors)>512:return None
+    matched={key:binding for key,uid in result.items() if (binding:=bind_native_scope(
+        user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
+    return matched
+
+
+def recent_native_trace_candidates(hass,bindings,earliest,newest):
+    """Bound Core trace inspection; candidates alone never prove a device action."""
+    from itertools import islice
+    from homeassistant.components.trace.const import DATA_TRACE
+    from homeassistant.util import dt as dt_util
+
+    def bounded_runs(binding):
+        bucket=hass.data[DATA_TRACE].get('automation.'+binding.native_rule_id)
+        # O(1) newest-first iterator; never traverse unbounded retained or
+        # not-triggered trace history, even when stored_traces is large.
+        return islice(reversed(bucket.runs.values()),24) if bucket else ()
+    candidates=[]
+    for name,binding in bindings.items():
+        # Core's last_triggered is a budget hint only, never evidence of a match.
+        state=hass.states.get(name)
+        latest=state.attributes.get('last_triggered') if state else None
+        if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
+        if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
+        for candidate in bounded_runs(binding):
+            run=candidate.as_short_dict()
+            started=run.get('timestamp',{}).get('start')
+            if isinstance(started,str):started=dt_util.parse_datetime(started)
+            if (getattr(started,'tzinfo',None) and earliest<=started<=newest
+                    and run.get('script_execution')=='finished'):
+                candidates.append((started,name,run.get('run_id')))
+    return sorted(candidates,key=lambda row:row[0],reverse=True)[:12]
+
+
+async def register_styx_panel_preview(hass, authorize):
+    """Mount only the optional authenticated experiment, never the default panel."""
+    from .native_styx_text_ws import register_styx_text_routes
+
+    package=Path(__file__).parent
+    names=('styx_native_text_panel.js','styx_native_text_client.js',
+           'styx_conversation_workspace.js','styx_provider_disclosure.js')
+    await hass.http.async_register_static_paths([
+        StaticPathConfig('/pilotsuite-single-action/'+name,str(package/name),False)
+        for name in names
+    ])
+    register_styx_text_routes(hass,authorize)
+
+
+async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None,styx_text_preview=False,timeline_run_preview=False):
     peer=NativeBindings(hass)
     source.peer=peer
     if http_origin is not None:
@@ -772,6 +844,33 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
+
+    @ws.websocket_command({'type':DOMAIN+'/workspace_diagnostics'})
+    @ws.require_admin
+    @ws.async_response
+    async def workspace_diagnostics(_hass,connection,msg):
+        from homeassistant import loader
+        from .managed_scene_ws import entry_enabled
+
+        actor=await self_admin(connection)
+        if not actor:
+            connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
+        try:
+            integration=await loader.async_get_integration(hass,DOMAIN)
+            version=str(integration.version) if integration.version else None
+        except loader.IntegrationNotFound:
+            version=None
+        latest=await self_admin(connection)
+        if not latest or latest.id!=actor.id:
+            connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
+        connection.send_result(msg['id'],{
+            'integration_version':version,'core_version':CORE_VERSION,
+            'native_entry':source.workspace_entry_id is not None,
+            'wiki':frontend.async_panel_exists(hass,'pilotsuite-dokumentation'),
+            'swagger':frontend.async_panel_exists(hass,'pilotsuite-swagger'),
+            'light_http':http_origin is not None,'managed_scenes':entry_enabled(hass),
+            'backup':'backup' in hass.config.components,
+        })
     async def automation_identity(connection,anchor,entity,owner_id):
         actor=await self_admin(connection)
         return native_automation_identity(hass,actor,anchor,entity) if actor and actor.id==owner_id else None
@@ -1106,7 +1205,57 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             history.get_significant_states,hass,start,end,sorted(scope),None,True,False,False,False,False)
         return await hass.async_add_executor_job(recorder_zone_activity,anchor,rows,scope,start,end)
 
-    @ws.websocket_command({'type':DOMAIN+'/zone_activity',vol.Required('anchor'):str})
+    if timeline_run_preview is True:
+        from .native_timeline_run import TimelineReceipts
+        from .native_timeline_run_ws import register_timeline_run_receipt
+        from .native_timeline_service import (
+            TimelineScope, populate_timeline_receipts, recheck_timeline_receipt)
+        from .native_timeline_sources import read_completed_timeline_steps, verify_timeline_recorder
+
+        timeline_receipts=TimelineReceipts()
+
+        async def timeline_actor(connection):
+            user=await source._principal(connection)
+            return user if user and user.is_admin and source._active() else None
+
+        def timeline_bindings(user,anchor):
+            return native_brain_trace_bindings(hass,er.async_get(hass),user,anchor)
+
+        async def resolve_timeline_scope(connection,anchor):
+            user=await timeline_actor(connection)
+            if not user:return None
+            entities=zone_activity_scope(user,anchor)
+            bindings=timeline_bindings(user,anchor) if entities else None
+            if not bindings:return None
+            lights=frozenset(entity for entity in entities if entity.startswith('light.'))
+            if not lights:return None
+            return TimelineScope(anchor,user.id,lights,frozenset(bindings))
+
+        def timeline_callbacks(connection):
+            async def read_steps(scope):
+                user=await timeline_actor(connection)
+                if not user or user.id!=scope.actor or await resolve_timeline_scope(connection,scope.anchor)!=scope:
+                    return ()
+                bindings=timeline_bindings(user,scope.anchor) or {}
+                steps=await read_completed_timeline_steps(hass,scope,bindings)
+                latest=await timeline_actor(connection)
+                if (not latest or latest.id!=scope.actor or
+                        (timeline_bindings(latest,scope.anchor) or {})!=bindings):
+                    return ()
+                return steps
+
+            async def verify_recorder(events):
+                return await verify_timeline_recorder(hass,events)
+
+            return dict(resolve_scope=resolve_timeline_scope,read_steps=read_steps,verify_recorder=verify_recorder)
+
+        async def reread_timeline_receipt(connection,actor,event,step):
+            return await recheck_timeline_receipt(connection,actor.id,event,step,**timeline_callbacks(connection))
+
+        register_timeline_run_receipt(hass,timeline_receipts,authorize=timeline_actor,reread=reread_timeline_receipt)
+
+    @ws.websocket_command({'type':DOMAIN+'/zone_activity',vol.Required('anchor'):str,
+                           vol.Optional('run_proofs'):bool})
     @ws.async_response
     async def zone_activity(_hass,connection,msg):
         user=await source._principal(connection)
@@ -1121,6 +1270,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         latest=await source._principal(connection)
         if not latest or latest.id!=user.id or not source._active() or zone_activity_scope(latest,anchor)!=scope:
             connection.send_error(msg['id'],'changed','Refresh required');return
+        if timeline_run_preview is True and msg.get('run_proofs') is True:
+            report=await populate_timeline_receipts(report,connection,anchor,receipts=timeline_receipts,
+                                                    **timeline_callbacks(connection))
+            latest=await source._principal(connection)
+            if not latest or latest.id!=user.id or not source._active() or zone_activity_scope(latest,anchor)!=scope:
+                connection.send_error(msg['id'],'changed','Refresh required');return
         if undo_range_preview is True:
             report['undo_range_preview']=True
         connection.send_result(msg['id'],report)
@@ -1233,7 +1388,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'changed','Refresh required');return
         connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -1427,6 +1582,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                         listing['managed_scene_device_id']=device.id
             elif latest.is_admin and scene_device_setup is not None:
                 listing['managed_scene_device_setup']=True
+        if anchor and msg.get('include_styx_example') is True:
+            from .dialog import scoped_presence_example
+            example=scoped_presence_example(hass,registry,latest,anchor)
+            if example is not None:
+                listing['styx_presence_example']=example
         if anchor and latest.is_admin and msg.get('include_habitus_availability'):
             # No complete arrival/absence cohort is produced by the native runtime.
             # Motion history and optional positive manual-light witnesses cannot attest it.
@@ -1438,6 +1598,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             listing['afterrun_cap_locations']=True
         if anchor and witness_buffer is not None and latest.is_admin:
             listing['manual_light_observation']=True
+        if anchor and timeline_run_preview is True and latest.is_admin:
+            listing['timeline_run_preview']=True
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -1526,11 +1688,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def brain_runs(_hass,connection,msg):
         """Return recent run receipts and strictly scoped current HA-observed chains."""
         from datetime import timedelta
-        from itertools import islice
-        from homeassistant.components.trace.const import DATA_TRACE
         from homeassistant.components.trace.util import async_get_trace, async_restore_traces
         from homeassistant.util import dt as dt_util
-        from .brain_provenance import bind_native_scope, configured_active_pairs, project_active_paths, read_brain_run
+        from .brain_provenance import configured_active_pairs, project_active_paths, read_brain_run
         from .parameters import native_component
         anchor=msg['anchor']
         registry=er.async_get(hass)
@@ -1541,30 +1701,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             if (not user or not owner or user.id!=owner.id or not user.is_admin or not source._active()
                     or not user.permissions.check_entity(anchor,POLICY_READ)):
                 return None
-            row=registry.async_get(anchor)
-            area=ar.async_get(hass).async_get_area(row.area_id) if row and row.area_id else None
-            presence=hass.states.get(anchor)
-            labels=lr.async_get(hass)
-            if (not area or not presence or row.domain!='binary_sensor' or row.disabled or row.hidden_by
-                    or 'habitus_zone' not in row.labels or presence.attributes.get('device_class') not in ('presence','occupancy')):
-                return None
-            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
-            if len(tags)!=1:return None
-            tag,=tags
-            all_anchors=[e for e in registry.entities.values() if 'habitus_zone' in e.labels]
-            if any(e.entity_id!=anchor and tag in e.labels for e in all_anchors):return None
-            foreign=set().union(*(e.labels for e in all_anchors if e.entity_id!=anchor))-{'habitus_zone'}
-            sensors={anchor}
-            result={}
-            for e in registry.entities.values():
-                if tag not in e.labels or e.disabled or e.hidden_by or bool(foreign & e.labels):continue
-                if e.domain in ('sensor','binary_sensor') and e.entity_id!=anchor:sensors.add(e.entity_id)
-                if e.domain=='automation' and e.platform=='automation' and e.unique_id:
-                    st=hass.states.get(e.entity_id)
-                    if st and st.attributes.get('id')==e.unique_id:result[e.entity_id]=e.unique_id
-            if len(result)>64 or len(sensors)>512:return None
-            matched={key:binding for key,uid in result.items() if (binding:=bind_native_scope(
-                user,anchor,key,uid,sensors,result,read_policy=POLICY_READ))}
+            matched=native_brain_trace_bindings(hass,registry,user,anchor)
+            if matched is None:return None
             return (user,matched) if with_user else matched
 
         def readable_target(actor,entity):
@@ -1579,27 +1717,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             newest=dt_util.utcnow()
             earliest=newest-timedelta(minutes=15)
 
-            def bounded_runs(binding):
-                bucket=hass.data[DATA_TRACE].get('automation.'+binding.native_rule_id)
-                # O(1) newest-first iterator; never traverse unbounded retained or
-                # not-triggered trace history, even when stored_traces is large.
-                return islice(reversed(bucket.runs.values()),24) if bucket else ()
-            candidates=[]
-            for name,binding in first.items():
-                # Core's last_triggered is a budget hint only, never evidence of a match.
-                state=hass.states.get(name)
-                latest=state.attributes.get('last_triggered') if state else None
-                if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
-                if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
-                for candidate in bounded_runs(binding):
-                    run=candidate.as_short_dict()
-                    started=run.get('timestamp',{}).get('start')
-                    if isinstance(started,str):started=dt_util.parse_datetime(started)
-                    if (getattr(started,'tzinfo',None) and earliest<=started<=newest
-                            and run.get('script_execution')=='finished'):
-                        candidates.append((started,name,run.get('run_id')))
             proofs=[]
-            for started,name,run_id in sorted(candidates,key=lambda row:row[0],reverse=True)[:12]:
+            for started,name,run_id in recent_native_trace_candidates(hass,first,earliest,newest):
                 async def current_scope():
                     return (await bindings() or {}).get(name)
                 async def trace(key,selected):
@@ -2468,6 +2587,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
     for handler in (workspace,zone_label_membership,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
+    ws.async_register_command(hass,workspace_diagnostics)
+    if timeline_run_preview is True:
+        await hass.http.async_register_static_paths([
+            StaticPathConfig('/pilotsuite-single-action/zone-timeline-run-proof-v1.js',
+                             str(Path(__file__).with_name('zone_timeline_run_proof.js')),False),
+        ])
     url='/pilotsuite-single-action/zone-v27.js'
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
@@ -2489,6 +2614,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     ])
     # Default to the hidden compatibility URL. The opt-in Core entry uses
     # Home Assistant's existing browser session and matches the app admin gate.
+    styx_preview=sidebar is True and styx_text_preview is True
+    if styx_preview:
+        await register_styx_panel_preview(hass,self_admin)
     register_panel = frontend.async_register_built_in_panel
     visibility = {"show_in_sidebar": sidebar} if "show_in_sidebar" in signature(register_panel).parameters else {}
     register_panel(
@@ -2497,6 +2625,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         sidebar_default_visible=sidebar, frontend_url_path=PANEL, require_admin=sidebar,
         config={
             "pilotsuite_control_protocol": 3,
+            **({"pilotsuite_styx_text_preview": True} if styx_preview else {}),
             "_panel_custom": {
                 "name": "ps-zone-action", "module_url": url, "embed_iframe": False,
                 "trust_external": False, "handle_safe_area": False,
@@ -2504,16 +2633,30 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         }, **visibility,
     )
 
-    if http_origin is not None:
+    if sidebar:
+        wiki_module='/pilotsuite-single-action/wiki-v1.js'
+        package=Path(__file__).parent
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(wiki_module,str(package/'native_wiki.js'),False),
+            StaticPathConfig('/pilotsuite-single-action/project-wiki-v1.json',str(package/'project_wiki.json'),False),
+        ])
+        register_panel(hass,component_name="custom",sidebar_title=None,
+            sidebar_default_visible=False,frontend_url_path="pilotsuite-dokumentation",require_admin=True,
+            config={"_panel_custom":{"name":"ps-native-wiki","module_url":wiki_module,
+                "embed_iframe":False,"trust_external":False,"handle_safe_area":False}},
+            **({"show_in_sidebar": False} if visibility else {}))
+
+    if sidebar or http_origin is not None:
         swagger_base='/pilotsuite-single-action/swagger'
         swagger_module=swagger_base+'/panel-v1.js'
         package=Path(__file__).parent
         await hass.http.async_register_static_paths([
             StaticPathConfig(swagger_module,str(package/'native_swagger.js'),False),
             *[StaticPathConfig(swagger_base+'/'+file,str(package/'swagger_native'/file),False)
-              for file in ('swagger-ui.css','swagger-ui-bundle.js','swagger-ui-bundle.js.LICENSE.txt')],
+              for file in ('swagger-ui.css','swagger-ui-bundle.js','swagger-ui-bundle.js.LICENSE.txt','app-openapi.json')],
         ])
         register_panel(hass,component_name="custom",sidebar_title=None,
             sidebar_default_visible=False,frontend_url_path="pilotsuite-swagger",require_admin=True,
-            config={"_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
+            config={"pilotsuite_native_light_http":http_origin is not None,
+                "_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
                 "embed_iframe":False,"trust_external":False,"handle_safe_area":False}})

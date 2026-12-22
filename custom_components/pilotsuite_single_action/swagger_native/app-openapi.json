@@ -1,0 +1,2421 @@
+{
+  "info": {
+    "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
+    "title": "PilotSuite-App REST · Referenz",
+    "version": "0.1.0-alpha.135"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/v1/architecture": {
+      "get": {
+        "description": "Immutable architecture and execution guardrails.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_api_v1_architecture",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "architecture": {
+                      "type": "string"
+                    },
+                    "read_only_release": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "Architektur und Ausführungsgrenzen",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/areas": {
+      "get": {
+        "description": "Home Assistant area inventory resolved by PilotSuite.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_areas",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/areas",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "description": "Append-only PilotSuite audit tail; optional `limit` query.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_audit",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/audit",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/brain/decision-demo": {
+      "get": {
+        "description": "Canonical Ingress only. Fixed, explicitly synthetic presence example (`pilotsuite-decision-graph/1`); carries separate sensor, trace and device reports. Only the trace attests the branch edge; a device report does not attest physical effect. No query selectors, household data, dispatch or learning.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_brain_decision_demo",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/brain/decision-demo",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/brain/galaxy": {
+      "get": {
+        "description": "Canonical PilotSuite Ingress only. Bounded fresh Habitus projection: confirmed zone anchors and directly admitted entities with unique Core registry entry IDs, grouped by confirmed device association (or unassigned). Opaque entry keys are navigation, not grants; no client selectors. The typed current reading, native `last_reported` (if valid), and inventory read time are distinct. Group edges use only the HA group integration's reported member list and admitted endpoints in the same zone. Foreign group references are omitted; gaps are marked. No history, dispatch or Atlas export. `400` for selectors; `503` without data on source loss or size limit.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_brain_galaxy",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/brain/galaxy",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/brain/live-signals": {
+      "get": {
+        "description": "Canonical Ingress only. Required `zone` is the stable key from Brain inventory. A bounded opt-in wait yields one observed sensor pulse or independently observed control-eligible device state change (`device_pulse`) by member key, an opaque `trace_recorded` reference to a freshly archived and separately attested branch, `waiting`, or `unavailable`. Optional `seen` avoids replaying the latest receipt. No raw state, raw trace, or output authority.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_brain_live_signals",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/brain/live-signals",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/brain/reviewed-playback": {
+      "get": {
+        "description": "Lists reviewed archived timestamps for one currently bound native zone; optional opaque `selection` retrieves one deterministic recording. Exact active area and sensor membership are required. No model or dispatch; a trace edge requires separate reader attestation.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_brain_reviewed_playback",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/brain/reviewed-playback",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/brain/sensor-history": {
+      "get": {
+        "description": "Canonical Ingress only, with `X-PilotSuite-Brain: 1` from the same origin. Requires exact opaque `zone` and `member` keys; checks numeric sensor membership before and after the Recorder read. One sensor and the past 24 hours; points contain only timestamp and numeric value or an explicit gap. No persisted copy, recorder import, raw attributes, learning permission or dispatch.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_brain_sensor_history",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/brain/sensor-history",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat": {
+      "post": {
+        "description": "Der dokumentierte Produktpfad verwendet eine einzelne Nachricht, den Konfigurationsstand aus GET /api/v1/chat/settings und ausdrückliche Cloud-Zustimmung. Für die App gilt X-PilotSuite-Chat: 1, JSON und Same-Origin. Kein Zugriff auf Home-Assistant-Geräte. Diese Referenz führt den Endpunkt nicht aus.",
+        "operationId": "post_api_v1_chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cloud_consent": {
+                    "type": "boolean"
+                  },
+                  "default_local_model": {
+                    "description": "Nur ohne gewähltes Primärmodell; muss zugelassen sein.",
+                    "type": "string"
+                  },
+                  "messages": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "content": {
+                          "maxLength": 4000,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "role": {
+                          "enum": [
+                            "user"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "content"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "settings_revision": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "messages",
+                  "cloud_consent",
+                  "settings_revision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "Styx-Chat im PilotSuite-App-Build",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat/connections": {
+      "delete": {
+        "description": "Same admission; removes only the App-managed Ollama Cloud credential, not owner provisioning, model preferences or the upstream account. For either mutation, `503 credentials_commit_uncertain` means publication occurred but directory sync failed: re-read state; do not retry automatically.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "delete_api_v1_chat_connections",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "DELETE /api/v1/chat/connections",
+        "x-pilotsuite-try": false
+      },
+      "get": {
+        "description": "Product admin Ingress: redacted connection status and saved cloud model IDs; never verifies an upstream key.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_chat_connections",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/chat/connections",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Product admin Ingress, `X-PilotSuite-Chat: 1`: bounded JSON `{key,models}` to store/replace Ollama Cloud only; never returns the key or contacts Ollama.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_chat_connections",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/chat/connections",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat/models": {
+      "get": {
+        "description": "Opt-in development chat: installed eligible models, configured cloud choices and `archive_scopes` for imported, current zone revisions.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_chat_models",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "Verfügbare Styx-Modelle des App-Builds",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat/settings": {
+      "get": {
+        "description": "Product chat only: primary/fallback resolved against the current admitted catalog, configuration revision, installed local and provisioned online models, and separate suggestions. `withheld` flags a saved but no longer admitted choice without returning its identifier; if the primary is withheld, no fallback is exposed as active. No provider credentials or online calls.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_chat_settings",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "Styx-Konfiguration und Auswahlstand lesen",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Same-origin Ingress with `X-PilotSuite-Chat: 1`: validate every non-null selection against the current admitted catalog, including otherwise unchanged choices; an unadmitted ID returns `409` without changing preferences. No inference. See [settings and fallback](STYX_CHAT_SETTINGS.md).\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_chat_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "fallback": {
+                    "additionalProperties": false,
+                    "nullable": true,
+                    "properties": {
+                      "model": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  "primary": {
+                    "additionalProperties": false,
+                    "nullable": true,
+                    "properties": {
+                      "model": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  "settings_revision": {
+                    "description": "Aktueller App-Konfigurationsstand.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "primary",
+                  "fallback"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "Primärmodell und Fallback konfigurieren",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/entity-catalog": {
+      "get": {
+        "description": "Read the bounded entity catalog used by zone configuration.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_entity_catalog",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/entity-catalog",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/golden-zone": {
+      "get": {
+        "description": "Golden-zone entities and observations.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_golden_zone",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/golden-zone",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-follow-on-review": {
+      "get": {
+        "description": "`zone`: nativer Anker, `rule`: native Automation. Nur geprüfte lokale Nachlaufbelege mit aktueller Bindung; Ergebnis ist niemals ausführbar.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_follow_on_review",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-follow-on-review",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Dieselben Query-Parameter; JSON mit `candidate`, `revision`, `decision` (`accepted`, `rejected`, `later`, `unset`). Erfordert same-origin Ingress und `X-PilotSuite-Intent: follow-on-feedback`. Speichert ausschließlich eine reversible lokale Bewertung zur exakten Beleg- und Regelrevision; kein HA-Schaltbefehl und keine Regelfreigabe.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_habitus_follow_on_review",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/habitus-follow-on-review",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-guidance": {
+      "get": {
+        "description": "Fixed editorial reading help, no parameters; the private Atlas Unix socket is disabled in stock Alpha.93. A separate development profile can replace only this text with an operator-pinned excerpt or a live editorial publication. Disabled, unavailable or invalid sources leave the same local text with a distinct `atlas_status`. No HA credentials, state reads, store or cache; never evidence. Existing admin Ingress only.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_guidance",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-guidance",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-inventory": {
+      "get": {
+        "description": "Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_inventory",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-inventory",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-light-review": {
+      "get": {
+        "description": "Read-only evidence for manually added lights in one server-authorized zone and rule. No query or request body; no learning, configuration, or device action. Returns `403` when the exact scope is denied, `503` when source or evidence is unavailable.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_light_review",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-light-review",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-native-profile": {
+      "post": {
+        "description": "Same-origin, explicit preview then confirmation. Creates one local observation profile for a current exclusive native zone label and anchor; no learning consent or change to HA.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_habitus_native_profile",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/habitus-native-profile",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-routine-review": {
+      "get": {
+        "description": "`zone`: nativer Anker. Nur geprüfte lokale Routinebelege mit aktueller Bindung; keine Ausführung.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_routine_review",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-routine-review",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Same zone query; same-origin intent header `routine-feedback`. Stores reversible local feedback against an exact current candidate and receipt revision. Never applies a routine.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_habitus_routine_review",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/habitus-routine-review",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/habitus-rule-graph": {
+      "get": {
+        "description": "Read one admitted native rule definition by `zone` and `rule`; return typed structural steps and reference resolution, not raw configuration or a run trace.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_habitus_rule_graph",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/habitus-rule-graph",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/maintenance": {
+      "get": {
+        "description": "Read database, migration and savepoint status.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_maintenance",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/maintenance",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/maintenance/savepoint-summary": {
+      "get": {
+        "description": "Read savepoint counts and the latest valid timestamp via authorized App Ingress, without IDs, settings, or restore.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_maintenance_savepoint_summary",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/maintenance/savepoint-summary",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/maintenance/savepoints": {
+      "post": {
+        "description": "Create an application-data savepoint.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_maintenance_savepoints",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/maintenance/savepoints",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/maintenance/savepoints/{point_id}/preview": {
+      "post": {
+        "description": "Preview the bounded effects of restoring a savepoint.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_maintenance_savepoints_point_id_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "point_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/maintenance/savepoints/{point_id}/preview",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/maintenance/savepoints/{point_id}/restore": {
+      "post": {
+        "description": "Restore after the endpoint's explicit confirmation and freshness checks.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_maintenance_savepoints_point_id_restore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "point_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/maintenance/savepoints/{point_id}/restore",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/moods": {
+      "get": {
+        "description": "Deterministic mood scores and their evidence.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_api_v1_moods",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {},
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "Berechnete Stimmungen lesen",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/plans": {
+      "post": {
+        "description": "Create a dry-run plan; never executes it.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_plans",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/plans",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/product-atlas": {
+      "get": {
+        "description": "Canonical Ingress: verified publication references, unknown count on loss and built-in offline help. No connection to Atlas.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_product_atlas",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/product-atlas",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/product-atlas/current": {
+      "get": {
+        "description": "Canonical Ingress only, default off. One confirmed scoped lux reading as Atlas SDK/1 UTF-8 snapshot, manifest and one derivative. No query, cache, call to Atlas, or fallback on loss.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_product_atlas_current",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/product-atlas/current",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/product-atlas/detail": {
+      "post": {
+        "description": "Canonical Ingress exact allowlisted original; read-only `{reference}` and `X-PilotSuite-Read: 1`.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_product_atlas_detail",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/product-atlas/detail",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/refresh": {
+      "post": {
+        "description": "Refresh the read-only Home Assistant snapshot.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_refresh",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/refresh",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/selections/{area_id}": {
+      "get": {
+        "description": "Read an entity-selection inventory. The parameter is the historical selection scope and is normally a zone ID.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_selections_area_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "area_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/selections/{area_id}",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Save explicit entity decisions with revision checking.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_selections_area_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "area_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/selections/{area_id}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "description": "Consolidated runtime and connector status.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_api_v1_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ready": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "PilotSuite-Laufzeitstatus",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/suggestions": {
+      "get": {
+        "description": "Current explainable suggestions.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_api_v1_suggestions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {},
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "Vorliegende Vorschläge lesen",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/transactions/{plan_id}/apply": {
+      "post": {
+        "description": "Retained hard read-only boundary; returns `409` in this release.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_transactions_plan_id_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/transactions/{plan_id}/apply",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/world": {
+      "get": {
+        "description": "Bounded world-model summary.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_world",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/world",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zone-candidates": {
+      "post": {
+        "description": "Read-only bounded member proposal from selected area_ids/entity_ids, including stable identities and existing roles. No selection or HA writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zone_candidates",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zone-candidates",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zone-labels": {
+      "get": {
+        "description": "Explicit HA label read plus counts including device membership and the canonical Habitus role vocabulary. No write.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zone_labels",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zone-labels",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zone-labels/{label_id}": {
+      "get": {
+        "description": "Propose up to 500 direct/device-inherited members with roles, identity and disabled status. Never starts analysis or control.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zone_labels_label_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zone-labels/{label_id}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones": {
+      "get": {
+        "description": "List saved PilotSuite zones and their latest derived results.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Create a validated PilotSuite zone definition.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/export": {
+      "get": {
+        "description": "Export zone definitions and selections.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_export",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/export",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}": {
+      "get": {
+        "description": "Read one saved zone definition, revision and its assigned Home Assistant entities.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Replace a zone definition with revision checking.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/audio": {
+      "get": {
+        "description": "Read the local Audio draft, current zone revision and the saved player's identity fingerprint if it resolves uniquely. Does not read player telemetry.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_audio",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/audio",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Confirm the same previewed operation plus `confirmation`. Recheck the actual registry binding and atomically save or restore the local draft; conflicts return 409. No Home Assistant or media writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_zones_zone_id_audio",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/zones/{zone_id}/audio",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/audio/diagnosis": {
+      "get": {
+        "description": "Optional digest-pinned synthetic `lab_north` capture. Without `window`, lists choices only; an exact `window` returns separate call/report evidence. Unknown scope, choice or disabled option returns 404; missing or changed source returns 503 without previous evidence. No live inference.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_audio_diagnosis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/audio/diagnosis",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/audio/preview": {
+      "post": {
+        "description": "Validate `revision`, `basis`, and `spec` (`manual_hold_seconds`, `announcement_protection`), or `restore: true` instead of `spec`. Return the comparison and a short-lived confirmation bound to the exact operation; persist nothing.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_audio_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/audio/preview",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/automations/import": {
+      "post": {
+        "description": "Import one existing automation as a detached, non-executable review snapshot.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_automations_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/automations/import",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/context": {
+      "get": {
+        "description": "Read roles, learning configuration, evidence summaries, patterns and drafts.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_context",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/context",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Save roles and explicit learning configuration; may reset owned evidence only when requested.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id_context",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}/context",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/context/export": {
+      "get": {
+        "description": "Export the zone's owned learning evidence and configuration.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_context_export",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/context/export",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/daily-brief": {
+      "get": {
+        "description": "Read only the existing brief projection for one saved zone revision. An explicitly injected synthetic source may additionally supply a bounded passive case window; no write, collection or device call.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_daily_brief",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/daily-brief",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/data": {
+      "post": {
+        "description": "Relevant raw history and numerical/state visualizations, no extra data consent.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_data",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/data",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/drafts": {
+      "get": {
+        "description": "List derived routine drafts for the current zone revision.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/drafts",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Create a draft from one owned pattern; never executes it.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/drafts",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/drafts/{draft_id}": {
+      "delete": {
+        "description": "Delete one PilotSuite draft after revision validation.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "delete_api_v1_zones_zone_id_drafts_draft_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "DELETE /api/v1/zones/{zone_id}/drafts/{draft_id}",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Save user-authored draft fields with revision checking.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id_drafts_draft_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}/drafts/{draft_id}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/drafts/{draft_id}/automation-inspection": {
+      "post": {
+        "description": "Re-read one selected automation for a current detailed inspection.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_drafts_draft_id_automation_inspection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/drafts/{draft_id}/automation-inspection",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/drafts/{draft_id}/automation-review": {
+      "post": {
+        "description": "Read and compare selected existing automations.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_drafts_draft_id_automation_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/drafts/{draft_id}/automation-review",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes": {
+      "delete": {
+        "description": "Delete the note with note, draft and zone revision checks.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "delete_api_v1_zones_zone_id_drafts_draft_id_review_notes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "DELETE /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes",
+        "x-pilotsuite-try": false
+      },
+      "get": {
+        "description": "Read the saved personal review note and its reference state.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_drafts_draft_id_review_notes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Re-inspect the referenced automation, then save the note only if revisions still match.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_zones_zone_id_drafts_draft_id_review_notes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/zones/{zone_id}/drafts/{draft_id}/review-notes",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/feedback": {
+      "post": {
+        "description": "Save a user decision for one owned pattern; does not change observation counts.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_feedback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/feedback",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/helpers/inspect": {
+      "post": {
+        "description": "Inspect selected helpers without changing them.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_helpers_inspect",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/helpers/inspect",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/helpers/provision": {
+      "post": {
+        "description": "Execute the explicit helper-provisioning contract after its own validation.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_helpers_provision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/helpers/provision",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/history": {
+      "post": {
+        "description": "Read a bounded historical view without importing it.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/history",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/history/import": {
+      "post": {
+        "description": "Import explicitly selected historical observations into the owned learning store.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_history_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/history/import",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/learning-entry": {
+      "get": {
+        "description": "Stock Ingress: read learning status for the exact saved zone, anchor ID and revision only after fresh, unique HA registry binding. No bootstrap, evidence maintenance or opt-in.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_learning_entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/learning-entry",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Local synthetic stop test only. Stock returns 403 (no production switch). With the test-only scope and the same Ingress and fresh binding checks as the read, explicitly turn both learning flags off for the pinned zone. No reset, evidence deletion, role change or HA write.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id_learning_entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}/learning-entry",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Reserved for isolated consent tests. Stock rejects this operation with 403; the integrated stock entry is read-only.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_learning_entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/learning-entry",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/lighting": {
+      "put": {
+        "description": "Save revision-bound light comparison settings in the existing ContextStore. Requires configured primary zone presence and stable relevant targets/sources. Compare or pause only; no actuator calls. Current proposals are part of the existing presence GET.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_zones_zone_id_lighting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/zones/{zone_id}/lighting",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/lighting-decision": {
+      "post": {
+        "description": "Explicit transient check of the current canonical zone roles, cached observations and freshly read related automation structures. Returns exactly one next step, never treats indoor lux as confirmed outdoor daylight, never infers physical measurement freshness from transport freshness, persists nothing and cannot execute.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_lighting_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/lighting-decision",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/lighting-preview": {
+      "post": {
+        "description": "Preview one allowlisted synthetic daylight/mood scenario without reading or changing HA, consent or stored state. `zone_inputs` separates configured/currently usable lights, indoor illuminance and binary brightness; `daylight_basis` states that scenario lux is synthetic and no configured signal is thereby confirmed as an outdoor daylight reference. The legacy aggregate `configured_reference_count` is only a configured-signal count, not provenance evidence.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_lighting_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/lighting-preview",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/observation-draft": {
+      "delete": {
+        "description": "Withdraw the draft using `draft_revision`; the empty state gets a new revision. No source access or Home Assistant write.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "delete_api_v1_zones_zone_id_observation_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "DELETE /api/v1/zones/{zone_id}/observation-draft",
+        "x-pilotsuite-try": false
+      },
+      "get": {
+        "description": "Read the local draft and its revision, even if the original synthetic source is unavailable. A saved draft is not a fresh finding.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_observation_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/observation-draft",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Explicitly save one synthetic deviation per zone. Accepts only `zone_revision`, `draft_revision`, `case_pin`; re-reads the bound source and rejects stale or missing evidence with 409.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_zones_zone_id_observation_draft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/zones/{zone_id}/observation-draft",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/ontology": {
+      "get": {
+        "description": "Current entity/label inventory and canonical Habitus roles.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_ontology",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/ontology",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Preview custom display name and exact role labels; ID migration remains blocked.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_ontology",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/ontology",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/ontology/{plan_id}/apply": {
+      "post": {
+        "description": "Lab/development only: apply exact metadata plan; no physical area or entity-ID mutation. Stock Alpha.93 blocks HA metadata writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_ontology_plan_id_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/ontology/{plan_id}/apply",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/ontology/{plan_id}/restore-preview": {
+      "post": {
+        "description": "Prepare a guarded metadata rollback only if the current after-image still matches.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_ontology_plan_id_restore_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/ontology/{plan_id}/restore-preview",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/organization": {
+      "get": {
+        "description": "Read role bindings, eligible inventory, naming proposals and existing plans.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_organization",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/organization",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Save explicit role bindings and timing with revision checking.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id_organization",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}/organization",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/organization/plans/{plan_id}": {
+      "get": {
+        "description": "Read a specific organization plan.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_organization_plans_plan_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/organization/plans/{plan_id}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/organization/plans/{plan_id}/{operation}": {
+      "post": {
+        "description": "Run `restore-preview`. Confirmed HA `apply` is unavailable in stock Alpha.93.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_organization_plans_plan_id_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/organization/plans/{plan_id}/{operation}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/organization/{operation}": {
+      "post": {
+        "description": "Run one allowed operation: `analyze`, `names` or `repair-preview`. Analysis is read-only; the preview operations create review plans but do not apply them.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_organization_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/organization/{operation}",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence": {
+      "get": {
+        "description": "Current typed presence, relevant live sources and configuration; `last_motion` is a session-only, scope-bound `{entity_id, observed_at}` or `null`. No HA writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_presence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/presence",
+        "x-pilotsuite-try": false
+      },
+      "put": {
+        "description": "Revision-bound behavior save; publish requires an owned verified output package.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "put_api_v1_zones_zone_id_presence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PUT /api/v1/zones/{zone_id}/presence",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence-adoption/review": {
+      "post": {
+        "description": "Explicit read-only structural review. Saved organization bindings select existing-control mode; otherwise the legacy review remains compatible. No execution.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_presence_adoption_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/presence-adoption/review",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence-runtime": {
+      "get": {
+        "description": "Read the presence-foundation runtime configuration.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_presence_runtime",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/presence-runtime",
+        "x-pilotsuite-try": false
+      },
+      "patch": {
+        "description": "Save presence runtime configuration with the endpoint's consent and revision checks.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "patch_api_v1_zones_zone_id_presence_runtime",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "PATCH /api/v1/zones/{zone_id}/presence-runtime",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence-runtime/replay": {
+      "post": {
+        "description": "Replay one allowlisted synthetic presence scenario without reading or changing HA, consent or stored runtime state.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_presence_runtime_replay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/presence-runtime/replay",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence-shadow": {
+      "get": {
+        "description": "Read latest confirmed shadow state without starting collection or advancing its checkpoint.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_presence_shadow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/presence-shadow",
+        "x-pilotsuite-try": false
+      },
+      "post": {
+        "description": "Explicit revision-bound start/stop. Persists only settings/latest checkpoint, never learning consent, history or HA actions.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_presence_shadow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/presence-shadow",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence/package": {
+      "post": {
+        "description": "Prepare an explicitly reviewable owned output package or one missing Boolean/timer; no HA write.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_presence_package",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/presence/package",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/presence/package/{plan_id}/apply": {
+      "post": {
+        "description": "Lab/development only: confirm exact helper-creation plan with durable receipts and no blind replay. Stock Alpha.93 blocks HA provisioning.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_presence_package_plan_id_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/presence/package/{plan_id}/apply",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/product-runs": {
+      "get": {
+        "description": "Canonical run catalogue for a requested exact zone revision.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_product_runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/product-runs",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/product-runs/resolve": {
+      "post": {
+        "description": "Read-only exact run resolution shared by Inspector and Styx. Stock Alpha.93 does not supply an authoritative bound run source.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_product_runs_resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/product-runs/resolve",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/structure": {
+      "get": {
+        "description": "Read saved zone-label/member/role connection and explicit relevance decisions from existing stores.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_structure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/structure",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/structure/preview": {
+      "post": {
+        "description": "Preview the saved desired labels against the current registry. Durable `structure_labels` plan; apply and restore use the existing ontology endpoints.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_zones_zone_id_structure_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/zones/{zone_id}/structure/preview",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/zones/{zone_id}/zone-evidence": {
+      "get": {
+        "description": "Require exact `zone_revision` query (409 for unknown or changed scope); return `pilotsuite-zone-evidence-v1` with original source time/age, an event or explicit null, and typed optical evidence if bound. Stock reads process and cached sensor observations, not Recorder. An explicitly injected credential-free synthetic source may supply a bound run and a request/readback comparison. No mutation, collection, retry, or remote call. Not exposed by the isolated operator profile.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "get_api_v1_zones_zone_id_zone_evidence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zone_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "GET /api/v1/zones/{zone_id}/zone-evidence",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "Diese Route ist in diesem Build registriert. Eine geprüfte Detailbeschreibung ist noch nicht hinterlegt.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "Liveness",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "description": "Diese Route ist in diesem Build registriert. Eine geprüfte Detailbeschreibung ist noch nicht hinterlegt.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_health_ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite noch nicht bereit"
+          }
+        },
+        "summary": "Bereitschaft",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/version": {
+      "get": {
+        "description": "Diese Route ist in diesem Build registriert. Eine geprüfte Detailbeschreibung ist noch nicht hinterlegt.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "operationId": "get_version",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "architecture": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PilotSuite-Antwort"
+          },
+          "403": {
+            "description": "Kein aktiver Ingress-Zugang"
+          }
+        },
+        "summary": "Versions- und Architekturstand",
+        "x-pilotsuite-try": false
+      }
+    }
+  },
+  "x-pilotsuite-coverage": {
+    "mode": "reference-only",
+    "registered_operations": 111,
+    "reviewed_read_tests": 0,
+    "scope": "canonical-app-build"
+  }
+}

@@ -2,8 +2,11 @@ const assert=require('node:assert/strict'), {webkit}=require(process.env.PLAYWRI
 const {once}=require('node:events');
 const {spawn}=require('node:child_process'), readline=require('node:readline'), fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'), python=process.env.HA_PROTOCOL_PYTHON;
+const menuOnly=process.env.PILOTSUITE_AUTH_MENU_ONLY==='1';
 function start(script,args,find){
- const child=spawn(script==='disposable_ha_fixture.py'?python:(process.env.PYTHON||'python3'),[path.join(root,'scripts',script),...args],
+ const isCore=script==='disposable_ha_fixture.py'||script==='menu_return_core_fixture.py';
+ const fixturePath=path.join(root,'scripts',script);
+ const child=spawn(isCore?python:(process.env.PYTHON||'python3'),[fixturePath,...args],
   {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const lines=readline.createInterface({input:child.stdout});
  const ready=new Promise((ok,fail)=>{const t=setTimeout(()=>fail(Error(script+' startup timeout')),150000);child.once('exit',()=>{clearTimeout(t);fail(Error(script+' exited'));});lines.on('line',l=>{const data=find(l);if(data){clearTimeout(t);ok(data)}});});
@@ -22,7 +25,9 @@ function start(script,args,find){
  return {child,ready,ask};
 }
 (async()=>{
- const fixture=start('disposable_ha_fixture.py',['--native-browser'],l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));
+ const coreScript=menuOnly?'menu_return_core_fixture.py':'disposable_ha_fixture.py';
+ const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:['--native-browser'];
+ const fixture=start(coreScript,coreArgs,l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));
  const dataStorage=fs.mkdtempSync('/tmp/ps-popup-fixture-');
  const actualApp=start('stock_entry_browser_fixture.py',[dataStorage,'empty'],l=>l.startsWith('{"workspace"')&&JSON.parse(l));
  let browser;
@@ -103,6 +108,7 @@ function start(script,args,find){
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
+  if(!menuOnly){
   const fallback=appFrame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true});
   await fallback.waitFor();
   const connectCard=appFrame.locator('.ps-native-connect');
@@ -177,6 +183,7 @@ function start(script,args,find){
   assert.equal(new URL(invalidReturn.url()).search,'');
   assert.equal(await invalidReturn.evaluate(()=>!!history.state?.psNativeZone),false);
   await invalidReturn.close();
+  }
   const [login]=await Promise.all([primary.waitForEvent('popup'),appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).click()]);
   await login.waitForURL(u=>u.pathname==='/auth/authorize');
   assert.equal(await login.evaluate(()=>self===top),true);
@@ -186,6 +193,50 @@ function start(script,args,find){
   await login.locator('input[name="password"]').press('Enter');
   const zone=appFrame.getByRole('button',{name:/^native presence 0/}).first();
   await zone.waitFor({timeout:20000});
+  if(menuOnly){
+   const menu=appFrame.getByRole('button',{name:'Menü öffnen',exact:true});
+   const appSettings=appFrame.getByText('Einstellungen',{exact:true}).filter({visible:true});
+   await zone.evaluate(node=>{node.ownerDocument.defaultView.menuDocumentMarker='same-workspace';});
+   await menu.click();
+   await appSettings.click();
+   await appFrame.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
+   await appFrame.getByText('Home Assistant verbunden',{exact:true}).waitFor();
+   await menu.click();
+   await appFrame.getByRole('navigation',{name:'Arbeitsbereiche',exact:true}).getByText('Habitus-Zonen',{exact:true}).click();
+   await appFrame.getByRole('link',{name:'Zonenübersicht',exact:true}).click();
+   await zone.waitFor();
+   await menu.click();
+   const diag=appFrame.getByRole('link',{name:'Diagnose',exact:true});
+   if(!await diag.isVisible())await appSettings.click();
+   await diag.click();
+   if(process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE==='1'){
+    await appFrame.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
+    await appFrame.getByRole('link',{name:'Zurück zum System'}).click();
+    await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
+    console.log('REPRO Alpha124 full-document Diagnose → return loses the authenticated App workspace');
+    return;
+   }
+   const inner=appFrame.frameLocator('dialog[open] iframe[title="Diagnose"]');
+   await inner.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
+   await inner.getByRole('link',{name:'Zurück zum System'}).click();
+   await appFrame.locator('dialog[open]').waitFor({state:'hidden'});
+   await zone.waitFor();
+   assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
+   assert.equal(await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
+   await menu.click();
+   const styxMenu=appFrame.locator('details.ps-sidebar-styx');
+   if(!await styxMenu.evaluate(el=>el.open))await styxMenu.locator('summary').click();
+   await styxMenu.getByRole('link',{name:'Chat',exact:true}).click();
+   await appFrame.frameLocator('dialog[open] iframe[title="Styx"]').getByRole('link',{name:'Zu den Habituszonen'}).waitFor();
+   await primary.evaluate(()=>history.back());
+   await appFrame.locator('dialog[open]').waitFor({state:'hidden'});
+   await zone.waitFor();
+   assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
+   assert.deepEqual(deviceWrites,[]);
+   console.log('PASS actual Core authentication: native menu, Diagnose return and Styx browser Back retain the same App document');
+   return;
+  }
+
   const zoneWindow=zone.locator('.ps-zone-window-status');
   const anyOpenWindow=appFrame.locator('ul.ps-zone-list .ps-zone-window-status:visible');
   await zoneWindow.waitFor({state:'attached'});
@@ -1335,7 +1386,7 @@ function start(script,args,find){
   const turnCamera=()=>appFrame.getByRole('button',{name:'Links drehen',exact:true}).click();
   const zoomCamera=()=>appFrame.getByRole('button',{name:'Heranzoomen',exact:true}).click();
   const initialOverview=await scopeGeometry();
-  const cameraBar=appFrame.getByRole('group',{name:'Kamera bedienen',exact:true});
+  const cameraBar=appFrame.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
   await cameraBar.getByRole('group',{name:'Drehen',exact:true}).waitFor();
   await cameraBar.getByRole('group',{name:'Zoom',exact:true}).waitFor();
   for(const width of [320,393]){
@@ -1404,9 +1455,18 @@ function start(script,args,find){
   await stage.focus();
   const panel=appFrame.locator('.brain-panel');
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
-  for(const label of ['Nur konfiguriert','Sensorwert geändert','Regelweg belegt','Pfad läuft','Nachlauf aktiv','Ziel aus Regelspur']){
+  const expectedLegend=[
+    ['configured','Nur konfiguriert'],['pulse','Sensorwert geändert'],
+    ['verified','Regelweg belegt'],['active-path','Pfad läuft'],
+    ['timer','Nachlauf aktiv'],['target','Ziel aus Regelspur'],
+    ['manual','Manueller Modus · Licht an'],
+  ];
+  const legendRows=legend.locator('.brain-legend-list > li');
+  for(const [kind,label] of expectedLegend){
     await legend.getByText(label,{exact:true}).waitFor();
+    assert.equal(await legend.locator('.brain-legend-'+kind).innerText(),label);
   }
+  assert.equal(await legendRows.count(),expectedLegend.length,'only the expected semantic legend kinds');
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});
     assert.equal(await legend.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
@@ -1414,7 +1474,7 @@ function start(script,args,find){
      const sample=getComputedStyle(node,'::before');
      return [sample.backgroundImage,sample.backgroundColor,sample.borderRadius].join('|');
     }));
-    assert.equal(new Set(patterns).size,6,'map symbols remain visually distinct in '+colorScheme);
+    assert.equal(new Set(patterns).size,expectedLegend.length,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
   const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
@@ -1423,7 +1483,7 @@ function start(script,args,find){
     await primary.setViewportSize({width,height:852});
     await settleBrainSize();
     const geometryBeforeHelp=await scopeGeometry();
-    assert.equal(await legend.locator('li:visible').count(),6);
+    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
     assert.equal(await legendNote.isVisible(),false);
     assert.equal(await legendToggle.evaluate(el=>{const box=el.getBoundingClientRect();
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
@@ -1494,6 +1554,7 @@ function start(script,args,find){
   const quickHistory=panel.getByRole('tooltip');
   await quickHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 6 Stunden',exact:true}).waitFor();
   await quickHistory.locator('.brain-sensor-current').getByText('18,75 °C',{exact:true}).waitFor();
+  assert.equal(await quickHistory.getByRole('status').count(),0,'passive hover must not announce changes');
   assert.equal(await panel.getAttribute('data-brain-level'),'zone');
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'quick history does not reposition the map');
   await tempMarker.press('Escape');
@@ -1510,6 +1571,8 @@ function start(script,args,find){
   assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
   await quickRange.selectOption('24');
   await pinnedHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 24 Stunden',exact:true}).waitFor();
+  assert.equal(await pinnedHistory.getByRole('status').count(),1,'only pinned history announces load status');
+  assert.equal(await pinnedHistory.locator('.brain-sensor-current').getAttribute('role'),null);
   assert.equal(await panel.getAttribute('data-brain-level'),'zone');
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'changing the pinned history period does not reposition the map');
   await quickRange.press('Escape');
@@ -1521,7 +1584,7 @@ function start(script,args,find){
   failHistory=true;
   await appFrame.locator('.native-brain-list li').filter({
     has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
-  }).getByRole('button',{name:'Verlauf',exact:true}).click();
+  }).getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true}).click();
   const currentSensor=appFrame.locator('.brain-sensor-current');
   await currentSensor.getByText('18,75 °C',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
@@ -1679,6 +1742,10 @@ function start(script,args,find){
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'reopening the same zone keeps its separate view');
   const newRun=appFrame.getByRole('button',{name:'Zum neu bestätigten Regelschritt',exact:true});
+  const resumedEvidence=appFrame.getByRole('button',{name:'Live beobachten',exact:true});
+  await resumedEvidence.waitFor();
+  assert.equal(await resumedEvidence.getAttribute('aria-pressed'),'false','reopening a zone must not resume recurring trace reads');
+  await resumedEvidence.click();
   await appFrame.locator('.brain-route-caption').getByText(/Letzter bestätigter Lauf:/).waitFor();
   const verifiedLane=appFrame.locator('.brain-panel[data-brain-level="zone"] .brain-verified-lane');
   await verifiedLane.getByRole('heading',{name:'Letzte belegte Läufe',exact:true}).waitFor();
@@ -1690,6 +1757,16 @@ function start(script,args,find){
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
   assert.equal(await newRun.count(),0,'state changes are not evidence of rule execution');
   await fixture.ask({operation:'native_brain_trigger'},'native_brain_trigger');
+  assert.equal(await newRun.count(),0,'an unrelated trigger does not itself schedule an App trace read');
+  // App live observation is event-driven: a fresh scoped timer marker prompts
+  // a trace read, but the timer is not evidence that the traced rule ran.
+  const wakeObservedTrace=async()=>{
+    await setTestTimer('idle');
+    await status.waitFor({state:'hidden'});
+    const fresh=await setTestTimer('active');
+    await endTime(fresh.finishes_at).waitFor();
+  };
+  await wakeObservedTrace();
   await newRun.waitFor({timeout:15000});
   await verifiedLane.getByText(/Neu bestätigt.*Native Brain Probe → Pilot Native Brain Fixture → Regelschritt 10/).waitFor();
 
@@ -1703,10 +1780,12 @@ function start(script,args,find){
   const routeCaption=appFrame.locator('.brain-route-caption');
   await routeCaption.getByText(/Neu bestätigter Regelschritt:.*Wirkung nicht belegt/).waitFor();
   await ruleBinding('removed');
+  await wakeObservedTrace();
   await routeCaption.getByText(/Letzter bestätigter Lauf: Earlier Input Sensor/).waitFor({timeout:15000});
   assert.equal(await newRun.count(),0,'an older exposed trace is not a new live run');
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
   await ruleBinding('restored');
+  await wakeObservedTrace();
   await routeCaption.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor({timeout:15000});
   assert.equal(await newRun.count(),0,'restoring an already seen trace is not a new live run');
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
@@ -1781,7 +1860,7 @@ function start(script,args,find){
   assert.equal(await appFrame.locator('a[href="/pilotsuite-zone"]').count(),0);
   const luxAudit=await fixture.ask({operation:'dashboard_threshold_audit'},'threshold_audit');
   assert.deepEqual([Number(luxAudit.value),luxAudit.before,luxAudit.after],[57,[],['dashboard-lux-0','dashboard-lux-1']]);
-  const settingsFromZone=appFrame.getByRole('button',{name:'Lichtautomatik dieser Zone einstellen',exact:true});
+  const settingsFromZone=appFrame.getByRole('button',{name:'Einstellungen dieser Zone',exact:true});
   failZoneEditorRead=true;
   await settingsFromZone.click();
   await appFrame.getByText(/^Diese Zone konnte nicht geladen werden/).waitFor();
@@ -1890,6 +1969,10 @@ function start(script,args,find){
   await filter.fill('fixture editable yaml');
   await viewRuleInBrain.click();
   await appFrame.getByText('Regelkonfiguration. Laufende Pfade erscheinen separat.',{exact:true}).waitFor();
+  const liveEvidence=appFrame.getByRole('button',{name:'Live beobachten',exact:true});
+  await liveEvidence.waitFor();
+  assert.equal(await liveEvidence.getAttribute('aria-pressed'),'false','rule navigation does not start repeated evidence reads');
+  await liveEvidence.click();
   await appFrame.locator('button[aria-pressed="true"]').filter({hasText:'Live beobachten'}).waitFor();
   await appFrame.locator('.brain-active-path-message').getByText('Derzeit kein laufender Pfad belegt.',{exact:true}).waitFor();
   await appFrame.getByRole('heading',{name:'Regelkarte: Fixture Editable YAML',exact:true}).waitFor();
@@ -1989,7 +2072,7 @@ function start(script,args,find){
   await assertListFallback();
   const fallbackSensor=brainPanel.locator('.native-brain-list li').filter({
     has:appFrame.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
-  }).getByRole('button',{name:'Verlauf',exact:true});
+  }).getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true});
   await fallbackSensor.focus();
   assert.equal(await hasFocus(fallbackSensor),true);
   await fallbackSensor.press('Enter');
@@ -2011,9 +2094,10 @@ function start(script,args,find){
   await assertListFallback();
   await appFrame.getByRole('button',{name:'Zurück zum Automationseditor',exact:true}).click();
   console.log('PASS 3D rendering and setup failures preserve list navigation, live presence and sensor access');
-  // The account can authenticate even if the companion's UI script cannot load.
+  // The authenticated Ingress App owns this UI module, not the Companion.
+  // Intercept the App's exact module URL before the broader Ingress fixture route.
   let blockedUI=0;
-  await context.route(origin+'/pilotsuite-single-action/zone-v27.js',route=>{
+  await context.route(origin+ingress+'assets/app-panel/zone-v27.js',route=>{
    blockedUI++;
    return route.fulfill({status:503,contentType:'text/javascript',body:''});
   });

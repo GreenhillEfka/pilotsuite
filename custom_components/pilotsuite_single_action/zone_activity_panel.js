@@ -1,5 +1,5 @@
 /** Native zonal Activity UI; the owner supplies permission-scoped data and guarded callbacks. */
-export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm} = {}) {
+export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt, originalFactory} = {}) {
   const d = host.ownerDocument;
   const format = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? {timeZone} : {})
@@ -19,7 +19,24 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
   const timeline=el('section'), log=el('section'), status=el('p');
   status.setAttribute('role','status');
   root.append(timeline,log,status);host.append(root);
-  let snapshot=null,pending=false,closed=false,review=null;
+  let snapshot=null,pending=false,closed=false,review=null,timelineRows=[];
+  const mountedProofs=new Set();
+  const disposeProofs=()=>{
+    for(const proof of mountedProofs)proof.dispose?.();
+    mountedProofs.clear();
+  };
+  // Matching displayed rows is for keyboard focus ONLY. It neither finds nor
+  // verifies any evidence, and a duplicate identity is not matched.
+  const rowFocusKey=row=>JSON.stringify([row.at,row.label,row.kind]);
+  const nativeReceipt=token=>typeof token==='string'&&/^[A-Za-z0-9_-]{32}$/.test(token)?token:null;
+  function timelineFocus(zone){
+    if(typeof zone!=='string'||zone!==snapshot?.zone)return null;
+    const active=timeline.getRootNode().activeElement;
+    if(!active||!timeline.contains(active))return null;
+    const row=timelineRows.find(entry=>entry.item.contains(active));
+    const key=row?.key;
+    return {key:key!==undefined&&timelineRows.filter(entry=>entry.key===key).length===1?key:null};
+  }
 
   async function submit(rows, batch, view){
     if(closed||pending||view!==snapshot||typeof onUndo!=='function')return;
@@ -37,15 +54,40 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     }
   }
 
-  function renderTimeline(){
-    const items=el('ol');
-    for(const row of snapshot.timeline){
+  function renderTimeline(restore){
+    const view=snapshot;
+    disposeProofs();
+    timelineRows=[];
+    const items=el('ol'),heading=el('h3','Ereigniszeitleiste');
+    for(const row of view.timeline){
       const item=el('li');item.append(stamp(row.at),' · ',row.label);
       if(row.kind)item.append(' · ',row.kind);
-      items.append(item);
+      const entry={key:rowFocusKey(row),item,trigger:null};
+      if(row.receipt&&typeof proofFactory==='function'&&typeof readRunReceipt==='function'){
+        const active=()=>!closed&&view===snapshot&&item.isConnected;
+        const proof=proofFactory({document:d,receipt:row.receipt,active,
+          read:({receipt}={})=>active()&&receipt===row.receipt?
+            readRunReceipt({receipt}):Promise.resolve({status:'unavailable'})});
+        if(proof?.element){
+          item.append(proof.element);
+          entry.trigger=proof.element.querySelector('button[aria-controls]');
+          mountedProofs.add(proof);
+        }
+      }
+      if(row.original&&typeof originalFactory==='function'){
+        const original=originalFactory({ref:row.original,isCurrent:()=>!closed&&view===snapshot&&item.isConnected});
+        if(original)item.append(original);
+      }
+      timelineRows.push(entry);items.append(item);
     }
-    timeline.replaceChildren(el('h3','Ereigniszeitleiste'),
-      items.childElementCount?items:el('p','Keine Ereignisse im gewählten Zeitraum.'));
+    timeline.replaceChildren(heading,items.childElementCount?items:el('p','Keine Ereignisse im gewählten Zeitraum.'));
+    if(restore){
+      const rows=restore.key===null?[]:timelineRows.filter(entry=>entry.key===restore.key);
+      const row=rows.length===1?rows[0]:null;
+      const focus=row?.trigger??row?.item??heading;
+      if(focus===heading||focus===row?.item)focus.tabIndex=-1;
+      focus.focus({preventScroll:true});
+    }
   }
 
   function renderLog(){
@@ -75,8 +117,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
       const size=el('input');size.type='range';size.min='2';size.max=String(view.actions.length);size.value='2';
       const count=el('span',size.value),label=el('label','Anzahl der letzten Aktionen: ');
       const projected=el('div');let attempt=0,spent=false;
+      count.setAttribute('aria-hidden','true');
+      const describeSize=()=>size.setAttribute('aria-valuetext','Letzte '+size.value+' Aktionen');
+      describeSize();
       label.append(size,' ',count);
-      size.oninput=()=>{attempt++;count.textContent=size.value;projected.replaceChildren();};
+      size.oninput=()=>{attempt++;count.textContent=size.value;describeSize();projected.replaceChildren();};
       const check=makeButton('Sammel-Undo prüfen',async()=>{
         if(spent)return;
         const run=++attempt, ids=view.actions.slice(0,Number(size.value)).map(row=>row.id);
@@ -101,9 +146,13 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
           }
           const apply=makeButton('Letzte '+ids.length+' Aktionen rückgängig machen',async()=>{
             if(spent||closed||view!==snapshot||run!==attempt)return;
+            const hadFocus=apply.getRootNode()?.activeElement===apply;
             spent=true;apply.disabled=size.disabled=check.disabled=true;
-            projected.replaceChildren(el('p','Bestätigt. Gerätezustände werden geprüft …'));
-            const unknown=()=>el('p','Ergebnis nicht bestätigt. Bitte erst den Zonenverlauf neu öffnen und Zustände prüfen.');
+            const progress=el('p','Bestätigt. Gerätezustände werden geprüft …');
+            progress.tabIndex=-1;progress.setAttribute('role','status');
+            projected.replaceChildren(progress);
+            if(hadFocus)progress.focus();
+            const unknown='Ergebnis nicht bestätigt. Bitte erst den Zonenverlauf neu öffnen und Zustände prüfen.';
             try{
               const outcome=await onRangeConfirm({zone:view.zone,receipt:answer.receipt,
                 fingerprint:answer.fingerprint,confirmed:true});
@@ -111,7 +160,7 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
               const states={restored:'Zurückgesetzt und geprüft',changed:'Nicht ausgeführt: Zustand oder Freigabe geändert',
                 unconfirmed:'Wirkung nicht bestätigt',not_attempted:'Nicht versucht'};
               if(outcome?.status==='refused'&&outcome.atomic===false){
-                projected.replaceChildren(el('p','Nicht freigegeben. Bitte erst den Zonenverlauf neu öffnen.'));
+                progress.textContent='Nicht freigegeben. Bitte erst den Zonenverlauf neu öffnen.';
                 return;
               }
               if(!['restored','stopped'].includes(outcome?.status)||outcome.atomic!==false||
@@ -123,10 +172,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
                 const item=el('li');item.append(stamp(answer.actions[i].at),' · ',row.entity,' · ',states[row.status]);
                 results.append(item);
               }
-              projected.replaceChildren(el('p',outcome.status==='restored'?
-                'Ausgewählte Aktionen wurden zurückgesetzt.':'Rückgängig gestoppt. Zustände zuerst prüfen.'),results);
+              progress.textContent=outcome.status==='restored'?
+                'Ausgewählte Aktionen wurden zurückgesetzt.':'Rückgängig gestoppt. Zustände zuerst prüfen.';
+              projected.append(results);
             }catch{
-              if(!closed&&view===snapshot&&run===attempt)projected.replaceChildren(unknown());
+              if(!closed&&view===snapshot&&run===attempt)progress.textContent=unknown;
             }
           });
           const cancel=makeButton('Abbrechen',()=>{
@@ -146,8 +196,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     chooser.max=String(view.actions.length);chooser.value=String(review?.length??2);
     chooser.disabled=!available;
     const label=el('label','Anzahl der letzten Aktionen: ');
-    const count=el('span',chooser.value);label.append(chooser,' ',count);
-    chooser.oninput=()=>{count.textContent=chooser.value;review=null;confirmation.replaceChildren();};
+    const count=el('span',chooser.value);count.setAttribute('aria-hidden','true');
+    const describeSize=()=>chooser.setAttribute('aria-valuetext','Letzte '+chooser.value+' Aktionen');
+    describeSize();
+    label.append(chooser,' ',count);
+    chooser.oninput=()=>{count.textContent=chooser.value;describeSize();review=null;confirmation.replaceChildren();};
     const confirmation=el('div');confirmation.className='ps-zone-undo-confirmation';
     const preview=makeButton('Sammel-Undo prüfen',()=>{
       review=view.actions.slice(0,Number(chooser.value));showConfirmation();});
@@ -178,10 +231,15 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     /** Each update cancels stale confirmation and may switch the scoped zone. */
     update({zone,revision,timeline:events=[],actions=[]}={}){
       if(closed)return;
+      const restore=timelineFocus(zone);
       const approved=new Set();
       snapshot={zone,revision,
         timeline:events.filter(row=>row&&typeof row.label==='string').slice(0,200)
-          .map(({at,label,kind})=>({at,label,kind:typeof kind==='string'?kind:''})),
+          .map(({at,label,kind,run_receipt,original})=>({at,label,kind:typeof kind==='string'?kind:'',
+           receipt:nativeReceipt(run_receipt),
+           original:typeof originalFactory==='function'&&original&&/^light[.][a-z0-9_]{1,128}$/.test(original.entity??'')&&
+             typeof original.registry==='string'&&original.registry.length>0&&original.registry.length<=128
+             ?{entity:original.entity,registry:original.registry}:null})),
         actions:actions.filter(row=>row&&typeof row.label==='string'&&typeof row.id==='string'&&row.id&&
           !approved.has(row.id)&&approved.add(row.id)).slice(0,5)
           .map(({at,label,id,reversible,reason})=>({at,label,id,reversible,reason}))
@@ -190,8 +248,8 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         status.textContent='Verlauf geändert. Bitte Sammelauswahl erneut prüfen.';
         review=null;
       }
-      renderTimeline();renderLog();
+      renderTimeline(restore);renderLog();
     },
-    destroy(){closed=true;review=null;root.remove();}
+    destroy(){closed=true;review=null;disposeProofs();timelineRows=[];root.remove();}
   };
 }

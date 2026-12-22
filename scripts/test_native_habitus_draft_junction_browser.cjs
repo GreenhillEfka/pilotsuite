@@ -6,7 +6,8 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
-  const page=await browser.newPage({viewport:{width:1280,height:900}});
+  for(const width of [1280,320]){
+  const page=await browser.newPage({viewport:{width,height:900},hasTouch:width===320&&process.argv.includes('--pointer-only')});
   page.setDefaultTimeout(5000);
   const assets={'brain-motion-routes-v1.js':'brain_motion_routes_view.js','brain-v7.js':'native_brain.js',
     'brain-scene-v5.js':'shared_brain_scene.js','habitus-native-preview-v1.js':'habitus_native_preview.js'};
@@ -24,17 +25,24 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
    const connection=Object.assign(new EventTarget(),{connected:true});
    const panel=document.querySelector('ps-zone-action');
    window.receipts=[];window.denySecond=false;window.noCoverage=false;window.capAnchor=null;
-   panel.hass={connection,user:{id:actor,is_admin:true},states:{
+   panel.hass={connection,user:{id:actor,is_admin:true},config:{time_zone:'Europe/Berlin'},states:{
      'light.fixture_x':{attributes:{friendly_name:'Leuchte X'}},
      'light.fixture_y':{attributes:{friendly_name:'Leuchte Y'}},
    },async callWS(req){
-    const type=req.type.split('/').pop();window.receipts.push([type,req.anchor??null,req.include_habitus_availability===true]);
+    const type=req.type.split('/').pop();window.receipts.push([type,req.anchor??null,req.include_habitus_availability===true,req.operation??null]);
     if(type==='workspace'&&!req.anchor)return {zones};
-    if(type==='brain_motion_routes')return {schema:'pilotsuite-motion-routes/1',recorded_inputs:2,assigned_inputs:2,
-      topology_configured:true,zones:[{a:zones[0].anchor,b:zones[1].anchor,confirmed:true,a_to_b:2,b_to_a:1}]};
+    if(type==='brain_motion_routes'){
+      const report={schema:'pilotsuite-motion-routes/1',recorded_inputs:2,assigned_inputs:2,
+        window_start:Date.parse('2026-12-21T10:00:00Z')/1000,window_end:Date.parse('2026-12-21T16:00:00Z')/1000,
+        topology_configured:true,zones:[{a:zones[0].anchor,b:zones[1].anchor,confirmed:true,a_to_b:2,b_to_a:1}]};
+      return window.deferRoutes?new Promise(resolve=>{window.finishRoutes=()=>resolve({...report,recorded_inputs:0});}):report;
+    }
     if(type==='brain_topology')return {rules:[]};
     if(type==='manual_light_observation'){
-      if(req.anchor!==zones[1].anchor||req.operation!=='read')throw Error('wrong observation scope');
+      if(req.anchor!==zones[1].anchor)throw Error('wrong observation scope');
+      if(req.operation==='stop')return {status:'stopped'};
+      if(req.operation!=='read')throw Error('wrong observation operation');
+      if(window.observationExpired)return {status:'unavailable'};
       return {status:'observing',positive_count:3,attested_arrival_count:3,complete_coverage:false,
         arrival_draft_readiness:{minimum_distinct_completed_arrivals:3,targets:[
           {entity:ids[0],attested_completed_arrivals:3,ready_for_review:true}
@@ -58,13 +66,88 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
    }};
   });
   async function go(target){
-   await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain'}).click();
+   const brainNav=page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain'});
+   if(await brainNav.getAttribute('aria-pressed')!=='true')await brainNav.click();
    await page.getByText('Historische Bewegungswege',{exact:true}).click();
    await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
    await page.getByRole('combobox',{name:'Habituszone',exact:false}).selectOption(target);
    const name=target.endsWith('_b')?'Flur':'Arbeitszimmer';
    await page.getByRole('button',{name:'Automationen der Zone '+name+' öffnen'}).click();
   }
+  await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain'}).click();
+  const heading=page.getByText('Historische Bewegungswege',{exact:true});
+  const load=page.getByRole('button',{name:'Letzte sechs Stunden laden'});
+  const reads=()=>page.evaluate(()=>window.receipts.filter(([op])=>op==='brain_motion_routes').length);
+  await heading.press('Enter');
+  if(process.argv.includes('--pointer-only')){
+    await load.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    const hit=()=>load.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+      return {x,y,w:r.width,h:r.height,hit:el.getRootNode().elementFromPoint(x,y)===el,
+        disabled:el.matches(':disabled,[aria-disabled="true"]')};
+    });
+    const first=await hit();
+    await page.waitForTimeout(100);
+    const second=await hit();
+    assert.deepEqual(first,second,'idle pointer geometry must not shift');
+    assert(first.hit&&first.w>0&&first.h>0&&!first.disabled,JSON.stringify(first));
+    if(width===320)await page.touchscreen.tap(first.x,first.y);
+    else await page.mouse.click(first.x,first.y);
+    await page.getByText(/Zuletzt geladener Stand · 21.12.26, 11:00 bis 21.12.26, 17:00/).waitFor();
+    assert.equal(await reads(),1,'one unforced click/tap starts exactly one read');
+    console.log(width+': unforced pointer activation and exact historical interval');
+    await page.close();
+    continue;
+  }
+  if(process.argv.includes('--fast-reopen')){
+    await load.press('Enter');
+    const prior=page.getByText(/Aufzeichnungen für 2 von 2/);
+    await prior.waitFor();
+    await page.evaluate(()=>window.deferRoutes=true);
+    await load.press('Enter');
+    await page.getByText(/Sensorfolgen werden gelesen.*Zuletzt geladener Stand · 21.12.26, 11:00 bis 21.12.26, 17:00/).waitFor();
+    await heading.evaluate(el=>{
+      const disclosure=el.parentElement;
+      disclosure.open=false;disclosure.open=true;
+      window.finishRoutes();window.deferRoutes=false;
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await prior.count(),1,'coalesced close/reopen must preserve the prior completed report');
+    assert.equal(await page.getByText(/Aufzeichnungen für 0 von 2/).count(),0);
+    assert.equal(await load.isEnabled(),true);
+    assert.equal(await reads(),2,'reopening must not trigger another read');
+    console.log(width+': closing and reopening before the browser toggle event discards the old response');
+    await page.close();
+    continue;
+  }
+  for(const previous of [false,true]){
+    if(previous){
+      const beforePointer=await reads();
+      await load.press('Enter');
+      await page.getByText(/Aufzeichnungen für 2 von 2/).waitFor();
+      await page.getByText(/Zuletzt geladener Stand · 21.12.26, 11:00 bis 21.12.26, 17:00/).waitFor();
+      assert.equal(await reads(),beforePointer+1,'idle click or touch must initiate exactly one read');
+    }
+    await page.evaluate(()=>window.deferRoutes=true);
+    await load.press('Enter');
+    await page.getByText(/Sensorfolgen werden gelesen/).waitFor();
+    assert.equal(await load.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await heading.evaluate(el=>el.getRootNode().activeElement?.outerHTML.slice(0,200)),
+      await heading.evaluate(el=>el.outerHTML.slice(0,200)), 'reverse tab should reach the disclosure');
+    await heading.press('Enter');
+    await page.evaluate(()=>{window.finishRoutes();window.deferRoutes=false;});
+    const before=await reads();
+    await heading.press('Enter');
+    assert.equal(await heading.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await heading.press('Tab');
+    assert.equal(await load.evaluate(el=>el.getRootNode().activeElement===el),true);
+    assert.equal(await load.isEnabled(),true);
+    assert.equal(await page.getByText(/Aufzeichnungen für 0 von 2/).count(),0);
+    assert.equal(await page.getByText(/Aufzeichnungen für 2 von 2/).count(),previous?1:0);
+    assert.equal(await reads(),before,'reopen must not automatically reread');
+  }
+  await heading.press('Enter');
   await go('binary_sensor.fixture_b');
   await page.getByRole('heading',{name:'Habitus-Entwurf prüfen'}).waitFor();
   assert.equal(await page.getByText('Leuchte Y',{exact:true}).count(),0);
@@ -106,15 +189,41 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
   assert(availabilityReads.length>=3&&availabilityReads.every(([,id])=>id==='binary_sensor.fixture_b'));
   assert.equal(await page.getByRole('button',{name:'Geprüften Vorschlag öffnen'}).isVisible(),false);
   assert((await page.evaluate(()=>window.receipts)).every(([type])=>['workspace','brain_motion_routes','brain_topology'].includes(type)));
-  await page.getByRole('button',{name:'Beobachtung prüfen'}).click();
-  await page.getByRole('button',{name:/Entwurf prüfen: Leuchte X/}).click();
+  const inspect=page.getByRole('button',{name:'Beobachtung prüfen'});
+  const lifecycle=page.getByRole('status').filter({hasText:'Beobachtung beim letzten Abruf aktiv.'});
+  const confirmations=page.getByText('Bisher in dieser Beobachtung bestätigt: 3 manuelle Einschaltungen.',{exact:true});
+  const diagnosis=page.getByText(/^Diagnose: 3 belegte Ankünfte/);
+  const review=page.getByRole('button',{name:/Entwurf prüfen: Leuchte X/});
+  await inspect.click();
+  await lifecycle.waitFor();
+  await confirmations.waitFor();
+  await diagnosis.waitFor();
+  await review.click();
   const observationDraft=page.getByRole('textbox',{name:'Ungespeicherter Lichtregel-Entwurf'});
   await observationDraft.waitFor();
   assert.match(await observationDraft.inputValue(),/entity_id: binary_sensor.fixture_b/);
   assert.match(await observationDraft.inputValue(),/entity_id: light.fixture_x/);
   assert.equal(await observationDraft.getAttribute('readonly'),'');
-  assert.deepEqual(await page.evaluate(()=>window.receipts.filter(([type])=>type==='manual_light_observation')),
-    [['manual_light_observation','binary_sensor.fixture_b',false],['manual_light_observation','binary_sensor.fixture_b',false]]);
-  console.log('native Wegkarte → scoped automation editor → historical draft or explicit observation draft; exact return and no writes');
+  const operations=()=>page.evaluate(()=>window.receipts.filter(([type])=>type==='manual_light_observation')
+    .map(([,anchor,,operation])=>[anchor,operation]));
+  const scoped=ops=>ops.map(op=>['binary_sensor.fixture_b',op]);
+  assert.deepEqual(await operations(),scoped(['read','read']));
+  await page.getByRole('button',{name:'Beobachtung beenden'}).click();
+  await page.getByRole('status').filter({hasText:'Beobachtung beendet.'}).waitFor();
+  assert.equal(await confirmations.count()+await diagnosis.count()+await review.count(),0);
+  assert.equal(await observationDraft.isVisible(),false);
+  await inspect.click();
+  await lifecycle.waitFor();
+  await confirmations.waitFor();
+  await diagnosis.waitFor();
+  await page.evaluate(()=>{window.observationExpired=true;});
+  await inspect.click();
+  await page.getByRole('status').filter({hasText:'Keine laufende Beobachtung bestätigt.'}).waitFor();
+  assert.equal(await confirmations.count()+await diagnosis.count()+await review.count(),0);
+  assert.equal(await observationDraft.isVisible(),false);
+  assert.deepEqual(await operations(),scoped(['read','read','stop','read','read']));
+  console.log(`native Wegkarte → scoped Habitus editor and distinct observation lifecycle/counts; stop/expiry clear old findings at ${width}px`);
+  await page.close();
+  }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

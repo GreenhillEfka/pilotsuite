@@ -49,6 +49,17 @@ def register_maintenance(app, service_key, web_dir):
                              'release_history': release_history()})
         return response(await service.maintenance())
 
+    async def savepoint_summary(request):
+        from .core.savepoint_summary import summarize_savepoints
+        service = request.app[service_key]
+        if service._rescue_error is not None:
+            return response({'status': 'unavailable'})
+        try:
+            points = await service.plans.savepoints()
+        except (OSError, InvalidSelection):
+            return response({'status': 'unavailable'})
+        return response(summarize_savepoints(points))
+
     async def save(request):
         payload = await body(request, {'label'})
         service = request.app[service_key]
@@ -86,6 +97,7 @@ def register_maintenance(app, service_key, web_dir):
     app.router.add_get('/assets/maintenance.js', js)
     app.router.add_get('/assets/maintenance.css', css)
     app.router.add_get('/api/v1/maintenance', status)
+    app.router.add_get('/api/v1/maintenance/savepoint-summary', savepoint_summary)
     app.router.add_post('/api/v1/maintenance/savepoints', save)
     app.router.add_post('/api/v1/maintenance/savepoints/{point_id}/preview', preview)
     app.router.add_post('/api/v1/maintenance/savepoints/{point_id}/restore', restore)

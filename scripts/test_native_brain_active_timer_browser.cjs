@@ -126,6 +126,25 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await narrow.close();
 
     const scene=page.locator('.brain-figure');
+    await scene.locator('.brain-objects g[transform]').first().waitFor();
+    const trackpad=await scene.evaluate(stage=>{
+      const snapshot=()=>stage.querySelector('.brain-objects').innerHTML;
+      const wheel=()=>{const event=new WheelEvent('wheel',{deltaY:-9,ctrlKey:true,cancelable:true,bubbles:true});stage.dispatchEvent(event);return event.defaultPrevented;};
+      const gesture=(type,scale)=>{const event=new Event(type,{cancelable:true,bubbles:true});Object.defineProperty(event,'scale',{value:scale});stage.dispatchEvent(event);return event.defaultPrevented;};
+      const before=snapshot(),unfocusedConsumed=wheel(),unfocusedSame=snapshot()===before;
+      stage.focus({preventScroll:true});
+      const wheelConsumed=wheel(),wheelChanged=snapshot()!==before;
+      const starting=snapshot();const safariStart=gesture('gesturestart',1),safariDrag=gesture('gesturechange',1.14);
+      const safariChanged=snapshot()!==starting;
+      const held=snapshot();wheel();
+      const noDouble=snapshot()===held;
+      gesture('gestureend',1.14);
+      return {unfocusedConsumed,unfocusedSame,wheelConsumed,wheelChanged,safariStart,safariDrag,safariChanged,noDouble};
+    });
+    assert.deepEqual(trackpad,{unfocusedConsumed:false,unfocusedSame:true,wheelConsumed:true,wheelChanged:true,
+      safariStart:true,safariDrag:true,safariChanged:true,noDouble:true});
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
+
     const pinch=async(box,spread=true)=>{
       await scene.evaluate((stage,{box,spread})=>{
         const x=box.x+box.width/2,y=box.y+box.height/2;
@@ -141,6 +160,19 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
         emit('pointerup',1,-to);emit('pointerup',2,to);
       },{box,spread});
     };
+    // A pinch on empty map space can adjust the view but must not guess a zone.
+    const empty=await scene.evaluate(stage=>{
+      const stageBox=stage.getBoundingClientRect();
+      const markers=[...stage.querySelectorAll('.native-brain-markers button:not([hidden])')].map(el=>el.getBoundingClientRect());
+      return [36,stageBox.width-36].flatMap(dx=>[36,stageBox.height-36].map(dy=>({x:stageBox.x+dx,y:stageBox.y+dy,width:0,height:0})))
+        .find(({x,y})=>markers.every(box=>x<box.left-38||x>box.right+38||y<box.top-38||y>box.bottom+38));
+    });
+    assert.ok(empty,'there is empty space away from all zone markers');
+    const beforeEmpty=await scene.locator('.brain-zone-hull').first().getAttribute('d');
+    await pinch(empty);
+    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'overview');
+    assert.notEqual(await scene.locator('.brain-zone-hull').first().getAttribute('d'),beforeEmpty,'empty-space pinch still zooms geometrically');
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
     const marker=page.locator('.native-brain-markers button:not([hidden])').first();
     await marker.scrollIntoViewIfNeeded();
     const hit=await marker.boundingBox();
@@ -244,6 +276,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const activePaths=page.locator('.brain-active-paths'),activeEdges=page.locator('path.brain-running-path');
     await page.setViewportSize({width:320,height:780});
     const activeStatus=activePaths.getByRole('status');
+    const activeCue=page.locator('.brain-active-path-cue');
+    await activeCue.waitFor({state:'hidden'});
     await activeStatus.getByText('Kein aktueller Live-Stand verfügbar.').waitFor();
     await page.evaluate(()=>window.beginActivePaths());
     await activeStatus.getByText('Aktueller Stand wird geprüft …').waitFor();
@@ -254,6 +288,11 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await page.evaluate(()=>window.testActivePaths());
     await activePaths.waitFor();
     assert.equal(await activePaths.locator('li').count(),2,'same tuple dedupes; off-page rule remains listed');
+    await activeCue.getByText('2 belegte, laufende Pfade · Zur Pfadliste',{exact:true}).waitFor();
+    await activeCue.press('Enter');
+    const activeHeading=activePaths.getByRole('heading',{name:'Belegte, laufende Pfade',exact:true});
+    assert(await activeHeading.evaluate(el=>document.activeElement===el));
+
     const waitingLabel=activePaths.locator('.brain-active-path-waiting');
     assert.equal(await waitingLabel.count(),0,'legacy paths without waiting have no added status');
     for(const colorScheme of ['light','dark']){
@@ -383,8 +422,22 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       active:[...el.querySelectorAll('path.brain-running-path')].map(edge=>getComputedStyle(edge).opacity),
       configured:[...el.querySelectorAll('path.brain-configured-edge')].map(edge=>getComputedStyle(edge).opacity),
     }));
+    const layers=await scene.evaluate(el=>[...el.querySelectorAll('path.brain-running-path,path.brain-configured-edge')]
+      .map(edge=>edge.classList.contains('brain-running-path')));
+    assert.ok(layers.includes(false),'fixture includes visibly configured and running paths together');
+    assert.deepEqual(layers.slice(-3),[true,true,true],'running paths paint after configured paths');
     assert.deepEqual(edgeStyles.active,['1','1','1']);
     assert.ok(edgeStyles.configured.some(opacity=>opacity&&Number(opacity)<1),JSON.stringify(edgeStyles));
+    // A user must be able to tell the two paths apart without their hue.
+    const cues=await scene.evaluate(el=>{
+      const style=selector=>getComputedStyle(el.querySelector(selector));
+      const live=style('path.brain-running-path'),configured=style('path.brain-configured-edge');
+      return {liveWidth:parseFloat(live.strokeWidth),configuredWidth:parseFloat(configured.strokeWidth),
+        liveDash:live.strokeDasharray,configuredDash:configured.strokeDasharray};
+    });
+    assert.ok(cues.liveWidth>cues.configuredWidth,'live path remains visibly thicker');
+    assert.notEqual(cues.liveDash,cues.configuredDash,'line patterns differ independently of color');
+
     await page.evaluate(()=>window.testLight('off'));
     await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden'});
     assert.equal(await activeEdges.count(),0);
@@ -427,6 +480,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await page.evaluate(()=>window.clearVerifiedReceipt());
     const quickMarker=page.locator('.native-brain-markers button[data-brain-key="sensor.fixture_lux"]');
     assert.equal(await quickMarker.getAttribute('data-node-glyph'),'sensor');
+    assert.match(await quickMarker.getAttribute('aria-label'),/^Helligkeit.*: Verlauf anzeigen$/);
     assert.match(await quickMarker.evaluate(el=>getComputedStyle(el,':after').content),/◉/);
     const before=await page.locator('.brain-drawing').getAttribute('viewBox');
     await quickMarker.focus();

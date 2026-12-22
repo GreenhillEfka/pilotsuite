@@ -2,6 +2,20 @@
   "config": {
     "step": {
       "user": {
+        "title": "Set up PilotSuite",
+        "menu_options": {
+          "native_workspace": "PilotSuite sidebar",
+          "managed_scenes": "Managed scenes"
+        }
+      },
+      "native_workspace": {
+        "title": "PilotSuite sidebar",
+        "description": "Set up one PilotSuite entry using your existing Home Assistant login. This does not switch devices, add scenes, or change YAML.",
+        "data": {
+          "confirm": "Set up the PilotSuite sidebar"
+        }
+      },
+      "managed_scenes": {
         "title": "PilotSuite managed scenes",
         "description": "Enroll the optional managed-scene platform. Existing YAML is not changed. This does not turn on any device.",
         "data": {
@@ -14,7 +28,14 @@
     },
     "abort": {
       "managed_scenes_unavailable": "Managed scenes are not available in this PilotSuite version. Existing settings are unchanged.",
-      "already_configured": "The managed-scene platform is already configured."
+      "already_configured": "This PilotSuite feature is already configured.",
+      "workspace_owned_by_yaml": "PilotSuite is already configured in YAML. Existing settings have not been changed."
+    }
+  },
+  "issues": {
+    "native_workspace_restart": {
+      "title": "PilotSuite needs a Home Assistant restart",
+      "description": "Restart Home Assistant to show the PilotSuite sidebar. Until then the existing setup stays unchanged."
     }
   }
 }

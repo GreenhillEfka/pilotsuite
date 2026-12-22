@@ -139,5 +139,6 @@ def recorded_motion_routes(history, assignments, start, end, topology=None):
                   topology_configured=bool(topology and topology.links),
                   topology_status=topology.status if topology else "missing",
                   topology_revision=topology.revision if topology else None,
+                  window_start=start,window_end=end,
                   window_hours=round((end-start)/3600, 1))
     return report

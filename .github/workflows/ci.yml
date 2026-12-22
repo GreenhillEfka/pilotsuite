@@ -29,10 +29,19 @@ jobs:
       - name: Validate versioned release source
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          PUBLISHED_SHA="$(python -c 'import json; d=json.load(open("docs/RELEASE_STATE.json")); print(d.get("published_source", d["release"])["commit"])')"
-          python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$PUBLISHED_SHA" --allow-unchanged
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            # This baseline is the exact target of the PR, not a Store receipt.
+            [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$PR_BASE_SHA" "$CANDIDATE_SHA"
+            COMPARISON_SHA="$PR_BASE_SHA"
+          else
+            COMPARISON_SHA="$(python -c 'import json; d=json.load(open("docs/RELEASE_STATE.json")); print(d.get("published_source", d["release"])["commit"])')"
+          fi
+          python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$COMPARISON_SHA" --allow-unchanged
       - name: Check frontend syntax and selection model
         run: |
           node --check pilotsuite/pilotsuite/web/zone-presence.js
@@ -50,6 +59,8 @@ jobs:
           node --check pilotsuite/pilotsuite/web/review_compass.js
           node --check pilotsuite/pilotsuite/web/selections.js
           node --test pilotsuite/tests/*.test.cjs
+          python scripts/sync_app_panel_assets.py --check
+          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs
       - name: Install runtime dependencies
         run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt
       - name: Compile Python
@@ -155,12 +166,13 @@ jobs:
 
   mobile-webkit:
     name: Zone operation and navigation on WebKit
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -173,23 +185,64 @@ jobs:
           PYTHON: python
         run: |
           node scripts/test_native_zone_controls_browser.cjs
+          node scripts/test_native_device_original_details_browser.cjs
           node scripts/test_stock_entry_browser.cjs
       - name: Exercise native Brain device navigation and timer recovery
         run: |
           node scripts/test_native_brain_device_browser.cjs
+          node scripts/test_native_brain_reconnect_browser.cjs
+          node scripts/test_zone_media_detail_browser.cjs
+          node scripts/test_zone_camera_detail_browser.cjs
           node scripts/test_native_brain_active_timer_browser.cjs
           node scripts/test_native_manual_observation_panel.cjs
           node scripts/test_native_scene_grant_view_browser.cjs
+          node scripts/test_managed_scene_capture_browser.cjs
           node scripts/test_managed_scene_device_setup_ui.cjs
           node scripts/test_native_habitus_draft_junction_browser.cjs
+          node scripts/test_native_habitus_draft_junction_browser.cjs --pointer-only
+          node scripts/test_native_habitus_draft_junction_browser.cjs --fast-reopen
           node scripts/test_native_undo_range_browser.cjs
           node scripts/test_native_undo_range_execute_browser.cjs
           node scripts/test_native_afterrun_guard_review_browser.cjs
           node scripts/test_native_afterrun_nearby_browser.cjs
+      - name: Verify the App-owned panel against isolated legacy and stock fixtures
+        env:
+          PYTHON: python
+          PILOTSUITE_EXPECT_LEGACY_SCENE_CAPTURE: "1"
+          PILOTSUITE_EXPECT_LEGACY_TIMELINE: "1"
+          PILOTSUITE_EXPECT_LEGACY_TIMELINE_ORIGINAL: "1"
+        run: |
+          node scripts/test_stock_brain_app_ingress.cjs
+          node scripts/test_styx_group_app_ingress.cjs
+          PILOTSUITE_EXPECT_AUTH_RELOAD=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          for mode in modern legacy denied no-http no-panel; do
+            PILOTSUITE_TEST_SWAGGER_HANDOFF="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          node scripts/test_stock_inventory_history_browser.cjs
+          node scripts/test_stock_brain_browser.cjs
+          node scripts/test_stock_device_details_browser.cjs
+          node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_LEGACY_RETURN_GAPS=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_LEGACY_RETURN_GAPS=1 PILOTSUITE_EXPECT_LEGACY_GAP_HISTORY=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          PILOTSUITE_EXPECT_MODERN_AFTERRUN_CAP=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          for mode in legacy modern modern-mismatch; do
+            PILOTSUITE_TEST_ZONE_SCENES="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          for width in 1280 320; do
+            PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" PILOTSUITE_TEST_LEGACY_BRAIN_CONTROL=1 node scripts/test_legacy_habitus_app_ingress.cjs
+            PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" PILOTSUITE_TEST_LEGACY_BRAIN_DEVICES=1 node scripts/test_legacy_habitus_app_ingress.cjs
+          done
+          for width in 1280 320; do
+            for mode in legacy native native-mismatch native-no-entry stock; do
+              PILOTSUITE_EDITOR_TEST_WIDTH="$width" PILOTSUITE_EDITOR_TEST_MODE="$mode" node scripts/test_legacy_habitus_app_ingress.cjs
+            done
+          done
+          node scripts/test_legacy_zone_activity_browser.cjs
+          node scripts/test_legacy_habitus_panel.cjs
       - name: Set up disposable Home Assistant Core
         run: |
           python -m venv .ha-webkit-env
-          .ha-webkit-env/bin/python -m pip install --disable-pip-version-check 'homeassistant==2026.12.2' 'home-assistant-frontend==20261125.5'
+          .ha-webkit-env/bin/python -m pip install --disable-pip-version-check 'homeassistant==2026.12.3' 'home-assistant-frontend==20261125.7'
           .ha-webkit-env/bin/python -m unittest discover -s pilotsuite/tests -p test_automation_yaml.py -v
       - name: Verify the framed PilotSuite app can authenticate in its own window
         env:
@@ -199,6 +252,52 @@ jobs:
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_native_browser.cjs
+      - name: Verify the native Brain original-entity dialog and keyboard return
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: node scripts/test_disposable_ha_active_path_browser.cjs --original-modal
+      - name: Verify the native House documentation and Swagger in one HA session
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+          PYTHONPATH: pilotsuite
+        run: |
+          python scripts/sync_native_wiki.py --check
+          python scripts/sync_native_app_openapi.py --check
+          node scripts/test_native_swagger_panel_browser.cjs
+          node scripts/test_native_wiki_browser.cjs
+          node scripts/test_native_styx_workspace_browser.cjs
+          node scripts/test_styx_conversation_workspace_design_browser.cjs
+          node scripts/test_styx_provider_disclosure_design_browser.cjs
+          node scripts/test_native_styx_text_panel_browser.cjs
+          node scripts/test_native_release_status_browser.cjs
+          node scripts/test_brain_motion_routes_browser.cjs
+          node scripts/test_native_timeline_run_focus_browser.cjs
+          node scripts/test_native_timeline_disclosure_browser.cjs
+          node scripts/test_native_brain_history_status_browser.cjs
+          node scripts/test_native_savepoint_reader.cjs
+          node scripts/test_native_savepoint_summary_browser.cjs
+          node scripts/test_native_savepoint_bridge_browser.cjs
+          node scripts/test_native_profile_summary_browser.cjs
+          PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_native_zone_membership_settings_browser.cjs
+          node scripts/test_native_zone_editor_browser.cjs
+          node scripts/test_native_workspace_empty_browser.cjs
+      - name: Verify the inactive Styx text transport with fake providers
+        run: .ha-webkit-env/bin/python scripts/test_native_styx_text_core.py
+      - name: Build and verify the native PilotSuite installable ZIP
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python scripts/build_native_marketplace_zip.py --ref "$CANDIDATE_SHA" --output-dir native-package
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_probe.py
+          .ha-webkit-env/bin/python scripts/test_native_workspace_install_core.py --asset native-package/pilotsuite-native.zip
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.7
+          .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.9
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pilotsuite-native-installable
+          path: native-package/pilotsuite-native.zip
+          if-no-files-found: error
+          retention-days: 7
 
   source:
     name: Reproducible source checkout
@@ -281,6 +380,9 @@ jobs:
           .ha-wrapper-env/bin/python scripts/test_core_arrival_event_projection.py
           .ha-wrapper-env/bin/python scripts/test_core_native_arrival_diagnostic.py
           .ha-wrapper-env/bin/python scripts/test_native_undo_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_native_timeline_recorder.py
+          .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --timeline-route
+          .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --styx-example
           .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
           .ha-wrapper-env/bin/python scripts/test_installed_core_native_undo_range_routes.py
           .ha-wrapper-env/bin/python scripts/check_core_loaded_afterrun_sources.py

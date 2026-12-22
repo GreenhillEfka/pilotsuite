@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- **App-Verbindung:** Bei einem zugeordneten abgebrochenen Home-Assistant-Anmeldeversuch bleibt die vorher gewählte Zone beim ausdrücklichen erneuten Verbinden erhalten. Kein automatischer Login-Kreislauf, kein gespeicherter Zugriffsschlüssel.
+- **Brain:** Der ausgewählte Punkt unterscheidet den bestätigten Beobachtungszustand von der letzten Momentaufnahme. Während der bereits freigegebenen Beobachtung werden aktuelle Zustände aus dem bestehenden Stream angezeigt, ohne neue Abfragen.
+- **Ältere Brain-Anbindung:** Originaldetails für berechtigte Licht-/Schalterentitäten öffnen nach frischem Abgleich in Home Assistant. Die vorhandenen Dimmer- und Schalterbefehle melden die beobachteten neuen Zustände zurück; Öffnen und Zoomen schalten nicht.
+
+- **Swagger:** Die bestehende Referenz und Lesetests bleiben im App-Menü. Nur bei positiv bestätigter moderner Licht-API und berechtigter Sitzung ist die vorhandene native Prüfansicht als gezielter Home-Assistant-Link erreichbar. Kein zusätzlicher Zugangsschlüssel und keine allgemeine Schaltweiterleitung.
+
+- **Nachlauf:** Optionaler Vergleich der aufgezeichneten Präsenz-Rückkehrabstände aus genau zwei Stunden am bestätigten älteren Originalhelfer, mit der aktuellen Einstellung und ±1/2 Minuten. Nur geschlossene beobachtete Intervalle; unklare oder wiederhergestellte Werte werden ausgelassen. Kein historischer Einstellwert, keine Timerwirkung, Energieeinsparung oder Qualitätsbewertung daraus abgeleitet.
+- **Styx:** Ein aufklappbarer Menüpunkt mit den bestehenden getrennten Pfaden Chat und Zonenauskunft, Rückweg und Fokus im selben App-Dokument. Kein automatischer Versand oder Anbieterwechsel.
+
+- **Habitus:** Vollständige Beobachtungsfenster ohne beobachtete Licht-Einschaltung erscheinen ausdrücklich als Gegenbeispiele und getrennt von unvollständigen, unklaren Fenstern. Aus einer fehlenden Einschaltung wird keine Aussage über Dunkelheit, Ursache oder automatische Empfehlung abgeleitet.
+
+- **Szenen:** Vorhandene Szenenkarten und die Vorschau aktueller Zustände stehen gemeinsam im Zonenabschnitt. Der frühere Integrationsstand kennzeichnet, dass keine neue Szene gespeichert werden kann; vorhandene Szenen starten ausschließlich über bereits unterstützte ausdrückliche Aufrufe.
+- **Nachlauf:** Der Originalhelfer kann aus der modernen App-Vorschau nach erneuter exakter Abgleichprüfung direkt geöffnet werden. Fremde Helfer oder zwischenzeitlich geänderte Einheiten verhindern den Sprung. Die App schreibt bei dieser Navigation nichts.
+
+- **Brain-Farben:** Die Farbzuordnung hängt bei unveränderter Zonenmenge nicht mehr von der Namenssortierung ab. Ein Zustandswechsel oder eine Umbenennung vertauscht Farben und räumliche Positionen nicht. 13 unterschiedlich eingefärbte Testzonen am Desktop und in schmaler Ansicht geprüft, auch in Hell/Dunkel.
+
+- **Brain-Regeln:** Auslöser, globale/verzweigte Bedingungen und Ziele sind direkt über der Regelkarte erreichbar. Die Konfigurationsansicht behauptet weder ausgewertete Bedingungen noch eine Stoppursache. Rückweg erhält den Fokus.
+- **Nachlauf:** Die bereits verfügbare automatische historische Obergrenzen-Vorschau wird nur mit aktuell bestätigtem Originalhelfer, Minuteneinheit und passendem Raster angezeigt. Ein veralteter Erkennungswert oder ein nachträglicher Einheitenwechsel unterdrückt die Vorschau. Die Vergleichswerte bleiben eine indikative Vorschau, keine Übernahme.
+
+- **Wegkarte:** Beobachtete Sensorfolgen werden direkt beim Brain in zwei getrennten Richtungskarten mit nachvollziehbaren Zählwerten angezeigt. Null und unbekannte Datenabdeckung bleiben unterscheidbar; keine Aussage über Personenweg oder aktuelle Regelspur.
+
+- **Zeitleiste:** Beobachtete Lichtzustandswechsel der älteren Anbindung öffnen auf ausdrücklichen Klick die aktuelle Home-Assistant-Originalentität. Vor dem Sprung wird deren Identität und direkte Zonenzuordnung erneut geprüft; kein Rückgängig oder automatisches Schalten.
+
+- **Brain-Zoom:** In der App-Standardansicht lässt sich der Kartenfokus sichtbar aktivieren. Mausrad/Trackpad und gezielte Zwei-Finger-Gesten zoomen kontinuierlich; außerhalb der Karte scrollt die Seite wie gewohnt. Keine versehentliche Auswahl während der Zoomgeste.
+- **Zonen-Editor:** Das gemeinsame aufklappbare Menü öffnet beim nachweislich vorhandenen modernen Editor die aktuelle Zone. Nicht eindeutig belegte Zonen bleiben in der Originalansicht lesbar. Die allgemeine HA-Labelpflege bleibt unter demselben Menü erreichbar.
+
+- **Brain-Steuerung mit älterer Anbindung:** Die ältere Workspace-Antwort enthält bereits berechtigte Licht-/Schalterentitäten, aber keine neue Gerätestruktur. Die App zeigt diese exakt belegten Entitäten als eigene auswählbare Bedienelemente und nutzt den vorhandenen abgesicherten Schaltpfad. Öffnen und Zoomen schalten nicht.
+
+- **Brain-Verlauf:** Ausgewählte numerische Sensoren und Leuchten können ihren vorhandenen zweistündigen Verlauf direkt neben der Karte aufrufen. Expliziter Klick, begrenzte Abfrage, kein automatisches Nachladen. Beim Punkt- oder Zonenwechsel werden ausstehende Ergebnisse verworfen.
+
+- **Brain-Zonenfarben:** Ein überschreibender Stil in der App-Standardansicht vereinheitlichte versehentlich alle Farben. Die räumlichen Zonen behalten jetzt ihre individuellen Farben; gemeldete Anwesenheit und frisch beobachtete Zustandsänderung werden getrennt dargestellt, nicht als Regelpfad.
+
+- **Brain-Navigation:** Regeln der aktuellen Zone oberhalb der Karte öffnen, mit Rückfokus zur ursprünglich gewählten Regel. Legende unterscheidet konfigurierte, belegte und belegte aktive Verbindungen. Keine Abfrage beim bloßen Öffnen.
+- **Standard-Brain:** Ausgewählte eindeutig zugeordnete unterstützte Einzelleuchten öffnen auf bewussten Klick die Home-Assistant-Originalsteuerung; andere Entitäten zeigen ihren Originaldetailpfad. Kein eigener Schaltbefehl.
+
+- **Ein Menü:** Wiki/API separat auffindbar, und der Zonen-Editor führt abhängig von der tatsächlich vorhandenen HA-Anbindung zur aktuellen Zone, zur Original-Entitätenverwaltung oder zum lesenden Bestand.
+- **Nachlauf:** Begrenzte Beobachtung am Originalregler vergleicht tatsächlich beobachtete Rückkehrabstände mit dem Basiswert und ±1/2 Minuten. Keine behauptete Timerwirkung, kein Qualitätsindex und keine Übernahme; geänderte Helfereinheit oder Zuordnung verwirft den Lauf.
+
+- **App-Einstieg:** Die optionale 30-Sekunden-Zonenbeobachtung zeigt aktuelle Zustandswechsel aus der bestehenden Verbindung. Fremde Entitäten bleiben außen vor; beim Verlassen und bei geänderter Zuordnung endet die Beobachtung. Keine neuen Dauerabfragen oder kausalen Verbindungen.
+- **Zonendetails:** Aktuelle Medien-, Klima-, Schalter-/Steckdosen- und Staubsaugerwerte in der lesenden Standardansicht, soweit von Home Assistant gemeldet. Kamera über ausdrücklich gewählte Originalentität öffnen, keine automatische Vorschau.
+
 - **Brain-Nachlauf (Prüfung):** Browser-Rückkehr nach der Endzeit, eine später gemeldete Verlängerung und die Aufhebung des Nachlaufs sind abgedeckt. Der Lichtzustand bleibt davon getrennt.
 
 - **Brain-Nachlauf (Teststand):** Restzeit aus der gemeldeten Endzeit anzeigen, ohne neue Abfragen oder Schaltvorgänge. Nach dem Ablauf wartet die Anzeige auf die Statusmeldung von Home Assistant.
@@ -20,9 +61,102 @@
 
 - **Brain-Gerätezoom (Teststand):** Geräteknoten öffnen per Klick die Details. Plus, Mausrad oder eine gezielte Zwei-Finger-Geste zoomen zu den Originalentitäten; der Rückweg bleibt in derselben Zone.
 
+## [0.1.0-alpha.135] - 2026-12-22
+
+Gemeinsamer PilotSuite-App-Kandidat; die vorhandene native Anbindung bestimmt den verfügbaren Funktionsumfang.
+
+- Brain: 13 stabile Zonenfarben, kontinuierlicher Zoom, gezielte Detail- und Originalsprünge, sichtbare Zustands-/Regelspuren und Rückwege im gemeinsamen Menü. Kamera-Original nur bewusst öffnen; keine automatische Bild- oder Streamabfrage.
+- Nachlauf: zulässige Vergleichswerte ±1/2 Minuten, geänderte Helfergrenzen verwerfen alte Ergebnisse; ältere Anbindung zeigt nur belegte Rückkehrabstände.
+- Habitus, Wegkarte und Zeitleiste: Auswahl bei Aktualisierung nur mit gleicher Registeridentität, getrennte historische Richtungen, Originaldetails und Rückweg zur gleichen Zone. Keine aus fehlenden Daten abgeleiteten Ursachen oder Empfehlungen.
+- Wiki/Swagger, Styx, native Labels und Einstellungen in derselben App-Navigation; Fähigkeiten entsprechend der vorhandenen Anbindung kenntlich. Ältere Anbindung unterstützt nicht alle modernen Schreibpfade.
+- Lokal 207 JS-Tests, isolierte App/WebKit-Prüfungen; Zielsystemabnahme und exakte GitHub-Prüfung folgen getrennt.
+
+## [0.1.0-alpha.134] - 2026-12-22
+
+Lokaler gemeinsamer App-Kandidat, noch keine bestätigte Store-Veröffentlichung.
+
+- Brain: Hintergrunddarstellung pausiert bei verdeckter oder ausgeblendeter Ansicht; der vorhandene Zustandsspeicher bleibt aktuell. Bei Rückkehr einmalig aktualisieren, Beobachtung nicht automatisch starten.
+- Neuere native Anbindung: Geprüfte Licht- und Schalterdetails im Brain öffnen direkt die HA-Originalentität; nach Widerruf kein Sprung.
+- Einstellungen: Persönliche, umkehrbare Seitenleistenbereinigung erst nach Funktionsprüfung verständlich erklärt; keine automatische Deinstallation oder Ausblendung.
+
+## [0.1.0-alpha.133] - 2026-12-22
+
+Lokaler Folgekandidat des gemeinsamen PilotSuite-App-Pfades; keine bestätigte Store-Veröffentlichung.
+
+- App-Verbindung: Ein abgebrochener normaler Home-Assistant-Anmeldeversuch behält nach korrelierter Rückkehr die gewählte Zone beim ausdrücklichen erneuten Verbinden. Keine automatische Login-Schleife oder dauerhafte Tokenablage.
+- Brain: Der ausgewählte Punkt unterscheidet den bestätigten Beobachtungszustand und die letzte Momentaufnahme. Während ausdrücklich gestarteter Beobachtung werden aktuelle Zustände aus derselben bestehenden Verbindung gezeigt, bei veränderter Zuordnung bleibt alter Zustand ausgeblendet.
+- Ältere HA-Anbindung: Berechtigte Leuchten und Schalter lassen sich direkt im Brain bedienen. Der vorhandene Dimmer- und Schalterpfad meldet den beobachteten neuen Zustand zurück; die Originaldetails werden nach erneutem Zuordnungsabgleich geöffnet. Auswahl, Zoomen und Öffnen schalten nicht.
+- Isolierte App-/WebKit-Tests mit simulierten HA-Antworten; vollständige GitHub-CI und echte Zielsystemabnahme bleiben offen.
+
+## [0.1.0-alpha.132] - 2026-12-22
+
+Lokaler Folgekandidat des gemeinsamen PilotSuite-App-Pfades; keine bestätigte Store-Veröffentlichung.
+
+- Nachlauf der älteren Anbindung: ausdrücklich abrufbare Zweistunden-Auswertung aufgezeichneter, geschlossener Präsenz-Rückkehrabstände am exakt bestätigten aktuellen Helfer. Vergleich mit dem Basiswert und ±1/2 Minuten; unklare oder wiederhergestellte Werte werden verworfen. Keine Aussage über historischen Einstellwert, Timerwirkung, Energieeinsparung oder Qualitätsindex.
+- Styx: ein aufklappbarer Menüpunkt für die vorhandenen getrennten Pfade Chat und Zonenauskunft, Rückkehr und Fokus in derselben App-Sitzung, kein automatisches Senden.
+- Swagger: App-Referenz und Lesetests bleiben verfügbar. Bei ausdrücklich bestätigter moderner Licht-API kann die bestehende native Prüfansicht erreicht werden; keine Weitergabe von Zugangsdaten oder allgemeiner Schaltadapter.
+- Isolierte App-/WebKit-Tests mit simulierten HA-Antworten; vollständige GitHub-CI und echte Zielsystemabnahme bleiben offen.
+
+## [0.1.0-alpha.131] - 2026-12-22
+
+Lokaler Folgekandidat des gemeinsamen PilotSuite-App-Pfades; keine bestätigte Store-Veröffentlichung.
+
+- Brain: Bei gleicher Zonenmenge bleiben individuelle Farben anhand der Zonenidentität stabil, auch wenn Bezeichnungen oder Zustände sich ändern. 13 unterschiedlich eingefärbte Testzonen im hellen und dunklen Desktop- und schmalen Browserformat geprüft.
+- Szenen: Bestehende Szenen und Vorschau aktueller Lichtzustände stehen in derselben Zone. Alte Anbindung kennzeichnet, dass keine neue Szene gespeichert wird. Bestehende Szenen starten nur über die vorhandenen ausdrücklichen Pfade; moderne Speicherung ist getrennt von der Vorschau.
+- Nachlauf: Der aktuelle, exakt zugeordnete Originalhelfer kann aus der modernen Vorschau auf ausdrücklichen Klick geöffnet werden. Fremde Helfer oder zwischenzeitlich geänderte Zustände werden nicht geöffnet.
+- Habitus: Vollständig beobachtete Fenster ohne gemeldete Einschaltung und unvollständige unklare Fenster sind getrennt. Keine Ableitung von Dunkelheit, Ursache oder automatischer Empfehlung.
+- Isolierte App-/WebKit-Tests mit simulierten HA-Antworten; vollständige GitHub-CI und echte Zielsystemabnahme bleiben offen.
+
+## [0.1.0-alpha.130] - 2026-12-22
+
+Lokaler Folgekandidat des gemeinsamen PilotSuite-App-Pfades; keine bestätigte Store-Veröffentlichung.
+
+- Brain: sichtbarer Kartenfokus für stufenlose Zoomgesten, getrennte Darstellung beobachteter Hin-/Rückrichtung und klar zugängliche Auslöser, Bedingungen sowie Ziele der Originalregel. Konfiguration bleibt von belegten Laufspuren unterscheidbar.
+- Zonen-Editor: bei moderner Anbindung direkte Navigation zum bestätigten Editor der gewählten Zone im selben aufklappbaren Menü; nicht bestätigte Bindung verweist lesend auf das Original. Native Labelpflege bleibt erreichbar.
+- Nachlauf: Historische automatische ±1/2-Minuten-Obergrenzenvorschau aktualisiert nur bei nachweislich aktuellem Originalwert, Minuten-Einheit und gültigem Raster. Veraltete Werte werden nicht als Empfehlung ausgegeben.
+- Zeitleiste: bewusst gewählte beobachtete Lichtzeilen der älteren Anbindung öffnen das erneut abgeglichene Original. Kein behauptetes Undo ohne geeigneten Beleg.
+- Isolierte App-/WebKit-Tests mit simulierten HA-Antworten; vollständige GitHub-CI und echte Zielsystemabnahme bleiben offen.
+
+## [0.1.0-alpha.129] - 2026-12-22
+
+Lokaler Folgekandidat des gemeinsamen PilotSuite-App-Pfades; keine bestätigte Store-Veröffentlichung.
+
+- Brain: Die App-Standardansicht lässt wieder unterschiedliche Zonenfarben zu. Gemeldete Anwesenheit und frisch beobachtete Zustandsänderung sind erkennbar, ohne eine Regelspur zu behaupten. Expliziter Zwei-Stunden-Verlauf neben der ausgewählten Leuchte oder dem numerischen Sensor; ursprünglicher Kamerafokus bleibt erhalten.
+- Ältere HA-Anbindung: Bereits berechtigte Licht-/Schalterentitäten sind direkt im Brain auswählbar. Der bestehende Schaltpfad bleibt unverändert; Auswahl, Zoom oder Öffnen senden nichts. In der Standard-HA-Ansicht ohne passende native Funktionen wird stattdessen die Originalsteuerung geöffnet.
+- Regeln der aktuellen Zone direkt über der Karte erreichen. Legende unterscheidet graue konfigurierte, grüne belegte und türkis aktive belegte Verbindungen. Rückweg führt zur gewählten Regel, kein automatisches Nachladen von Spuren.
+- Isolierter App-/WebKit-Test gegen simuliertes älteres Protokoll mit Testleuchte und expliziter Zustandsrückmeldung grün. Keine reale Haushaltsschaltung, Zielsystem-Abnahme und vollständige GitHub-CI bleiben offen.
+
+## [0.1.0-alpha.128] - 2026-12-22
+
+Lokaler Folgekandidat des wiederaufgebauten App-Standes, noch nicht im Store veröffentlicht.
+
+- Momentane Brain-Aktivität: zeitlich begrenzte Beobachtung mit der bestehenden Zustandsverbindung, keine wiederholten Abfragen. Geänderte Zuordnung, Ansichtswechsel und Verbindungsabbruch beenden die Anzeige.
+- Standard-HA-Inventar: zusätzliche passive aktuelle Medien-, Klima-, Schalter-/Steckdosen- und Staubsaugerdetails. Kamera öffnet nur auf bewussten Klick die Originalentität.
+- Ein App-Menü: Wiki und Swagger in eigener sichtbarer Gruppe. Geräteverwaltung führt abhängig von der vorhandenen Anbindung zum tatsächlichen Editor, zur HA-Entitätenverwaltung oder zum lesenden Zonenbestand.
+- Gebundener Legacy-Nachlaufregler: endliche freiwillige Beobachtung der Rückkehrabstände, Vergleich um ±1/2 Minuten. Keine behaupteten Timerwirkungen oder Qualitätsprognosen; Änderungen an Helfer oder Zuordnung verwerfen das Ergebnis. Historischer Replay und vollständige Bediengleichwertigkeit bleiben offen.
+- Isolierte App-/WebKit-Tests mit simulierten HA-Antworten; vollständige entfernte CI und echte Zielsystemabnahme stehen aus.
+
+## [0.1.0-alpha.127] - 2026-12-22
+
+Entwicklungskandidat aus dem vorhandenen Alpha-125-Quellstand, keine bestätigte Store-Veröffentlichung.
+
+- Die App liefert die gemeinsame Browser-Oberfläche selbst und behält die normale Home-Assistant-Sitzung. Bereits eingerichtete native Funktionen werden weiterhin über den vorhandenen berechtigten Backend-Pfad genutzt; es gibt keinen zusätzlichen Installationsschritt für die App-Oberfläche.
+- Brain: räumliche Zonen, direkte Originaldetails, stufenloses Zoomen und Rückwege; Hintergrundbeobachtung pausiert bei Ansichtswechsel. Geräteaktion nur im vom vorhandenen Backend unterstützten Pfad.
+- Ältere Backend-Version: Zonenbeobachtung, Nachlauf-Nachbarwerte, Szenenvorschau und beobachtete Zwei-Stunden-Zeitleiste sind begrenzte, ausdrücklich lesende Funktionen; ohne belegte Originalzuordnung kein Entwurf oder Schaltweg. Historischer Qualitätsindex, sichere Szenenspeicherung und Rückgängig-Parität bleiben offen.
+- Ohne native Integration: direkt zugeordnete Entitäten, räumliche Karte, explizite Sensor-/Lichtverläufe, beobachtete Bewegungsrichtungen und ausgewählte Licht-Szenenvorschau; keine daraus abgeleiteten Automationsausführungen.
+- Styx und Dokumentation sind im gemeinsamen App-Menü erreichbar. Die bestehende native Seitenleiste wird erst nach erfolgreicher Zielsystem-Abnahme als zweiter Einstieg ausgeblendet.
+- Tests mit isoliertem App-Server, simuliertem HA-Protokoll und WebKit; der vollständige CI-Lauf und die echte Installation stehen für diesen Quellstand noch aus.
+
+## [0.1.0-alpha.125] - 2026-12-21
+
+- Der Haus-Einstieg enthält Dokumentation und Swagger in derselben Home-Assistant-Sitzung. Swagger trennt referenzierte App-REST-Routen von ausdrücklich ausführbaren nativen Lichtaktionen.
+- Der App-Menürückweg behält die bestehende Verbindung, ohne Anmeldedaten abzulegen.
+- Das fokussierte Brain nimmt stufenlose Trackpad-Gesten an; außerhalb bleibt normales Scrollen unverändert.
+- Gebündelte native Home-Assistant-Integration: 0.1.10. Bestehende Zonen und Szenen bleiben an Ort und Stelle. Alte Simulationsresultate sind kein Merkmal der Freigabe. Geprüfte Installation und Ausblenden des alten Eintrags auf dem Zielsystem bleiben von der GitHub-Vorschau getrennt.
+
 ## [0.1.0-alpha.124] - 2026-12-21
 
-Lokaler Paketentwurf, nicht veröffentlicht. Zielsystem-Abnahme und noch offene Funktionen sind nicht freigegeben.
+Veröffentlicht mit sechs bestandenen GitHub-Prüfungen. Installation und Zielsystem-Abnahme sind davon getrennt.
 
 - Brain und Zonen: gemeinsame Navigation, Originaldetails und Rückwege.
 - Nachlauf: lesende Vorschau für fünf Werte am Originalhelfer; Recorder-Indizien lösen keine Übernahme aus.

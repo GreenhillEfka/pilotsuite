@@ -2,6 +2,20 @@
   "config": {
     "step": {
       "user": {
+        "title": "PilotSuite einrichten",
+        "menu_options": {
+          "native_workspace": "PilotSuite-Seitenpanel",
+          "managed_scenes": "Verwaltete Szenen"
+        }
+      },
+      "native_workspace": {
+        "title": "PilotSuite-Seitenpanel",
+        "description": "Richtet den PilotSuite-Einstieg mit deiner normalen Home-Assistant-Anmeldung ein. Es werden keine Geräte geschaltet, Szenen hinzugefügt oder YAML-Dateien geändert.",
+        "data": {
+          "confirm": "PilotSuite-Seitenpanel einrichten"
+        }
+      },
+      "managed_scenes": {
         "title": "Von PilotSuite verwaltete Szenen",
         "description": "Optionale Szenenplattform einrichten. Bestehende YAML-Dateien bleiben unverändert. Es wird kein Gerät geschaltet.",
         "data": {
@@ -14,7 +28,14 @@
     },
     "abort": {
       "managed_scenes_unavailable": "Verwaltete Szenen sind in dieser PilotSuite-Version noch nicht verfügbar. Bestehende Einstellungen bleiben unverändert.",
-      "already_configured": "Die Szenenplattform ist bereits eingerichtet."
+      "already_configured": "Dieser PilotSuite-Bereich ist bereits eingerichtet.",
+      "workspace_owned_by_yaml": "PilotSuite ist bereits per YAML eingerichtet. Vorhandene Einstellungen wurden nicht geändert."
+    }
+  },
+  "issues": {
+    "native_workspace_restart": {
+      "title": "PilotSuite braucht einen Home-Assistant-Neustart",
+      "description": "Starte Home Assistant neu, um das PilotSuite-Seitenpanel anzuzeigen. Bis dahin bleibt die bisherige Einrichtung unverändert."
     }
   }
 }

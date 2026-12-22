@@ -20,10 +20,15 @@ function brainDecisionEvidence(graph, count = Infinity) {
 }
 
 // A screen-space chevron stays readable while the camera rotates.
-function brainTraceDirection(sensor, branch) {
+function brainTraceDirection(sensor, branch, attested=false) {
   const dx=branch.x-sensor.x, dy=branch.y-sensor.y, span=Math.hypot(dx,dy);
   const from=sensor.r+2, to=branch.r+2;
-  if (!(span>from+to+5)) return '';
+  if (!(span>from+to+5)) {
+    // At narrow scales a full chevron will collide with the markers. Keep
+    // a neutral connector only for an already attested edge, not for layout.
+    return attested&&Number.isFinite(span)&&span>=5?
+      `M${sensor.x} ${sensor.y} L${branch.x} ${branch.y}`:'';
+  }
   const x=dx/span, y=dy/span, a=branch.x-x*to, b=branch.y-y*to;
   const h=Math.min(10,(span-from-to)*.55), w=h*.55;
   return `M${sensor.x+x*from} ${sensor.y+y*from} L${a} ${b} M${a-x*h-y*w} ${b-y*h+x*w} L${a} ${b} L${a-x*h+y*w} ${b-y*h-x*w}`;
@@ -129,6 +134,11 @@ function brainZoneAnchors(keys) {
     const [z,y]=slots[slot%slots.length];
     return [key,[slot<slots.length?.51:-.51,y,z]];
   }));
+}
+
+// Keep colors consistent for the same roster, regardless of display order.
+function brainZoneColors(keys){
+  return new Map([...keys].sort().map((key,index)=>[key,`hsl(${Math.round(index*137.508)%360} 72% 54%)`]));
 }
 
 class BrainScene {
@@ -262,6 +272,7 @@ class BrainScene {
     group.setAttribute('aria-hidden','true');
     const order=[...spheres].sort((a,b)=>b.depth-a.depth);
     const keep=new Set();
+    const palette=brainZoneColors((this.scope?.nodes??this.zones).map(node=>node.button.dataset.brainKey));
     for(const node of order){
       if(!node.button||node.x<0||node.y<0||node.x>width||node.y>height)continue;
       const key=node.button.dataset.brainKey;
@@ -270,9 +281,7 @@ class BrainScene {
       let volume=existing.get(key);
       if(!volume){
         volume=svgObject('path');
-        let hash=0;
-        for(const char of key)hash=(Math.imul(31,hash)+char.charCodeAt(0))>>>0;
-        volume.setAttribute('fill',`hsl(${hash%360} 46% 46%)`);
+        volume.setAttribute('fill',palette.get(key)??'hsl(0 72% 54%)');
         volume.setAttribute('data-zone-volume',key);
         existing.set(key,volume);
       }
@@ -430,6 +439,7 @@ class BrainScene {
       const {links,proof}=this.semanticGraph;
       const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
       this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+      const paint=[];
       for(const [a,b] of links){
         const left=byKey.get(a),right=byKey.get(b);
         if(!left||!right)continue;
@@ -448,9 +458,10 @@ class BrainScene {
         }else if(proof?.running?.length&&!running&&!activeTimer&&!verified&&!resolved)
           line.setAttribute('opacity','.42');
         if(focused)line.style.strokeWidth=running||activeTimer||verified||resolved?'4':'3';
-        line.setAttribute('d',brainTraceDirection(left,right));
-        this.graphEdges.append(line);
+        line.setAttribute('d',brainTraceDirection(left,right,!!(running||activeTimer||verified)));
+        paint.push({line,rank:running?4:activeTimer?3:verified?2:resolved?1:0});
       }
+      this.graphEdges.append(...paint.sort((a,b)=>a.rank-b.rank).map(item=>item.line));
       this.svg.insertBefore(this.graphEdges,this.layer);
     }else this.graphEdges?.remove();
     if(this.manualEdges?.length&&!this.scope?.spatialOverview){
@@ -581,12 +592,77 @@ class BrainScene {
       if (action === 'reset') { this.camera = this.scope?.spatialOverview ? {...BRAIN_CAMERA_HOME,yaw:57,pitch:9} : {...(this.scope ? BRAIN_SCOPE_HOME : BRAIN_CAMERA_HOME)}; this.draw(); }
       else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
+    const stageFocused=()=>stage.contains(stage.getRootNode().activeElement);
+    const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
+      !event.target.closest('.brain-quick-history[data-pinned]');
+    let safariScale=null,safariMarker=null;
+    // Safari can finish a gesture outside the map after focus moved to a
+    // nearby control. Do not retain its scale and swallow the next pinch.
+    stage.addEventListener('focusout',()=>{
+      queueMicrotask(()=>{
+        if(!stageFocused())safariScale=safariMarker=null;
+      });
+    },{signal:this.lifetime.signal});
+    const intentionalMarker=event=>{
+      const marker=event.target.closest('button[data-brain-key]');
+      return marker===stage.getRootNode().activeElement&&this.regions.contains(marker)?marker:null;
+    };
+    const trackpadZoom=(factor,marker)=>{
+      const before=this.camera.distance;
+      const after=brainClamp(before*factor,3.2,8);
+      // A focused region/device can open deeper, but ordinary entity,
+      // original-detail, rule and actuator buttons never receive a click.
+      const inward=before>=3.9&&after<3.9&&marker&&!marker.hidden&&
+        marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker)&&
+        (this.scope?.spatialOverview||marker.dataset.nodeType==='device'&&typeof marker.brainZoom==='function');
+      const outward=before<5.7&&after>=5.7&&this.scope?.goUp;
+      const enabled=stage.dataset.cameraSemanticWheel==='true'&&!this.zoomTransfer;
+      if(enabled&&inward){
+        const map=stage.getBoundingClientRect(),target=marker.getBoundingClientRect();
+        const pan=(value,origin,length)=>brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20);
+        this.zoomTransfer={key:marker.dataset.brainKey,
+          panX:pan(target.x+target.width/2,map.x,map.width),
+          panY:pan(target.y+target.height/2,map.y,map.height)};
+        this.zoom(factor);
+        if(!this.semanticZoom(true,marker))this.zoomTransfer=null;
+      }else if(enabled&&outward){
+        this.zoom(factor);
+        this.semanticZoom(false);
+      }else this.zoom(factor);
+    };
+    // Safari can deliver desktop trackpad pinches as GestureEvent rather
+    // than a control-modified wheel event. Do not zoom the browser elsewhere.
+    stage.addEventListener('gesturestart',event=>{
+      if(!acceptsPinch(event))return;
+      safariScale=1;safariMarker=intentionalMarker(event);event.preventDefault();
+    },{passive:false});
+    stage.addEventListener('gesturechange',event=>{
+      if(safariScale===null||!acceptsPinch(event)||!Number.isFinite(event.scale)||event.scale<=0)return;
+      event.preventDefault();
+      trackpadZoom(safariScale/event.scale,safariMarker);safariScale=event.scale;
+    },{passive:false});
+    stage.addEventListener('gestureend',event=>{
+      if(safariScale!==null&&acceptsPinch(event))event.preventDefault();
+      safariScale=safariMarker=null;
+    },{passive:false});
     stage.addEventListener('wheel', event => {
-      if (!event.deltaY || event.ctrlKey || event.metaKey ||
-          event.target.closest('.brain-quick-history[data-pinned]')) return;
+      if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned]')) return;
+      if(event.ctrlKey){
+        if(!acceptsPinch(event))return;
+        event.preventDefault();
+        if(safariScale===null)trackpadZoom(Math.exp(brainClamp(event.deltaY*.012,-.24,.24)),intentionalMarker(event));
+        return;
+      }
       const pixels = event.deltaY * ([1, 16, stage.clientHeight][event.deltaMode] || 1);
       const marker=event.target.closest('button[data-brain-key]');
-      const focused=stage.contains(stage.getRootNode().activeElement);
+      const focused=stageFocused();
+      if(stage.dataset.cameraZoom==='anchored'){
+        // Trackpad scrolling changes camera distance, not logical selection.
+        if(!focused)return;
+        event.preventDefault();
+        this.zoom(Math.exp(brainClamp(pixels*.002,-.35,.35)));
+        return;
+      }
       // Desktop arrival need not click a zone first. Only consume scroll
       // on an actionable zoom marker; unlabeled canvas still scrolls normally
       // until intentionally focused, and browser pinch/zoom remains native.
@@ -717,4 +793,4 @@ class BrainScene {
   }
 }
 
-export {BrainScene};
+export {BrainScene,brainZoneColors};

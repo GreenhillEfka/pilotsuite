@@ -66,7 +66,16 @@ async function main() {
         if(mode==='Ingress')await zoneSummary.press('Enter');
         assert.equal(await zoneLink.getAttribute('aria-current'),'page');
         await sidebar.locator('.ps-sidebar-settings > summary').press('Enter');
-        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['Styx','chat'],['PilotSuite & Verbindung','#ps-config'],['Diagnose','maintenance']]) {
+        if(mode==='Ingress'){
+          const styx=sidebar.locator('details.ps-sidebar-styx');
+          const summary=styx.locator('summary');
+          assert.equal(await summary.textContent(),'Styx');
+          assert.equal(await styx.getByRole('link',{name:'Chat',exact:true}).isVisible(),false);
+          await summary.press('Enter');
+          assert.equal(await styx.getByRole('link',{name:'Chat',exact:true}).getAttribute('href'),'chat');
+          assert.equal(await styx.getByRole('link',{name:'Zonenauskunft',exact:true}).getAttribute('href'),'#ps-native-styx');
+        }else assert.equal(await sidebar.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat');
+        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['PilotSuite & Verbindung','#ps-config'],['Diagnose','maintenance']]) {
           assert.equal(await sidebar.getByRole('link',{name:label,exact:true}).getAttribute('href'),href);
         }
         const brainEntry=sidebar.getByRole('link',{name:'3D-Brain',exact:true});
@@ -108,6 +117,7 @@ async function main() {
           await region(zone.name).click();
           await text('Zonenanker bestätigt. Mitglieder und native Regeln sind noch nicht eindeutig zugeordnet.').waitFor();
           await page.goBack();
+          await text('Ebene 1 · Zonen im 3D-Brain').waitFor();
         }
         assert.equal(await map.locator('button').count(),15, 'all anchors get a 3D placement');
         assert.equal(await page.locator('#brain-zones a').count(),15,'supporting list preserves access to occluded zones');

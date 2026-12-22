@@ -131,7 +131,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       await wholeZone.waitFor();
       assert.deepEqual(secondLogins,[]);
       console.log('PASS native browser restores the exact configured rule without inventing a live run or asking for a second sign-in');
-      await page.getByRole('button',{name:'Lichtautomatik dieser Zone einstellen',exact:true}).tap();
+      await page.getByRole('button',{name:'Einstellungen dieser Zone',exact:true}).tap();
       const lightingHere=page.getByRole('heading',{name:'Lichtautomatik · native presence 0',exact:true});
       await lightingHere.waitFor();
       await page.evaluate(()=>history.back());
@@ -209,7 +209,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const tempRow=brainIndex.locator('.native-brain-list li').filter({
       has:page.getByRole('button',{name:/Eingang · Native Brain Temperature/}),
     });
-    await tempRow.getByRole('button',{name:'Verlauf',exact:true}).tap();
+    await tempRow.getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
     await page.getByText(/19,75 °C · Letzte Meldung:/).waitFor();
     await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
@@ -220,7 +220,9 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:/^native presence 0$/i}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     assert.equal(await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).count(),0);
-
+    assert.equal(await page.getByRole('button',{name:'Live beobachten',exact:true}).getAttribute('aria-pressed'),'false');
+    await page.getByRole('button',{name:'Regelspuren lesen',exact:true}).tap();
+    await page.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor();
 
     const chooseBrain=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Brain Fixture/});
     const moreBrain=page.getByRole('button',{name:'Weitere Automationen',exact:true});

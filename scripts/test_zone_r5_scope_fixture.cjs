@@ -5,15 +5,20 @@ const load=file=>fs.readFileSync(path.join(root,file),'utf8');
 
 class Node {
   constructor(tag){this.tagName=tag;this.textContent='';this.nodes=[];this.handlers={};this.style={};
-    this.fields={};this.ownerDocument=doc;this.isConnected=true;}
+    this.fields={};this.ownerDocument=doc;this.isConnected=true;this._open=false;}
+  set open(value){const prior=this._open;this._open=!!value;if(prior!==this._open)this.onMutation?.([{oldValue:prior?'':null}]);}
+  get open(){return this._open;}
   append(...nodes){this.nodes.push(...nodes);}
   replaceChildren(...nodes){this.nodes=nodes;}
   get childElementCount(){return this.nodes.filter(node=>node instanceof Node).length;}
   setAttribute(name,value){this.fields[name]=value;}
   addEventListener(name,fn){this.handlers[name]=fn;}
   remove(){this.isConnected=false;}
+  contains(node){return this===node||this.nodes.some(child=>child instanceof Node&&child.contains(node));}
+  focus(){doc.activeElement=this;}
 }
-const doc={createElement:tag=>new Node(tag)};
+const doc={createElement:tag=>new Node(tag),activeElement:null};
+class MutationObserver{constructor(fn){this.fn=fn;}observe(node,options){assert.deepEqual(Array.from(options.attributeFilter),['open']);node.onMutation=this.fn;}}
 const find=(node,fn)=>[...(fn(node)?[node]:[]),...(node?.nodes||[]).flatMap(n=>find(n,fn))];
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {resolve,promise};};
 const srcToModule=(file,names)=>vm.runInNewContext(
@@ -25,7 +30,7 @@ const modules={
 };
 let Panel;
 vm.runInNewContext(load('zone.js').replace(/\bimport\(/g,'loadImport('),{
-  document:doc,HTMLElement:class{},customElements:{get:()=>null,define:(_,value)=>{Panel=value;}},
+  document:doc,MutationObserver,HTMLElement:class{},customElements:{get:()=>null,define:(_,value)=>{Panel=value;}},
   loadImport:async path=>{assert.ok(Object.hasOwn(modules,path),path);return modules[path];}
 });
 (async()=>{
@@ -39,21 +44,22 @@ vm.runInNewContext(load('zone.js').replace(/\bimport\(/g,'loadImport('),{
       log.push([op,scope.anchor]);const wait=deferred();pending.push(wait);return wait.promise;
     }});
   const pending=[];
-  panel.mountNativeZoneActivity(anchor,1);
+  panel.mountNativeZoneActivity(anchor,{},1);
   panel.mountNativeSceneCapture(anchor,1);
   const [history,preview]=host.nodes;
-  const toggle=(node,open)=>{node.open=open;return node.handlers.toggle();};
+  const toggle=(node,open)=>{node.open=open;return node.handlers.toggle?.()??Promise.resolve();};
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
   let historyRead=toggle(history,true),sceneRead=toggle(preview,true);
   await toggle(history,false);
   panel.connection={};
   pending[0].resolve(data);pending[1].resolve(scene);
-  await Promise.all([historyRead,sceneRead]);
+  await Promise.all([historyRead,sceneRead]);await settle();
   assert.equal(find(host,n=>n?.className==='ps-zone-activity').length,0);
   assert.equal(find(host,n=>n?.tagName==='fieldset').length,0);
   await toggle(preview,false);
   historyRead=toggle(history,true);sceneRead=toggle(preview,true);
   pending[2].resolve(data);pending[3].resolve(scene);
-  await Promise.all([historyRead,sceneRead]);
+  await Promise.all([historyRead,sceneRead]);await settle();
   assert.equal(find(host,n=>n?.className==='ps-zone-activity').length,1);
   assert.equal(find(host,n=>n?.textContent==='Noch keine Schaltaktionen.').length,0);
   assert.equal(find(history,n=>n?.tagName==='button').length,0,'Recorder rows must not show undo or batch affordances');

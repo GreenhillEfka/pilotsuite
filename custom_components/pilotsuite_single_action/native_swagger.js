@@ -3,6 +3,12 @@ const base='/pilotsuite-single-action/swagger';
 const api='pilotsuite_single_action/light/';
 class NativeSwagger extends HTMLElement {
   generation=0;
+  set panel(value){
+    const enabled=value?.config?.pilotsuite_native_light_http===true;
+    if(!this.panelReady||enabled!==(this.nativeLightHttp===true)){
+      this.panelReady=true;this.nativeLightHttp=enabled;this.mount();
+    }
+  }
   set hass(value){
     const changed=this.ha&&(this.ha.user?.id!==value.user?.id||this.ha.connection!==value.connection);
     this.ha=value;if(changed)this.mount();
@@ -10,31 +16,51 @@ class NativeSwagger extends HTMLElement {
   connectedCallback(){this.mount();}
   disconnectedCallback(){this.generation++;}
   mount(){
-    if(!this.isConnected)return;
+    if(!this.isConnected||!this.panelReady)return;
     const generation=++this.generation;
+    const interactive=this.nativeLightHttp===true;
+    const search=this.ownerDocument.defaultView?.location.search??'';
+    const house='/pilotsuite-zone'+(/^\?ps-return=[a-f0-9]{32}$/.test(search)?search:'');
     this.innerHTML=`<link rel="stylesheet" href="${base}/swagger-ui.css">
       <main class="swagger-ui"><div class="wrapper"><h1>PilotSuite · Swagger</h1>
-      <p><a href="/pilotsuite-zone">Zurück zu PilotSuite</a></p>
-      <p>Einzelne freigegebene Leuchte prüfen und schalten.</p>
-      <form><label>Habituszonen-Anker <input name="zone" required pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
-      <label>Licht-Entität <input name="entity" required pattern="light[.][a-z0-9_]{1,128}"></label>
+      <p><a href="${house}">Zurück zu PilotSuite</a></p>
+      <div role="group" aria-label="API-Bereich">
+        <button class="btn" type="button" data-api-view="native" aria-pressed="${interactive}" ${interactive?'':'disabled'}>Native Licht-API</button>
+        <button class="btn" type="button" data-api-view="app" aria-pressed="${!interactive}">PilotSuite-App REST · Referenz</button>
+      </div>
+      ${interactive?'':'<p role="note">Die interaktive Licht-API ist auf diesem Home Assistant nicht eingerichtet.</p>'}
+      <section data-api-section="native" ${interactive?'':'hidden'}>
+      <h2 tabindex="-1">Native Licht-API</h2>
+      <p>Hier kannst du eine einzelne Leuchte prüfen, die für diese Zone freigegeben ist.</p>
+      <ol aria-label="Schritte der Lichtprüfung">
+        <li>Zonenanker und Licht-Entität eingeben und <strong>Zustand lesen</strong> wählen. Dabei wird nichts geschaltet.</li>
+        <li><strong>Vorschau</strong> zeigt den konkreten Ein- oder Ausschaltbefehl.</li>
+        <li>Nur <strong>Schaltung bestätigen</strong> sendet den Befehl an Home Assistant.</li>
+      </ol>
+      <form><label>Habituszonen-Anker <input name="zone" required placeholder="binary_sensor.beispielzone" pattern="binary_sensor[.][a-z0-9_]{1,128}"></label>
+      <label>Licht-Entität <input name="entity" required placeholder="light.beispiel" pattern="light[.][a-z0-9_]{1,128}"></label>
       <button class="btn" type="submit">Zustand lesen</button>
       <button class="btn" type="button" data-preview disabled>Vorschau</button>
       <button class="btn" type="button" data-confirm disabled>Schaltung bestätigen</button>
       <p role="status" aria-live="polite"></p></form>
-      <h2>API-Referenz</h2><div data-swagger></div></div></main>`;
+      <h3>Nativer API-Vertrag · Referenz</h3><p>Die Endpunkte darunter sind Dokumentation. Ausgeführt wird nur über die Lichtprüfung oben.</p><div data-swagger></div></section>
+      <section data-api-section="app" ${interactive?'hidden':''}>
+      <h2>PilotSuite-App REST · Referenz</h2>
+      <p>Nur zum Nachschlagen: Chat, Konfiguration, Zonen und die weiteren REST-Endpunkte des dokumentierten App-Builds. Hier wird kein Endpunkt ausgeführt und nichts über die aktuelle Installation bestätigt.</p>
+      ${interactive?'<button class="btn" type="button" data-light-workflow>Zur Lichtprüfung</button>':'<p>Die Lichtprüfung ist nur verfügbar, wenn die native Licht-API für diese Installation eingerichtet ist. Die Referenz bleibt lesbar.</p>'}
+      <div data-app-swagger></div></section></div></main>`;
     const form=this.querySelector('form'), reading=form.querySelector('button[type=submit]');
     const preview=form.querySelector('[data-preview]'),confirm=form.querySelector('[data-confirm]');
     const status=form.querySelector('[role=status]');
-    let inspected=null,pending=null,busy=false,sequence=0;
+    let inspected=null,pending=null,busy=false,sequence=0,view=interactive?'native':'app';
     const scope=()=>({zone:form.elements.zone.value,entity:form.elements.entity.value});
     const same=(left,right)=>left.zone===right.zone&&left.entity===right.entity;
     const sync=()=>{reading.disabled=busy;preview.disabled=busy||!inspected;confirm.disabled=busy||!pending;};
     form.addEventListener('input',()=>{
-      sequence++;inspected=pending=null;busy=false;status.textContent='';sync();
+      sequence++;inspected=pending=null;status.textContent='';sync();
     });
     const run=async(operation,body,handle,error)=>{
-      if(busy||typeof this.ha?.callApi!=='function')return;
+      if(!interactive||view!=='native'||busy||typeof this.ha?.callApi!=='function')return;
       const request=++sequence,owner=this.ha.user?.id,connection=this.ha.connection;
       const valid=()=>request===sequence&&generation===this.generation&&this.isConnected&&
         this.ha?.user?.id===owner&&this.ha?.connection===connection&&same(scope(),body);
@@ -43,7 +69,9 @@ class NativeSwagger extends HTMLElement {
         const result=await this.ha.callApi('POST',api+operation,body);
         if(valid())handle(result);
       }catch{if(valid())status.textContent=error;}
-      finally{if(valid()){busy=false;sync();}}
+      finally{
+        if(this.generation===generation&&this.isConnected){busy=false;sync();}
+      }
     };
     form.addEventListener('submit',event=>{
       event.preventDefault();if(busy)return;inspected=pending=null;
@@ -73,22 +101,48 @@ class NativeSwagger extends HTMLElement {
           :'Ergebnis nicht bestätigt. Nur Zustand neu lesen; nicht erneut senden.';
       },'Ergebnis nicht bestätigt. Nur Zustand neu lesen; nicht erneut senden.');
     };
-    const catalog=this.querySelector('[data-swagger]');
-    const load=()=>fetch('/api/'+api+'openapi.json',{credentials:'same-origin',redirect:'error',cache:'no-store'})
-      .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
-      .then(spec=>{
-        if(this.generation!==generation||!this.isConnected)return;
-        // Generic docs never get a bearer. The exact ordered flow above is
-        // the only executable surface and uses HA's own authenticated client.
-        delete spec.components?.securitySchemes;delete spec.security;
-        window.SwaggerUIBundle({spec,domNode:catalog,validatorUrl:null,queryConfigEnabled:false,
-          persistAuthorization:false,supportedSubmitMethods:[],tryItOutEnabled:false});
-      }).catch(()=>{if(this.generation===generation)catalog.textContent='API-Referenz nicht verfügbar.';});
-    if(typeof window.SwaggerUIBundle==='function')load();
+    const views=Object.fromEntries(['native','app'].map(id=>[id,this.querySelector('[data-api-view="'+id+'"]')]));
+    const sections=Object.fromEntries(['native','app'].map(id=>[id,this.querySelector('[data-api-section="'+id+'"]')]));
+    const catalogs={native:this.querySelector('[data-swagger]'),app:this.querySelector('[data-app-swagger]')};
+    const locations={native:'/api/'+api+'openapi.json',app:base+'/app-openapi.json'};
+    const loaded=new Set();
+    const load=id=>{
+      if(this.generation!==generation||!this.isConnected||(!interactive&&id==='native')||
+        loaded.has(id)||typeof window.SwaggerUIBundle!=='function')return;
+      loaded.add(id);
+      fetch(locations[id],{credentials:'same-origin',redirect:'error',cache:'no-store'})
+        .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
+        .then(spec=>{
+          if(this.generation!==generation||!this.isConnected)return;
+          // Neither catalog receives a bearer or an executable generic request.
+          delete spec.components?.securitySchemes;delete spec.security;delete spec.servers;
+          window.SwaggerUIBundle({spec,domNode:catalogs[id],validatorUrl:null,queryConfigEnabled:false,
+            persistAuthorization:false,supportedSubmitMethods:[],tryItOutEnabled:false,
+            requestInterceptor(){throw Error('API-Referenz ist nicht ausführbar.');}});
+        }).catch(()=>{if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
+    };
+    const show=(id,{focus=false}={})=>{
+      if(id==='native'&&!interactive)return;
+      if(view!==id){
+        view=id;
+        // Switching away never preserves a native inspection or write receipt.
+        sequence++;inspected=pending=null;status.textContent='';sync();
+        for(const target of ['native','app']){
+          views[target].setAttribute('aria-pressed',String(target===view));
+          sections[target].hidden=target!==view;
+        }
+      }
+      load(view);
+      if(focus)sections[id].querySelector('h2')?.focus();
+    };
+    for(const id of ['native','app'])views[id].onclick=()=>show(id);
+    const workflow=this.querySelector('[data-light-workflow]');
+    if(workflow)workflow.onclick=()=>show('native',{focus:true});
+    if(typeof window.SwaggerUIBundle==='function')load(view);
     else {
       const script=document.createElement('script');
-      script.src=base+'/swagger-ui-bundle.js';script.onload=load;
-      script.onerror=()=>{if(this.generation===generation)catalog.textContent='Swagger konnte nicht geladen werden.';};
+      script.src=base+'/swagger-ui-bundle.js';script.onload=()=>load(view);
+      script.onerror=()=>{if(this.generation===generation)catalogs[view].textContent='Swagger konnte nicht geladen werden.';};
       this.append(script);
     }
   }

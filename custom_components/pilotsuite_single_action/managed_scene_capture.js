@@ -28,7 +28,11 @@ export function mountManagedSceneCapture(host,{anchor,preview,prepare,submit,rea
   let selection=null,generation=0,pending=false,closed=false;
   const current=()=>!closed&&host.isConnected&&isCurrent();
   const invalid=()=>!selection?.selected.length||!selection.name;
-  const update=()=>{button.disabled=pending||invalid();};
+  const update=()=>{
+    button.disabled=invalid();
+    if(pending&&!button.disabled)button.setAttribute('aria-disabled','true');
+    else button.removeAttribute('aria-disabled');
+  };
   drawZoneSceneCapture(capture,preview,{selectionChanged(value){
     selection=value;generation++;receipts.close();status.textContent='';update();
   }});

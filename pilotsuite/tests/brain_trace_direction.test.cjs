@@ -10,6 +10,12 @@ test('arrow ends at the rule and vanishes on projection overlap',()=>{
   assert.match(geometry,/^M6 0 L34 0 M24 5\.5 L34 0 L24 -5\.5$/);
   assert.equal(brainTraceDirection({x:0,y:0,r:4},{x:8,y:0,r:4}),'');
 });
+test('close attested nodes retain a short line without inventing direction',()=>{
+  const from={x:0,y:0,r:4},near={x:8,y:0,r:4},overlap={x:0,y:0,r:4};
+  assert.equal(brainTraceDirection(from,near,true),'M0 0 L8 0');
+  assert.equal(brainTraceDirection(from,near,false),'');
+  assert.equal(brainTraceDirection(from,overlap,true),'');
+});
 test('device receipt alone does not grant direction',()=>{
   const graph={schema:'pilotsuite-decision-graph/1',events:[{kind:'neuron'},{kind:'output_report'}],edges:[]};
   const empty=brainDecisionEvidence(graph);

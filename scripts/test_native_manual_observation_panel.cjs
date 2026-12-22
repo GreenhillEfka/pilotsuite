@@ -34,16 +34,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await read.click();
     await page.evaluate(()=>answer({status:'observing',positive_count:2,attested_arrival_count:1,complete_coverage:false}));
     await page.getByText('Diagnose: 1 belegte Ankunft mit manueller Lichtaktion. Keine Aussage über andere Ankünfte.').waitFor();
+    await page.getByText(/Ein fehlender Beleg sagt nicht, dass kein Licht eingeschaltet wurde/).waitFor();
+    assert.equal(await page.getByRole('button',{name:/Entwurf prüfen/}).count(),0);
     await read.click();
     await page.evaluate(()=>answer({status:'observing',positive_count:2,attested_arrival_count:3,complete_coverage:false}));
-    await page.getByText('2 belegte manuelle Einschaltungen.').waitFor();
+    await page.getByRole('status').getByText('Beobachtung beim letzten Abruf aktiv.').waitFor();
+    await page.getByText('Bisher in dieser Beobachtung bestätigt: 2 manuelle Einschaltungen.',{exact:true}).waitFor();
     assert.equal(await page.getByText(/Diagnose:/).count(),0);
     await read.click();
     await page.evaluate(()=>{
       subject.anchor='binary_sensor.other';
       answer({status:'observing',positive_count:1,attested_arrival_count:1,complete_coverage:false});
     });
-    assert.equal(await page.getByText('1 belegte manuelle Einschaltung.').count(),0);
+    assert.equal(await page.getByText('Bisher in dieser Beobachtung bestätigt: 1 manuelle Einschaltung.',{exact:true}).count(),0);
     assert.deepEqual(await page.evaluate(()=>calls),[
       ['manual_light_observation',{anchor:'binary_sensor.lab',operation:'start'}],
       ...Array.from({length:3},()=>['manual_light_observation',{anchor:'binary_sensor.lab',operation:'read'}]),
@@ -61,6 +64,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(result=>answer(result),backend);
     const review=page.getByRole('button',{name:/Entwurf prüfen: light.lab/});
     await review.waitFor();
+    assert.equal(await page.getByText(/Noch kein Lichtentwurf verfügbar/).count(),0);
     assert.equal(await page.getByRole('button',{name:/Entwurf prüfen: light.other/}).count(),0);
     assert.equal(await page.locator('textarea').isVisible(),false);
     await review.click();

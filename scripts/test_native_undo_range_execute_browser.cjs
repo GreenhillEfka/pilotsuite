@@ -7,8 +7,9 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
 (async()=>{
   const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   try{
-    const page=await browser.newPage();
-    await page.setContent('<!doctype html><meta charset="utf-8"><main></main>');
+    for(const width of [1280,320]){
+    const page=await browser.newPage({viewport:{width,height:720}});
+    await page.setContent('<!doctype html><meta charset="utf-8"><button>Außerhalb</button><main></main>');
     await page.evaluate(async uri=>{
       const mod=await import(uri),host=document.querySelector('main');
       window.requests=[];
@@ -27,8 +28,10 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
           async onRangeConfirm(payload){
             requests.push({kind:'confirm',...payload});
             if(outcome==='uncertain')throw Error('response lost');
-            return {status:'stopped',atomic:false,items:actions.map(({id},i)=>({
+            const result={status:'stopped',atomic:false,items:actions.map(({id},i)=>({
               id,entity:'light.leaf_'+i,status:['restored',outcome==='mixed'?'unconfirmed':'changed','not_attempted'][i]}))};
+            if(outcome==='deferred')return new Promise(resolve=>window.finishConfirm=()=>resolve(result));
+            return result;
           }});
         current.update({zone:'binary_sensor.lab',actions});
       };
@@ -37,8 +40,11 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     assert.deepEqual(await page.evaluate(()=>requests),[]);
     const check=page.getByRole('button',{name:'Sammel-Undo prüfen'});
     const confirm=()=>page.getByRole('button',{name:/Aktionen rückgängig machen/});
+    const range=page.getByRole('slider',{name:'Anzahl der letzten Aktionen:'});
+    assert.equal(await range.getAttribute('aria-valuetext'),'Letzte 2 Aktionen');
     await check.click();
-    await page.getByRole('slider').fill('3');
+    await range.fill('3');
+    assert.equal(await range.getAttribute('aria-valuetext'),'Letzte 3 Aktionen');
     await page.evaluate(()=>reply());
     assert.equal(await confirm().count(),0);
     await check.click();
@@ -49,8 +55,10 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     assert.equal(await confirm().count(),0);
     await check.click();
     await page.evaluate(()=>reply());
-    await confirm().click();
-    await page.getByText('Rückgängig gestoppt. Zustände zuerst prüfen.').waitFor();
+    await confirm().press('Enter');
+    const result=page.getByRole('status').filter({hasText:'Rückgängig gestoppt. Zustände zuerst prüfen.'});
+    await result.waitFor();
+    assert.equal(await result.evaluate(el=>document.activeElement===el),true);
     assert.equal(await page.getByText(/Zurückgesetzt und geprüft/).count(),1);
     assert.equal(await page.getByText(/Zustand oder Freigabe geändert/).count(),1);
     assert.equal(await page.getByText(/Nicht versucht/).count(),1);
@@ -76,10 +84,26 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     assert.equal(await page.getByText(/Wirkung nicht bestätigt/).count(),1);
     assert.equal(await page.getByText(/Nicht versucht/).count(),1);
     assert.equal(await check.isDisabled(),true);
+    await page.evaluate(()=>mount({outcome:'deferred'}));
+    await check.click();
+    await page.getByRole('slider').fill('3');
+    await check.click();
+    await page.evaluate(()=>reply());
+    await confirm().press('Enter');
+    const waiting=page.getByRole('status').filter({hasText:'Bestätigt. Gerätezustände werden geprüft'});
+    await waiting.waitFor();
+    assert.equal(await waiting.evaluate(el=>document.activeElement===el),true);
+    const outside=page.getByRole('button',{name:'Außerhalb',exact:true});
+    await outside.focus();
+    await page.evaluate(()=>finishConfirm());
+    await result.waitFor();
+    assert.equal(await outside.evaluate(el=>document.activeElement===el),true);
     await page.evaluate(()=>mount());
     await check.click();
     await page.evaluate(()=>{current.destroy();reply();});
     assert.equal(await confirm().count(),0);
-    console.log('PASS explicit range UI: stale/cancel/close safe, one confirm, partial results and uncertain no retry');
+    console.log(width+': range accepts one confirmation, reports partial/uncertain results and never steals moved focus');
+    await page.close();
+    }
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -19,6 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from .ledger import Ledger
 from .binding_peer import BindingPeer, valid_host
 from .decision_revalidation import revalidate_decision
+from . import native_workspace_entry as workspace_entry
 
 DOMAIN = 'pilotsuite_single_action'
 DATABASE = 'pilotsuite_single_action.sqlite3'
@@ -89,6 +90,8 @@ class Decisions:
         self._generation = object()
         self._ready = False
         self._reset_allowed = False
+        self.workspace_entry_id = None
+        self.workspace_revoked = False
         self.peer: BindingPeer | None = None
 
     @classmethod
@@ -132,6 +135,9 @@ class Decisions:
         return user
 
     def _serving(self):
+        if self.workspace_entry_id is not None and (self.workspace_revoked or not
+                workspace_entry.is_workspace_entry(self._hass.config_entries.async_get_entry(self.workspace_entry_id))):
+            return False
         return (self._hass.data.get(DOMAIN) is self and self._hass.state not in
                 (CoreState.stopping, CoreState.final_write, CoreState.stopped))
 
@@ -308,7 +314,11 @@ async def _ws_reset(hass, connection, msg):
 
 
 async def async_setup(hass, config):
-    native_config=config.get(DOMAIN) or {}
+    has_yaml = DOMAIN in config
+    hass.data[workspace_entry.YAML_OWNER] = has_yaml
+    entry = None if has_yaml else workspace_entry.select_workspace(
+        config, hass.config_entries.async_entries(DOMAIN))
+    native_config = {'native_zones': True, 'native_sidebar': True} if entry else (config.get(DOMAIN) or {})
     native = native_config.get('native_zones') is True
     sidebar = native_config.get('native_sidebar') is True
     http_origin = native_config.get('native_http_origin')
@@ -325,6 +335,8 @@ async def async_setup(hass, config):
     if DOMAIN in hass.data:
         return False
     source = hass.data[DOMAIN] = await Decisions.open(hass)
+    if entry is not None:
+        source.workspace_entry_id = entry.entry_id
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, source._finish)
     ws.async_register_command(hass, _ws_change)
     ws.async_register_command(hass, _ws_stop)
@@ -354,10 +366,43 @@ async def async_setup(hass, config):
 
 
 async def async_setup_entry(hass, entry):
+    if entry.unique_id == workspace_entry.UNIQUE_ID:
+        if not workspace_entry.is_workspace_entry(entry) or hass.data.get(workspace_entry.YAML_OWNER) is not False:
+            return False
+        from homeassistant.helpers import issue_registry as ir
+
+        source = hass.data.get(DOMAIN)
+        if source is None or source.workspace_revoked:
+            return False
+        if source.workspace_entry_id == entry.entry_id:
+            ir.async_delete_issue(hass, DOMAIN, workspace_entry.RESTART_ISSUE)
+            return True
+        if source.workspace_entry_id is not None:
+            return False
+        # Core-wide web routes are startup-owned. Never mount a second set of
+        # handlers from config entry setup when a scenes-only instance exists.
+        ir.async_create_issue(hass, DOMAIN, workspace_entry.RESTART_ISSUE, is_fixable=False,
+                              severity=ir.IssueSeverity.WARNING, translation_key="native_workspace_restart")
+        return True
     from .managed_scene_entry import setup_managed_entry
     return await setup_managed_entry(hass, entry)
 
 
 async def async_unload_entry(hass, entry):
+    if entry.unique_id == workspace_entry.UNIQUE_ID:
+        from homeassistant.helpers import issue_registry as ir
+
+        source = hass.data.get(DOMAIN)
+        if source is None or source.workspace_entry_id != entry.entry_id:
+            ir.async_delete_issue(hass, DOMAIN, workspace_entry.RESTART_ISSUE)
+            return True
+        source.workspace_revoked = True
+        from homeassistant.components import frontend
+
+        for panel in ("pilotsuite-zone", "pilotsuite-dokumentation", "pilotsuite-swagger"):
+            frontend.async_remove_panel(hass, panel, warn_if_unknown=False)
+        # Routes remain registered but fail closed through the revoked source.
+        # Return False so Core doesn't report the startup handlers are unloaded.
+        return False
     from .managed_scene_entry import unload_managed_entry
     return await unload_managed_entry(hass, entry)

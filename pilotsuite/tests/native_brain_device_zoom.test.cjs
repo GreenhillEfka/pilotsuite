@@ -5,7 +5,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/shared_brain_scene.js'),'utf8');
-const {BrainScene,BRAIN_SCOPE_HOME}=vm.runInNewContext(src.replace('export {BrainScene};','')+'\n;({BrainScene,BRAIN_SCOPE_HOME})',{});
+const {BrainScene,BRAIN_SCOPE_HOME}=vm.runInNewContext(src.replace('export {BrainScene,brainZoneColors};','')+'\n;({BrainScene,BRAIN_SCOPE_HOME})',{});
 
 test('semantic zoom prefers explicit device drill without firing the detail click',()=>{
   let zoomed=0,clicked=0;

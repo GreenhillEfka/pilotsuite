@@ -4,11 +4,12 @@ from html import escape
 from pathlib import Path
 from aiohttp import web
 from . import VERSION
+from .panel_assets import PANEL_ASSETS
 
-ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js")
+ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js", "stock-habitus-inventory.js", "stock-brain.js", "stock-brain-motion.js", "stock-scene-preview.js", "legacy-habitus-observer.js", "legacy-habitus-session.js", "legacy-zone-history.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 # Bump only after the release notes and verified/open statements were reviewed.
-PROJECT_WIKI_TARGET = "0.1.0-alpha.124"
+PROJECT_WIKI_TARGET = "0.1.0-alpha.135"
 
 def register_project_wiki(app: web.Application, web_dir: Path) -> None:
     async def documentation(request: web.Request) -> web.Response:
@@ -92,4 +93,12 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
     register_project_wiki(app, web_dir)
-    app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js}', asset)
+    app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js|stock-habitus-inventory[.]js|stock-brain[.]js|stock-brain-motion[.]js|stock-scene-preview[.]js|legacy-habitus-(?:observer|session)[.]js|legacy-zone-history[.]js}', asset)
+
+    async def panel_asset(request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        if name not in PANEL_ASSETS:
+            raise web.HTTPNotFound()
+        return web.FileResponse(web_dir / "app-panel" / name, headers={"Cache-Control": "no-cache"})
+
+    app.router.add_get(r'/assets/app-panel/{name:[a-z0-9_-]+[.]js}', panel_asset, allow_head=False)

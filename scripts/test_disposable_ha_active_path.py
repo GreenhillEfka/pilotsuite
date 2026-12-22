@@ -67,6 +67,22 @@ async def main():
       comp:{'native_zones':True}, domain:{},'timer':{'chain_fixture':{'duration':'00:22:00'}},
       'automation':[{'id':'chain_fixture','alias':'Chain Fixture','triggers':[{'trigger':'state','entity_id':motion,'to':'on'}],
       'actions':[{'action':'timer.start','target':{'entity_id':timer}},{'action':f'{domain}.turn_on','target':{'entity_id':light}}]}]}
+    timeline_route='--timeline-route' in sys.argv
+    timeline_proof=timeline_route or '--timeline-proof' in sys.argv
+    if timeline_route:
+      # Select the optional route only inside this throwaway Core fixture.
+      fixture_native=Path(temp)/'custom_components'/comp/'native.py'
+      original=fixture_native.read_text()
+      assert original.count('timeline_run_preview=False):')==1
+      fixture_native.write_text(original.replace('timeline_run_preview=False):','timeline_run_preview=True):'))
+      # CI also places the checkout on PYTHONPATH. Prefer the prepared copy
+      # so HA cannot import the unrelated (default-off) checkout module.
+      sys.path.insert(0,temp)
+      import custom_components
+      custom_components.__path__=[str(Path(temp)/'custom_components')]
+    if timeline_proof:
+      assert domain=='light'
+      config['recorder']={'commit_interval':0}
     choose='--choose' in sys.argv
     assert not choose or domain=='light'
     guarded='--guarded' in sys.argv or choose
@@ -126,6 +142,19 @@ async def main():
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
 
+    if '--styx-example' in sys.argv:
+      from custom_components.pilotsuite_single_action.dialog import scoped_presence_example, answer
+      zone='binary_sensor.anchor'
+      sample=scoped_presence_example(hass,reg,admin,zone)
+      assert sample=={'area':area.name,'draft':f'„{area.name}“: Ist das Präsenzsignal aktiv?'},sample
+      assert answer(hass,admin,sample['draft'],None)['code']=='presence'
+      assert scoped_presence_example(hass,reg,admin,motion) is None
+      reg.async_update_entity(zone,labels={top})
+      assert scoped_presence_example(hass,reg,admin,zone) is None
+      print('PASS native Styx draft follows the current authenticated HA mapping',flush=True)
+      await hass.async_stop()
+      return
+
     def snap():
       return {k:{'state':hass.states.get(k).state,'context':hass.states.get(k).context.as_dict(),
                  'finishes_at':hass.states.get(k).attributes.get('finishes_at')} for k in (motion,timer,light)}
@@ -135,6 +164,16 @@ async def main():
       await hass.async_block_till_done()
       return {'sent':ctx.as_dict(),'states':snap()}
     try:
+      if timeline_proof:
+        from homeassistant.components.recorder import get_instance
+        recorder=get_instance(hass)
+        assert await asyncio.wait_for(asyncio.shield(recorder.async_db_ready),30)
+        # Record an explicit predecessor after setup, not a startup snapshot
+        # whose subscription order may vary with Core initialization.
+        for action in ('turn_on','turn_off'):
+          await hass.services.async_call('light',action,{'entity_id':light},blocking=True,context=Context())
+          await hass.async_block_till_done()
+        await recorder.async_block_till_done()
       if guarded:hass.states.async_set(guard_entity,'on')
       if '--native-browser' in sys.argv:
         from secrets import token_urlsafe
@@ -190,8 +229,12 @@ async def main():
           else:
             raise ValueError('Unsupported browser fixture command')
           await hass.async_block_till_done()
-          result=(await query(tokens[0]))['result']
-          print('PILOTSUITE_ACK:'+json.dumps({'op':op,'proven':bool(result['active_paths'])}),flush=True)
+          if timeline_route:
+            await recorder.async_block_till_done()
+            print('PILOTSUITE_ACK:'+json.dumps({'op':op,'proven':hass.states.get(light).state=='on'}),flush=True)
+          else:
+            result=(await query(tokens[0]))['result']
+            print('PILOTSUITE_ACK:'+json.dumps({'op':op,'proven':bool(result['active_paths'])}),flush=True)
         return
       if guarded:
         hass.states.async_set(guard_entity,'unknown')
@@ -245,6 +288,95 @@ async def main():
       baseline=snap()
       automation=hass.data[DATA_INSTANCES]['automation'].get_entity(trace_key)
       binding=proof_module['BrainBinding']('binary_sensor.anchor',trace_key,'chain_fixture',frozenset({motion}))
+      if timeline_proof:
+        from dataclasses import replace
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.helpers.recorder import session_scope
+        from custom_components.pilotsuite_single_action.native_timeline_run import (
+            TimelineLightEvent, TimelineReceipts, exact_run_step, project_completed_light_steps)
+        from custom_components.pilotsuite_single_action.native_timeline_recorder import exact_timeline_events
+        recorder=get_instance(hass)
+        await recorder.async_block_till_done()
+        observed=hass.states.get(light)
+        event=TimelineLightEvent('recorded_fixture',binding.anchor,light,observed.last_updated,
+                                 observed.context.id,'off','on',False)
+        wrong=replace(event,context=Context().id)
+        def verify():
+          with session_scope(hass=hass,read_only=True) as db:
+            found=exact_timeline_events(db,(event,wrong))
+            if event not in found:
+              from homeassistant.components.recorder.db_schema import States, StatesMeta
+              from homeassistant.components.recorder.models import ulid_to_bytes_or_none
+              states=(db.query(States).join(StatesMeta,States.metadata_id==StatesMeta.metadata_id)
+                      .filter(StatesMeta.entity_id==light).order_by(States.last_updated_ts.desc()).limit(5).all())
+              stamp=event.at.timestamp()
+              print('Fixture Recorder mismatch:',
+                    [(row.state, round(row.last_updated_ts-stamp,6), row.old_state_id is not None,
+                      row.context_id_bin==ulid_to_bytes_or_none(event.context),row.context_user_id_bin is not None,
+                      None if row.last_changed_ts is None else round(row.last_changed_ts-stamp,6))
+                    for row in states],flush=True)
+            return found
+        assert await recorder.async_add_executor_job(verify)==frozenset({event})
+        steps=project_completed_light_steps(trace,binding,runs[-1]['run_id'],can_read=lambda ent:ent==light,
+            project_trace=proof_module['project_trace'],resolved_targets=proof_module['resolved_step_targets'])
+        scoped=dict(zone=binding.anchor,readable_entities={light},readable_rules={binding.rule})
+        step=exact_run_step(event,steps,**scoped)
+        assert step and step.entity==light and step.path=='action/1'
+        assert exact_run_step(wrong,steps,**scoped) is None
+        from custom_components.pilotsuite_single_action.native_timeline_service import TimelineScope
+        from custom_components.pilotsuite_single_action.native_timeline_sources import (
+            read_completed_timeline_steps, verify_timeline_recorder)
+        scope=TimelineScope(binding.anchor,admin.id,frozenset({light}),frozenset({binding.rule}))
+        native_steps=await read_completed_timeline_steps(hass,scope,{binding.rule:binding})
+        assert exact_run_step(event,native_steps,**scoped)==step
+        assert await verify_timeline_recorder(hass,(event,wrong))==frozenset({event})
+        no_lights=replace(scope,readable_lights=frozenset())
+        assert not await read_completed_timeline_steps(hass,no_lights,{binding.rule:binding})
+        no_rules=replace(scope,readable_rules=frozenset())
+        assert not await read_completed_timeline_steps(hass,no_rules,{binding.rule:binding})
+        connection=object()
+        receipts=TimelineReceipts()
+        receipt=receipts.issue(connection,admin.id,event,steps,**scoped)
+        async def original(_event,_step):
+          return event,step
+        assert await receipts.open(receipt,connection,admin.id,original)=={'status':'verified','action':'turn_on'}
+        if timeline_route:
+          async def connect(token, ws):
+            assert (await ws.receive_json())['type']=='auth_required'
+            await ws.send_json({'type':'auth','access_token':token})
+            assert (await ws.receive_json())['type']=='auth_ok'
+
+          async def request(ws, sequence, command, **extra):
+            await ws.send_json(dict(id=sequence,type=comp+'/'+command,**extra))
+            return await ws.receive_json()
+
+          def proofs(answer):
+            assert answer['success'], answer
+            return [row['run_receipt'] for row in answer['result']['timeline'] if 'run_receipt' in row]
+
+          async with ClientSession() as session, session.ws_connect(url+'/api/websocket') as ws:
+            await connect(tokens[0],ws)
+            workspace=await request(ws,1,'workspace',anchor=binding.anchor)
+            assert workspace['result']['timeline_run_preview'] is True, workspace
+            async with session.get(url+'/pilotsuite-single-action/zone-timeline-run-proof-v1.js') as js:
+              assert js.status==200 and 'export function createZoneTimelineRunProof' in await js.text()
+            assert proofs(await request(ws,2,'zone_activity',anchor=binding.anchor))==[]
+            result=await request(ws,3,'zone_activity',anchor=binding.anchor,run_proofs=True)
+            receipts_on_panel=proofs(result)
+            assert len(receipts_on_panel)==1, result
+            receipt=receipts_on_panel[0]
+            assert (await request(ws,4,'timeline_run_receipt',receipt=receipt))['result']=={
+                'status':'verified','action':'turn_on'}
+            async with session.ws_connect(url+'/api/websocket') as visitor:
+              await connect(tokens[1],visitor)
+              assert proofs(await request(visitor,1,'zone_activity',anchor=binding.anchor,run_proofs=True))==[]
+              assert not (await request(visitor,2,'timeline_run_receipt',receipt=receipt))['success']
+            reg.async_update_entity(binding.rule,labels=set())
+            await hass.async_block_till_done()
+            assert (await request(ws,5,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
+          print('PASS opt-in timeline request and exact receipt via real Home Assistant',flush=True)
+        print('PASS real isolated Recorder + completed native trace + sanitized timeline receipt',flush=True)
+        return
       def proof(allowed=(timer,light)):
           return proof_module['project_active_path'](trace,binding,runs[-1]['run_id'],
               current_config=automation.raw_config, get_state=hass.states.get,

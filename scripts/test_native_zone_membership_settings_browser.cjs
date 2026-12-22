@@ -55,23 +55,31 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
     window.openZone=()=>{panel.anchor=anchor;panel.showWorkspace();};
     window.openBrain=()=>panel.showNativeBrain(anchor);
     panel.hass=hass;
-    panel.showNativeSettings(anchor);
+    window.openZone();
    });
+   await page.getByRole('button',{name:'Einstellungen dieser Zone',exact:true}).press('Enter');
+   await page.getByText('Zone: Testzone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
    const group=page.locator('[data-ps-section="zone-membership"]').or(page.getByRole('heading',{name:'Entitäten und Zonen-Tags',exact:true}));
    await group.first().waitFor();
    await page.getByText('Zugeordnete Entitäten · 1',{exact:true}).press('Enter');
    await page.getByText('Bekannte Lampe · light.known',{exact:true}).waitFor();
    const input=page.getByRole('textbox',{name:'Entität hinzufügen oder Tag-Zuordnung ändern'});
-   await page.getByText('Entität nach Namen suchen',{exact:true}).press('Enter');
    const filter=page.getByRole('combobox',{name:'Nach vorhandenem HA-Tag filtern'});
+   assert.ok(await filter.isVisible(),'existing native tags and entity search are immediately discoverable');
+   const search=page.getByRole('searchbox',{name:'Name oder Entitäts-ID'});
+   assert.ok(await search.isVisible());
+   for(const control of [search,filter]){
+    const box=await control.boundingBox();
+    assert.ok(box.height>=44&&box.x>=0&&box.x+box.width<=width,'tag/search controls fit and are touch-size');
+   }
    await filter.selectOption({label:'Energie'});
    await page.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).waitFor();
    assert.equal(await page.getByRole('button',{name:'Lampe anderer Zone · light.other',exact:true}).count(),0);
    assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[0]==='zone_label_membership').length),0);
    await filter.selectOption('');
-   await page.getByRole('searchbox',{name:'Name oder Entitäts-ID'}).fill('anderer Zone');
+   await search.fill('anderer Zone');
    await page.getByRole('button',{name:'Lampe anderer Zone · light.other',exact:true}).waitFor();
-   await page.getByText('Entität nach Namen suchen',{exact:true}).press('Enter');
+   await page.getByText('Entität nach Namen oder Tag suchen',{exact:true}).press('Enter');
    await page.getByText('Zuordnungsvorschläge prüfen',{exact:true}).press('Enter');
    await page.getByText('Gerät trägt das Zonen-Tag',{exact:true}).waitFor();
    assert.equal(await page.getByRole('button',{name:'Lampe anderer Zone · light.other',exact:true}).count(),0);
@@ -79,6 +87,7 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    assert.equal(await input.inputValue(),'light.new');
    assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[0]==='zone_label_membership').length),0);
    const inspect=page.getByRole('button',{name:'Native Tag-Zuordnung prüfen'});
+   assert.ok(await inspect.evaluate(el=>el.getRootNode().activeElement===el),'manual inspect remains an explicit focused step');
    await inspect.press('Enter');
    await page.getByRole('button',{name:'Hinzufügen vorbereiten'}).press('Enter');
    await page.getByText('Vorschau: light.new · direkten Tag native_zone hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();

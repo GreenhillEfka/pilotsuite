@@ -103,8 +103,28 @@
       'HA-Ereignisstrom derzeit nicht bestätigt':ha.snapshot_fresh!==true?'HA-Bestandsdaten nicht aktuell':'HA-Bereitschaft nicht bestätigt';
     return last?`${cause} · letzter gemeldeter Bestand: ${last} (nicht aktuell)`:`${cause} · noch kein bestätigter Bestand verfügbar`;
   }
+  // These two independent read probes are the only authority for choosing
+  // a backend. Denial, timeout or malformed data is not absence.
+  async function panelCapability(call){
+    const read=type=>Promise.resolve().then(()=>call({type:'pilotsuite_single_action/'+type}));
+    const [diagnostics,workspace]=await Promise.allSettled([read('workspace_diagnostics'),read('workspace')]);
+    const absent=row=>row.status==='rejected'&&row.reason?.code==='unknown_command';
+    if(absent(diagnostics)&&absent(workspace))return {mode:'stock',rows:null,legacy:false};
+    const overview=workspace.status==='fulfilled'?workspace.value:null;
+    const valid=Array.isArray(overview?.zones)&&overview.zones.length<=128&&
+      overview.zones.every(zone=>typeof zone?.anchor==='string'&&/^binary_sensor[.][a-z0-9_]{1,128}$/.test(zone.anchor)&&
+       typeof zone.name==='string'&&!!zone.name.trim());
+    if(!valid)return {mode:'unavailable',rows:null,legacy:false};
+    if(absent(diagnostics))return {mode:'native',rows:overview.zones,legacy:true};
+    const data=diagnostics.status==='fulfilled'?diagnostics.value:null;
+    if(typeof data?.core_version!=='string'||!data.core_version.trim()||
+       !(data.integration_version===null||typeof data.integration_version==='string')||
+       typeof data.native_entry!=='boolean')return {mode:'unavailable',rows:null,legacy:false};
+    return {mode:'native',rows:overview.zones,legacy:false,nativeEntry:data.native_entry===true,
+      nativeLightSwagger:data.swagger===true&&data.light_http===true};
+  }
   const api=Object.freeze({views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
-    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary});
+    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;
 })(typeof window!=='undefined'?window:null);

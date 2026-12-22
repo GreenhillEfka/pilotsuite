@@ -437,6 +437,17 @@ async function requestStyxConnections(method = 'GET', body) {
   }
 }
 
+let styxTurn = null;
+const abandonStyxTurn = () => {
+  const turn = styxTurn;
+  if (!turn) return;
+  styxTurn = null;
+  turn.abort();
+  busy = false;
+  status.textContent = 'Antwort nicht übernommen. Deine Eingabe bleibt erhalten.';
+  controls();
+};
+
 if (productChat) {
   byId('chat-eyebrow').textContent = 'STYX · DIALOG';
   byId('styx-settings-link').hidden = false;
@@ -495,12 +506,19 @@ if (productChat) {
       requestStyxConnections();
     }
   };
-  addEventListener('hashchange', () => syncStyxView(true));
+  addEventListener('hashchange', event => {
+    if (new URL(event.newURL).hash === '#styx-settings') abandonStyxTurn();
+    syncStyxView(true);
+  });
+  addEventListener('pagehide', abandonStyxTurn);
   syncStyxView(false);
   if (styxSettingsView.hidden) requestStyxSettings();
 }
 
 async function submitStyxTurn(text) {
+  if (styxTurn || styxDialog.hidden || location.hash === '#styx-settings') return;
+  const turn = styxTurn = new AbortController();
+  const current = () => styxTurn === turn && !styxDialog.hidden && location.hash !== '#styx-settings';
   const messages = [{role:'user', content:text}];
   const managed = Boolean(styxSettings.primary);
   const payload = {messages, cloud_consent:managed && consent.checked, settings_revision:styxSettings.revision};
@@ -513,8 +531,9 @@ async function submitStyxTurn(text) {
   status.textContent = 'Antwort wird erzeugt …';
   try {
     const response = await fetch('api/v1/chat', {method:'POST', cache:'no-store',
-      headers:{'Content-Type':'application/json','X-PilotSuite-Chat':'1'}, body:JSON.stringify(payload)});
+      headers:{'Content-Type':'application/json','X-PilotSuite-Chat':'1'}, body:JSON.stringify(payload), signal:turn.signal});
     const result = await response.json().catch(() => null);
+    if (!current()) return;
     if (response.status === 409) {
       const error = typeof result?.error === 'string' ? result.error : 'Styx-Einstellungen wurden geändert.';
       const message = `${error} Bitte in den Styx-Einstellungen neu laden.`;
@@ -530,18 +549,13 @@ async function submitStyxTurn(text) {
     }
     if(result?.mode==='zone_review'&&typeof result.answer==='string'){
       append('Du',text);append('Styx · Zonenauskunft',result.answer);
-      const button=document.createElement('button');button.type='button';button.textContent='Mit Home Assistant klären';
-      button.onclick=()=>{
-        const child=window.open('/pilotsuite-zone?dialog=1','_blank');
-        if(!child){status.textContent='Das HA-Fenster konnte nicht geöffnet werden. Keine Auskunft.';return}
-        const receive=event=>{
-          if(event.source!==child||event.origin!==location.origin||event.data!=='ps-dialog-ready')return;
-          removeEventListener('message',receive);
-          if(button.isConnected)child.postMessage({kind:'ps-dialog',question:text},location.origin);
-        };
-        addEventListener('message',receive);setTimeout(()=>removeEventListener('message',receive),60000);
-      };
-      log.lastElementChild.append(button);input.value='';status.textContent='Nur Auskunft im angemeldeten HA-Fenster. Keine Modellanfrage.';return;
+      const link=document.createElement('a');
+      link.href=new URL('./#ps-native-styx',location.href).href;
+      link.dataset.psStyxLocal='true';
+      link.textContent='Lokale Zonenauskunft öffnen';
+      log.lastElementChild.append(link);input.value='';
+      status.textContent='Keine Modellanfrage. Die lokale Auskunft öffnet leer; deine Chatfrage wird nicht weitergegeben.';
+      return;
     }
     const provider = result?.provider ?? (managed ? null : 'ollama_local');
     const cloud = provider !== 'ollama_local';
@@ -562,12 +576,18 @@ async function submitStyxTurn(text) {
     input.value = '';
     status.textContent = 'Antwort erhalten.';
   } catch {
-    status.textContent = noAnswer;
+    if (current()) status.textContent = noAnswer;
   } finally {
-    busy = false;
-    controls();
-    if (!styxDialog.hidden && [document.body, input].includes(document.activeElement)) {
-      (styxSettings ? input : byId('styx-settings-link')).focus();
+    if (styxTurn === turn) {
+      if (!current()) abandonStyxTurn();
+      else {
+        styxTurn = null;
+        busy = false;
+        controls();
+        if ([document.body, input].includes(document.activeElement)) {
+          (styxSettings ? input : byId('styx-settings-link')).focus();
+        }
+      }
     }
   }
 }
