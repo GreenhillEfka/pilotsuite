@@ -16,6 +16,25 @@ Eigentümerin ihrer Daten, bis eine getrennt geprüfte Migration vorliegt.
 | Einstellungen → Zonentags und Lichtparameter | Native Zuordnungen und vorhandene Home-Assistant-Helfer sind dort erreichbar. Keine Vermischung mit PilotSuite-Profilen oder KI-Anbietereinstellungen. | Testhelfer im isolierten Core; live Anzeigen und Rechte lesend prüfen. |
 | Einstellungen → freie Styx-Konversation, Anbieter, gespeicherte Profile/Lernen | Derzeit **keine native Parität**. Nichts als fertig kennzeichnen, keine leeren Schalter und keinen zweiten Einstieg als Lösung anbieten. | Erst nach Nachweis einer delegierten, eng begrenzten Sitzung und des bisherigen Datenbesitzes freigeben. |
 
+## Fünf Pakete, ein Weg durch das Haus-Panel
+
+Diese Prüfpunkte gelten für denselben Paketstand. Eine vorhandene Ansicht ist
+noch keine Abnahme ihrer Schreibfunktionen.
+
+| Paket | Lesen und Navigation | Separater Funktionsnachweis |
+| --- | --- | --- |
+| 1 · 3D-Brain und Habitus-Zonen | Zone und Teilraum mit Zoom öffnen; Farben, Tags und vorhandene Messwerte prüfen; eine Originalentität öffnen und mit gleichem Fokus zurück. | Nur eine ausdrücklich gewählte Geräteaktion senden; aktuelle Anzeige aus dem Originalzustand prüfen. Keine Kopie des HA-Geräts anlegen. |
+| 2 · Nachlauf und Testphase | Über den belegten Regelschritt zum Originalhelfer; automatische Vorschau für ±1/±2 Minuten und Ausgangswert vergleichen. Fehlende Historie ist keine Empfehlung. | Beobachtung nur bewusst starten; Ende und manuellen Abbruch trennen; Vorschau oder Vormerken ändert den Helfer nicht. |
+| 3 · Habitus-Auswertung und Einstellungen | Zustand, Verlauf und Datenlücke nachvollziehen; native Zonentags und App-Profile nicht gleichsetzen. | Gespeicherte App-Profile und deren Änderungen bleiben offen, bis ihr eigener geprüfter Weg vorhanden ist. Keine zweite Liste anlegen. |
+| 4 · Bidirektionale Wegkarte und Entwürfe | Hin- und Rückrichtung getrennt lesen. Beim Nachladen steht das Zeitfenster weiterhin an der alten Karte; aus einer Lücke wird keine Quote. | Erneute Prüfung der genauen Zone und Lichtentität; Entwurf bleibt ungespeichert und startet nichts. |
+| 5 · Zeitleiste, Rückgängig, Szenen, Medien und Kameras | Letzte Aktionen, Szenenvorschau und Geräteansichten in derselben Zone ansehen. Öffnen schaltet nichts und startet keine Aufnahme. | Einzel- und Sammel-Rückgängig, verwaltete Szene per Automation und ausdrückliche Geräteaktion separat am jeweils bereitgestellten Weg testen. Nicht aktivierte Wege als offen führen. |
+
+Der gemeinsame Kandidat enthält zusätzlich Zonen-Editor und HA-Labels sowie
+Wiki und Swagger im Haus-Menü. Die native Styx-Zonenauskunft ist kein freier
+Styx-Chat. Die native Wartungsanzeige für App-Speicherpunkte ist erst nach
+bestätigter Supervisor-Anbindung verfügbar; sie ersetzt keine Sicherung oder
+Wiederherstellung.
+
 **Drei eindeutige Abnahmestufen:** Browser-Fixture beweist Bedienweg und
 Anzahl der Aufrufe. Isolierter Core beweist registrierte Panels, Sitzung und
 Rechtepfad. Erst auf dem tatsächlichen Supervisor lässt sich beweisen, dass

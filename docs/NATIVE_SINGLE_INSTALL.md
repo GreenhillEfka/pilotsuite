@@ -23,7 +23,7 @@
 | --- | --- |
 | Home Assistant | YAML-Konfiguration und Zonen/Labels sowie vorhandene Recorder-Daten bleiben an Ort und Stelle. Native PilotSuite-Grants, Nachlaufphasen, gespeicherte Szenen und deren Automationsbindungen bleiben unter derselben Integrationskennung. |
 | Supervisor-App | Die App-Konfiguration, `selections.sqlite3` (unter anderem Auswahl und Kontext), Styx-Präferenzen sowie weitere App-Daten bleiben bis zur einzeln geprüften Übernahme erhalten. Die App-Sicherung und die Sicherung der Home-Assistant-Konfiguration sind nicht austauschbar. |
-| Styx-Zugangsdaten | `styx-provider-secrets` ist von regulären App-Sicherungen bewusst ausgeschlossen. Vor einem Abschalten des bisherigen App-Dienstes muss deshalb ein autorisierter Weg für den erneuten Provider-Zugang feststehen. Keine Schlüssel anzeigen oder in die Produktartefakte kopieren. |
+| Styx-Zugangsdaten | `styx-provider-secrets` ist von regulären App-Sicherungen bewusst ausgeschlossen. Der erneute Provider-Zugang muss unterstützt werden, bestehende Zugangsdaten müssen aber nicht migriert werden und blockieren die Vorschau nicht. Keine Schlüssel anzeigen oder in die Produktartefakte kopieren. |
 
 Die Freigabe vergleicht **alle vereinbarten Fähigkeiten**, nicht die Übernahme alter Simulationsläufe, Testdaten oder Auswertungsergebnisse. Ein neues Ergebnis muss im Produkt funktionieren; eine alte Ausgabe muss nicht mitmigriert werden. Operative Home-Assistant-Konfiguration bleibt bestehen.
 
