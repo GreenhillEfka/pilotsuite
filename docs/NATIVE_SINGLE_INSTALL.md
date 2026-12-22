@@ -42,7 +42,11 @@ Beginne erst, wenn das native Paket auf dem Testsystem eingerichtet ist.
    bestehen: Noch nicht alle App-Funktionen haben einen nativen Ersatz.
 3. Fehlt das Haus-Symbol, notiere die Vorschauversion und den Integrationsstatus.
    Lösche nicht die vorhandene Einrichtung und lege keinen zweiten Eintrag an.
-4. Prüfe die Ansichten anhand der [Abnahmeliste](NATIVE_WORKSPACE_ACCEPTANCE.md).
+4. Nach einem bestätigten Paketwechsel auf dem Testsystem Home Assistant im Browser
+   einmal ganz neu laden. Ein Wechsel innerhalb der Seitenleiste lädt das in derselben
+   Seite bereits geladene Brain-Modul nicht zwingend neu. Eine zweite Anmeldung,
+   Neuinstallation oder ein Löschen von Einstellungen ist dafür nicht nötig.
+5. Prüfe die Ansichten anhand der [Abnahmeliste](NATIVE_WORKSPACE_ACCEPTANCE.md).
    Geräteaktionen sind separate Tests. Das Öffnen des Panels löst nichts aus.
 
 ### Warum in der Vorschau noch zwei PilotSuite-Einträge sichtbar sind

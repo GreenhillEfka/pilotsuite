@@ -160,6 +160,19 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
         emit('pointerup',1,-to);emit('pointerup',2,to);
       },{box,spread});
     };
+    // A pinch on empty map space can adjust the view but must not guess a zone.
+    const empty=await scene.evaluate(stage=>{
+      const stageBox=stage.getBoundingClientRect();
+      const markers=[...stage.querySelectorAll('.native-brain-markers button:not([hidden])')].map(el=>el.getBoundingClientRect());
+      return [36,stageBox.width-36].flatMap(dx=>[36,stageBox.height-36].map(dy=>({x:stageBox.x+dx,y:stageBox.y+dy,width:0,height:0})))
+        .find(({x,y})=>markers.every(box=>x<box.left-38||x>box.right+38||y<box.top-38||y>box.bottom+38));
+    });
+    assert.ok(empty,'there is empty space away from all zone markers');
+    const beforeEmpty=await scene.locator('.brain-zone-hull').first().getAttribute('d');
+    await pinch(empty);
+    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'overview');
+    assert.notEqual(await scene.locator('.brain-zone-hull').first().getAttribute('d'),beforeEmpty,'empty-space pinch still zooms geometrically');
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
     const marker=page.locator('.native-brain-markers button:not([hidden])').first();
     await marker.scrollIntoViewIfNeeded();
     const hit=await marker.boundingBox();
