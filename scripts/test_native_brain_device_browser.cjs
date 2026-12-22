@@ -115,6 +115,9 @@ const server=http.createServer(async(req,res)=>{
       await page.evaluate(()=>window.overview());
       const volumes=page.locator('.brain-zone-hull');
       await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
+      const mapControls=page.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
+      await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
+      assert.equal(await page.getByRole('group',{name:'Kamera bedienen',exact:true}).count(),0);
       const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
       const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
       const legendHelp=legend.locator('summary');

@@ -62,7 +62,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   mapNotice.setAttribute('role','status');mapNotice.hidden=true;
   const densityNote=elem('p','brain-density-note');
   densityNote.hidden=true;
-  const camera=elem('div','brain-camera');camera.setAttribute('role','group');camera.setAttribute('aria-label','Kamera bedienen');
+  const camera=elem('div','brain-camera');camera.setAttribute('role','group');camera.setAttribute('aria-label','Kartenansicht bedienen');
   const cameraButton=(parent,action,label,face)=>{
     const button=elem('button','secondary',face);button.type='button';button.dataset.camera=action;
     button.setAttribute('aria-label',label);button.title=label;parent.append(button);

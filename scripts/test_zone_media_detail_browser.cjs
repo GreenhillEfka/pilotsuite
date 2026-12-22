@@ -16,7 +16,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       const {mountZoneMediaDetail}=await import('data:text/javascript;base64,'+src);
       window.detail=mountZoneMediaDetail(document.querySelector('main'),{
         anchor:'work',entity:'media_player.test',onAction:async action=>{
-          window.sent.push(action);return {submitted:true};
+          window.sent.push(action);
+          if(window.delay)await new Promise(resolve=>{window.finish=resolve;});
+          return {submitted:true};
         }
       });
       window.data={anchor:'work',entity:'media_player.test',readable:true,name:'Player',revision:'r1',
@@ -48,11 +50,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     });
     assert.equal(await page.getByRole('img').count(),0);
     assert.equal(await page.getByRole('group',{name:'Fernbedienung'}).count(),0);
+    await page.evaluate(()=>{window.delay=true;});
+    await page.getByRole('button',{name:'Pause'}).click();
+    await page.getByRole('status').getByText('Befehl wird geprüft …').waitFor();
     await page.evaluate(()=>window.detail.update({...window.data,entity:'media_player.foreign'}));
     await page.getByText('Medienstatus nicht verfügbar.').waitFor();
     assert.equal(await page.getByRole('button').count(),0);
+    await page.evaluate(()=>window.detail.update(window.data));
+    assert.equal(await page.getByRole('button',{name:'Pause'}).isDisabled(),true);
+    await page.evaluate(async()=>{window.finish();await new Promise(resolve=>setTimeout(resolve,0));});
+    assert.equal(await page.getByRole('status').textContent(),'');
+    assert.equal(await page.getByRole('button',{name:'Pause'}).isEnabled(),true);
     await page.evaluate(()=>window.detail.destroy());
-    assert.equal(await page.evaluate(()=>window.sent.length),3);
+    assert.equal(await page.evaluate(()=>window.sent.length),4);
     console.log('WebKit: exact scope, trusted cover, title/source, zero volume, explicit controls, fixed remote keys, no open/close commands');
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

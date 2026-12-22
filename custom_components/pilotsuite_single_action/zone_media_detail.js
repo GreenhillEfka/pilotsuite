@@ -31,16 +31,18 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   const root=make('section');root.className='ps-media-detail';
   const notice=make('p');notice.setAttribute('role','status');
   host.append(root,notice);
-  let snapshot=null,pending=false,closed=false;
+  let snapshot=null,pending=false,closed=false,scopeVersion=0;
 
   async function send(view,action){
     if(closed||pending||view!==snapshot||typeof onAction!=='function')return;
     pending=true;render();notice.textContent='Befehl wird geprüft …';
+    const version=scopeVersion;
+    const current=()=>!closed&&version===scopeVersion&&snapshot?.available;
     try{
       const answer=await onAction({anchor,entity,revision:view.revision,...action});
-      if(!closed)notice.textContent=answer?.submitted===true?'Befehl gesendet.':
+      if(current())notice.textContent=answer?.submitted===true?'Befehl gesendet.':
         'Befehl ohne Bestätigung. Zustand bitte prüfen.';
-    }catch{if(!closed)notice.textContent='Befehl ohne Bestätigung. Zustand bitte prüfen.';}
+    }catch{if(current())notice.textContent='Befehl ohne Bestätigung. Zustand bitte prüfen.';}
     finally{pending=false;if(!closed)render();}
   }
 
@@ -115,6 +117,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           volumeSet:capabilities?.volume===true,play:capabilities?.play===true,
           pause:capabilities?.pause===true,remoteKeys};
       }
+      if(!snapshot?.available){scopeVersion++;notice.textContent='';}
       render();
     },
     destroy(){closed=true;snapshot=null;root.remove();notice.remove();}

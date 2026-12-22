@@ -1384,7 +1384,7 @@ function start(script,args,find){
   const turnCamera=()=>appFrame.getByRole('button',{name:'Links drehen',exact:true}).click();
   const zoomCamera=()=>appFrame.getByRole('button',{name:'Heranzoomen',exact:true}).click();
   const initialOverview=await scopeGeometry();
-  const cameraBar=appFrame.getByRole('group',{name:'Kamera bedienen',exact:true});
+  const cameraBar=appFrame.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
   await cameraBar.getByRole('group',{name:'Drehen',exact:true}).waitFor();
   await cameraBar.getByRole('group',{name:'Zoom',exact:true}).waitFor();
   for(const width of [320,393]){
