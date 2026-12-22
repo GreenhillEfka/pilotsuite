@@ -264,11 +264,12 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
   async function refresh(){
     if(!active()||!valid(minutes))return;
     const run=++generation,expected=minutes;
-    button.disabled=true;results.replaceChildren();status.textContent='Vergleich wird gelesen …';
+    button.disabled=false;button.setAttribute('aria-disabled','true');
+    results.replaceChildren();status.textContent='Vergleich wird gelesen …';
     let reply=null;
     try{reply=await readComparison({anchor,rule,helper,path});}catch{/* no write or retry */}
     if(run!==generation||!active())return;
-    button.disabled=false;
+    button.removeAttribute('aria-disabled');
     const scoped=reply?.anchor===anchor&&reply.rule===rule&&reply.helper===helper&&reply.path===path&&
       reply.execution_available===false;
     if(scoped&&['preview','indicative_preview'].includes(reply.status)&&reply.comparison?.status===reply.status&&
@@ -287,12 +288,12 @@ export function mountProgressiveCapComparison(host,{anchor,rule,helper,path,isCu
     const run=++generation;
     results.replaceChildren();
     if(next===null){
-      button.disabled=true;status.textContent='';return;
+      button.disabled=true;button.removeAttribute('aria-disabled');status.textContent='';return;
     }
     queueMicrotask(()=>{if(run===generation)void refresh();});
   }
 
-  button.onclick=()=>void refresh();
+  button.onclick=()=>{if(button.getAttribute('aria-disabled')!=='true')void refresh();};
   if(valid(currentMinutes))updateCurrentMinutes(currentMinutes);
   return {updateCurrentMinutes,dispose(){disposed=true;generation++;root.remove();}};
 }

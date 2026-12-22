@@ -69,9 +69,19 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     await page.getByRole('button',{name:'Aktuellen Helfer in Home Assistant öffnen'}).click();
     assert.deepEqual(await page.evaluate(()=>originals),['input_number.cap']);
     assert.equal(await page.evaluate(()=>capRequests.length),2);
+    const refresh=page.getByRole('button',{name:'Vorschau neu berechnen'});
+    await refresh.press('Enter');
+    await page.getByText('Vergleich wird gelesen …',{exact:true}).waitFor();
+    assert.equal(await refresh.getAttribute('aria-disabled'),'true');
+    assert.equal(await refresh.evaluate(el=>document.activeElement===el),true);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(()=>capRequests.length),3,'a second keypress never duplicates a pending read');
+    await page.evaluate(()=>respond(2,12,true));
+    await page.getByText('12 Min. (aktuell)',{exact:true}).waitFor();
+    assert.equal(await refresh.evaluate(el=>document.activeElement===el),true);
     await page.evaluate(()=>mount.updateCurrentMinutes(13));
-    await page.waitForFunction(()=>capRequests.length===3);
-    await page.evaluate(()=>capResponses[2](null));
+    await page.waitForFunction(()=>capRequests.length===4);
+    await page.evaluate(()=>capResponses[3](null));
     await page.getByText('Für diesen Regelschritt ist noch kein belegter Vergleich verfügbar.',{exact:true}).waitFor();
     assert.equal(await liveCap(13).isVisible(),true,'read failure must not hide a currently verified helper');
     assert.equal(await page.getByRole('table').count(),0,'no stale comparison remains after failure');
@@ -79,7 +89,7 @@ const source=fs.readFileSync(path.resolve(__dirname,'../custom_components/pilots
     await page.getByText('Aktuelle Obergrenze nicht bestätigt.',{exact:true}).waitFor();
     assert.equal(await liveCap(13).count(),0);
     assert.equal(await page.getByRole('button',{name:'Vorschau neu berechnen'}).isDisabled(),true);
-    assert.equal(await page.evaluate(()=>capRequests.length),3,'invalid/restored helper does not read or write');
+    assert.equal(await page.evaluate(()=>capRequests.length),4,'invalid/restored helper does not read or write');
     await page.close();
     console.log(width+': verified helper cap stays visible independently of the read-only preview; unknown and delayed results fail closed');
   }

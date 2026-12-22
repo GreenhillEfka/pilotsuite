@@ -20,6 +20,9 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
   const document={createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
     HTMLElement:Node,document,location:{search:''},URLSearchParams,Intl,
+    // This structural device fixture never opens the timeline. Real mutation
+    // delivery is covered by test_native_timeline_disclosure_browser.cjs.
+    MutationObserver:class {observe(){} disconnect(){}},
     customElements:{get(){},define(_,element){implementation=element}},
     setTimeout(){return 1},clearTimeout(){}
   });
