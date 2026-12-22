@@ -402,6 +402,10 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       active:[...el.querySelectorAll('path.brain-running-path')].map(edge=>getComputedStyle(edge).opacity),
       configured:[...el.querySelectorAll('path.brain-configured-edge')].map(edge=>getComputedStyle(edge).opacity),
     }));
+    const layers=await scene.evaluate(el=>[...el.querySelectorAll('path.brain-running-path,path.brain-configured-edge')]
+      .map(edge=>edge.classList.contains('brain-running-path')));
+    assert.ok(layers.includes(false),'fixture includes visibly configured and running paths together');
+    assert.deepEqual(layers.slice(-3),[true,true,true],'running paths paint after configured paths');
     assert.deepEqual(edgeStyles.active,['1','1','1']);
     assert.ok(edgeStyles.configured.some(opacity=>opacity&&Number(opacity)<1),JSON.stringify(edgeStyles));
     await page.evaluate(()=>window.testLight('off'));

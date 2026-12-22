@@ -20,10 +20,15 @@ function brainDecisionEvidence(graph, count = Infinity) {
 }
 
 // A screen-space chevron stays readable while the camera rotates.
-function brainTraceDirection(sensor, branch) {
+function brainTraceDirection(sensor, branch, attested=false) {
   const dx=branch.x-sensor.x, dy=branch.y-sensor.y, span=Math.hypot(dx,dy);
   const from=sensor.r+2, to=branch.r+2;
-  if (!(span>from+to+5)) return '';
+  if (!(span>from+to+5)) {
+    // At narrow scales a full chevron will collide with the markers. Keep
+    // a neutral connector only for an already attested edge, not for layout.
+    return attested&&Number.isFinite(span)&&span>=5?
+      `M${sensor.x} ${sensor.y} L${branch.x} ${branch.y}`:'';
+  }
   const x=dx/span, y=dy/span, a=branch.x-x*to, b=branch.y-y*to;
   const h=Math.min(10,(span-from-to)*.55), w=h*.55;
   return `M${sensor.x+x*from} ${sensor.y+y*from} L${a} ${b} M${a-x*h-y*w} ${b-y*h+x*w} L${a} ${b} L${a-x*h+y*w} ${b-y*h-x*w}`;
@@ -449,7 +454,7 @@ class BrainScene {
         }else if(proof?.running?.length&&!running&&!activeTimer&&!verified&&!resolved)
           line.setAttribute('opacity','.42');
         if(focused)line.style.strokeWidth=running||activeTimer||verified||resolved?'4':'3';
-        line.setAttribute('d',brainTraceDirection(left,right));
+        line.setAttribute('d',brainTraceDirection(left,right,!!(running||activeTimer||verified)));
         paint.push({line,rank:running?4:activeTimer?3:verified?2:resolved?1:0});
       }
       this.graphEdges.append(...paint.sort((a,b)=>a.rank-b.rank).map(item=>item.line));

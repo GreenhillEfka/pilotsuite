@@ -36,6 +36,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await scene.waitFor();
   assert.equal(await page.evaluate(()=>window.ops.filter(req=>req.anchor==='binary_sensor.arbeitszimmer').length),2);
   assert.equal(await page.evaluate(()=>window.ops.every(req=>req.type.endsWith('/workspace'))),true);
+  await page.locator('ps-zone-action').evaluate(host=>{
+   host.hass={...host.ha,user:{id:'fixture-admin',is_admin:true}};host.openView('brain');
+  });
+  const activity=page.getByRole('region',{name:'Live-Aktivität und Regelspuren'});
+  await activity.getByRole('button',{name:'Live beobachten',exact:true}).waitFor();
+  const positions=await page.locator('ps-zone-action').evaluate(host=>{
+   const root=host.shadowRoot,tools=root.querySelector('.ps-brain-activity-controls');
+   return [tools.getBoundingClientRect().bottom,root.querySelector('.brain-figure').getBoundingClientRect().top];
+  });
+  assert.ok(positions[0]<=positions[1],'live controls precede the map');
+  assert.equal(await page.evaluate(()=>window.ops.every(req=>req.type.endsWith('/workspace'))),true,
+               'overview does not automatically start observation');
   console.log('Brain anchor-only handoff and reconnect restore the same zone with only scoped reads at 320px');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
