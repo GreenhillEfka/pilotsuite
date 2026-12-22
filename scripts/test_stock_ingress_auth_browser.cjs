@@ -1757,6 +1757,16 @@ function start(script,args,find){
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
   assert.equal(await newRun.count(),0,'state changes are not evidence of rule execution');
   await fixture.ask({operation:'native_brain_trigger'},'native_brain_trigger');
+  assert.equal(await newRun.count(),0,'an unrelated trigger does not itself schedule an App trace read');
+  // App live observation is event-driven: a fresh scoped timer marker prompts
+  // a trace read, but the timer is not evidence that the traced rule ran.
+  const wakeObservedTrace=async()=>{
+    await setTestTimer('idle');
+    await status.waitFor({state:'hidden'});
+    const fresh=await setTestTimer('active');
+    await endTime(fresh.finishes_at).waitFor();
+  };
+  await wakeObservedTrace();
   await newRun.waitFor({timeout:15000});
   await verifiedLane.getByText(/Neu bestätigt.*Native Brain Probe → Pilot Native Brain Fixture → Regelschritt 10/).waitFor();
 
@@ -1770,10 +1780,12 @@ function start(script,args,find){
   const routeCaption=appFrame.locator('.brain-route-caption');
   await routeCaption.getByText(/Neu bestätigter Regelschritt:.*Wirkung nicht belegt/).waitFor();
   await ruleBinding('removed');
+  await wakeObservedTrace();
   await routeCaption.getByText(/Letzter bestätigter Lauf: Earlier Input Sensor/).waitFor({timeout:15000});
   assert.equal(await newRun.count(),0,'an older exposed trace is not a new live run');
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
   await ruleBinding('restored');
+  await wakeObservedTrace();
   await routeCaption.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor({timeout:15000});
   assert.equal(await newRun.count(),0,'restoring an already seen trace is not a new live run');
   assert.equal(await stage.locator('.brain-verified-live').count(),0);
