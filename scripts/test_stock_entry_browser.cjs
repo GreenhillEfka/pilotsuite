@@ -418,7 +418,12 @@ async function exercise(directory, phase) {
             await zones.getByRole('link',{name:'Zonenübersicht',exact:true}).waitFor();
             await zoneEditor.locator('summary').press('Enter');
             await zoneEditor.getByRole('link',{name:'Habitus-Zonen öffnen',exact:true}).waitFor();
-            assert.equal(await zoneEditor.getByRole('link',{name:'Labels verwalten',exact:true}).getAttribute('href'),'/config/labels');
+            // This synthetic inventory fixture has not authenticated a Home Assistant admin.
+            // Positive native label navigation is covered by the authenticated App Ingress fixture.
+            const labels=zoneEditor.locator('a').filter({hasText:'Labels verwalten'});
+            assert.equal(await labels.count(),1);
+            assert.equal(await labels.isVisible(),false);
+            assert.equal(await labels.getAttribute('href'),null);
           }
           const side=page.getByRole('complementary',{name:'PilotSuite Navigation'});
           for(const [name,href] of [['Dokumentation','dokumentation'],['Swagger','swagger']]){
