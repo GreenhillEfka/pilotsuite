@@ -590,7 +590,20 @@ function start(script,args,find){
   assert.equal(await brainLink.evaluate(el=>el.getRootNode().activeElement===el),true);
   const current=key=>appFrame.locator(`#ps-main-navigation a[href="#ps-native-${key}"]`).getAttribute('aria-current');
   const appHash=()=>appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash);
-  assert.equal(await current('zones'),'page');
+  const zoneSidebar=appFrame.locator('#ps-main-navigation .ps-sidebar-zones');
+  const currentZoneButtons=zoneSidebar.locator('button[data-zone-anchor][aria-current]');
+  const checkZoneNavigation=async(anchor='binary_sensor.native_presence_0')=>{
+   if(anchor===null){
+    await zoneSidebar.locator('a[href="#ps-native-zones"][aria-current="page"]').waitFor({state:'attached'});
+    assert.equal(await currentZoneButtons.count(),0,'overview is the only selected zone entry');
+    return;
+   }
+   await zoneSidebar.locator('button[data-zone-anchor="'+anchor+'"][aria-current="location"]').waitFor({state:'attached'});
+   assert.equal(await current('zones'),null,'overview must not also be current in a selected zone');
+   assert.equal(await currentZoneButtons.count(),1,'exactly one zone entry is current');
+   assert.equal(await currentZoneButtons.first().getAttribute('data-zone-anchor'),anchor);
+  };
+  await checkZoneNavigation();
   failZoneEditorRead=true;
   await appFrame.getByRole('button',{name:'Automationen und Szenen dieser Zone',exact:true}).click();
   await appFrame.getByText(/^Diese Zone konnte nicht geladen werden/).waitFor();
@@ -849,7 +862,7 @@ function start(script,args,find){
   assert.ok(await appFrame.locator('.zone-rule-card:not([hidden])').count()>4);
   await primary.evaluate(()=>history.back());
   await zoneDevice.waitFor();
-  assert.equal(await current('zones'),'page');
+  await checkZoneNavigation();
   await openEvidence();
   const firstEvidence=zoneEvidence.locator('.ps-run-list li').first();
   await firstEvidence.locator('dt').first().waitFor();
@@ -879,7 +892,7 @@ function start(script,args,find){
   await ruleBinding('restored');
   await primary.evaluate(()=>history.back());
   await zoneDevice.waitFor();
-  assert.equal(await current('zones'),'page');
+  await checkZoneNavigation();
   await openEvidence();
   await jumpToRule();
   await appFrame.locator('.brain-historical-selection').getByText(/Historischer Regelschritt: Native Brain Probe/).waitFor();
@@ -893,7 +906,7 @@ function start(script,args,find){
   assert.equal(await current('brain'),'page');
   await primary.evaluate(()=>history.back());
   await zoneDevice.waitFor();
-  assert.equal(await current('zones'),'page');
+  await checkZoneNavigation();
 
   const zonePresence=appFrame.locator('.ps-zone-context .ps-zone-presence');
   const zoneSummary=appFrame.getByRole('region',{name:'Auf einen Blick',exact:true});
@@ -1843,6 +1856,7 @@ function start(script,args,find){
   await observation('unavailable');
   const currentZoneName=await wholeHeading.textContent();
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();
+  await checkZoneNavigation(null);
   await appFrame.getByRole('button',{name:new RegExp(currentZoneName)}).first().click();
   await badge.filter({hasText:/^Nicht erreichbar$/}).waitFor();
   assert.equal(await turnOn.count(),0,'already-offline device stays visible but cannot be controlled');
@@ -1853,7 +1867,7 @@ function start(script,args,find){
   assert.equal(await turnOn.count(),0);
   assert.deepEqual(await fixture.ask({operation:'native_light_audit'},'native_light_calls'),
     {native_light_calls:1,matching_readback:true});
-  assert.equal(await current('zones'),'page');
+  await checkZoneNavigation();
   assert.equal(await appHash(),'#ps-native-zones');
   assert.equal(new URL(primary.url()).pathname,'/pilot-release-test');
   assert.equal(context.pages().length,1,'authorization window closes after the one-time callback');
@@ -1928,7 +1942,7 @@ function start(script,args,find){
   const returnHeading=appFrame.getByRole('heading',{name:'native presence 0',exact:true});
   await returnHeading.waitFor();
   assert.equal(await returnHeading.evaluate(el=>el.getRootNode().activeElement===el),true);
-  await zoneDevice.waitFor();assert.equal(await current('zones'),'page');
+  await zoneDevice.waitFor();await checkZoneNavigation();
   const vacuum=appFrame.locator('section[data-ps-vacuum-card]').filter({
    has:appFrame.getByRole('heading',{name:'Native Vacuum Fixture',exact:true})});
   await vacuum.getByText('An der Ladestation',{exact:true}).waitFor();
