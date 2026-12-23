@@ -24,7 +24,7 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
    const actor='fixture-admin',ids=['light.fixture_x','light.fixture_y','light.fixture_z'];
    const connection=Object.assign(new EventTarget(),{connected:true});
    const panel=document.querySelector('ps-zone-action');
-   window.receipts=[];window.denySecond=false;window.noCoverage=false;window.capAnchor=null;
+   window.receipts=[];window.denySecond=false;window.noCoverage=false;window.capAnchor=null;window.finiteReady=false;
    panel.hass={connection,user:{id:actor,is_admin:true},config:{time_zone:'Europe/Berlin'},states:{
      'light.fixture_x':{attributes:{friendly_name:'Leuchte X'}},
      'light.fixture_y':{attributes:{friendly_name:'Leuchte Y'}},
@@ -53,7 +53,7 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
      const row=zones.find(x=>x.anchor===req.anchor);
      if(!row)throw Error('wrong anchor');
      return {zone:row.name,readings:[],members:(window.denySecond?[ids[0]]:ids).map(entity=>({entity})),
-       sensors:{items:[]},scenes:[],subrooms:[],rule_parameters:[],manual_light_observation:true,
+       sensors:{items:[]},scenes:[],subrooms:[],rule_parameters:[],manual_light_observation:true,...(window.finiteReady?{habitus_finite_learning:true}:{}),
        ...(window.noCoverage
          ?req.include_habitus_availability===true?{habitus_availability:{schema:'pilotsuite/habitus-availability/1',
            anchor:window.capAnchor||row.anchor,actor,status:'coverage_unavailable'}}:{}
@@ -80,6 +80,33 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
   const heading=page.getByText('Historische Bewegungswege',{exact:true});
   const load=page.getByRole('button',{name:'Letzte sechs Stunden laden'});
   const reads=()=>page.evaluate(()=>window.receipts.filter(([op])=>op==='brain_motion_routes').length);
+  if(process.argv.includes('--contextual-only')){
+   await page.getByRole('button',{name:'In Flur zoomen',exact:true}).press('Enter');
+   await page.getByRole('heading',{name:'Zonenkarte: Flur',exact:true}).waitFor();
+   const context=page.getByRole('button',{name:'Übergabe / Wegkarte prüfen',exact:true});
+   const back=page.getByRole('button',{name:'Zurück zur Zonenkarte: Flur',exact:true});
+   const count=await reads();await context.press('Enter');await load.waitFor();
+   assert.equal(await reads(),count,'context only opens the existing disclosure, no automatic history read');
+   assert.equal(await load.evaluate(el=>el.getRootNode().activeElement===el),true);
+   assert.equal(await back.textContent(),'Zurück zur Zonenkarte: Flur','selected source is visible even before the historical read');
+   const bounds=await back.boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=width&&bounds.height>=44);
+   await load.press('Enter');const chooser=page.getByRole('combobox',{name:'Habituszone',exact:false});await chooser.waitFor();
+   assert.equal(await chooser.inputValue(),'binary_sensor.fixture_b');assert.equal(await reads(),count+1);
+   await page.getByText('Hinaus → Arbeitszimmer: 1 (100 %)',{exact:true}).waitFor();
+   assert.equal(await page.locator('.brain-verified-live').count(),0,'historical route never becomes a live Brain path');
+   if(process.env.PILOTSUITE_VISUAL_SCREENSHOTS)await page.locator('details').filter({has:heading}).screenshot({path:path.join(process.env.PILOTSUITE_VISUAL_SCREENSHOTS,'brain-route-context-'+width+'.png')});
+   await chooser.selectOption('binary_sensor.fixture_a');await back.press('Enter');await load.waitFor({state:'hidden'});
+   assert.equal(await context.evaluate(el=>el.getRootNode().activeElement===el),true);
+   await context.press('Enter');await chooser.waitFor();assert.equal(await chooser.inputValue(),'binary_sensor.fixture_b');
+   assert.equal(await reads(),count+1,'reopening uses already loaded map and resets exact selected zone');
+   // Context change/revocation must not leave the old scoped return active.
+   const stale=await context.elementHandle();
+   await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.hass={...panel.ha,user:{id:'fixture-admin',is_admin:false}};});
+   await load.waitFor({state:'hidden'});await stale.evaluate(el=>el.click());assert.equal(await load.isVisible(),false);assert.equal(await reads(),count+1);
+   assert.equal(page.context().pages().length,1);assert.equal(await page.evaluate(()=>receipts.some(([op])=>['preview','confirm','call_service','automation_yaml'].includes(op))),false);
+   console.log(width+': exact selected-zone Wegkarte context, explicit single read, correct direction, reused loaded map, return focus and revoked stale action inert');
+   await page.close();continue;
+  }
   await heading.press('Enter');
   if(process.argv.includes('--pointer-only')){
     await load.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
@@ -187,6 +214,9 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
   await page.evaluate(()=>{window.capAnchor=null;});
   await go('binary_sensor.fixture_b');
   await page.getByText(/durchgängige Auswertung von Ankünften/).waitFor();
+  await page.evaluate(()=>window.finiteReady=true);await go('binary_sensor.fixture_b');
+  await page.getByText(/bewusst gestartete begrenzte Lernbeobachtung ist in der Habitus-Engine verfügbar/).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Geprüften Vorschlag öffnen'}).isVisible(),false);
   const availabilityReads=await page.evaluate(()=>window.receipts.filter(([op,,flag])=>op==='workspace'&&flag));
   assert(availabilityReads.length>=3&&availabilityReads.every(([,id])=>id==='binary_sensor.fixture_b'));
   assert.equal(await page.getByRole('button',{name:'Geprüften Vorschlag öffnen'}).isVisible(),false);

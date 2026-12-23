@@ -37,9 +37,12 @@ class AttestedLightStep:
     path: str
     started: datetime
     ended: datetime
+    rule_revision: str | None = None
+    scope_proof: str | None = None
 
 
-def project_completed_light_steps(raw, binding, run, *, can_read, project_trace, resolved_targets):
+def project_completed_light_steps(raw, binding, run, *, can_read, project_trace, resolved_targets,
+                                  rule_revision=None, scope_proof=None):
     """Translate recorded, explicitly rendered singleton light steps only.
 
     A rendered step is not a device state. The matcher still requires a
@@ -78,7 +81,7 @@ def project_completed_light_steps(raw, binding, run, *, can_read, project_trace,
         targets = resolved_targets(entries, can_read)
         if expected and len(targets) == 1:
             result.append(AttestedLightStep(binding.anchor, targets[0], causal_id, expected,
-                                            binding.rule, run, path, start, end))
+                                            binding.rule, run, path, start, end, rule_revision, scope_proof))
         if len(result) > 24:
             return ()
     return tuple(result)

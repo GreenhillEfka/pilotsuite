@@ -27,9 +27,13 @@ class ManagedSceneNativeAdapter:
     """Require live enrollment in production; permit explicitly isolated fixtures."""
 
     def __init__(self,hass,source,store,*,registry,workspace_listing,current,
-                 policy_read,policy_control,teststand=False,enabled_check=None,clock=monotonic):
+                 policy_read,policy_control,teststand=False,enabled_check=None,clock=monotonic,
+                 test_registration_current=None):
         if teststand is not True and not callable(enabled_check):
             raise ValueError("native_loaded_entry_check_required")
+        if test_registration_current is not None and (teststand is not True or not callable(test_registration_current)):
+            raise ValueError("test_registration_check_requires_teststand")
+        self._registration_current=test_registration_current or self._native_registration_current
         self._enabled=enabled_check if callable(enabled_check) else lambda:True
         self.hass=hass
         self.source=source
@@ -62,7 +66,12 @@ class ManagedSceneNativeAdapter:
 
     def current_scope(self,user,anchor):
         """Check the existing native scope for an already freshly resolved HA user."""
-        if (self._enabled() is not True or not self.source._active()
+        if not self.source._active():return None
+        return self._scope_snapshot(user,anchor)
+
+    def _scope_snapshot(self,user,anchor):
+        """Pure existing scope projection; callers enforce their own lifecycle gate."""
+        if (self._enabled() is not True
             or not user or not user.is_admin or getattr(user,"is_active",True) is False
             or getattr(user,"system_generated",False)
             or not isinstance(anchor,str) or not anchor.startswith("binary_sensor.")):
@@ -177,6 +186,21 @@ class ManagedSceneNativeAdapter:
             raise SaveRefused("managed_scene_entry_unloaded")
         return await self.hass.async_add_executor_job(write)
 
+    def _native_registration_current(self,record,entity,entry):
+        # A registry row and available HA state can outlive an old loaded
+        # revision while CAS recovery quarantines it. Require the exact live
+        # runtime and native platform entity, not just registration metadata.
+        from homeassistant.components.scene.const import DATA_COMPONENT
+        from .managed_scene_entry import RUNTIME_KEY
+        runtime=self.hass.data.get(RUNTIME_KEY)
+        component=self.hass.data.get(DATA_COMPONENT)
+        if runtime is not None and (entry.hidden_by or entry.config_entry_id!=runtime.entry_id):
+            return None  # Known foreign/hidden registration, not a pending own entity.
+        live=runtime.entities.get(record.uid) if runtime is not None else None
+        return bool(runtime and component and live is not None and
+            runtime.revision_available(record) and live.entity_id==entity and
+            component.get_entity(entity) is live)
+
     async def read_status(self,connection,*,anchor,receipt):
         if not isinstance(receipt,str) or not _TOKEN.fullmatch(receipt):
             return {"status":"unavailable"}
@@ -198,6 +222,10 @@ class ManagedSceneNativeAdapter:
         record=next((x for x in records if x.uid==uid and x.zone==anchor),None)
         if record is None:
             return {"status":"storage_unconfirmed","anchor":anchor,"receipt":receipt,"sceneUid":uid}
+        # This receipt was created only for a new revision-1 scene. It must
+        # never attest an edited revision of the same stable native UID.
+        if record.revision!=1:
+            return {"status":"unavailable"}
         if not set(record.targets)<= {x.registry_id for x in latest[2].bindings.values()}:
             return {"status":"unavailable"}
         current_user=latest[0]
@@ -207,5 +235,9 @@ class ManagedSceneNativeAdapter:
         if (entry and not entry.disabled and entry.unique_id==uid and entry.platform==_DOMAIN and live
             and live.state!="unavailable" and not live.attributes.get("restored")
             and current_user.permissions.check_entity(entity,self._read)):
-            return {"status":"available","anchor":anchor,"receipt":receipt,"sceneUid":uid,"entity":entity}
+            registration=self._registration_current(record,entity,entry)
+            if registration is None:
+                return {"status":"unavailable"}
+            if registration is True:
+                return {"status":"available","anchor":anchor,"receipt":receipt,"sceneUid":uid,"entity":entity}
         return {"status":"stored_registration_pending","anchor":anchor,"receipt":receipt,"sceneUid":uid}

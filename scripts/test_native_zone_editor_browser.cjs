@@ -35,7 +35,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
        assertScope(req);
        const row={anchor:req.anchor,entity:req.entity,label:'other_zone',present:window.savedLabels.includes('other_zone'),revision:'fixture'};
        if(req.action==='inspect')return row;
-       if(req.action==='preview'&&req.present===true&&req.revision===row.revision)return {...row,desired:true,preview:'once'};
+       if(req.action==='preview'&&req.present===true&&req.revision===row.revision){
+        const result={...row,desired:true,preview:'once'};
+        return window.holdPreview?new Promise(resolve=>window.releasePreview=()=>resolve(result)):result;
+       }
        if(req.action==='save'&&req.present===true&&req.revision===row.revision&&req.preview==='once'){
         window.savedLabels=[...window.savedLabels,'other_zone'];return {...row,present:true,revision:'next'};
        }
@@ -55,7 +58,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await panel.getByRole('button',{name:/^Erste Zone(?:\s|$)/}).click();
    await panel.getByRole('heading',{name:'Erste Zone',exact:true}).waitFor();
    const nav=panel.getByRole('navigation',{name:'PilotSuite',exact:true});
-   const items=await nav.locator(':scope > *').evaluateAll(nodes=>nodes.map(el=>(el.querySelector('summary')??el).textContent));
+   const items=await nav.locator(':scope > *').evaluateAll(nodes=>nodes.map(el=>(el.matches('[data-ps-native-zone-nav]')?el.querySelector('button'):(el.querySelector('summary')??el)).textContent));
    assert.deepEqual(items.slice(0,3),['Habitus-Zonen','3D-Brain','Zonen-Editor']);
    assert.equal(items.filter(name=>name==='Zonen-Editor').length,1);
    const branch=nav.locator('[data-ps-nav-branch="editor"]'),editor=branch.getByRole('button',{name:'Geräte verwalten',exact:true});
@@ -130,14 +133,36 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await search.fill('Neue Küchenlampe');
     await members.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).click();
     assert.equal(await page.evaluate(()=>window.calls.some(req=>req.type.endsWith('/zone_label_membership'))),false);
-    await members.getByRole('button',{name:'Native Tag-Zuordnung prüfen'}).click();
-    await members.getByRole('button',{name:'Hinzufügen vorbereiten'}).click();
+    const inspect=members.getByRole('button',{name:'Native Tag-Zuordnung prüfen'});
+    await inspect.press('Enter');
+    const preview=members.getByRole('button',{name:'Hinzufügen vorbereiten'});
+    await preview.waitFor();
+    assert.equal(await inspect.evaluate(el=>el.getRootNode().activeElement===el),true,
+     'keyboard focus must not leave the entity inspect button while it loads');
+    await page.keyboard.press('Tab');
+    assert.equal(await preview.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await page.evaluate(()=>window.holdPreview=true);
+    const beforePreview=await callCount();
+    await preview.press('Enter');
+    await page.waitForFunction(()=>typeof window.releasePreview==='function');
+    assert.equal(await preview.getAttribute('aria-disabled'),'true');
+    assert.equal(await preview.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await page.keyboard.press('Enter');
+    assert.equal(await callCount(),beforePreview+1,'repeated Enter does not make a second preview request');
+    await page.evaluate(()=>{window.holdPreview=false;window.releasePreview();});
     await members.getByText('Vorschau: light.new · direkten Tag other_zone hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();
+    const previewStatus=members.getByText(/^Vorschau: light[.]new/);
+    assert.equal(await previewStatus.evaluate(el=>el.getRootNode().activeElement===el),true,
+     'the removed keyboard preview button must hand focus to its result before Save');
     assert.deepEqual(await page.evaluate(()=>window.savedLabels),['energy']);
     const beforeSave=await callCount();
-    await members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).click();
+    const save=members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'});
+    await page.keyboard.press('Tab');
+    assert.equal(await save.evaluate(el=>el.getRootNode().activeElement===el),true);
+    await save.press('Enter');
     await panel.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true}).waitFor();
     assert.equal(await callCount(),beforeSave+2,'save plus exactly one fresh selected-zone read');
+    assert.equal(await members.getByRole('heading',{name:'Entitäten und Zonen-Tags'}).evaluate(el=>el.getRootNode().activeElement===el),true);
     assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.other',include_zone_membership_review:true});
     await members.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('existing');
     await members.getByRole('searchbox',{name:'Name oder Entitäts-ID'}).fill('Neue Küchenlampe');
@@ -146,11 +171,23 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.deepEqual(await page.evaluate(()=>window.otherLabels),['other_zone']);
     assert.deepEqual(await page.evaluate(()=>window.calls.filter(req=>req.type.endsWith('/zone_label_membership')).map(req=>[req.action,req.anchor,req.entity])),
      [['inspect','binary_sensor.other','light.new'],['preview','binary_sensor.other','light.new'],['save','binary_sensor.other','light.new']]);
+    await members.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).press('Enter');
+    await members.getByRole('button',{name:'Native Tag-Zuordnung prüfen'}).press('Enter');
+    await members.getByRole('button',{name:'Entfernen vorbereiten'}).press('Enter');
+    const denied=members.getByText('Vorschau nicht bestätigt. Bitte Zuordnung erneut prüfen.',{exact:true});
+    await denied.waitFor();
+    assert.equal(await denied.evaluate(el=>el.getRootNode().activeElement===el),true);
+    assert.equal(await members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).count(),0);
+    assert.equal(await page.evaluate(()=>window.calls.filter(req=>req.action==='save').length),1);
    }
    const diagnosis=nav.getByRole('button',{name:'Diagnose',exact:true});assert.equal(await diagnosis.count(),admin?1:0);
    if(admin){
     const beforeDiag=await callCount();await diagnosis.click();
     const status=panel.getByRole('heading',{name:'Version und Sicherungen',exact:true});await status.waitFor();
+    assert.equal(await panel.getByRole('heading',{name:'Diagnose',level:1,exact:true}).count(),1);
+    for(const name of ['Wetterreferenz','Styx · AI Task','Habitus-Engine','Einstellungen'])assert.equal(await panel.getByRole('heading',{name,exact:true}).count(),0,'Diagnose does not repeat independent Settings section '+name);
+    assert.equal(await panel.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).count(),0);
+
     assert(await status.evaluate(el=>el===el.getRootNode().activeElement));assert.equal(await diagnosis.getAttribute('aria-pressed'),'true');
     await panel.getByText('Status gelesen.',{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeDiag),[{type:'pilotsuite_single_action/workspace'},{type:'pilotsuite_single_action/workspace_diagnostics'}]);
@@ -162,6 +199,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await page.evaluate(()=>history.length),diagLength);
     await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
     assert.equal(await members.count(),0); // Restored navigation, never a draft/action.
+
+    const beforeSettings=await callCount();await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
+    await panel.getByRole('heading',{name:'Einstellungen',level:1,exact:true}).waitFor();
+    await panel.getByRole('heading',{name:'Version und Sicherungen',exact:true}).waitFor();
+    for(const name of ['Wetterreferenz','Styx · AI Task','Habitus-Engine'])await panel.getByRole('heading',{name,exact:true}).waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).count(),1);
+    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeSettings),[{type:'pilotsuite_single_action/workspace'}]);
+    assert.equal(await diagnosis.getAttribute('aria-pressed'),'false');
+    await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
     await panel.evaluate(el=>el.showNativeSettings('binary_sensor.other'));
     await panel.getByText('Zone: Andere Zone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
     const staleCount=await callCount();await disconnect();await page.evaluate(()=>{window.deniedZone='binary_sensor.other'});await ready();

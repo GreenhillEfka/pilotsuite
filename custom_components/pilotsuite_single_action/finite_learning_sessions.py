@@ -38,6 +38,47 @@ def valid_profile(value):
     except (ValueError,TypeError):return False
 
 
+def cohort_observation_accounting(profile, scope, *, stored_key):
+    """Private, count-only proof accounting for one exact enrolled light cohort.
+
+    Input is the existing validated scoped store row, never a UI/client
+    claim. This projection gives no continuous time/arrival coverage, device
+    health, rule effectiveness, cross-zone total, score or recommendation.
+    A count of independently accepted episodes is not all real arrivals.
+    """
+    if (type(scope) is not Scope or type(scope.lights) is not tuple
+            or not scope.lights or any(type(light) is not str for light in scope.lights)
+            or len(set(scope.lights))!=len(scope.lights)
+            or type(stored_key) is not str or stored_key!=profile_key(scope)):
+        return None
+    try:
+        valid=valid_profile(profile)
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+    if not valid or profile.get("enrolled") is not True or set(profile.get("lights",()))!=set(scope.lights):
+        return None
+    candidates=scope.review_lights
+    resolved=(type(candidates) is tuple and all(type(light) is str for light in candidates)
+              and len(set(candidates))==len(candidates) and set(candidates)<=set(scope.lights))
+    stats=profile["review"];latest=stats["latest_day"]
+    allocated=sum(row["episodes"] for row in stats["days"].values())
+    prior_days=sum(day<latest for day in stats["days"]) if latest is not None else None
+    return {
+        "basis":"accepted_scoped_finite_observations_only",
+        "enrolled_lights":len(scope.lights),
+        "review_eligible_lights":len(candidates) if resolved else None,
+        "completed_windows":profile["windows"],
+        "accepted_arrival_episodes":profile["episodes"],
+        "utc_day_allocated_episodes":allocated,
+        "utc_day_unallocated_episodes":profile["episodes"]-allocated,
+        "distinct_prior_utc_days":prior_days,
+        "latest_utc_day_episodes":stats["days"][latest]["episodes"] if latest is not None else None,
+        "latest_day_observation_present":not stats["blocked"] and latest is not None,
+        "continuous_coverage":"unavailable",
+        "performance_quality":"unavailable",
+    }
+
+
 def add_window(profile,scope,episodes,started,ended):
     """No overlap, dedup by durable end, no raw state or event storage."""
     if type(scope) is route.RouteScope:return route.add(profile,scope,episodes,started,ended)
@@ -69,9 +110,10 @@ class Active:
 
 
 class FiniteLearningSessions:
-    def __init__(self,*,store,resolve,allowed,start_observer,schedule,now=lambda:datetime.now(timezone.utc),seconds=900):
+    def __init__(self,*,store,resolve,allowed,start_observer,schedule,now=lambda:datetime.now(timezone.utc),seconds=900,review_projection=qualified_review):
         self.store,self.resolve,self.allowed,self.start_observer,self.schedule=store,resolve,allowed,start_observer,schedule
         self.now,self.seconds=now,seconds
+        self.review_projection=review_projection
         self.lock=asyncio.Lock();self.active=None;self.profiles=None
         self.subscription_key=("pilotsuite","finite-learning",id(self))
         self.failure=None
@@ -108,7 +150,7 @@ class FiniteLearningSessions:
             if active.stop_timer is not None:active.stop_timer()
         finally:active.cancel()
 
-    def _status(self,scope,connection):
+    def _status(self,scope,connection,*,include_observation_accounting=False):
         key=profile_key(scope);profile=self.profiles.get(key)
         result={"status":"available" if profile is None or not profile["enrolled"] else "enrolled","revision":scope.revision,
                 "duration_seconds":self.seconds}
@@ -122,7 +164,13 @@ class FiniteLearningSessions:
             result["summary"]={"windows":profile["windows"],"episodes":profile["episodes"],
                                "per_light":[{"entity":light,"attested_manual_arrivals":profile["lights"][light]}
                                             for light in scope.lights],"last_end":profile["last_end"],
-                               "review":qualified_review(profile,scope)}
+                               "review":self.review_projection(profile,scope)}
+            if include_observation_accounting:
+                # The existing command has already revalidated its actor/session,
+                # exact roster and stored key; this is a synchronous projection
+                # of the same loaded row, not another Store/Recorder operation.
+                accounting=cohort_observation_accounting(profile,scope,stored_key=key)
+                if accounting is not None:result["summary"]["observation_accounting"]=accounting
         active=self.active
         if active is not None and active.connection is connection and active.scope==scope:
             result["status"]="observing";result["ends_at"]=active.ended.isoformat()
@@ -160,7 +208,7 @@ class FiniteLearningSessions:
                 if type(scope) is route.RouteScope:
                     if existing.get("kind")!="route" or existing["pair"]!=list(scope.target):return None
                 elif existing.get("kind")=="route" or set(existing["lights"])!=set(scope.lights):return None
-            if operation=="status":return self._status(scope,connection)
+            if operation=="status":return self._status(scope,connection,include_observation_accounting=True)
             if revision!=scope.revision:return None
             if operation=="stop":
                 if self.active is not None and self.active.connection is connection and self.active.scope==scope:

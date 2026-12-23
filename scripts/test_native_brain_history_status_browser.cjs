@@ -26,7 +26,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       const current=readings.querySelector('[data-ps-sensor-reading]');
       current?.syncReading(host.ha.states);
     }};
-    host.ha={states:{},callWS:()=>new Promise(resolve=>window.test.pending.push(resolve))};
+    host.ha={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states:{},callWS:()=>new Promise(resolve=>window.test.pending.push(resolve))};
     host.call=async()=>({history_sources:[row]});
     host.offline=false;
     window.test.live('19');

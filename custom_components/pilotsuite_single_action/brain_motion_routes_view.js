@@ -1,5 +1,5 @@
 /** Read-only view for pilotsuite-motion-routes/1; no device/HA services. */
-export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onOpenZone=null,onObservePair=null}={}) {
+export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onOpenZone=null,onObservePair=null,isReviewCurrent=null}={}) {
   const doc=host.ownerDocument;
   const number=new Intl.NumberFormat('de-DE');
   const percent=new Intl.NumberFormat('de-DE',{style:'percent',maximumFractionDigits:0});
@@ -8,14 +8,24 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
     if(text!==undefined) node.textContent=text;
     return node;
   }
+  // Native select intrinsic width follows its longest option. A real HA
+  // zone/room name must not make the entire Brain wider than its viewport.
+  function field(text) {
+    const label=el('label',text),select=el('select');
+    label.style.display='block';
+    Object.assign(select.style,{display:'block',maxInlineSize:'100%',minBlockSize:'44px',font:'inherit'});
+    label.append(select);
+    return {label,select};
+  }
   const section=el('section');
   section.dataset.psMotionRoutes='';
   const heading=el('h3','Bewegungswege');
   const explanation=el('p','Pfeile zeigen zeitlich zusammenhängende Sensorfolgen, keine Personenwege. Eine häufige Folge bestätigt keine räumliche Verbindung.');
-  const frequency=el('p','Balken und Prozentwerte zeigen den Anteil an allen beobachteten Abfolgen je Richtung für die gewählte Zone im Berichtszeitraum. Sie zeigen keine Live-Aktivität.');
-  const chooser=el('select');
-  const label=el('label','Habituszone ');
-  label.append(chooser);
+  const coverage=el('p');coverage.dataset.psMotionCoverage='';coverage.setAttribute('aria-live','polite');
+  const frequencyReady='Balken und Prozentwerte zeigen den Anteil an allen beobachteten Abfolgen je Richtung für die gewählte Zone im Berichtszeitraum. Sie zeigen keine Live-Aktivität.';
+  const frequencyUnknown='Ohne bestätigte Aufzeichnungen für beide Endpunkte gibt es keine vergleichbaren Richtungsanteile. Angezeigte Folgen sind historische Beobachtungen, keine Live-Aktivität.';
+  const frequency=el('p',frequencyReady);
+  const {label,select:chooser}=field('Habituszone');
   const status=el('p');
   status.setAttribute('role','status');
   const output=el('div');
@@ -24,9 +34,12 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   openZone.onclick=()=>{
     if(section.isConnected&&zoneNames.has(current)&&typeof onOpenZone==='function')onOpenZone(current);
   };
-  section.append(heading,explanation,frequency,label,openZone,status,output);
+  section.append(heading,explanation,coverage,frequency,label,openZone,status,output);
   host.append(section);
-  let current=zone, currentRoom='',disposePair=null;
+  let current=zone, currentRoom='',disposePair=null,reviewBox=null,reviewButtons=[];
+  const reviewCurrent=()=>section.isConnected&&typeof isReviewCurrent==='function'&&isReviewCurrent()===true;
+  const closeReview=()=>{reviewBox?.remove();reviewBox=null;};
+  const invalidateReview=()=>{if(!reviewCurrent()){closeReview();for(const button of reviewButtons)button.hidden=true;}};
   let zoneNames=new Map();
   const validCount=n=>Number.isSafeInteger(n)&&n>=0&&n<=25000;
   // These are directional historical shares, not an inferred floor plan or live trace.
@@ -51,45 +64,82 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   }
 
   function draw() {
-    disposePair?.();disposePair=null;output.replaceChildren();
+    disposePair?.();disposePair=null;closeReview();reviewButtons=[];output.replaceChildren();
     openZone.hidden=typeof onOpenZone!=='function'||!zoneNames.has(current);
     if(!openZone.hidden)
       openZone.setAttribute('aria-label','Automationen der Zone '+zoneNames.get(current)+' öffnen');
+    const validReport=report?.schema==='pilotsuite-motion-routes/1'&&Array.isArray(report.zones);
+    const assigned=report?.assigned_inputs,recorded=report?.recorded_inputs;
+    const countsKnown=validReport&&Number.isSafeInteger(assigned)&&assigned>=0&&assigned<=48&&
+      Number.isSafeInteger(recorded)&&recorded>=0&&recorded<=assigned;
+    const noRecordings=countsKnown&&recorded===0;
+    const zoneEvidence=new Map();
+    if(countsKnown&&Array.isArray(report.zone_coverage)&&report.zone_coverage.length<=48){
+      let sumAssigned=0,sumRecorded=0,valid=true;
+      for(const row of report.zone_coverage){
+        if(!row||!zoneNames.has(row.anchor)||zoneEvidence.has(row.anchor)||!Number.isSafeInteger(row.assigned)||
+           row.assigned<1||row.assigned>48||!Number.isSafeInteger(row.recorded)||row.recorded<0||row.recorded>row.assigned||
+           !Number.isSafeInteger(row.usable)||row.usable<0||row.usable>row.recorded){valid=false;break;}
+        zoneEvidence.set(row.anchor,row.usable);
+        sumAssigned+=row.assigned;sumRecorded+=row.recorded;
+      }
+      if(!valid||sumAssigned!==assigned||sumRecorded!==recorded)zoneEvidence.clear();
+    }
+    const usable=anchor=>(zoneEvidence.get(anchor)??0)>0;
+    const coverageText=!countsKnown?'Aufzeichnungsabdeckung unbekannt. Keine Aussage über unbeobachtete Wege.':
+      assigned===0?'Keine bestätigten zugeordneten Sensoren im Bericht. Keine Aussage über Bewegungen.':
+      'Aufzeichnungen für '+number.format(recorded)+' von '+number.format(assigned)+' zugeordneten Sensoren im gesamten Bericht. '+
+        (recorded===0?'Keine Aufzeichnungsreihe vorhanden. Keine Aussage über Bewegungen.':
+          (recorded<assigned?number.format(assigned-recorded)+' ohne Aufzeichnungsreihe. ':'')+
+          'Vorhandene Reihen belegen keine lückenlose Abdeckung. Keine Aussage über unbeobachtete Wege.');
+    if(coverage.textContent!==coverageText)coverage.textContent=coverageText;
+    frequency.textContent=frequencyReady;
     if(!current){
       status.textContent='Keine freigegebene Habituszone verfügbar.';
       return;
     }
-    if(report?.schema!=='pilotsuite-motion-routes/1'||!Array.isArray(report.zones)){
+    if(!validReport){
       status.textContent='Keine auswertbare Bewegungshistorie verfügbar.';
       return;
     }
+    const missingStatus='Keine Aufzeichnungsreihe im Bericht; Bewegungen sind nicht beurteilbar.';
     const seen=new Map(), edges=[];
     for(const edge of report.zones){
       if(!edge||edge.a===edge.b||!zoneNames.has(edge.a)||!zoneNames.has(edge.b)||
-         !validCount(edge.a_to_b)||!validCount(edge.b_to_a))continue;
+         !validCount(edge.a_to_b)||!validCount(edge.b_to_a)||noRecordings&&(edge.a_to_b!==0||edge.b_to_a!==0))continue;
       if(edge.a!==current&&edge.b!==current)continue;
       const forward=edge.a===current;
       const other=forward?edge.b:edge.a;
       if(seen.has(other)){seen.set(other,null);continue;}
       seen.set(other,{
-        other,confirmed:edge.confirmed===true,
+        other,confirmed:edge.confirmed===true,zeroKnown:usable(current)&&usable(other),
         out:forward?edge.a_to_b:edge.b_to_a,in:forward?edge.b_to_a:edge.a_to_b,
       });
     }
     edges.push(...[...seen.values()].filter(Boolean));
-    if([...seen.values()].includes(null))output.append(el('p','Mehrdeutige Verbindungen sind aus dieser Ansicht ausgeschlossen.'));
+    const ambiguous=[...seen.values()].includes(null);
+    if(ambiguous)output.append(el('p','Mehrdeutige Verbindungen sind aus dieser Ansicht ausgeschlossen.'));
+    const unresolved=edges.some(edge=>!edge.zeroKnown&&(!edge.out||!edge.in));
+    const compare=!unresolved&&!ambiguous;
+    if(!compare)frequency.textContent=frequencyUnknown;
     const outgoing=edges.reduce((n,edge)=>n+edge.out,0);
     const incoming=edges.reduce((n,edge)=>n+edge.in,0);
-    status.textContent=!edges.length?'Keine Bewegung zwischen dieser und anderen Zonen erfasst.':
+    status.textContent=noRecordings?missingStatus:unresolved?
+      'Aufzeichnung für mindestens eine Richtung nicht bestätigt. Nur vorhandene Beobachtungen sind angegeben.':
+      !edges.length?'Keine zonenübergreifende Sensorfolge in diesem Bericht belegt.':
       outgoing+incoming===0?
-      'Verbindung vorhanden, aber keine Bewegung beobachtet. Keine Aussage über eine Sackgasse.':
+      '0 beobachtet aus vorhandenen Reihen. Keine Aussage über eine Sackgasse.':
       outgoing===0?'Nur Zufluss beobachtet. Kein beobachteter Abfluss ist kein Beweis für eine Sackgasse.':
       number.format(outgoing)+' Abfolgen hinaus, '+number.format(incoming)+' hinein.';
     const list=el('ul');
-    if(edges.length)output.append(el('p','Historische Wegkarte: gewählte Zone links, Zielzone rechts. Oben hinaus, unten hinein. Strichstärke entspricht dem jeweiligen Richtungsanteil; Grau bedeutet keine Beobachtung, gestrichelt keine bestätigte Verbindung oder keine Beobachtung.'));
-    const flow=(name,count,total)=>{
+    if(edges.length)output.append(el('p','Historische Wegkarte: gewählte Zone links, Zielzone rechts. Oben hinaus, unten hinein. '+
+      (compare?'Strichstärke entspricht dem jeweiligen Richtungsanteil. ':'Strichstärke bleibt gleich, solange nicht alle Richtungen vergleichbar sind. ')+
+      'Grau zeigt keine belegte Folge. Gestrichelte Linien zeigen eine unbestätigte Verbindung, eine fehlende Aufzeichnung oder keine beobachtete Folge.'));
+    const flow=(name,count,total,zeroKnown=false)=>{
       const row=el('div');
-      row.append(el('span',name+': '+number.format(count)+(total?' ('+percent.format(count/total)+')':'')));
+      const text=count?number.format(count)+(total?' ('+percent.format(count/total)+')':''):
+        zeroKnown?'0 beobachtet aus vorhandenen Reihen':'Aufzeichnung nicht bestätigt';
+      row.append(el('span',name+': '+text));
       if(total){
         const bar=el('meter');
         bar.min=0;bar.max=total;bar.value=count;
@@ -106,12 +156,42 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       jump.type='button';
       jump.setAttribute('aria-label','Bewegungswege für '+name+' anzeigen');
       jump.onclick=()=>{
-        current=edge.other;currentRoom='';chooser.value=current;draw();
+        selectZone(edge.other);
         chooser.focus({preventScroll:true});
       };
       item.append(jump,' · ',el('span',edge.confirmed?'Räumlich bestätigt':'Beobachtete Folge · räumlich nicht bestätigt'),
-        el('div',zoneNames.get(current)+' ↔ '+name),directionalGraphic(edge.out,edge.in,outgoing,incoming,edge.confirmed),
-        flow('Hinaus → '+name,edge.out,outgoing),flow('Hinein ← '+name,edge.in,incoming));
+        el('div',zoneNames.get(current)+' ↔ '+name),directionalGraphic(edge.out,edge.in,compare?outgoing:0,compare?incoming:0,edge.confirmed),
+        flow('Hinaus → '+name,edge.out,compare?outgoing:0,edge.zeroKnown),flow('Hinein ← '+name,edge.in,compare?incoming:0,edge.zeroKnown));
+      if(edge.out>0&&reviewCurrent()&&typeof onOpenZone==='function'){
+        const source=current,destination=edge.other;
+        const check=el('button','Übergabe prüfen');check.type='button';
+        check.setAttribute('aria-label','Übergabe '+zoneNames.get(source)+' nach '+name+' prüfen');
+        check.onclick=()=>{
+          if(!reviewCurrent()||!check.isConnected||source!==current||!zoneNames.has(destination)){invalidateReview();return;}
+          closeReview();
+          const box=el('section');reviewBox=box;box.dataset.psHandoverReview='';
+          const title=el('h4','Manueller Prüfplan · '+zoneNames.get(source)+' → '+zoneNames.get(destination));
+          title.tabIndex=-1;
+          box.append(title,el('p',number.format(edge.out)+' historische Sensorfolgen in dieser Richtung im geladenen Zeitraum. '+
+            (edge.confirmed?'Räumlich bestätigt. ':'Räumliche Verbindung nicht bestätigt. ')+
+            'Kein Nachweis von Abgang, Ankunft oder Personenweg. Keine qualifizierte automatische Übergabe.'),
+            el('p','Keine Automation wird angelegt, gespeichert oder ausgelöst. Bestehende Regeln, Szenen und Nachlauf-Helfer zuerst im Originaleditor prüfen. Eine gleichwertige Regel nicht duplizieren.'));
+          const guards=el('ul');for(const text of [
+            'Auslöser: Zieleintritt und Quellabgang unabhängig prüfen.',
+            'Bedingungen: Quelle bei weiterer oder unbekannter Belegung erhalten; Nachlauf und manuelle Sperren beachten.',
+            'Aktionen: nur passende Originalszene und eindeutig zugeordnete Ziele prüfen. Geteilte Medien nicht übernehmen, gruppieren oder umschalten.',
+            'Grenzen: unbekannte Voraussetzungen, Konflikte und Mehrfachauslösung prüfen; Vorschau vor getrenntem Speichern und Aktivieren.'
+          ])guards.append(el('li',text));box.append(guards);
+          for(const [role,key] of [['Quellzone',source],['Zielzone',destination]]){
+            const open=el('button',role+' · Automationen und Szenen prüfen');open.type='button';
+            open.onclick=()=>{if(reviewCurrent()&&box.isConnected&&reviewBox===box&&current===source&&zoneNames.has(key))onOpenZone(key,key===destination?{from:source,to:destination}:null);else invalidateReview();};
+            box.append(open);
+          }
+          const close=el('button','Prüfplan schließen');close.type='button';close.onclick=()=>{if(reviewBox===box){closeReview();if(check.isConnected)check.focus({preventScroll:true});}};
+          box.append(close);item.append(box);title.focus({preventScroll:true});
+        };
+        reviewButtons.push(check);item.append(check);
+      }
       list.append(item);
     }
     if(edges.length)output.append(list);
@@ -155,12 +235,12 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       }
     }
     if(report.finite_route_learning===true&&typeof onObservePair==='function'&&zoneNames.size>1){
-      const label=el('label','Zweite Habituszone für den Lernabgleich ');
-      const peer=el('select');const blank=el('option','Zone wählen');blank.value='';peer.append(blank);
+      const {label,select:peer}=field('Zweite Habituszone für den Lernabgleich');
+      const blank=el('option','Zone wählen');blank.value='';peer.append(blank);
       for(const [key,name] of zoneNames)if(key!==current){
         const option=el('option',name);option.value=key;peer.append(option);
       }
-      label.append(peer);proposal.append(label);
+      proposal.append(label);
       const slot=el('div');proposal.append(slot);
       peer.onchange=()=>{
         const selectedPeer=peer.value;disposePair?.();disposePair=null;slot.replaceChildren();peer.value=selectedPeer;
@@ -177,7 +257,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
     const rows=el('ul'), placeEdges=[], roomNames=new Set();
     for(const edge of Array.isArray(report.places)?report.places:[]){
       if(!edge||!zoneNames.has(edge.a?.zone)||!zoneNames.has(edge.b?.zone)||
-         (edge.a.zone!==current&&edge.b.zone!==current)||!validCount(edge.a_to_b)||!validCount(edge.b_to_a))continue;
+         (edge.a.zone!==current&&edge.b.zone!==current)||!validCount(edge.a_to_b)||!validCount(edge.b_to_a)||noRecordings&&(edge.a_to_b!==0||edge.b_to_a!==0))continue;
       placeEdges.push(edge);
       for(const p of [edge.a,edge.b])
         if(p.zone===current&&typeof p.room==='string'&&p.room)roomNames.add(p.room);
@@ -202,20 +282,20 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
     }
     if(placeEdges.length){
       if(roomNames.size){
-        const roomLabel=el('label','Teilraum '),roomSelect=el('select');
+        const {label:roomLabel,select:roomSelect}=field('Teilraum');
         for(const name of ['',...[...roomNames].sort((a,b)=>a.localeCompare(b,'de'))]){
           const option=el('option',name||'Alle Teilräume');
           option.value=name;roomSelect.append(option);
         }
         roomSelect.value=currentRoom;
         roomSelect.onchange=()=>{currentRoom=roomSelect.value;drawSubrooms();};
-        roomLabel.append(roomSelect);details.append(roomLabel);
+        details.append(roomLabel);
       }
       drawSubrooms();
       details.open=!edges.length||!!currentRoom;
       details.append(roomStatus,rows);output.append(details);
-      if(!edges.length)status.textContent='Keine zonenübergreifende Verbindung in diesem Bericht. Wege innerhalb der Zone stehen unten.';
-    }else if(!edges.length){
+      if(!edges.length&&!noRecordings)status.textContent='Keine zonenübergreifende Verbindung in diesem Bericht. Wege innerhalb der Zone stehen unten.';
+    }else if(!edges.length&&!noRecordings){
       status.textContent='Keine bestätigte Verbindung und keine beobachtete Sensorfolge für diese Zone.';
     }
   }
@@ -234,7 +314,45 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
     chooser.disabled=!current;
     draw();
   }
-  chooser.onchange=()=>{current=chooser.value;currentRoom='';draw();};
+  function selectZone(anchor){
+    if(!zoneNames.has(anchor))return false;
+    if(current!==anchor||currentRoom){current=anchor;currentRoom='';chooser.value=current;draw();}
+    return true;
+  }
+  chooser.onchange=()=>selectZone(chooser.value);
   update(report);
-  return {update,stopObservation:()=>{disposePair?.();disposePair=null;},destroy:()=>{disposePair?.();section.remove();}};
+  return {update,selectZone,invalidateReview,stopObservation:()=>{disposePair?.();disposePair=null;closeReview();invalidateReview();},destroy:()=>{disposePair?.();closeReview();section.remove();}};
+}
+
+/** Manual, non-runnable proposal; no claimed complete duplicate/causal proof. */
+export function manualHandoverSceneDraft({from,to,scene,comparison,rules}){
+  const binary=/^binary_sensor\.[a-z0-9_]{1,128}$/;
+  const light=/^light\.[a-z0-9_]{1,128}$/;
+  const ruleId=/^automation\.[a-z0-9_]{1,128}$/;
+  if(typeof from!=='string'||typeof to!=='string'||!binary.test(from)||!binary.test(to)||from===to||
+     typeof scene?.entity!=='string'||!/^scene\.[a-z0-9_]{1,128}$/.test(scene?.entity??'')||scene.from_dashboard===true||scene.dry_only===true||
+     typeof scene.revision!=='string'||!/^[a-f0-9]{64}$/.test(scene.revision)||!Number.isInteger(scene.targets)||scene.targets<1||scene.targets>32||
+     comparison?.entity!==scene.entity||comparison.revision!==scene.revision||comparison.dry_only===true||
+     !Array.isArray(comparison.rows)||comparison.rows.length!==scene.targets||!Array.isArray(rules)||rules.length>64)return null;
+  const leaves=new Set();
+  for(const row of comparison.rows){
+    if(typeof row?.entity!=='string'||!light.test(row.entity)||leaves.has(row.entity)||!['changed','unchanged'].includes(row.status)||
+       !['on','off'].includes(row.current?.state)||!['on','off'].includes(row.target?.state))return null;
+    leaves.add(row.entity);
+  }
+  const known=new Set(),matches=[];
+  for(const rule of rules){
+    if(typeof rule?.entity!=='string'||!ruleId.test(rule.entity)||known.has(rule.entity)||!Array.isArray(rule.targets)||rule.targets.length>64||
+       rule.targets.some(target=>typeof target!=='string'))return null;
+    known.add(rule.entity);
+    if(rule.targets.some(target=>target===scene.entity||leaves.has(target)))matches.push(rule.entity);
+  }
+  if(matches.length)return {status:'review_existing',ruleIds:matches.slice(0,3),more:matches.length>3};
+  // Even an empty topology projection has incomplete global coverage. Do not
+  // pretend this is a conflict-free automation, produce YAML, or grant control.
+  return {status:'manual_preview',apply_supported:false,coverage:'visible_literal_targets_only',
+    trigger:{trigger:'state',entity_id:to,from:'off',to:'on'},
+    condition:{condition:'state',entity_id:from,state:'off'},
+    action:{action:'scene.turn_on',target:{entity_id:scene.entity}},
+    required_manual_guard:'not_selected',source_shutdown:false,scene_revision:scene.revision};
 }

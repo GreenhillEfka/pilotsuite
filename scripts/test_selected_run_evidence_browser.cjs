@@ -1,0 +1,60 @@
+'use strict';
+const assert=require('node:assert/strict'),path=require('node:path');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+(async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+ try{for(const app of [false,true])for(const width of [320,1280]){
+  const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
+  const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
+  await page.route('http://run-receipt.fixture/**',route=>route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'}));
+  await page.route(url=>url.hostname!=='run-receipt.fixture',route=>route.abort());
+  await page.goto('http://run-receipt.fixture/');await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
+  await page.locator('ps-zone-action').evaluate((host,app)=>{
+   if(app)host.dataset.pilotAppShell='true';const anchor='binary_sensor.office',connection=Object.assign(new EventTarget(),{connected:true});
+   const row={status:'confirmed_run',input:'binary_sensor.motion',rule:'automation.fixture',action_path:'action/0/choose/0/sequence/0',started:new Date().toISOString(),action_dispatch:'unconfirmed',effect:'unconfirmed',resolved_targets:['light.fixture'],raw_context:'must-not-render'};
+   host.ha={user:{id:'fixture-actor',is_admin:true},connection,states:{'binary_sensor.motion':{attributes:{friendly_name:'Bewegung'}},'automation.fixture':{attributes:{friendly_name:'Lichtregel'}},'light.fixture':{attributes:{friendly_name:'Tischlampe'}}},panelContract:{legacy:false}};
+   host.anchor=anchor;host.offline=false;window.host=host;window.calls=[];window.pending=[];window.receipt=row;window.hold=false;
+   host.call=async(op,args)=>{calls.push([op,args]);if(op!=='brain_runs'||args.anchor!==anchor)throw Error('wrong scope');
+    const response={runs:[structuredClone(window.receipt)],active_paths:[]};if(window.hold)return new Promise(resolve=>pending.push(()=>resolve(response)));return response;};
+   window.metrics={visibility:new Set(),disconnect:new Set()};
+   const add=EventTarget.prototype.addEventListener,remove=EventTarget.prototype.removeEventListener;
+   EventTarget.prototype.addEventListener=function(type,fn,...args){if(this===document&&type==='visibilitychange')metrics.visibility.add(fn);if(this===connection&&type==='disconnected')metrics.disconnect.add(fn);return add.call(this,type,fn,...args);};
+   EventTarget.prototype.removeEventListener=function(type,fn,...args){if(this===document&&type==='visibilitychange')metrics.visibility.delete(fn);if(this===connection&&type==='disconnected')metrics.disconnect.delete(fn);return remove.call(this,type,fn,...args);};
+   const shared=host.zoneBrainReadScope(anchor,host.seq);host.mountWorkspaceRuns(anchor,host.seq,shared);
+  },app);
+  const evidence=page.locator('.ps-zone-runs'),detail=evidence.locator('.ps-run-evidence');
+  await detail.locator('summary').waitFor();assert.equal(await page.evaluate(()=>calls.length),1);
+  if(process.argv.includes('--parent-close')){
+   const counts=()=>page.evaluate(()=>({visibility:metrics.visibility.size,disconnect:metrics.disconnect.size,calls:calls.length,beleg:!!host.shadowRoot.querySelector('.ps-run-evidence dl')}));
+   assert.deepEqual(await counts(),{visibility:1,disconnect:1,calls:1,beleg:false});
+   await page.evaluate(()=>hold=true);await detail.locator('summary').click();await page.waitForFunction(()=>pending.length===1);
+   assert.deepEqual(await counts(),{visibility:2,disconnect:2,calls:2,beleg:false});
+   await evidence.locator(':scope > summary').click();await page.waitForFunction(()=>metrics.visibility.size===1&&metrics.disconnect.size===1);
+   assert.deepEqual(await counts(),{visibility:1,disconnect:1,calls:2,beleg:false});
+   await page.evaluate(()=>{hold=false;pending.shift()();});await page.waitForTimeout(100);
+   assert.deepEqual(await counts(),{visibility:1,disconnect:1,calls:2,beleg:false});
+   await evidence.locator(':scope > summary').click();await detail.locator('summary').waitFor();
+   await detail.locator('summary').click();await detail.getByText('Laufbeleg bestätigt · Momentaufnahme.',{exact:true}).waitFor();
+   assert.deepEqual(await counts(),{visibility:2,disconnect:2,calls:3,beleg:true});
+   await evidence.locator(':scope > summary').click();await page.waitForFunction(()=>metrics.visibility.size===1&&metrics.disconnect.size===1);
+   assert.deepEqual(await counts(),{visibility:1,disconnect:1,calls:3,beleg:false});
+   console.log(`${app?'App':'Native'} ${width}: parent close releases both nested receipt listeners while pending and displayed, no late content/read, explicit reopen works`);await page.close();continue;
+  }
+  await detail.locator('summary').click();await detail.getByText('Laufbeleg bestätigt · Momentaufnahme.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>calls.length),2,'one explicit fresh scoped read');
+  assert.equal(await detail.getByText('action/0/choose/0/sequence/0',{exact:true}).count(),1);
+  assert.equal(await detail.getByText('Tischlampe · light.fixture',{exact:true}).count(),1);
+  assert.equal(await detail.getByText('Nicht bestätigt',{exact:true}).count(),2);assert.equal(await detail.getByText('must-not-render',{exact:true}).count(),0);
+  await page.evaluate(()=>{host.ha.user.is_admin=false;host.shadowRoot.querySelector('.ps-run-evidence').syncScope();});
+  await detail.getByText('Laufbeleg nicht mehr aktuell. Bitte erneut prüfen.',{exact:true}).waitFor();assert.equal(await detail.locator('dl').count(),0);
+  await page.evaluate(()=>{host.ha.user.is_admin=true;});
+  await detail.locator('summary').click();assert.equal(await detail.locator('dl').count(),0);
+  await page.evaluate(()=>receipt.resolved_targets=['light.other']);await detail.locator('summary').click();
+  await detail.getByText('Dieser Laufbeleg ist nicht mehr eindeutig bestätigt oder nicht lesbar.',{exact:true}).waitFor();assert.equal(await detail.locator('dl').count(),0);
+  await detail.locator('summary').click();await page.evaluate(()=>{receipt.resolved_targets=['light.fixture'];hold=true;});
+  await detail.locator('summary').click();await page.waitForFunction(()=>pending.length===1);
+  await page.evaluate(()=>{host.ha.connection.dispatchEvent(new Event('disconnected'));pending.shift()();});
+  await evidence.getByText('Regelspuren nicht aktuell.',{exact:true}).waitFor();assert.equal(await detail.count(),0);
+  assert.deepEqual(await page.evaluate(()=>calls.map(([op,data])=>[op,data.anchor])),Array.from({length:4},()=>['brain_runs','binary_sensor.office']));
+  assert.equal(browser.contexts().flatMap(c=>c.pages()).length,1);await page.close();console.log(`${app?'App':'Native'} ${width}: exact revalidated run evidence, changed target denied, reconnect clears, no raw export or action`);
+ }}finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

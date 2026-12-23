@@ -42,9 +42,34 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(legacy){assert.equal(await tv.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);}
   else{
    const apply=tv.getByRole('button',{name:'Quelle übernehmen'});assert(await apply.isDisabled());
-   await tv.getByRole('combobox',{name:'Quelle'}).selectOption('Streaming');assert.deepEqual(await commands(),[]);
+   const source=tv.getByRole('combobox',{name:'Quelle'}),beforePassive=await scopeReads();
+   const change=async attributes=>page.locator('ps-zone-action').evaluate((host,attributes)=>{
+    const id='media_player.fixture_tv',h=host.ha,row=h.states[id];
+    host.hass={...h,states:{...h.states,[id]:{...row,last_updated:'2026-01-03T10:00:05+00:00',attributes:{...row.attributes,...attributes}}}};
+   },attributes);
+   await source.focus();await source.selectOption('Streaming');assert.deepEqual(await commands(),[]);
+   await change({media_title:'Nächster Titel'});
+   await tv.getByText('Wiedergabe · Nächster Titel · Quelle: HDMI 1',{exact:true}).waitFor();
+   assert.equal(await source.inputValue(),'Streaming','a title-only event may not erase the waiting choice');
+   assert(await source.evaluate(el=>el.getRootNode().activeElement===el));
+   assert(await apply.isEnabled());assert.deepEqual(await commands(),[]);assert.deepEqual(await scopeReads(),beforePassive);
+   await change({source:'Streaming'});
+   await tv.getByText('Wiedergabe · Nächster Titel · Quelle: Streaming',{exact:true}).waitFor();
+   assert.equal(await source.inputValue(),'Streaming');assert(await apply.isDisabled());
+   await change({source:'HDMI 1'});
+   await tv.getByText('Wiedergabe · Nächster Titel · Quelle: HDMI 1',{exact:true}).waitFor();
+   assert.equal(await source.inputValue(),'HDMI 1');assert(await apply.isDisabled());
+   await source.selectOption('Streaming');
+   await change({media_title:'Angebot geändert',source_list:['HDMI 1']});
+   await tv.getByText('Wiedergabe · Angebot geändert · Quelle: HDMI 1',{exact:true}).waitFor();
+   assert.equal(await source.inputValue(),'HDMI 1');assert(await apply.isDisabled());
+   await change({media_title:'Angebot verfügbar',source_list:['HDMI 1','Streaming']});
+   await tv.getByText('Wiedergabe · Angebot verfügbar · Quelle: HDMI 1',{exact:true}).waitFor();
+   assert.equal(await source.inputValue(),'HDMI 1');assert(await apply.isDisabled());
+   await source.selectOption('Streaming');assert.deepEqual(await commands(),[]);
    await apply.click();await tv.getByText('Befehl gesendet.').waitFor();
    assert.deepEqual((await commands()).map(({anchor,entity,kind,source})=>({anchor,entity,kind,source})),[{anchor:'binary_sensor.fixture_zone',entity:'media_player.fixture_tv',kind:'source',source:'Streaming'}]);
+   assert.equal((await commands())[0].revision,'2026-01-03T10:00:05+00:00','only the current HA revision can be submitted');
    await tv.getByRole('button',{name:'Pause'}).click();await tv.getByText('Befehl gesendet.').waitFor();
    assert.equal((await commands()).length,2);
    await page.evaluate(()=>window.revoked=true);await tv.getByRole('button',{name:'Ausschalten'}).click();

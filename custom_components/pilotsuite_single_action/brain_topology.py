@@ -1,5 +1,7 @@
 """Read-only inventory of literal topology. Configured links do not prove execution."""
 import re
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SENSOR=re.compile(r'(?:binary_sensor|sensor|input_boolean|input_number|input_select|timer)\.[a-z0-9_]{1,128}')
 TARGET=re.compile(r'(?:light|switch|climate|media_player|fan|vacuum|scene|cover|humidifier|lock|script)\.[a-z0-9_]{1,128}')
@@ -28,6 +30,59 @@ def verified_target_zone(entity_labels, location_labels, known_zone_tags, owners
         return None
     eligible=owners.get(tag,())
     return eligible[0] if len(eligible)==1 else None
+
+
+
+def project_fixed_daily(config, now, zone):
+    """One literal daily wall-clock trigger, never an execution forecast."""
+    if type(config) is not dict or type(now) is not datetime or now.tzinfo is None:
+        return None
+    if now.utcoffset() != timedelta(0) or type(zone) is not str or len(zone)>128:
+        return None
+    if ('trigger' in config)==('triggers' in config):
+        return None
+    if 'use_blueprint' in config or config.get('enabled',True) is not True:
+        return None
+    triggers=config.get('triggers',config.get('trigger'))
+    if type(triggers) not in (list,tuple) or len(triggers)!=1:
+        return None
+    row=triggers[0]
+    if type(row) is not dict or ('trigger' in row)==('platform' in row):
+        return None
+    if set(row)-{'trigger','platform','at','id','alias','enabled'}:
+        return None
+    if row.get('trigger',row.get('platform'))!='time' or row.get('enabled',True) is not True:
+        return None
+    if any(type(row[key]) is not str or len(row[key])>256 or '{{' in row[key] or '{%' in row[key]
+           for key in ('id','alias') if key in row):
+        return None
+    at=row.get('at')
+    if type(at) is not str or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?',at):
+        return None
+    try:
+        tz=ZoneInfo(zone)
+        local=now.astimezone(tz)
+        clock=time.fromisoformat(at)
+        wall=datetime.combine(local.date(),clock)
+        if wall <= local.replace(tzinfo=None):
+            # A repeated wall time later today is still ambiguous. Do not silently
+            # select tomorrow if an occurrence of today's time could be future.
+            possible={wall.replace(tzinfo=tz,fold=fold).astimezone(timezone.utc)
+                      for fold in (0,1)}
+            if len(possible)>1 and any(value>now for value in possible):
+                return None
+            wall+=timedelta(days=1)
+        candidates={value for fold in (0,1)
+                    if (value:=wall.replace(tzinfo=tz,fold=fold).astimezone(timezone.utc))
+                    .astimezone(tz).replace(tzinfo=None)==wall}
+        if len(candidates)!=1:
+            return None
+        candidate,=candidates
+        if candidate<=now:
+            return None
+        return {'at':candidate.isoformat(),'zone':zone,'evaluated_at':now.isoformat()}
+    except (ValueError,TypeError,OverflowError,ZoneInfoNotFoundError):
+        return None
 
 
 def configured_topology(config, readable, scoped_timer=lambda _entity:False):

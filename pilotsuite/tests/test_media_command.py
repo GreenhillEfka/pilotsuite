@@ -28,6 +28,23 @@ class MediaCommandTest(unittest.TestCase):
         for value in [True, float('nan'),2,'0.5']:
             self.assertIsNone(command('volume',value,player(),TIME.isoformat(),FEATURES))
 
+    def test_sonos_singleton_exact_current_and_reverse_claim(self):
+        module=run_path(str(Path(__file__).resolve().parents[2] /
+                            'custom_components/pilotsuite_single_action/media_command.py'))
+        allowed=module['sonos_singleton_group']
+        target='media_player.target';peer='media_player.peer'
+        def state(entity,group,**attrs):
+            row=player(group_members=group,**attrs);row.entity_id=entity;return row
+        singleton=state(target,[target])
+        self.assertTrue(allowed(target,singleton,[state(peer,[peer])]))
+        for group in (None,[],[peer],[target,peer],[target,target],"x"):
+            self.assertFalse(allowed(target,state(target,group),[]))
+        self.assertFalse(allowed(target,state(target,[target],restored=True),[]))
+        self.assertFalse(allowed(target,state(peer,[target]),[]))
+        self.assertFalse(allowed(target,singleton,[state(peer,[peer,target])]))
+        self.assertFalse(allowed(target,singleton,[state(peer,[target])]))
+        self.assertTrue(allowed(target,singleton,[None,singleton,state(peer,[peer])]))
+
     def test_controller_is_exact_unique_adb_remote_and_fixed_keys_only(self):
         module=run_path(str(Path(__file__).resolve().parents[2] /
                             'custom_components/pilotsuite_single_action/media_command.py'))

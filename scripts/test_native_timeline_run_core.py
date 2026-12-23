@@ -23,7 +23,9 @@ async def main():
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
-        hass = await boot(temp, yaml_owned=True, port=port)
+        hass = await boot(temp, port=port)
+        from homeassistant.setup import async_setup_component
+        assert await async_setup_component(hass,DOMAIN,{DOMAIN:{'native_zones':False}})
         try:
             from custom_components.pilotsuite_single_action.native_timeline_run import (
                 AttestedLightStep, TimelineLightEvent, TimelineReceipts,

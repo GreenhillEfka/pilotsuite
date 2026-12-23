@@ -129,10 +129,11 @@ async def run():
                "original_rule_revision":approved.draft.rule_revision}
         viewer=await hass.auth.async_create_user("Inert scene viewer",group_ids=[GROUP_ID_READ_ONLY])
         assert await authority.current(viewer.id,scene_zone,rule.entity_id,uid,0) is None
-        recorded=[]
+        recorded=[];entered=asyncio.Event();release=asyncio.Event()
         async def inert(call):
             assert call.data["entity_id"]==lamp.entity_id,call.data
             recorded.append(call.context)
+            entered.set();await release.wait()
             hass.states.async_set(lamp.entity_id,"off",context=call.context)
         hass.services.async_register("light","turn_off",inert)
         store=Store(hass,1,"fixture_private_grant",private=True,atomic_writes=True)
@@ -143,7 +144,8 @@ async def run():
         validator=ManualSceneInvocation(hass,registry=registry,workspace_listing=workspace_listing,
             current=current,enabled=lambda:source._active())
         dispatcher=DedicatedSceneDispatcher(hass,grant_lock=asyncio.Lock(),read_persisted=read_grants,
-                                            resolve_current=authority.resolve_current,validator=validator)
+                                            resolve_current=authority.resolve_current,validator=validator,
+                                            activation_permit=lambda intent:hass.data[managed_scene_entry.RUNTIME_KEY].activation_permit(intent))
         hass.data[RUNTIME_KEY]=dispatcher
         positive=device_action.async_call_action_from_config
         rejected=[]
@@ -166,7 +168,11 @@ async def run():
             assert await action.async_validate_action_config(hass,active_config)==active_config
             await store.async_save([grant])
             with patch.object(device_action,"async_call_action_from_config",record_callback):
-                await rule.async_trigger({})
+                execution=hass.async_create_task(rule.async_trigger({}))
+                await asyncio.wait_for(entered.wait(),5)
+                live_runtime=hass.data[managed_scene_entry.RUNTIME_KEY]
+                assert uid in live_runtime.busy and not live_runtime.fence_edit(scene_store.list()[0])
+                release.set();await execution
                 assert len(recorded)==1 and recorded[0] is contexts[0]
                 assert recorded[0].user_id is None
                 assert hass.states.get(lamp.entity_id).state=="off"
@@ -183,6 +189,26 @@ async def run():
                     assert hass.states.get(lamp.entity_id).state=="on",denied
             assert rejected==["replay","stale","changed_target","ambiguous","revoked"],rejected
             assert len(recorded)==1
+            # Keep the original contents: the monotonic revision alone must
+            # invalidate the old persisted native grant after reload.
+            runtime=hass.data[managed_scene_entry.RUNTIME_KEY]
+            original,=scene_store.list()
+            async with runtime.activation_permit(approved.intent):
+                assert not runtime.fence_edit(original)
+            assert runtime.fence_edit(original)
+            assert await authority.current(owner.id,scene_zone,rule.entity_id,uid,0) is None
+            await scene_platform.async_reset()
+            updated=scene_store.replace_owned_revision(original,original.name,
+                {lamp.entity_id:original.targets[lamp.id]["state"]},{lamp.entity_id:lamp.id})
+            assert updated.revision==2
+            hass.data.pop(managed_scene_entry.RUNTIME_KEY)
+            pending.clear();await async_setup_entry(hass,entry,enqueue);await asyncio.gather(*pending)
+            fresh=await authority.current(owner.id,scene_zone,rule.entity_id,uid,0)
+            assert fresh and fresh.draft.fingerprint!=approved.draft.fingerprint and fresh.intent.revision==2
+            await store.async_save([grant]);mode="revision_stale"
+            with patch.object(device_action,"async_call_action_from_config",record_callback):
+                await rule.async_trigger({})
+            assert rejected[-1]=="revision_stale" and len(recorded)==1
         finally:
             hass.data.pop(RUNTIME_KEY,None)
             await hass.async_stop()

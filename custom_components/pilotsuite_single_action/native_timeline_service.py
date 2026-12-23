@@ -14,6 +14,7 @@ class TimelineScope:
     actor: str
     readable_lights: frozenset[str]
     readable_rules: frozenset[str]
+    scope_proof: str | None = None
 
     def values(self):
         return {"readable_entities": self.readable_lights, "readable_rules": self.readable_rules}

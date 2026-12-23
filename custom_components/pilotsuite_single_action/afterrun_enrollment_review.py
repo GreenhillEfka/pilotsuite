@@ -12,6 +12,7 @@ class EnrollmentReviewStore:
         self.read_persisted=read_persisted or storage.async_load
         self.lock=Lock()
         self.pending={}
+        self.generation=0
 
     @staticmethod
     def _record(projection):
@@ -59,6 +60,21 @@ class EnrollmentReviewStore:
                 return dict(status="changed",active=False)
             return dict(status="review_only",active=False,guards=deepcopy(record["config"]["guards"]))
 
+    async def current_review(self,actor,session,scope,*,resolve):
+        """Read a still-current passive guard review; never enable it."""
+        if not actor or not session:return None
+        async with self.lock:
+            raw=await self.read_persisted()
+            if not isinstance(raw,dict) or raw.get("schema")!=1 or not isinstance(raw.get("rows"),dict):return None
+            record=raw["rows"].get(self._key(actor,scope))
+            if not isinstance(record,dict) or record.get("status")!="review_only":return None
+            try:
+                selection={row["role"]:dict(entity=row["entity"],clear_when=row["clear_when"])
+                           for row in record["config"]["guards"]}
+            except (TypeError,KeyError):return None
+            if self._record(await resolve(actor,session,scope,selection))!=record:return None
+            return deepcopy(record)
+
     async def confirm(self,actor,session,scope,proof,*,confirmed,resolve):
         if confirmed is not True or not isinstance(proof,str):
             return None
@@ -84,6 +100,7 @@ class EnrollmentReviewStore:
                 return None
             rows[key]=current
             proposed=dict(schema=1,rows=rows)
+            self.generation+=1  # Invalidate any outstanding observation lease before a write.
             await self.storage.async_save(proposed)
             if await self.read_persisted()!=proposed or self._record(await resolve(actor,session,scope,selection))!=record:
                 return None

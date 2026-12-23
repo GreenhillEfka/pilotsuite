@@ -56,6 +56,44 @@ class FiniteReviewTests(TestCase):
         profile["enrolled"]=False
         self.assertFalse(review.qualified_review(profile,SCOPE)["lights"][1]["recommend"])
 
+    def test_native_scope_retains_counts_but_withholds_score_and_recommend_even_after_threshold(self):
+        p=manager.empty_profile(SCOPE)
+        for day in (1,2,3):p=add(p,day)
+        original=review.qualified_review(p,SCOPE)["lights"][1]
+        self.assertEqual(original["pattern_quality"]["score"],10)
+        self.assertTrue(original["recommend"])
+        actual=review.native_observed_review(p,SCOPE)
+        self.assertEqual(actual["status"],"observed_only")
+        observed=actual["lights"][1]
+        self.assertEqual((observed["qualified_observations"],observed["manual"],observed["no_action"]),(3,3,0))
+        self.assertFalse(observed["recommend"])
+        self.assertEqual(observed["pattern_quality"]["status"],"verification_pending")
+        self.assertIsNone(observed["pattern_quality"]["score"])
+        self.assertTrue(review.qualified_review(p,SCOPE)["lights"][1]["recommend"])
+
+    def test_native_training_days_are_strictly_prior_to_latest_day(self):
+        p=manager.empty_profile(SCOPE)
+        for day,hour,hit in [(1,12,True),(2,12,True),(2,13,True)]:
+            p=add(p,day,hit,hour=hour)
+        canonical=review.qualified_review(p,SCOPE)["lights"][1]
+        self.assertEqual(canonical["training_hit_days"],2)
+        actual=review.native_observed_review(p,SCOPE)
+        row=actual["lights"][1]
+        self.assertEqual(actual["training_hit_days_basis"],"distinct_prior_utc_days")
+        self.assertEqual((row["training_hit_days"],row["pattern_quality"]["training_days"]),(1,1))
+        self.assertEqual((row["qualified_observations"],row["manual"],row["no_action"]),(3,3,0))
+        self.assertFalse(row["recommend"]);self.assertIsNone(row["pattern_quality"]["score"])
+        p=add(p,3,False)
+        row=review.native_observed_review(p,SCOPE)["lights"][1]
+        self.assertEqual((row["training_hit_days"],row["pattern_quality"]["training_days"]),(2,2))
+        self.assertEqual(row["no_action"],1)
+        start=when(4,23)+timedelta(minutes=55)
+        p=manager.add_window(p,SCOPE,(arrival.Episode((LIGHT,)),),start,start+timedelta(minutes=15))
+        row=review.native_observed_review(p,SCOPE)["lights"][1]
+        self.assertEqual((row["training_hit_days"],row["pattern_quality"]["training_days"]),(0,0))
+        self.assertEqual(row["qualified_observations"],5)
+        self.assertIsNone(row["pattern_quality"]["score"])
+
     def test_same_day_is_one_day_and_latest_negative_withholds(self):
         p=manager.empty_profile(SCOPE)
         for day,hour,hit in [(1,12,True),(1,13,True),(1,14,True),(2,12,True)]:
@@ -121,6 +159,61 @@ class FiniteReviewTests(TestCase):
         for day in (2,3,4):p=add(p,day)
         self.assertEqual(quality(p)["status"],"incomplete_day_evidence")
         self.assertIsNone(quality(p)["score"])
+
+    def test_private_cohort_accounting_exact_denominators_not_quality(self):
+        def accounting(profile,scope=SCOPE):
+            return manager.cohort_observation_accounting(profile,scope,stored_key=manager.profile_key(scope))
+        p=manager.empty_profile(SCOPE)
+        empty=accounting(p)
+        self.assertEqual((empty["enrolled_lights"],empty["review_eligible_lights"]),(2,1))
+        self.assertEqual((empty["completed_windows"],empty["accepted_arrival_episodes"]),(0,0))
+        self.assertIsNone(empty["distinct_prior_utc_days"])
+        self.assertFalse(empty["latest_day_observation_present"])
+        start=when(1)
+        p=manager.add_window(p,SCOPE,(),start,start+timedelta(minutes=15))
+        self.assertEqual(accounting(p)["completed_windows"],1)
+        self.assertEqual(accounting(p)["accepted_arrival_episodes"],0)
+        p=add(p,1,True,hour=13);p=add(p,2,True);p=add(p,2,False,hour=13)
+        p=add(p,3,False)
+        exact=accounting(p)
+        self.assertEqual((exact["completed_windows"],exact["accepted_arrival_episodes"]),(5,4))
+        self.assertEqual((exact["utc_day_allocated_episodes"],exact["utc_day_unallocated_episodes"]),(4,0))
+        self.assertEqual((exact["distinct_prior_utc_days"],exact["latest_utc_day_episodes"]),(2,1))
+        self.assertTrue(exact["latest_day_observation_present"])
+        self.assertEqual((exact["continuous_coverage"],exact["performance_quality"]),("unavailable","unavailable"))
+        self.assertNotIn("score",exact)
+        # Native runtime still withholds even after the arithmetic threshold.
+        result=review.native_observed_review(p,SCOPE)
+        self.assertTrue(all(row["pattern_quality"]["score"] is None and not row["recommend"] for row in result["lights"]))
+        # An independently accepted, cross-midnight case increases the
+        # denominator but must not fabricate a new day or holdout.
+        start=when(4,23)+timedelta(minutes=55)
+        p=manager.add_window(p,SCOPE,(arrival.Episode((LIGHT,)),),start,start+timedelta(minutes=15))
+        cross=accounting(p)
+        self.assertEqual((cross["accepted_arrival_episodes"],cross["utc_day_allocated_episodes"],cross["utc_day_unallocated_episodes"]),(5,4,1))
+        self.assertIsNone(cross["latest_utc_day_episodes"]);self.assertIsNone(cross["distinct_prior_utc_days"])
+        self.assertFalse(cross["latest_day_observation_present"])
+        p["review"]=review.review_stats()
+        old=accounting(p)
+        self.assertEqual((old["utc_day_allocated_episodes"],old["utc_day_unallocated_episodes"]),(0,5))
+
+    def test_private_cohort_accounting_requires_exact_bound_roster(self):
+        p=add(manager.empty_profile(SCOPE),1)
+        key=manager.profile_key(SCOPE)
+        get=manager.cohort_observation_accounting
+        self.assertIsNone(get(p,SCOPE,stored_key="not-the-key"))
+        other=arrival.Scope("another","session",SCOPE.revision,ANCHOR,SCOPE.lights,SCOPE.review_lights)
+        self.assertIsNone(get(p,other,stored_key=key))
+        other=arrival.Scope("actor","session","b"*64,ANCHOR,(LIGHT,),(LIGHT,))
+        self.assertIsNone(get(p,other,stored_key=manager.profile_key(other)))
+        unresolved=arrival.Scope("actor","session",SCOPE.revision,ANCHOR,SCOPE.lights,None)
+        self.assertIsNone(get(p,unresolved,stored_key=manager.profile_key(unresolved))["review_eligible_lights"])
+        invalid=arrival.Scope("actor","session",SCOPE.revision,ANCHOR,SCOPE.lights,(LIGHT,LIGHT))
+        self.assertIsNone(get(p,invalid,stored_key=manager.profile_key(invalid))["review_eligible_lights"])
+        p["enrolled"]=False
+        self.assertIsNone(get(p,SCOPE,stored_key=key))
+        p["enrolled"]=True;p["episodes"]=-1
+        self.assertIsNone(get(p,SCOPE,stored_key=key))
 
     def test_strict_direct_group_and_indirect_targets(self):
         group="light.group"

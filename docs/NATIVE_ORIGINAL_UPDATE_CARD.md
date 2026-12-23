@@ -30,6 +30,12 @@ unconfirmed native identity or the standalone App, the existing official
 same-tab installed-apps page remains the fallback. No additional update
 channel is introduced.
 
+This shortcut opens only the Supervisor App update card. It neither offers
+nor installs the native integration ZIP. In a paired release, verify the native
+offer and installation separately against the same tested commit using the
+[canonical procedure](RELEASE_RUNBOOK.md#paired-app-and-native-home-assistant-component).
+A successful App update does not establish which native build is running.
+
 Local validation uses synthetic registry/state and actual native renderer/App
 browser fixtures. The additional pinned disposable-Core frontend test seeds
 only an inert update registry/state and never connects to Supervisor; it checks

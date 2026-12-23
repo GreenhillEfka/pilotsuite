@@ -90,7 +90,7 @@ export function compareSceneDraft(current,target){
 
 // Separate from current-snapshot saving: edited receipts are advertised only
 // by an enrolled backend and never accept an existing scene UID or activation.
-export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,readCurrent,isCurrent,save=null,live=null}={}){
+export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,readCurrent,isCurrent,draftOverlap=null,save=null,live=null}={}){
   if(typeof readCurrent!=='function'||typeof isCurrent!=='function')return null;
   const rows=sceneDraftRows(initialRows,liveStates,copy);
   if(!rows)return null;
@@ -106,7 +106,10 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
   const status=make('p');status.setAttribute('role','status');
   const results=make('ul');results.setAttribute('aria-label','Soll-Ist-Vergleich des Szenenentwurfs');
   details.append(summary,note,form,reset,compare,status,results);host.append(details);
-  let generation=0,pending=false,closed=false,submitted=false,liveExecuting=false;
+  const overlapSlot=typeof draftOverlap?.current==='function'&&/^[a-f0-9]{64}$/.test(draftOverlap.scopeRevision??'')&&!copy?make('section'):null;
+  if(overlapSlot){overlapSlot.dataset.psScopeDry='';overlapSlot.setAttribute('aria-label','Statischer Regelabgleich des Entwurfs');details.append(overlapSlot);}
+
+  let generation=0,pending=false,comparing=false,closed=false,submitted=false,liveExecuting=false;
   const current=()=>!closed&&details.isConnected&&details.open&&isCurrent()===true;
   const controls=[];
   let saveName,saveReview,saveSlot,saveStatus,liveReview,liveStatus,liveConfirm,undoButton,liveTicket,undoTicket,liveExpiry,liveTimer;
@@ -141,7 +144,17 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
     if(value.state==='off')return 'Aus';
     return 'Ein'+(brightness(value.brightness)?' · '+Math.round(value.brightness*100/255)+' %':' · Helligkeit nicht vorgegeben');
   };
-  const clear=()=>{generation++;clearLive();results.replaceChildren();status.textContent='';if(!submitted){saveStatus?.close();if(saveSlot)saveSlot.hidden=true;}};
+  let overlapWatching=false,overlapObserver=null;
+  const stopOverlapWatch=()=>{if(!overlapWatching)return;overlapWatching=false;doc.removeEventListener('visibilitychange',overlapVisibility);overlapObserver?.disconnect();overlapObserver=null;};
+  const invalidateOverlap=()=>{if(!overlapWatching)return;generation++;stopOverlapWatch();overlapSlot.replaceChildren();if(comparing)status.textContent='Aktueller Vergleich nicht bestätigt. Nichts geschaltet.';};
+  const overlapVisibility=()=>{if(doc.visibilityState==='hidden')invalidateOverlap();};
+  const watchOverlap=()=>{if(!overlapSlot||!draftOverlap.current()||overlapWatching)return;overlapWatching=true;doc.addEventListener('visibilitychange',overlapVisibility);
+    overlapObserver=new MutationObserver(()=>{if(!details.isConnected||!details.open)invalidateOverlap();});
+    // Observe only ancestor child lists, including the shadow host's removal.
+    // No subtree-wide observer for unrelated sensor/status updates.
+    for(let node=details.parentNode;node;node=node.parentNode??node.host)overlapObserver.observe(node,{childList:true});};
+  const clear=()=>{generation++;clearLive();results.replaceChildren();stopOverlapWatch();overlapSlot?.replaceChildren();status.textContent='';if(!submitted){saveStatus?.close();if(saveSlot)saveSlot.hidden=true;}};
+  if(overlapSlot)overlapSlot.syncDryComparison=()=>{if(!draftOverlap.current())invalidateOverlap();};
   const update=()=>{
     for(const entry of controls){
       const on=entry.state.value==='on',selected=entry.include.checked;
@@ -151,9 +164,12 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
       entry.levelText.textContent=Math.round(Number(entry.level.value)*100/255)+' %';
       entry.level.setAttribute('aria-valuetext',entry.levelText.textContent);
     }
-    compare.disabled=submitted||pending||!controls.some(entry=>entry.include.checked);
+    // A read temporarily blocks activation, but must not remove focus from
+    // the comparison button or push the keyboard back to the page start.
+    compare.disabled=submitted||!comparing&&(pending||!controls.some(entry=>entry.include.checked));
+    if(comparing)compare.setAttribute('aria-disabled','true');else compare.removeAttribute('aria-disabled');
     if(liveReview){liveReview.disabled=submitted||pending||!!undoTicket||!validLive(liveDesired());liveConfirm.disabled=submitted||pending||!liveTicket;undoButton.disabled=pending||!undoTicket;}
-    reset.disabled=submitted||liveExecuting;if(saveReview){saveName.disabled=submitted;saveReview.disabled=submitted||compare.disabled||!saveName.value.trim();}
+    reset.disabled=submitted||liveExecuting;if(saveReview){saveName.disabled=submitted;saveReview.disabled=submitted||pending||compare.disabled||!saveName.value.trim();}
   };
   for(const row of rows){
     const box=make('section');box.dataset.sceneDraftEntity=row.entity;box.style.minWidth='0';
@@ -193,13 +209,15 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
     if(!current()||pending||compare.disabled)return;
     const targets=controls.filter(e=>e.include.checked).map(e=>({entity:e.row.entity,name:e.row.name,target:sceneDraftState(desired(e))}));
     if(targets.some(row=>!row.target))return;
-    const request=++generation;pending=true;update();results.replaceChildren();status.textContent='Aktuelle Lichtzustände werden erneut geprüft …';
+    const request=++generation;pending=comparing=true;update();results.replaceChildren();stopOverlapWatch();overlapSlot?.replaceChildren();watchOverlap();status.textContent='Aktuelle Lichtzustände werden erneut geprüft …';
     try{
-      const answer=await readCurrent();
+      const desiredRows=targets.map(row=>({entity:row.entity,...row.target}));
+      const answer=await readCurrent(desiredRows);
       if(!current()||request!==generation)return;
-      if(!Array.isArray(answer)||answer.length>128)throw Error('scope');
+      const rows=Array.isArray(answer)?answer:answer?.rows;
+      if(!Array.isArray(rows)||rows.length>128)throw Error('scope');
       const map=new Map();
-      for(const row of answer){
+      for(const row of rows){
         if(!DRAFT_LIGHT.test(row?.entity??'')||map.has(row.entity))throw Error('scope');
         map.set(row.entity,sceneDraftState(copy?row.current:row.state));
       }
@@ -209,9 +227,22 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
           ({changed:'Ändert sich',unchanged:'Unverändert',unknown:'Nicht vergleichbar'})[verdict]);
         results.append(item);
       }
+      if(overlapSlot&&overlapWatching&&draftOverlap.current()){
+        const review=answer?.overlap,exact=(l,r)=>l&&r&&Object.keys(l).length===Object.keys(r).length&&Object.keys(l).every(k=>Object.hasOwn(r,k)&&l[k]===r[k]);
+        const valid=review?.status==='observed'&&review.scope_revision===draftOverlap.scopeRevision&&review.coverage==='literal_zone_rules_only'&&typeof review.truncated==='boolean'&&
+          Array.isArray(review.desired)&&review.desired.length===desiredRows.length&&review.desired.every((r,i)=>exact(r,desiredRows[i]))&&
+          Array.isArray(review.rows)&&review.rows.length<=3&&review.rows.every(r=>/^automation[.][a-z0-9_]{1,128}$/.test(r?.rule??'')&&
+            typeof r.rule_name==='string'&&['on','off'].includes(r.direction)&&desiredRows.some(d=>d.entity===r.entity&&d.state!==r.direction));
+        overlapSlot.append(make('strong','Statischer Regelabgleich · keine Ausführungsprognose'));
+        if(valid){
+          const list=make('ul');for(const row of review.rows){const title=targets.find(r=>r.entity===row.entity).name;
+            list.append(make('li',row.rule_name+' · '+title+' · Regelziel '+(row.direction==='on'?'Ein':'Aus')));}
+          overlapSlot.append(make('p',review.rows.length?'Direkt belegte gegensätzliche Regelziele'+(review.truncated?' (Auszug)':'')+'.':'Keine direkt belegten gegensätzlichen Regelziele. Keine Aussage über andere Regeln.'),list);
+        }else overlapSlot.append(make('p','Regelabgleich nicht bestätigt.'));
+      }
       status.textContent='Nur Vorschau des Entwurfs. Nichts geschaltet oder gespeichert.';
-    }catch{if(current()&&request===generation)status.textContent='Aktueller Vergleich nicht bestätigt. Nichts geschaltet.';}
-    finally{pending=false;if(!closed)update();}
+    }catch{if(current()&&request===generation){stopOverlapWatch();status.textContent='Aktueller Vergleich nicht bestätigt. Nichts geschaltet.';}}
+    finally{pending=comparing=false;if(!closed)update();}
   };
   if(liveReview)liveReview.onclick=async()=>{
     const selection=liveDesired();if(!current()||pending||submitted||undoTicket||!validLive(selection))return;
@@ -275,5 +306,5 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
     finally{pending=false;if(!closed)update();}
   };
   update();
-  return {destroy(){closed=true;generation++;stopUndo();saveStatus?.destroy();details.remove();}};
+  return {destroy(){closed=true;generation++;stopOverlapWatch();stopUndo();saveStatus?.destroy();details.remove();}};
 }

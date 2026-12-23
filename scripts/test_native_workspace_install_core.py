@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import shutil
 import socket
+import sys
 import tempfile
 import zipfile
 
@@ -26,7 +27,7 @@ async def no_adapters():
     return []
 
 
-async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scripts=None, port=None, media_dirs=None):
+async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scripts=None, port=None, media_dirs=None, fixture_automations=None):
     hass = HomeAssistant(directory)
     loader.async_setup(hass)
     if port is None:
@@ -43,6 +44,8 @@ async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scri
         config[DOMAIN] = {"native_zones": True, "native_sidebar": False}
     if fixture_scripts is not None:
         config["script"] = fixture_scripts
+    if fixture_automations is not None:
+        config["automation"] = fixture_automations
     if fixture_scene:
         config["scene"] = [{"id": "legacy_pilotsuite_scene", "name": "Legacy PilotSuite Scene",
                             "entities": {"light.existing": "off"}}]
@@ -71,6 +74,17 @@ async def enroll(hass, choice):
     await hass.async_block_till_done()
 
 
+def assert_disposable_modules(component_path, *module_names):
+    """Opt-in artifact provenance check, not a blanket same-source boot assertion."""
+    expected = component_path.resolve()
+    for suffix in module_names:
+        name = f"custom_components.{DOMAIN}{suffix}"
+        module = sys.modules.get(name)
+        location = getattr(module, "__file__", None)
+        assert location and Path(location).resolve().is_relative_to(expected), (
+            "Core imported a non-disposable package module", name, location)
+
+
 async def main(existing, scenes_first, asset):
     network.async_load_adapters = no_adapters
     with tempfile.TemporaryDirectory(prefix="pilotsuite-single-install-") as temp:
@@ -86,18 +100,25 @@ async def main(existing, scenes_first, asset):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(entry) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
+                actual = sorted(path.relative_to(component_path).as_posix() for path in component_path.rglob("*") if path.is_file())
+                assert actual == sorted(archive.namelist())
+                assert all((component_path / name).read_bytes() == archive.read(name) for name in actual)
         hass = await boot(temp, yaml_owned=existing)
         try:
             if scenes_first:
                 await enroll(hass, "managed_scenes")
                 from custom_components.pilotsuite_single_action.managed_scene_store import ManagedSceneStore
 
+                if asset is not None:
+                    assert_disposable_modules(component_path, "", ".config_flow", ".managed_scene_store")
                 scene_store = ManagedSceneStore(Path(hass.config.path(".storage")))
                 original_scene = await hass.async_add_executor_job(
                     scene_store.add, "binary_sensor.fixture_zone", "Existing managed scene",
                     {"light.existing": {"state": "off"}}, {"light.existing": "existing-registry-id"})
                 [scene_entry] = hass.config_entries.async_entries(DOMAIN)
             step = await choose_workspace(hass)
+            if asset is not None:
+                assert_disposable_modules(component_path, "", ".config_flow")
             if existing:
                 assert step["type"] is FlowResultType.ABORT and step["reason"] == "workspace_owned_by_yaml"
                 assert not hass.config_entries.async_entries(DOMAIN)
@@ -108,6 +129,8 @@ async def main(existing, scenes_first, asset):
             result = await hass.config_entries.flow.async_configure(step["flow_id"], {"confirm": True})
             assert result["type"] is FlowResultType.CREATE_ENTRY, result["type"]
             await hass.async_block_till_done()
+            if asset is not None:
+                assert_disposable_modules(component_path, "", ".native")
             assert async_panel_exists(hass, PANEL) is not scenes_first, hass.config_entries.async_entries(DOMAIN)
             assert async_panel_exists(hass, "pilotsuite-dokumentation") is not scenes_first
             assert async_panel_exists(hass, "pilotsuite-swagger") is not scenes_first
@@ -124,7 +147,15 @@ async def main(existing, scenes_first, asset):
         hass = await boot(temp)
         try:
             assert async_panel_exists(hass, PANEL)
+            if asset is not None:
+                assert_disposable_modules(component_path, "", ".native")
             assert hass.config_entries.async_get_entry(ident) is not None and hass.data[DOMAIN]._serving()
+            # Exact checkout only; older historical ZIPs deliberately need
+            # not contain newly proven private read routes.
+            if asset is None:
+                from homeassistant.const import __version__ as core_version
+                handlers=hass.data['websocket_api']
+                assert (DOMAIN+'/timeline_run_receipt' in handlers)==(core_version in ('2026.12.2','2026.12.3'))
             await hass.config_entries.async_remove(ident)
             assert not hass.data[DOMAIN]._serving(), "revoked workspace must no longer serve requests"
             assert not async_panel_exists(hass, PANEL)

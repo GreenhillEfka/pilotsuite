@@ -21,7 +21,7 @@ class ManualLightWitnesses:
     def __init__(self):
         self._rows = deque(maxlen=4096)
 
-    def record_submitted(self, *, actor, zone, entity, context, started):
+    def record_submitted(self, *, actor, zone, entity, context, started, connection=None):
         if (not isinstance(actor,str) or not actor or not isinstance(zone,str) or not zone
                 or not isinstance(entity,str) or not _LIGHT.fullmatch(entity)
                 or getattr(context,'user_id',None)!=actor or getattr(context,'parent_id',False) is not None

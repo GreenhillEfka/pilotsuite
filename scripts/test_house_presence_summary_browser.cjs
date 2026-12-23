@@ -1,0 +1,87 @@
+'use strict';
+const assert=require('node:assert/strict'),path=require('node:path');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+(async()=>{
+ const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+ try{for(const bundled of [false,true])for(const width of [320,1280]){
+  const root=path.resolve(__dirname,bundled?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
+  const page=await browser.newPage({viewport:{width,height:900}});
+  await page.route('http://presence-summary.fixture/**',route=>route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'}));
+  await page.route(url=>url.hostname!=='presence-summary.fixture',route=>route.abort());
+  await page.goto('http://presence-summary.fixture/');
+  await page.addScriptTag({path:path.join(root,bundled?'zone-v27.js':'zone.js')});
+  const host=page.locator('ps-zone-action');
+  await host.evaluate((el,{app,profile})=>{
+   if(app)el.dataset.pilotAppShell='true';
+   const zones=(profile?Array.from({length:13},(_,i)=>['on','off','unknown'][i%3]):['on','off','off','unknown','on']).map((state,i)=>({anchor:'binary_sensor.test_zone_'+i,name:'Testzone '+i,state}));
+   const states=Object.fromEntries(zones.map(row=>[row.anchor,{entity_id:row.anchor,state:row.state,attributes:{device_class:'presence'}}]));
+   const presence_observation={basis:'authorized_workspace_presence_anchors_only',status:'partial',visible_anchors:5,present:2,absent:2,unknown:1};
+   window.count=0;window.mode=profile?'old':'exact';
+   const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states,entities:{},
+    ...(app?{panelContract:{legacy:false,mode:'native'}}:{}),callWS:async req=>{
+    if(!req.type.endsWith('/workspace')||req.anchor)throw Error('unexpected query');
+    count++;return {zones,...(mode==='old'?{}:{presence_observation:mode==='wrong'?{...presence_observation,present:5}:presence_observation})};
+   }};
+   el.hass=hass;
+   window.push=()=>{const id=zones[0].anchor;el.hass={...el.ha,states:{...el.ha.states,[id]:{...states[id],attributes:{restored:true}}}};};
+   window.allUnknown=()=>{el.hass={...el.ha,states:Object.fromEntries(zones.map(row=>[row.anchor,{...states[row.anchor],attributes:{restored:true}}]))};};
+   window.restore=()=>{el.hass={...el.ha,states:{...states}};};
+   window.revoke=()=>{el.hass={...el.ha,entities:{}};};
+   window.openCase=mode=>{window.mode=mode;const c=count;el.openView('zones');return c;};
+   el.openView('zones');
+  },{app:bundled,profile:process.argv.includes('--presence-attr-profile')});
+  if(process.argv.includes('--presence-attr-profile')){
+   await host.getByText('13 Habitus-Zonen',{exact:true}).waitFor();
+   const result=await host.evaluate(async el=>{
+    const before=window.count,nodes=[...el.shadowRoot.querySelectorAll('[data-ps-presence-anchor]')],snapshot=()=>nodes.map(n=>[n.dataset.psPresenceAnchor,n.dataset.state,n.textContent]);
+    const old=snapshot();let records=0;const watcher=new MutationObserver(changes=>{records+=changes.filter(x=>x.target.matches('[data-ps-presence-anchor]')).length;});
+    watcher.observe(el.shadowRoot,{subtree:true,attributes:true,attributeFilter:['data-state']});
+    for(let i=0;i<20;i++)el.hass={...el.ha,states:{...el.ha.states,'sensor.unrelated':{state:String(i)}}};await Promise.resolve();
+    const stable=records===0&&JSON.stringify(old)===JSON.stringify(snapshot());
+    const id=nodes[0].dataset.psPresenceAnchor,update=(state,attributes={})=>{el.hass={...el.ha,states:{...el.ha.states,[id]:{entity_id:id,state,attributes}}};};
+    update('off');await Promise.resolve();const absent=[nodes[0].dataset.state,nodes[0].textContent];
+    update('on',{restored:true});await Promise.resolve();const unknown=[nodes[0].dataset.state,nodes[0].textContent];
+    update('on');await Promise.resolve();const present=[nodes[0].dataset.state,nodes[0].textContent];
+    watcher.disconnect();return {size:nodes.length,stable,records,absent,unknown,present,reads:window.count-before};
+   });
+   assert.deepEqual(result,{size:13,stable:true,records:3,absent:['off','Nicht anwesend'],unknown:['unknown','Anwesenheit unbekannt'],present:['on','Anwesend'],reads:0});
+   console.log(`${bundled?'App packed':'Native'} ${width}: 20 unrelated state refreshes on 13 zone tiles, 260→0 redundant state mutations; three actual changes/unknown repaint exactly once, no queries`);await page.close();continue;
+  }
+  const scope=host.locator('[data-ps-presence-summary]'), rows=scope.locator('[data-presence-summary-state]');
+  await scope.waitFor();
+  const coverage=scope.locator('[data-ps-presence-coverage]');
+  const checkCoverage=async(known,total)=>{
+   await coverage.getByText('Datenabdeckung: '+known+'/'+total+' sichtbare Zonen mit bekanntem Anwesenheitszustand',{exact:true}).waitFor();
+   const bar=coverage.locator('.ps-presence-coverage-track');
+   assert.equal(await bar.getAttribute('aria-hidden'),'true');
+   assert(await coverage.evaluate(el=>el.clientWidth>=el.scrollWidth));
+   const range=await bar.evaluate(el=>({full:el.clientWidth,filled:el.firstElementChild.getBoundingClientRect().width}));
+   assert(range.full>0&&Math.abs(range.filled-range.full*known/total)<1.1,JSON.stringify(range));
+  };
+  await checkCoverage(4,5);
+  assert.deepEqual(await rows.allTextContents(),['2 mit gemeldeter Anwesenheit','2 ohne gemeldete Anwesenheit','1 unbekannt']);
+  assert.match(await scope.textContent(),/^Sichtbare Zonen:/);
+  assert(await scope.evaluate(el=>el.clientWidth>=el.scrollWidth));
+  const filter=host.getByRole('button',{name:'Nur anwesende Zonen',exact:true});
+  assert.equal(await filter.locator('.ps-zone-filter-count').isVisible(),false);
+  const reads=await page.evaluate(()=>count);
+  await page.evaluate(()=>push());assert.deepEqual(await rows.allTextContents(),['1 mit gemeldeter Anwesenheit','2 ohne gemeldete Anwesenheit','2 unbekannt']);
+  await checkCoverage(3,5);
+  await page.evaluate(()=>allUnknown());await checkCoverage(0,5);
+  assert.deepEqual(await rows.allTextContents(),['0 mit gemeldeter Anwesenheit','0 ohne gemeldete Anwesenheit','5 unbekannt']);
+  await page.evaluate(()=>restore());await checkCoverage(4,5);
+  await page.evaluate(()=>push());await checkCoverage(3,5);
+  await filter.press('Enter');assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
+  await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
+  await filter.press('Enter');await scope.waitFor();await checkCoverage(3,5);
+  await page.evaluate(()=>revoke());assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
+  assert.equal(await page.evaluate(()=>count),reads);
+  for(const mode of ['old','wrong']){
+   const baseline=await page.evaluate(mode=>openCase(mode),mode);
+   await page.waitForFunction(c=>window.count>c,baseline);
+   await host.getByText('5 Habitus-Zonen',{exact:true}).waitFor();
+   assert.equal(await scope.count(),0);
+  }
+  console.log((bundled?'App packed':'Native')+' '+width+': visible-scope presence, explicit unknown, restored evidence and stale roster handled, filter and old backend preserved; no query from display');await page.close();
+ }}finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

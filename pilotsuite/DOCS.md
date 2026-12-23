@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.138. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.139. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -42,6 +42,13 @@ Optional für Hermes Agent: `styx_hermes_catalog_url` ist auf die lokale HTTPS-A
 **Fehlerhilfe:** App fehlt → GitHub-Erreichbarkeit, exakte Repository-URL, Supervisor-Protokoll und Architektur prüfen. Build scheitert → App-Protokoll und Zugriff auf gepinnte Quellen prüfen, nicht den Schutzmodus abschalten. Kein Ingress → prüfen, dass die richtige App gestartet ist, mit HA-Admin öffnen und App-/Supervisor-Protokoll lesen. Fehlende Daten → „Quellen und Rechte“ prüfen; keine Beispieldaten einsetzen. Teile bei einer Fehlermeldung nur Release-Version, Commit, betroffenen Schritt und bereinigte Logs. Keine Haushaltsdaten oder Zugangsdaten veröffentlichen.
 
 ## Current product: Habitus zone structure
+
+**Nativer Zonen-Editor:** Bei tatsächlich geladener, kompatibler nativer
+Anbindung findest du den geprüften Bedienweg zum Hinzufügen vorhandener Entitäten
+und zum Lesen der Original-HA-Labels in PilotSuite unter **Dokumentation → Zonen,
+Geräte und Labels**. Er benötigt Administratorrechte, eine konkrete Vorschau und
+bewusstes Speichern. Der folgende ältere App-Konfigurationsweg ist davon getrennt;
+eine App-Aktualisierung allein bestätigt keine aktualisierte native Anbindung.
 
 Open **Habituszonen**, then **Zone bearbeiten** to select areas and import a manual
 zone label or plan a new one. Device labels bring their entities. Select members
@@ -218,7 +225,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.138`
+- Release: `0.1.0-alpha.139`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 

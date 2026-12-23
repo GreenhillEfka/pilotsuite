@@ -6,9 +6,9 @@ const path=require('node:path');
 const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
 
 (async()=>{
-  const sidebarMode=process.argv.includes('--native-sidebar');
+  const sidebarMode=process.argv.includes('--native-sidebar'),reconnectMode=process.argv.includes('--zone-reconnect');
   const child=spawn(process.env.HA_PROTOCOL_PYTHON,
-    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser',...(sidebarMode?['--native-sidebar']:[])],
+    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser',...(sidebarMode?['--native-sidebar']:[]),...(reconnectMode?['--native-reconnect']:[])],
     {stdio:['pipe','pipe','inherit']});
   let browser;
   try{
@@ -71,8 +71,104 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     }
     assert.equal(await entry.count(),sidebarMode?1:0,'only opt-in mode shows the native sidebar entry');
     if(sidebarMode)assert.deepEqual(secondLogins,[],'clicking PilotSuite does not ask for a second sign-in');
+    if(reconnectMode){
+      assert(sidebarMode,'use the ordinary visible native entry');
+      const panel=page.locator('ps-zone-action').first();
+      const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
+      const light=page.getByRole('heading',{name:/native light 0$/i});
+      const lightGroup=page.getByRole('group',{name:'native light 0',exact:true});
+      const command=name=>lightGroup.getByRole('button',{name,exact:true});
+      const fixture=async operation=>new Promise((resolve,reject)=>{
+        const reader=readline.createInterface({input:child.stdout});const timer=setTimeout(()=>{reader.close();reject(Error('Missing reconnect fixture readback'));},operation.value==='await_blocked'?18000:6000);
+        reader.on('line',line=>{if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));if(!('native_light_observation'in payload)&&!('native_light_calls'in payload)&&!('native_reconnect_gate'in payload))return;clearTimeout(timer);reader.close();resolve(payload);});child.stdin.write(JSON.stringify(operation)+'\n');
+      });
+      let popups=0;page.on('popup',()=>popups++);
+      await page.getByRole('button',{name:/^native presence 0/}).first().tap();await zone.waitFor();await light.waitFor();
+      await command('Einschalten').waitFor();
+      await zone.evaluate(el=>el.focus({preventScroll:true}));
+      const before=await panel.evaluate(el=>{window.reconnectFixturePanel=el;window.reconnectFixtureConnection=el.ha.connection;window.reconnectFixtureActor=el.ha.user.id;return {
+        anchor:el.anchor,room:el.room,focused:el.shadowRoot.activeElement?.textContent,history:history.length,
+        socket:el.ha.connection.socket instanceof WebSocket};});
+      assert(before.socket,'actual browser WebSocket available');assert.equal(before.anchor,data.native[0].anchor);assert.equal(before.focused,'native presence 0');
+      // Do not rely on browser offline emulation timing: the disposable
+      // real Core refuses new WS upgrades while explicitly blocked via stdin.
+      // Its existing authenticated socket is closed by the browser as before.
+      const disconnect=async()=>{
+        const blocked=await fixture({operation:'native_reconnect_gate',value:'block'});assert(blocked.blocked&&!blocked.attempted);
+        await panel.evaluate(el=>{const socket=el.ha.connection.socket;if(socket.readyState!==WebSocket.OPEN)throw Error('Expected authenticated open socket');socket.close();});
+        const attempt=await fixture({operation:'native_reconnect_gate',value:'await_blocked'});assert(attempt.blocked&&attempt.attempted);
+        await page.waitForFunction(()=>window.reconnectFixtureConnection.connected===false);
+        await panel.getByRole('heading',{name:'Verbindung getrennt',exact:true}).waitFor();
+      };
+      const restore=async()=>{const allowed=await fixture({operation:'native_reconnect_gate',value:'allow'});assert(!allowed.blocked&&allowed.attempted);};
+      await disconnect();
+      assert.equal(await light.count(),0);assert.equal(await command('Einschalten').count(),0);
+      const observation=await fixture({operation:'native_light_observation',value:'unavailable'});assert.equal(observation.calls,0);
+      await restore();
+      await zone.waitFor({timeout:60000});await light.waitFor();
+      await lightGroup.getByText('Nicht erreichbar',{exact:true}).waitFor();
+      const after=await panel.evaluate(el=>({samePanel:el===window.reconnectFixturePanel,sameConnection:el.ha.connection===window.reconnectFixtureConnection,
+        anchor:el.anchor,room:el.room,actorSame:el.ha.user.id===window.reconnectFixtureActor,focused:el.shadowRoot.activeElement?.textContent??null,history:history.length}));
+      console.log('actual native selected zone after connection close '+JSON.stringify({before:{anchor:before.anchor,room:before.room,focused:before.focused,history:before.history},after}));
+      assert.equal(after.anchor,before.anchor);assert.equal(after.room,before.room);assert.equal(after.history,before.history);
+      assert(after.samePanel&&after.sameConnection&&after.actorSame);assert.equal(after.focused,before.focused);
+      assert.equal(await command('Einschalten').count(),0);assert.equal(await command('Ausschalten').count(),0);
+      assert.deepEqual(secondLogins,[]);assert.equal(popups,0);assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+      // A user who moves focus outside the workspace while disconnected
+      // must not be pulled back into it on reconnect.
+      await disconnect();
+      const outside=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');await outside.focus();
+      assert(await outside.evaluate(el=>el.getRootNode().activeElement===el));
+      await restore();await zone.waitFor({timeout:60000});await light.waitFor();
+      assert(await outside.evaluate(el=>el.getRootNode().activeElement===el),'reconnect does not steal external focus');
+      assert.equal(await command('Einschalten').count(),0);assert.equal(await command('Ausschalten').count(),0);
+      assert.deepEqual(secondLogins,[]);assert.equal(popups,0);assert.equal(await page.evaluate(()=>history.length),before.history);
+      const audit=await fixture({operation:'native_light_audit'});assert.equal(audit.native_light_calls,0);
+      console.log('PASS real native selected-zone reconnect: exact focus or external focus respected, fresh unavailable state, no commands/login/window');
+      return;
+    }
     await page.setViewportSize(mobile.viewport);
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+    // Actual native Settings, user-owned Store, explicit write and reload. The
+    // Home Assistant host theme and device configuration remain untouched.
+    const appearanceHost=page.locator('ps-zone-action').first();
+    await appearanceHost.getByRole('button',{name:'Einstellungen',exact:true}).tap();
+    const appearance=appearanceHost.getByRole('region',{name:'Persönliche Darstellung',exact:true});
+    await appearance.getByText('Persönliche Darstellung geladen.',{exact:true}).waitFor();
+    const color=appearance.getByRole('combobox',{name:'Farbschema',exact:true}),density=appearance.getByRole('combobox',{name:'Abstände',exact:true});
+    const persist=appearance.getByRole('button',{name:'Darstellung speichern',exact:true});
+    assert.equal(await persist.isEnabled(),false);await color.selectOption('dark');await density.selectOption('compact');
+    assert.equal(await persist.isEnabled(),true);await persist.tap();await appearance.getByText('Persönliche Darstellung gespeichert.',{exact:true}).waitFor();
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-theme'),'dark');
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-density'),'compact');
+    assert.equal(await appearanceHost.evaluate(el=>getComputedStyle(el).getPropertyValue('--ps-gap').trim()),'12px');
+    await page.reload();await appearance.getByText('Persönliche Darstellung geladen.',{exact:true}).waitFor();
+    assert.equal(await color.inputValue(),'dark');assert.equal(await density.inputValue(),'compact');
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-theme'),'dark');
+    const createPoint=appearance.getByRole('button',{name:'Darstellungspunkt erstellen',exact:true});
+    await createPoint.tap();await appearance.getByText('Darstellungspunkt erstellt.',{exact:true}).waitFor();
+    await color.selectOption('light');await density.selectOption('comfortable');await persist.tap();
+    await appearance.getByText('Persönliche Darstellung gespeichert.',{exact:true}).waitFor();
+    const previewPoint=appearance.getByRole('button',{name:'Wiederherstellung prüfen',exact:true});
+    const confirmPoint=appearance.getByRole('button',{name:'Darstellung jetzt wiederherstellen',exact:true});
+    assert.equal(await confirmPoint.count(),0);await previewPoint.tap();
+    await appearance.getByText('Farbschema: Hell → Dunkel · Abstände: Komfortabel → Kompakt',{exact:true}).waitFor();
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-theme'),'light','preview does not change settings');
+    await appearance.getByRole('button',{name:'Vorschau abbrechen',exact:true}).tap();assert.equal(await confirmPoint.count(),0);
+    await previewPoint.tap();await confirmPoint.tap();
+    await appearance.getByText('Darstellungspunkt wiederhergestellt. Keine HA-Konfiguration geändert.',{exact:true}).waitFor();
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-theme'),'dark');assert.equal(await appearanceHost.getAttribute('data-ps-native-density'),'compact');
+    await page.reload();await appearance.getByText('Persönliche Darstellung geladen.',{exact:true}).waitFor();
+    assert.equal(await color.inputValue(),'dark');assert.equal(await density.inputValue(),'compact');
+    await appearance.getByText('1 Darstellungspunkt vorhanden.',{exact:true}).waitFor();
+    console.log('PASS native settings-only savepoint preview, cancel, explicit restore and reload');
+    await color.selectOption('auto');await density.selectOption('comfortable');await persist.tap();
+    await appearance.getByText('Persönliche Darstellung gespeichert.',{exact:true}).waitFor();
+    assert.equal(await appearanceHost.getAttribute('data-ps-native-density'),null);
+    await appearanceHost.getByRole('button',{name:'Habitus-Zonen',exact:true}).tap();
+    await appearanceHost.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+    assert.deepEqual(secondLogins,[],'native presentation save and reload reuse the HA session');
+    console.log('PASS native private appearance profile persists after reload, changes actual shared tokens, no second sign-in');
     if(sidebarMode){
       const overview=page.getByRole('heading',{name:'Habitus-Zonen',exact:true});
       const wholeZone=page.getByRole('heading',{name:'native presence 0',exact:true});
@@ -179,6 +275,14 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const route=page.locator('.brain-drawing .brain-verified-route');
     await route.waitFor({state:'visible'});
     assert.equal(await page.locator('.brain-verified-live').count(),0,'historical read must not look live');
+    const selectedEvidence=page.locator('.ps-run-evidence').first();
+    await selectedEvidence.locator('summary').tap();await selectedEvidence.getByText('Laufbeleg bestätigt · Momentaufnahme.',{exact:true}).waitFor();
+    await selectedEvidence.getByText('Bestätigte Home-Assistant-Regelspur',{exact:true}).waitFor();
+    assert.equal(await selectedEvidence.getByText('Nicht bestätigt',{exact:true}).count(),2);
+    assert.equal(await selectedEvidence.locator('dl').getByText(/action\/\d+/).count(),1);
+    assert.equal(await page.locator('.brain-verified-live').count(),0,'evidence remains historical');
+    await selectedEvidence.locator('summary').tap();assert.equal(await selectedEvidence.locator('dl').count(),0);
+    console.log('PASS genuine native selected run evidence, exact revalidation and no live implication');
     await page.getByRole('button',{name:'Live beobachten',exact:true}).tap();
     await page.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor();
     assert.equal(await page.locator('.brain-verified-live').count(),0,'initial poll must not replay old runs');
@@ -335,10 +439,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const sceneCard=page.locator('section.ps-device-frame').filter({
       has:page.getByRole('heading',{name:'Native Scene Fixture',exact:true})
     });
-    await sceneCard.getByText('Aktuell und Szene vergleichen',{exact:true}).tap();
-    await sceneCard.getByText('Nur Vorschau. Die Szene wurde nicht gestartet.',{exact:true}).waitFor();
+    await sceneCard.getByText('Aktueller Soll-Ist-Abgleich',{exact:true}).tap();
+    await sceneCard.getByText('Momentaufnahme: Ist → Szenenziel. Dieser Vergleich startet nichts und belegt nicht, ob die Ziele nach einem Start erreicht wurden.',{exact:true}).waitFor();
     assert.equal(await captureSceneState(),beforeCompare);
-    await sceneCard.getByText('Aktuell und Szene vergleichen',{exact:true}).tap();
+    await sceneCard.getByText('Aktueller Soll-Ist-Abgleich',{exact:true}).tap();
     await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).tap();
     await page.getByRole('button',{name:'Jetzt starten',exact:true}).tap();
     await page.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();
@@ -607,8 +711,14 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     });
     assert.deepEqual(zoneAudit,[['start','native_zone_00'],['lights_off','native_zone_00'],['accent','native_zone_00'],['accent','first'],['accent','second']]);
 
-    await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
-    await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();
+    const directZoneMenu=page.locator('[data-ps-native-zone-nav] summary');
+    if(await directZoneMenu.isVisible()){
+      await directZoneMenu.tap();
+      await page.getByRole('navigation',{name:'Direkt zur Habitus-Zone'}).getByRole('button',{name:/native presence 1$/i}).tap();
+    }else{
+      await page.getByText('Habitus-Zonen wechseln',{exact:true}).tap();
+      await page.getByRole('navigation',{name:'Andere Habitus-Zone öffnen'}).getByRole('button',{name:/native presence 1$/i}).tap();
+    }
     await page.getByRole('heading',{name:/native light 1$/i}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Alle Lichter aus',exact:true}).count(),0);
     await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).tap();

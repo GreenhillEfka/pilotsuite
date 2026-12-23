@@ -43,7 +43,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
                       async_get_entity_id=lambda domain,platform,uid:self.registry_uid.get((domain,platform,uid)))
         self.options=dict(hass=fixture,source=source,store=self.store,registry=registry,
                           workspace_listing=workspace,current=current,policy_read="read",policy_control="control")
-        self.adapter=adapter.ManagedSceneNativeAdapter(**self.options,teststand=True)
+        self.loaded_record=None
+        self.adapter=adapter.ManagedSceneNativeAdapter(**self.options,teststand=True,
+            test_registration_current=lambda record,entity,entry:self.loaded_record==record)
 
     async def prepare(self):
         return await self.adapter.prepare(self.conn,anchor=self.anchor,name="Fixture",selected=[self.entity])
@@ -62,10 +64,17 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.registry[native]=Data(disabled=False,unique_id=uid,platform="pilotsuite_single_action")
         self.registry_uid[("scene","pilotsuite_single_action",uid)]=native
         self.live[native]=Data(state="unknown",attributes={})
+        self.assertEqual((await self.adapter.read_status(self.conn,anchor=self.anchor,receipt=token))["status"],"stored_registration_pending")
+        self.loaded_record=self.store.list()[0]
         self.assertEqual((await self.adapter.read_status(self.conn,anchor=self.anchor,receipt=token))["entity"],native)
         self.assertEqual(self.live[self.entity].state,"off")
         self.assertEqual((await self.adapter.confirm(self.conn,anchor=self.anchor,receipt=token,confirmed=True))["status"],"unavailable")
         self.assertEqual(len(self.store.list()),1)
+        original=self.loaded_record
+        self.loaded_record=self.store.replace_owned_revision(original,"Edited",
+            {self.entity:{"state":"off"}},{self.entity:"desk_reg"})
+        self.assertEqual(self.loaded_record.revision,2)
+        self.assertEqual(await self.adapter.read_status(self.conn,anchor=self.anchor,receipt=token),{"status":"unavailable"})
 
     async def test_binding_drift_and_permission_no_store(self):
         token=(await self.prepare())["receipt"]
@@ -79,6 +88,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
     async def test_teststand_opt_in_and_foreign_route(self):
         with self.assertRaises(ValueError):
             adapter.ManagedSceneNativeAdapter(**self.options)
+        with self.assertRaises(ValueError):
+            adapter.ManagedSceneNativeAdapter(**self.options,enabled_check=lambda:True,
+                test_registration_current=lambda *args:True)
         token=(await self.prepare())["receipt"]
         self.assertEqual((await self.adapter.confirm(self.conn,anchor="binary_sensor.other",receipt=token,
                                                        confirmed=True))["status"],"unavailable")

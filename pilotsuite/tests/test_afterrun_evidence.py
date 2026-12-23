@@ -76,3 +76,14 @@ class EvidenceTest(unittest.TestCase):
         self.assertIsNotNone(normalize(raw,**kw))
         kw['guard_clear']=lambda *_:False
         self.assertIsNone(normalize(raw,**kw))
+
+    def test_pinned_core_duplicate_exact_target_only(self):
+        for duplicate in (TIMER,[TIMER],['timer.other'],[TIMER,'timer.other'],['all'],[TIMER,TIMER],None):
+            with self.subTest(duplicate=duplicate):
+                raw,kw=fixture()
+                params=raw['trace'][PATH][0]['result']['params']
+                params['target']={'entity_id':[TIMER]}
+                params['service_data']={'duration':620,'entity_id':duplicate}
+                self.assertEqual(normalize(raw,**kw) is not None,duplicate in (TIMER,[TIMER]))
+        raw,kw=fixture();raw['trace'][PATH][0]['result']['params']['service_data']={'duration':620,'entity_id':[TIMER],'area_id':'other'}
+        self.assertIsNone(normalize(raw,**kw))

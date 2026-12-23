@@ -31,6 +31,9 @@ class _Pending:
     amount: int | None = None
     undo: bool = False
     strict_leaf: bool = False
+    direct_undo: bool = False
+    direct_guard: object = None
+    inverse_epoch: int | None = None
 
 
 class Executor:
@@ -41,11 +44,14 @@ class Executor:
         self._manual_light_witnesses = manual_light_witnesses
         self._turn_on_undo = turn_on_undo
         self._pending: dict[str, _Pending] = {}
+        self.scene_aftercheck = None  # optional dormant native observation only
+        self.direct_undo_timeline = False
 
-    async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False, expected_undo_epoch=None):
+    async def prepare(self, connection, binding, action, *, observed=None, amount=None, undo=False, expected_undo_epoch=None,direct_undo=False,direct_guard=None):
         if ((amount is None and action not in ('turn_on','turn_off','end_zone'))
                 or (amount is not None and action not in ('set_brightness','set_minutes','set_lux','set_percent'))):return None
         strict_leaf = expected_undo_epoch is not None
+        if direct_undo is True and (not strict_leaf or not callable(direct_guard) or direct_guard() is not True):return None
         if strict_leaf and (type(expected_undo_epoch) is not int or expected_undo_epoch<0
                 or not undo or action!='turn_off' or observed is None or amount is not None
                 or type(binding) is not Binding or not (binding.member_id or '').startswith('light.')):
@@ -53,6 +59,17 @@ class Executor:
         stamp = await self._source.prepare(connection, binding, action)
         if stamp is None or (strict_leaf and stamp.epoch!=expected_undo_epoch):
             return None
+        inverse_epoch=None
+        if (self.direct_undo_timeline is True and not undo and action=='turn_on' and amount is None
+                and (binding.member_id or '').startswith('light.')):
+            # Original direct preview independently observes the inverse grant.
+            # Confirm revalidates the same policy epoch. A later grant cannot
+            # retroactively create Undo; evidence failure does not deny turn-on.
+            key=self._source._key(stamp.key[0],binding,'turn_off')
+            try:
+                epoch,present=await self._hass.async_add_executor_job(self._source._ledger.grant_snapshot,(key,))
+                if epoch==stamp.epoch and key in present:inverse_epoch=epoch
+            except Exception:pass
         now = monotonic()
         for actor, request in tuple(self._pending.items()):
             if now >= request.deadline:
@@ -61,7 +78,7 @@ class Executor:
         if actor not in self._pending and len(self._pending) >= MAX_PENDING:
             return None
         proof = token_urlsafe(24)
-        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed, amount, undo, strict_leaf)
+        self._pending[actor] = _Pending(connection, binding, action, stamp, proof, now + TTL, observed, amount, undo, strict_leaf,direct_undo is True,direct_guard,inverse_epoch)
         return proof
 
     async def confirm(self, connection, proof, message):
@@ -91,6 +108,9 @@ class Executor:
                             or state is None or state.state!=STATE_ON or 'entity_id' in state.attributes
                             or state.attributes.get('assumed_state') or state.attributes.get('restored')):
                         return None
+                    if request.direct_undo:
+                        from .scene_leaf_identity import single_leaf
+                        if not connection.user.is_admin or request.direct_guard() is not True or not single_leaf(self._hass,entry,state):return None
                     if entry.domain=='scene':
                         from .scene_scope import native_scene
                         found=native_scene(self._hass,request.binding.zone_id,entry.entity_id,connection.user)
@@ -98,8 +118,21 @@ class Executor:
                                 or validate() is not True or monotonic()>=request.deadline):
                             return None
                         ctx=connection.context(message)
-                        await self._hass.services.async_call('scene','turn_on',{'entity_id':entry.entity_id},
-                                                            blocking=False,context=ctx)
+                        observation=None
+                        if self.scene_aftercheck is not None:
+                            try:observation=self.scene_aftercheck.begin(connection,request.binding,request.proof,ctx)
+                            except Exception:pass  # evidence must not alter ordinary submission
+                        try:
+                            await self._hass.services.async_call('scene','turn_on',{'entity_id':entry.entity_id},
+                                                                blocking=False,context=ctx)
+                        except Exception:
+                            if observation is not None:
+                                try:self.scene_aftercheck.submitted(connection,observation,False)
+                                except Exception:pass
+                            raise
+                        if observation is not None:
+                            try:self.scene_aftercheck.submitted(connection,observation,True)
+                            except Exception:pass
                         return {'status':'submitted','context':ctx.id}
                     if request.action=='end_zone':
                         if (entry.domain!='script' or not state or state is not request.observed
@@ -164,7 +197,7 @@ class Executor:
                         try:
                             self._manual_light_witnesses.record_submitted(
                                 actor=actor,zone=request.binding.zone_id,entity=targets,
-                                context=ctx,started=witness_at,
+                                context=ctx,started=witness_at,connection=connection,
                             )
                         except Exception:
                             pass
@@ -173,7 +206,7 @@ class Executor:
                         and entry.domain=='light' and entry.platform not in ('group','switch_as_x','template')
                         and isinstance(targets,str) and state.state==STATE_OFF):
                         try:
-                            if undo_id:=self._turn_on_undo.record(connection,request.binding,state,ctx.id):
+                            if undo_id:=self._turn_on_undo.record(connection,request.binding,state,ctx.id,origin="direct",inverse_epoch=request.inverse_epoch):
                                 response['undo_candidate']=undo_id
                         except Exception:
                             pass
@@ -226,7 +259,7 @@ class Executor:
                     # Reserve witness capacity before the forward action. The
                     # witness is not an effect claim; only matching subsequent
                     # state/context enables the independently confirmed inverse.
-                    key=self._turn_on_undo.record(connection,binding,state,ctx.id)
+                    key=self._turn_on_undo.record(connection,binding,state,ctx.id,origin="scene_trial")
                     if not key:return None
                     response['undo_candidate']=key
                 await self._hass.services.async_call('light','turn_off' if restore else 'turn_on',

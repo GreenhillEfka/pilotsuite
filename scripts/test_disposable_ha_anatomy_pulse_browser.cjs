@@ -1,0 +1,124 @@
+/* Genuine Core Full-Brain pulse: actual state feed and WebGL range/tint; no household or device command. */
+'use strict';
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+const segments=JSON.parse(fs.readFileSync(path.join(__dirname,'../custom_components/pilotsuite_single_action/brain-anatomy-segments-v1.json'),'utf8'));
+const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
+const same=(a,b)=>a?.length===b.length&&a.every((v,i)=>Math.abs(v-b[i])<1e-6);
+const {spawn}=require('node:child_process');
+const readline=require('node:readline');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT||'playwright');
+(async()=>{
+ const child=spawn(process.env.HA_PROTOCOL_PYTHON,[path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser','--native-sidebar'],{stdio:['pipe','pipe','inherit']});
+ let browser;
+ const lines=readline.createInterface({input:child.stdout});
+ const messages=[];let waiter=null;
+ lines.on('line',line=>{if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));if(waiter&&waiter.predicate(payload)){const cb=waiter;waiter=null;clearTimeout(cb.timer);cb.resolve(payload);}else messages.push(payload);});
+ const receive=(predicate,timeout=10000)=>new Promise((resolve,reject)=>{
+  const index=messages.findIndex(predicate);if(index>=0){resolve(messages.splice(index,1)[0]);return;}
+  assert.equal(waiter,null);const timer=setTimeout(()=>{waiter=null;reject(Error('Disposable fixture response timeout'));},timeout);waiter={predicate,resolve,timer};
+ });
+ try{
+  const data=await receive(row=>typeof row.port==='number',150000);assert(data.version.startsWith('2026.12.'));
+  browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+  const origin='http://127.0.0.1:'+data.port;
+  const page=await browser.newPage({viewport:{width:1280,height:900},locale:'en-US'});page.setDefaultTimeout(20000);
+  const scopedReads=[],serviceWrites=[];page.on('websocket',socket=>socket.on('framesent',frame=>{
+   if(typeof frame.payload!=='string')return;const row=JSON.parse(frame.payload);
+   if(typeof row.type==='string'&&row.type.startsWith('pilotsuite_single_action/'))scopedReads.push(row.type);
+   if(row.type==='call_service')serviceWrites.push(row.domain+'.'+row.service);
+  }));
+  await page.addInitScript(()=>{
+   const contexts=new WeakMap();let next=0;window.pulseDraws=[];
+   const draw=WebGLRenderingContext.prototype.drawElements,uniform=WebGLRenderingContext.prototype.uniform3f;
+   WebGLRenderingContext.prototype.uniform3f=function(location,...values){
+    if(this.canvas.classList.contains('brain-anatomy-underlay'))this.lastTint=values;
+    return uniform.call(this,location,...values);
+   };
+   WebGLRenderingContext.prototype.drawElements=function(mode,count,type,offset){
+    if(this.canvas.classList.contains('brain-anatomy-underlay')){if(!contexts.has(this))contexts.set(this,++next);
+     window.pulseDraws.push({context:contexts.get(this),count,offset,tint:this.lastTint,at:performance.now()});
+     if(window.pulseDraws.length>5000)window.pulseDraws.shift();}
+    return draw.call(this,mode,count,type,offset);
+   };
+  });
+  await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  await page.goto(origin+'/profile/general');
+  await page.locator('input[name="username"]').fill(data.browser.username);
+  await page.locator('input[name="password"]').fill(data.browser.password);
+  const submitted=page.waitForResponse(response=>response.request().method()==='POST'&&/^\/auth\/login_flow\/[A-Za-z0-9]+$/.test(new URL(response.url()).pathname));
+  await page.getByRole('button',{name:/^(log in|sign in)$/i}).click();
+  assert.equal((await (await submitted).json()).type,'create_entry');
+  await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true&&document.querySelector('home-assistant')?.hass?.user?.is_admin===true,null,{timeout:60000});
+  const entry=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');await entry.waitFor();assert.equal(await entry.count(),1);
+  await entry.click();const host=page.locator('ps-zone-action').first();
+  await host.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:60000});
+  const route=()=>new URL(page.url()).pathname;
+  const nav=host.getByRole('navigation',{name:'PilotSuite',exact:true});
+  // The host's sandbox cannot start analytics multicast; explicitly complete the
+  // genuine Core singleton in the isolated lab, without exposing its UUID.
+  child.stdin.write('{"operation":"native_visual_cache_ready"}\n');
+  await receive(row=>row.native_visual_cache_ready===true);
+  const setPresence=async value=>{child.stdin.write(JSON.stringify({operation:'native_workspace_presence',value})+'\n');
+   await receive(row=>row.native_workspace_presence===value);};
+  const clearDraws=()=>page.evaluate(()=>{window.pulseDraws=[];});
+  const draws=()=>page.evaluate(()=>window.pulseDraws);
+  for(const width of [320,1280]){
+   await page.setViewportSize({width,height:900});await page.emulateMedia({reducedMotion:'no-preference'});
+   child.stdin.write('{"operation":"native_visual_presence_baseline"}\n');await receive(row=>row.native_visual_presence_baseline===true);
+   const ws=await page.evaluate(()=>document.querySelector('home-assistant').hass.callWS({type:'pilotsuite_single_action/workspace'}));
+   assert.match(ws.visual_instance_id,/^[0-9a-f]{64}$/);const row=ws.zones.find(row=>row.anchor===data.native[0].anchor);
+   assert.match(row.visual_id,/^registry:[0-9a-f]{32}$/);
+   await clearDraws();await nav.getByRole('button',{name:'3D-Brain',exact:true}).click();
+   await host.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor({timeout:30000});
+   await host.getByText(/Pulsieren zeigt gemeldete Zonenanwesenheit \(keinen Automationslauf\)/).waitFor();
+   const stage=host.locator('.brain-figure'),canvas=stage.locator('canvas.brain-anatomy-underlay');assert(await canvas.isVisible());
+   const marker=stage.locator('button[data-brain-key="'+row.anchor+'"]');
+   const presence=async value=>{await setPresence(value);const expected=['restored','assumed','unknown'].includes(value)?'unknown':value;
+    await marker.locator('xpath=self::*[@data-zone-presence="'+expected+'"]').waitFor({state:'attached'});};
+   const record=await page.evaluate(instance=>{const actor=document.querySelector('home-assistant').hass.user.id;
+    return JSON.parse(localStorage.getItem('pilotsuite.brain-anatomy-slots.v1:'+actor+':'+instance));},ws.visual_instance_id);
+   const slot=record.assignments.find(([id])=>id===row.visual_id)[1];assert(slot>=0&&slot<13);
+   const offset=segments[slot].start*2,base=rgb(segments[slot].color);
+   const slotDraw=entries=>entries.filter(entry=>entry.offset===offset);
+   const palette=new Map(segments.map(segment=>[segment.start*2,rgb(segment.color)]));
+   await page.waitForTimeout(250);const snapshot=(await draws()).slice(-14);assert.equal(snapshot.length,14);
+   const fullContext=snapshot[0].context;assert.equal(snapshot.every(entry=>entry.context===fullContext),true);
+   assert.equal(slotDraw(snapshot).length,1);assert(same(slotDraw(snapshot)[0].tint,base));
+   const exactFill=await stage.locator('[data-zone-volume="'+row.anchor+'"]').getAttribute('fill');assert.equal(exactFill,segments[slot].color);
+   const allOff=await stage.locator('button[data-zone-presence]').evaluateAll(nodes=>nodes.map(node=>node.dataset.zonePresence));
+   assert.equal(allOff.length,13);assert(allOff.every(value=>value==='off'));
+   const historical=await page.evaluate(()=>document.querySelector('home-assistant').hass.states['automation.pilot_native_brain_fixture']);
+   assert.equal(historical.state,'on');assert(historical.attributes.last_triggered,'existing historical trace must not imply current pulse');
+   await clearDraws();await page.waitForTimeout(500);assert.deepEqual(await draws(),[],'all inactive stays static even with enabled previously executed automation');
+   const readCount=scopedReads.length;
+   await presence('on');await page.waitForTimeout(950);const animated=await draws(),active=slotDraw(animated);
+   assert(active.length>=4&&active.length<=12,`bounded 125ms pulse: ${active.length} draws`);
+   assert(new Set(active.map(entry=>JSON.stringify(entry.tint))).size>2,'confirmed live presence varies actual mesh tint');
+   assert(animated.filter(entry=>entry.offset!==offset).every(entry=>same(entry.tint,palette.get(entry.offset))),'no other anatomical range changes tint');
+   assert.equal(await marker.getAttribute('aria-description'),'Anwesend');
+   await page.emulateMedia({reducedMotion:'reduce'});await page.waitForTimeout(250);
+   const still=slotDraw(await draws()).at(-1);assert(same(still.tint,base.map(value=>value*1.12)),'reduced motion is static luminance cue');
+   await clearDraws();await page.waitForTimeout(450);assert.deepEqual(await draws(),[]);
+   await page.emulateMedia({reducedMotion:'no-preference'});await page.waitForTimeout(140);
+   for(const value of ['restored','assumed','unknown','off']){await presence(value);await page.waitForTimeout(220);
+    const last=slotDraw(await draws()).at(-1);if(last)assert(same(last.tint,base),`${value} must be neutral/inactive`);
+    await clearDraws();await page.waitForTimeout(400);assert.deepEqual(await draws(),[],`${value} must not animate`);}
+   assert.equal(scopedReads.length,readCount,'pulse updates must not add HA reads');
+   await presence('on');await page.waitForTimeout(400);assert(slotDraw(await draws()).length>=2);
+   await nav.getByRole('button',{name:'Habitus-Zonen',exact:true}).click();
+   await host.locator('[data-ps-zone-overview], [data-ps-mini-brain]').first().waitFor();
+   const overview=host.locator('[data-ps-zone-overview]');if(await overview.count())await overview.getByRole('button',{name:/^native presence 0(?:\s|$)/}).click();
+   const mini=host.locator('[data-ps-mini-brain]');await mini.getByText(/Dieselbe anatomische Zone/).waitFor({timeout:30000});
+   assert(await mini.evaluate(el=>el.open));assert(await mini.locator('canvas.brain-anatomy-underlay').isVisible());
+   assert.equal(await mini.locator('.brain-overview-swatch[data-zone-key="'+row.anchor+'"] circle').getAttribute('fill'),exactFill);
+   await page.waitForTimeout(300);const miniDraw=(await draws()).at(-1);assert.notEqual(miniDraw.context,fullContext);
+   assert.equal(miniDraw.offset,offset);assert.equal(miniDraw.count,segments[slot].count);assert(same(miniDraw.tint,base),'Mini intentionally same static anatomical segment');
+   await clearDraws();await page.waitForTimeout(600);assert.deepEqual(await draws(),[],'retired Full and stable Mini have no animation work');
+   assert.equal(route(),'/pilotsuite-zone');assert.equal(page.context().pages().length,1);
+   console.log(`PASS genuine Core ${data.version} ${width}px: exact active mesh pulse only, restored/assumed/unknown/off and historical static, reduced-motion static, bounded draws and disposal; Mini same slot static; zero extra reads`);
+  }
+  assert.deepEqual(serviceWrites,[],'no service commands during actual navigation');
+  child.stdin.write('{"operation":"native_light_audit"}\n');const audit=await receive(row=>'native_light_calls'in row);assert.equal(audit.native_light_calls,0);
+  await page.close();
+ }finally{if(browser)await browser.close();try{child.stdin.write('{"operation":"stop"}\n');child.stdin.end();}catch{}lines.close();child.kill();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

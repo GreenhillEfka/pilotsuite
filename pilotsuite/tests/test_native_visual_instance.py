@@ -1,4 +1,4 @@
-"""Read-only verified 2026.12.2 cache projection; synthetic actors/IDs only."""
+"""Read-only verified 2026.12.2/.3 cache projection; synthetic actors/IDs only."""
 import ast
 import asyncio
 from hashlib import sha256
@@ -52,6 +52,8 @@ class VisualInstanceTests(unittest.TestCase):
         self.assertEqual({},self.scope(self.zz,listing={'zone':'Legacy'}))
         self.assertEqual({},self.scope(self.zz,listing={'zones':[]}))
         self.ns['CORE_VERSION']='2026.12.3'
+        self.assertEqual(len(self.scope(self.zz)['visual_instance_id']),64)
+        self.ns['CORE_VERSION']='2026.12.4'
         self.assertEqual({},self.scope(self.zz))
         self.ns['CORE_VERSION']='2026.12.2';self.ns['ha_instance_id']=None
         self.assertEqual({},self.scope(self.zz))

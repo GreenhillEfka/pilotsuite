@@ -5,11 +5,16 @@ import io
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
+from types import SimpleNamespace
+
+from homeassistant.components.marketplace.exceptions import MarketplaceError
+from test_native_marketplace_probe import resolve
 
 from homeassistant.components.frontend import async_panel_exists
 from homeassistant.components.network import network
@@ -29,13 +34,19 @@ async def phase(config, seed, version, scenes_managed):
     hass = await boot(str(config), yaml_owned=True, fixture_scene=True)
     try:
         assert json.loads((config / PREFIX / "manifest.json").read_text())["version"] == version
+        import custom_components.pilotsuite_single_action as loaded_component
+        assert Path(loaded_component.__file__).resolve().parent == (config / PREFIX).resolve(), (
+            "Core imported a non-disposable integration", loaded_component.__file__)
         assert async_panel_exists(hass, PANEL), "existing native YAML must still register its panel"
         assert hass.states.get("scene.legacy_pilotsuite_scene") is not None, "HA scene must remain visible"
         if not scenes_managed:
             assert not hass.config_entries.async_entries(DOMAIN), "do not enroll anything when upgrading YAML"
             print(f"PilotSuite {version}: existing YAML panel and legacy scene verified", flush=True)
             return
+        from custom_components.pilotsuite_single_action import managed_scene_store
         from custom_components.pilotsuite_single_action.managed_scene_store import ManagedSceneStore
+        assert Path(managed_scene_store.__file__).resolve().parent == (config / PREFIX).resolve(), (
+            "Core imported a non-disposable scene store", managed_scene_store.__file__)
 
         store = ManagedSceneStore(config / ".storage")
         saved = config / "expected-fixture.json"
@@ -57,7 +68,17 @@ async def phase(config, seed, version, scenes_managed):
             [entry] = hass.config_entries.async_entries(DOMAIN)
             [existing] = await hass.async_add_executor_job(store.list)
             assert entry.entry_id == previous["entry_id"] and entry.data == {"kind": "managed_scenes"}
-            assert existing.__dict__ == previous["scene"]
+            # 0.1.9 persisted schema v1 and had no public revision. The new
+            # read-only view adds exactly revision=1 without rewriting the DB;
+            # an old-code rollback must still produce the exact legacy record.
+            expected_scene = previous["scene"]
+            if version != "0.1.9":
+                assert "revision" not in expected_scene
+                expected_scene = {**expected_scene, "revision": 1}
+            assert existing.__dict__ == expected_scene
+        with sqlite3.connect(store.path) as con:
+            assert con.execute("PRAGMA user_version").fetchone() == (1,)
+            assert [row[1] for row in con.execute("PRAGMA table_info(scene)")] == ["uid", "zone", "name", "targets"]
         print(f"PilotSuite {version}: existing config flow identity and saved scene verified", flush=True)
     finally:
         await hass.async_stop()
@@ -73,13 +94,40 @@ def copy_old(path, version):
                     shutil.copyfileobj(source, output)
 
 
-def copy_new(path, asset):
+def tree_bytes(path):
+    return {f.relative_to(path).as_posix(): f.read_bytes()
+            for f in path.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+
+
+async def copy_new(config, asset, version, *, invalid=False):
+    payload = asset.read_bytes()
+    if invalid:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({"domain": "wrong_domain", "name": "Invalid"}))
+        payload = buffer.getvalue()
+
+    async def download(url):
+        assert str(url) == f"GreenhillEfka/pilotsuite/releases/download/{version}/{asset.name}"
+        return payload
+
+    async def save(path, data):
+        assert data == payload
+        with Path(path).open("xb") as output:
+            output.write(data)
+        return True
+
+    manager = SimpleNamespace(core=SimpleNamespace(config_path=str(config)),
+        configuration=SimpleNamespace(plugin_path="www/community", theme_path="themes"),
+        repositories=SimpleNamespace(list_installed=[]),
+        hass=SimpleNamespace(async_add_executor_job=lambda fn, *args: asyncio.to_thread(fn, *args)),
+        async_dispatch=lambda *args: None, async_download_file=download, async_save_file=save)
+    candidate = resolve(str(config), git("rev-parse", "HEAD").decode().strip(), marketplace=manager)
+    candidate.ref = "tags/" + version
+    candidate.content.path.local = candidate.localpath
+    await candidate._async_write_content(lambda: candidate.download_zip_files(candidate.validate))
     with zipfile.ZipFile(asset) as archive:
-        for item in archive.infolist():
-            dest = path / member_name(PREFIX + item.filename)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(item) as source, dest.open("xb") as output:
-                shutil.copyfileobj(source, output)
+        assert tree_bytes(config / PREFIX) == {name: archive.read(name) for name in archive.namelist()}
 
 
 def run(asset, previous_version):
@@ -104,13 +152,22 @@ def run(asset, previous_version):
             assert (config / "configuration.yaml").read_bytes() == baseline
 
         verify(previous_version, seed=True)
-        component.rename(old_component)
-        copy_new(component, asset)
+        shutil.copytree(component, old_component, ignore=shutil.ignore_patterns("__pycache__"))
+        old_bytes = tree_bytes(component)
+        try:
+            asyncio.run(copy_new(config, asset, new_version, invalid=True))
+        except MarketplaceError:
+            assert tree_bytes(component) == old_bytes, "Marketplace failure did not restore existing code byte-for-byte"
+        else:
+            raise AssertionError("wrong-domain archive accepted")
+        verify(previous_version)
+        asyncio.run(copy_new(config, asset, new_version))
+        assert sorted(path.name for path in (config / "custom_components").iterdir()) == [DOMAIN]
         verify(new_version)
         component.rename(root / "tested-new-code")
         old_component.rename(component)
         verify(previous_version)
-    print("Code-only ZIP upgrade and rollback passed without replacing existing HA configuration or scene data")
+    print("Actual Core Marketplace writer upgrade, invalid-archive rollback and explicit prior-code restoration passed; local fixture bytes only")
 
 
 if __name__ == "__main__":

@@ -106,9 +106,9 @@ function start(script,args,find){
   const primary=await context.newPage();await primary.goto(origin+'/pilot-release-test');
   const appFrame=primary.frameLocator('iframe[title="PilotSuite"]');
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
-  const legacyDisclosure=appFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  const legacyDisclosure=appFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
-    await appFrame.getByRole('button',{name:'Mit bestehender Home-Assistant-Sitzung öffnen',exact:true}).waitFor();
+    await appFrame.getByRole('button',{name:'Verbindung prüfen (ohne Ansichtswechsel)',exact:true}).waitFor();
     if(await close.count())await close.click();
     await legacyDisclosure.click();
   }
@@ -473,7 +473,9 @@ function start(script,args,find){
     has:appFrame.getByRole('heading',{name:'Fixture Thermostat',exact:true})});
   await globalClimate.waitFor();
   assert.equal(await globalClimate.evaluate(el=>el.getRootNode().activeElement===el),true);
-  assert.deepEqual(await globalClimate.locator('dt').allTextContents(),['Ist','Soll']);
+  assert.deepEqual(await globalClimate.locator('dt:visible').allTextContents(),['Ist','Soll']);
+  assert.equal(await globalClimate.getByText('Gemeldeter Sollbereich',{exact:true}).isVisible(),false);
+  assert.deepEqual(await globalClimate.locator('dd:visible').allTextContents(),['19 °C','20 °C']);
   assert.deepEqual((await fixture.ask({operation:'native_thermostat_observation',value:'read_only'},'native_thermostat_observation')).calls,[]);
   await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
   assert.equal(await zoneSearch.inputValue(),'Fixture Thermostat');
@@ -508,7 +510,7 @@ function start(script,args,find){
   await primary.setViewportSize({width:393,height:852});
   const zoneEvidence=appFrame.locator('details.ps-zone-runs');
   const openEvidence=async()=>{
-   await zoneEvidence.locator('summary').waitFor();
+   await zoneEvidence.locator(':scope > summary').waitFor();
    assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone evidence is automatically opened on entry');
   };
   // The initial automatic shared Mini-Brain/evidence request must fail for
@@ -927,12 +929,15 @@ function start(script,args,find){
   await zoneDevice.waitFor();
   await checkZoneNavigation();
 
-  const zonePresence=appFrame.locator('.ps-zone-context .ps-zone-presence');
+  const zonePresence=appFrame.locator('.ps-zone-presence-first .ps-zone-presence[data-ps-presence-anchor="binary_sensor.native_presence_0"]');
+  await zonePresence.waitFor();
+  assert.equal(await zonePresence.count(),1,'one selected-zone presence badge before the Mini-Brain');
   const zoneSummary=appFrame.getByRole('region',{name:'Auf einen Blick',exact:true});
   await zoneSummary.getByRole('heading',{name:'Auf einen Blick',exact:true}).waitFor();
   await zoneSummary.locator('.metric-grid').waitFor();
   await primary.setViewportSize({width:320,height:820});
-  assert.equal(await zoneSummary.evaluate(el=>[...el.querySelectorAll('.metric-grid>div,.ps-zone-presence')].every(tile=>{
+  assert.equal(await zonePresence.evaluate(el=>{const rect=el.getBoundingClientRect();return rect.left>=0&&rect.right<=el.ownerDocument.defaultView.innerWidth;}),true);
+  assert.equal(await zoneSummary.evaluate(el=>[...el.querySelectorAll('.metric-grid>div')].every(tile=>{
     const rect=tile.getBoundingClientRect();return rect.left>=0&&rect.right<=el.ownerDocument.defaultView.innerWidth;
   })),true);
   await primary.setViewportSize({width:393,height:852});
@@ -975,11 +980,42 @@ function start(script,args,find){
   const roomReading=appFrame.locator('dd[data-ps-sensor-reading="sensor.native_zone_00_partroom_temperature"]');
   assert.equal(await appFrame.locator('.ps-workspace-sensors').getByRole('searchbox').count(),0);
   assert.equal(await appFrame.locator('.ps-workspace-sensors').getByText(/Übersicht Fixture/).count(),0);
-  await roomReading.filter({hasText:/^19,5 °C$/}).waitFor();
+  const assertRoomReading=async(expected,{dedup=false}={})=>{
+   await roomReading.filter({hasText:expected}).waitFor({state:'attached'});
+   const row=appFrame.locator('[data-history-available]').filter({has:roomReading});
+   if(dedup)await roomReading.waitFor({state:'hidden'});
+   if(await roomReading.isVisible())return;
+   const label=row.locator('[data-ps-history-end-label]').filter({hasText:expected});
+   await label.waitFor();
+   assert.equal(await roomReading.evaluate(el=>{
+    const sample=el.getRootNode().host.ha.states[el.dataset.psSensorReading],
+      endpoint=el.closest('[data-history-available]').querySelector('[data-ps-history-end-point]');
+    return !!endpoint&&Number(endpoint.dataset.value)===Number(sample.state)&&sample.attributes.unit_of_measurement==='°C'&&
+      Math.abs(Date.parse(sample.last_updated)-Number(endpoint.dataset.time)*1000)<1;
+   }),true,'hidden duplicate has the exact current HA value, timestamp and unit in the visible Recorder balloon');
+  };
+  await assertRoomReading(/^19,5 °C$/,{dedup:true});
   for(const [sample,expected] of [
     ['room_zero',/^0 °C$/],['room_negative',/^-0,125 °C$/],
+  ])await reading('room',sample,roomReading,expected);
+  const roomLink=appFrame.getByRole('button',{name:'Verlauf: Fixture subroom temperature',exact:true});
+  await primary.setViewportSize({width:320,height:820});
+  assert.equal(await roomLink.evaluate(el=>{
+    const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
+    const chart=row.querySelector('.ps-sensor-compact-history'),details=row.querySelector('.ps-native-entity-details'),svg=el.querySelector('svg'),box=node=>node.getBoundingClientRect();
+    const width=el.ownerDocument.defaultView.innerWidth, fits=node=>{if(!node)return false;const b=box(node);return b.left>=0&&b.right<=width&&b.width>0&&b.height>0;};
+    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart),original=details&&box(details),drawing=svg&&box(svg);
+    return chart&&details&&svg&&chart.contains(el)&&el.contains(svg)&&[row,label,value,details,el,chart,svg].every(fits)&&control.height>=44&&original.height>=44&&
+      name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&original.top>=Math.max(name.bottom,reading.bottom)-.5&&control.top>=original.bottom-.5&&
+      plot.left<=control.left+.5&&plot.right>=control.right-.5&&plot.top<=control.top+.5&&plot.bottom>=control.bottom-.5&&
+      drawing.left>=control.left-.5&&drawing.right<=control.right+.5&&drawing.top>=control.top-.5&&drawing.bottom<=control.bottom+.5;
+  }),true,'at 320px the current value stays beside the sensor name; original details and clickable history plot stack within bounds below');
+  await primary.setViewportSize({width:393,height:852});
+  for(const [sample,expected] of [
     ['room_invalid',/^Nicht bestätigt$/],['unit_mismatch',/^Einheit geändert$/],
   ])await reading('room',sample,roomReading,expected);
+  await roomLink.getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
+  assert.equal(await roomLink.locator('svg').count(),0,'unit change removes the original plot rather than offering stale history');
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});
     assert.equal(await roomReading.evaluate(el=>el.getBoundingClientRect().right<=el.ownerDocument.defaultView.innerWidth),true);
@@ -989,19 +1025,6 @@ function start(script,args,find){
   assert.equal(await hasFocus(roomHeading),true,'live sensor data does not move focus');
   assert.equal(await zoneEvidence.count(),0,'no zone-wide activity is labeled as a subroom run');
   await appFrame.getByText('Teilraum von native presence 0 · Anwesenheit der Gesamtzone',{exact:true}).waitFor();
-  const roomLink=appFrame.getByRole('button',{name:'Verlauf: Fixture subroom temperature',exact:true});
-  await primary.setViewportSize({width:320,height:820});
-  assert.equal(await roomLink.evaluate(el=>{
-    const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
-    const chart=row.querySelector('.ps-sensor-compact-history');
-    const width=el.ownerDocument.defaultView.innerWidth,box=node=>node.getBoundingClientRect();
-    const fits=node=>{const b=box(node);return b.left>=0&&b.right<=width&&b.width>0&&b.height>0;};
-    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart);
-    return chart&&[row,label,value,el,chart].every(fits)&&control.height>=44&&
-      name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&
-      control.top>=Math.max(name.bottom,reading.bottom)&&plot.top>=control.bottom;
-  }),true,'at 320px the current value stays beside the sensor name; history action and plot stack in bounds below');
-  await primary.setViewportSize({width:393,height:852});
   await roomLink.press('Enter');
   const roomSensorTitle=appFrame.getByRole('heading',{name:'Fixture subroom temperature',exact:true});
   await roomSensorTitle.waitFor();
@@ -1015,7 +1038,7 @@ function start(script,args,find){
   await roomHeading.waitFor();
   assert.equal(await hasFocus(roomHeading),true,'Back returns to the originating subroom after a direct history jump');
   assert.equal(await appHash(),'#ps-native-zones');
-  await roomReading.filter({hasText:/^19,8 °C$/}).waitFor();
+  await assertRoomReading(/^19,8 °C$/);
   await primary.evaluate(()=>history.forward());
   await roomSensorTitle.waitFor();
   assert.equal(await hasFocus(roomSensorTitle),true,'Forward restores the exact sensor title');
@@ -1033,7 +1056,7 @@ function start(script,args,find){
   await fixture.ask({operation:'native_workspace_reading',scope:'room',value:'room_new'},'native_workspace_reading');
   await primary.evaluate(()=>history.back());
   await roomHeading.waitFor();
-  await roomReading.filter({hasText:/^19,8 °C$/}).waitFor();
+  await assertRoomReading(/^19,8 °C$/);
   const roomQuick=appFrame.getByRole('region',{name:'Aktionen im Teilraum'});
   await roomQuick.getByRole('button',{name:'Akzentlicht ein',exact:true}).waitFor();
   const favoriteScenes=appFrame.getByRole('region',{name:'Szenenfavoriten',exact:true});
@@ -1062,7 +1085,7 @@ function start(script,args,find){
   await primary.evaluate(()=>history.forward());
   await roomHeading.waitFor();
   assert.equal(await hasFocus(roomHeading),true,'Browser Forward focuses the restored subroom title');
-  await roomReading.filter({hasText:/^19,8 °C$/}).waitFor();
+  await assertRoomReading(/^19,8 °C$/);
   assert.equal(await zoneReading.count(),0,'Forward restores only the authorized subroom');
   const parentLink=appFrame.getByRole('button',{name:'Zur ganzen Zone: native presence 0',exact:true});
   await parentLink.waitFor();
@@ -1387,11 +1410,11 @@ function start(script,args,find){
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'return does not create a navigation entry');
   const runJump=jumps.getByRole('button',{name:'Regelspuren',exact:true});
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone automatically opens evidence');
-  await zoneEvidence.locator('summary').click();
+  await zoneEvidence.locator(':scope > summary').click();
   assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'the user can deliberately collapse evidence');
   await runJump.press('Enter');
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true);
-  assert.equal(await zoneEvidence.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await zoneEvidence.locator(':scope > summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   await zoneEvidence.locator('.ps-run-check time').waitFor();
   assertAutoHistory();
   await returnToJumps.press('Enter');
@@ -1522,6 +1545,7 @@ function start(script,args,find){
     ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
     ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
     ['active-path','Pfad läuft','.brain-running-path'],
+    ['overview-current','Umrandeter Zonenpunkt · belegter aktueller Pfad','[data-overview-current-path]'],
     ['timer','Nachlauf aktiv','.brain-timer-active'],
     ['target','Ziel aus Regelspur','.brain-resolved-target'],
     ['manual','Manueller Modus · Licht an','.brain-manual-path'],
@@ -1538,19 +1562,23 @@ function start(script,args,find){
   await checkVisibleLegend();
   await legendToggle.press('Enter');
   await legendNote.waitFor();
+  const selectedZoneLegend=expectedLegend.filter(([kind])=>kind!=='overview-current');
   for(const [kind,label] of expectedLegend){
-    await legend.getByText(label,{exact:true}).waitFor();
-    assert.equal(await legend.locator('.brain-legend-'+kind).innerText(),label);
+    const row=legend.locator('.brain-legend-'+kind);
+    assert.equal(await row.textContent(),label);
+    if(kind==='overview-current')assert.equal(await row.isVisible(),false,'the overview outline is never presented as a selected-zone path');
+    else await legend.getByText(label,{exact:true}).waitFor();
   }
   assert.equal(await legendRows.count(),expectedLegend.length,'only the expected semantic legend kinds');
+  assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),selectedZoneLegend.length);
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});
     assert.equal(await legend.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
-    const patterns=await legend.locator('.brain-legend-sample').evaluateAll(nodes=>nodes.map(node=>{
+    const patterns=await legend.locator('.brain-legend-list > li:visible .brain-legend-sample').evaluateAll(nodes=>nodes.map(node=>{
      const sample=getComputedStyle(node,'::before');
      return [sample.backgroundImage,sample.backgroundColor,sample.borderRadius].join('|');
     }));
-    assert.equal(new Set(patterns).size,expectedLegend.length,'map symbols remain visually distinct in '+colorScheme);
+    assert.equal(new Set(patterns).size,selectedZoneLegend.length,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
   await legendToggle.press('Enter');
@@ -1565,7 +1593,7 @@ function start(script,args,find){
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
     await legendToggle.press('Enter');
     await legendNote.waitFor();
-    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
+    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),selectedZoneLegend.length);
     assert.deepEqual(await scopeGeometry(),geometryBeforeHelp);
     await legendToggle.press('Enter');
     await legendNote.waitFor({state:'hidden'});
@@ -1719,7 +1747,7 @@ function start(script,args,find){
   assert.match(denseChart.constantCaption,/Aufgezeichneter Wert: 21 °C/);
   await chart.evaluate(el=>el.setAttribute('data-test-kept','yes'));
   for(const [sample,label,hasTime] of [
-   ['unavailable','Nicht verfügbar',false],['unit_mismatch','Einheit geändert',false],
+   ['unavailable','Nicht verfügbar',false],
    ['restored','Nicht bestätigt',false],['valid','19,75 °C',true],
   ]){
    await fixture.ask({operation:'native_brain_sensor_observation',value:sample},'native_brain_sensor_observation');
@@ -1748,14 +1776,30 @@ function start(script,args,find){
   assert.equal(historyCalls,beforeHold+1);
   assert.equal(typeof heldHistory,'function');
   await period.selectOption('24');
-  await chart.waitFor();
-  assert.equal(Date.parse(historyRequests.at(-1).end_time)-Date.parse(historyRequests.at(-1).start_time),24*3600000);
-  heldHistory();heldHistory=null;
-  await chart.evaluate(el=>new Promise(resolve=>el.ownerDocument.defaultView.requestAnimationFrame(()=>
+  await historyRegion.getByText('Aufzeichnungen der letzten 24 Stunden werden gelesen …',{exact:true}).waitFor();
+  await historyRegion.evaluate(el=>new Promise(resolve=>el.ownerDocument.defaultView.requestAnimationFrame(()=>
    el.ownerDocument.defaultView.requestAnimationFrame(resolve))));
+  assert.equal(historyCalls,beforeHold+1,'the latest request waits for the held Recorder response on the same connection');
+  assert.equal(await chart.count(),0);assert.equal(await shortChart.count(),0);
+  heldHistory();heldHistory=null;
+  await chart.waitFor();
+  assert.equal(historyCalls,beforeHold+2,'exactly one new 24-hour Recorder request follows the settled stale request');
+  assert.equal(Date.parse(historyRequests.at(-1).end_time)-Date.parse(historyRequests.at(-1).start_time),24*3600000);
   assert.equal(await chart.count(),1,'late six-hour response cannot replace the selected 24-hour chart');
   assert.equal(await shortChart.count(),0);
+  assert.doesNotMatch(await historyRegion.textContent(),/999/,'discarded old response never becomes the current chart');
   await currentSensor.getByText('19,75 °C',{exact:true}).waitFor();
+  const beforeUnitChange=historyCalls;
+  await fixture.ask({operation:'native_brain_sensor_observation',value:'unit_mismatch'},'native_brain_sensor_observation');
+  await currentSensor.getByText('Einheit geändert',{exact:true}).waitFor();
+  assert.equal(await currentSensor.locator('time[datetime]').count(),0);
+  await historyRegion.getByText('Sensorzuordnung oder Einheit und Sitzung nicht mehr bestätigt.',{exact:true}).waitFor();
+  assert.equal(await chart.count(),0,'unit change invalidates the previously authorized recorded chart');
+  assert.equal(await period.isDisabled(),true);
+  await fixture.ask({operation:'native_brain_sensor_observation',value:'valid'},'native_brain_sensor_observation');
+  await currentSensor.getByText('19,75 °C',{exact:true}).waitFor();
+  assert.equal(await chart.count(),0,'restoring live value alone does not reopen a revoked history view');
+  assert.equal(historyCalls,beforeUnitChange,'no history read on unit change or recovery');
   await appFrame.getByRole('button',{name:'native presence 0',exact:true}).click();
   assert.deepEqual(await scopeGeometry(),zoneBookmark);
   assert.equal(await chart.count(),0);
@@ -1870,8 +1914,14 @@ function start(script,args,find){
   assert.equal(await current('brain'),'page');
   await appFrame.getByRole('button',{name:'native presence 0',exact:true}).click();
   const related=appFrame.getByRole('region',{name:'Konfigurierte Zielzonen'});
-  await related.getByText('Konfigurierte Ziele. Kein Nachweis einer Geräteaktion.',{exact:true}).waitFor();
-  await related.getByRole('button',{name:'Zielzone native presence 1 öffnen',exact:true}).click();
+  await related.getByText('Ausgehende, konfigurierte Regelziele dieser Zone. Keine Aussage über Rückrichtung, Laufspur oder Geräteaktion.',{exact:true}).waitFor();
+  const targetGroup=related.locator('details.brain-target-group[data-brain-target-zone="binary_sensor.native_presence_1"]');
+  await targetGroup.locator('summary').waitFor();
+  assert.equal(await targetGroup.evaluate(el=>el.open),false,'configured target disclosure starts collapsed');
+  const targetActions=deviceWrites.length;
+  await targetGroup.locator('summary').click();
+  await targetGroup.getByRole('button',{name:'Zielzone native presence 1 öffnen',exact:true}).click();
+  assert.equal(deviceWrites.length,targetActions,'viewing a grouped target never sends a device command');
   const crumbs=appFrame.getByRole('navigation',{name:'Brain-Zoomstufe'});
   await crumbs.getByRole('button',{name:'native presence 1',exact:true}).waitFor();
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).click();
@@ -2186,7 +2236,7 @@ function start(script,args,find){
   await failurePage.goto(origin+'/pilot-release-test');
   const failureFrame=failurePage.frameLocator('iframe[title="PilotSuite"]');
   const failureConnect=failureFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  const failureDisclosure=failureFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  const failureDisclosure=failureFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   await failureDisclosure.waitFor();
   const failureNotice=failureFrame.locator('#app-release-notice[open] #app-release-close');
   if(await failureNotice.count())await failureNotice.click();

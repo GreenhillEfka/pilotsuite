@@ -33,6 +33,37 @@ class CoverageBoundaryTests(unittest.TestCase):
         self.assertEqual(result["recorded_inputs"],3)
         self.assertEqual(result["sensor_sequences"], [{"from":"a","to":"b","count":1}])
 
+    def test_zone_evidence_counts_known_rows_only_without_claiming_completeness(self):
+        restored = states((11, "on"))[0]
+        restored.attributes = {"restored": True}
+        assignments = {**ASSIGNED, "a2": Place("A", "other"), "d": Place("D")}
+        result = report({
+            "a": [restored],
+            "a2": states((12, "on"), (12, "off")),
+            "b": states((7, "off")),
+            "c": states((11, "unknown"), (25, "on")),
+            "d": states((40, "off")),
+            "foreign": states((12, "on")),
+        }, assignments, 10, 40)
+        self.assertEqual(result["zone_coverage"], [
+            {"anchor": "A", "assigned": 2, "recorded": 2, "usable": 0},
+            {"anchor": "B", "assigned": 1, "recorded": 1, "usable": 1},
+            {"anchor": "C", "assigned": 1, "recorded": 1, "usable": 1},
+            {"anchor": "D", "assigned": 1, "recorded": 0, "usable": 0},
+        ])
+        self.assertEqual((result["assigned_inputs"], result["recorded_inputs"]), (5, 4))
+        self.assertEqual(result["sensor_sequences"], [])
+
+    def test_configured_edges_keep_zero_counts_separate_from_endpoint_evidence(self):
+        topology=SimpleNamespace(links=[(ASSIGNED["a"],ASSIGNED["b"]),(ASSIGNED["b"],ASSIGNED["c"])],
+                                 status="configured",revision="fixture")
+        result=report({"b":states((8,"off")),"c":states((8,"off"))},ASSIGNED,10,40,topology)
+        self.assertEqual(result["zones"],[
+            {"a":"A","b":"B","confirmed":True,"a_to_b":0,"b_to_a":0},
+            {"a":"B","b":"C","confirmed":True,"a_to_b":0,"b_to_a":0},
+        ])
+        self.assertEqual([row["usable"] for row in result["zone_coverage"]],[0,1,1])
+
     def test_excluded_sensor_keeps_coverage_denominator_and_no_fake_paths(self):
         present={
             "a":states((8,"off"),(12,"on"),(14,"off"),(16,"on")),

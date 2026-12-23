@@ -44,8 +44,14 @@ async def run(expected_core):
         def observe(event):calls.append(event.data['marker'])
         hass.bus.async_listen(EVENT,observe)
         try:
-            from custom_components.pilotsuite_single_action.native import shutdown
-            from custom_components.pilotsuite_single_action.native_end_script_revision import loaded_end_script_revision
+            from custom_components.pilotsuite_single_action import native, native_end_script_revision
+
+            component_dir = (path / 'custom_components' / DOMAIN).resolve()
+            for module in (native, native_end_script_revision):
+                assert Path(module.__file__).resolve().parent == component_dir, (
+                    'Core imported a non-disposable zone-end module', module.__file__)
+            shutdown = native.shutdown
+            loaded_end_script_revision = native_end_script_revision.loaded_end_script_revision
             admin=await hass.auth.async_create_user('Fixture zone admin',group_ids=[GROUP_ID_ADMIN])
             reader=await hass.auth.async_create_user('Fixture zone reader',group_ids=[GROUP_ID_READ_ONLY])
             token=await hass.auth.async_create_refresh_token(admin,client_id=base+'/')

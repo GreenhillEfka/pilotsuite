@@ -49,3 +49,19 @@ duplicate merely because the same filename appears in different jobs.
 No concurrency/sharding change is introduced without a resource and isolation
 measurement. The manifest's normal invocation still runs every case, in order,
 against the same candidate checkout.
+
+## Optional parallel synthetic acceptance
+
+Run the unchanged sequential gate with
+`bash scripts/check_candidate_webkit_acceptance.sh`. On a runner with enough
+memory, increase it locally with
+`bash scripts/check_candidate_webkit_acceptance.sh --parallel 2` or
+`--parallel 3`; CI can opt in via the repository variable
+`PILOTSUITE_WEBKIT_ACCEPTANCE_PROCESSES` (unset means sequential). Start with two
+processes and compare the actual CI duration and memory, not a local mock run.
+The separate genuine Core tests remain unchanged.
+
+`--list` lists public case labels without running a browser. `--shard 2 3`
+runs only the second third for local debugging, not full acceptance.
+The parallel parent requires every expected case result exactly once and every
+return code zero; each worker has its own temporary directory and log.

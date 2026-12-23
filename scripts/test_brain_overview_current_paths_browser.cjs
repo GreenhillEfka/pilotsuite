@@ -57,9 +57,33 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.deepEqual(await reads(),[['brain_overview_active_paths',{anchors:['binary_sensor.one','binary_sensor.two','binary_sensor.unknown']}]]);
   await resolve();await page.getByText('1 belegter aktueller Pfad',{exact:true}).first().waitFor();
   assert.equal(await markers.count(),2);assert.equal(await statuses.getByText('Aktive Pfade nicht bestätigt',{exact:true}).count(),1);
+  const legend=page.getByRole('region',{name:'Legende der Karte'});
+  const outline=legend.getByText('Umrandeter Zonenpunkt · belegter aktueller Pfad',{exact:true});
+  const noEdges=legend.getByText('Keine Verbindungen in diesem Kartenausschnitt eingezeichnet.',{exact:true});
+  assert.equal(await outline.isVisible(),true,'a visible current-path outline must be explained in the map legend');
+  assert.equal(await noEdges.isVisible(),false,'the overview must not suggest no visualization while proof outlines are drawn');
+  assert.equal(await legend.getByText('Historisch belegter Regelweg',{exact:true}).isVisible(),false);
+  for(const [theme,surface,accent] of [
+    ['light','#ffffff','#006c61'],['dark','#171f2d','#63dcce'],
+  ]){
+    await page.emulateMedia({colorScheme:theme});
+    await page.evaluate(([surface,accent])=>{
+      fixture.style.setProperty('--card-background-color',surface);
+      fixture.style.setProperty('--primary-color',accent);
+    },[surface,accent]);
+    const sample=legend.locator('[data-legend-kind=overview-current] .brain-legend-sample');
+    const ink=await sample.evaluate(node=>getComputedStyle(node,'::before').borderTopColor);
+    assert.equal(ink,await markers.first().evaluate(node=>getComputedStyle(node).outlineColor));
+    const box=await outline.boundingBox();
+    assert.ok(box.width>0&&box.x>=0&&box.x+box.width<=width,'legend text remains inside the viewport '+theme);
+    if(process.env.PS_SCREENSHOT_DIR)await legend.screenshot({
+      path:process.env.PS_SCREENSHOT_DIR+'/overview-legend-'+(app?'app':'native')+'-'+width+'-'+theme+'.png'
+    });
+  }
   await page.evaluate(()=>{fixture.hass={...fixture.ha,states:{...fixture.ha.states,'light.two':{...fixture.ha.states['light.two'],context:{id:'manual'}}}};});
   assert.equal(await markers.count(),1);
   await page.clock.runFor(16000);assert.equal(await markers.count(),0);assert.equal((await reads()).length,1);
+  assert.equal(await outline.isVisible(),false);assert.equal(await noEdges.isVisible(),true);
   await reopen();await resolve('zero');await page.getByText('Kein belegter aktueller Pfad',{exact:true}).waitFor();assert.equal(await markers.count(),1);
   for(const kind of ['deny','partial','overflow','foreign']){await reopen();await resolve(kind);await page.clock.runFor(100);assert.equal(await markers.count(),0);assert.equal(await statuses.count(),3);}
   await reopen();await page.evaluate(()=>{fixture.hass={...fixture.ha,user:{...fixture.ha.user,is_admin:false}};});await resolve();await page.clock.runFor(100);assert.equal(await markers.count(),0);

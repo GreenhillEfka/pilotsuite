@@ -229,6 +229,37 @@ class PlanStore(ReviewNotesMixin, SavepointsMixin, OrganizationPlanMixin):
                                  details={"transaction_id": txid, **redact(details)}, correlation_id=txid)
         return txid
 
+    async def _project_helper_receipt(self, *, transaction_id, expected, current=None, now=None):
+        """Private, non-authoritative view of the existing complete journal."""
+        from .helper_receipt_projection import project_helper_receipt
+        async with self._lock:
+            raw=await asyncio.to_thread(self._read_helper_receipt_sync)
+        return project_helper_receipt(raw,transaction_id=transaction_id,expected=expected,
+                                      current=current,now=now)
+
+    def _read_helper_receipt_sync(self):
+        from stat import S_ISREG
+        from .helper_receipt_projection import MAX_BYTES
+        # Never create, repair or follow a symlink outside the existing
+        # helper journal. Bound the entire file before parsing, not its tail.
+        try:
+            flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+            fd=os.open(self._helper_path,flags)
+            with os.fdopen(fd,"rb") as handle:
+                before=os.fstat(handle.fileno())
+                if not S_ISREG(before.st_mode) or not 0<before.st_size<=MAX_BYTES:return None
+                raw=handle.read(MAX_BYTES+1)
+                after=os.fstat(handle.fileno())
+                named=os.lstat(self._helper_path)
+                if (not S_ISREG(named.st_mode) or (after.st_dev,after.st_ino)!=(named.st_dev,named.st_ino)
+                        or before.st_size!=len(raw) or len(raw)>MAX_BYTES
+                        or (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=
+                           (after.st_size,after.st_mtime_ns,after.st_ctime_ns)):
+                    return None
+                return raw
+        except (OSError,AttributeError,ValueError):
+            return None
+
     def _append_helper_sync(self, encoded: str) -> None:
         with self._helper_path.open("a", encoding="utf-8") as handle:
             handle.write(encoded + "\n")

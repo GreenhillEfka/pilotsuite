@@ -116,6 +116,7 @@ def recorded_motion_routes(history, assignments, start, end, topology=None):
             rows.append((max(at, start), sensor, state if state in ("on", "off") else "unknown"))
     states = {}
     events = []
+    usable = set()
     # Missing series don't certify empty rooms. Separately report coverage;
     # if any recorded input is currently unknown, no cross-sensor transition
     # crosses that interval (including its recovery event).
@@ -126,6 +127,7 @@ def recorded_motion_routes(history, assignments, start, end, topology=None):
                 update[name] = "unknown"
             else:
                 update[name] = value
+        usable.update(name for name, value in update.items() if value in ("on", "off"))
         reliable_before = all(states.get(k) in ("on", "off") for k in observed)
         reliable_after = all(update.get(k, states.get(k)) in ("on", "off") for k in observed)
         if at > start:
@@ -135,7 +137,14 @@ def recorded_motion_routes(history, assignments, start, end, topology=None):
                 events.append(Motion(at, min(update), "unknown", "unknown"))
         states.update(update)
     report = motion_routes(events, assignments, topology.links if topology else ())
+    zone_coverage = {}
+    for sensor, place in assignments.items():
+        row = zone_coverage.setdefault(place.zone, {"anchor": place.zone, "assigned": 0, "recorded": 0, "usable": 0})
+        row["assigned"] += 1
+        row["recorded"] += sensor in observed
+        row["usable"] += sensor in usable
     report.update(recorded_inputs=len(observed), assigned_inputs=len(assignments),
+                  zone_coverage=[zone_coverage[key] for key in sorted(zone_coverage)],
                   topology_configured=bool(topology and topology.links),
                   topology_status=topology.status if topology else "missing",
                   topology_revision=topology.revision if topology else None,

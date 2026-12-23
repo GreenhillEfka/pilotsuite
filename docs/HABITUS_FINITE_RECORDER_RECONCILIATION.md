@@ -5,9 +5,13 @@ private finite Core adapter is a separate capability: it requires explicit
 learning-data consent, an exact current actor/connection/zone/revision lease
 (including durable revocation), admitted lights and independent witnessed
 manual submissions. The existing positive-only observation does **not** grant
-that consent. The new WebSocket command and Settings enrollment controls are staged behind
-`FINITE_LEARNING_READY=False`; no production command, UI capability, persisted
-learning state or automatic activation is registered by this candidate.
+that consent. The original implementation was staged behind
+`FINITE_LEARNING_READY=False`. The current narrowly enabled route instead
+requires an explicitly enrolled native Workspace on exact Core 2026.12.2 or
+2026.12.3, a current human administrator, exclusive directly assigned lights and
+active Recorder scope. Enrollment and Start are separate conscious operations;
+legacy YAML, Stock-only and unreviewed versions cannot register the observer.
+See [native finite light learning](NATIVE_FINITE_LIGHT_LEARNING.md).
 
 The adapter subscribes to exact scoped Core state changes and snapshots valid
 boundary states; it does not subscribe to unrelated state changes. A filtered
@@ -55,7 +59,7 @@ Pinned Core 2026.12.2/.3 source interfaces: [Recorder core](https://github.com/h
 The staged disposable fixture uses real Core and its own temporary SQLite
 Recorder, synthetic scoped states and actual event delivery; it is not a
 household run. Local pure tests are not evidence of genuine Core execution.
-The consent/lifecycle and derived storage are now staged and locally tested
-with inert storage/observer and real browser modules. The genuine pinned
-Core/Recorder/Store fixture remains unexecuted locally and must pass before
-production enrollment is considered. No provider or household command is used.
+The consent/lifecycle and derived storage have been verified with actual
+Core/Recorder/Store on both supported pins, including an independently
+timed 15-minute isolated observation. This is not a household acceptance
+test. No provider or household command is used.

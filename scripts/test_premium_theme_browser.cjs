@@ -51,6 +51,14 @@ async function snapshot(page,label){
    const host=native.locator('ps-zone-action');assert.deepEqual(await host.evaluate(colorValues,names),palette[mode]);
    assert.equal(await host.evaluate(el=>getComputedStyle(el).getPropertyValue('--ps-accent-soft').trim().toLowerCase()),palette[mode][6]);
    assert(await native.locator('.ps-zone-open').first().evaluate(el=>el.getBoundingClientRect().height>=44));
+   const present=native.locator('.ps-zone-presence[data-state="on"]').first();
+   assert.equal(await present.textContent(),'Anwesend');
+   assert(await present.evaluate(el=>{
+    const word=el.ownerDocument.createRange();word.selectNodeContents(el);
+    const lines=[...word.getClientRects()].filter(rect=>rect.width>0);
+    return lines.length===1&&lines[0].right<=el.getBoundingClientRect().right;
+   }),'Anwesend remains an unsplit single-line label');
+
    assert(await native.evaluate(()=>nativeCalls.every(x=>x.operation==='workspace')));
    await native.evaluate(()=>{document.body.style.backgroundColor=getComputedStyle(document.querySelector('ps-zone-action')).getPropertyValue('--ps-bg')});
    await snapshot(native,`native-${mode}-${width}`);

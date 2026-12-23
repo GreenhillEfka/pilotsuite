@@ -1,5 +1,5 @@
 """Real HA Core and inert fixture only; no Supervisor or device effects."""
-import asyncio, json, shutil, socket, sys, tempfile
+import asyncio, json, re, shutil, socket, sys, tempfile
 from datetime import timedelta
 from itertools import count
 from unittest.mock import patch
@@ -47,6 +47,111 @@ class InertSwitch(SwitchEntity):
 class AltInertLight(InertLight):
     _attr_name='Alternate fixture'
     _attr_unique_id='alternate_fixture_only'
+    async def async_turn_off(self,**kwargs):
+        # Only the staged disposable after-check denial fixture toggles these.
+        if getattr(self,'aftercheck_delay',False):
+            self.aftercheck_delay=False
+            await asyncio.sleep(2.2)
+        if getattr(self,'aftercheck_wrong_context',False):
+            self.aftercheck_wrong_context=False
+            self.async_set_context(Context())
+        await super().async_turn_off(**kwargs)
+
+
+class UndoFixtureLight(InertLight):
+    def __init__(self,index):
+      self._attr_name=f'Undo fixture {index}'
+      self._attr_unique_id=f'undo_fixture_{index}_only'
+
+
+async def run_mixed_scene_dry(hass,temp,comp,light,admin,token,url,labels,tag,area,reg):
+    from custom_components.pilotsuite_single_action.scene_scope import native_scene,mixed_scene_dry
+    from test_native_workspace_install_core import assert_disposable_modules
+    from homeassistant.components.homeassistant.scene import DATA_PLATFORM
+    from homeassistant.core import State
+    assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.scene_scope')
+    anchor='binary_sensor.anchor';scene='scene.mixed_fixture';normal='scene.ordinary_fixture';switch='switch.chain_fixture'
+    control=labels.async_create('PilotSuite Control').label_id;scene_label=labels.async_create('PilotSuite Zone Scene').label_id
+    before={entity:reg.async_get(entity) for entity in (scene,normal,switch)}
+    live_before=hass.states.get(switch)
+    scene_obj=hass.data[DATA_PLATFORM].entities[scene];target_before=scene_obj.scene_config.states[switch]
+    reader=None;unsubscribe=None
+    try:
+      for entity in (scene,normal):reg.async_update_entity(entity,area_id=area.id,labels={tag,control,scene_label})
+      reg.async_update_entity(switch,area_id=area.id,labels={tag})
+      await hass.async_block_till_done()
+      events=[]
+      unsubscribe=hass.bus.async_listen('call_service',lambda event:events.append(event.data))
+      async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+        await sock.receive_json();await sock.send_json({'type':'auth','access_token':token});assert (await sock.receive_json())['type']=='auth_ok'
+        sequence=count(1)
+        async def ask(command,ok=True,**extra):
+          await sock.send_json({'id':next(sequence),'type':comp+'/'+command,'anchor':anchor,**extra})
+          reply=await sock.receive_json();assert reply.get('success') is ok,reply
+          return reply.get('result')
+        data=await ask('workspace');assert len(data.get('dry_scenes',[]))==1,data
+        mixed=data['dry_scenes'][0];assert mixed['entity']==scene and mixed['dry_only'] and not any(r['entity']==scene for r in data['scenes'])
+        args={'entity':scene,'revision':mixed['revision']};got=await ask('scene_difference',**args,mixed_dry_only=True)
+        assert got['dry_only'] and set(got)=={'entity','revision','dry_only','rows'}
+        assert {r['entity']:r['status'] for r in got['rows']}=={light:'unchanged',switch:'changed'},got
+        await ask('scene_difference',False,**args)
+        await ask('scene_preview',False,**args)
+        await ask('scene_existing',False,**args,view='fixture_local_zone',execute=True)
+        await ask('scene_difference',False,**args,mixed_dry_only=True,include_overlap_review=True)
+        await ask('scene_difference',False,**args,mixed_dry_only=True,include_scene_aftercheck=True)
+        foreign_id=next(sequence)
+        await sock.send_json({'id':foreign_id,'type':comp+'/scene_difference','anchor':'binary_sensor.foreign',**args,'mixed_dry_only':True})
+        assert (await sock.receive_json()).get('success') is False
+        obj=hass.data[DATA_PLATFORM].entities[scene];target=obj.scene_config.states[switch]
+        obj.scene_config.states[switch]=State(switch,'off',{})
+        await ask('scene_difference',False,**args,mixed_dry_only=True)
+        obj.scene_config.states[switch]=target
+        live=hass.states.get(switch);hass.states.async_set(switch,'unavailable',{})
+        got=await ask('scene_difference',**args,mixed_dry_only=True)
+        assert next(r for r in got['rows'] if r['entity']==switch)['current'] is None
+        hass.states.async_set(switch,live.state,live.attributes)
+        reg.async_update_entity(switch,labels=set())
+        await ask('scene_difference',False,**args,mixed_dry_only=True)
+        reg.async_update_entity(switch,labels={tag})
+        hass.states.async_set(switch,'off',{'entity_id':['switch.unrelated']})
+        await ask('scene_difference',False,**args,mixed_dry_only=True)
+        hass.states.async_set(switch,live.state,live.attributes)
+        normal_binding=native_scene(hass,anchor,normal,admin)[0]
+        ordinary=await ask('scene_difference',entity=normal,revision=normal_binding.revision)
+        assert ordinary['entity']==normal and 'dry_only' not in ordinary
+        from homeassistant.auth.const import GROUP_ID_READ_ONLY
+        reader=await hass.auth.async_create_user('Scoped dry reader',group_ids=[GROUP_ID_READ_ONLY])
+        from homeassistant.auth.permissions.const import POLICY_READ,POLICY_CONTROL
+        assert reader.permissions.check_entity(switch,POLICY_READ) and not reader.permissions.check_entity(switch,POLICY_CONTROL)
+        refresh=await hass.auth.async_create_refresh_token(reader,client_id=url+'/')
+        async with web.ws_connect(url+'/api/websocket') as read_sock:
+          await read_sock.receive_json();await read_sock.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(refresh)})
+          assert (await read_sock.receive_json())['type']=='auth_ok'
+          await read_sock.send_json({'id':1,'type':comp+'/scene_difference','anchor':anchor,**args,'mixed_dry_only':True})
+          assert (await read_sock.receive_json()).get('success') is True
+          await read_sock.send_json({'id':2,'type':comp+'/scene_preview','anchor':anchor,**args})
+          assert (await read_sock.receive_json()).get('success') is False
+        from unittest.mock import patch
+        original=type(admin.permissions).check_entity
+        with patch.object(type(admin.permissions),'check_entity',lambda self,entity,access:False if entity==switch else original(self,entity,access)):
+          await ask('scene_difference',False,**args,mixed_dry_only=True)
+        assert hass.states.get(light).state==hass.states.get(switch).state=='off'
+        assert not events,events
+    finally:
+      if unsubscribe:unsubscribe()
+      scene_obj.scene_config.states[switch]=target_before
+      hass.states.async_set(switch,live_before.state,live_before.attributes,context=live_before.context)
+      for entity,prior in before.items():
+        reg.async_update_entity(entity,area_id=prior.area_id,labels=prior.labels)
+      if reader is not None:await hass.auth.async_remove_user(reader)
+      labels.async_delete(scene_label);labels.async_delete(control)
+      await hass.async_block_till_done()
+      assert scene_obj.scene_config.states[switch] is target_before
+      current=hass.states.get(switch)
+      assert (current.state,current.attributes)==(live_before.state,live_before.attributes)
+      assert all((reg.async_get(entity).area_id,reg.async_get(entity).labels)==(prior.area_id,prior.labels) for entity,prior in before.items())
+      assert labels.async_get_label(scene_label) is None and labels.async_get_label(control) is None
+    print('PASS genuine mixed dry-only scene comparison, static exact revision, denied/unknown/group/scope and light path, zero services; own fixture restored',flush=True)
 
 
 async def main():
@@ -54,6 +159,28 @@ async def main():
     comp='pilotsuite_single_action'
     src=Path(__file__).resolve().parents[1]/'custom_components'/comp
     shutil.copytree(src,Path(temp)/'custom_components'/comp,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    # The mixed/saved-scene fixture attests the actual disposable copy.
+    # CI intentionally inherits the checkout on PYTHONPATH for other tests;
+    # place this fixture's copied integration first before Core imports it.
+    if '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv:
+      sys.path.insert(0,temp)
+    staged_undo='--direct-undo-timeline' in sys.argv
+    direct_undo=staged_undo or '--direct-undo-timeline-default' in sys.argv
+    if staged_undo:
+      sys.path.insert(0,temp)
+      from custom_components.pilotsuite_single_action import native_direct_undo_timeline
+      assert Path(native_direct_undo_timeline.__file__).resolve().parent==(Path(temp)/'custom_components'/comp).resolve()
+      assert native_direct_undo_timeline.DIRECT_WITNESSED_UNDO_READY is False
+      native_direct_undo_timeline.DIRECT_WITNESSED_UNDO_READY=True
+    staged_aftercheck='--scene-aftercheck-runtime' in sys.argv
+    if staged_aftercheck:
+      # Only this disposable fixture enables the staged adapter. Import from
+      # the exact copied integration before boot, not checkout namespace.
+      sys.path.insert(0,temp)
+      from custom_components.pilotsuite_single_action import native_scene_aftercheck
+      assert Path(native_scene_aftercheck.__file__).resolve().parent==(Path(temp)/'custom_components'/comp).resolve()
+      assert native_scene_aftercheck.SCENE_AFTERCHECK_READY is False
+      native_scene_aftercheck.SCENE_AFTERCHECK_READY=True
     async def no_external_adapters(): return []
     network.async_load_adapters=no_external_adapters
     with socket.socket() as sock:
@@ -78,17 +205,6 @@ async def main():
                      {'action':'light.turn_on','target':{'entity_id':'light.alternate_fixture'}}]})
     timeline_route='--timeline-route' in sys.argv
     timeline_proof=timeline_route or '--timeline-proof' in sys.argv
-    if timeline_route:
-      # Select the optional route only inside this throwaway Core fixture.
-      fixture_native=Path(temp)/'custom_components'/comp/'native.py'
-      original=fixture_native.read_text()
-      assert original.count('timeline_run_preview=False):')==1
-      fixture_native.write_text(original.replace('timeline_run_preview=False):','timeline_run_preview=True):'))
-      # CI also places the checkout on PYTHONPATH. Prefer the prepared copy
-      # so HA cannot import the unrelated (default-off) checkout module.
-      sys.path.insert(0,temp)
-      import custom_components
-      custom_components.__path__=[str(Path(temp)/'custom_components')]
     if timeline_proof:
       assert domain=='light'
       config['recorder']={'commit_interval':0}
@@ -119,11 +235,47 @@ async def main():
         config['automation'][0]['actions']=[{'choose':[first,{'conditions':[guard],'sequence':actions}]}]
       else:
         config['automation'][0]['actions']=[{'if':[guard],'then':actions}]
+    stops='--rule-stops' in sys.argv
+    if stops:
+      config['automation'][0]['conditions']=[{'condition':'state','entity_id':guard_entity,'state':'on'}]
+      config['automation'].append({'id':'nested_fixture','alias':'Nested Fixture','triggers':[{'trigger':'state','entity_id':motion,'to':'on'}],
+        'conditions':[{'condition':'or','conditions':[{'condition':'state','entity_id':guard_entity,'state':'off'},
+          {'condition':'state','entity_id':guard_entity,'state':'on'}]}],
+        'actions':[{'action':'timer.start','target':{'entity_id':timer}}]})
+    aftercheck='--scene-aftercheck' in sys.argv or staged_aftercheck
+    if aftercheck:
+      assert domain=='light' and not multi and not overview and not choose
+      config['scene']=[{'id':'aftercheck_fixture','name':'Aftercheck fixture',
+        'entities':{light:{'state':'on','color_mode':'onoff'},alt_light:'off'}}]
+    overlap='--scene-overlap' in sys.argv
+    mixed_dry='--mixed-scene-dry' in sys.argv or overlap
+    if mixed_dry:
+      assert domain=='light'
+      config['switch']={}
+      config['scene']=[{'id':'mixed_fixture','name':'Mixed fixture','entities':{light:'off','switch.chain_fixture':'on'}},
+                       {'id':'ordinary_fixture','name':'Ordinary fixture','entities':{light:'off'}}]
+    if overlap:
+      config['scene'].append({'id':'saved_overlap_fixture','name':'Saved overlap fixture','entities':{light:'off'}})
+      config['automation'][0]['actions']=[{'action':'light.turn_on','target':{'entity_id':light}}]
+      for key,actions in [('same',[{'action':'light.turn_off','target':{'entity_id':light}}]),
+                          ('ambiguous',[{'action':'light.turn_on','target':{'entity_id':light}},{'action':'light.turn_off','target':{'entity_id':light}}]),
+                          ('group',[{'action':'light.turn_on','target':{'area_id':'fixture'}}]),
+                          ('toggle',[{'action':'light.toggle','target':{'entity_id':light}}]),
+                          ('disabled',[{'action':'light.turn_on','target':{'entity_id':light}}]),
+                          ('foreign',[{'action':'light.turn_on','target':{'entity_id':light}}]),
+                          ('homonym',[{'action':'light.turn_on','target':{'entity_id':'light.homonym'}}])]:
+        config['automation'].append({'id':key,'alias':key.title()+' fixture','triggers':[{'trigger':'state','entity_id':motion,'to':'on'}],'actions':actions})
     await async_from_config_dict(config,hass)
     if domain=='switch':await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
-    else:await hass.data[DATA_COMPONENT].async_add_entities([InertLight(),AltInertLight()] if choose or multi or overview else [InertLight()])
+    else:
+      fixtures=[InertLight(),AltInertLight()] if choose or multi or overview or aftercheck else [InertLight()]
+      if direct_undo:fixtures.extend(UndoFixtureLight(i) for i in range(7))
+      await hass.data[DATA_COMPONENT].async_add_entities(fixtures)
+    if mixed_dry:await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
     await hass.async_start()
+    if aftercheck or direct_undo or (mixed_dry and not overlap):await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
     admin=await hass.auth.async_create_user('Scoped test admin',group_ids=[GROUP_ID_ADMIN])
+    if aftercheck or direct_undo or (mixed_dry and not overlap):assert not admin.is_owner
     viewer=await hass.auth.async_create_user('Scoped test viewer',group_ids=[GROUP_ID_USER])
     url=f'http://127.0.0.1:{port}'
     tokens=[]
@@ -152,8 +304,11 @@ async def main():
       entry=reg.async_get_or_create('binary_sensor','proof_test',name,suggested_object_id=name)
       reg.async_update_entity(entry.entity_id,area_id=area.id,labels={top,tag} if name=='anchor' else {tag})
     hass.states.async_set('binary_sensor.anchor','off',{'device_class':'occupancy'})
-    for entity in ('automation.chain_fixture',motion,timer,light)+((alt_timer,alt_light) if choose else (alt_light,) if multi else ()):
+    for entity in ('automation.chain_fixture',motion,timer,light)+((alt_timer,alt_light) if choose else (alt_light,) if multi or aftercheck else ()):
       reg.async_update_entity(entity,area_id=area.id,labels={tag})
+    if direct_undo:
+      direct_lights=[f'light.undo_fixture_{i}' for i in range(7)]
+      for entity in direct_lights:reg.async_update_entity(entity,area_id=area.id,labels={tag})
     await hass.async_block_till_done()
 
     async def query(token, anchor='binary_sensor.anchor'):
@@ -164,6 +319,424 @@ async def main():
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
 
+    if direct_undo:
+      from custom_components.pilotsuite_single_action import native_scene_live_test,native_direct_undo_timeline
+      from custom_components.pilotsuite_single_action.native import current
+      from test_native_workspace_install_core import assert_disposable_modules
+      assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.executor','.native_direct_undo_timeline')
+      assert native_scene_live_test.SCENE_LIVE_TEST_READY is native_scene_live_test.DIRECT_UNDO_TIMELINE_READY is native_scene_live_test.ZONE_UNDO_TIMELINE_READY is False
+      assert native_direct_undo_timeline.DIRECT_WITNESSED_UNDO_READY is staged_undo
+      anchor='binary_sensor.anchor';bindings={entity:current(hass,anchor,entity)[0] for entity in direct_lights}
+      try:
+        async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+          async def auth(s,token):
+            assert (await s.receive_json())['type']=='auth_required';await s.send_json({'type':'auth','access_token':token});assert (await s.receive_json())['type']=='auth_ok'
+          await auth(sock,tokens[0]);sequence=count(1)
+          async def ask(op,*,ok=True,ws=sock,**extra):
+            ident=next(sequence);await ws.send_json({'id':ident,'type':comp+'/'+op,**extra});answer=await ws.receive_json(timeout=8)
+            assert answer['id']==ident and answer['success'] is ok,(op,answer)
+            return answer.get('result')
+          async def grant(entity,verb,operation='grant'):
+            binding=bindings[entity]
+            return await ask('change',operation=operation,user_id=admin.id,zone_id=anchor,registry_id=binding.registry_id,
+                            binding_revision=binding.revision,member_id=entity,action=verb)
+          async def forward(entity):
+            state=hass.states.get(entity);assert state.state=='off'
+            proof=await ask('preview',anchor=anchor,entity=entity,revision=bindings[entity].revision,reported=state.last_updated.isoformat(),action='turn_on')
+            result=await ask('confirm',proof=proof['proof']);assert result['status']=='submitted' and result['undo_candidate'],result
+            await hass.async_block_till_done();assert hass.states.get(entity).state=='on' and hass.states.get(entity).context.id==result['context']
+            return result
+          async def force(entity,power):
+            await hass.services.async_call('light','turn_'+power,{'entity_id':entity},blocking=True,context=Context(user_id=admin.id));await hass.async_block_till_done()
+          async def listing(ws=sock):return await ask('zone_witnessed_undo',anchor=anchor,ws=ws)
+          async def selection(ids):return await ask('zone_witnessed_undo',anchor=anchor,selected=ids)
+          async def undo(id,ws=sock):return await ask('zone_witnessed_undo_confirm',anchor=anchor,receipt=id,confirmed=True,ws=ws)
+          for entity in direct_lights:await grant(entity,'turn_on')
+          for entity in direct_lights[1:]:await grant(entity,'turn_off')
+          first=await forward(direct_lights[0])
+          if not staged_undo:
+            await ask('zone_witnessed_undo',ok=False,anchor=anchor)
+            await grant(direct_lights[0],'turn_off')
+            # Original direct action and current individual legacy Undo still
+            # work; no direct-only timeline route is registered by default.
+            proof=await ask('light_undo_preview',anchor=anchor,entity=direct_lights[0],candidate=first['undo_candidate'])
+            assert (await ask('confirm',proof=proof['proof']))['status']=='submitted'
+            await hass.async_block_till_done();assert hass.states.get(direct_lights[0]).state=='off'
+            print(f'PASS genuine Core {__version__}: direct Undo timeline gate false, original individual light Undo intact',flush=True)
+            return
+          assert (await listing())['actions']==[]
+          await grant(direct_lights[0],'turn_off');assert (await listing())['actions']==[] # no retroactive inverse grant
+          submissions=[await forward(entity) for entity in direct_lights[1:]]
+          newest=direct_lights[-1];await force(newest,'off');await force(newest,'on')
+          result=await listing();rows=result['actions'];assert result['status']=='observed' and result['partial'] is False
+          assert [row['entity'] for row in rows]==list(reversed(direct_lights[1:6])),rows
+          assert not any(row['id']==raw['undo_candidate'] for row in rows for raw in submissions)
+          assert all(raw['context'] not in json.dumps(result) for raw in submissions)
+          assert all(row['from']=='on' and row['to']=='off' for row in rows)
+          chosen=rows[-1]['id'];multi=await selection([rows[0]['id'],chosen]);assert multi['status']=='preview_only' and len(multi['actions'])==2 and multi['batch_execution_available'] is False
+          assert (await undo(chosen))['status']=='unavailable' and hass.states.get(direct_lights[1]).state=='on'
+          single=await selection([chosen]);assert single['actions']==[rows[-1]]
+          async with web.ws_connect(url+'/api/websocket') as other,web.ws_connect(url+'/api/websocket') as denied:
+            await auth(other,tokens[0]);await auth(denied,tokens[1]);assert (await listing(other))['actions']==[]
+            assert (await undo(chosen,other))['status']=='unavailable'
+            await ask('zone_witnessed_undo',ok=False,anchor=anchor,ws=denied)
+          assert (await undo(chosen))['status']=='restored';assert hass.states.get(direct_lights[1]).state=='off'
+          assert (await undo(chosen))['status']=='unavailable'
+          assert all(hass.states.get(entity).state=='on' for entity in direct_lights[2:])
+          rows=(await listing())['actions'];row=rows[0];assert (await selection([row['id']]))['status']=='preview_only'
+          await grant(row['entity'],'turn_off','revoke');assert (await undo(row['id']))['status']=='unavailable'
+          await grant(row['entity'],'turn_off');assert (await listing())['actions']==[] # new policy epoch cannot revive old witness
+          await forward(direct_lights[1]);row=(await listing())['actions'][0];await selection([row['id']])
+          await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_USER]);await hass.async_block_till_done();assert not admin.is_admin
+          await ask('zone_witnessed_undo',ok=False,anchor=anchor)
+          await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN]);await hass.async_block_till_done()
+          assert (await undo(row['id']))['status']=='unavailable' and (await listing())['actions']==[]
+          # More than the bounded candidate scan; old same-entity witnesses are
+          # stale by exact Context. The newest valid leaf remains visible and
+          # older unexamined evidence is explicitly partial, not fabricated.
+          if '--direct-undo-cap' in sys.argv:
+            entity=direct_lights[1]
+            for _ in range(33):await force(entity,'off');await forward(entity)
+            result=await listing();assert result['partial'] is True and [row['entity'] for row in result['actions']]==[entity],result
+          await ask('scene_live_undo',ok=False,anchor=anchor,receipt=chosen,confirmed=True)
+          await ask('zone_undo_range_preview',ok=False,anchor=anchor,ids=['x','y'])
+        print(f'PASS genuine Core {__version__}: direct-only native Undo six original witnesses, newest stale retains older fifth; independent original grant, exact one-use selection, no scene flags/Recorder/batch; foreign/revoke/regrant/role denied',flush=True)
+      finally:await hass.async_stop()
+      return
+    if aftercheck:
+      # Feasibility only: actual stock scene activation via the existing normal
+      # PilotSuite grant/preview/confirm route. Do not register an after-check,
+      # persist events, change production gates or use any real device.
+      from homeassistant.const import EVENT_STATE_CHANGED
+      from homeassistant.core import callback,State
+      from homeassistant.components.homeassistant.scene import DATA_PLATFORM
+      from custom_components.pilotsuite_single_action.scene_scope import native_scene
+      from test_native_workspace_install_core import assert_disposable_modules
+      assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.executor','.scene_scope')
+      anchor='binary_sensor.anchor';scene='scene.aftercheck_fixture'
+      control=labels.async_create('PilotSuite Control').label_id;scene_label=labels.async_create('PilotSuite Zone Scene').label_id
+      reg.async_update_entity(scene,area_id=area.id,labels={tag,control,scene_label})
+      await hass.services.async_call('light','turn_on',{'entity_id':alt_light},blocking=True)
+      await hass.async_block_till_done()
+      found=native_scene(hass,anchor,scene,admin);assert found and set(found[2])=={light,alt_light},found
+      binding=found[0];events=[]
+      @callback
+      def observe(event):
+        if event.data.get('entity_id') in (light,alt_light):
+          old,new=event.data.get('old_state'),event.data.get('new_state')
+          if old and new and old.state!=new.state:events.append((old,new,event.context.id))
+      unsubscribe=hass.bus.async_listen(EVENT_STATE_CHANGED,observe)
+      baseline_listeners=hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)
+      watched_scope=('scene_reloaded','entity_registry_updated','area_registry_updated','label_registry_updated','device_registry_updated','user_updated','user_removed')
+      def scope_counts():return {event:hass.bus.async_listeners().get(event,0) for event in watched_scope}
+      baseline_scope=scope_counts()
+      try:
+        async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+          assert (await sock.receive_json())['type']=='auth_required';await sock.send_json({'type':'auth','access_token':tokens[0]});assert (await sock.receive_json())['type']=='auth_ok'
+          sequence=count(1);args={'anchor':anchor,'entity':scene,'revision':binding.revision}
+          async def ask(op,*,ok=True,**extra):
+            ident=next(sequence);await sock.send_json({'id':ident,'type':comp+'/'+op,**extra});answer=await sock.receive_json(timeout=8)
+            assert answer['id']==ident and answer['success'] is ok,(op,answer)
+            return answer.get('result')
+          exact=await ask('scene_difference',**args,include_overlap_review=True)
+          digest=exact['overlap_revision'];assert len(digest)==64
+          targets={row['entity']:row['target']['state'] for row in exact['rows']}
+          assert targets=={light:'on',alt_light:'off'} and {row['status'] for row in exact['rows']}=={'changed'},exact
+          await ask('scene_preview',ok=False,**args)
+          await ask('change',operation='grant',user_id=admin.id,zone_id=anchor,registry_id=binding.registry_id,
+                    binding_revision=binding.revision,member_id=scene,action='turn_on')
+          async def activate():
+            # Keep exact loaded target-state digest and authorization fresh
+            # before and after each explicit actual native submission.
+            before=await ask('scene_difference',**args,include_overlap_review=True)
+            assert before['overlap_revision']==digest
+            positions={key:hass.states.get(key) for key in targets};start=len(events)
+            preview=await ask('scene_preview',**args,observe_aftercheck=True);assert preview['targets']==2 and preview['aftercheck_available'] is staged_aftercheck,preview
+            receipt=await ask('confirm',proof=preview['proof']);assert receipt['status']=='submitted' and receipt['context'],receipt
+            await hass.async_block_till_done()
+            for _ in range(120 if staged_aftercheck else 40):
+              if all(hass.states.get(key).state==value for key,value in targets.items()):break
+              await asyncio.sleep(.025)
+            await hass.async_block_till_done()
+            after=await ask('scene_difference',**args,include_overlap_review=True)
+            assert after['overlap_revision']==digest and {row['status'] for row in after['rows']}=={'unchanged'},after
+            reached={}
+            for old,new,event_ctx in events[start:]:
+              # Deliberately require exact event/state original context, not a
+              # guessed parent/child relation or a timestamp-only match.
+              if (old is positions[new.entity_id] and old.state!=targets[new.entity_id] and new.state==targets[new.entity_id]
+                  and new.context.id==receipt['context']==event_ctx and new.last_changed>old.last_changed):
+                assert new.entity_id not in reached;reached[new.entity_id]=new
+            return receipt,reached
+          first,reached=await activate();assert set(reached)==set(targets),(first,[(o.entity_id,n.context.id,c) for o,n,c in events])
+          assert all(hass.states.get(id) is state for id,state in reached.items())
+          async def review():return (await ask('scene_difference',**args,include_scene_aftercheck=True))['aftercheck']
+          async def complete_review():
+            if staged_aftercheck:
+              await asyncio.sleep(2.05)
+              assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners
+            result=await review()
+            if not staged_aftercheck:assert result=={'status':'unknown'},result
+            return result
+          def statuses(result):return {row['entity']:row['status'] for row in result['rows']}
+          inspected=await complete_review()
+          if staged_aftercheck:
+            assert inspected['status']=='observed' and statuses(inspected)=={light:'reached_currently_target',alt_light:'reached_currently_target'},inspected
+            async with web.ws_connect(url+'/api/websocket') as other:
+              await other.receive_json();await other.send_json({'type':'auth','access_token':tokens[0]});assert (await other.receive_json())['type']=='auth_ok'
+              await other.send_json({'id':1,'type':comp+'/scene_difference',**args,'include_scene_aftercheck':True})
+              foreign=await other.receive_json();assert foreign['success'] and foreign['result']['aftercheck']=={'status':'unknown'},foreign
+          # A later distinct native light action cannot be attributed to the
+          # submitted scene, even though its current target digest is identical.
+          later=Context(user_id=admin.id);assert later.id!=first['context']
+          await hass.services.async_call('light','turn_off',{'entity_id':light},blocking=True,context=later)
+          await hass.async_block_till_done()
+          changed=hass.states.get(light);assert changed.state=='off' and changed.context.id==later.id and changed.last_changed>reached[light].last_changed
+          assert events[-1][0] is reached[light] and events[-1][1] is changed and events[-1][2]==later.id
+          if staged_aftercheck:
+            inspected=await review();assert inspected['status']=='observed' and statuses(inspected)=={light:'reached_then_changed',alt_light:'reached_currently_target'},inspected
+          second,partial=await activate();assert set(partial)=={light},(second,partial)
+          inspected=await complete_review()
+          if staged_aftercheck:assert inspected['status']=='unknown' and statuses(inspected)=={light:'reached_currently_target',alt_light:'unknown'},inspected
+          third,noop=await activate();assert not noop and len({first['context'],second['context'],third['context']})==3
+          inspected=await complete_review()
+          if staged_aftercheck:assert inspected['status']=='unknown' and statuses(inspected)=={light:'unknown',alt_light:'unknown'},inspected
+          if staged_aftercheck:
+            from custom_components.pilotsuite_single_action.parameters import native_component
+            player=native_component(hass,'light').get_entity(alt_light)
+            async def reset_fixture():
+              await hass.services.async_call('light','turn_off',{'entity_id':light},blocking=True)
+              await hass.services.async_call('light','turn_on',{'entity_id':alt_light},blocking=True)
+              await hass.async_block_till_done()
+            await reset_fixture();player.aftercheck_wrong_context=True
+            wrong,matched=await activate();assert set(matched)=={light}
+            inspected=await complete_review();assert inspected['status']=='unknown' and statuses(inspected)=={light:'reached_currently_target',alt_light:'unknown'},inspected
+            await reset_fixture();player.aftercheck_delay=True
+            late,matched=await activate();assert set(matched)==set(targets) # actual context eventually arrives, beyond finite capture
+            inspected=await complete_review();assert inspected['status']=='unknown' and statuses(inspected)=={light:'reached_currently_target',alt_light:'unknown'},inspected
+            # Role withdrawal on the same socket cancels an active listener,
+            # not only a finished retained receipt, and cannot revive after restore.
+            await reset_fixture()
+            preview=await ask('scene_preview',**args,observe_aftercheck=True);assert preview['aftercheck_available']
+            assert (await ask('confirm',proof=preview['proof']))['status']=='submitted'
+            assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners+1
+            await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_USER]);await hass.async_block_till_done()
+            assert not admin.is_admin
+            assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners and scope_counts()==baseline_scope
+            await ask('scene_difference',ok=False,**args,include_scene_aftercheck=True)
+            await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN]);await hass.async_block_till_done()
+            assert admin.is_admin
+            assert await review()=={'status':'unknown'}
+            # Closing the exact socket during finite observation releases its
+            # state listener immediately; same actor's other socket cannot read it.
+            await reset_fixture()
+            async with web.ws_connect(url+'/api/websocket') as other:
+              await other.receive_json();await other.send_json({'type':'auth','access_token':tokens[0]});assert (await other.receive_json())['type']=='auth_ok'
+              await other.send_json({'id':1,'type':comp+'/scene_preview',**args,'observe_aftercheck':True})
+              preview=(await other.receive_json())['result'];assert preview['aftercheck_available']
+              await other.send_json({'id':2,'type':comp+'/confirm','proof':preview['proof']})
+              reply=await other.receive_json();assert reply['success'] and reply['result']['status']=='submitted'
+              assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners+1
+            for _ in range(40):
+              if hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners:break
+              await asyncio.sleep(.025)
+            assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners and scope_counts()==baseline_scope
+            assert await review()=={'status':'unknown'}
+            # Re-arm fresh full no-op so the stale loaded target digest test
+            # below still invalidates an actual existing private cohort.
+            _,_=await activate();await complete_review()
+          # Saved values change without registry membership/revision change.
+          loaded=hass.data[DATA_PLATFORM].entities[scene];saved=loaded.scene_config.states[light]
+          loaded.scene_config.states[light]=State(light,'off',{})
+          assert native_scene(hass,anchor,scene,admin)[0]==binding
+          await ask('scene_difference',ok=False,**args,overlap_revision=digest)
+          if staged_aftercheck:assert await review()=={'status':'unknown'}
+          loaded.scene_config.states[light]=saved
+          reg.async_update_entity(alt_light,labels=set())
+          assert native_scene(hass,anchor,scene,admin) is None
+          await ask('scene_difference',ok=False,**args,include_overlap_review=True)
+          await ask('scene_preview',ok=False,**args)
+        print(f'PASS genuine Core {__version__}: existing native scene exact two changed leaves same submitted event/state context; later distinct context; partial one no-op and full no-op unproven; saved target digest and ACL/membership withdrawal stay closed; staged aftercheck={staged_aftercheck}',flush=True)
+      finally:
+        unsubscribe();await hass.async_stop()
+      return
+    if mixed_dry:
+      # Preserve the ordinary overlap actor exactly. Only the mixed helper
+      # needs a new nonowner admin; its independent session is torn down first.
+      actor=admin if not overlap else await hass.auth.async_create_user('Scoped dry test admin',group_ids=[GROUP_ID_ADMIN])
+      if overlap:
+        assert not actor.is_owner
+        refresh=await hass.auth.async_create_refresh_token(actor,client_id=url+'/')
+        token=hass.auth.async_create_access_token(refresh)
+      else:token=tokens[0]
+      try:
+        try:await run_mixed_scene_dry(hass,temp,comp,light,actor,token,url,labels,tag,area,reg)
+        finally:
+          if overlap:
+            await hass.auth.async_remove_user(actor);await hass.async_block_till_done()
+      except BaseException:
+        await hass.async_stop()
+        raise
+      if not overlap:
+        await hass.async_stop()
+        return
+    if overlap:
+      from custom_components.pilotsuite_single_action.scene_scope import native_scene
+      from custom_components.pilotsuite_single_action.parameters import native_component
+      from homeassistant.components.homeassistant.scene import DATA_PLATFORM
+      anchor='binary_sensor.anchor';scene='scene.saved_overlap_fixture'
+      control=labels.async_create('PilotSuite Control').label_id;scene_label=labels.async_create('PilotSuite Zone Scene').label_id
+      reg.async_update_entity(scene,area_id=area.id,labels={tag,control,scene_label})
+      for key in ('same','ambiguous','group','toggle','disabled','homonym'):
+        reg.async_update_entity('automation.'+key+'_fixture',area_id=area.id,labels={tag})
+      await hass.services.async_call('automation','turn_off',{'entity_id':'automation.disabled_fixture'},blocking=True)
+      await hass.async_block_till_done()
+      found=native_scene(hass,anchor,scene,admin);assert found,scene
+      try:
+        async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+          await sock.receive_json();await sock.send_json({'type':'auth','access_token':tokens[0]});assert (await sock.receive_json())['type']=='auth_ok'
+          sequence=count(1);args={'anchor':anchor,'entity':scene,'revision':found[0].revision}
+          async def ask(**extra):
+            await sock.send_json({'id':next(sequence),'type':comp+'/scene_difference',**args,**extra});return await sock.receive_json()
+          plain=await ask();assert plain.get('success') and 'overlap_revision' not in plain['result']
+          initial=await ask(include_overlap_review=True);assert initial.get('success'),initial
+          token=initial['result']['overlap_revision'];review=await ask(overlap_revision=token)
+          assert review.get('success') and review['result']['overlap_review']=={'revision':token,'coverage':'literal_zone_rules_only',
+            'rows':[{'rule':'automation.chain_fixture','rule_name':'Chain Fixture','entity':light,'direction':'on'}],'truncated':False},review
+          loaded=native_component(hass,'automation').get_entity('automation.chain_fixture');raw=loaded.raw_config
+          loaded.raw_config={**raw,'actions':[{'action':'light.turn_off','target':{'entity_id':light}}]}
+          revised=await ask(overlap_revision=token);assert revised.get('success') and revised['result']['overlap_review']['rows']==[],revised
+          loaded.raw_config=raw
+          reg.async_update_entity('automation.chain_fixture',labels=set())
+          revised=await ask(overlap_revision=token);assert revised.get('success') and revised['result']['overlap_review']['rows']==[],revised
+          reg.async_update_entity('automation.chain_fixture',labels={tag})
+          obj=hass.data[DATA_PLATFORM].entities[scene];saved=obj.scene_config.states[light]
+          from homeassistant.core import State
+          obj.scene_config.states[light]=State(light,'on',{'color_mode':'onoff'})
+          assert not (await ask(overlap_revision=token)).get('success')
+          obj.scene_config.states[light]=saved
+          assert hass.states.get(light).state=='off'
+          # Unsaved NEW light draft: same capture read and literal rule projector,
+          # no scene IDs, no actuator/receipt and exact desired echo.
+          from homeassistant.const import EVENT_CALL_SERVICE
+          draft_calls=[];remove_draft=hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:draft_calls.append(event.data))
+          async def draft_request(fields,socket=sock):
+            await socket.send_json({'id':next(sequence),'type':comp+'/scene_capture_preview','anchor':anchor,**fields})
+            return await socket.receive_json()
+          try:
+            capture=(await draft_request({}))['result'];assert capture['draft_overlap_capability']['schema']=='pilotsuite/draft-overlap/1' and 'draft_overlap' not in capture
+            scope=capture['draft_overlap_capability']['scope_revision'];assert re.fullmatch('[a-f0-9]{64}',scope)
+            desired=[{'entity':light,'state':'off'}]
+            fields={'draft_overlap':desired,'draft_overlap_scope':scope}
+            new_draft=(await draft_request(fields))['result']
+            assert new_draft['rows']==capture['rows'] and new_draft['draft_overlap']=={'desired':desired,'status':'observed','scope_revision':scope,'coverage':'literal_zone_rules_only',
+                'rows':[{'rule':'automation.chain_fixture','rule_name':'Chain Fixture','entity':light,'direction':'on'}],'truncated':False},new_draft
+            assert not (await draft_request({'draft_overlap':desired})).get('success')
+            assert not (await draft_request({**fields,'draft_overlap':desired*2})).get('success')
+            assert not (await draft_request({**fields,'draft_overlap':[{'entity':light,'state':'off','brightness':128}]})).get('success')
+            foreign=[{'entity':'light.nonexistent_fixture','state':'off'}]
+            assert (await draft_request({**fields,'draft_overlap':foreign}))['result']['draft_overlap']=={'desired':foreign,'status':'unknown','scope_revision':scope}
+            original_labels=set(reg.async_get(light).labels)
+            reg.async_update_entity(light,labels=set())
+            withdrawn=(await draft_request(fields))['result']['draft_overlap'];assert withdrawn['desired']==desired and withdrawn['status']=='unknown' and withdrawn['scope_revision']!=scope
+            reg.async_update_entity(light,labels=original_labels)
+            assert not draft_calls and hass.states.get(light).state=='off'
+          finally:remove_draft()
+          async with web.ws_connect(url+'/api/websocket') as denied:
+            await denied.receive_json();await denied.send_json({'type':'auth','access_token':tokens[1]});assert (await denied.receive_json())['type']=='auth_ok'
+            await denied.send_json({'id':1,'type':comp+'/scene_difference',**args,'overlap_revision':token});assert not (await denied.receive_json()).get('success')
+            await denied.send_json({'id':2,'type':comp+'/scene_capture_preview','anchor':anchor,**fields});assert not (await denied.receive_json()).get('success')
+          # Exact entity-id reuse with fresh HA Registry UUID must invalidate
+          # the old capture scope even when current State and assignment match.
+          old_entry=reg.async_get(light);old_state=hass.states.get(light)
+          reg.async_remove(light);hass.states.async_remove(light)
+          await hass.async_block_till_done()
+          replacement=reg.async_get_or_create('light',old_entry.platform,'replacement_new_draft_fixture',suggested_object_id=light.split('.',1)[1])
+          assert replacement.entity_id==light and replacement.id!=old_entry.id,(replacement.entity_id,light)
+          reg.async_update_entity(light,area_id=old_entry.area_id,labels=old_entry.labels)
+          hass.states.async_set(light,old_state.state,old_state.attributes)
+          await hass.async_block_till_done()
+          replacement_scope=(await draft_request({}))['result']['draft_overlap_capability']['scope_revision']
+          assert replacement_scope!=scope
+          stale=(await draft_request(fields))['result']['draft_overlap']
+          assert stale=={'desired':desired,'status':'unknown','scope_revision':replacement_scope},stale
+          fresh=(await draft_request({**fields,'draft_overlap_scope':replacement_scope}))['result']['draft_overlap']
+          assert fresh['status']=='observed' and fresh['scope_revision']==replacement_scope and fresh['rows']==new_draft['draft_overlap']['rows'],fresh
+          assert hass.states.get(light).state=='off'
+        print('PASS genuine saved-scene literal direct opposition, exact scope/revision, no switch',flush=True)
+      finally:await hass.async_stop()
+      return
+    if stops:
+      entry=reg.async_get_or_create('binary_sensor','proof_test','guard_fixture',suggested_object_id='guard_fixture')
+      reg.async_update_entity(entry.entity_id,area_id=area.id,labels={tag})
+      try:
+        from custom_components.pilotsuite_single_action.brain_provenance import BrainBinding,project_literal_global_condition,retained_literal_condition_review
+        from custom_components.pilotsuite_single_action.parameters import native_component
+        loaded=native_component(hass,'automation').get_entity('automation.chain_fixture')
+        binding=BrainBinding('binary_sensor.anchor','automation.chain_fixture','chain_fixture',frozenset({motion,guard_entity}))
+        readable=lambda e:e in binding.inputs and admin.permissions.check_entity(e,'read')
+        retained=[]
+        for value in ('off','on'):
+          hass.states.async_set(guard_entity,value)
+          hass.states.async_set(motion,'off');await hass.async_block_till_done()
+          hass.states.async_set(motion,'on');await hass.async_block_till_done()
+          rows=await async_list_traces(hass,'automation','automation.chain_fixture')
+          raw=await async_get_trace(hass,'automation.chain_fixture',rows[-1]['run_id'])
+          run=rows[-1]['run_id'];retained.append(raw)
+          result=project_literal_global_condition(raw,binding,run,loaded.raw_config,readable)
+          assert result and result['outcome']==('blocked' if value=='off' else 'passed'),result
+          assert result['condition']==guard_entity
+          assert project_literal_global_condition(raw,binding,run,dict(loaded.raw_config,alias='changed'),readable) is None
+          assert project_literal_global_condition(raw,binding,run,loaded.raw_config,lambda e:e==motion) is None
+        await hass.services.async_call('automation','trigger',{'entity_id':binding.rule,'skip_condition':False},blocking=True)
+        await hass.async_block_till_done()
+        rows=await async_list_traces(hass,'automation','automation.chain_fixture')
+        manual=await async_get_trace(hass,'automation.chain_fixture',rows[-1]['run_id'])
+        assert project_literal_global_condition(manual,binding,rows[-1]['run_id'],loaded.raw_config,readable) is None
+        nested=native_component(hass,'automation').get_entity('automation.nested_fixture')
+        nested_rows=await async_list_traces(hass,'automation','automation.nested_fixture')
+        nested_raw=await async_get_trace(hass,'automation.nested_fixture',nested_rows[-1]['run_id'])
+        assert nested_raw['script_execution']=='finished'
+        nested_binding=BrainBinding(binding.anchor,'automation.nested_fixture','nested_fixture',binding.inputs)
+        assert project_literal_global_condition(nested_raw,nested_binding,nested_rows[-1]['run_id'],nested.raw_config,readable) is None
+        result=retained_literal_condition_review([manual,*reversed(retained)],binding,loaded.raw_config,readable)
+        assert result=={'status':'observed','coverage':'retained_qualified_only','condition':guard_entity,'qualified':2,
+          'blocked':1,'passed':1,'oldest':retained[0]['timestamp']['start'].isoformat()},result
+        # Newest five unknown records must never search older retained positives.
+        assert retained_literal_condition_review([manual]*5+retained,binding,loaded.raw_config,readable)=={'status':'unknown','coverage':'retained_qualified_only'}
+        async with ClientSession() as web, web.ws_connect(url+'/api/websocket') as sock:
+          assert (await sock.receive_json())['type']=='auth_required'
+          await sock.send_json({'type':'auth','access_token':tokens[0]});assert (await sock.receive_json())['type']=='auth_ok'
+          sequence=count(1)
+          async def ask(operation,**args):
+            await sock.send_json({'id':next(sequence),'type':comp+'/'+operation,**args});return await sock.receive_json()
+          topology=await ask('brain_topology',anchor=binding.anchor,include_stop_review=True)
+          assert topology.get('success'),topology
+          scope=next(row['stop_review'] for row in topology['result']['rules'] if row['entity']==binding.rule)
+          assert scope['condition']==guard_entity
+          assert all('stop_review' not in row for row in topology['result']['rules'] if row['entity']!=binding.rule)
+          args={'anchor':binding.anchor,'rule':binding.rule,'revision':scope['revision']}
+          reply=await ask('rule_stop_review',**args)
+          assert reply.get('success') and reply['result']=={**args,**result},reply
+          raw_config=loaded.raw_config
+          loaded.raw_config=dict(raw_config,alias='revision changed')
+          assert not (await ask('rule_stop_review',**args)).get('success')
+          loaded.raw_config=raw_config
+          reg.async_update_entity(guard_entity,labels=set())
+          assert not (await ask('rule_stop_review',**args)).get('success')
+          reg.async_update_entity(guard_entity,labels={tag})
+          for token in (tokens[1],):
+            async with web.ws_connect(url+'/api/websocket') as denied:
+              await denied.receive_json();await denied.send_json({'type':'auth','access_token':token});assert (await denied.receive_json())['type']=='auth_ok'
+              await denied.send_json({'id':1,'type':comp+'/rule_stop_review',**args});assert not (await denied.receive_json()).get('success')
+          other_refresh=await hass.auth.async_create_refresh_token(admin,client_id=url+'/')
+          async with web.ws_connect(url+'/api/websocket') as other:
+            await other.receive_json();await other.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(other_refresh)});assert (await other.receive_json())['type']=='auth_ok'
+            await other.send_json({'id':1,'type':comp+'/rule_stop_review',**args});assert not (await other.receive_json()).get('success')
+        print('PASS genuine native selected-rule WS receipt, current revision/scope/actor/session bound',flush=True)
+        print('PASS genuine read-only literal global stop projection: blocked, passed, revision and ACL denial, manual/nested unknown, bounded denominator',flush=True)
+      finally:await hass.async_stop()
+      return
     if overview:
       from custom_components.pilotsuite_single_action import native
       anchor='binary_sensor.anchor'
@@ -459,7 +1032,8 @@ async def main():
             read_completed_timeline_steps, verify_timeline_recorder)
         scope=TimelineScope(binding.anchor,admin.id,frozenset({light}),frozenset({binding.rule}))
         native_steps=await read_completed_timeline_steps(hass,scope,{binding.rule:binding})
-        assert exact_run_step(event,native_steps,**scoped)==step
+        from custom_components.pilotsuite_single_action.automation_yaml import revision
+        assert exact_run_step(event,native_steps,**scoped)==replace(step,rule_revision=revision(automation.raw_config))
         assert await verify_timeline_recorder(hass,(event,wrong))==frozenset({event})
         no_lights=replace(scope,readable_lights=frozenset())
         assert not await read_completed_timeline_steps(hass,no_lights,{binding.rule:binding})
@@ -516,14 +1090,26 @@ async def main():
             receipt=receipts_on_panel[0]
             assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={
                 'status':'verified','action':'turn_on'}
+            async with session.ws_connect(url+'/api/websocket') as second_owner:
+              await connect(tokens[0],second_owner)
+              assert (await request(second_owner,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
+            with patch('homeassistant.util.dt.utcnow',return_value=utcnow()+timedelta(minutes=16)):
+              assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
             async with session.ws_connect(url+'/api/websocket') as visitor:
               await connect(tokens[1],visitor)
               assert proofs(await request(visitor,'zone_activity',anchor=binding.anchor,run_proofs=True))==[]
               assert not (await request(visitor,'timeline_run_receipt',receipt=receipt))['success']
+            raw_config=automation.raw_config
+            automation.raw_config={**raw_config,'alias':'Fixture changed after trace'}
+            try:
+              assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
+              assert proofs(await request(ws,'zone_activity',anchor=binding.anchor,run_proofs=True))==[]
+            finally:
+              automation.raw_config=raw_config
             reg.async_update_entity(binding.rule,labels=set())
             await hass.async_block_till_done()
             assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
-          print('PASS opt-in timeline request and exact receipt via real Home Assistant',flush=True)
+          print('PASS normal native timeline explicit request and exact receipt via real Home Assistant',flush=True)
         print('PASS real isolated Recorder + completed native trace + sanitized timeline receipt',flush=True)
         return
       def proof(allowed=(timer,light)):

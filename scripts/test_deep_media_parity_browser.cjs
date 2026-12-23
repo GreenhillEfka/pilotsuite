@@ -19,7 +19,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const anchor='binary_sensor.demo_zone',id='media_player.fixture_tv',sonos='media_player.fixture_sonos';
    const members=[{entity:id,name:'Test Fire TV'},{entity:sonos,name:'Test Sonos'}];
    const state=(entity_id,name,revision,title)=>({entity_id,state:'playing',last_updated:revision,attributes:{friendly_name:name,
-    media_title:title,source:'Radio',source_list:['Radio','Streaming'],volume_level:.25}});
+    media_title:title,source:'Radio',source_list:['Radio','Streaming','HDMI 3 · '+('Langer bestätigter Quellenname '.repeat(3)).trim()],volume_level:.25}});
    const states={[id]:state(id,'Test Fire TV','2026-01-03T10:00:00+00:00','Titel'),[sonos]:state(sonos,'Test Sonos','2026-01-03T10:00:00+00:00','Sonos Titel')};
    window.calls=[];window.accepted=0;window.revoked=false;window.denied=false;
    const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,
@@ -67,6 +67,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    }
    await card.getByText('Wiedergabe · '+title+' · Quelle: Radio',{exact:true}).waitFor();
    assert.equal(await card.getByRole('slider',{name:/Lautstärke/}).inputValue(),'25');
+   const source=card.getByRole('combobox',{name:'Quelle',exact:true});await source.focus();
+   const geometry=await source.evaluate(el=>{
+    const control=el.getBoundingClientRect(),card=el.closest('.ps-media-detail').getBoundingClientRect();
+    const style=getComputedStyle(el),label=getComputedStyle(el.closest('label'));
+    return {left:control.left,right:control.right,height:control.height,parentLeft:card.left,parentRight:card.right,
+      viewport:innerWidth,font:style.fontSize,labelFont:label.fontSize,focus:el.getRootNode().activeElement===el};
+   });
+   if(process.env.PILOTSUITE_SCREENSHOTS)await card.screenshot({path:path.join(process.env.PILOTSUITE_SCREENSHOTS,`source-${width}-${mode}.png`)});
+   console.log(width+': '+mode+' long source geometry '+JSON.stringify(geometry));
+   assert(geometry.focus&&geometry.height>=44&&geometry.font===geometry.labelFont&&geometry.left>=geometry.parentLeft&&
+      geometry.right<=geometry.parentRight+1&&geometry.right<=geometry.viewport+1,'readable source dropdown stays in its own card and is an adequate focused touch target');
+   assert.equal(await source.inputValue(),'Radio');
    assert.equal(await card.getByRole('group',{name:'Fernbedienung'}).getByRole('button',{name:'Home',exact:true}).count(),1);
    const before=await commands(),old=await card.getByRole('button',{name:'Pause'}).elementHandle();
    title='Titel '+index;

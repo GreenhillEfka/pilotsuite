@@ -3,6 +3,7 @@ from homeassistant.components.ai_task import (AITaskEntity,AITaskEntityFeature,G
     EvaluationTask,EvaluationTaskResult,NoulAnswer,ChoiceAnswer,ScoreAnswer)
 from homeassistant.components.conversation import ChatLog,SystemContent,UserContent
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.selector import BooleanSelector,TextSelector
 import probatio
 
 from . import ai_data_inference_entry as enrollment,ai_decision_inference_entry as decision_enrollment
@@ -10,6 +11,7 @@ from .ai_data_inference import generate_local_data
 from .ai_decision_inference import project_decision,evaluate_local
 from .native_ai_task_contract import DataTask,Field,TaskUnavailable,_valid_request
 from .native_ai_task_projection import strict_fields
+from .native_ai_data_authority import capture_data_authority
 
 
 def project(task,chat_log):
@@ -27,14 +29,22 @@ def project(task,chat_log):
                 raise ValueError
             # Inspect the underlying validators before generating the JSON
             # schema, so unsupported constraints/defaults cannot disappear.
-            raw=[]
+            raw=[];primitive={}
             for key,validator in schema.schema.items():
                 if (type(key) is not probatio.Required or type(key.schema) is not str
-                        or key.default is not probatio.UNDEFINED or (validator is not str and validator is not bool)):
+                        or key.default is not probatio.UNDEFINED or key.description is not None):
                     raise ValueError
-                raw.append(Field(key.schema,'string' if validator is str else 'boolean'))
+                # HA's public generate_data service yields selector objects,
+                # not Python primitive types. Admit only exact scalar defaults;
+                # never invoke a selector's coercion or drop constraints.
+                if validator is str or type(validator) is TextSelector and validator.config=={'multiline':False,'multiple':False}:
+                    kind='string';primitive[key]=str
+                elif validator is bool or type(validator) is BooleanSelector and validator.config=={}:
+                    kind='boolean';primitive[key]=bool
+                else:raise ValueError
+                raw.append(Field(key.schema,kind))
             fields=tuple(raw)
-            converted=strict_fields(probatio.to_openapi(schema,openapi_version='3.1.0'))
+            converted=strict_fields(probatio.to_openapi(probatio.Schema(primitive,extra=probatio.PREVENT_EXTRA),openapi_version='3.1.0'))
             if set(fields)!=set(converted) or len(fields)!=len(converted):raise ValueError
         result=DataTask(task.instructions,fields)
         if not _valid_request(result):raise ValueError
@@ -63,14 +73,18 @@ class PilotSuiteDataTask(_PilotSuiteLocalTask):
     _attr_supported_features=AITaskEntityFeature.GENERATE_DATA
 
     async def _async_generate_data(self,task,chat_log):
-        # HA's native AI Task service owns caller permissions (including system
-        # automations). This globally enrolled entity does not assert an actor.
+        # Core checks explicit selection before default resolution. Recheck
+        # the genuine task-local human actor independently; this staged hook
+        # still cannot attest explicit selection and remains disabled.
         runtime=self.runtime
         if not runtime.current() or runtime.busy:raise HomeAssistantError('PilotSuite local data task unavailable')
         runtime.busy=True
         try:
-            data=await generate_local_data(runtime.profile,project(task,chat_log),current=runtime.current)
-            if not runtime.current():raise TaskUnavailable('task unavailable')
+            value=project(task,chat_log)
+            authority=await capture_data_authority(self,chat_log)
+            if authority is None or not await authority.fresh():raise TaskUnavailable('task unavailable')
+            data=await generate_local_data(runtime.profile,value,current=authority.current)
+            if not await authority.fresh():raise TaskUnavailable('task unavailable')
             return GenDataTaskResult(conversation_id=chat_log.conversation_id,data=data)
         except TaskUnavailable:
             raise HomeAssistantError('PilotSuite local data task unavailable') from None

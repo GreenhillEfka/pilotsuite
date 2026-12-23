@@ -9,6 +9,7 @@ DATA_KEY="pilotsuite_single_action.managed_scene_entries"
 LOCK_KEY=DATA_KEY+".lock"
 RUNTIME_KEY=DATA_KEY+".scene_runtime"
 INVOCATION_KEY=DATA_KEY+".manual_invocation"
+REVISION_FENCE_KEY=DATA_KEY+".revision_recovery_fences"
 PLATFORMS=(Platform.SCENE,)
 
 # Native scene enrollment is available after explicit HA config-flow opt-in.
@@ -40,7 +41,17 @@ async def unload_managed_entry(hass,entry):
     async with lock:
         if hass.data.get(DATA_KEY)!=entry.entry_id:
             return True
-        unloaded=await hass.config_entries.async_unload_platforms(entry,PLATFORMS)
+        runtime=hass.data.get(RUNTIME_KEY)
+        if runtime is not None:
+            if runtime.busy:
+                return False
+            runtime.closing=True
+        try:
+            unloaded=await hass.config_entries.async_unload_platforms(entry,PLATFORMS)
+        except BaseException:
+            if runtime is not None:runtime.closing=False
+            raise
+        if not unloaded and runtime is not None:runtime.closing=False
         if unloaded:
             hass.data.pop(DATA_KEY)
             hass.data.pop(RUNTIME_KEY,None)

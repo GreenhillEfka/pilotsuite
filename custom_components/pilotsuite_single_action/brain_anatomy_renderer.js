@@ -1,4 +1,4 @@
-/** Optional neutral geometric underlay; no HA data, slot assignment or animation. */
+/** Local geometry renderer; optional verified slot presence from existing state feed only. */
 const VERTEX_BYTES=621456, INDEX_BYTES=618168, SEGMENT_BYTES=2692, VERTICES=25894, INDEX_COUNT=154542;
 const vertexShader=`
  attribute vec3 position;
@@ -78,8 +78,30 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
   const gl=canvas.getContext('webgl',{alpha:true,antialias:true,depth:true,preserveDrawingBuffer:false});
   if(!gl)throw Error('WebGL unavailable');
   let program=null,vertexBuffer=null,indexBuffer=null,closed=false;
+  const win=stage.ownerDocument.defaultView,doc=stage.ownerDocument;
+  const reduced=win.matchMedia('(prefers-reduced-motion: reduce)');
+  let activeSlots=new Set(),lastDraw=null,pulseTimer=null;
+  const cancelPulse=()=>{if(pulseTimer!==null)win.clearTimeout(pulseTimer);pulseTimer=null;};
+  const prefersReduced=()=>win.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const canPaint=()=>!closed&&!doc.hidden&&stage.isConnected&&!canvas.hidden&&activeSlots.size>0;
+  const canPulse=()=>canPaint()&&!prefersReduced();
+  const schedule=()=>{
+    if(!canPulse()||pulseTimer!==null)return;
+    pulseTimer=win.setTimeout(()=>{
+      pulseTimer=null;
+      if(canPaint()&&lastDraw&&!render(...lastDraw))lost();
+    },125);
+  };
+  const refreshPulse=()=>{
+    cancelPulse();
+    if(!closed&&!doc.hidden&&stage.isConnected&&lastDraw)render(...lastDraw);
+  };
+  let render=()=>false;
+  doc.addEventListener('visibilitychange',refreshPulse);
+  reduced.addEventListener('change',refreshPulse);
   const destroy=()=>{
-    if(closed)return;closed=true;
+    if(closed)return;closed=true;cancelPulse();lastDraw=null;
+    doc.removeEventListener('visibilitychange',refreshPulse);reduced.removeEventListener('change',refreshPulse);
     canvas.removeEventListener('webglcontextlost',lost);
     if(vertexBuffer)gl.deleteBuffer(vertexBuffer);
     if(indexBuffer)gl.deleteBuffer(indexBuffer);
@@ -119,8 +141,7 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
     gl.enable(gl.DEPTH_TEST);gl.clearColor(0,0,0,0);
     if(signal?.aborted)throw Error('geometry cancelled');
     stage.prepend(canvas);
-    return {
-      draw(camera,width,height,focal){
+    render=(camera,width,height,focal)=>{
         if(closed||gl.isContextLost())return false;
         if(![camera.yaw,camera.pitch,camera.distance,width,height,focal].every(Number.isFinite)||
            width<=0||height<=0||focal<=0||camera.distance<=0)return false;
@@ -137,7 +158,9 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
         gl.uniform3f(modelCenter,...center);gl.uniform1f(modelScaleUniform,modelScale);
         if(ranges){
           for(const row of ranges){
-            gl.uniform3f(baseColor,...row.rgb);
+            // Preserve the assigned hue, with a slow bounded luminance cue only.
+            const factor=activeSlots.has(row.slot)?(prefersReduced()?1.12:1.04+.18*(.5+.5*Math.sin(win.performance.now()/2400*Math.PI*2))):1;
+            gl.uniform3f(baseColor,...row.rgb.map(value=>value*factor));
             gl.drawElements(gl.TRIANGLES,row.count,gl.UNSIGNED_SHORT,row.start*Uint16Array.BYTES_PER_ELEMENT);
           }
         }else{
@@ -145,9 +168,17 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
           gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0);
         }
         if(gl.getError()!==gl.NO_ERROR)return false;
-        canvas.hidden=false;return true;
+        canvas.hidden=false;schedule();return true;
+      };
+    const assignedSlots=new Set((ranges??[]).filter(row=>row.slot<13&&presentation?.presenceSlots?.some(pair=>pair[1]===row.slot)).map(row=>row.slot));
+    return {
+      draw(camera,width,height,focal){lastDraw=[{...camera},width,height,focal];return render(...lastDraw);},
+      setActiveSlots(slots){
+        const next=new Set(slots.filter(slot=>assignedSlots.has(slot)));
+        if(next.size===activeSlots.size&&[...next].every(slot=>activeSlots.has(slot)))return;
+        activeSlots=next;refreshPulse();
       },
-      hide(){canvas.hidden=true;},destroy,
+      hide(){canvas.hidden=true;cancelPulse();lastDraw=null;},destroy,
     };
   }catch(error){destroy();throw error;}
 }

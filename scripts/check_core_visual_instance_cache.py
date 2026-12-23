@@ -1,6 +1,6 @@
 """Disposable, genuine Core cached instance identity contract on exact patch versions.
 
-The .3 product gate remains closed until this fixture passes in genuine Core.
+Both reviewed versions use the completed cache only.
 Only the fixture calls Core's normal UUID initializer; the product must never do so.
 """
 import asyncio
@@ -74,13 +74,10 @@ async def run():
             before=dict(hass.data)
             # This tests the real unmodified product gate, not a forged version.
             first=native.visual_instance_metadata(hass,admin,selected)
-            if runtime=='2026.12.2':
-                assert re.fullmatch(r'[0-9a-f]{64}',first['visual_instance_id'])
-                assert first==native.visual_instance_metadata(hass,admin,overview)
-                assert first!=native.visual_instance_metadata(hass,other,selected)
-                assert uid not in str(first) and admin.id not in str(first)
-            else:
-                assert first=={},'The .3 production gate must remain neutral in this stage'
+            assert re.fullmatch(r'[0-9a-f]{64}',first['visual_instance_id'])
+            assert first==native.visual_instance_metadata(hass,admin,overview)
+            assert first!=native.visual_instance_metadata(hass,other,selected)
+            assert uid not in str(first) and admin.id not in str(first)
             assert native.visual_instance_metadata(hass,reader,selected)=={}
             assert native.visual_instance_metadata(hass,admin,{})=={}
             assert dict(hass.data)==before

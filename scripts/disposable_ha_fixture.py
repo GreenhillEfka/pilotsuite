@@ -63,7 +63,9 @@ async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
-        browser_test = wiki_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
+        reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
+        browser_test = wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -121,6 +123,8 @@ async def main():
                         'action':'perform-action','perform_action':'script.habitus_alle_lichter_aus',
                         'data':{'scope':'native_zone_00'}}}]}
             ]}
+            if zone_history_test:
+                fixture_dashboard['views'][0]['cards'] += [{'type':'tile','entity':f'sensor.native_zone_00_{suffix}'} for suffix in ('helligkeit','raumausleuchtung')]
         if native_test:
             config[component]={'native_zones':True}
             if '--native-sidebar' in sys.argv:config[component]['native_sidebar']=True
@@ -224,6 +228,25 @@ async def main():
             Path(temp,'automation'+'s.yaml').write_text(json.dumps(config['automation']))
             Path(temp,'configuration.yaml').write_text('automation: !include automations.yaml\n')
         try:
+            if reconnect_test:
+                # Explicit test-only transport outage. Refuse only new WS
+                # upgrades on this disposable loopback HTTP server; never
+                # replace the native authentication or protocol implementation.
+                from aiohttp import web
+                from homeassistant.components.http.server import HomeAssistantHTTP
+                reconnect_blocked=False
+                reconnect_attempt=asyncio.Event()
+                @web.middleware
+                async def reconnect_gate(request,handler):
+                    if reconnect_blocked and request.path=='/api/websocket':
+                        reconnect_attempt.set()
+                        raise web.HTTPServiceUnavailable()
+                    return await handler(request)
+                original_start=HomeAssistantHTTP.start
+                async def start_with_gate(server):
+                    server.app.middlewares.append(reconnect_gate)
+                    await original_start(server)
+                HomeAssistantHTTP.start=start_with_gate
             assert await async_from_config_dict(config,hass) is hass
             if native_test:
                 user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
@@ -533,6 +556,25 @@ async def main():
                 humidity_attrs={'friendly_name':'Fixture zone humidity','device_class':'humidity','unit_of_measurement':'%'}
                 zone_readings['humidity']=(humidity.entity_id,humidity_attrs)
                 hass.states.async_set(humidity.entity_id,'48',humidity_attrs)
+                if zone_history_test:
+                    for key,name,klass,unit,values in (
+                        ('lux','native_zone_00_helligkeit','illuminance','lx',('30','unavailable','42')),
+                        ('coverage','native_zone_00_raumausleuchtung',None,'%',('25','unavailable','55')),
+                        ('co2','native_fixture_co2','carbon_dioxide','ppm',('400','unavailable','650')),
+                    ):
+                        meter=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name)
+                        registry.async_update_entity(meter.entity_id,area_id=zone.area_id,labels={tag})
+                        attrs={'friendly_name':f'Fixture zone {key}','unit_of_measurement':unit}
+                        if klass:attrs['device_class']=klass
+                        zone_readings[key]=(meter.entity_id,attrs)
+                        for sample in values:
+                            hass.states.async_set(meter.entity_id,sample,attrs)
+                            await hass.async_block_till_done();await get_instance(hass).async_block_till_done()
+                    for key,values in (('zone',('unavailable','21.4')),('humidity',('unavailable','53'))):
+                        entity,attrs=zone_readings[key]
+                        for sample in values:
+                            hass.states.async_set(entity,sample,attrs)
+                            await hass.async_block_till_done();await get_instance(hass).async_block_till_done()
                 for index in range(7):
                     key=f'native_inventory_sensor_{index}'
                     meter=registry.async_get_or_create('sensor','protocol_test',key,suggested_object_id=key)
@@ -595,9 +637,29 @@ async def main():
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if reconnect_test and data.get('operation')=='native_reconnect_gate':
+                    value=data['value'];assert value in ('block','allow','await_blocked')
+                    if value=='block':
+                        reconnect_attempt.clear();reconnect_blocked=True
+                    elif value=='allow':
+                        reconnect_blocked=False
+                    else:
+                        await asyncio.wait_for(reconnect_attempt.wait(),timeout=15)
+                    reply({'native_reconnect_gate':value,'blocked':reconnect_blocked,'attempted':reconnect_attempt.is_set()});continue
+                if browser_test and data=={'operation':'native_visual_cache_ready'}:
+                    # Test-only explicit official Core setup; never performed by PilotSuite.
+                    from homeassistant.helpers import instance_id
+                    await instance_id.async_get(hass)
+                    reply({'native_visual_cache_ready':True});continue
+                if browser_test and data=={'operation':'native_visual_presence_baseline'}:
+                    # Inert fixture-only state feed: no service or household call.
+                    for row in native:
+                        hass.states.async_set(row['anchor'],'off',{'device_class':'occupancy'})
+                    await hass.async_block_till_done()
+                    reply({'native_visual_presence_baseline':True});continue
                 if browser_test and data.get('operation')=='native_workspace_presence':
                     allowed={'off':('off',{}),'unknown':('unavailable',{}),
-                             'restored':('on',{'restored':True}),'on':('on',{})}
+                             'restored':('on',{'restored':True}),'assumed':('on',{'assumed_state':True}),'on':('on',{})}
                     value,attributes=allowed[data['value']]
                     hass.states.async_set(native[0]['anchor'],value,{'device_class':'occupancy',**attributes})
                     await hass.async_block_till_done()

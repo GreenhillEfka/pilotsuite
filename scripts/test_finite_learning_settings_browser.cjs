@@ -12,7 +12,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.locator('ps-zone-action').evaluate((host,app)=>{
    const connection=Object.assign(new EventTarget(),{connected:true});
    const anchor='binary_sensor.demo',light='light.demo',revision='a'.repeat(64),other='binary_sensor.other';
-   window.calls=[];window.host=host;window.release=null;window.enrolled=false;window.observing=false;window.completed=false;window.invalidReview=false;window.invalidQuality=false;
+   window.calls=[];window.host=host;window.release=null;window.enrolled=false;window.observing=false;window.completed=false;window.invalidReview=false;window.invalidQuality=false;window.observedOnly=false;
    host.ha={user:{id:'fixture',is_admin:true},config:{time_zone:'Europe/Berlin'},connection,states:{},panels:{},
      ...(app?{panelContract:{legacy:false,mode:'native'}}:{})};
    host.workspace=true;host.offline=false;
@@ -30,14 +30,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    function payload(){return {status:observing?'observing':enrolled?'enrolled':'available',revision,lights:[light],duration_seconds:900,
      ...(enrolled?{summary:{windows:completed?3:0,episodes:completed?3:0,
        per_light:[{entity:light,attested_manual_arrivals:completed?3:0}],last_end:null,
-       review:{status:completed?'evaluated':'awaiting_complete_holdout',day_basis:'UTC',
+       review:{status:completed?(observedOnly?'observed_only':'evaluated'):'awaiting_complete_holdout',day_basis:'UTC',...(observedOnly?{training_hit_days_basis:'distinct_prior_utc_days'}:{}),
          lights:[{entity:light,eligible_for_review:true,qualified_observations:completed?3:0,manual:completed?3:0,no_action:0,
-           training_hit_days:completed&&!invalidReview?2:0,positive_holdout:completed,recommend:completed,pattern_quality:{status:completed?'evaluated':'incomplete_holdout',score:completed?(invalidQuality?9:10):null,training_days:completed?2:0,basis:'manual_arrival_share'}}]}}}:{}),
+           training_hit_days:completed&&!invalidReview?(observedOnly?1:2):0,positive_holdout:completed,recommend:completed&&!observedOnly,pattern_quality:{status:completed?(observedOnly?'verification_pending':'evaluated'):'incomplete_holdout',score:completed&&!observedOnly?(invalidQuality?9:10):null,training_days:completed?(observedOnly?1:2):0,basis:'manual_arrival_share'}}]}}}:{}),
      ...(observing?{ends_at:new Date(Date.now()+900000).toISOString()}:{})};}
    void host.showNativeSettings(anchor);
   },app);
   const panel=page.getByRole('region',{name:'Habitus-Engine',exact:true});
   await panel.getByRole('heading',{name:'Begrenzte Lernbeobachtung'}).waitFor();
+  await panel.getByText('Nur in derselben PilotSuite-Sitzung ausdrücklich bestätigte',{exact:false}).waitFor();
   assert.equal(await page.evaluate(()=>calls.filter(row=>row.operation==='finite_learning').length),0);
   const read=panel.getByRole('button',{name:'Lernstatus lesen'});await read.click();
   await panel.getByText('Keine Lernfreigabe für diese Zuordnung.').waitFor();
@@ -53,7 +54,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await panel.getByRole('button',{name:'Beobachtung stoppen'}).click();
   await panel.getByRole('button',{name:'15 Minuten Lernbeobachtung starten'}).waitFor();
   assert.equal(await panel.getByText('Vorschlag: Aufnahme',{exact:false}).count(),0);
-  await page.evaluate(()=>window.completed=true);await read.click();
+  // The actual shipping native projection exposes counts but deliberately
+  // withholds operational scores/recommendations even for a sufficient shape.
+  await page.evaluate(()=>{window.completed=true;window.observedOnly=true;});await read.click();
+  await panel.getByText('Beobachtete Summen ohne Bewertung oder Vorschlag:',{exact:false}).waitFor();
+  await panel.getByText('1 getrennter UTC-Tag mit Einschaltung vor dem letzten bestätigten Prüftag.',{exact:false}).waitFor();
+  await panel.getByText('Musterhäufigkeit: nicht bewertbar.',{exact:false}).waitFor();
+  assert.equal(await panel.getByText('Musterhäufigkeit: 10/10',{exact:false}).count(),0);
+  assert.equal(await panel.getByText('Vorschlag: Aufnahme',{exact:false}).count(),0);
+  // Preserve the future score-display contract as an isolated synthetic case.
+  await page.evaluate(()=>window.observedOnly=false);await read.click();
+
   await panel.getByText('Vorschlag: Aufnahme in die geprüfte Zonen-Lichtautomatik prüfen.',{exact:false}).waitFor();
   await panel.getByText('Musterhäufigkeit: 10/10 · 3 von 3 vollständig abgeglichenen Anwesenheitsbeobachtungen mit bestätigter manueller Einschaltung; 2 getrennte Trainings-Tage. Skala: 1 = nie, 10 = immer. Kein Automationstrefferindex und keine Konfidenzaussage.',{exact:true}).waitFor();
   await page.evaluate(()=>window.invalidQuality=true);await read.click();
@@ -67,7 +78,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await panel.getByRole('button',{name:'Lernfreigabe widerrufen'}).click();
   await panel.getByText('Keine Lernfreigabe für diese Zuordnung.').waitFor();
   assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='finite_learning').map(row=>row.args.operation)),
-    ['status','enroll','start','stop','status','status','status','status','status','revoke']);
+    ['status','enroll','start','stop','status','status','status','status','status','status','revoke']);
   await panel.getByLabel('Lernfreigabe für diese Zuordnung erteilen').check();
   await panel.getByRole('button',{name:'Lernfreigabe speichern'}).click();
   await panel.getByRole('button',{name:'15 Minuten Lernbeobachtung starten'}).click();

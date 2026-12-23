@@ -53,9 +53,22 @@ async function run(){
     const entry=section.getByRole('link',{name,exact:true});
     await entry.focus();
     assert(await entry.evaluate(el=>document.activeElement===el));
+    const originRoute=page.url();
     await entry.press('Enter');
-    await page.waitForURL(new URL(target,url).href);
-    await page.locator(id).waitFor({state:'attached'});
+    if(target.startsWith('maintenance#')){
+     const modal=page.locator('dialog.ps-app-utility'),frame=page.frameLocator('iframe.ps-app-utility-frame');
+     await modal.waitFor();await frame.locator(id).waitFor({state:'attached'});
+     assert.equal(await modal.getAttribute('aria-label'),'Diagnose');
+     assert.equal(await frame.locator('html').evaluate(el=>el.ownerDocument.location.href),new URL(target,url).href);
+     assert.equal(page.url(),originRoute,'maintenance section opens in the existing App');
+     await modal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).press('Enter');
+     await modal.waitFor({state:'detached'});
+     assert.equal(page.url(),originRoute);
+     assert(await entry.evaluate(el=>document.activeElement===el),'same settings entry restored');
+    }else{
+     await page.waitForFunction(expected=>location.href===expected,new URL(target,url).href);
+     await page.locator(id).waitFor({state:'attached'});
+    }
    }
    const report=await settings();
    await report.getByText('Habitus-Engine',{exact:true}).press('Enter');

@@ -25,6 +25,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    const address=page.url();
    await nav.getByRole('button',{name:'Styx · Zonenauskunft',exact:true}).click();
    await page.getByText(/Freier Chat und Anbietereinstellungen sind nicht Teil/).waitFor();
+   await page.getByText('Freier Textchat ist in dieser Home-Assistant-Anbindung nicht bestätigt. Die lokale Zonenauskunft bleibt verfügbar.',{exact:true}).waitFor();
    await page.locator('ps-zone-action').evaluate(host=>{
     const adjacent=document.createElement('output');
     adjacent.textContent='Unberührter Nachbarbereich';

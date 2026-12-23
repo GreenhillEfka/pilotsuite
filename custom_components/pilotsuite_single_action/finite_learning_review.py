@@ -109,3 +109,29 @@ def qualified_review(profile,scope):
     status=("unresolved_rule_scope" if not available else
             "awaiting_complete_holdout" if stats["blocked"] or latest is None else "evaluated")
     return {"status":status,"day_basis":"UTC","lights":evaluated}
+
+def native_observed_review(profile,scope):
+    """Runtime observation only; genuine multi-day holdout remains unverified.
+
+    Keep the pure deterministic comparison above intact for further proof.
+    A complete 15-minute window is not a validated operational suggestion
+    or numeric quality index, even if a stored aggregate meets pure thresholds.
+    """
+    result=qualified_review(profile,scope)
+    if result["status"]=="evaluated":
+        result["status"]="observed_only"
+    # Runtime review presents only dates distinct from (and preceding)
+    # the latest known held-out day, not the canonical per-episode holdout.
+    # Earlier episodes on that same day are not independent training days.
+    stats=profile["review"];latest=stats["latest_day"]
+    prior=[day for day in stats["days"] if latest is not None and day<latest]
+    result["training_hit_days_basis"]="distinct_prior_utc_days"
+    for row in result["lights"]:
+        row["training_hit_days"]=sum(stats["days"][day]["manual"][row["entity"]]>0 for day in prior)
+        row["recommend"]=False
+        quality=row["pattern_quality"]
+        quality["training_days"]=len(prior)
+        if quality["status"]=="evaluated":
+            quality["status"]="verification_pending"
+        quality["score"]=None
+    return result

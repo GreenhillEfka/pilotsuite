@@ -58,26 +58,53 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await chart(id).scrollIntoViewIfNeeded();await chart(id).locator('svg').waitFor();
    assert.equal(await chart(id).locator('circle').count(),2);
    assert.equal((await chart(id).locator('path').getAttribute('d')).match(/M/g).length,2);
-   assert.equal(await chart(id).evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+   const last=chart(id).locator('[data-ps-history-end-point]'),label=chart(id).locator('[data-ps-history-end-label]');
+   assert.equal(await last.getAttribute('data-value'),'1.5');
+   assert.equal(await label.textContent(),'1,5 '+(id.endsWith('power')?'W':'ppm'));
+   assert.equal(await chart(id).locator('[data-ps-history-end-balloon]').count(),1);
+   assert.equal(await chart(id).evaluate(el=>{
+     const svg=el.querySelector('svg'),dot=svg.querySelector('[data-ps-history-end-point]'),badge=svg.querySelector('[data-ps-history-end-balloon]'),label=svg.querySelector('[data-ps-history-end-label]'),b=badge.getBBox(),t=label.getBBox();
+     return el.getBoundingClientRect().right<=innerWidth&&b.x>Number(dot.getAttribute('cx'))&&t.x>=b.x&&t.x+t.width<=b.x+b.width+.5&&b.x+b.width<=240&&b.y>=0&&b.y+b.height<=65;
+   }),true);
   }
   await chart('sensor.fixture_energy').scrollIntoViewIfNeeded();await chart('sensor.fixture_energy').getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
+  if(!roomMode){await chart('sensor.fixture_unknown').scrollIntoViewIfNeeded();await chart('sensor.fixture_unknown').locator('svg').waitFor();}
   const initialCalls=await page.evaluate(()=>ops.filter(req=>req.type==='history/history_during_period'));
-  assert.deepEqual(initialCalls.flatMap(req=>req.entity_ids).sort(),['sensor.fixture_co2','sensor.fixture_power']);
+  assert.deepEqual(initialCalls.flatMap(req=>req.entity_ids).sort(),['sensor.fixture_co2','sensor.fixture_power',...(!roomMode?['sensor.fixture_unknown']:[])].sort());
   assert(initialCalls.every(req=>Date.parse(req.end_time)-Date.parse(req.start_time)===21600000));
   assert.equal(await list.getByRole('button',{name:/Kurzverlauf:/}).count(),0);
   const initialCount=await count();
+  const powerReading=list.locator('[data-ps-sensor-reading="sensor.fixture_power"]');
+  assert.equal(await powerReading.isVisible(),true);
+  assert.equal(await powerReading.getAttribute('data-ps-history-distinct'),'');
+  const exactTime=Number(await chart('sensor.fixture_power').locator('[data-ps-history-end-point]').getAttribute('data-time'));
+  await host.evaluate((el,t)=>{
+    const id='sensor.fixture_power',next={...el.ha.states[id],state:'1.5',last_updated:new Date(t*1000).toISOString()};
+    el.hass={...el.ha,states:{...el.ha.states,[id]:next}};
+  },exactTime);
+  await powerReading.waitFor({state:'hidden'});
+  await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'unknown'}}};});
+  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'Nicht bestätigt');
+  assert.equal(await powerReading.getAttribute('data-ps-history-distinct'),'');
+  await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'15.5'}}};});
+  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'15.5 W');
+  assert.equal(await count(),initialCount,'current update does not trigger a new history read');
   if(roomMode){
    assert.equal(await list.getByText('Bewegung',{exact:true}).count(),0);
    const link=list.getByRole('button',{name:'Verlauf: Leistung',exact:true});
    assert(await link.evaluate(el=>{
     const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
-    const chart=row.querySelector('.ps-sensor-compact-history'),box=node=>node.getBoundingClientRect();
-    const fits=node=>{const b=box(node);return b.left>=0&&b.right<=innerWidth&&b.width>0&&b.height>0;};
-    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart);
-    return chart&&[row,label,value,el,chart].every(fits)&&control.height>=44&&
+    const chart=row.querySelector('.ps-sensor-compact-history'),details=row.querySelector('.ps-native-entity-details'),svg=el.querySelector('svg'),box=node=>node.getBoundingClientRect();
+    const fits=node=>{if(!node)return false;const b=box(node);return b.left>=0&&b.right<=innerWidth&&b.width>0&&b.height>0;};
+    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart),original=details&&box(details),drawing=svg&&box(svg);
+    // The automatic plot is the original history button's content, not a
+    // separate graph below that button. Verify actual order and containment.
+    return chart&&details&&svg&&chart.contains(el)&&el.contains(svg)&&[row,label,value,details,el,chart,svg].every(fits)&&control.height>=44&&original.height>=44&&
       name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&
-      control.top>=Math.max(name.bottom,reading.bottom)&&plot.top>=control.bottom;
-   }),'current value stays beside the sensor name; history action and plot stack in bounds below');
+      original.top>=Math.max(name.bottom,reading.bottom)-.5&&control.top>=original.bottom-.5&&
+      plot.left<=control.left+.5&&plot.right>=control.right-.5&&plot.top<=control.top+.5&&plot.bottom>=control.bottom-.5&&
+      drawing.left>=control.left-.5&&drawing.right<=control.right+.5&&drawing.top>=control.top-.5&&drawing.bottom<=control.bottom+.5;
+   }),'current value stays beside the sensor name; original details and the clickable history plot stack within bounds below');
    await host.evaluate(el=>{window.delay=true;el.openView('zones',{anchor:'binary_sensor.test_zone',room:'room-one'});});
    await chart('sensor.fixture_power').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);
    await page.evaluate(()=>{window.roomRevoked=true;window.delay=false;window.release();window.release=null;});

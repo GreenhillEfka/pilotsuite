@@ -4,6 +4,18 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.139] - 2026-12-23
+
+Gemeinsamer PilotSuite-Quellstand mit nativer Home-Assistant-Integration 0.1.11. App- und native Komponenten werden getrennt angeboten und installiert; lokale Tests sind kein Nachweis der Veröffentlichung, Installation oder des Betriebs im Haushalt.
+
+- **Eine Oberfläche:** Native Bedienung in einer Home-Assistant-Sitzung, gegliederte Einstellungen und Diagnose, kompaktere mobile Navigation, ursprüngliche Entitätsdialoge und Wiki-Hilfe innerhalb des Panels. Der tatsächliche native Installationsstand bleibt gesondert zu prüfen.
+- **Brain und Zonen:** Lesbarere anatomische Darstellung, identische Full-/Mini-Zuordnung, ausgewählter Sensor mit kompakter Verlaufansicht, gemeinsame Zeitmarke auf exakt vorhandenen historischen Messpunkten, historische Regelpfade mit Datum und Uhrzeit. Konfigurierte einzelne tägliche Zeit-Auslöser werden als Momentaufnahme gezeigt, nicht als Ausführungsprognose.
+- **Messwerte und Integrität:** Automatische Verlaufsanzeige vorhandener berechtigter Sensoren, Lücken und nicht verfügbare Werte bleiben sichtbar. Eindeutige Referenzzuordnungen, Vorzeichen bei Leistung und keine unbelegte Energieflussrichtung. Kompakte gemeldete Sensorzustände, weniger redundante Geräteabfragen und DOM-Änderungen, Leseposition und Fokus beim bestätigten Wiederverbinden erhalten.
+- **Habitus und Wegkarte:** Vorhandene Recorder-Auswertungen und Richtungshäufigkeiten mit klarer Abdeckung; beobachtete Übergänge können im bestehenden Regelbereich manuell geprüft werden. Der ausgewählte Brain-Bereich öffnet die passende Wegkarte mit einem ausdrücklichen Lesevorgang. Strukturierte manuelle Szenenübergabe ist ein Entwurf, keine Ausführung oder neue automatische Schaltung.
+- **Szenen:** Neue Lichtentwürfe lassen sich vor dem Speichern mit belegten gegensätzlichen direkten Regelzielen vergleichen. Die Prüfung ist lesend, an den bestätigten Umfang gebunden und auf direkte statische Aussagen begrenzt. Gemischte Licht-/Steckdosen-Szenen erhalten einen getrennten lesenden Soll-Ist-Abgleich. Regenbezogene Absichten verwenden explizit gewählte vorhandene Szenen und Wetterreferenzen; kein lokaler Regennachweis, keine automatische Aktivierung.
+- **Offene Freigaben:** Qualifizierte Nachlaufbewertung, Wochenraster, endlicher Szenen-Nachcheck und auswählbarer erweiterter Undo-Ablauf bleiben vorbereitet bzw. gesperrt, soweit ihre Freigaben nicht nachgewiesen sind. Keine abgeleiteten Werte ohne ausreichende Evidenz, keine automatische Einstellung, kein echter Supervisor-Pairing-Nachweis oder externer KI-Anbietertest aus der Offline-Entwicklung.
+- **Qualität und Lieferung:** Reproduzierbare native Quellpakete, getrennte App-/native Versionsprüfung, eindeutige Release-Daten, geprüfte historische Installations-/Rollback-Fixtures, echte lokale Core- und WebKit-Prüfungen mit synthetischen Testgeräten. Die sechs offiziellen CI-Jobs und die bedingte native Lieferung bleiben eigenständige Nachweise.
+
 ## [0.1.0-alpha.138] - 2026-12-23
 
 Korrekturkandidat zur Live-Abnahme von Alpha 137. Lokale Fixtures und offizielle CI sind getrennt von Store-Bereitstellung und Haushalts-Abnahme. Die Supervisor-App aktualisiert die native Core-Integration nicht automatisch.

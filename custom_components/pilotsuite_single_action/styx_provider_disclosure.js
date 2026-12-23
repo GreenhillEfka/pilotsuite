@@ -43,10 +43,14 @@ export function createStyxProviderDisclosure({document,enabled,check,onAvailable
     }catch{
       if(still())status.textContent='Textanbieter konnten nicht geprüft werden. Die Zonenauskunft bleibt verfügbar.';
     }finally{
-      if(still()){
+      if(!disposed&&request===sequence){
         busy=false;button.removeAttribute('aria-disabled');button.textContent='Textanbieter erneut prüfen';
       }
     }
   };
-  return {element:section,dispose(){disposed=true;sequence++;button.onclick=null;}};
+  return {element:section,withdraw(message){
+    if(disposed)return;sequence++;busy=false;onWithdraw();
+    button.removeAttribute('aria-disabled');button.textContent='Textanbieter erneut prüfen';
+    status.textContent=message;
+  },dispose(){disposed=true;sequence++;button.onclick=null;}};
 }

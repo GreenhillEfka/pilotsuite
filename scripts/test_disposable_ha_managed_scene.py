@@ -1,12 +1,13 @@
-"""Genuine HA 2026.12.2 test fixture for private Companion-managed scenes.
+"""Historical private-adapter experiment; not a current CI acceptance fixture.
 
-Install homeassistant==2026.12.2 and home-assistant-frontend==20261125.5 into
-a Python 3.14 venv, then run this script. Only a fresh temp configuration,
-synthetic fixture entity states and loopback HTTP are permitted. Test-only
-config-entry enrollment is enabled in the disposable integration import and
-never modifies the checkout. The fixture proves save-before-enrollment,
-native registration on enrollment, dynamic publish on the loaded scene
-platform, stable reload, and no actuation.
+This original HA 2026.12.2 fixture intentionally used a private teststand
+command to permit save-before-enrollment, which is not the production contract.
+Its old full-HA bootstrap and config-flow assumptions are stale; a bootstrap
+KeyError has been observed, before current production save routes are reached.
+For current genuine Core proof use check_core_scene_revision_recovery.py and
+test_native_workspace_install_core.py. See docs/COMPANION_MANAGED_SCENES.md.
+Original experimental assertions are retained for historical diagnosis only;
+no product gate or passing result is implied.
 """
 import asyncio
 from importlib.metadata import version

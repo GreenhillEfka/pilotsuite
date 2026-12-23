@@ -174,5 +174,6 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
 
       await page.close();console.log((app?'App':'Native')+' '+width+': inline comparison plus Full/Mini exact helper click, stale/foreign/removed denied, native original or scoped App editor, no writes');
     }
+    await require('./test_fixed_daily_preview_browser.cjs').checkFixedDaily(browser);
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

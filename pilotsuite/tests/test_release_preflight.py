@@ -1,5 +1,6 @@
 """Synthetic Git repositories; no network, household data or HA mutations."""
 import importlib.util
+import json
 import subprocess
 import tempfile
 import unittest
@@ -29,7 +30,9 @@ class ReleasePreflightTests(unittest.TestCase):
         files = {"VERSION": version, "pilotsuite/config.yaml": f"version: {version}",
                  "pilotsuite/pilotsuite/__init__.py": f'VERSION = "{version}"',
                  "pilotsuite/Dockerfile": f'ARG BUILD_VERSION="{version}"',
-                 "pilotsuite/DOCS.md": f"- Release: `{version}`",
+                 "pilotsuite/DOCS.md": f"> Dokumentation für PilotSuite {version}. Test.\n- Release: `{version}`",
+                 "pilotsuite/pilotsuite/workspace_api.py": f'PROJECT_WIKI_TARGET = "{version}"',
+                 "pilotsuite/pilotsuite/web/project-wiki.html": "Fixture HTML",
                  "CHANGELOG.md": f"## [{version}] - 2026-09-23",
                  "pilotsuite/CHANGELOG.md": f"## [{version}] - 2026-09-23"}
         files.update(override or {})
@@ -102,6 +105,75 @@ class ReleasePreflightTests(unittest.TestCase):
         self.git("checkout", "--orphan", "unrelated-same")
         with self.assertRaises(subprocess.CalledProcessError):
             release.check_source(self.root, self.commit_version(14, {"NOTE.md": "unrelated root"}), self.old)
+
+    def test_paired_release_requires_newer_app_and_new_version_for_changed_native_tree(self):
+        path = "custom_components/pilotsuite_single_action"
+        def native(version, number=16):
+            app=f"0.1.0-alpha.{number}"
+            return {
+                f"{path}/manifest.json": '{"domain":"pilotsuite_single_action","version":"'+version+'"}',
+                f"{path}/native.py": 'NATIVE_CONTROL_PROTOCOL = 3\ndef panel():\n    return {"pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL}',
+                f"{path}/project_wiki.json": json.dumps({"edition":app,"html":"Fixture HTML\n","changelog":f"## [{app}] - 2026-09-23\n"}),
+                f"{path}/swagger_native/app-openapi.json": json.dumps({"info":{"version":app}}),
+            }
+        old_native = self.commit_version(14, native("0.1.10",14))
+        old_app = self.commit_version(15)
+        unchanged = self.commit_version(16)
+        retained = release.paired_preflight(self.root, unchanged, old_app, old_native, "0.1.10", 3)
+        self.assertEqual(retained["companion"]["tree"], self.git("rev-parse", f"{old_native}:{path}"))
+        with self.assertRaisesRegex(ValueError, "newer"):
+            changed = self.commit_version(16, {f"{path}/native.py": native("0.1.10")[f"{path}/native.py"]+"\n# changed runtime byte"})
+            release.paired_preflight(self.root, changed, old_app, old_native, "0.1.10", 3)
+        for version in ("0.1.9", "0.1.010"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "newer|unsupported"):
+                current = self.commit_version(16, native(version))
+                release.paired_preflight(self.root, current, old_app, old_native, version, 3)
+        current = self.commit_version(16, native("0.1.11"))
+        result = release.paired_preflight(self.root, current, old_app, old_native, "0.1.11", 3)
+        self.assertEqual(result["candidate"]["commit"], current)
+        self.assertEqual(result["previous_release"]["commit"], old_app)
+        self.assertEqual(result["previous_native_source"], {"version":"0.1.10", "commit":old_native,
+                         "tree":self.git("rev-parse", f"{old_native}:{path}")})
+        self.assertEqual(result["companion"]["version"], "0.1.11")
+        self.assertEqual(result["companion"]["tree"], self.git("rev-parse", f"{current}:{path}"))
+        self.assertFalse(result["deployment_authorized"])
+        variants={
+            "pilotsuite/DOCS.md": "> Dokumentation für PilotSuite 0.1.0-alpha.15. Stale.\n- Release: `0.1.0-alpha.16`",
+            "pilotsuite/pilotsuite/workspace_api.py": 'PROJECT_WIKI_TARGET = "0.1.0-alpha.15"',
+            f"{path}/project_wiki.json": json.dumps({"edition":"0.1.0-alpha.16","html":"Stale HTML\n","changelog":"## [0.1.0-alpha.16] - 2026-09-23\n"}),
+            f"{path}/swagger_native/app-openapi.json": json.dumps({"info":{"version":"0.1.0-alpha.15"}}),
+        }
+        for file, value in variants.items():
+            with self.subTest(file=file), self.assertRaisesRegex(ValueError,"DOCS heading|Wiki target|Wiki source|API version"):
+                stale=self.commit_version(16,{**native("0.1.11"),file:value})
+                release.paired_preflight(self.root,stale,old_app,old_native,"0.1.11",3)
+        with self.assertRaisesRegex(ValueError, "newer"):
+            release.paired_preflight(self.root, current, current, old_native, "0.1.11", 3)
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.paired_preflight(self.root, current, old_app, "missing-ref", "0.1.11", 3)
+        future = self.commit_version(16, native("0.1.8"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.paired_preflight(self.root, current, old_app, future, "0.1.11", 3)
+
+    def test_paired_changelogs_require_one_current_heading_and_matching_valid_date(self):
+        version = "0.1.0-alpha.15"
+        heading = f"## [{version}] - 2026-09-23"
+        def inspect(overrides):
+            commit = self.commit_version(15, overrides)
+            release.inspect_paired_documentation(self.root, {"commit": commit, "version": version},
+                                                 native_changed=False)
+        # Distinct historical entries and body text are fine.
+        inspect({"CHANGELOG.md": heading + "\nRoot body\n## [0.1.0-alpha.14] - 2026-08-01",
+                 "pilotsuite/CHANGELOG.md": heading + "\nDifferent App body"})
+        for path in ("CHANGELOG.md", "pilotsuite/CHANGELOG.md"):
+            for duplicate in (heading, f"## [{version}] - unknown"):
+                with self.subTest(path=path, duplicate=duplicate), self.assertRaisesRegex(ValueError, "exactly one"):
+                    inspect({path: heading + "\n" + duplicate})
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "dates differ"):
+                inspect({path: f"## [{version}] - 2026-09-24"})
+            for value in ("2026-02-29", "2026-13-01", "2026-00-01", "2026-9-23"):
+                with self.subTest(path=path, value=value), self.assertRaisesRegex(ValueError, "invalid changelog date"):
+                    inspect({path: f"## [{version}] - {value}"})
 
     def test_companion_protocol_literal_and_constant_committed(self):
         path = "custom_components/pilotsuite_single_action"

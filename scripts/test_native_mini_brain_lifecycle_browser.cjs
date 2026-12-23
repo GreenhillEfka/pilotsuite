@@ -36,9 +36,14 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
    const open=()=>summary.click();
    const setWorkspace=i=>page.evaluate(index=>work[index]({zone:'Testzone',sensors:{items:[]},members:[]}),i);
    await page.waitForFunction(()=>work.length===1);
-   assert.equal(await summary.evaluate(el=>el.parentElement.previousElementSibling?.matches('nav.ps-location-nav')),true);
+   assert(await summary.evaluate(el=>{
+    const mini=el.parentElement,root=mini.getRootNode(),presence=mini.previousElementSibling,nav=mini.nextElementSibling;
+    if(!mini.matches('[data-ps-mini-brain]')||root.querySelectorAll('[data-ps-mini-brain]').length!==1||!presence?.matches('.ps-zone-presence-first')||!nav?.matches('nav.ps-location-nav'))return false;
+    const b=mini.getBoundingClientRect(),p=presence.getBoundingClientRect(),n=nav.getBoundingClientRect();
+    return p.bottom<=b.top+.5&&b.bottom<=n.top+.5&&b.width>0&&b.left>=0&&b.right<=innerWidth+.5;
+   }),'one Mini-Brain sits immediately after real zone presence and before location navigation, without overlap');
    assert.equal(await page.evaluate(()=>commands.filter(row=>row[0]==='brain_runs').length),1);
-   await open();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('details').open);
+   await open();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('[data-ps-mini-brain]').open);
    await setWorkspace(0);
    await open();await page.waitForFunction(()=>work.length===2);
    await setWorkspace(1);

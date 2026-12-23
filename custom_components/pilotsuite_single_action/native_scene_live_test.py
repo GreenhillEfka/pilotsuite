@@ -263,7 +263,7 @@ class SceneLiveTest:
                         if row.connection is connection and row.plan.zone==anchor
                         and row.plan.actor==actor and row.plan.session==session
                         and row.deadline>self.clock()]
-                for token,row in reversed(cohort[-5:]):
+                for token,row in reversed(cohort[-32:]):
                     fresh=await self.pair(connection,anchor,row.binding.member_id,actor,session,'on')
                     if (fresh and fresh[0]==row.binding and fresh[1].state is row.state
                             and fresh[1].inverse_epoch==row.plan.leaf.inverse_epoch
@@ -282,6 +282,7 @@ class SceneLiveTest:
                         continue
                     result.append({'id':token,'entity':row.binding.member_id,'at':row.state.last_updated.isoformat(),
                                    'from':'on','to':'off'})
+                    if len(result)==5:break
                 if selected is not None:
                     if (type(selected) is not list or not 1<=len(selected)<=5
                             or any(not isinstance(key,str) or not _TOKEN.fullmatch(key) for key in selected)

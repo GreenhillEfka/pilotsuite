@@ -90,6 +90,7 @@ def _project_context(listing):
             if (not isinstance(kind, str) or kind not in allowed or kind in seen
                     or not finite
                     or not isinstance(unit, str) or unit not in allowed[kind]
+                    or kind == "illuminance" and value < 0
                     or kind == "coverage" and not 0 <= value <= 100):
                 return None
             seen.add(kind)

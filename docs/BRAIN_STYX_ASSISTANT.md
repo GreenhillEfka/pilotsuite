@@ -39,3 +39,25 @@ Die erweiterte reale disposable Core-Fixture (.2/.3) fragt drei tatsächlich
 registrierte Sensorsignale über den authentifizierten nativen WebSocket
 ab und prüft zusätzlich doppelte/geteilte/unverfügbare Werte.
 Der echte Core-Lauf bleibt bis zur offiziellen Ausführung unbestätigt.
+
+### Native Textvorschau und Rückkehr aus dem Hintergrund
+
+Der getrennte lokale Bereich bleibt verfügbar, auch wenn der optionale freie
+Textchat nicht positiv freigegeben ist. Im nativen Styx-Hauptbereich wird diese
+fehlende Fähigkeit ausdrücklich angezeigt, wie bereits im Brain. Das Öffnen
+sendet keine Anbieteranfrage. In der weiterhin nur optionalen Textvorschau
+verwirft ein Wechsel in den Hintergrund die geprüfte Anbieterauswahl, den
+Chatentwurf und verspätete Ergebnisse. Nach der Rückkehr ist eine neue,
+bewusste Anbieterprüfung erforderlich; es gibt keine automatische Anfrage,
+Wiederholung oder Übernahme von Zonendaten. Eine bereits übermittelte Nachricht
+wird dadurch nicht beim Anbieter zurückgerufen. Der native Adapter bleibt
+standardmäßig ausgeschaltet; seine bisher geprüfte Agenten-Auswahl beschränkt
+sich weiterhin auf die exakt überprüfte Core-Implementierung für 2026.12.2.
+Die lokalen 2026.12.2/2026.12.3-Quellen für die Ollama- und OpenAI-Conversation-
+Klassen sowie den Conversation-Einstieg sind byte-identisch, aber die bisherige
+isolierte Core-Transportprüfung ersetzt sowohl die Provider-Auswahl als auch
+den Provider-Aufruf durch inerte Testantworten. Das beweist keinen tatsächlich
+konfigurierten Anbieter unter 2026.12.3 und rechtfertigt weder Aktivierung noch
+Übernahme der App-Anbieterschlüssel. Ein echter, explizit gewählter nativer
+Anbieter mit passender Berechtigung und dokumentiertem Text-only-Vertrag bleibt
+als gesonderter Nachweis erforderlich.

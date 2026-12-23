@@ -58,10 +58,7 @@ async def run():
                 return sha256(('pilotsuite.brain-anatomy.instance.v1\0'+uid+'\0'+user.id).encode()).hexdigest()
             selected=native.workspace_listing(hass,registry,admin,anchor_a)
             metadata=native.visual_instance_metadata(hass,admin,selected)
-            if runtime=='2026.12.2':
-                assert metadata['visual_instance_id']==actor_scope(admin)
-            else:
-                assert metadata=={}, 'the .3 identity gate is not opened by this fixture'
+            assert metadata['visual_instance_id']==actor_scope(admin)
             async def proof(user=admin):
                 rows=native.workspace_listing(hass,registry,user,None)['zones']
                 ids=tuple(row['visual_id'] for row in rows)

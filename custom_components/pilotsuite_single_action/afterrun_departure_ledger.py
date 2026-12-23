@@ -15,9 +15,10 @@ import json
 from re import fullmatch
 
 from .afterrun_enrollment import ObserverEnrollment, clear_snapshot
-from .afterrun_evidence import context, field, stamp
+from .afterrun_evidence import context, field, stamp, exact_timer_start
 from .afterrun_observer_lifecycle import Boundary, MAX_WINDOW_SECONDS
-from .afterrun_run_bridge import candidate, finish_candidate
+from .afterrun_run_bridge import (candidate, finish_candidate, declared_completion,
+                                 completion_candidate, finish_completion_candidate)
 
 _MAX_EDGES=2048
 _MAX_CASES=256
@@ -42,7 +43,12 @@ class _Departure:
     deadline: float | None = None
     idle: float | None = None
     finished: float | None = None
+    finish_context: str | None = None
+    completion_run: object | None = None
+    completion_trace_verified: bool = False
     trace_verified: bool = False
+    trace_start: float | None = None
+    trace_seconds: int | None = None
     unresolved: bool = False
 
 
@@ -120,13 +126,17 @@ class DepartureLedger:
     unexpectedly. The producer must check exact scope before and after the
     bounded Recorder read; this class does not grant authority.
     """
-    def __init__(self,enrollment,proof,baseline,variant):
+    def __init__(self,enrollment,proof,baseline,variant,*,window_seconds=None):
         if (not isinstance(enrollment,ObserverEnrollment) or not isinstance(proof,Mapping) or
                 proof.get('binding')!=enrollment.binding or type(baseline) is not int or
                 type(variant) is not int or proof.get('baseline')!=baseline or
                 not 5<=baseline<=30 or not 5<=variant<=30 or abs(baseline-variant) not in (1,2)):
             raise ValueError('scope or comparison changed')
+        if window_seconds is not None and (type(window_seconds) is not int or not 1<=window_seconds<MAX_WINDOW_SECONDS-5):
+            raise ValueError('invalid fixed observation window')
+        self._window_seconds=window_seconds;self.planned_end=None;self.sealed_end=None
         self.enrollment=enrollment;self.proof=deepcopy(dict(proof));self.baseline=baseline;self.variant=variant
+        self.completion_contract=declared_completion(self.proof)
         self.anchor,self.rule,_,self.helper,self.timer=enrollment.binding
         self.allowed={self.anchor:('on','off'),self.helper:(str(baseline),str(float(baseline))),self.timer:('idle','active'),
                       **{guard.entity:(guard.clear_when,) for guard in enrollment.guards}}
@@ -142,7 +152,9 @@ class DepartureLedger:
         if (any(point is None or point.updated>boundary.starts_wall for point in points.values()) or
                 points[self.anchor].value!='on' or points[self.timer].value!='idle'):return False
         self.boundary=boundary;self.initial=points.copy();self.states=points;self.edges={entity:[] for entity in points}
-        self.last=boundary.starts_wall;self.valid=True;self.reason='observing';return True
+        self.last=boundary.starts_wall;self.valid=True;self.reason='observing'
+        if self._window_seconds is not None:self.planned_end=boundary.starts_wall+self._window_seconds
+        return True
 
     def invalidate(self,reason='coverage_lost'):
         self.valid=False;self.reason=reason
@@ -195,7 +207,14 @@ class DepartureLedger:
             return True
         if kind=='automation_start' and entity==self.rule:
             case=self.pending
-            if case is None or case.run is not None:return self.invalidate('unknown_automation_run')
+            if case is None:return self.invalidate('unknown_automation_run')
+            if case.run is not None:
+                if (self.completion_contract is None or case.finished is None or case.completion_run is not None):
+                    return self.invalidate('unknown_automation_run')
+                case.completion_run=completion_candidate(proof=self.proof,data=event.get('data'),
+                    event_context=event.get('context'),time_fired=event.get('at'),
+                    finish_context=case.finish_context,finish_time=case.finished,deadline=case.deadline)
+                return True if case.completion_run is not None else self.invalidate('unconfirmed_completion_run')
             case.run=candidate(proof=self.proof,data=event.get('data'),event_context=event.get('context'),
                                time_fired=event.get('at'),anchor_before=case.before,anchor_after=case.after)
             if case.run is None:return self.invalidate('unknown_automation_run')
@@ -211,7 +230,11 @@ class DepartureLedger:
             if event_type=='timer.started' and case is not None and case.idle is None:return True
             if (event_type=='timer.finished' and case is not None and case.idle is not None and
                     case.idle<=at<=case.deadline+5 and stamp(event.get('finished_at'))==case.deadline):
-                case.finished=at;self.owned=None;return True
+                ctx=event.get('context_id')
+                if self.completion_contract is not None and (not isinstance(ctx,str)
+                        or not fullmatch(r'[A-Za-z0-9_-]{1,128}',ctx) or event.get('user_id') is not None):
+                    return self.invalidate('unconfirmed_completion_context')
+                case.finished=at;case.finish_context=ctx;self.owned=None;return True
             return self.invalidate('unresolved_timer_lifecycle')
         return self.invalidate('unknown_event')
 
@@ -226,7 +249,18 @@ class DepartureLedger:
             raw=await finish_candidate(case.run,resolve=exact_resolve,read_trace=read_trace)
             if not self.valid or not is_current():return self.invalidate()
             case.trace_verified=raw is not None
+            if self.completion_contract is not None:
+                case.completion_trace_verified=await finish_completion_candidate(
+                    case.completion_run,resolve=exact_resolve,read_trace=read_trace)
+                if not self.valid or not is_current():return self.invalidate()
+                if not case.completion_trace_verified:case.unresolved=True
             if not case.trace_verified:case.unresolved=True
+            else:
+                start=exact_timer_start(raw,timer=self.timer,baseline=self.baseline,expected_path=self.proof.get('path'))
+                if (start is not None and case.start is not None and case.deadline is not None and
+                        case.at<=start[0]<=case.at+5 and 0<=case.start-start[0]<=5
+                        and abs(case.deadline-start[0]-start[1])<=5):
+                    case.trace_start,case.trace_seconds=start
         return True
 
     def reconcile(self,*,boundary,end,final,rows,current,context_proof=None):
@@ -255,7 +289,7 @@ class DepartureLedger:
                     (points[0].value,points[0].deadline)!=(self.initial[entity].value,self.initial[entity].deadline) or
                     any(point.updated>=end for point in points[1:]) or points[1:]!=[_Point(point.value,point.updated,"",point.deadline) for point in self.edges[entity]]):
                 self.invalidate('recorder_mismatch');return self.summary()
-        self.sealed=True;self.reason='reconciled_accounting';return self.summary()
+        self.sealed=True;self.sealed_end=end;self.reason='reconciled_accounting';return self.summary()
 
     def summary(self):
         return dict(status=self.reason,departures=len(self.cases),returns=sum(case.returned is not None for case in self.cases),

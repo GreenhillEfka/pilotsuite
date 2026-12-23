@@ -37,4 +37,22 @@ trace claiming the same event, inaccessible entity, expired receipt, and
 changed zone as negative cases. Opening the list or receipt sends no Home
 Assistant service call. Closing returns focus to the selected timeline row.
 
-This is the implementation contract, not evidence that the link already ships.
+## Native setup
+
+On the exact validated Home Assistant Core 2026.12.2 and 2026.12.3 pins,
+the ordinary native workspace mounts this read-only route. Initial loading
+remains the plain two-hour zone timeline. Only an explicit refresh or
+reopening requests the bounded proof hydration, and only the recent retained
+15-minute completed native traces are considered. Older or unsupported
+Core installations remain observational. The App-shell timeline continues
+without native proof hydration.
+
+Each private receipt binds the current HA actor/session, scoped registry
+identities and exact loaded rule configuration revision. The execution-time
+trace configuration must match the loaded revision. Changing or withdrawing
+scope, reconfiguring the rule, losing retention, changing the session, or
+expiring the 90-second receipt leaves the underlying history row intact
+without an available proof. No device action or archive export is enabled.
+
+The disposable Core acceptance uses the normal native registration and
+real Recorder/trace source, not a production-gate monkeypatch.

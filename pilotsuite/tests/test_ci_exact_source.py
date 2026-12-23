@@ -24,11 +24,24 @@ class WikiCheck(unittest.TestCase):
             (root/"CHANGELOG.md").write_text("Fixture change\n",encoding="utf-8")
             output=root/"custom_components"/"pilotsuite_single_action"/"project_wiki.json"
             output.parent.mkdir(parents=True)
+            # The reader is now a canonical JS/CSS projection into both
+            # already loaded surfaces. The synthetic Wiki fixture must carry
+            # those exact dependencies as well as the bundled document.
+            for relative in (
+                "scripts/wiki_release_reader_shared.js",
+                "scripts/wiki_release_reader_shared.css",
+                "custom_components/pilotsuite_single_action/native_wiki.js",
+                "pilotsuite/pilotsuite/web/appearance.js",
+                "pilotsuite/pilotsuite/web/styles.css",
+            ):
+                shutil.copyfile(ROOT/relative,root/relative)
+            projection=output.parent/"native_wiki.js"
+            projection_bytes=projection.read_bytes()
             def run(*args):
                 return subprocess.run([sys.executable,str(script),*args],cwd=root,capture_output=True)
             self.assertNotEqual(run("--check").returncode,0)
             self.assertFalse(output.exists())
-            self.assertFalse(list(output.parent.iterdir()))
+            self.assertEqual(list(output.parent.iterdir()),[projection])
             self.assertEqual(run().returncode,0)
             exact=output.read_bytes();mtime=output.stat().st_mtime_ns
             self.assertEqual(run("--check").returncode,0)
@@ -41,12 +54,21 @@ class WikiCheck(unittest.TestCase):
             self.assertIn(b"stale",failure.stderr)
             self.assertEqual(output.read_bytes(),stale)
             self.assertEqual(output.stat().st_mtime_ns,mtime)
-            self.assertEqual(list(output.parent.iterdir()),[output])
+            self.assertEqual(set(output.parent.iterdir()),{output,projection})
             self.assertEqual(run().returncode,0)
             self.assertEqual(output.read_bytes(),exact)
             backups=list(output.parent.glob("*.bak"))
             self.assertEqual(len(backups),1)
             self.assertEqual(backups[0].read_bytes(),stale)
+            canonical=root/"scripts"/"wiki_release_reader_shared.js"
+            original=canonical.read_bytes()
+            canonical.write_bytes(original+b"\n// fixture drift\n")
+            self.assertNotEqual(run("--check").returncode,0)
+            self.assertIn(b"projection differs",run("--check").stderr)
+            self.assertEqual(projection.read_bytes(),projection_bytes)
+            self.assertEqual(output.read_bytes(),exact)
+            canonical.write_bytes(original)
+            self.assertEqual(run("--check").returncode,0)
             (root/"CHANGELOG.md").write_text("Changed fixture\n",encoding="utf-8")
             self.assertNotEqual(run("--check").returncode,0)
             self.assertEqual(output.read_bytes(),exact)

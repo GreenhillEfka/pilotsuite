@@ -55,7 +55,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     ]);
     window.clearVerifiedReceipt=()=>brain.clearRun();
     window.openReceiptRule=live=>brain.showAttestedStep('binary_sensor.room_a',{
-      input:'sensor.fixture_lux',rule:active.entity,action_path:'action/9',started:new Date().toISOString(),
+      input:'sensor.fixture_lux',rule:active.entity,action_path:'action/9',started:live?new Date().toISOString():'2026-12-24T23:59:55Z',
       resolved_targets:['light.output_1']
     },live);
     const timers={};
@@ -482,7 +482,9 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     for(const width of [1280,320]){
       await page.setViewportSize({width,height:852});
       assert.equal(await page.evaluate(()=>window.openReceiptRule(false)),true);
-      await context.getByText('Historische Regelspur · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
+      const dated=await page.evaluate(()=>new Date('2026-12-24T23:59:55Z').toLocaleString('de-DE',{dateStyle:'short',timeStyle:'medium'}));
+      await context.getByText('Historische Regelspur · Laufbeginn '+dated+' · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
+      assert((await lane.innerText()).includes(dated),'same exact historical run date and time also appear in the existing receipt lane');
       await page.locator('.brain-drawing .brain-verified-history').first().waitFor();
       const legend=page.getByRole('region',{name:'Legende der Karte'});
       await legend.getByText('Historisch belegter Regelweg',{exact:true}).waitFor();

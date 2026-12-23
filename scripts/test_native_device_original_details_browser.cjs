@@ -26,7 +26,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      [toggle]:state('off')
     };
     window.fixture={calls:[],originals:[],requestsAtMount:0};
-    host.ha={user:{id:'fixture'},states:{...states}};host.anchor=anchor;
+    host.ha={user:{id:'fixture'},config:{unit_system:{temperature:'°C'}},states:{...states}};host.anchor=anchor;
     host.offline=false;host.workspace=true;
     host.call=async(command,body)=>{
      fixture.calls.push({command,body});
@@ -46,6 +46,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      if(variant==='hidden')delete next[entity];
      else if(variant==='restored')next[entity]={...states[entity],attributes:{...states[entity].attributes,restored:true}};
      else if(variant==='unavailable')next[entity]={...states[entity],state:'unavailable'};
+     else if(['dual','range','invalid','dual_assumed'].includes(variant))next[entity]=state('heat_cool',{
+      current_temperature:20.5,temperature:variant==='range'?null:21,supported_features:variant==='range'?2:3,
+      target_temp_low:18,target_temp_high:variant==='invalid'?17:24,hvac_action:'idle',assumed_state:variant==='dual_assumed'});
+
      else next[entity]=states[entity];
      host.ha.states=next;
      host.shadowRoot.querySelector('[data-ps-climate-card]').syncState(next);
@@ -77,6 +81,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    ]);
    assert.deepEqual(await page.evaluate(()=>fixture.calls),[{command:'zone_buttons',body:{anchor:'binary_sensor.test_zone'}}],
     'opening native details did not read or execute a device command');
+   const climate=page.locator('[data-ps-climate-card]');
+   await page.evaluate(()=>fixture.update('climate.fixture','dual'));
+   for(const t of ['20,5 °C','21 °C','18 °C – 24 °C','Gemeldeter Sollwert','Gemeldeter Sollbereich','Modus: Heizen/Kühlen · Betrieb: Wartet'])
+    await climate.getByText(t,{exact:true}).waitFor();
+   await page.evaluate(()=>fixture.update('climate.fixture','range'));
+   await climate.getByText('18 °C – 24 °C',{exact:true}).waitFor();
+   assert.equal(await climate.getByText('Gemeldeter Sollbereich',{exact:true}).isVisible(),false);
+   await page.evaluate(()=>fixture.update('climate.fixture','invalid'));
+   assert.equal(await climate.getByText('Gemeldeter Sollbereich',{exact:true}).isVisible(),false);
+   assert.equal(await climate.getByText('21 °C',{exact:true}).isVisible(),true);
+   await page.evaluate(()=>fixture.update('climate.fixture','dual_assumed'));
+   assert.equal(await climate.getByText('Gemeldeter Sollbereich',{exact:true}).isVisible(),false);
+   assert.equal(await climate.getByText('21 °C',{exact:true}).count(),0);
    await page.evaluate(()=>fixture.update('climate.fixture','restored'));
    assert.equal(await thermostat.count(),0);
    await page.evaluate(()=>fixture.update('climate.fixture','visible'));

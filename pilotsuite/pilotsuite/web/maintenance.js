@@ -156,6 +156,11 @@
     byId('maintenance-native-version').textContent=confirmed?version+' · native Laufzeit bestätigt':
       state==='legacy'?'Native Anbindung erkannt · Laufzeitversion nicht bestätigt':'Native Anbindung nicht bestätigt';
     byId('maintenance-native-protocol').textContent=confirmed?protocol:'Nicht bestätigt';
+    const build=byId('maintenance-native-build'),actual=frame?.dataset.psNativeBuild,expected=frame?.dataset.psExpectedNativeBuild;
+    const id=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+    const known=confirmed&&id(actual)&&id(expected);
+    if(build){build.textContent=known?(frame.dataset.psNativeBuildState==='expected'&&actual===expected?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft':'Nativer Backend-Build weicht ab · Alter nicht belegt')+' · '+actual.slice(0,12):'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft';
+    build.title=known?'Backend: '+actual+' · Erwartet: '+expected+' · Frontend nicht geprüft':'';}
     byId('maintenance-native-action').hidden=!!confirmed;
   }
   document.addEventListener('ps-native-attestation',renderNativeAttestation);

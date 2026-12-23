@@ -56,6 +56,7 @@ class DedicatedSceneAuthority:
                     or hass.data.get(managed_scene_entry.RUNTIME_KEY) is not runtime or len(matching)!=1):
                     return None
                 record=matching[0]
+                if not runtime.revision_available(record):return None
                 if len(record.targets)!=1:return None  # Current bounded dispatcher; report no enrollment otherwise.
                 reg=er.async_get(hass)
                 scene_id=reg.async_get_entity_id("scene",DOMAIN,record.uid)
@@ -85,9 +86,10 @@ class DedicatedSceneAuthority:
                 if len(bound)!=len(record.targets):return None
                 selected=sorted((binding.registry_id,binding.revision) for binding in bound)
                 basis=(identity,rule_revision,scene.id,scene_id,runtime.entry_id,step,selected,record.targets)
+                if record.revision>1:basis=(*basis,record.revision)
                 desired={bind.entity_id:dict(record.targets[bind.registry_id]["state"]) for bind in bound}
                 return CurrentSceneAction(DedicatedRevision(rule_revision,revision((KIND,basis,config))),
-                                          SceneIntent(scene_uid,anchor,bound,desired),config)
+                                          SceneIntent(scene_uid,anchor,bound,desired,record.revision),config)
             except (KeyError,TypeError,ValueError,OSError):
                 return None
 

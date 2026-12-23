@@ -124,8 +124,21 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       const saved=await positions();assert(saved.length>0);
       const original=page.getByRole('button',{name:'Nachlauf · 10 Min. im Editor öffnen'});
       if(!(await original.isVisible()))await page.locator('.brain-index summary').click();
-      await original.click();
+      await original.press('Enter');
       await page.getByRole('heading',{name:'Automationseditor · Arbeitszimmer'}).waitFor();
+      const backToBrain=page.getByRole('button',{name:'Zurück zur Regel im Brain',exact:true});
+      const positionsAtEntry=await backToBrain.evaluate(el=>{
+        const focus=el.getRootNode().activeElement.getBoundingClientRect(),back=el.getBoundingClientRect();
+        return {focusY:focus.y,backY:back.y,backBottom:back.bottom,viewport:innerHeight};
+      });
+      assert(positionsAtEntry.backY>=0&&positionsAtEntry.backBottom<=positionsAtEntry.viewport,
+        'same-rule return is visible next to the deep-linked focused helper: '+JSON.stringify(positionsAtEntry));
+      assert.equal(await backToBrain.evaluate(el=>el.nextElementSibling?.querySelector('summary')===el.getRootNode().activeElement),true);
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await backToBrain.evaluate(el=>el.getRootNode().activeElement===el),true);
+      await page.keyboard.press('Tab');
+      assert.equal(await backToBrain.evaluate(el=>el.nextElementSibling.querySelector('summary')===el.getRootNode().activeElement),true);
+      if(process.env.PS_SCREENSHOT_DIR)await page.screenshot({path:process.env.PS_SCREENSHOT_DIR+'/rule-return-'+width+'.png'});
       const actual=page.getByRole('spinbutton',{name:/Gemeinsame Minutenbasis/});
       assert.equal(await actual.inputValue(),'10');
       await page.getByText('Keine Testphase vorgemerkt.').waitFor();
@@ -137,7 +150,7 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       await page.getByRole('button',{name:'Testphase vormerken'}).click();
       await page.getByText('Kein Helferwert geändert, keine Beobachtungen erfasst.',{exact:false}).waitFor();
       assert.equal(await actual.inputValue(),'10');
-      await page.getByRole('button',{name:'Zurück zur Regel im Brain',exact:true}).click();
+      await backToBrain.press('Enter');
       await page.getByText('Regelkarte: Nachlauf Arbeitszimmer',{exact:true}).waitFor();
       await page.waitForFunction(()=>panel.shadowRoot.activeElement?.dataset.brainHelper==='input_number.fixture_minutes');
       assert.deepEqual(await positions(),saved);

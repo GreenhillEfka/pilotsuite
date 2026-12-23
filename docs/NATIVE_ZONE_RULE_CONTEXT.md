@@ -49,3 +49,45 @@ und ihre nativen Helfer, die exakten Antworten, falsche Rolle/Zone/Regel
 und entzogene Helferzuordnung ergänzt. Der echte Core-Lauf bleibt bis
 zur tatsächlichen CI-Ausführung unbestätigt; lokale Python-Tests sind kein
 Nachweis eines installierten Home Assistant.
+
+## Retained literal condition outcome (Stoppgründe)
+
+On Core 2026.12.2 and 2026.12.3, the native rule card can deliberately request a
+read-only snapshot of at most the five newest retained traces of the exact
+selected automation. The existing topology read supplies a session-bound
+revision only for a single literal state trigger and a single direct global
+state condition where both are current readable zone members. Current actor,
+refresh session, loaded automation instance and config digest, registry/area/
+label bindings and ACLs are resolved before and after the trace read. Config
+changes, missing scope and a changed retained selection fail closed.
+
+Only an indexed real trigger with matching event parent context and a terminal
+`failed_conditions` result with exact parent and leaf false is a blocked
+observation; a finished direct action path with both condition results true is
+a passed observation. Manual calls, nested/compound conditions, different
+config, errors and ambiguous records are excluded, not counted as negative
+cases. The denominator is only the qualified subset of the bounded retained
+traces, with the oldest qualified observation. This is not a total run count,
+performance score, action effect or recommendation. There is no Recorder query,
+raw trace output, polling, automatic refresh or command execution. A visible
+snapshot expires after 15 seconds or is discarded earlier on view, actor,
+connection, registry, rule-state or visibility change. The App shell does not
+offer this native-only control, and other Core pins do not register the route.
+
+## Outgoing configured target-zone groups
+
+The selected Brain zone already receives an authorized, bounded rule inventory.
+`target_zones[entity]` is an existing exact outgoing binding for a literal
+`targets` member; the destination must also be a known visible zone, different
+from the selected one. The native and packaged App renderer group distinct
+(rule ID, target entity ID) pairs in the existing **Andere Zielzonen** section.
+The collapsed destination summary shows a count, and a keyboard-operable local
+disclosure reveals at most 16 exact pairs per page. The body's existing explicit
+navigation to the target zone remains available. No additional read accompanies
+opening, closing or paging these groups; the 3D graph and its camera are
+unchanged. The selected rule view restricts groups to that rule.
+
+This is improved local inspectability of configured outgoing relations, not a
+new whole-house graph or a reduction in rendered 3D edges. It neither implies
+reciprocity nor combines historical, currently confirmed, or manual connections.
+Unproven targets, self-links and unknown destination zones are not grouped.

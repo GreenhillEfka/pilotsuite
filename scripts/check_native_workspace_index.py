@@ -122,6 +122,17 @@ def compare(anchor):
     return old,new
 
 old,new=compare('binary_sensor.zone0')
+# Baseline on the exact Stage46 fixture had 9 full scans for selected zone,
+# 3 for overview. The extra marker scan is now reused from the first pass.
+# Freeze the pre-change observable payload and ACL call ordering as well.
+def snapshot_digest(report):
+    return sha256(json.dumps([report[0],report[2]],sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+assert new[3]==8*len(rows),new[3]
+assert snapshot_digest(new)=='8b96141d3975e65c3b30e44e5a037793b2a651304b38699a3fb1d48c8656033d'
+overview=evaluate(None,True)
+assert overview[3]==2*len(rows),overview[3]
+assert snapshot_digest(overview)=='d60fa13667d96d827f0fa76c7f425cd7673d93b4bd5fa97e25f99cbeb554b6a6'
+print(f'Actual request-local marker scan: selected {9*len(rows):,} → {new[3]:,}; overview {3*len(rows):,} → {overview[3]:,}; baseline payload/ACL byte hashes identical')
 assert old[3]>new[3]*75, (old[3],new[3])
 print(f'Actual inventory on {len(rows)} registry rows: {old[3]:,} → {new[3]:,} visits, {old[4]*1000:.1f} → {new[4]*1000:.1f} ms (informational), byte-equivalent payload/permissions/revisions')
 members={r['entity'] for r in new[0]['members']}

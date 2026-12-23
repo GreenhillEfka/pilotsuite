@@ -3,6 +3,7 @@
 Production must install a resolver owning the native grant and scene storage.
 Absence of that resolver never falls back to HA's broad scene service.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 import re
 from weakref import WeakKeyDictionary
@@ -36,7 +37,7 @@ class DedicatedSceneDispatcher:
     lock). Before claiming the run, re-attest the exact executing native step
     and check the owner and selected leaf scope through the manual validator.
     """
-    def __init__(self,hass,*,grant_lock,read_persisted,resolve_current,validator):
+    def __init__(self,hass,*,grant_lock,read_persisted,resolve_current,validator,activation_permit=None):
         if type(validator) is not ManualSceneInvocation or validator.hass is not hass:
             raise ValueError("the exact local scene scope validator is required")
         self.hass=hass
@@ -44,6 +45,7 @@ class DedicatedSceneDispatcher:
         self.read_persisted=read_persisted
         self.resolve_current=resolve_current
         self.validator=validator
+        self.activation_permit=activation_permit
         self.claimed=WeakKeyDictionary()
 
     def _candidates(self,rows,config,context):
@@ -95,5 +97,7 @@ class DedicatedSceneDispatcher:
             # Do not retry after passing this point, even when a native service
             # fails or the result is uncertain. Trace eviction also invalidates
             # origin, so the weak key never re-opens a currently attestable run.
-            self.claimed.setdefault(origin.trace,set()).add(origin.step)
-            await async_reproduce_states(self.hass,targets,context=context)
+            permit=self.activation_permit(fresh.intent) if self.activation_permit else nullcontext()
+            async with permit:
+                self.claimed.setdefault(origin.trace,set()).add(origin.step)
+                await async_reproduce_states(self.hass,targets,context=context)

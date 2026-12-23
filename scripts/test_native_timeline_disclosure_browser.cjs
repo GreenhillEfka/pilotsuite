@@ -16,13 +16,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.route(url=>url.hostname!=='timeline-fixture.test',r=>r.abort());
    await page.goto('http://timeline-fixture.test/');
    await page.addScriptTag({path:source('zone.js')});
-   await page.locator('ps-zone-action').evaluate(host=>{
+   await page.locator('ps-zone-action').evaluate((host,app)=>{
+    if(app)host.dataset.pilotAppShell='true';
     host.ha={user:{id:'fixture',is_admin:true},config:{time_zone:'Europe/Berlin'},connection:Object.assign(new EventTarget(),{connected:true})};
     host.anchor='binary_sensor.demo';host.offline=false;
     window.reads=[];
     host.call=(operation,args)=>new Promise(resolve=>window.reads.push({operation,args,resolve}));
     host.mountNativeZoneActivity(host.anchor,{timeline_run_preview:true},host.seq);
-   });
+   },app);
    const summary=page.getByText('Ereigniszeitleiste und Schaltaktionen',{exact:true});
    const readCount=()=>page.evaluate(()=>window.reads.length);
    await page.waitForFunction(()=>window.reads.length===1);
@@ -45,7 +46,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.getByText('Vollständigkeit und Ursprung nicht bestätigt.',{exact:false}).waitFor();
    await page.getByText('Quelle: Home Assistant Recorder',{exact:false}).waitFor();
    assert.deepEqual(await page.evaluate(()=>window.reads.map(r=>[r.operation,r.args])),
-    [['zone_activity',{anchor:'binary_sensor.demo'}],['zone_activity',{anchor:'binary_sensor.demo',run_proofs:true}]]);
+    [['zone_activity',{anchor:'binary_sensor.demo'}],['zone_activity',{anchor:'binary_sensor.demo',...(app?{}:{run_proofs:true})}]]);
    await summary.press('Enter');
    assert.equal(await summary.evaluate(el=>el.getRootNode().activeElement===el),true);
    await page.getByRole('listitem').filter({hasText:'Neues Ergebnis'}).waitFor({state:'detached'});
@@ -57,7 +58,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.equal(await page.getByRole('heading',{name:'Habitus · Historische Beobachtung'}).count(),0);
    assert.equal(await readCount(),3);
    await page.close();
-   console.log(width+' '+(app?'App module':'native')+': one auto-load then deliberate proof-enabled refresh; same scoped history renders observed-only Recorder aggregate; stale/invalid cleared, no follow-up on close');
+   console.log(width+' '+(app?'App module':'native')+': one auto-load then deliberate '+(app?'plain':'proof-enabled')+' refresh; same scoped history renders observed-only Recorder aggregate; stale/invalid cleared, no follow-up on close');
   }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

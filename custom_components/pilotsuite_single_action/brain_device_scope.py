@@ -19,8 +19,8 @@ def project_devices(entity_ids, registry_lookup, device_lookup):
             'standalone':standalone}
 
 
-def project_players(anchor, registry, area_lookup, device_lookup, valid_label, can_read, *, domain='media_player'):
-    """Only direct entity and area labels with an unambiguous zone owner."""
+def project_player_domains(anchor, registry, area_lookup, device_lookup, valid_label, can_read, *, domains):
+    """One request-local zone ownership scan for the distinct requested device domains."""
     owners = {}
     for row in registry:
         if row.domain != 'binary_sensor' or 'habitus_zone' not in row.labels:
@@ -29,9 +29,9 @@ def project_players(anchor, registry, area_lookup, device_lookup, valid_label, c
         for tag in ((row.labels & area.labels) - {'habitus_zone'}) if area else ():
             if valid_label(tag):
                 owners.setdefault(tag, set()).add(row.entity_id)
-    players = []
+    players = {domain: [] for domain in domains}
     for row in registry:
-        if row.domain != domain or row.disabled or row.hidden_by or not can_read(row.entity_id):
+        if row.domain not in players or row.disabled or row.hidden_by or not can_read(row.entity_id):
             continue
         device = device_lookup(row.device_id) if row.device_id else None
         area_id = row.area_id or getattr(device, 'area_id', None)
@@ -41,9 +41,14 @@ def project_players(anchor, registry, area_lookup, device_lookup, valid_label, c
             continue
         tag, = tags
         if tag in row.labels and tag in area.labels and owners[tag] == {anchor}:
-            players.append(row.entity_id)
-    return sorted(set(players))[:16]
+            players[row.domain].append(row.entity_id)
+    return {domain: sorted(set(entities))[:16] for domain, entities in players.items()}
 
+
+def project_players(anchor, registry, area_lookup, device_lookup, valid_label, can_read, *, domain='media_player'):
+    """Independent single-domain scope read; no cached identity or authority."""
+    return project_player_domains(anchor, registry, area_lookup, device_lookup, valid_label, can_read,
+                                  domains=(domain,))[domain]
 
 def camera_membership_keys(anchor, entity, registry_lookup, area_lookup, device_lookup, valid_label):
     """Exact dependencies of an already authorized camera projection; no grants."""
