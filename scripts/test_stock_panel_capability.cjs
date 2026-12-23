@@ -30,12 +30,15 @@ test('native diagnostics or exact old absent diagnostic plus valid workspace',as
     {mode:'native',rows:workspace.zones,legacy:false,nativeEntry:true,nativeLightSwagger:false});
   assert.equal((await probe({...diagnostics,swagger:true,light_http:true},workspace)).nativeLightSwagger,true);
   assert.deepEqual((await probe({...diagnostics,runtime_attested:true,native_protocol:3},workspace)).nativeStatus,{version:'0.1.10',protocol:3});
-  const expected=model.nativeBuild;const modern={runtime_attested:true,native_protocol:3};
+  const expected=model.nativeBuild;const modern={runtime_attested:true,native_protocol:expected.protocol,integration_version:expected.version};
   for(const id of [expected.backend,'f'.repeat(64),undefined,'bad']){
     const result=await probe({...diagnostics,...modern,native_backend_build:id,native_entry:true,swagger:true,light_http:true},workspace);
     assert.equal(result.mode,'native');assert.equal(result.nativeEntry,true);assert.equal(result.nativeLightSwagger,true);
     assert.equal(model.nativeBuildDiagnosis(result.nativeStatus),id===expected.backend?'expected':id==='f'.repeat(64)?'different':'unknown');
   }
+  const staleVersion=expected.version==='0.1.10'?'0.1.9':'0.1.10';
+  const stale=await probe({...diagnostics,...modern,integration_version:staleVersion,native_backend_build:expected.backend},workspace);
+  assert.equal(model.nativeBuildDiagnosis(stale.nativeStatus),'different','matching backend stamp cannot mask a different native version');
   assert.equal(model.nativeBuildDiagnosis({version:expected.version,protocol:2,backendBuild:expected.backend}),'different');
   for(const payload of [{runtime_attested:false,native_protocol:3},{runtime_attested:true,native_protocol:'3'},{runtime_attested:true,native_protocol:3,integration_version:'unsafe\ntext'}])
     assert.equal((await probe({...diagnostics,...payload},workspace)).nativeStatus,undefined);

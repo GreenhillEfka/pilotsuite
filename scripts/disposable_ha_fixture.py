@@ -64,7 +64,8 @@ async def main():
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
-        browser_test = wiki_test or zone_history_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
+        browser_test = wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -227,6 +228,25 @@ async def main():
             Path(temp,'automation'+'s.yaml').write_text(json.dumps(config['automation']))
             Path(temp,'configuration.yaml').write_text('automation: !include automations.yaml\n')
         try:
+            if reconnect_test:
+                # Explicit test-only transport outage. Refuse only new WS
+                # upgrades on this disposable loopback HTTP server; never
+                # replace the native authentication or protocol implementation.
+                from aiohttp import web
+                from homeassistant.components.http.server import HomeAssistantHTTP
+                reconnect_blocked=False
+                reconnect_attempt=asyncio.Event()
+                @web.middleware
+                async def reconnect_gate(request,handler):
+                    if reconnect_blocked and request.path=='/api/websocket':
+                        reconnect_attempt.set()
+                        raise web.HTTPServiceUnavailable()
+                    return await handler(request)
+                original_start=HomeAssistantHTTP.start
+                async def start_with_gate(server):
+                    server.app.middlewares.append(reconnect_gate)
+                    await original_start(server)
+                HomeAssistantHTTP.start=start_with_gate
             assert await async_from_config_dict(config,hass) is hass
             if native_test:
                 user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
@@ -617,6 +637,15 @@ async def main():
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if reconnect_test and data.get('operation')=='native_reconnect_gate':
+                    value=data['value'];assert value in ('block','allow','await_blocked')
+                    if value=='block':
+                        reconnect_attempt.clear();reconnect_blocked=True
+                    elif value=='allow':
+                        reconnect_blocked=False
+                    else:
+                        await asyncio.wait_for(reconnect_attempt.wait(),timeout=15)
+                    reply({'native_reconnect_gate':value,'blocked':reconnect_blocked,'attempted':reconnect_attempt.is_set()});continue
                 if browser_test and data=={'operation':'native_visual_cache_ready'}:
                     # Test-only explicit official Core setup; never performed by PilotSuite.
                     from homeassistant.helpers import instance_id

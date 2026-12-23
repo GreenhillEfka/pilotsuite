@@ -159,6 +159,11 @@ async def main():
     comp='pilotsuite_single_action'
     src=Path(__file__).resolve().parents[1]/'custom_components'/comp
     shutil.copytree(src,Path(temp)/'custom_components'/comp,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    # The mixed/saved-scene fixture attests the actual disposable copy.
+    # CI intentionally inherits the checkout on PYTHONPATH for other tests;
+    # place this fixture's copied integration first before Core imports it.
+    if '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv:
+      sys.path.insert(0,temp)
     staged_undo='--direct-undo-timeline' in sys.argv
     direct_undo=staged_undo or '--direct-undo-timeline-default' in sys.argv
     if staged_undo:

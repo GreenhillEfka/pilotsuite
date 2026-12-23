@@ -30,7 +30,8 @@ class ExtendedObservationTests(IsolatedAsyncioTestCase):
                  'source':N(_principal=AsyncMock(return_value=self.user),_active=Mock(return_value=True)),
                  'zone_activity_scope':Mock(return_value=self.scope),'read_zone_activity':AsyncMock(return_value={'timeline':[],'actions':[]}),
                  'extended_observation_identity':Mock(return_value=('registry:fixture',((self.lamp,'id','revision'),))),
-                 'timeline_run_preview':True,'undo_range_preview':True,'combined_undo':False,'scene_live_test':None}
+                 'timeline_run_preview':True,'undo_range_preview':True,'combined_undo':False,'scene_live_test':None,
+                 'direct_undo':None}
         exec(compile(ast.Module(body=list(funcs.values()),type_ignores=[]),str(NATIVE/'native.py'),'exec'),self.ns)
 
     async def execute(self,fn,*args):return fn(*args)

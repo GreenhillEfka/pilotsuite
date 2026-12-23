@@ -9,7 +9,8 @@ import yaml
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'scripts'))
 from native_release_github import GitHubNativeRelease, PREFIX
-from native_release_intent import ASSETS, Intent, JOBS, publish_verified_draft
+from native_release_intent import ASSETS, FIELDS, Intent, JOBS, exact_sha, strict_json, publish_verified_draft
+from release_preflight import ALPHA, resolve_control_protocol
 
 COMMIT='a'*40
 TAG='0.1.11'
@@ -92,7 +93,7 @@ class GitHubAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.publish()
         self.assertEqual(self.fake.mutations,[])
 
-    def test_dormant_workflow_preserves_six_checks_and_least_privilege(self):
+    def test_conditional_workflow_preserves_six_checks_and_least_privilege(self):
         workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)
         jobs=workflow['jobs']; self.assertEqual(set(jobs)-{'native-release-delivery'},JOBS)
         self.assertEqual(workflow['permissions'],{'contents':'read'})
@@ -100,8 +101,28 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertEqual(delivery['permissions'],{'contents':'write'})
         self.assertIn("github.event_name == 'push'",delivery['if']);self.assertIn("refs/heads/main",delivery['if'])
         self.assertIn('!github.event.forced',delivery['if']);self.assertIn('success()',delivery['if'])
-        self.assertFalse((ROOT/'docs/RELEASE_INTENT.json').exists())
+        # Ordinary development has no marker (or retains the prior marker).
+        # A deliberately stamped candidate must carry the exact current schema
+        # and versions; the main-push gate separately proves prior commit ancestry.
+        intent_path=ROOT/'docs/RELEASE_INTENT.json'
+        if intent_path.exists():
+            raw=intent_path.read_text();self.assertLessEqual(len(raw.encode()),2048)
+            marker=strict_json(raw);self.assertEqual(set(marker),FIELDS)
+            self.assertEqual(marker['schema'],'pilotsuite-release-intent/1')
+            self.assertIn(marker['mode'],('manual','daily'))
+            self.assertIsNotNone(ALPHA.fullmatch(marker['app_version']))
+            self.assertEqual(marker['app_version'],(ROOT/'VERSION').read_text().strip())
+            native=ROOT/'custom_components/pilotsuite_single_action'
+            self.assertEqual(marker['native_version'],json.loads((native/'manifest.json').read_text())['version'])
+            self.assertIs(type(marker['control_protocol']),int)
+            self.assertEqual(marker['control_protocol'],resolve_control_protocol((native/'native.py').read_text()))
+            self.assertTrue(exact_sha(marker['previous_app_source']))
+            self.assertTrue(exact_sha(marker['previous_native_source']))
         steps=delivery['steps'];self.assertEqual(steps[0]['with']['persist-credentials'],'false')
-        self.assertIn('git diff --quiet',steps[1]['run']);self.assertEqual(steps[-2]['with']['name'],'pilotsuite-native-installable')
+        self.assertIn('git diff --quiet',steps[1]['run'])
+        self.assertIn('if ! git cat-file -e',steps[1]['run'])
+        self.assertEqual(steps[1]['run'].count("echo 'changed=false'"),2)
+        self.assertEqual(steps[1]['run'].count("echo 'changed=true'"),1)
+        self.assertEqual(steps[-2]['with']['name'],'pilotsuite-native-installable')
         self.assertEqual(steps[-1]['env']['GH_TOKEN'],'${{ github.token }}')
         self.assertEqual(steps[-1]['if'],"steps.intent.outputs.changed == 'true'")

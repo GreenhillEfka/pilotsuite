@@ -77,25 +77,73 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.equal(await main.getByRole('group',{name:'Wiki und API'}).getByRole('link').count(),3);
   };
   await typography();
-  const measureNav=()=>main.evaluate(el=>{
-   const controls=[...el.querySelectorAll(':scope>button,:scope>.shell-nav-branch>summary,:scope>.shell-nav-wiki a,:scope>[data-ps-native-zone-nav]>button,:scope>[data-ps-native-zone-nav]>details>summary')];
-   const boxes=controls.map(control=>({name:control.textContent,box:control.getBoundingClientRect()}));
-   const byName=name=>boxes.find(item=>item.name===name).box;
-   const overlap=boxes.some(({box:a},i)=>boxes.slice(i+1).some(({box:b})=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5));
-   const docs=['Dokumentation','Änderungsverlauf','Swagger'].map(byName);
-   return {height:el.getBoundingClientRect().height,display:getComputedStyle(el).display,primaryRow:Math.abs(byName('Habitus-Zonen').top-byName('3D-Brain').top)<2,
-    fits:boxes.every(({box:b})=>b.height>=44&&b.width>=44&&b.left>=-.5&&b.right<=innerWidth+.5),overlap,
-    docsOneRow:docs.every(b=>Math.abs(b.top-docs[0].top)<2),docsSpacing:docs.slice(1).every((b,i)=>Math.abs(b.top-docs[i].top)>=2||b.left-docs[i].right>=4)};
-  });
+  const measureNav=(withoutCompact=false)=>main.evaluate((el,withoutCompact)=>{
+   const root=el.getRootNode(),sheets=[...root.adoptedStyleSheets];
+   if(withoutCompact){
+    const compact=sheets.filter(sheet=>[...sheet.cssRules].some(rule=>rule.cssText.includes('.shell-nav:has(')&&rule.cssText.includes('grid-template-columns')));
+    if(compact.length!==1)throw Error('expected exactly one responsive compact navigation stylesheet');
+    root.adoptedStyleSheets=sheets.filter(sheet=>sheet!==compact[0]);
+   }
+   try{
+    const controls=[...el.querySelectorAll(':scope>button,:scope>.shell-nav-branch>summary,:scope>.shell-nav-wiki a,:scope>[data-ps-native-zone-nav]>button,:scope>[data-ps-native-zone-nav]>details>summary')];
+    const boxes=controls.map(control=>{const box=control.getBoundingClientRect(),range=control.ownerDocument.createRange();range.selectNodeContents(control);const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+     const walker=control.ownerDocument.createTreeWalker(control,NodeFilter.SHOW_TEXT);let wordFit=true,node;
+     while(node=walker.nextNode())for(const word of node.data.matchAll(/\p{L}+/gu)){range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);if([...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length!==1)wordFit=false;}
+     return {name:control.textContent,box,wordFit,textFit:lines.length>0&&lines.every(r=>r.left>=box.left-.75&&r.right<=box.right+.75&&r.top>=box.top-.75&&r.bottom<=box.bottom+.75)};
+    });
+    const byName=name=>boxes.find(item=>item.name===name).box;
+    const sameRow=(a,b)=>Math.abs(byName(a).top-byName(b).top)<2;
+    const overlap=boxes.some(({box:a},i)=>boxes.slice(i+1).some(({box:b})=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5));
+    const docs=['Dokumentation','Änderungsverlauf','Swagger'].map(byName);
+    return {height:el.getBoundingClientRect().height,display:getComputedStyle(el).display,primaryRow:sameRow('Habitus-Zonen','3D-Brain'),
+     secondaryPairs:sameRow('Zonen-Editor','Automationen und Szenen')&&sameRow('Styx · Zonenauskunft','Einstellungen'),
+     arrowRow:sameRow('Habitus-Zonen','▾'),wordsFit:boxes.every(({wordFit})=>wordFit),
+     fits:boxes.every(({box:b,textFit})=>textFit&&b.height>=44&&b.width>=44&&b.left>=-.5&&b.right<=innerWidth+.5),overlap,
+     docsOneRow:docs.every(b=>Math.abs(b.top-docs[0].top)<2),docsSpacing:docs.slice(1).every((b,i)=>Math.abs(b.top-docs[i].top)>=2||b.left-docs[i].right>=4)};
+   }finally{if(withoutCompact)root.adoptedStyleSheets=sheets;}
+  },withoutCompact);
   const compactNav=await measureNav();
-  assert(compactNav.fits&&!compactNav.overlap&&compactNav.primaryRow,'all primary and utility targets remain visible, separate and directly reachable');
+  assert(compactNav.fits&&!compactNav.overlap&&compactNav.primaryRow,'all primary and utility labels and targets remain visible, separate and directly reachable '+JSON.stringify(compactNav));
   if(width===320){
-   assert(compactNav.display==='grid'&&compactNav.height<=320&&compactNav.docsSpacing,'narrow host can safely wrap the utility row '+JSON.stringify(compactNav));
-   // HA content uses an edge-to-edge sans-serif body; the fixture also
-   // exercises the more constrained browser-default margin/font above.
-   const oldStyle=await page.evaluate(()=>{const old=document.body.getAttribute('style');document.body.style.margin='0';document.body.style.fontFamily='sans-serif';return old;});
-   try{const exact=await measureNav();assert(exact.fits&&!exact.overlap&&exact.primaryRow&&exact.height<=280&&exact.docsOneRow&&exact.docsSpacing,'mobile nav takes fewer rows without hiding destinations '+JSON.stringify(exact));}
-   finally{await page.evaluate(old=>old===null?document.body.removeAttribute('style'):document.body.setAttribute('style',old),oldStyle);}
+   const assertCompact=async(label,allowance=44.5)=>{
+    const actual=await measureNav(),original=await measureNav(true);
+    const details=label+' '+JSON.stringify({actual,original});
+    assert(actual.display==='grid'&&actual.fits&&!actual.overlap&&actual.primaryRow&&actual.arrowRow&&actual.secondaryPairs&&actual.wordsFit&&actual.docsSpacing,details);
+    // Compare the same named controls at the same actual runtime font. When
+    // old flex already keeps the primary pair visible, compacting cannot make
+    // it taller. When the old layout splits that pair, retain immediate Brain
+    // access with at most one extra touch row at standard font scale.
+    assert(actual.height<=original.height+(original.primaryRow ? .5 : allowance),details);
+    if(original.primaryRow&&actual.docsOneRow&&!original.docsOneRow)
+      assert(actual.height<=original.height-20,'one utility row saved with measurable compactness '+details);
+    if(process.env.PILOTSUITE_VISUAL_SCREENSHOTS)await main.screenshot({path:path.join(process.env.PILOTSUITE_VISUAL_SCREENSHOTS,'native-nav-'+label+'-320.png')});
+   };
+   await assertCompact('default');
+   const oldStyle=await page.evaluate(()=>({body:document.body.getAttribute('style'),root:document.documentElement.getAttribute('style')}));
+   try{
+    // The genuine HA shell uses sans-serif edge-to-edge; explicitly exercise
+    // the wider monospaced fallback too, without assuming its measured height
+    // or forcing every utility label into a single row.
+    for(const [family,margin,label] of [['sans-serif','0','ha-sans'],['monospace','8px','wide-fallback']]){
+     await page.evaluate(([family,margin])=>{document.body.style.margin=margin;document.body.style.fontFamily=family;document.documentElement.style.fontSize='16px';},[family,margin]);
+     await assertCompact(label);
+     if(label==='wide-fallback'){
+      const editor=main.locator('[data-ps-nav-branch=editor]'),disclosure=editor.locator('summary');
+      const before=await ws();await disclosure.press('Enter');
+      const items=await editor.getByRole('button').evaluateAll(buttons=>buttons.map(el=>{
+       const b=el.getBoundingClientRect(),range=el.ownerDocument.createRange(),node=[...el.childNodes].find(n=>n.nodeType===3);
+       const words=node&&[...node.data.matchAll(/\p{L}+/gu)].every(word=>{range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);return [...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length===1;});
+       return {name:el.textContent,valid:words&&b.height>=44&&b.left>=0&&b.right<=innerWidth};
+      }));
+      assert.deepEqual(items,[{name:'Geräte verwalten',valid:true},{name:'Labels verwalten',valid:true}]);await disclosure.press('Enter');
+      await reveal.press('Enter');assert.equal(await choices.getByRole('button').count(),13);
+      assert(await choices.getByRole('button').evaluateAll(rows=>rows.every(el=>{
+       const b=el.getBoundingClientRect(),range=el.ownerDocument.createRange();range.selectNodeContents(el);
+       return b.height>=44&&b.left>=0&&b.right<=innerWidth&&[...range.getClientRects()].filter(r=>r.width>0).every(r=>r.left>=b.left-.5&&r.right<=b.right+.5);
+      })));await reveal.press('Enter');assert.deepEqual(await ws(),before,'expanding both existing menus never rereads the roster');
+     }
+    }
+   }finally{await page.evaluate(old=>{for(const [el,value] of [[document.body,old.body],[document.documentElement,old.root]]){if(value===null)el.removeAttribute('style');else el.setAttribute('style',value);}},oldStyle);}
   }
   else assert.equal(compactNav.display,'flex','wide navigation retains its original layout');
   const choiceWidth=async()=>{

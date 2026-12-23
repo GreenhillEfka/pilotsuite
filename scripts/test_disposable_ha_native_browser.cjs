@@ -6,9 +6,9 @@ const path=require('node:path');
 const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
 
 (async()=>{
-  const sidebarMode=process.argv.includes('--native-sidebar');
+  const sidebarMode=process.argv.includes('--native-sidebar'),reconnectMode=process.argv.includes('--zone-reconnect');
   const child=spawn(process.env.HA_PROTOCOL_PYTHON,
-    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser',...(sidebarMode?['--native-sidebar']:[])],
+    [path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser',...(sidebarMode?['--native-sidebar']:[]),...(reconnectMode?['--native-reconnect']:[])],
     {stdio:['pipe','pipe','inherit']});
   let browser;
   try{
@@ -71,7 +71,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     }
     assert.equal(await entry.count(),sidebarMode?1:0,'only opt-in mode shows the native sidebar entry');
     if(sidebarMode)assert.deepEqual(secondLogins,[],'clicking PilotSuite does not ask for a second sign-in');
-    if(process.argv.includes('--zone-reconnect')){
+    if(reconnectMode){
       assert(sidebarMode,'use the ordinary visible native entry');
       const panel=page.locator('ps-zone-action').first();
       const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
@@ -79,8 +79,8 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       const lightGroup=page.getByRole('group',{name:'native light 0',exact:true});
       const command=name=>lightGroup.getByRole('button',{name,exact:true});
       const fixture=async operation=>new Promise((resolve,reject)=>{
-        const reader=readline.createInterface({input:child.stdout});const timer=setTimeout(()=>{reader.close();reject(Error('Missing reconnect fixture readback'));},6000);
-        reader.on('line',line=>{if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));if(!('native_light_observation'in payload)&&!('native_light_calls'in payload))return;clearTimeout(timer);reader.close();resolve(payload);});child.stdin.write(JSON.stringify(operation)+'\n');
+        const reader=readline.createInterface({input:child.stdout});const timer=setTimeout(()=>{reader.close();reject(Error('Missing reconnect fixture readback'));},operation.value==='await_blocked'?18000:6000);
+        reader.on('line',line=>{if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));if(!('native_light_observation'in payload)&&!('native_light_calls'in payload)&&!('native_reconnect_gate'in payload))return;clearTimeout(timer);reader.close();resolve(payload);});child.stdin.write(JSON.stringify(operation)+'\n');
       });
       let popups=0;page.on('popup',()=>popups++);
       await page.getByRole('button',{name:/^native presence 0/}).first().tap();await zone.waitFor();await light.waitFor();
@@ -90,12 +90,21 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
         anchor:el.anchor,room:el.room,focused:el.shadowRoot.activeElement?.textContent,history:history.length,
         socket:el.ha.connection.socket instanceof WebSocket};});
       assert(before.socket,'actual browser WebSocket available');assert.equal(before.anchor,data.native[0].anchor);assert.equal(before.focused,'native presence 0');
-      await page.context().setOffline(true);
-      await panel.evaluate(el=>el.ha.connection.socket.close());
-      await panel.getByRole('heading',{name:'Verbindung getrennt',exact:true}).waitFor();
+      // Do not rely on browser offline emulation timing: the disposable
+      // real Core refuses new WS upgrades while explicitly blocked via stdin.
+      // Its existing authenticated socket is closed by the browser as before.
+      const disconnect=async()=>{
+        const blocked=await fixture({operation:'native_reconnect_gate',value:'block'});assert(blocked.blocked&&!blocked.attempted);
+        await panel.evaluate(el=>{const socket=el.ha.connection.socket;if(socket.readyState!==WebSocket.OPEN)throw Error('Expected authenticated open socket');socket.close();});
+        const attempt=await fixture({operation:'native_reconnect_gate',value:'await_blocked'});assert(attempt.blocked&&attempt.attempted);
+        await page.waitForFunction(()=>window.reconnectFixtureConnection.connected===false);
+        await panel.getByRole('heading',{name:'Verbindung getrennt',exact:true}).waitFor();
+      };
+      const restore=async()=>{const allowed=await fixture({operation:'native_reconnect_gate',value:'allow'});assert(!allowed.blocked&&allowed.attempted);};
+      await disconnect();
       assert.equal(await light.count(),0);assert.equal(await command('Einschalten').count(),0);
       const observation=await fixture({operation:'native_light_observation',value:'unavailable'});assert.equal(observation.calls,0);
-      await page.context().setOffline(false);
+      await restore();
       await zone.waitFor({timeout:60000});await light.waitFor();
       await lightGroup.getByText('Nicht erreichbar',{exact:true}).waitFor();
       const after=await panel.evaluate(el=>({samePanel:el===window.reconnectFixturePanel,sameConnection:el.ha.connection===window.reconnectFixtureConnection,
@@ -107,11 +116,10 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       assert.deepEqual(secondLogins,[]);assert.equal(popups,0);assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
       // A user who moves focus outside the workspace while disconnected
       // must not be pulled back into it on reconnect.
-      await page.context().setOffline(true);await panel.evaluate(el=>el.ha.connection.socket.close());
-      await panel.getByRole('heading',{name:'Verbindung getrennt',exact:true}).waitFor();
+      await disconnect();
       const outside=page.locator('ha-sidebar a[href="/pilotsuite-zone"]');await outside.focus();
       assert(await outside.evaluate(el=>el.getRootNode().activeElement===el));
-      await page.context().setOffline(false);await zone.waitFor({timeout:60000});await light.waitFor();
+      await restore();await zone.waitFor({timeout:60000});await light.waitFor();
       assert(await outside.evaluate(el=>el.getRootNode().activeElement===el),'reconnect does not steal external focus');
       assert.equal(await command('Einschalten').count(),0);assert.equal(await command('Ausschalten').count(),0);
       assert.deepEqual(secondLogins,[]);assert.equal(popups,0);assert.equal(await page.evaluate(()=>history.length),before.history);

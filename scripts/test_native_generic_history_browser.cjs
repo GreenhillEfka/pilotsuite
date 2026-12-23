@@ -94,13 +94,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const link=list.getByRole('button',{name:'Verlauf: Leistung',exact:true});
    assert(await link.evaluate(el=>{
     const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
-    const chart=row.querySelector('.ps-sensor-compact-history'),box=node=>node.getBoundingClientRect();
-    const fits=node=>{const b=box(node);return b.left>=0&&b.right<=innerWidth&&b.width>0&&b.height>0;};
-    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart);
-    return chart&&[row,label,value,el,chart].every(fits)&&control.height>=44&&
+    const chart=row.querySelector('.ps-sensor-compact-history'),details=row.querySelector('.ps-native-entity-details'),svg=el.querySelector('svg'),box=node=>node.getBoundingClientRect();
+    const fits=node=>{if(!node)return false;const b=box(node);return b.left>=0&&b.right<=innerWidth&&b.width>0&&b.height>0;};
+    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart),original=details&&box(details),drawing=svg&&box(svg);
+    // The automatic plot is the original history button's content, not a
+    // separate graph below that button. Verify actual order and containment.
+    return chart&&details&&svg&&chart.contains(el)&&el.contains(svg)&&[row,label,value,details,el,chart,svg].every(fits)&&control.height>=44&&original.height>=44&&
       name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&
-      control.top>=Math.max(name.bottom,reading.bottom)&&plot.top>=control.bottom;
-   }),'current value stays beside the sensor name; history action and plot stack in bounds below');
+      original.top>=Math.max(name.bottom,reading.bottom)-.5&&control.top>=original.bottom-.5&&
+      plot.left<=control.left+.5&&plot.right>=control.right-.5&&plot.top<=control.top+.5&&plot.bottom>=control.bottom-.5&&
+      drawing.left>=control.left-.5&&drawing.right<=control.right+.5&&drawing.top>=control.top-.5&&drawing.bottom<=control.bottom+.5;
+   }),'current value stays beside the sensor name; original details and the clickable history plot stack within bounds below');
    await host.evaluate(el=>{window.delay=true;el.openView('zones',{anchor:'binary_sensor.test_zone',room:'room-one'});});
    await chart('sensor.fixture_power').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);
    await page.evaluate(()=>{window.roomRevoked=true;window.delay=false;window.release();window.release=null;});

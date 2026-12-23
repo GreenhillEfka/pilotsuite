@@ -42,6 +42,10 @@ LABEL \
 
 WORKDIR /opt/pilotsuite
 
+# The private presentation identity provisioner invokes the stock musl-compatible
+# CLI. Install the signed Alpine 3.24/main package in the final HA App image.
+RUN apk add --no-cache openssl=3.5.10-r0 && openssl version
+
 COPY requirements-amd64.lock ./requirements-amd64.lock
 RUN test "${BUILD_ARCH}" = amd64 && pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes --requirement requirements-amd64.lock
 RUN python -c "from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin')"
