@@ -89,6 +89,14 @@ async def serve(directory, phase):
     app = create_app(settings)
     service = app[SERVICE_KEY]
     snapshot = deepcopy(SNAPSHOT)
+    version_fixture=os.environ.get('PILOTSUITE_TEST_VERSION_ATTESTATION')
+    if version_fixture:
+        snapshot['entities'].append({'entity_id':'update.fixture_renamed','platform':'hassio',
+            'unique_id':'0d79c5e8_pilotsuite_version_latest','labels':[]})
+        snapshot['states'].append({'entity_id':'update.fixture_renamed',
+            'state':'unavailable' if version_fixture=='unknown' else 'on',
+            'attributes':{'installed_version':'0.1.0-alpha.135','latest_version':'0.1.0-alpha.999','in_progress':False}})
+
     if phase == 'control-read-only':
         snapshot['entities'].append({'entity_id':'switch.lab_socket', 'name':'Laborsteckdose',
                                      'platform':'demo', 'unique_id':'socket-fixture', 'labels':['office_zone']})
@@ -155,6 +163,7 @@ async def serve(directory, phase):
         service.client.script_config = AsyncMock(return_value={'sequence':[{'action':'light.turn_off','target':{'entity_id':'light.tagged'}}]})
     app_runner, proxy = web.AppRunner(app), None
     await app_runner.setup()
+    if version_fixture:await service.refresh(reason='disposable-version-fixture',stream_resync=True)
     try:
         assert await service.zones.list() == []
         seeded_id = None

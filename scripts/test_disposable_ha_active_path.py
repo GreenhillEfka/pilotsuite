@@ -67,6 +67,14 @@ async def main():
       comp:{'native_zones':True}, domain:{},'timer':{'chain_fixture':{'duration':'00:22:00'}},
       'automation':[{'id':'chain_fixture','alias':'Chain Fixture','triggers':[{'trigger':'state','entity_id':motion,'to':'on'}],
       'actions':[{'action':'timer.start','target':{'entity_id':timer}},{'action':f'{domain}.turn_on','target':{'entity_id':light}}]}]}
+    overview='--overview-current-paths' in sys.argv
+    if overview:
+      assert domain=='light'
+      config['timer']['overview_fixture']={'duration':'00:12:00'}
+      config['automation'].append({'id':'overview_fixture','alias':'Overview Fixture',
+          'triggers':[{'trigger':'state','entity_id':'binary_sensor.overview_motion','to':'on'}],
+          'actions':[{'action':'timer.start','target':{'entity_id':'timer.overview_fixture'}},
+                     {'action':'light.turn_on','target':{'entity_id':'light.alternate_fixture'}}]})
     timeline_route='--timeline-route' in sys.argv
     timeline_proof=timeline_route or '--timeline-proof' in sys.argv
     if timeline_route:
@@ -112,7 +120,7 @@ async def main():
         config['automation'][0]['actions']=[{'if':[guard],'then':actions}]
     await async_from_config_dict(config,hass)
     if domain=='switch':await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
-    else:await hass.data[DATA_COMPONENT].async_add_entities([InertLight(),AltInertLight()] if choose or multi else [InertLight()])
+    else:await hass.data[DATA_COMPONENT].async_add_entities([InertLight(),AltInertLight()] if choose or multi or overview else [InertLight()])
     await hass.async_start()
     admin=await hass.auth.async_create_user('Scoped test admin',group_ids=[GROUP_ID_ADMIN])
     viewer=await hass.auth.async_create_user('Scoped test viewer',group_ids=[GROUP_ID_USER])
@@ -126,6 +134,19 @@ async def main():
     tag=labels.async_create('Fixture Local Zone').label_id
     area=area_registry.async_get(hass).async_create('Fixture area',labels={tag})
     reg=entity_registry.async_get(hass)
+    if '--update-original-modal' in sys.argv:
+      # An inert state/registry projection only. Never connect Supervisor and
+      # fail loudly if the browser were to invoke the install action.
+      from homeassistant.components.update import UpdateEntityFeature
+      update=reg.async_get_or_create('update','hassio','0d79c5e8_pilotsuite_version_latest',suggested_object_id='pilotsuite_fixture_renamed')
+      assert update.entity_id=='update.pilotsuite_fixture_renamed'
+      async def forbidden_install(_call):
+        raise AssertionError('Original update dialog must not invoke install')
+      if not hass.services.has_service('update','install'):
+        hass.services.async_register('update','install',forbidden_install)
+      hass.states.async_set(update.entity_id,'on',{'friendly_name':'PilotSuite inert update','title':'PilotSuite inert update',
+        'installed_version':'0.1.0-alpha.136','latest_version':'0.1.0-alpha.999','in_progress':False,
+        'supported_features':int(UpdateEntityFeature.INSTALL)})
     for name in ('anchor','chain_fixture'):
       entry=reg.async_get_or_create('binary_sensor','proof_test',name,suggested_object_id=name)
       reg.async_update_entity(entry.entity_id,area_id=area.id,labels={top,tag} if name=='anchor' else {tag})
@@ -142,6 +163,54 @@ async def main():
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
 
+    if overview:
+      from custom_components.pilotsuite_single_action import native
+      anchor='binary_sensor.anchor'
+      alt_anchor='binary_sensor.overview_anchor'
+      alt_tag=labels.async_create('Overview Fixture Zone').label_id
+      alt_area=area_registry.async_get(hass).async_create('Overview area',labels={alt_tag})
+      for name in ('overview_anchor','overview_motion'):
+        entry=reg.async_get_or_create('binary_sensor','proof_test',name,suggested_object_id=name)
+        reg.async_update_entity(entry.entity_id,area_id=alt_area.id,labels={top,alt_tag} if name=='overview_anchor' else {alt_tag})
+      for entity in ('automation.overview_fixture','timer.overview_fixture','light.alternate_fixture'):
+        reg.async_update_entity(entity,area_id=alt_area.id,labels={alt_tag})
+      hass.states.async_set(alt_anchor,'off',{'device_class':'occupancy'})
+      await hass.async_block_till_done()
+      async def overview_query(token,anchors=(anchor,alt_anchor)):
+        async with ClientSession() as session, session.ws_connect(url+'/api/websocket') as ws:
+          assert (await ws.receive_json())['type']=='auth_required'
+          await ws.send_json({'type':'auth','access_token':token})
+          assert (await ws.receive_json())['type']=='auth_ok'
+          await ws.send_json({'id':1,'type':comp+'/brain_overview_active_paths','anchors':list(anchors)})
+          return await ws.receive_json()
+      try:
+        assert native.OVERVIEW_ACTIVE_PATHS_READY is False
+        assert not (await overview_query(tokens[0]))['success']
+        native.OVERVIEW_ACTIVE_PATHS_READY=True # disposable proof only
+        for sensor in (motion,'binary_sensor.overview_motion'):
+          hass.states.async_set(sensor,'off')
+          await hass.async_block_till_done()
+          hass.states.async_set(sensor,'on',context=Context())
+          await hass.async_block_till_done()
+        positive=await overview_query(tokens[0])
+        assert positive['success'],positive
+        rows={row['anchor']:row for row in positive['result']['zones']}
+        assert set(rows)=={anchor,alt_anchor} and all(len(row['paths'])==1 for row in rows.values()),positive
+        assert rows[anchor]['paths'][0]['output']==light,positive
+        assert rows[alt_anchor]['paths'][0]['output']=='light.alternate_fixture',positive
+        assert not (await overview_query(tokens[1]))['success']
+        assert not (await overview_query(tokens[0],(anchor,)))['success']
+        reg.async_update_entity('light.alternate_fixture',labels=set())
+        revoked=await overview_query(tokens[0])
+        assert revoked['success'],revoked
+        rows={row['anchor']:row for row in revoked['result']['zones']}
+        assert len(rows[anchor]['paths'])==1 and rows[alt_anchor]['paths']==[],revoked
+        print('PASS two distinct real inert Core current paths, gate, scope, roster, label revocation',flush=True)
+      finally:
+        native.OVERVIEW_ACTIVE_PATHS_READY=False
+        await hass.async_stop()
+      return
+
     if '--styx-example' in sys.argv:
       from custom_components.pilotsuite_single_action.dialog import scoped_presence_example, answer
       zone='binary_sensor.anchor'
@@ -149,9 +218,45 @@ async def main():
       assert sample=={'area':area.name,'draft':f'„{area.name}“: Ist das Präsenzsignal aktiv?'},sample
       assert answer(hass,admin,sample['draft'],None)['code']=='presence'
       assert scoped_presence_example(hass,reg,admin,motion) is None
+      values=(('fixture_temperature','temperature','°C','21.5','Temperatur','21,5 °C'),
+              ('fixture_humidity','humidity','%','45','Luftfeuchte','45 %'),
+              ('fixture_lux','illuminance','lx','30','Lux','30 lx'))
+      for key,kind,unit,value,_,_ in values:
+        entry=reg.async_get_or_create('sensor','proof_test',key,suggested_object_id=key)
+        reg.async_update_entity(entry.entity_id,area_id=area.id,labels={tag})
+        hass.states.async_set(entry.entity_id,value,{'device_class':kind,'unit_of_measurement':unit})
+      await hass.async_block_till_done()
+      async def dialog_query(question):
+        async with ClientSession() as session,session.ws_connect(url+'/api/websocket') as ws:
+          assert (await ws.receive_json())['type']=='auth_required'
+          await ws.send_json({'type':'auth','access_token':tokens[0]})
+          assert (await ws.receive_json())['type']=='auth_ok'
+          await ws.send_json({'id':1,'type':comp+'/dialog','question':question})
+          response=await ws.receive_json()
+          assert response['success'],response
+          return response['result']
+      for _,_,_,_,word,shown in values:
+        result=await dialog_query(word+' '+area.name)
+        assert result['code']=='measurement' and shown in result['answer'] and not result['choices'],result
+      assert (await dialog_query('Helligkeit '+area.name))['code']=='type'
+      duplicate=reg.async_get_or_create('sensor','proof_test','fixture_temperature_2',suggested_object_id='fixture_temperature_2')
+      reg.async_update_entity(duplicate.entity_id,area_id=area.id,labels={tag})
+      hass.states.async_set(duplicate.entity_id,'22',{'device_class':'temperature','unit_of_measurement':'°C'})
+      assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
+      reg.async_update_entity(duplicate.entity_id,labels=set())
+      other_tag=labels.async_create('Fixture shared zone').label_id
+      other_area=area_registry.async_get(hass).async_create('Fixture other area',labels={other_tag})
+      other_anchor=reg.async_get_or_create('binary_sensor','proof_test','other_fixture_anchor',suggested_object_id='other_fixture_anchor')
+      reg.async_update_entity(other_anchor.entity_id,area_id=other_area.id,labels={top,other_tag})
+      hass.states.async_set(other_anchor.entity_id,'off',{'device_class':'occupancy'})
+      reg.async_update_entity('sensor.fixture_temperature',labels={tag,other_tag})
+      assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
+      reg.async_update_entity('sensor.fixture_temperature',labels={tag})
+      hass.states.async_set('sensor.fixture_temperature','unavailable',{'device_class':'temperature','unit_of_measurement':'°C'})
+      assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
       reg.async_update_entity(zone,labels={top})
       assert scoped_presence_example(hass,reg,admin,zone) is None
-      print('PASS native Styx draft follows the current authenticated HA mapping',flush=True)
+      print('PASS native Styx draft and explicit three current measurements via authenticated HA, ambiguous/shared/unavailable neutral',flush=True)
       await hass.async_stop()
       return
 
@@ -236,6 +341,8 @@ async def main():
             result=(await query(tokens[0]))['result']
             print('PILOTSUITE_ACK:'+json.dumps({'op':op,'proven':bool(result['active_paths'])}),flush=True)
         return
+      initial=await query(tokens[0])
+      assert initial.get('success') and initial['result']['active_paths']==[], initial
       if guarded:
         hass.states.async_set(guard_entity,'unknown')
         hass.states.async_set(motion,'off',{'device_class':'motion'})
@@ -361,6 +468,16 @@ async def main():
             async with session.get(url+'/pilotsuite-single-action/zone-timeline-run-proof-v1.js') as js:
               assert js.status==200 and 'export function createZoneTimelineRunProof' in await js.text()
             assert proofs(await request(ws,2,'zone_activity',anchor=binding.anchor))==[]
+            assert workspace['result']['habitus_observation_hours']==[2,6],workspace
+            extended=await request(ws,20,'zone_activity',anchor=binding.anchor,observation_hours=6)
+            assert extended['success'],extended
+            aggregate=extended['result']
+            assert set(aggregate)=={'zone','revision','observation_hours','habitus_observed'},aggregate
+            assert aggregate['zone']==binding.anchor and aggregate['observation_hours']==6
+            summary=aggregate['habitus_observed']
+            assert summary and summary['coverage_confirmed'] is False and summary['origin']=='unknown',summary
+            assert not (await request(ws,21,'zone_activity',anchor=binding.anchor,observation_hours=6,run_proofs=True))['success']
+            assert not (await request(ws,22,'zone_activity',anchor=binding.anchor,observation_hours=24))['success']
             result=await request(ws,3,'zone_activity',anchor=binding.anchor,run_proofs=True)
             receipts_on_panel=proofs(result)
             assert len(receipts_on_panel)==1, result

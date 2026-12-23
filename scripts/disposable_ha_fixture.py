@@ -127,12 +127,21 @@ async def main():
             if wiki_test:config[component]['native_http_origin']=f'http://127.0.0.1:{port}'
             config['script']={'protocol_zone_end_sentinel':{'alias':'Disposable Zone End',
                 'sequence':[{'event':'pilot_protocol_zone_end'}]}}
+            config['input_boolean']['protocol_manual_mode']={'name':'Native manual mode fixture','initial':False}
             config['input_number']['protocol_native_lux']={'name':'Native Lux fixture','min':0,'max':200,
                 'step':1,'initial':40,'unit_of_measurement':'lx'}
             config['automation'].append({'id':'protocol_native_lux','alias':'Disposable Native Lux',
                 'triggers':[{'trigger':'numeric_state','entity_id':'sensor.protocol_native_lux',
                              'below':'input_number.protocol_native_lux'}],
                 'actions':[{'event':'pilot_protocol_light_candidate','event_data':{'path':'native-crossing'}}]})
+            # Separate literal top-level Lux condition, never executed by this fixture.
+            config['input_number']['protocol_condition_lux']={'name':'Native Lux condition fixture','min':0,'max':200,
+                'step':1,'initial':25,'unit_of_measurement':'lx'}
+            config['automation'].append({'id':'protocol_condition_lux','alias':'Disposable Native Lux Condition',
+                'triggers':[{'trigger':'event','event_type':'pilot_protocol_never_trigger_lux_condition'}],
+                'conditions':[{'condition':'numeric_state','entity_id':'sensor.protocol_native_lux',
+                               'below':'input_number.protocol_condition_lux'}],
+                'actions':[{'event':'pilot_protocol_never_execute_lux_condition'}]})
             config['automation'].append({'id':'protocol_native_percentage','alias':'Disposable Percent Change',
                 'triggers':[{'trigger':'state','entity_id':'input_number.protocol_native_percentage','id':'target_changed'}],
                 'actions':[{'event':'pilot_protocol_percent_changed'}]})
@@ -301,7 +310,8 @@ async def main():
                     registry.async_update_entity(light.entity_id,area_id=native_area.id,labels={tag})
                     hass.states.async_set(anchor.entity_id,'on',{'device_class':'occupancy'})
                     hass.states.async_set(light.entity_id,'off',{'supported_features':0})
-                    native.append({'anchor':anchor.entity_id,'light':light.entity_id})
+                    native.append({'anchor':anchor.entity_id,'light':light.entity_id,
+                                   'visual_id':'registry:'+anchor.id})
                     if number==0:
                         grant_tag=labels.async_create('PilotSuite Control').label_id
                         assert grant_tag=='pilotsuite_control'
@@ -312,12 +322,30 @@ async def main():
                         registry.async_update_entity(rule,area_id=native_area.id,labels={tag})
                         registry.async_update_entity(helper,area_id=native_area.id,labels={tag,grant_tag})
                         native_lux={'anchor':anchor.entity_id,'helper':helper,'rule':rule,'user':user.id}
+                        condition_helper=registry.async_get_entity_id('input_number','input_number','protocol_condition_lux')
+                        condition_rule=registry.async_get_entity_id('automation','automation','protocol_condition_lux')
+                        assert condition_helper and condition_rule
+                        registry.async_update_entity(condition_rule,area_id=native_area.id,labels={tag})
+                        registry.async_update_entity(condition_helper,area_id=native_area.id,labels={tag,grant_tag})
+                        native_lux.update(condition_helper=condition_helper,condition_rule=condition_rule,sensor=lux.entity_id)
+                        manual_tag=labels.async_create('PilotSuite Manual Lighting').label_id
+                        assert manual_tag=='pilotsuite_manual_lighting'
+                        manual_helper=registry.async_get_entity_id('input_boolean','input_boolean','protocol_manual_mode')
+                        assert manual_helper
+                        registry.async_update_entity(manual_helper,area_id=native_area.id,labels={tag,grant_tag,manual_tag})
+                        registry.async_update_entity(light.entity_id,labels={tag,manual_tag})
+                        native_lux.update(manual_helper=manual_helper,manual_light=light.entity_id)
                         end_tag=labels.async_create('PilotSuite Zone End').label_id
                         assert end_tag=='pilotsuite_zone_end'
                         end_script=registry.async_get_entity_id('script','script','protocol_zone_end_sentinel')
                         assert end_script=='script.protocol_zone_end_sentinel'
                         registry.async_update_entity(end_script,area_id=native_area.id,labels={tag,grant_tag,end_tag})
                         native_end={'anchor':anchor.entity_id,'script':end_script,'user':user.id}
+                if wiki_test:
+                    update=registry.async_get_or_create('update','hassio','0d79c5e8_pilotsuite_version_latest',
+                                                        suggested_object_id='fixture_renamed_update')
+                    hass.states.async_set(update.entity_id,'on',{'installed_version':'0.1.0-alpha.135',
+                        'latest_version':'0.1.0-alpha.999','in_progress':False})
             await hass.async_block_till_done()
             native_light_calls=[]
             zone_button_calls=[]

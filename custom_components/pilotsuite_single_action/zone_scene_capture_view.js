@@ -51,3 +51,229 @@ export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionCha
   name.addEventListener('input',update);
   host.replaceChildren(info,...(managed?[nameLabel]:[]),form,result,draft);
 }
+
+const DRAFT_LIGHT=/^light\.[a-z0-9_]{1,128}$/;
+const brightness=value=>Number.isInteger(value)&&value>=1&&value<=255;
+const dimModes=new Set(['brightness','color_temp','hs','xy','rgb','rgbw','rgbww','white']);
+export function sceneDraftState(value){
+  if(!value||!['on','off'].includes(value.state))return null;
+  if(Object.hasOwn(value,'brightness')&&(value.state!=='on'||!brightness(value.brightness)))return null;
+  return {state:value.state,...(value.state==='on'&&brightness(value.brightness)?{brightness:value.brightness}:{})};
+}
+// A local light-only draft, constructed from exact existing server projections.
+// No new IDs, no inferred eligibility and no implicit copy of colour/effects.
+export function sceneDraftRows(rows,live={},copy=false){
+  if(!Array.isArray(rows)||!rows.length||rows.length>128)return null;
+  const seen=new Set(),result=[];
+  for(const row of rows){
+    if(!DRAFT_LIGHT.test(row?.entity??'')||seen.has(row.entity)||
+      typeof row.name!=='string'||!row.name.trim())return null;
+    seen.add(row.entity);
+    const current=sceneDraftState(copy?row.current:row.state),target=sceneDraftState(copy?row.target:row.state);
+    if(!current||!target||copy&&!['changed','unchanged','unknown'].includes(row.status))return null;
+    const sample=Object.hasOwn(live,row.entity)?live[row.entity]:null,a=sample?.attributes;
+    const same=sample?.entity_id===row.entity&&sample.state===current.state&&!a?.restored&&!a?.assumed_state&&!a?.entity_id&&
+      (current.brightness===undefined||current.brightness===a?.brightness);
+    const canDim=brightness(current.brightness)||same&&Array.isArray(a?.supported_color_modes)&&
+      a.supported_color_modes.some(mode=>dimModes.has(mode));
+    result.push({entity:row.entity,name:row.name.slice(0,160),current,target,canDim:!!canDim});
+  }
+  return result;
+}
+export function compareSceneDraft(current,target){
+  const before=sceneDraftState(current),after=sceneDraftState(target);
+  if(!before||!after)return 'unknown';
+  if(before.state!==after.state)return 'changed';
+  if(after.state==='off'||after.brightness===undefined)return 'unchanged';
+  return before.brightness===undefined?'unknown':before.brightness===after.brightness?'unchanged':'changed';
+}
+
+// Separate from current-snapshot saving: edited receipts are advertised only
+// by an enrolled backend and never accept an existing scene UID or activation.
+export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,readCurrent,isCurrent,save=null,live=null}={}){
+  if(typeof readCurrent!=='function'||typeof isCurrent!=='function')return null;
+  const rows=sceneDraftRows(initialRows,liveStates,copy);
+  if(!rows)return null;
+  const doc=host.ownerDocument,make=(tag,text='')=>{const el=doc.createElement(tag);el.textContent=text;return el;};
+  const details=make('details'),summary=make('summary',copy?'Als Entwurf bearbeiten · Original unverändert':'Szenenentwurf bearbeiten · Nur Vorschau');
+  details.dataset.psSceneDraft='';
+  const form=make('fieldset');form.append(make('legend','Lichtzustände im Entwurf'));
+  const canSave=!!save&&typeof save.prepare==='function'&&typeof save.submit==='function'&&typeof save.read==='function'&&typeof save.mountStatus==='function';
+  const canLive=!!live&&typeof live.prepare==='function'&&typeof live.submit==='function'&&typeof live.undo==='function';
+  const note=make('p',(canSave?'Entwurf nur für Ein/Aus und Helligkeit. Speichern erstellt eine neue Szene, keine Originalszene wird geändert. Eingeschaltete Dimmer benötigen eine explizite Helligkeit und bestätigten Helligkeitsmodus; Farblicht-Modi ohne eindeutigen Zielmodus werden abgelehnt.':'Entwurf nur für Ein/Aus und Helligkeit. Farben und Effekte sind nicht Bestandteil dieses Entwurfs. Speichern des bearbeiteten Entwurfs ist noch nicht verfügbar. Die separate Momentaufnahme-Speicherung bezieht sich nicht auf diesen Entwurf.')+(canLive?' Live-Test ist separat und nur für eine eindeutig umkehrbare Ein/Aus-Leuchte verfügbar.':' Live-Test ist noch nicht verfügbar.')+' Beim Bearbeiten und Speichern wird nichts geschaltet.');
+  const compare=make('button','Entwurf mit aktuellem Licht vergleichen');compare.type='button';
+  const reset=make('button','Entwurf zurücksetzen');reset.type='button';
+  const status=make('p');status.setAttribute('role','status');
+  const results=make('ul');results.setAttribute('aria-label','Soll-Ist-Vergleich des Szenenentwurfs');
+  details.append(summary,note,form,reset,compare,status,results);host.append(details);
+  let generation=0,pending=false,closed=false,submitted=false,liveExecuting=false;
+  const current=()=>!closed&&details.isConnected&&details.open&&isCurrent()===true;
+  const controls=[];
+  let saveName,saveReview,saveSlot,saveStatus,liveReview,liveStatus,liveConfirm,undoButton,liveTicket,undoTicket,liveExpiry,liveTimer;
+  const liveDesired=()=>controls.filter(e=>e.include.checked).map(e=>({entity:e.row.entity,...sceneDraftState(desired(e))}));
+  const validLive=rows=>rows.length===1&&rows[0].state==='on'&&Object.keys(rows[0]).length===2;
+  const clearLive=()=>{liveTicket=null;if(liveConfirm)liveConfirm.hidden=true;};
+  const stopUndo=()=>{undoTicket=null;clearTimeout(liveTimer);if(undoButton)undoButton.hidden=true;};
+  if(canLive){
+    const area=make('fieldset');area.append(make('legend','Live-Test · getrennt vom Speichern'));
+    liveReview=make('button','Live-Test prüfen');liveReview.type='button';
+    liveConfirm=make('button','Live-Test bestätigen · Licht einschalten');liveConfirm.type='button';liveConfirm.hidden=true;
+    undoButton=make('button','Rückgängig bestätigen · Licht ausschalten');undoButton.type='button';undoButton.hidden=true;
+    liveStatus=make('p');liveStatus.setAttribute('role','status');
+    area.append(liveReview,liveConfirm,undoButton,liveStatus);details.append(area);
+  }
+  if(canSave){
+    saveName=make('input');saveName.type='text';saveName.maxLength=120;saveName.value='Meine Lichtszene';
+    const label=make('label','Name der neuen Szene ');label.append(saveName);
+    saveReview=make('button','Entwurf als neue Szene prüfen');saveReview.type='button';
+    saveSlot=make('div');saveSlot.hidden=true;
+    details.append(label,saveReview,saveSlot);
+    saveStatus=save.mountStatus(saveSlot,{
+      submit:async fields=>{
+        if(!current()||submitted)throw Error('scope');
+        submitted=true;update();return save.submit(fields);
+      },read:fields=>{if(!current())throw Error('scope');return save.read(fields);},
+    });
+    saveName.addEventListener('input',()=>{clear();update();});
+  }
+  const describe=value=>{
+    if(!value)return 'Nicht vergleichbar';
+    if(value.state==='off')return 'Aus';
+    return 'Ein'+(brightness(value.brightness)?' · '+Math.round(value.brightness*100/255)+' %':' · Helligkeit nicht vorgegeben');
+  };
+  const clear=()=>{generation++;clearLive();results.replaceChildren();status.textContent='';if(!submitted){saveStatus?.close();if(saveSlot)saveSlot.hidden=true;}};
+  const update=()=>{
+    for(const entry of controls){
+      const on=entry.state.value==='on',selected=entry.include.checked;
+      entry.include.disabled=submitted||liveExecuting;entry.state.disabled=submitted||liveExecuting||!selected;
+      entry.levelSet.disabled=submitted||liveExecuting||!selected||!on||!entry.row.canDim;
+      entry.level.disabled=entry.levelSet.disabled||!entry.levelSet.checked;
+      entry.levelText.textContent=Math.round(Number(entry.level.value)*100/255)+' %';
+      entry.level.setAttribute('aria-valuetext',entry.levelText.textContent);
+    }
+    compare.disabled=submitted||pending||!controls.some(entry=>entry.include.checked);
+    if(liveReview){liveReview.disabled=submitted||pending||!!undoTicket||!validLive(liveDesired());liveConfirm.disabled=submitted||pending||!liveTicket;undoButton.disabled=pending||!undoTicket;}
+    reset.disabled=submitted||liveExecuting;if(saveReview){saveName.disabled=submitted;saveReview.disabled=submitted||compare.disabled||!saveName.value.trim();}
+  };
+  for(const row of rows){
+    const box=make('section');box.dataset.sceneDraftEntity=row.entity;box.style.minWidth='0';
+    const include=make('input');include.type='checkbox';include.checked=true;
+    const choose=make('label');choose.append(include,' '+row.name);include.setAttribute('aria-label','Im Entwurf: '+row.name);
+    const state=make('select');for(const [id,title] of [['off','Aus'],['on','Ein']]){
+      const option=make('option',title);option.value=id;state.append(option);
+    }state.value=row.target.state;state.setAttribute('aria-label','Sollzustand: '+row.name);
+    const stateLabel=make('label','Sollzustand ');stateLabel.append(state);
+    const levelSet=make('input');levelSet.type='checkbox';levelSet.checked=brightness(row.target.brightness);
+    levelSet.setAttribute('aria-label','Helligkeit vorgeben: '+row.name);
+    const levelLabel=make('label');levelLabel.append(levelSet,' Helligkeit vorgeben');
+    const level=make('input');level.type='range';level.min='1';level.max='255';level.step='1';
+    level.value=String(row.target.brightness??128);level.setAttribute('aria-label','Sollhelligkeit: '+row.name);
+    level.style.maxWidth='100%';
+    const levelText=make('span'),valueLabel=make('label','Sollhelligkeit ');valueLabel.append(level,levelText);
+    const start=make('p','Ausgangswert: '+describe(row.current));
+    box.append(choose,start,stateLabel);
+    if(row.canDim)box.append(levelLabel,valueLabel);
+    else if(brightness(row.target.brightness))box.append(make('p','Gespeicherte Helligkeit: '+Math.round(row.target.brightness*100/255)+' %. Bearbeitung derzeit nicht bestätigt.'));
+    else box.append(make('p','Dimmbarkeit derzeit nicht bestätigt.'));
+    form.append(box);controls.push({row,include,state,levelSet,level,levelText});
+  }
+  const desired=entry=>({state:entry.state.value,...(entry.state.value==='on'&&entry.levelSet.checked?
+    {brightness:entry.row.canDim?Number(entry.level.value):entry.row.target.brightness}:{})});
+  form.addEventListener('change',()=>{clear();update();});
+  form.addEventListener('input',()=>{clear();update();});
+  reset.onclick=()=>{
+    if(!current()||submitted||liveExecuting)return;
+    clear();for(const e of controls){
+      e.include.checked=true;e.state.value=e.row.target.state;e.levelSet.checked=brightness(e.row.target.brightness);
+      e.level.value=String(e.row.target.brightness??128);
+    }update();
+  };
+  details.addEventListener('toggle',()=>{if(!details.open){clear();stopUndo();if(liveStatus)liveStatus.textContent='';}});
+  compare.onclick=async()=>{
+    if(!current()||pending||compare.disabled)return;
+    const targets=controls.filter(e=>e.include.checked).map(e=>({entity:e.row.entity,name:e.row.name,target:sceneDraftState(desired(e))}));
+    if(targets.some(row=>!row.target))return;
+    const request=++generation;pending=true;update();results.replaceChildren();status.textContent='Aktuelle Lichtzustände werden erneut geprüft …';
+    try{
+      const answer=await readCurrent();
+      if(!current()||request!==generation)return;
+      if(!Array.isArray(answer)||answer.length>128)throw Error('scope');
+      const map=new Map();
+      for(const row of answer){
+        if(!DRAFT_LIGHT.test(row?.entity??'')||map.has(row.entity))throw Error('scope');
+        map.set(row.entity,sceneDraftState(copy?row.current:row.state));
+      }
+      for(const row of targets){
+        const before=map.get(row.entity),verdict=compareSceneDraft(before,row.target);
+        const item=make('li',row.name+': '+describe(before)+' → '+describe(row.target)+' · '+
+          ({changed:'Ändert sich',unchanged:'Unverändert',unknown:'Nicht vergleichbar'})[verdict]);
+        results.append(item);
+      }
+      status.textContent='Nur Vorschau des Entwurfs. Nichts geschaltet oder gespeichert.';
+    }catch{if(current()&&request===generation)status.textContent='Aktueller Vergleich nicht bestätigt. Nichts geschaltet.';}
+    finally{pending=false;if(!closed)update();}
+  };
+  if(liveReview)liveReview.onclick=async()=>{
+    const selection=liveDesired();if(!current()||pending||submitted||undoTicket||!validLive(selection))return;
+    const request=++generation;clearLive();pending=true;update();liveStatus.textContent='Vorheriger Zustand und beide Freigaben werden geprüft …';
+    try{
+      if(copy)await readCurrent();if(!current()||request!==generation)return;
+      const answer=await live.prepare({desired:selection});
+      if(!current()||request!==generation)return;
+      if(answer?.status!=='ready'||answer.anchor!==live.anchor||answer.entity!==selection[0].entity||answer.from!=='off'||answer.to!=='on'||
+        !/^[A-Za-z0-9_-]{32}$/.test(answer.receipt??'')||!/^[a-f0-9]{64}$/.test(answer.fingerprint??'')||answer.seconds!==10)throw Error('scope');
+      liveTicket={selection,receipt:answer.receipt,fingerprint:answer.fingerprint,deadline:performance.now()+answer.seconds*1000};
+      liveConfirm.hidden=false;liveStatus.textContent='Geprüft: Aus → Ein. Beide Richtungen separat freigegeben. Bestätige den Test innerhalb von 10 Sekunden. Noch nichts geschaltet.';
+    }catch{if(current()&&request===generation)liveStatus.textContent='Live-Test nicht verfügbar. Eine eindeutig umkehrbare, ausgeschaltete Ein/Aus-Leuchte und beide Freigaben sind erforderlich.';}
+    finally{pending=false;if(!closed)update();}
+  };
+  if(liveConfirm)liveConfirm.onclick=async()=>{
+    const ticket=liveTicket;if(!current()||pending||submitted||!ticket)return;
+    clearLive();if(performance.now()>=ticket.deadline||JSON.stringify(liveDesired())!==JSON.stringify(ticket.selection)){
+      liveStatus.textContent='Prüfung abgelaufen oder Entwurf geändert. Bitte neu prüfen.';update();return;}
+    const request=++generation;pending=true;liveExecuting=true;update();liveStatus.textContent='Live-Test wird bestätigt; keine automatische Wiederholung …';
+    try{
+      const answer=await live.submit({desired:ticket.selection,receipt:ticket.receipt,fingerprint:ticket.fingerprint,confirmed:true});
+      if(!current()||request!==generation)return;
+      if(answer?.status==='observed'&&answer.entity===ticket.selection[0].entity&&/^[A-Za-z0-9_-]{32}$/.test(answer.undo??'')&&answer.seconds===60){
+        undoTicket=answer.undo;liveExpiry=performance.now()+60000;undoButton.hidden=false;
+        liveStatus.textContent='Lichtzustand bestätigt: Ein. Rückgängig ist für 60 Sekunden verfügbar; nichts gespeichert.';
+        liveTimer=setTimeout(()=>{if(!current())return;stopUndo();liveStatus.textContent='Zeitfenster für Rückgängig abgelaufen. Geräte bleiben unverändert.';update();},60000);
+      }else liveStatus.textContent=({unavailable:'Live-Test abgelehnt. Neu prüfen.',observed_no_undo:'Ein bestätigt, aber Rückgängig ist nicht mehr sicher verfügbar.',submitted_unconfirmed:'Ausführung nicht bestätigt. Nichts automatisch wiederholt.'})[answer?.status]??'Ausführung nicht bestätigt. Nichts automatisch wiederholt.';
+    }catch{if(current()&&request===generation)liveStatus.textContent='Ausführung nicht bestätigt. Nichts automatisch wiederholt.';}
+    finally{pending=false;liveExecuting=false;if(!closed)update();}
+  };
+  if(undoButton)undoButton.onclick=async()=>{
+    const ticket=undoTicket;if(!current()||pending||!ticket)return;
+    stopUndo();if(performance.now()>=liveExpiry){liveStatus.textContent='Zeitfenster abgelaufen. Nichts geschaltet.';update();return;}
+    pending=true;liveExecuting=true;update();liveStatus.textContent='Rückgängig wird bestätigt …';
+    try{const answer=await live.undo({receipt:ticket,confirmed:true});if(current())liveStatus.textContent=answer?.status==='restored'?'Vorheriger Zustand bestätigt: Aus. Keine Szene geändert.':answer?.status==='unavailable'?'Rückgängig abgelehnt: Zustand oder Freigabe nicht mehr gültig.':'Rückgängig nicht bestätigt; nichts wiederholt.';}
+    catch{if(current())liveStatus.textContent='Rückgängig nicht bestätigt; nichts wiederholt.';}
+    finally{pending=false;liveExecuting=false;if(!closed)update();}
+  };
+  if(saveReview)saveReview.onclick=async()=>{
+    if(!current()||pending||submitted||saveReview.disabled)return;
+    const rows=controls.filter(e=>e.include.checked).map(e=>({entity:e.row.entity,...sceneDraftState(desired(e))}));
+    if(!rows.length||rows.some(row=>!['on','off'].includes(row.state)))return;
+    const ask={name:saveName.value.trim(),desired:rows},request=++generation;
+    pending=true;update();saveStatus.close();saveSlot.hidden=true;results.replaceChildren();status.textContent='Neue Szene und aktuelle Zuordnung werden geprüft …';
+    try{
+      if(copy)await readCurrent();
+      if(!current()||request!==generation)return;
+      const answer=await save.prepare(ask);
+      if(!current()||request!==generation)return;
+      const expected=row=>row.state==='off'?{state:'off'}:row.brightness===undefined?{state:'on',color_mode:'onoff'}:{state:'on',color_mode:'brightness',brightness:row.brightness};
+      const exact=(left,right)=>left&&right&&Object.keys(left).length===Object.keys(right).length&&Object.keys(left).every(key=>Object.hasOwn(right,key)&&left[key]===right[key]);
+      if(answer?.status!=='ready'||answer.anchor!==save.anchor||answer.name!==ask.name||!(/^[a-f0-9]{64}$/.test(answer.digest??''))||
+        !(/^[A-Za-z0-9_-]{32}$/.test(answer.receipt??''))||!Array.isArray(answer.rows)||answer.rows.length!==rows.length||
+        answer.rows.some((row,i)=>row.entity!==rows[i].entity||!exact(row.desired,rows[i])||!exact(row.state,expected(rows[i]))||!sceneDraftState(row.current)))throw Error('draft');
+      for(const row of answer.rows){const title=controls.find(e=>e.row.entity===row.entity)?.row.name||row.entity;
+        results.append(make('li',title+': '+describe(sceneDraftState(row.current))+' → '+describe(sceneDraftState(row.state))));}
+      status.textContent='Geprüfte neue Szene: '+answer.name+'. Speichern schaltet nichts; das Original bleibt unverändert.';
+      saveSlot.hidden=false;saveStatus.open({anchor:save.anchor,receipt:answer.receipt});
+    }catch{if(current()&&request===generation)status.textContent='Speichern nicht bestätigt. Nur eindeutiges Aus, Ein (Ein/Aus-Gerät) oder Ein mit expliziter Helligkeit im bestätigten Helligkeitsmodus sind unterstützt.';}
+    finally{pending=false;if(!closed)update();}
+  };
+  update();
+  return {destroy(){closed=true;generation++;stopUndo();saveStatus?.destroy();details.remove();}};
+}

@@ -1,3 +1,7 @@
+// Display-only zone name; same contract as the two classic UI hosts.
+export function zoneNavigationName(name){
+  return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz$/iu,''):name;
+}
 /* Rebuilt stock inventory, using only existing Home Assistant UI read rights. */
  const ROOT='habitus_zone';
  const LIMIT={entities:8192,states:8192,labels:2048,areas:1024,zones:128,members:2048};
@@ -82,6 +86,8 @@ export function projectStockHabitusInventory(source){
   if(statesRows.length>LIMIT.states||Object.keys(operations).some(key=>source[key].length>LIMIT[key]))return fail('limit_exceeded');
   const labels=lookup(source.labels,'label_id'),areas=lookup(source.areas,'area_id');
   const entries=lookup(source.entities,'entity_id'),states=lookup(statesRows,'entity_id');
+  const visualRows=lookup(source.entities,'id'); // Existing permitted registry list only.
+  const visualId=row=>typeof row.id==='string'&&/^[0-9a-f]{32}$/.test(row.id)&&visualRows.get(row.id)===row?'registry:'+row.id:null;
   if(!labels.has(ROOT))return fail('label_missing');
   const candidates=[], claims=new Map();
   for(const row of source.entities){
@@ -96,7 +102,9 @@ export function projectStockHabitusInventory(source){
    const matches=[...direct(areas.get(row.area_id))].filter(tag=>tag!==ROOT&&tags.has(tag)&&labels.has(tag));
    if(matches.length!==1)continue;
    const tag=matches[0];
+   const visual=visualId(row);
    candidates.push({id,tag,name:short(row.name||attrs.friendly_name||row.original_name,128)||id,
+    ...(visual?{visual_id:visual}:{}),
     presence:['on','off'].includes(state.state)?state.state:'unknown',members:[]});
   }
   const zones=candidates.filter(z=>claims.get(z.tag)?.size===1);
@@ -145,7 +153,8 @@ export function projectStockHabitusInventory(source){
   const zone=unique.find(row=>row.id===(typeof requested==='string'?requested:requested?.anchor));
   const member=zone&&requested?.entity?zone.members.find(row=>row.id===requested.entity):null;
   return {status:'current',zones:unique.sort(sort),
-    selected:zone&&(!requested?.entity||member)?{anchor:zone.id,tag:zone.tag,member:member??null}:null};
+    selected:zone&&(!requested?.entity||member)?{anchor:zone.id,tag:zone.tag,member:member??null,
+      ...(zone.visual_id?{visual_id:zone.visual_id}:{})}:null};
  }
 export async function readStockHabitusInventory(facade,active=()=>true,selected=null){
   if(typeof facade?.callWS!=='function'||!active())return fail('unavailable');
@@ -264,7 +273,7 @@ export function mountStockHabitusInventory(host,{facade,active=()=>true}={}){
     unavailable:'Bestand nicht verfügbar oder nicht freigegeben.',label_missing:'Habitus-Rollenlabel nicht gefunden.',
     limit_exceeded:'Leselimit überschritten. Kein Teilbestand angezeigt.'})[result.status];
    for(const zone of result.zones){
-    const details=element('details'), title=element('summary',zone.name+' · '+
+    const details=element('details'), title=element('summary',zoneNavigationName(zone.name)+' · '+
       ({on:'Anwesend',off:'Nicht anwesend',unknown:'Unbekannt'})[zone.presence]);
     title.style.color=zone.presence==='on'?'var(--ps-accent,currentColor)':'var(--ps-text,currentColor)';
     const list=element('ul');details.append(title,list);

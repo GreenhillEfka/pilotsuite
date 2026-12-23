@@ -119,3 +119,46 @@ und der Browser-Test der Bestätigung sind getrennt bestanden. Bei einer
 unbestätigten Aktion stoppt die Folge und meldet das Teilergebnis, ohne
 bereits bestätigte Schritte erneut anzufassen. Die Abnahme auf dem
 installierten Zielsystem ist offen.
+
+### Original-Helfer im Synapsenpfad (Folgestand)
+
+Nur für die bereits nachgewiesene eindeutige Minutenbindung (`input_number`, 5–30 Min.) zeigt Gesamt- und Mini-Brain den Wert direkt am konfigurierten Helferknoten. Die Verbindung bleibt eine Konfigurationszuordnung, kein Ausführungsbeleg. Bei einem geänderten oder fehlenden Wert muss die Regel vor dem Öffnen erneut geprüft werden. Der ausdrückliche Klick liest die aktuelle Zonen- und Regelzuordnung mit derselben aktiven Sitzung erneut. Im nativen HA-Panel öffnet danach der Originaldialog; im App-Zugang führt der interne Weg zum vorhandenen, revisionsgesicherten Automationsregler. Kein neuer Schaltbefehl, keine zweite Konfiguration. Weitere Helfertypen erfordern eine eigene eindeutige Zuordnungs- und Bedienprüfung und werden nicht allein anhand ihres Namens freigeschaltet.
+
+### Beschattung in der Zone und im Brain (Folgestand)
+
+Direkt und eindeutig der Zone zugeordnete HA-Entitäten der Klassen Rollladen, Jalousie, Vorhang und Rollo erhalten einen gemeinsamen Zustandsbericht (offen/geschlossen/öffnet/schließt; Position nur als gültiger, tatsächlich gemeldeter Prozentwert). Die Zuordnung ist keine Aussage über den physischen Montageort. Garagen-, Tor-, Tür-, Fenster-, Markisen-, unbekannte Klassen, Gruppen, angenommene und wiederhergestellte Werte werden nicht freigeschaltet. Der App-Zugang zeigt ausschließlich Zustände. Im nativen HA-Panel kann die Originalentität nach ausdrücklich gewähltem Klick, erneuter exakter Zonen-/Entitäts-/Revisions- und Berechtigungsprüfung geöffnet werden; etwaige Bedienung dort unterliegt ausschließlich der bestehenden HA-Berechtigung. PilotSuite gibt keine Bewegungsbefehle ab, erweitert keine vorhandenen Freigaben und bietet kein unbeaufsichtigtes oder simuliertes Bewegen an. Ein eigener eng begrenzter Bewegungsdienst würde eine separate Freigabe und tatsächliche Core-Prüfung benötigen.
+
+
+### Kamera: lokale Wiedergabe und Zuordnungsänderungen
+
+Der native Kamera-Zugriffsbeleg führt die unmittelbar bestätigten
+Abhängigkeits-IDs der Kamera und ihres Zonenankers mit (Entity-/Registry-,
+Area-, erforderliche Device- und Label-IDs). Nur ein geöffnetes Kameradetail
+beobachtet die vorhandenen Registry-Ereignisse. Relevante, anhand dieser
+IDs oder der mitgelieferten Label-Änderungen erkennbare Änderungen
+verwerfen das lokale Standbild, den Player, dessen Quelle und laufende
+Anfragen. Unbeteiligte Registry-Meldungen und reine Namensänderungen
+der Entität lösen keinen zusätzlichen Abruf aus. Erneutes Öffnen erfordert
+eine frische Scope-Bestätigung und einen bewussten Livezoom.
+
+Der UI-Test weist lokale Freigabe und Disposal mit synthetischem HLS nach,
+nicht die Wiedergabe echter Bilder oder das Beenden eines Streams auf dem
+Home-Assistant-Server. Serverereignisse, die keine erkennbaren
+Abhängigkeits- oder Label-IDs enthalten, sind keine vollständige
+Widerrufsbescheinigung (beispielsweise ein fremder neuer Zonenanker ohne
+mitgeteilte neue Labels). Jeder neue Zugriff wird weiterhin vom Server
+erneut geprüft. Bei älteren nativen Antworten ohne Scope-Watch-Feld
+gelten die bisherigen Zugriffs-, Sitzungs- und Zustandsprüfungen; ein
+Registry-Watch wird dafür nicht vorgetäuscht. Enthält eine aktuelle
+Antwort keinen gültigen Watch-Beleg, wird das Kameradetail nicht geöffnet.
+### Original-Lux-Grenze an der Regelverbindung (Folgestand)
+
+Eine mit dem bereits vorhandenen nativen Lux-Quellenbeweis eindeutig bestätigte oberste `numeric_state`-Bedingung kann den originalen `input_number`-Grenzhelfer am konfigurierten Bedingungsknoten anzeigen. Der Klick prüft erneut dieselbe Zone, Regel, Sensor, Richtung (oberhalb/unterhalb), Bedingungsposition, Helferwert sowie geladene Konfigurations- und Bindungsrevision mit der aktuellen Sitzung. Native öffnet den HA-Originaldialog; die App öffnet den vorhandenen revisionsgeschützten Lux-Regler und kehrt intern zurück. Keine neue Freigabe und keine Änderung durch Anzeige/Zoom/Klick. Ein Lux-Trigger wird nicht aufgrund eines Namens oder desselben Sensors als Bedingung dargestellt. Unklare, entfernte oder abweichende Zuordnungen bleiben ohne Bedienlink.
+
+### Ausleuchtungsziel als echter Zustandsauslöser (Folgestand)
+
+Der bereits nachgewiesene native Prozent-Helfer mit eindeutiger Unterraum-Zuordnung und wörtlichem `state`-Auslöser wird am **vorhandenen Eingang dieser Regel** als „Ausleuchtungsziel · x %“ dargestellt. Es entsteht keine zweite Verbindung und keine Aussage über den tatsächlich eingestellten Dimmerwert oder die nachfolgende Aktion einer Leuchte. Die bestehende Freigabe und Prüfung aller geladenen Verbraucher bleibt maßgeblich; der Klick bestätigt erneut Zielwert, Original-Helfer, Auslöser, Regel und geladene Bindungs-/Konfigurationsrevision mit derselben Sitzung. Native öffnet den Originaldialog, App den vorhandenen Regler mit internem Rückweg. Unklare, entfernte oder abweichende Belege bleiben ohne Bedienlink. Alle Anzeigen und Navigationen sind ohne Schaltauftrag.
+
+### Manueller Modus: vorhandener Helfer in Zone und Brain (Folgestand)
+
+Die eindeutige bestehende manuelle Zonen-Markierung zeigt den beobachteten Helferzustand unabhängig vom Zustand der zugeordneten Leuchten. Ein Schaltursprung wird daraus ausdrücklich nicht abgeleitet. Derselbe Helfer ist in Zone, Mini- und Gesamt-Brain nach bewusster Auswahl intern erreichbar: Die aktuelle direkte `pilotsuite_control`-Mitgliedschaft und Bindungsrevision müssen bestätigt sein; danach wird mit der bestehenden `inspect`-Prüfung die tatsächliche, aktuell freigegebene Aktion nachgewiesen und die Zuordnung nochmals geprüft. Ohne passende Freigabe bleibt die Anzeige lesend. Native öffnet den HA-Originaldialog nur, wenn beide Richtungen bereits freigegeben sind, andernfalls wird höchstens die bestehende exakt freigegebene Aktion in der gleichen PilotSuite-Steuerkarte angeboten. Im App-Zugang gilt ausschließlich diese vorhandene Karte mit ausdrücklicher Vorschau und Bestätigung. Anzeige, Öffnen und Schließen schalten weder den Helfer noch Leuchten; bestehende Automationen können erst auf eine tatsächlich bestätigte Helferänderung reagieren. Keine neue Freigabe, keine zweite Konfiguration.

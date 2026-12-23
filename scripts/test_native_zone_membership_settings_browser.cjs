@@ -32,8 +32,9 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
       return {zone:req.anchor===anchor?'Testzone':'Andere Zone',presence:'unknown',
        device_scope:{entity_labels:Object.fromEntries(ids.map(id=>[id,current[id].labels.map(label=>labels[label]||label).sort((a,b)=>a.localeCompare(b,'de'))]))},
        members:ids.map(entity=>({entity,name:names[entity]})),
+       label_membership:{items:ids.map(entity=>({entity,label_ids:[req.anchor===anchor?'native_zone':'other_zone']})),truncated:false},
       zone_membership_review:{schema:'pilotsuite/zone-membership-review/1',anchor,
-       candidates:[{entity:'light.new',name:'Neue Küchenlampe',labels:[{id:'energy',name:'Energie'}]},{entity:'light.other',name:'Lampe anderer Zone',labels:[{id:'flur',name:'Flurbereich'}]}],
+       candidates:[...Array.from({length:400},(_,i)=>({entity:'sensor.other_'+i,name:'Anderer Sensor '+i})),{entity:'light.new',name:'Neue Küchenlampe',labels:[{id:'energy',name:'Energie'}]},{entity:'light.other',name:'Lampe anderer Zone',labels:[{id:'flur',name:'Flurbereich'}]}],truncated:true,
        suggestions:[{entity:'light.new',name:'Neue Küchenlampe',reason:'Gerät trägt das Zonen-Tag'}]}};
      }
      if(op==='workspace')return {zones:[{anchor,name:'Testzone',state:'on'},{anchor:other,name:'Andere Zone',state:'off'}]};
@@ -68,10 +69,22 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    assert.ok(await filter.isVisible(),'existing native tags and entity search are immediately discoverable');
    const search=page.getByRole('searchbox',{name:'Name oder Entitäts-ID'});
    assert.ok(await search.isVisible());
-   for(const control of [search,filter]){
+   const membership=page.getByRole('combobox',{name:'Zuordnung zur Zone'});
+   for(const control of [search,filter,membership]){
     const box=await control.boundingBox();
     assert.ok(box.height>=44&&box.x>=0&&box.x+box.width<=width,'tag/search controls fit and are touch-size');
    }
+   await membership.selectOption('new');
+   await search.fill('Bekannte Lampe');
+   assert.equal(await page.getByRole('button',{name:'Bekannte Lampe · light.known',exact:true}).count(),0);
+   await search.fill('Neue Küchenlampe');
+   // The unassigned candidate is beyond the old frontend-only 256 limit.
+   await page.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).waitFor();
+   await page.getByText(/Die Serverliste ist begrenzt/).waitFor();
+   await membership.selectOption('existing');
+   assert.equal(await page.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).count(),0);
+   await membership.selectOption('new');
+   await search.fill('');
    await filter.selectOption({label:'Energie'});
    await page.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).waitFor();
    assert.equal(await page.getByRole('button',{name:'Lampe anderer Zone · light.other',exact:true}).count(),0);
@@ -79,6 +92,9 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    await filter.selectOption('');
    await search.fill('anderer Zone');
    await page.getByRole('button',{name:'Lampe anderer Zone · light.other',exact:true}).waitFor();
+   await search.fill('Neue Küchenlampe');
+   await page.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).press('Enter');
+   assert.equal(await input.inputValue(),'light.new');
    await page.getByText('Entität nach Namen oder Tag suchen',{exact:true}).press('Enter');
    await page.getByText('Zuordnungsvorschläge prüfen',{exact:true}).press('Enter');
    await page.getByText('Gerät trägt das Zonen-Tag',{exact:true}).waitFor();

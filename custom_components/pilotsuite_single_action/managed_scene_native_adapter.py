@@ -12,9 +12,11 @@ from time import monotonic
 from .managed_scene_receipts import Principal,SceneSaveReceipts
 from .managed_scene_save import Preview,ScopeBinding
 from .zone_scene_snapshot import capture_scene
+from .managed_scene_edited_draft import DraftCapability
 
 _DOMAIN="pilotsuite_single_action"
 _ROUTE=_DOMAIN+"/managed_scene_save"
+_DRAFT_ROUTE=_DOMAIN+"/managed_scene_edited_save"
 _TOKEN=re.compile(r"[A-Za-z0-9_-]{32}")
 _SCENE=re.compile(r"scene\.[a-z0-9_]{1,248}")
 _MAX_STATUS=64
@@ -118,7 +120,36 @@ class ManagedSceneNativeAdapter:
                 "name":name.strip(),"selected":list(selected),
                 "rows":[{"entity":entity,"state":dict(preview.targets[entity])} for entity in selected]}
 
-    async def confirm(self,connection,*,anchor,receipt,confirmed):
+    def _draft_capabilities(self,preview):
+        result={}
+        for entity in preview.targets:
+            state=self.hass.states.get(entity)
+            if not state or getattr(state,'entity_id',None)!=entity:
+                continue
+            attrs=state.attributes
+            sample=capture_scene({entity:{'entity_id':entity,'state':state.state,'attributes':dict(attrs)}},{entity},{'light'})
+            modes=attrs.get('supported_color_modes')
+            if (sample.entities.get(entity)!=preview.targets[entity] or attrs.get('entity_id') or
+                attrs.get('effect') not in (None,'off') or not isinstance(modes,(list,tuple,set,frozenset)) or
+                not all(isinstance(mode,str) for mode in modes)):
+                continue
+            result[entity]=DraftCapability(tuple(sorted(set(modes))),
+                self.hass.services.has_service('light','turn_on'),self.hass.services.has_service('light','turn_off'))
+        return result
+
+    async def prepare_edited(self,connection,*,anchor,name,desired):
+        result=await self._authorize(connection,anchor)
+        if not result:return {'status':'unavailable'}
+        _,principal,preview=result
+        try:
+            issue,edited=self._receipts.issue_edited(principal,preview,name=name,desired=desired,
+                capabilities=self._draft_capabilities(preview))
+        except (ValueError,TypeError):return {'status':'refresh_required'}
+        return {'status':'ready','anchor':anchor,'receipt':issue.receipt,'seconds':issue.expires_in,
+                'digest':edited.digest,'name':name.strip(),'rows':[{'entity':row['entity'],
+                'desired':row,'state':edited.targets[row['entity']],'current':preview.targets[row['entity']]} for row in edited.desired]}
+
+    async def confirm(self,connection,*,anchor,receipt,confirmed,edited=False):
         async with self.source._guard:
             result=await self._authorize(connection,anchor)
             if not result or not connection.refresh_token_id:
@@ -126,8 +157,9 @@ class ManagedSceneNativeAdapter:
             _,principal,_=result
             async def reauthorize(_,zone):
                 latest=await self._authorize(connection,zone)
-                return (latest[1],latest[2]) if latest else (None,None)
-            outcome=await self._receipts.confirm(principal,receipt,route=_ROUTE,zone=anchor,
+                if not latest:return (None,None,None) if edited else (None,None)
+                return (latest[1],latest[2],self._draft_capabilities(latest[2])) if edited else (latest[1],latest[2])
+            outcome=await self._receipts.confirm(principal,receipt,route=_DRAFT_ROUTE if edited else _ROUTE,zone=anchor,
                 confirmed=confirmed,resolve_current=reauthorize,
                 run_storage=self._run_storage)
             if outcome.scene_uid:

@@ -69,11 +69,13 @@ test('stock never loads a native view; a dismissed overlay ignores a delayed mod
 test('App native form starts empty, no scope reads, model or submission until explicit form submit',async()=>{
  const calls=[],root=el('div');
  const local={dataset:{pilotAppShell:'true'},seq:0,anchor:'binary_sensor.private_fixture',
-  ha:{user:{id:'known-actor'},connection:{}},draw(){},shadowRoot:root,
+  ha:{user:{id:'known-actor'},connection:{}},draw(){},shadowRoot:root,setNativeWorkspaceView(view){this.nativeView=view;},
   call:async(type,payload)=>{calls.push({type,payload:{...payload}});return {answer:'Belegt',choices:[]};}};
- const body=segment(native,'  showNativeStyx({draft=', '  async inquire(');
- const fn=vm.runInNewContext('({'+body+'}).showNativeStyx',{document:{createElement:el}});
- fn.call(local);
+ const shared=segment(native,'  mountNativeStyxLocal(parent,','  showNativeStyx({draft=');
+ const body=segment(native,'  showNativeStyx({draft=','  mountBrainAssistant(slot,');
+ const methods=vm.runInNewContext('({'+shared+','+body+'})',{document:{createElement:el}});
+ local.mountNativeStyxLocal=methods.mountNativeStyxLocal;
+ methods.showNativeStyx.call(local);
  const form=root.children[0].children[0],input=form.children[1];
  assert.equal(input.value,'');assert.deepEqual(calls,[]);
  input.value='Ist die Präsenz im Labor aktiv?';form.onsubmit({preventDefault(){}});

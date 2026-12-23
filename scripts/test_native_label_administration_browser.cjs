@@ -25,6 +25,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       const panel=page.locator('ps-zone-action');
       await panel.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Einstellungen',exact:true}).click();
       await panel.getByText('Zone auswählen. Ein Öffnen oder Lesen ändert nichts.',{exact:true}).waitFor();
+      const entry=panel.getByRole('button',{name:'Labels im Zonen-Editor verwalten',exact:true});
+      assert.equal(await entry.count(),isAdmin?1:0);
+      assert.equal(await panel.getByRole('link',{name:'Tags in Home Assistant verwalten'}).count(),0,'no duplicate global label administration in Settings');
+      if(isAdmin)await entry.click();
       const labels=panel.getByRole('link',{name:'Tags in Home Assistant verwalten'});
       const entities=panel.getByRole('link',{name:'Tags an Home-Assistant-Entitäten zuweisen'});
       if(isAdmin){

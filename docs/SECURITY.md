@@ -10,7 +10,7 @@ UI/API access is restricted to the Supervisor Ingress TCP peer; loopback may rea
 with no host network, Docker socket, privileged capability or HA configuration mount.
 Do not expose a port, spoof Ingress headers or relax sandboxing for development.
 
-The runtime `SUPERVISOR_TOKEN` permits HA API access; it is not a read-only token.
+The runtime `SUPERVISOR_TOKEN` permits HA API access; it is not a read-only token. The current default AppArmor request and the separate planned custom policy have their own [host-confinement validation gate](APPARMOR_VALIDATION.md); a store security rating is not proof of a restricted HA API token or kernel enforcement.
 Application checks constrain supported operations. Never persist, return or log it.
 App-owned state remains in `/data`; logs redact credential-like fields. This is
 not a guarantee against a compromised process or tamper-proof audit storage.

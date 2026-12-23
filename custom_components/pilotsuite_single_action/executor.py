@@ -185,3 +185,50 @@ class Executor:
             if ctx is not None:
                 return {'status': 'unknown', 'context': ctx.id}
             return None
+
+    async def _submit_scene_leaf(self,connection,message,binding,leaf,deadline,*,clock,enabled,restore=False):
+        """Private paired-grant scene caller only; same native fence and source lock.
+
+        The scene runtime holds the lock continuously from one grant_snapshot
+        of both directions. An exact leaf, current user and current state must
+        still match at the synchronous dispatch boundary. No generic command,
+        no batch and no save/restore automatically on any failure.
+        """
+        from .scene_live_test_contract import _reliable
+        from homeassistant.auth.permissions.const import POLICY_CONTROL,POLICY_READ
+        if (not self._source._guard.locked() or not isinstance(connection,ActiveConnection)
+            or connection.hass is not self._hass or connection.user is None or enabled() is not True
+            or type(binding) is not Binding or binding.member_id!=leaf.entity
+            or binding.registry_id!=leaf.binding.registry_id or binding.revision!=leaf.binding.revision
+            or not _reliable(leaf,'on' if restore else 'off')):return None
+        actor=connection.user.id;session=connection.refresh_token_id;ctx=None
+        if not session:return None
+        try:
+            async with self._fence(binding) as validate:
+                user=await self._source._principal(connection)
+                entry=self._source._registry_entry(binding.registry_id)
+                state=self._hass.states.get(leaf.entity)
+                if (not user or not user.is_admin or user.id!=actor or connection.refresh_token_id!=session
+                    or not self._source._active() or enabled() is not True or not entry
+                    or entry.entity_id!=leaf.entity or entry.domain!='light' or entry.platform!=leaf.platform
+                    or entry.disabled or entry.hidden_by or entry.entity_category is not None
+                    or state is not leaf.state or not _reliable(leaf,'on' if restore else 'off')
+                    or not self._source.peer.allows(user,binding)
+                    or not user.permissions.check_entity(binding.zone_id,POLICY_READ)
+                    or not all(user.permissions.check_entity(leaf.entity,p) for p in (POLICY_READ,POLICY_CONTROL))
+                    or not all(self._hass.services.has_service('light',op) for op in ('turn_on','turn_off'))
+                    or validate() is not True or clock()>=deadline):return None
+                ctx=connection.context(message)
+                response={'status':'submitted','context':ctx.id}
+                if not restore:
+                    # Reserve witness capacity before the forward action. The
+                    # witness is not an effect claim; only matching subsequent
+                    # state/context enables the independently confirmed inverse.
+                    key=self._turn_on_undo.record(connection,binding,state,ctx.id)
+                    if not key:return None
+                    response['undo_candidate']=key
+                await self._hass.services.async_call('light','turn_off' if restore else 'turn_on',
+                    {'entity_id':leaf.entity},blocking=False,context=ctx)
+                return response
+        except Exception:
+            return {'status':'unknown','context':ctx.id} if ctx is not None else None

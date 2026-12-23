@@ -112,19 +112,28 @@ def linked_rule(hass,user,binding):
     if not row or row.domain!='input_number':return None
     state=hass.states.get(binding.member_id)
     if state is not None and percent_limits(state):
-        evidence=percent_source(hass,binding.zone_id,binding.member_id)
-        return evidence['owner'] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
-                                                      for entity in evidence['consumers']) else None
+        evidence=linked_percent_rule(hass,user,binding)
+        return evidence['owner'] if evidence else None
     if state is not None and lux_limits(state):
-        evidence=lux_source(hass,binding.zone_id,binding.member_id)
-        return evidence[0] if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
-                                             for entity in (evidence[0],evidence[1])) else None
+        evidence=linked_lux_rule(hass,user,binding)
+        return evidence[0] if evidence else None
     if len(row.labels)!=1:return None
     result=minutes_source(hass,next(iter(row.labels)),binding.zone_id,binding.member_id)
     if not result or not all(user.permissions.check_entity(link[0],POLICY_READ) for link in result[1]):return None
     rule=result[1][0][0]
     return rule if rule.startswith('automation.') else None
 
+
+def linked_percent_rule(hass,user,binding):
+    evidence=percent_source(hass,binding.zone_id,binding.member_id)
+    return evidence if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                         for entity in evidence['consumers']) else None
+
+def linked_lux_rule(hass,user,binding):
+    # Same loaded authority as linked_rule; return evidence only to the scoped projection.
+    evidence=lux_source(hass,binding.zone_id,binding.member_id)
+    return evidence if evidence and all(user.permissions.check_entity(entity,POLICY_READ)
+                                         for entity in (evidence[0],evidence[1])) else None
 
 def lux_limits(state):
     if state.domain!='input_number':return None

@@ -4,12 +4,12 @@ from html import escape
 from pathlib import Path
 from aiohttp import web
 from . import VERSION
-from .panel_assets import PANEL_ASSETS
+from .panel_assets import PANEL_ASSETS, PANEL_DATA_ASSETS
 
 ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js", "stock-habitus-inventory.js", "stock-brain.js", "stock-brain-motion.js", "stock-scene-preview.js", "legacy-habitus-observer.js", "legacy-habitus-session.js", "legacy-zone-history.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 # Bump only after the release notes and verified/open statements were reviewed.
-PROJECT_WIKI_TARGET = "0.1.0-alpha.136"
+PROJECT_WIKI_TARGET = "0.1.0-alpha.137"
 
 def register_project_wiki(app: web.Application, web_dir: Path) -> None:
     async def documentation(request: web.Request) -> web.Response:
@@ -20,6 +20,23 @@ def register_project_wiki(app: web.Application, web_dir: Path) -> None:
         html = (template.replace("%%RUNTIME_VERSION%%", escape(VERSION))
                 .replace("%%DOC_TARGET%%", escape(PROJECT_WIKI_TARGET))
                 .replace("%%EDITION_NOTE%%", escape(note)))
+        # Both release summary and Wiki use the exact bundled notes. The
+        # native Wiki projects its own bundled copy, so keep this App-only
+        # section out of the static shared template and its native assets.
+        from .core.maintenance import bundled_changelog
+        changelog = bundled_changelog(300000, complete=True)
+        content = ('<details><summary>Vollständigen Changelog anzeigen</summary><pre>'
+                   + escape(changelog) + '</pre></details>') if changelog else (
+                   '<p>Der vollständige mitgelieferte Changelog ist in diesem Build nicht verfügbar.</p>')
+        html = html.replace('</ul></nav>', '<li><a href="#aenderungsverlauf">Änderungsverlauf</a></li></ul></nav>', 1)
+        html = html.replace('</main>', '<section id="aenderungsverlauf" class="panel"><h2>Änderungsverlauf</h2>'
+            '<p>Mitgelieferte Versionsnotizen des Pakets, keine Installationshistorie.</p>' + content + '</section></main>', 1)
+        # The canonical Wiki bundle is deliberately static and script-free for
+        # the native HA renderer; only the served App page gets its existing
+        # browser appearance preference reader.
+        html = html.replace('</head>',
+            '<script defer src="assets/workspace-model.js"></script>'
+            '<script defer src="assets/appearance.js"></script></head>', 1)
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
     app.router.add_get("/dokumentation", documentation, allow_head=False)
 
@@ -102,3 +119,12 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
         return web.FileResponse(web_dir / "app-panel" / name, headers={"Cache-Control": "no-cache"})
 
     app.router.add_get(r'/assets/app-panel/{name:[a-z0-9_-]+[.]js}', panel_asset, allow_head=False)
+    def data_handler(name: str):
+        async def panel_data_asset(request: web.Request) -> web.Response:
+            return web.FileResponse(web_dir / "app-panel" / name, headers={"Cache-Control": "no-cache"})
+        return panel_data_asset
+
+    # These are reviewed immutable geometry/attribution resources, not a
+    # filesystem or proxy endpoint. Register each exact versioned URL.
+    for name in PANEL_DATA_ASSETS:
+        app.router.add_get('/assets/app-panel/' + name, data_handler(name), allow_head=False)

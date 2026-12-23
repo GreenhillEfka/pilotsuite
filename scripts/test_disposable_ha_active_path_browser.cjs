@@ -33,6 +33,31 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const origin='http://127.0.0.1:'+fixture.port;
     const outputDomain=process.argv.includes('--switch')?'switch':'light';
     browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+    if(process.argv.includes('--update-original-modal')){
+      for(const width of [320,1280]){
+        const page=await browser.newPage({viewport:{width,height:900},locale:'en-US',hasTouch:width===320});page.setDefaultTimeout(25000);
+        const services=[];page.on('websocket',socket=>socket.on('framesent',frame=>{if(typeof frame.payload!=='string')return;
+          const row=JSON.parse(frame.payload);if(row.type==='call_service')services.push(row.domain+'.'+row.service);}));
+        await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+        await page.goto(origin+'/profile/general');await page.locator('input[name="username"]').fill(fixture.username);
+        await page.locator('input[name="password"]').fill(fixture.password);await page.getByRole('button',{name:/^(log in|sign in)$/i}).press('Enter');
+        await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
+        await page.goto(origin+'/pilotsuite-zone');await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+        await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Einstellungen',exact:true}).press('Enter');
+        const section=page.getByRole('region',{name:'Version und Sicherungen',exact:true});
+        await section.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).press('Enter');
+        const original=section.getByRole('button',{name:'Original-Updatekarte öffnen',exact:true});await original.waitFor();
+        const before=await page.evaluate(()=>document.querySelector('home-assistant').hass.states['update.pilotsuite_fixture_renamed'].attributes.installed_version);
+        await original.press('Enter');const modal=page.locator('ha-more-info-dialog');
+        await modal.getByText('PilotSuite inert update',{exact:true}).first().waitFor();await modal.getByRole('button',{name:'Update',exact:true}).waitFor();
+        await page.keyboard.press('Escape');await modal.getByText('PilotSuite inert update',{exact:true}).first().waitFor({state:'hidden'});
+        assert.equal(await original.evaluate(el=>el.getRootNode().activeElement===el),true);
+        assert.equal(await page.evaluate(()=>document.querySelector('home-assistant').hass.states['update.pilotsuite_fixture_renamed'].attributes.installed_version),before);
+        assert(!services.includes('update.install'),'opening native card must not install');assert.equal(page.context().pages().length,1);
+        console.log(width+': disposable real HA host original inert update dialog opens and returns focus, no install');await page.close();
+      }
+      return;
+    }
     const timeline=process.argv.includes('--timeline-route');
     const originalModal=process.argv.includes('--original-modal');
     const page=await browser.newPage(originalModal?{viewport:{width:1280,height:900},locale:'en-US'}:
@@ -72,7 +97,10 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       await page.goto(origin+'/pilotsuite-zone?zone=binary_sensor.anchor');
       const timelineHeading=page.locator('summary').filter({hasText:'Ereigniszeitleiste und Schaltaktionen'});
       await timelineHeading.waitFor();
-      await timelineHeading.tap();
+      assert(await timelineHeading.evaluate(el=>el.parentElement.open));
+      const refresh=page.getByRole('button',{name:'Zonenverlauf aktualisieren',exact:true});
+      await page.waitForFunction(el=>!el.disabled,await refresh.elementHandle());
+      await refresh.tap();
       const open=page.getByRole('button',{name:'Laufbeleg öffnen',exact:true});
       await open.waitFor();
       assert.equal(await open.count(),1);
@@ -84,10 +112,16 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       return;
     }
     if(originalModal){
+      // A genuinely verified native trace already runs BEFORE selecting the zone.
+      await command('run',true);
+      const startupReads=reads.length;
       await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).press('Enter');
       await page.locator('.native-brain-markers button:not([hidden])').first().press('+');
       const brain=page.locator('.brain-panel[data-brain-level="zone"]');
       await brain.waitFor();
+      await brain.getByText('Aktive Pfade beim Öffnen geprüft',{exact:true}).waitFor();
+      await brain.locator('.brain-active-path-row').first().waitFor({state:'visible'});
+      assert.equal(reads.length,startupReads+1,'one selected-zone startup read of actual native execution, no poll');
       await brain.locator('summary').filter({hasText:'Sensoren und Regeln als Liste'}).press('Enter');
       const original=brain.getByRole('button',{name:/Ziel · Chain fixture.*in Home Assistant öffnen/i}).first();
       await original.waitFor();
@@ -116,7 +150,8 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       assert.deepEqual(afterActions.filter(name=>!/^(frontend|logbook)\./.test(name)),[],
         'dialog must not send a device or automation command: '+afterActions.join(', '));
       assert.equal(await page.evaluate(()=>document.querySelector('home-assistant').hass.states['light.chain_fixture'].state),beforeState);
-      console.log('1280: exact native original-entity dialog, focus and graph restored, no device call');
+      assert.equal(reads.length,startupReads+1,'opening and closing original entity does not reread startup paths');
+      console.log('1280: actual already-running trace on one startup read, exact native original-entity dialog, focus and graph restored, no device call');
       return;
     }
     await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).tap();

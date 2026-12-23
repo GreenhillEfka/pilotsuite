@@ -6,11 +6,14 @@ const vm=require('node:vm');
 test('thermostat mounts inline only after exact fresh membership and supports a cold route',async()=>{
   let panel,configured;
   class N{
-    constructor(tag){this.localName=tag;this.children=[];this.isConnected=true;this.dataset={};}
+    constructor(tag){this.localName=tag;this.children=[];this.isConnected=true;this.dataset={};this.attrs={};}
     attachShadow(){this.shadowRoot=new N('shadow')}
     append(...x){this.children.push(...x)}
+    prepend(...x){this.children.unshift(...x)}
     replaceChildren(...x){this.children=x}
-    setAttribute(){}
+    setAttribute(key,value){this.attrs[key]=String(value)}
+    getAttribute(key){return this.attrs[key]??null}
+    contains(node){return this===node||this.children.some(child=>child?.contains?.(node))}
     addEventListener(){}
     focus(){}
   }

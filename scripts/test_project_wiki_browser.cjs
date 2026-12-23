@@ -51,6 +51,10 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    assert.equal(await page.locator('[data-wiki-runtime]').textContent(),version);
    assert.equal(await page.locator('#lieferstand dt').count(),5);
    assert((await page.locator('figure').count())>=4);
+   const changelog=page.locator('#aenderungsverlauf');await changelog.locator('summary').click();
+   const notes=require('node:fs').readFileSync(path.resolve(__dirname,'../pilotsuite/CHANGELOG.md'),'utf8');
+   assert.equal(await changelog.locator('pre').textContent(),notes);
+   assert(await changelog.locator('pre').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
    const toc=page.getByRole('navigation',{name:'Dokumentation-Inhaltsverzeichnis'});
    await toc.getByRole('link',{name:'Abläufe und Zustände'}).press('Enter');
    assert.equal(new URL(page.url()).hash,'#ablaeufe');

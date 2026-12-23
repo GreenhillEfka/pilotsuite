@@ -28,18 +28,19 @@ const states={
 };
 window.sent=[];window.opened=[];window.parameters=[];window.mediaSent=[];window.cameraCalls=[];
 const zones=[{anchor,name:'Arbeitsbereich'},...Array.from({length:12},(_,i)=>({anchor:'binary_sensor.zone_'+i,name:'Testzone '+i}))];
+HTMLVideoElement.prototype.canPlayType=()=> 'maybe';
 const brain=mountNativeBrain(document.querySelector('main'),zones,{
  embedded:location.search==='?mini',onSelect:()=>{},onDrill:()=>show(),memberName:id=>id,
  onOriginalEntity:id=>window.opened.push(id),
  onMediaAction:request=>{window.mediaSent.push(request);return {submitted:true};},
  cameraAdapter:{
    access:async(anchor,entity)=>{window.cameraCalls.push(['auth',anchor,entity]);return {
-     anchor,entity,authorized:window.allowCamera===true,revision:'camera-fixture',canStream:false
+     anchor,entity,authorized:window.allowCamera===true,revision:'camera-fixture',canStream:true
    };},
    snapshot:async ({anchor,entity,revision})=>{window.cameraCalls.push(['still',anchor,entity]);return {
      anchor,entity,revision,authorized:true,blob:new Blob([new Uint8Array([0x89,0x50,0x4e,0x47])],{type:'image/png'})
    };},
-   stream:()=>{window.cameraCalls.push(['stream']);return null;},
+   stream:({anchor,entity})=>{window.cameraCalls.push(['stream',anchor,entity]);return null;},
  },
  onRuleParameter:(zone,row,path,origin,camera)=>{
    window.parameters.push([zone,row.entity,path]);window.restore={path,helper:row.entity,camera};
@@ -51,14 +52,50 @@ const brain=mountNativeBrain(document.querySelector('main'),zones,{
 });
 const crowdedRule={entity:'automation.crowded',name:'Regel mit vielen Zielen',sources:[],steps:[],
  targets:[...Array.from({length:12},(_,i)=>'light.unrelated_'+i),'light.desk']};
+window.showGlyphFixture=()=>{
+ states['sensor.temp']={state:'21.4',attributes:{device_class:'temperature',unit_of_measurement:'°C'}};
+ states['sensor.fixture_lux']={state:'55',attributes:{device_class:'illuminance',unit_of_measurement:'lx'}};
+ states['sensor.fixture_deviation']={state:'0',attributes:{}};
+ states['switch.fixture_outlet']={entity_id:'switch.fixture_outlet',state:'on',attributes:{device_class:'outlet'}};
+ states['switch.fixture_generic']={entity_id:'switch.fixture_generic',state:'off',attributes:{device_class:'switch'}};
+ states['camera.fixture_glyph']={entity_id:'camera.fixture_glyph',state:'idle',attributes:{}};
+ brain.showZone(anchor,[],[
+ {entity:'sensor.temp',name:'Temperatur',state:'21.4',unit:'°C'},
+ {entity:'sensor.fixture_lux',name:'Helligkeit',state:'55',unit:'lx'},
+ {entity:'sensor.fixture_deviation',name:'Automatikabweichung Arbeitsbereich',state:'0',unit:null}
+ ],true,false,[...members,{entity:'switch.fixture_outlet',name:'Steckdose'},{entity:'switch.fixture_generic',name:'Schalter'}],
+ {...inventory,cameras:['camera.fixture_glyph'],devices:[...inventory.devices,
+ {id:'outlet',name:'Steckdose',entities:['switch.fixture_outlet']},
+ {id:'generic',name:'Schalter',entities:['switch.fixture_generic']}]});
+ brain.updateSensors(states);
+};
+window.invalidateOutlet=()=>{states['switch.fixture_outlet']={entity_id:'switch.fixture_outlet',state:'on',attributes:{device_class:'outlet',restored:true}};brain.updateSensors(states);};
+window.invalidateDeviation=()=>{states['sensor.fixture_deviation']={state:'unavailable',attributes:{}};brain.updateSensors(states);};
 window.showCrowded=()=>brain.showZone(anchor,[crowdedRule],[],true,false,members,inventory);
+window.showPower=()=>{
+ const put=(id,value,device_class,unit,flags={})=>states[id]={entity_id:id,state:value,attributes:{device_class,unit_of_measurement:unit,...flags}};
+ put('switch.power_outlet','on','outlet',null);
+ put('sensor.power_now','12.5','power','W');
+ put('sensor.power_energy','24.7','energy','kWh',{state_class:'total_increasing'});
+ put('sensor.power_bad','6','energy','W',{state_class:'total'});
+ put('sensor.power_absent','unavailable','power','W');
+ put('sensor.power_foreign','900','power','W');
+ brain.showZone(anchor,[],[],true,false,[{entity:'switch.power_outlet',name:'Messsteckdose'}],{
+ devices:[{id:'power',name:'Messsteckdose',entities:['switch.power_outlet','sensor.power_now','sensor.power_energy','sensor.power_bad','sensor.power_absent']},
+ {id:'foreign',name:'Fremdgerät',entities:['sensor.power_foreign']}]
+ });
+ brain.updateSensors(states);
+};
+window.invalidatePower=()=>{states['sensor.power_now'].state='unavailable';states['sensor.power_energy'].attributes.restored=true;brain.updateSensors({...states});};
 window.showSensorOnly=()=>brain.showZone(anchor,[],[],true,false,[],{devices:[{id:'air',name:'Raumfühler',entities:['sensor.temp']}]});
 window.showCamera=(allowed)=>{
  window.allowCamera=allowed;
+ states['camera.office']={entity_id:'camera.office',state:'idle',attributes:{}};
  brain.showZone(anchor,[],[],true,false,members,{...inventory,cameras:['camera.office'],devices:[]});
  brain.updateSensors(states);
 };
 
+window.hideCamera=()=>{states['camera.office']={entity_id:'camera.office',state:'unavailable',attributes:{}};brain.updateSensors(states);};
 window.showMediaDevice=(canControl=false)=>{
  states['media_player.office']={entity_id:'media_player.office',state:'playing',last_updated:revision,attributes:{media_title:'Zonentitel',source:'TV',volume_level:0}};
  brain.showZone(anchor,[],[],true,false,members,{...inventory,media_capabilities:canControl?{'media_player.office':{pause:true,volume:true}}:{},devices:[{
@@ -145,6 +182,7 @@ const server=http.createServer(async(req,res)=>{
       const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
       const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
       const legendHelp=legend.locator('summary');
+      assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),0,'overview shows no unused evidence types until help opens');
       assert.equal(await explanation.isVisible(),false,'help does not push controls by default');
       const cameraGeometry=()=>page.locator('.brain-camera').evaluate(element=>{
         const {top,height}=element.getBoundingClientRect();
@@ -158,6 +196,8 @@ const server=http.createServer(async(req,res)=>{
       assert.deepEqual(await cameraGeometry(),cameraBefore,'revealing help keeps map controls in place');
       await legend.getByText('Sensorwert geändert',{exact:true}).waitFor();
       await legend.getByText('Pfad läuft',{exact:true}).waitFor();
+      await legend.getByText('Historisch belegter Regelweg',{exact:true}).waitFor();
+      await legend.getByText('Neu bestätigter Regelweg',{exact:true}).waitFor();
       await legend.getByText('Nachlauf aktiv',{exact:true}).waitFor();
       await legend.getByText('Manueller Modus · Licht an',{exact:true}).waitFor();
       await legend.getByText(/Sie zeigt weder eine Person noch die Ursache des Einschaltens/).waitFor();
@@ -166,9 +206,11 @@ const server=http.createServer(async(req,res)=>{
       assert.match(await sample('manual'),/255, 209, 135/);
       assert.notEqual(await sample('manual'),await sample('target'),'short manual dashes differ from the trace target');
       assert.notEqual(await sample('manual'),await sample('configured'),'manual is not configured-only structure');
+      assert.notEqual(await sample('verified-history'),await sample('verified'),'historical pattern differs from newly confirmed solid');
 
       await legendHelp.press('Enter');
       assert.equal(await explanation.isVisible(),false);
+      await legend.locator('.brain-legend-verified-history').waitFor({state:'hidden'});
       const volumeData=()=>volumes.evaluateAll(paths=>paths.map(p=>[
         p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
       ]));
@@ -317,6 +359,46 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.locator('.brain-scoped-device').getAttribute('open'),'');
       }
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.evaluate(()=>window.showGlyphFixture());
+      const pin=id=>page.locator('.brain-region[data-brain-key="'+id+'"]');
+      for(const [id,glyph] of [['sensor.temp','temperature'],['sensor.fixture_lux','illuminance'],['light.desk','light']]){
+        assert.equal(await pin(id).getAttribute('data-node-glyph'),glyph);
+        assert.notEqual(await pin(id).evaluate(el=>getComputedStyle(el,':after').content),'none');
+      }
+      for(const [id,glyph,emoji] of [['switch.fixture_outlet','outlet','🔌'],['device:outlet','outlet','🔌'],
+        ['switch.fixture_generic','switch','⏻'],['device:generic','switch','⏻'],
+        ['media_player.office','media','🔊'],['device:camera.fixture_glyph','camera','📷']]){
+        assert.equal(await pin(id).getAttribute('data-node-glyph'),glyph);
+        assert.ok((await pin(id).evaluate(el=>getComputedStyle(el,':after').content)).includes(emoji));
+      }
+      assert.equal(await pin('switch.fixture_outlet').getAttribute('data-switch-state'),'on');
+      assert.equal(await pin('switch.fixture_generic').getAttribute('data-switch-state'),'off');
+      assert.deepEqual(await page.evaluate(()=>window.cameraCalls),[]);
+      await page.evaluate(()=>window.invalidateOutlet());
+      assert.equal(await pin('switch.fixture_outlet').getAttribute('data-node-glyph'),'switch');
+      assert.equal(await pin('device:outlet').getAttribute('data-node-glyph'),'switch');
+      assert.equal(await pin('switch.fixture_outlet').getAttribute('data-switch-state'),null);
+      const deviation=pin('sensor.fixture_deviation');
+      assert.match(await deviation.getAttribute('aria-label'), /Automatikabweichung Arbeitsbereich · 0:/);
+      await page.evaluate(()=>window.invalidateDeviation());
+      assert.match(await deviation.getAttribute('aria-label'), /Messwert nicht verfügbar/);
+      await page.evaluate(()=>window.showPower());
+      await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+      const powerSummary=page.locator('.brain-scoped-device').filter({hasText:'Messsteckdose'}).locator('.brain-device-energy');
+      await powerSummary.waitFor({state:'visible'});
+      assert.match(await powerSummary.textContent(),/Aktuelle Leistung \(sensor.power_now\): 12,5 W/);
+      assert.match(await powerSummary.textContent(),/Energiezähler \(kumuliert\) \(sensor.power_energy\): 24,7 kWh/);
+      assert.doesNotMatch(await powerSummary.textContent(),/900|power_bad|power_absent/);
+      const beforePowerOpen=await page.evaluate(()=>window.sent.length);
+      const powerDevice=page.locator('.brain-scoped-device').filter({hasText:'Messsteckdose'});
+      await powerDevice.locator('summary').click();
+      await powerDevice.getByRole('button',{name:'Gerät im Brain öffnen',exact:true}).click();
+      await page.locator('.brain-device-energy').waitFor();
+      assert.match(await page.locator('.brain-device-energy').textContent(),/12,5 W.*24,7 kWh/);
+      assert.equal(await page.evaluate(()=>window.sent.length),beforePowerOpen);
+      await page.evaluate(()=>window.invalidatePower());
+      assert.equal(await page.locator('.brain-device-energy').isVisible(),false);
+      assert.equal(await page.locator('.brain-device-energy').textContent(),'');
       await page.evaluate(()=>window.showSensorOnly());
       await page.getByText('Öffne eine Gerätekarte für Messwerte und Originalentitäten.').waitFor();
       await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
@@ -407,10 +489,26 @@ const server=http.createServer(async(req,res)=>{
       await page.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.cameraCalls),[['auth','binary_sensor.work','camera.office']]);
       await cameraOpen(true);
-      await page.getByText('Standbild. Livebild nicht verfügbar.',{exact:true}).waitFor();
+      await page.getByText('Standbild.',{exact:true}).waitFor();
+      const cameraLive=page.getByRole('button',{name:'In Kamera zoomen · Livebild',exact:true});
+      await cameraLive.waitFor();
       assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(1),[
         ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office']
       ]);
+      await cameraLive.click();
+      await page.getByRole('button',{name:'Zurück zum Standbild',exact:true}).waitFor();
+      await page.getByText('Standbild. Livebild nicht verfügbar.',{exact:true}).waitFor();
+      assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(3),[
+        ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office'],['stream','binary_sensor.work','camera.office']
+      ]);
+      await page.getByRole('button',{name:'Zurück zum Standbild',exact:true}).click();
+      await page.getByText('Standbild.',{exact:true}).waitFor();
+      assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(6),[
+        ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office']
+      ]);
+      await page.evaluate(()=>window.hideCamera());await page.getByText('Kamera derzeit nicht verfügbar.',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ps-camera-detail img,.ps-camera-detail video').count(),0);
+      assert.equal(await cameraLive.count(),0);
       await page.locator('.native-brain-crumbs').getByRole('button',{name:'Arbeitsbereich'}).click();
       assert.equal(await page.locator('.ps-camera-detail').count(),0);
       assert.deepEqual(errors,[]);

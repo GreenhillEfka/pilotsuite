@@ -126,3 +126,26 @@ test('numeric history retains decimal raw strings and observed gaps with no hist
  const n=calls.filter(r=>!byType[r.type]).length;
  assert.equal(await run(),null);assert.equal(calls.filter(r=>!byType[r.type]).length,n);
 });
+
+test('visual identity is an optional presentation key from the exact readable registry row',async()=>{
+ const {projectStockHabitusInventory:project,readStockHabitusInventory:read}=await lib,input=fixture();
+ const a='a'.repeat(32),b='b'.repeat(32),secret='c'.repeat(32);
+ input.entities[0].id=a;input.entities[1].id=b;input.entities[3].id=secret; // unavailable state, never exposed
+ input.selected={anchor:'binary_sensor.office'};
+ const result=project(input),office=result.zones.find(row=>row.id===input.selected.anchor);
+ assert.equal(office.visual_id,'registry:'+b);assert.equal(result.selected.visual_id,office.visual_id);
+ assert(!JSON.stringify(result).includes(secret));
+ input.entities[1].entity_id='binary_sensor.renamed';input.entities[1].name='Neuer Name';input.states[1].entity_id=input.entities[1].entity_id;
+ input.selected={anchor:input.entities[1].entity_id};
+ assert.equal(project(input).selected.visual_id,office.visual_id);
+ input.entities.push({entity_id:'sensor.duplicate',id:b,labels:[]});
+ assert.equal(Object.hasOwn(project(input).selected,'visual_id'),false);
+ input.entities.pop();input.entities[1].id='invalid';
+ assert.equal(Object.hasOwn(project(input).selected,'visual_id'),false);
+ delete input.entities[1].id;
+ assert.equal(Object.hasOwn(project(input).selected,'visual_id'),false);
+ input.entities[1].id=b;const calls=[],byType={'config/entity_registry/list':'entities','config/label_registry/list':'labels','config/area_registry/list':'areas'};
+ const facade={states:input.states,async callWS(request){calls.push(request.type);return input[byType[request.type]];}};
+ assert.equal((await read(facade,()=>true,input.selected)).selected.visual_id,office.visual_id);
+ assert.deepEqual(calls.sort(),Object.keys(byType).sort());
+});

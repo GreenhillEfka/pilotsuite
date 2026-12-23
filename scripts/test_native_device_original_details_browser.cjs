@@ -14,11 +14,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.addScriptTag({path:path.join(__dirname,'../custom_components/pilotsuite_single_action/zone.js')});
    await page.locator('ps-zone-action').evaluate(host=>{
     const anchor='binary_sensor.test_zone';
-    const vacuum='vacuum.fixture',speaker='media_player.mapped',coordinator='media_player.neighbor';
+    const thermostat='climate.fixture',vacuum='vacuum.fixture',speaker='media_player.mapped',coordinator='media_player.neighbor';
     const toggle='switch.soundcloud';
     const state=(value,attributes={})=>({state:value,attributes,last_changed:'fixture'});
     const groups=[coordinator,speaker];
     const states={
+     [thermostat]:state('heat',{friendly_name:'Test-Thermostat',temperature:21,supported_features:1}),
      [vacuum]:state('docked',{friendly_name:'Test-Sauger'}),
      [speaker]:state('playing',{friendly_name:'Zonen-Sonos',group_members:groups,media_title:'Aktueller Titel'}),
      [coordinator]:state('playing',{friendly_name:'Nachbarlautsprecher',group_members:groups}),
@@ -47,11 +48,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      else if(variant==='unavailable')next[entity]={...states[entity],state:'unavailable'};
      else next[entity]=states[entity];
      host.ha.states=next;
+     host.shadowRoot.querySelector('[data-ps-climate-card]').syncState(next);
      host.shadowRoot.querySelector('[data-ps-vacuum-card]').syncState(next);
      host.shadowRoot.querySelector('[data-ps-soundcloud]').syncState(next);
     };
     fixture.advance=()=>host.seq++;
     host.draw('Meine Testzone','');
+    host.mountThermostat(anchor,{entity:thermostat,name:'Test-Thermostat',revision:'r1'},host.seq,host.shadowRoot);
     host.mountVacuum(anchor,{entity:vacuum,name:'Test-Sauger',revision:'r1',actions:['start']},host.seq);
     const quick=document.createElement('div'),media=document.createElement('div');
     host.shadowRoot.append(quick,media);
@@ -60,18 +63,23 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const vacuumCard=page.locator('[data-ps-vacuum-card]'),mediaCard=page.locator('[data-ps-soundcloud]');
    const vacuum=vacuumCard.getByRole('button',{name:'Home-Assistant-Details: Test-Sauger',exact:true});
    const sonos=mediaCard.getByRole('button',{name:'Home-Assistant-Details: Zonen-Sonos',exact:true});
-   await vacuum.waitFor();await sonos.waitFor();
-   for(const button of [vacuum,sonos]){
+   const thermostat=page.locator('[data-ps-climate-card]').getByRole('button',{name:'Home-Assistant-Details: Test-Thermostat',exact:true});
+   await thermostat.waitFor();await vacuum.waitFor();await sonos.waitFor();
+   for(const button of [thermostat,vacuum,sonos]){
     const rect=await button.boundingBox();
     assert.ok(rect.height>=44&&rect.x>=0&&rect.x+rect.width<=width,'details action is touch-sized and stays within the card');
    }
-   await vacuum.click();await sonos.click();
+   await thermostat.click();await vacuum.click();await sonos.click();
    assert.deepEqual(await page.evaluate(()=>fixture.originals),[
+    {entity:'climate.fixture',source:'Home-Assistant-Details: Test-Thermostat'},
     {entity:'vacuum.fixture',source:'Home-Assistant-Details: Test-Sauger'},
     {entity:'media_player.mapped',source:'Home-Assistant-Details: Zonen-Sonos'}
    ]);
    assert.deepEqual(await page.evaluate(()=>fixture.calls),[{command:'zone_buttons',body:{anchor:'binary_sensor.test_zone'}}],
     'opening native details did not read or execute a device command');
+   await page.evaluate(()=>fixture.update('climate.fixture','restored'));
+   assert.equal(await thermostat.count(),0);
+   await page.evaluate(()=>fixture.update('climate.fixture','visible'));
    await page.evaluate(()=>fixture.update('media_player.mapped','hidden'));
    assert.equal(await mediaCard.getByRole('button',{name:/Home-Assistant-Details/}).count(),0,'no fallback to group coordinator');
    await page.evaluate(()=>fixture.update('vacuum.fixture','restored'));
@@ -91,10 +99,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     {command:'zone_buttons',body:{anchor:'binary_sensor.test_zone',kind:'soundcloud',proof:'fixture',intent:'turn_on'}}
    ]);
    await page.evaluate(()=>fixture.advance());
-   await sonos.evaluate(el=>el.click());await vacuum.evaluate(el=>el.click());
-   assert.equal(await page.evaluate(()=>fixture.originals.length),2,'stale previous zone cannot open original dialogs');
+   await thermostat.evaluate(el=>el.click());await sonos.evaluate(el=>el.click());await vacuum.evaluate(el=>el.click());
+   assert.equal(await page.evaluate(()=>fixture.originals.length),3,'stale previous zone cannot open original dialogs');
    assert.deepEqual(routes,[]);
-   console.log(width+': same HA details channel, exact Sonos-vacuum scope, no commands from details, normal explicit controls intact');
+   console.log(width+': same HA details channel, exact thermostat-Sonos-vacuum scope, no commands from details, normal explicit controls intact');
    await page.close();
   }
  }finally{await browser.close();}

@@ -13,12 +13,13 @@ const failure=code=>Object.assign(Error(code),{code});
 const message={type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.fixture',
  include_device_scope:true,include_rule_parameters:true,include_zone_membership_review:true};
 function adapter(reply){
- const sent=[],menuUpdates=[],swaggerUpdates=[],settingsUpdates=[],conn={connected:true};
+ const sent=[],menuUpdates=[],swaggerUpdates=[],settingsUpdates=[],maintenanceUpdates=[],conn={connected:true};
  const call=async input=>{sent.push({...input});return reply(input,conn);};
  const updateZoneEditorMenu=()=>menuUpdates.push('legacy-detected');
  const updateSwaggerHandoff=()=>swaggerUpdates.push('legacy-detected');
  const updateSceneEditorHandoff=()=>settingsUpdates.push('legacy-detected');
- return {...vm.runInNewContext(workspace.slice(settingsStart,settingsEnd)+workspace.slice(start,end)+';({callWS,panelContract})',{call,conn,updateZoneEditorMenu,updateSwaggerHandoff,updateSceneEditorHandoff,connectionStatusNode:null}),sent,menuUpdates,swaggerUpdates,settingsUpdates};
+ const updateMaintenanceAttestation=()=>maintenanceUpdates.push('legacy-detected');
+ return {...vm.runInNewContext(workspace.slice(settingsStart,settingsEnd)+workspace.slice(start,end)+';({callWS,panelContract})',{call,conn,updateZoneEditorMenu,updateSwaggerHandoff,updateSceneEditorHandoff,updateMaintenanceAttestation,connectionStatusNode:null}),sent,menuUpdates,swaggerUpdates,settingsUpdates,maintenanceUpdates};
 }
 test('0.1.7 exact reduced-schema read only, identity and supported fields preserved',async()=>{
  const schema=adapter(async input=>{
@@ -31,6 +32,7 @@ test('0.1.7 exact reduced-schema read only, identity and supported fields preser
  assert.deepEqual(schema.menuUpdates,['legacy-detected']);
  assert.deepEqual(schema.swaggerUpdates,['legacy-detected']);
  assert.deepEqual(schema.settingsUpdates,['legacy-detected']);
+ assert.deepEqual(schema.maintenanceUpdates,['legacy-detected']);
  assert.deepEqual(schema.sent,[message,old]);
  await schema.callWS(message);
  const confirm={type:'pilotsuite_single_action/confirm',entity:'light.fixture',include_device_scope:true,proof:'test-proof'};
@@ -44,6 +46,7 @@ test('new server preserves its exact richer workspace request without rewrite',a
  assert.deepEqual(schema.menuUpdates,[]);
  assert.deepEqual(schema.swaggerUpdates,[]);
  assert.deepEqual(schema.settingsUpdates,[]);
+ assert.deepEqual(schema.maintenanceUpdates,[]);
  assert.deepEqual(schema.sent,[message]);
 });
 test('authorization, unknown contract, stale responses, timeouts and disconnect never retry',async()=>{

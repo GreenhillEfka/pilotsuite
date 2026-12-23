@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import sys
+import os
 
 import zone_workspace_browser_fixture as workspace
 from pilotsuite.habitus_light_evidence_file import AuthorizedLightScope
@@ -39,5 +40,6 @@ def factory(*args, **kwargs):
 
 
 if __name__ == '__main__':
-    workspace.create_app = factory
+    if os.environ.get("PILOTSUITE_TEST_UNWIRED_RECORDER") != "1":
+        workspace.create_app = factory
     asyncio.run(workspace.serve(sys.argv[1], False, False))

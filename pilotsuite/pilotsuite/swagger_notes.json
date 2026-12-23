@@ -93,7 +93,7 @@
     "Read an entity-selection inventory. The parameter is the historical selection scope and is normally a zone ID."
   ],
   "GET /api/v1/status": [
-    "Consolidated runtime and connector status."
+    "Consolidated runtime and connector status, including cached local Habitus learning-profile readiness and whether its separate historical light-review source is configured."
   ],
   "GET /api/v1/styx/openai/v1/model/info": [
     "Same admission as model discovery; advertises the `chat` mode only."
@@ -205,6 +205,12 @@
   ],
   "POST /api/v1/chat/brain/recorder": [
     "Opt-in read-only lab path for a server-reviewed Recorder binding. JSON `{zone_id, area_id, zone_revision, start, end}`; requires `X-PilotSuite-Chat: 1`."
+  ],
+  "POST /api/v1/chat/hermes-manual": [
+    "Staged manual Hermes Agent prompt; disabled until an exact, current human administrator HA session can be attested end-to-end. Catalogue configuration alone is not consent. No automated tasks, provider fallback, house context, attachments, tool instructions or direct device service. Hermes may itself act; no guarantee of read-only provider behavior. No Swagger execution."
+  ],
+  "POST /api/v1/chat/hermes-models": [
+    "Canonical Ingress only; explicit same-origin `X-PilotSuite-Chat: 1`, no body or query. Exact supported Supervisor/Core versions and current human administrator proof required. Reads only the fixed verified HTTPS Hermes GET /v1/models using the separately saved key and optional public CA. Returns status or bounded model count, never a secret or model identity. No inference or setting changes. See [Hermes catalogue boundary](HERMES_CATALOG_ADMIN_BOUNDARY.md)."
   ],
   "POST /api/v1/habitus-follow-on-review": [
     "Dieselben Query-Parameter; JSON mit `candidate`, `revision`, `decision` (`accepted`, `rejected`, `later`, `unset`). Erfordert same-origin Ingress und `X-PilotSuite-Intent: follow-on-feedback`. Speichert ausschließlich eine reversible lokale Bewertung zur exakten Beleg- und Regelrevision; kein HA-Schaltbefehl und keine Regelfreigabe."

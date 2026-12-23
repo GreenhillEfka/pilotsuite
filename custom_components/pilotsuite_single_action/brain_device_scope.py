@@ -45,6 +45,33 @@ def project_players(anchor, registry, area_lookup, device_lookup, valid_label, c
     return sorted(set(players))[:16]
 
 
+def camera_membership_keys(anchor, entity, registry_lookup, area_lookup, device_lookup, valid_label):
+    """Exact dependencies of an already authorized camera projection; no grants."""
+    owner, camera = registry_lookup(anchor), registry_lookup(entity)
+    if not owner or not camera or owner.entity_id != anchor or camera.entity_id != entity:
+        return None
+    device = device_lookup(camera.device_id) if camera.device_id else None
+    camera_area_id = camera.area_id or getattr(device, 'area_id', None)
+    if not owner.area_id or not camera_area_id:
+        return None
+    owner_area, camera_area = area_lookup(owner.area_id), area_lookup(camera_area_id)
+    if not owner_area or not camera_area or 'habitus_zone' not in owner.labels:
+        return None
+    tags = {tag for tag in owner.labels & owner_area.labels & camera.labels & camera_area.labels
+            if tag != 'habitus_zone' and valid_label(tag)}
+    if len(tags) != 1:
+        return None
+    zone_tag, = tags
+    registry_ids = [getattr(owner, 'id', None), getattr(camera, 'id', None)]
+    device_ids = [camera.device_id] if not camera.area_id and camera.device_id else []
+    values = [*registry_ids, owner.area_id, camera_area_id, *device_ids, zone_tag]
+    if any(not isinstance(value, str) or not value or len(value) > 128 for value in values):
+        return None
+    return {'schema': 'pilotsuite/camera-watch/1', 'entity_ids': sorted([anchor, entity]),
+            'registry_ids': sorted(registry_ids), 'area_ids': sorted({owner.area_id, camera_area_id}),
+            'device_ids': device_ids, 'label_ids': sorted({'habitus_zone', zone_tag})}
+
+
 MANUAL_LIGHTING_LABEL = 'pilotsuite_manual_lighting'
 
 
@@ -80,3 +107,21 @@ def project_manual_lighting(anchor, registry, area_lookup, valid_label, can_read
     if not targets or len(targets) > 128:
         return None
     return {'helper':helpers[0].entity_id,'targets':targets}
+
+
+def project_manual_control(mapping, *, anchor, zone_members, can_read, can_control, resolve):
+    """Optional current direct helper identity; explicitly not a grant."""
+    if not mapping:return None
+    helper=mapping['helper']
+    result=dict(mapping)
+    if helper not in zone_members or not can_read(helper) or not can_control(helper):return result
+    found=resolve(anchor,helper)
+    if not found:return result
+    binding,state=found
+    if (getattr(binding,'member_id',None)!=helper or getattr(binding,'zone_id',None)!=anchor
+            or getattr(state,'entity_id',None)!=helper or state.state not in ('on','off')
+            or state.attributes.get('restored') or state.attributes.get('assumed_state')):return result
+    import re
+    if not isinstance(binding.revision,str) or not re.fullmatch(r'[a-f0-9]{64}',binding.revision):return result
+    result['control']={'revision':binding.revision,'value':state.state,'reported':state.last_updated.isoformat()}
+    return result

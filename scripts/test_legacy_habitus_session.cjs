@@ -123,6 +123,39 @@ test('timeline reads only exact direct zone states in a bounded window, then rev
  assert.equal(await readLegacyZoneActivity(options),null);
  assert.equal(reads,2);assert.equal(probes,4);
 });
+test('timeline omits only verified unavailable lights, reports coverage gaps, retains strict other scopes',async()=>{
+ const {readLegacyZoneActivity,inspectLegacyHabitusScope}=await modules;
+ const {normalizeLegacyZoneHistory:normalize}=await import(data(source('legacy-zone-history.js')));
+ const missing='light.currently_unavailable',end=Date.UTC(2026,0,1,12),rows={
+  [anchor]:known(anchor,'on',{device_class:'occupancy'}),[light]:known(light,'off'),[missing]:known(missing,'unknown')};
+ const entries=Object.fromEntries([anchor,light,missing].map((id,i)=>[id,{id:'id'+i,entity_id:id,
+  labels:id===anchor?['habitus_zone','office']:['office'],platform:'protocol_test'}]));
+ let reads=0,after=null,active=true,empty=false,denied=false;
+ const options={anchor,isCurrent:()=>active,wall:()=>end,getState:id=>rows[id],normalize,callWS:async req=>{
+  if(req.type==='pilotsuite_single_action/workspace')return {zone:'Office',presence:'on',members:[{entity:light},{entity:missing}]};
+  if(req.type==='config/entity_registry/get_entries')return entries;
+  assert.deepEqual(req,{type:'history/history_during_period',start_time:'2026-01-01T10:00:00.000Z',
+   end_time:'2026-01-01T12:00:00.000Z',entity_ids:[anchor,light],
+   include_start_time_state:false,minimal_response:true,no_attributes:true,significant_changes_only:false});
+  ++reads;after?.();if(denied)throw Error('Recorder refused');
+  return empty?{}:{[light]:[{s:'off',lu:(end-3000)/1000},{s:'on',lu:(end-2000)/1000}]};
+ }};
+ assert.equal(await inspectLegacyHabitusScope(options),null,'other observation/snapshot scopes remain strict');
+ assert.equal(reads,0);
+ const partial=await readLegacyZoneActivity(options);
+ assert.equal(partial.omitted,1);assert.equal(partial.gaps,2);assert.equal(partial.timeline.length,1);
+ assert.deepEqual(partial.dimLights.map(row=>row.entity),[light]);assert.deepEqual(partial.actions,[]);
+ assert.equal(reads,1);
+ empty=true;const noEvents=await readLegacyZoneActivity(options);
+ assert.equal(noEvents.timeline.length,0);assert.equal(noEvents.omitted,1);assert.equal(noEvents.gaps,3);
+ denied=true;assert.equal(await readLegacyZoneActivity(options),null);denied=false;
+ after=()=>{entries[missing].id='changed-entry';};assert.equal(await readLegacyZoneActivity(options),null,'changed excluded identity invalidates scope');
+ after=()=>{rows[missing].state='off';};assert.equal(await readLegacyZoneActivity(options),null,'newly available member is not treated as part of prior scope');
+ rows[missing].state='unavailable';after=()=>{active=false;};assert.equal(await readLegacyZoneActivity(options),null,'disconnect discards late reply');
+ active=true;after=null;const before=reads;delete entries[missing];
+ assert.equal(await readLegacyZoneActivity(options),null,'missing registry identity must never be treated as an ordinary unavailable light');
+ assert.equal(reads,before);
+});
 test('return-gap bins compare only completed in-window off→on pairs and native minute grid',async()=>{
  const {legacyMinuteGrid,createReturnGapObservation}=await modules;
  const grid=legacyMinuteGrid(10,[5,30,1]);

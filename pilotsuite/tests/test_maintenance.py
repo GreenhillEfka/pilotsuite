@@ -70,6 +70,31 @@ class UpdateViewTests(unittest.TestCase):
             registry,states=self.fixture(latest='0.1.0-alpha.999',state='on')
             states['update.renamed']['attributes']['in_progress']=value
             self.assertFalse(update_view(registry,states,fresh=True)['install_available'])
+    def test_canonical_store_observation_is_separate_from_running_app(self):
+        registry,states=self.fixture(installed='0.1.0-alpha.135',latest='0.1.0-alpha.999',state='on')
+        result=update_view(registry,states,fresh=True,canonical_build=True)
+        self.assertEqual(result['installed_version'],VERSION)
+        self.assertEqual(result['state'],'unknown')
+        self.assertIsNone(result['latest_version'])
+        self.assertFalse(result['install_available'])
+        self.assertEqual(result['store_entry']['installed_version'],'0.1.0-alpha.135')
+        self.assertEqual(result['store_entry']['latest_version'],'0.1.0-alpha.999')
+        self.assertEqual(result['store_entry']['state'],'available')
+        for mode in ('stale','duplicate','unavailable','restored','disabled'):
+            with self.subTest(mode=mode):
+                rows,report=self.fixture(installed='0.1.0-alpha.135',latest='0.1.0-alpha.999',state='on')
+                if mode=='duplicate':rows.append(dict(rows[0],entity_id='update.other',disabled_by='user'))
+                if mode=='unavailable':report['update.renamed']['state']='unavailable'
+                if mode=='restored':report['update.renamed']['attributes']['restored']=True
+                if mode=='disabled':rows[0]['disabled_by']='user'
+                observed=update_view(rows,report,fresh=mode!='stale',canonical_build=True)['store_entry']
+                self.assertIsNone(observed['installed_version']);self.assertIsNone(observed['latest_version'])
+                self.assertEqual(observed['state'],'unknown')
+    def test_store_observation_code_is_byte_identical_for_native_and_app(self):
+        root=Path(__file__).resolve().parents[2]
+        native=root/'custom_components/pilotsuite_single_action/store_version_observation.py'
+        app=root/'pilotsuite/pilotsuite/core/store_version_observation.py'
+        self.assertEqual(native.read_bytes(),app.read_bytes())
     def test_history_is_three_bundled_versions_not_installed_history(self):
         rows=release_history();self.assertEqual(3,len(rows));self.assertEqual(VERSION,rows[0]['version'])
         self.assertEqual(3,len({r['version'] for r in rows}))

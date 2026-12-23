@@ -13,7 +13,7 @@ const row=(entry,id)=>ordinary(entry)&&entry.entity_id===id&&typeof entry.id==='
 const TARGETS=32;
 const durations=new Set([5*60000,15*60000,30*60000]);
 
-export async function inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty=false,onlyLight=null}={}){
+export async function inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty=false,onlyLight=null,omitUnavailableHistory=false}={}){
   if(!anchorId(anchor)||!isCurrent?.())return null;
   try{
     const workspace=await callWS({type:'pilotsuite_single_action/workspace',anchor});
@@ -33,22 +33,32 @@ export async function inspectLegacyHabitusScope({anchor,callWS,getState,isCurren
     // and zone label. Require the anchor's only other label to identify it.
     const tag=home.labels.find(label=>label!=='habitus_zone');
     if(!tag)return null;
-    const direct=[],identities=[home.id],baseline=new Map([[anchor,presence.state]]);
+    const direct=[],identities=[home.id],omitted=[],seen=new Set(identities),baseline=new Map([[anchor,presence.state]]);
     for(const id of ids){
       const entry=entries[id],state=getState(id);
       // A missing catalog entry is a coverage gap, not a removable obstacle.
       if(!ordinary(entry)||entry.entity_id!==id||!Array.isArray(entry.labels))return null;
       if(!entry.labels.includes(tag))continue; // inherited membership, not direct
       if(['group','switch_as_x','template'].includes(entry.platform)||Object.hasOwn(state?.attributes??{},'entity_id'))continue;
-      if(!row(entry,id)||entry.labels.includes('habitus_zone')||!safeState(id,state)||identities.includes(entry.id))return null;
+      if(!row(entry,id)||entry.labels.includes('habitus_zone')||seen.has(entry.id))return null;
+      seen.add(entry.id);
+      // A current unknown/unavailable light cannot provide a reliable baseline.
+      // Only the read-only timeline may omit an otherwise verified member; the
+      // exact identity of each omission is checked again. It is not queried or
+      // offered for details, scenes, observation, or any device action.
+      if(omitUnavailableHistory&&state?.entity_id===id&&['unknown','unavailable'].includes(state.state)){
+        omitted.push(id,entry.id);continue;
+      }
+      if(!safeState(id,state))return null;
       direct.push(id);identities.push(entry.id);baseline.set(id,state.state);
     }
-    return direct.length||allowEmpty?{direct,identities,tag,baseline}:null;
+    return direct.length||allowEmpty?{direct,identities,tag,baseline,...(omitUnavailableHistory?{omitted}:{})}:null;
   }catch{return null;}
 }
 
 function sameScope(a,b){
-  return !!a&&!!b&&a.tag===b.tag&&same(a.identities,b.identities)&&same(a.direct,b.direct);
+  return !!a&&!!b&&a.tag===b.tag&&same(a.identities,b.identities)&&same(a.direct,b.direct)&&
+    same(a.omitted??[],b.omitted??[]);
 }
 
 export async function captureLegacySceneSnapshot({anchor,callWS,getState,isCurrent,includeScope=false}={}){
@@ -102,7 +112,7 @@ export function compareLegacySceneSnapshots(initial,current){
 export async function readLegacyZoneActivity({anchor,callWS,getState,isCurrent,normalize,wall=Date.now}={}){
   if(typeof normalize!=='function'||!isCurrent?.())return null;
   try{
-    const first=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true});
+    const first=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true,omitUnavailableHistory:true});
     if(!isCurrent()||!first)return null;
     const end=wall(),start=end-7200000;
     if(!Number.isSafeInteger(end)||start<0||end>8.64e15)return null;
@@ -111,7 +121,7 @@ export async function readLegacyZoneActivity({anchor,callWS,getState,isCurrent,n
       start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),entity_ids:ids,
       include_start_time_state:false,minimal_response:true,no_attributes:true,significant_changes_only:false});
     if(!isCurrent())return null;
-    const latest=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true});
+    const latest=await inspectLegacyHabitusScope({anchor,callWS,getState,isCurrent,allowEmpty:true,omitUnavailableHistory:true});
     if(!isCurrent()||!sameScope(first,latest))return null;
     const names=Object.fromEntries(ids.flatMap(id=>{
       const name=getState(id)?.attributes?.friendly_name;
@@ -123,7 +133,8 @@ export async function readLegacyZoneActivity({anchor,callWS,getState,isCurrent,n
     const timeline=result.timeline.map(({entity,...row})=>identities.has(entity)
       ?{...row,original:{entity,registry:identities.get(entity)}}:row);
     const dimLights=latest.direct.map(entity=>({entity,registry:identities.get(entity),name:names[entity]??entity}));
-    return {...result,timeline,dimLights};
+    const omitted=first.omitted.length/2;
+    return {...result,timeline,dimLights,...(omitted?{omitted,gaps:result.gaps+omitted}:{})};
   }catch{return null;}
 }
 

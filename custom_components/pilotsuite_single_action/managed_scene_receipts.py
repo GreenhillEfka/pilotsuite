@@ -13,8 +13,10 @@ from time import monotonic
 from uuid import uuid4
 
 from .managed_scene_save import Preview,SaveRefused,save_confirmed_scene
+from .managed_scene_edited_draft import EditedDraft,build_edited_draft,save_confirmed_edited_scene
 
 _ROUTE="pilotsuite_single_action/managed_scene_save"
+_DRAFT_ROUTE="pilotsuite_single_action/managed_scene_edited_save"
 _TOKEN=re.compile(r"[A-Za-z0-9_-]{32}")
 _LIGHT=re.compile(r"light\.[a-z0-9_]{1,128}")
 _MAX_OPEN=32
@@ -50,6 +52,7 @@ class _Plan:
     preview: Preview
     deadline: float
     candidate_uid: str
+    edited: EditedDraft | None = None
 
 
 class _FixedCreate:
@@ -80,6 +83,14 @@ class SceneSaveReceipts:
         self._save_lock=asyncio.Lock()
 
     def issue(self,principal: Principal, preview: Preview, *,name,selected) -> Issue:
+        return self._issue(principal,preview,name=name,selected=selected,route=_ROUTE,edited=None)
+
+    def issue_edited(self,principal,preview,*,name,desired,capabilities):
+        edited=build_edited_draft(preview,capabilities,desired)
+        issue=self._issue(principal,preview,name=name,selected=list(edited.targets),route=_DRAFT_ROUTE,edited=edited)
+        return issue,edited
+
+    def _issue(self,principal,preview,*,name,selected,route,edited) -> Issue:
         if (not isinstance(principal,Principal) or principal.connection is None or
             not isinstance(principal.actor,str) or not 1<=len(principal.actor)<=160 or
             not isinstance(principal.refresh,str) or not 1<=len(principal.refresh)<=160 or
@@ -97,8 +108,8 @@ class SceneSaveReceipts:
         if len(self._plans)>=_MAX_OPEN:
             raise ValueError("preview_limit")
         token=token_urlsafe(24)
-        self._plans[token]=_Plan(principal,_ROUTE,preview.zone,name.strip(),tuple(selected),
-            deepcopy(preview),now+_TTL,"pilotsuite_"+uuid4().hex)
+        self._plans[token]=_Plan(principal,route,preview.zone,name.strip(),tuple(selected),
+            deepcopy(preview),now+_TTL,"pilotsuite_"+uuid4().hex,deepcopy(edited))
         return Issue(token,_TTL)
 
     async def confirm(self,principal: Principal,receipt,*,route,zone,confirmed,
@@ -115,13 +126,19 @@ class SceneSaveReceipts:
             if (plan.deadline<=self._clock() or plan.route!=route or plan.zone!=zone or confirmed is not True):
                 return Outcome("refresh_required")
             try:
-                fresh_principal,fresh=await resolve_current(principal,zone)
+                resolved=await resolve_current(principal,zone)
+                fresh_principal,fresh=resolved[:2]
+                capabilities=resolved[2] if plan.edited is not None else None
             except Exception:
                 return Outcome("refresh_required")
             if not _same(plan.principal,fresh_principal) or plan.deadline<=self._clock():
                 return Outcome("refresh_required")
             try:
                 def store_once():
+                    if plan.edited is not None:
+                        return save_confirmed_edited_scene(_FixedCreate(self._store,plan.candidate_uid),
+                            presented=plan.edited,current=fresh,capabilities=capabilities,name=plan.name,
+                            confirmed=True,currently_authorized=True)
                     return save_confirmed_scene(_FixedCreate(self._store,plan.candidate_uid),
                         presented=plan.preview,current=fresh,name=plan.name,selected=plan.selected,
                         confirmed=True,currently_authorized=True)

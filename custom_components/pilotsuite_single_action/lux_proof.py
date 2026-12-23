@@ -48,3 +48,22 @@ def declared_bound(doc, *, config_key, helper, sensors):
         return None
     if len(data)>128*1024 or data.count(helper.encode())!=1:return None
     return (*hits[0],hashlib.sha256(data).hexdigest())
+
+
+def condition_projection(evidence, *, helper, attrs, observed, binding_revision):
+    """Only a reviewed loaded top-level literal condition, never a trigger guess."""
+    if (type(evidence) is not tuple or len(evidence)!=9 or type(helper) is not str or not HELPER.fullmatch(helper)
+            or type(binding_revision) is not str or not re.fullmatch(r'[a-f0-9]{64}',binding_revision)):
+        return None
+    owner,sensor,rule_id,sensor_id,section,index,bound,proof_sensor,config_revision=evidence
+    if (section!='conditions' or not isinstance(owner,str) or not re.fullmatch(r'automation\.[a-z0-9_]{1,128}',owner)
+            or not isinstance(sensor,str) or not SENSOR.fullmatch(sensor) or proof_sensor!=sensor
+            or type(rule_id) is not str or not rule_id or type(sensor_id) is not str or not sensor_id or type(index) is not int or not 0<=index<128
+            or bound not in ('above','below') or not isinstance(config_revision,str)
+            or not re.fullmatch(r'[a-f0-9]{64}',config_revision)):
+        return None
+    current=grid(attrs,observed)
+    if current is None:return None
+    return {'kind':'lux_condition','lx':current[3],'unit':'lx','condition_scope':'global',
+            'condition_index':index,'condition_sensor':sensor,'condition_bound':bound,
+            'config_revision':config_revision,'binding_revision':binding_revision}

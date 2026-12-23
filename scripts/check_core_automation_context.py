@@ -1,4 +1,5 @@
 """Prove the Core rule→service boundary does not assert an actor or a source rule."""
+import argparse
 import asyncio
 from importlib.metadata import version
 import tempfile
@@ -11,8 +12,8 @@ from homeassistant.core import Context,HomeAssistant,callback
 from homeassistant.helpers.script import Script
 
 
-async def run():
-    assert version("homeassistant")=="2026.12.2"
+async def run(expected_core):
+    assert version("homeassistant")==expected_core
     with tempfile.TemporaryDirectory(prefix="ps-automation-context-") as directory:
         hass=HomeAssistant(directory)
         loader.async_setup(hass)
@@ -43,10 +44,20 @@ async def run():
             assert with_parent.user_id is None and with_parent.parent_id==initiating.id
             assert actorless.user_id is None and actorless.parent_id is None
             assert all(not hasattr(item,"entity_id") for item in (with_parent,actorless))
+            # Genuine Core ServiceRegistry calls directly attributed to a user
+            # carry no live native socket, refresh-token identity or rule step.
+            # Context is provenance, not a substitute for Decisions._principal.
+            direct=Context(user_id="fixture-initiating-user")
+            await hass.services.async_call("fixture_probe","observe",{},blocking=True,context=direct)
+            assert observed[-1] is direct
+            assert all(not hasattr(item,key) for item in observed for key in
+                       ("refresh_token_id","connection","entity_id","run_id","config_revision"))
         finally:
             await hass.async_stop()
-    print("PASS Core automation→service: authentic manual trigger drops initiating user; scheduled-style trigger has neither actor nor parent")
+    print(f"PASS Core {expected_core} automation/service: direct attribution supplies no live session, manual trigger drops initiating user, scheduled-style trigger has neither actor nor parent")
 
 
 if __name__=="__main__":
-    asyncio.run(run())
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expected-core",choices=("2026.12.2","2026.12.3"),default="2026.12.2")
+    asyncio.run(run(parser.parse_args().expected_core))

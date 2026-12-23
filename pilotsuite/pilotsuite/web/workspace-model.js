@@ -120,10 +120,17 @@
     if(typeof data?.core_version!=='string'||!data.core_version.trim()||
        !(data.integration_version===null||typeof data.integration_version==='string')||
        typeof data.native_entry!=='boolean')return {mode:'unavailable',rows:null,legacy:false};
+    const attested=data.runtime_attested===true&&typeof data.integration_version==='string'&&
+      /^[0-9A-Za-z.+_-]{1,80}$/.test(data.integration_version)&&Number.isSafeInteger(data.native_protocol)&&
+      data.native_protocol>=1&&data.native_protocol<=999;
     return {mode:'native',rows:overview.zones,legacy:false,nativeEntry:data.native_entry===true,
-      nativeLightSwagger:data.swagger===true&&data.light_http===true};
+      nativeLightSwagger:data.swagger===true&&data.light_http===true,
+      ...(attested?{nativeStatus:{version:data.integration_version,protocol:data.native_protocol}}:{})};
   }
-  const api=Object.freeze({views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
+  function zoneNavigationName(name){
+    return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz$/iu,''):name;
+  }
+  const api=Object.freeze({zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
     effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;

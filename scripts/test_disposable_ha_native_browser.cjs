@@ -507,7 +507,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await settingsScope.locator('ps-zone-action,[data-ps-light-preference]').count(),0);
     await fixturePresence('on');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
-    await workspace.getByRole('button',{name:'Zonen',exact:true}).tap();
+    await workspace.getByRole('button',{name:'Habitus-Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     await page.getByRole('button',{name:'Einschalten',exact:true}).tap();
     await page.getByRole('button',{name:'Ausschalten',exact:true}).waitFor();

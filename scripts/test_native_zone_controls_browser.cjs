@@ -235,12 +235,26 @@ async function main() {
           await page.getByText('Test-Steckdose',{exact:true}).waitFor();
         }
         const nav=page.getByRole('navigation',{name:'PilotSuite',exact:true});
-        await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
+        await page.getByRole('button',{name:'Einstellungen dieser Zone',exact:true}).click();
         await page.getByText(`Dynamische Lichtregelung · ${i===12?'Aus':'Ein'}`,{exact:true}).waitFor();
         await page.getByText('Stimmungslicht: kein aktuell bestätigter Helfer.',{exact:true}).waitFor();
-        await nav.getByRole('button',{name:'Zonen',exact:true}).click();
+        await nav.getByRole('button',{name:'Habitus-Zonen',exact:true}).click();
         assert.equal(page.url(),url,'settings and the selected zone stay in one panel');
-        await page.getByText(i===0?'Weitere Sensorwerte':'Alle Sensorwerte',{exact:true}).click();
+        // Sensor details now auto-open at zone entry. The old click closed
+        // the intended panel. Assert immediate visibility before exercising
+        // the optional disclosure control and its read-only lifecycle.
+        const sensorSummary=page.getByText(i===0?'Weitere Sensorwerte':'Alle Sensorwerte',{exact:true});
+        const zoneSensor=page.getByText('Zonensensor '+(i+1),{exact:true});
+        await zoneSensor.waitFor();
+        assert.equal(await sensorSummary.evaluate(el=>el.parentElement.open),true);
+        if(i===0){
+          const before=await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length);
+          await sensorSummary.click();await zoneSensor.waitFor({state:'hidden'});
+          assert.equal(await sensorSummary.evaluate(el=>el.parentElement.open),false);
+          await sensorSummary.click();await zoneSensor.waitFor();
+          assert.equal(await sensorSummary.evaluate(el=>el.parentElement.open),true);
+          assert.equal(await page.evaluate(()=>window.fixture.log.filter(r=>r[0]==='confirm').length),before);
+        }
         if(i===0){
           assert.equal(await page.getByText('Schon in der Übersicht',{exact:true}).count(),0);
           assert.equal(await page.getByRole('button',{name:'Szene starten: Vorhandene Szene',exact:true}).count(),1);
@@ -480,7 +494,7 @@ async function main() {
       assert.equal(page.url(),url);
       for(const mode of ['denied','stale','lost','success']){
         await page.evaluate(mode=>window.fixture.resetUndo(mode),mode);
-        await page.getByRole('button',{name:'Zonen',exact:true}).click();
+        await page.getByRole('button',{name:'Habitus-Zonen',exact:true}).click();
         const allZones=page.getByRole('button',{name:'Alle Zonen',exact:true});
         const zoneOne=page.getByRole('button',{name:/^Testzone 1(?:\s|$)/});
         // Zonen deliberately restores an open zone; go to the list if it did.

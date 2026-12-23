@@ -1,5 +1,6 @@
 """Run from repository root; no HA instance or device dependencies."""
 import ast
+import re
 from math import isfinite
 from pathlib import Path
 from runpy import run_path
@@ -9,14 +10,14 @@ path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
 fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
        and node.name in ("workspace_listing", "workspace_readings", "workspace_sensors", "lighting_preferences")]
-namespace = {'project_zone_label_membership': run_path(str(path.with_name('zone_label_membership.py')))['project_zone_label_membership']}
+namespace = {'re': re, 'project_zone_label_membership': run_path(str(path.with_name('zone_label_membership.py')))['project_zone_label_membership']}
 exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
 
 
 def row(entity, *, anchor=False, disabled=False, hidden=False):
     entities[entity] = N(entity_id=entity, domain=entity.partition(".")[0],
-                         labels={"habitus_zone"} if anchor else set(),
+                         labels={"habitus_zone"} if anchor else set(), id=entity,
                          disabled=disabled, hidden_by=hidden, area_id=entity,
                          platform='synthetic', device_id=None)
 
@@ -36,7 +37,7 @@ user = N(permissions=N(check_entity=lambda entity, policy: not entity.endswith((
 seen = []
 
 
-def current(_hass, anchor, entity, *, _inventory=False, _stock_vacuum=False):
+def current(_hass, anchor, entity, *, _inventory=False, _stock_vacuum=False, _anchor_index=None):
     if _stock_vacuum:
         assert entity.startswith("vacuum.")
         return None

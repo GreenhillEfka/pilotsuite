@@ -2,28 +2,38 @@
 from __future__ import annotations
 
 import re
-import math
 from pathlib import Path
 
 from pilotsuite import VERSION
-
-APP_SLUG = "0d79c5e8_pilotsuite"
+from .store_version_observation import APP_SLUG,VERSION_RE,observe_store_version
 APP_PATH = f"/hassio/addon/{APP_SLUG}/info"
 LOCAL_APP_PATH = '/hassio/addon/local_pilotsuite/info'
-APPS_DASHBOARD_PATH = '/hassio/dashboard'
+# Supported HA Apps router (minimum 2026.4 and current 2026.12).
+# Keep a same-tab UI handoff; the native admin still owns installation.
+APPS_DASHBOARD_PATH = '/config/apps/installed'
 BACKUP_PATH = "/config/backup/overview"
 HELPERS_PATH = "/config/helpers"
-VERSION_RE = re.compile(r"[0-9A-Za-z.+_-]{1,80}")
 
 
-def release_history():
-    """Bundled release notes, not a fabricated installation history."""
+def bundled_changelog(limit=128000, *, complete=False):
+    """One fixed packaged source; no GitHub request or guessed installation record."""
     bundled = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
     development = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
     source = bundled if bundled.is_file() else development
     try:
-        text = source.read_text(encoding="utf-8")[:128000]
-    except OSError:
+        with source.open(encoding="utf-8") as handle:
+            text = handle.read(limit + 1)
+    except (OSError, UnicodeError):
+        return None
+    if complete and len(text) > limit:
+        return None
+    return text[:limit]
+
+
+def release_history():
+    """Bundled release notes, not a fabricated installation history."""
+    text = bundled_changelog()
+    if text is None:
         return []
     matches = list(re.finditer(r"^## \[([^\]]+)\](?: - ([0-9-]+))?\s*$", text, re.MULTILINE))
     rows = []
@@ -43,39 +53,19 @@ def update_view(registry, states, *, fresh, local_test_build=False, canonical_bu
         return {'state': 'unknown', 'installed_version': VERSION, 'latest_version': None,
                 'source': 'local_test_package', 'install_mode': 'local_source_directory',
                 'app_path': LOCAL_APP_PATH, 'install_available': False}
+    observation=observe_store_version(registry,states,fresh=fresh)
     if canonical_build:
-        # The runtime cannot attest its Supervisor repository or full app slug.
-        # Leave source/version verification to the native Apps dashboard.
+        # The runtime cannot attest its own Supervisor repository/full slug.
+        # The exact Store entity is a separate observation, not an identity
+        # link, and does not unlock a direct installation or update path.
         return {'state': 'unknown', 'installed_version': VERSION, 'latest_version': None,
                 'source': 'home_assistant_apps', 'install_mode': 'native_home_assistant_confirmation',
-                'app_path': APPS_DASHBOARD_PATH, 'install_available': False}
-    matches = [row for row in registry if row.get("platform") == "hassio"
-               and row.get("unique_id") == APP_SLUG + "_version_latest"
-               and row.get("entity_id", "").startswith("update.") and not row.get("disabled_by")]
-    result = {"state": "unknown", "installed_version": VERSION, "latest_version": None,
+                'app_path': APPS_DASHBOARD_PATH, 'install_available': False,
+                'store_entry':observation}
+    result = {"state": "unknown", "installed_version": VERSION, "latest_version": observation['latest_version'],
               "source": "ha_update_entity", "install_mode": "native_home_assistant_confirmation",
-              "app_path": APP_PATH, "install_available": False}
-    if not fresh or len(matches) != 1:
-        return result
-    state = states.get(matches[0]["entity_id"], {})
-    attrs = state.get("attributes", {})
-    if not isinstance(attrs, dict):
-        return result
-    installed, latest = attrs.get("installed_version"), attrs.get("latest_version")
-    if any(not isinstance(v, str) or not VERSION_RE.fullmatch(v) for v in (installed, latest)):
-        return result
-    result.update(entity_id=matches[0]["entity_id"], latest_version=latest)
-    if installed != VERSION:
-        return dict(result, state="version_mismatch")
-    progress = attrs.get("in_progress")
-    if type(progress) not in (bool, int, float) or (type(progress) in (int, float) and (not math.isfinite(progress) or not 0 <= progress <= 100)):
-        return result
-    if progress is True or type(progress) in (int, float) and 0 < progress <= 100:
-        return dict(result, state="installing")
-    if state.get("state") == "on" and installed != latest:
-        return dict(result, state="available", install_available=True)
-    if state.get("state") == "off" and latest == installed:
-        return dict(result, state="current")
-    if state.get("state") == "off" and attrs.get("skipped_version") == latest:
-        return dict(result, state="skipped")
-    return result
+              "app_path": APP_PATH, "install_available": False,"store_entry":observation}
+    if 'entity_id' not in observation:return result
+    result['entity_id']=observation['entity_id']
+    if observation['installed_version']!=VERSION:return dict(result,state='version_mismatch')
+    return dict(result,state=observation['state'],install_available=observation['state']=='available')

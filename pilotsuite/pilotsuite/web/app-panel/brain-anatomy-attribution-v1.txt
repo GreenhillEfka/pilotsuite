@@ -1,0 +1,24 @@
+PilotSuite anatomical Brain mesh, version 1 (modified; neutral illustration).
+Original: Human Reference Atlas (HuBMAP), Brain, Male, v1.3, Kristen Browne
+and Heidi Schlehlein (2023), derived from the Allen Human Reference Atlas.
+DOI: https://doi.org/10.48539/HBM929.XKCL.339
+License: Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+Official source manifest and metadata:
+https://github.com/hubmapconsortium/hra-kg/tree/main/digital-objects/ref-organ/brain-male/v1.3/raw
+Source model:
+https://human-reference-atlas.s3.us-east-2.amazonaws.com/source/digital-objects/ref-organ/brain-male/v1.3/raw/3d-vh-m-allen-brain.glb
+Original filename 3d-vh-m-allen-brain.glb; 11977312 bytes.
+Original SHA-256: 2b9ad5b53e40e9f0936da74f7be38d2eed15604e26358c3870a0ea13499b9a35
+
+Modifications by PilotSuite: selected outer surfaces, neutral backing,
+cerebellum and stem; normalized orientation and scale; fourteen groups
+(thirteen symbolic display slots plus neutral); color assignments;
+quadric 90% target polygon reduction per group with coincident point
+cleanup, normal recalculation and compact binary export. Geometry has
+25894 vertices and 51514 triangles. The segment slot IDs are abstract
+display IDs, not clinical or functional brain areas or household data.
+No names or home configuration are included in these assets.
+The two binary files store little-endian interleaved Float32 XYZ+normal
+and Uint32 triangle indices; the JSON gives each slot's index start/count,
+center and extent. This geometry is distributed under CC BY 4.0.

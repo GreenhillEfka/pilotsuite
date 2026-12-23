@@ -26,7 +26,7 @@ async def no_adapters():
     return []
 
 
-async def boot(directory, *, yaml_owned=False, fixture_scene=False, port=None):
+async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scripts=None, port=None):
     hass = HomeAssistant(directory)
     loader.async_setup(hass)
     if port is None:
@@ -39,6 +39,8 @@ async def boot(directory, *, yaml_owned=False, fixture_scene=False, port=None):
               "api": {}, "websocket_api": {}, "frontend": {}, "config": {}}
     if yaml_owned:
         config[DOMAIN] = {"native_zones": True, "native_sidebar": False}
+    if fixture_scripts is not None:
+        config["script"] = fixture_scripts
     if fixture_scene:
         config["scene"] = [{"id": "legacy_pilotsuite_scene", "name": "Legacy PilotSuite Scene",
                             "entities": {"light.existing": "off"}}]

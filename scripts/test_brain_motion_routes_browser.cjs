@@ -4,11 +4,11 @@ const path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
   const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
-  const check=async width=>{
+  const check=async (width,app)=>{
     const page=await browser.newPage({viewport:{width,height:900}});
     await page.setContent('<main></main>');
     // Force module execution with a generated standalone script; avoid file-URL import restrictions.
-    const source=require('fs').readFileSync(path.resolve(__dirname,'../custom_components/pilotsuite_single_action/brain_motion_routes_view.js'),'utf8');
+    const source=require('fs').readFileSync(path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel/brain-motion-routes-v1.js':'../custom_components/pilotsuite_single_action/brain_motion_routes_view.js'),'utf8');
     await page.evaluate(source.replace('export function','function')+`
       const zones=[{key:'a',label:'Arbeitszimmer'},{key:'b',label:'Flur'},{key:'c',label:'Bad'}];
       const report={schema:'pilotsuite-motion-routes/1',zones:[
@@ -63,6 +63,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>window.view.update({...window.rooms,places:window.rooms.places.slice(1)}));
     assert.equal(await room.inputValue(),'');
     assert.equal(await page.getByText('0 räumlich bestätigt · 1 nur beobachtet',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByText('Kein Vorschlag: vollständige zeitliche Abdeckung ist nicht nachgewiesen.').count(),1);
+    await page.evaluate(()=>window.view.update({schema:'pilotsuite-motion-routes/1',zones:[],places:[],
+      proposal_review:{schema:'pilotsuite-motion-proposals/1',status:'reconciled_observation',observed_minutes:5,max_gap_seconds:45,
+      proposals:[{from:'c',to:'b',observed_follows:3,counterexamples:2,censored:1,distinct_minute_bins:2,next_analysis:'review_existing_zone_rules'},
+        {from:'b',to:'c',observed_follows:4,counterexamples:1,censored:0,distinct_minute_bins:3,next_analysis:'review_existing_zone_rules'}]}}));
+    assert.equal(await page.getByText(/3 passende Folgen · 2 Gegenbeispiele/).count(),1);
+    await page.getByRole('button',{name:'Vorhandene Regeln und Nachlauf-Helfer in Flur prüfen'}).click();
+    assert.deepEqual(await page.evaluate(()=>window.openedZones),['c','b']);
     await page.evaluate(()=>window.view.update(null));
     assert.match(await page.getByRole('status').textContent(),/Keine auswertbare/);
     assert.equal(await page.locator('section ul').count(),0);
@@ -71,7 +79,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>window.view.update(null,[{key:'a',label:'Arbeitszimmer'}]));
     assert.equal(await page.getByRole('button',{name:'Automationen der Zone Bad öffnen'}).count(),0);
     await page.getByRole('button',{name:'Automationen der Zone Arbeitszimmer öffnen'}).click();
-    assert.deepEqual(await page.evaluate(()=>window.openedZones),['c','a']);
+    assert.deepEqual(await page.evaluate(()=>window.openedZones),['c','b','a']);
     await page.evaluate(()=>window.view.update(null,[]));
     assert.equal(await page.getByRole('button',{name:/Automationen der Zone/}).count(),0);
     await page.evaluate(()=>window.view.destroy());
@@ -80,6 +88,6 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.close();
   };
   try{
-    for(const width of [1280,320])await check(width);
+    for(const app of [false,true])for(const width of [1280,320])await check(width,app);
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

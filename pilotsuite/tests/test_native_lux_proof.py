@@ -33,3 +33,21 @@ class LuxTests(unittest.TestCase):
         self.assertEqual(m.grid(a,'25.0'),(0,100,5,25))
         for invalid in (dict(a,step=0.1),dict(a,unit_of_measurement='%'),dict(a,max=float('inf'))):
             self.assertIsNone(m.grid(invalid,'25.0'))
+
+    def test_only_exact_top_level_condition_detail(self):
+        attrs={'min':0,'max':100,'step':5,'unit_of_measurement':'lx'}
+        rev='a'*64
+        def evidence(doc):
+            proof=self.proof(doc)
+            return ('automation.kitchen',S,'rule-id','sensor-id',*proof) if proof else None
+        def project(result,**kwargs):
+            return m.condition_projection(result,helper=H,attrs=kwargs.get('attrs',attrs),observed=kwargs.get('observed','25'),binding_revision=kwargs.get('rev',rev))
+        condition={'id':'1','triggers':[],'conditions':[{'condition':'numeric_state','entity_id':S,'below':H}],'actions':[]}
+        bound=evidence(condition);row=project(bound)
+        self.assertEqual(row,{'kind':'lux_condition','lx':25,'unit':'lx','condition_scope':'global','condition_index':0,
+            'condition_sensor':S,'condition_bound':'below','config_revision':bound[-1],'binding_revision':rev})
+        self.assertIsNone(project(evidence(D))) # exact trigger proof is not a condition shortcut
+        self.assertIsNone(project(bound[:-2]+('sensor.foreign',bound[-1])))
+        self.assertIsNone(project(bound,observed='26'))
+        self.assertIsNone(project(bound,rev='not-a-revision'))
+        self.assertIsNone(project(None))

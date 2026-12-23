@@ -63,3 +63,43 @@ class DeviceScopeTests(unittest.TestCase):
         self.assertIsNone(scope(zone.entity_id,rows,area,valid,lambda k:k!='light.desk',members))
         self.assertIsNone(scope(zone.entity_id,[*rows,row('input_boolean.second','w',marker)],area,valid,read,members))
         self.assertIsNone(scope(zone.entity_id,[*rows,row('binary_sensor.extra','habitus_zone','w')],area,valid,read,members))
+
+
+    def test_camera_watch_keys_only_confirmed_dependencies_do_not_disclose_other_registry_rows(self):
+        module=run_path(str(Path(__file__).resolve().parents[2] /
+                           'custom_components/pilotsuite_single_action/brain_device_scope.py'))
+        keys=module['camera_membership_keys']
+        owner=SimpleNamespace(entity_id='binary_sensor.work', id='anchor-id', area_id='work',
+                              labels={'habitus_zone','w','other'}, device_id=None)
+        camera=SimpleNamespace(entity_id='camera.office',id='camera-id',area_id=None,
+                               labels={'w','secret-other'},device_id='camera-device')
+        areas={'work':SimpleNamespace(labels={'w'}),'private-area':SimpleNamespace(labels={'private'})}
+        devices={'camera-device':SimpleNamespace(area_id='work'),'other-device':SimpleNamespace(area_id='private-area')}
+        rows={owner.entity_id:owner,camera.entity_id:camera}
+        self.assertEqual(keys(owner.entity_id,camera.entity_id,rows.get,areas.get,devices.get,lambda _:True),
+                         {'schema':'pilotsuite/camera-watch/1','entity_ids':['binary_sensor.work','camera.office'],
+                          'registry_ids':['anchor-id','camera-id'],'area_ids':['work'],'device_ids':['camera-device'],
+                          'label_ids':['habitus_zone','w']})
+        camera.area_id='work'
+        self.assertEqual(keys(owner.entity_id,camera.entity_id,rows.get,areas.get,devices.get,lambda _:True)['device_ids'],[])
+        camera.labels={'secret-other'}
+        self.assertIsNone(keys(owner.entity_id,camera.entity_id,rows.get,areas.get,devices.get,lambda _:True))
+
+    def test_manual_control_projection_requires_exact_existing_binding_but_no_grant(self):
+        from datetime import datetime, timezone
+        scope = run_path(str(Path(__file__).resolve().parents[2] /
+                            'custom_components/pilotsuite_single_action/brain_device_scope.py'))['project_manual_control']
+        anchor='binary_sensor.work';helper='input_boolean.manual';mapping={'helper':helper,'targets':['light.desk']}
+        bound=SimpleNamespace(member_id=helper,zone_id=anchor,revision='a'*64)
+        state=SimpleNamespace(entity_id=helper,state='off',attributes={},last_updated=datetime(2026,1,1,tzinfo=timezone.utc))
+        def project(members={helper},can_control=True,found=(bound,state)):
+            return scope(mapping,anchor=anchor,zone_members=members,can_read=lambda _:True,
+                         can_control=lambda _:can_control,resolve=lambda *_:found)
+        self.assertEqual(project(),{**mapping,'control':{'revision':'a'*64,'value':'off','reported':'2026-01-01T00:00:00+00:00'}})
+        self.assertNotIn('grant',project()['control'])
+        self.assertEqual(project(members=set()),mapping)
+        self.assertEqual(project(can_control=False),mapping)
+        self.assertEqual(project(found=None),mapping)
+        self.assertEqual(project(found=(SimpleNamespace(member_id='input_boolean.foreign',zone_id=anchor,revision='a'*64),state)),mapping)
+        state.attributes['restored']=True
+        self.assertEqual(project(),mapping)

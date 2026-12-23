@@ -5,7 +5,9 @@
         "title": "PilotSuite einrichten",
         "menu_options": {
           "native_workspace": "PilotSuite-Seitenpanel",
-          "managed_scenes": "Verwaltete Szenen"
+          "managed_scenes": "Verwaltete Szenen",
+          "ai_data_inference": "PilotSuite · Lokale KI-Datengenerierung",
+          "ai_decision_inference": "PilotSuite · Lokale KI-Entscheidungsaufgaben"
         }
       },
       "native_workspace": {
@@ -21,21 +23,165 @@
         "data": {
           "confirm": "Szenenplattform einrichten"
         }
+      },
+      "ai_data_inference": {
+        "title": "Globale lokale KI-Datengenerierung",
+        "description": "Diese optionale KI-Aufgaben-Entität ist für berechtigte Home-Assistant-Nutzer und Systemautomationen verfügbar. Kein privater Styx-Anbieter. Nur dedizierte lokale Ollama-Inferenz ohne Tools, Cloud, HA-Zugangsdaten oder Rückgriff auf andere Modelle. Der ausdrücklich übergebene Aufgabentext wird unverschlüsselt an die konfigurierte lokale IPv4-Adresse (Port 11434) übertragen. Verifiziere den lokalen Server und das bereits installierte Modell selbst. Kein bevorzugtes Modell wird geändert.",
+        "data": {
+          "host": "Lokale IPv4-Adresse (ohne Port/URL)",
+          "model": "Installiertes Modell mit explizitem Tag",
+          "global_confirm": "Globale KI-Aufgaben-Verfügbarkeit ausdrücklich zulassen",
+          "local_inference_confirm": "Dedizierte lokale, toolfreie Inferenz ohne Cloud und Zugangsdaten bestätigt"
+        }
+      },
+      "ai_decision_inference": {
+        "title": "Globale lokale KI-Entscheidungsaufgaben",
+        "description": "Diese optionale Entität ist separat von Datengenerierung und Styx. Nur ausdrücklich übergebene Fragen und Zustandsdaten werden an den geprüften lokalen Ollama-Server unverschlüsselt über Port 11434 gesendet. Keine automatische Hausabfrage, Anhänge, Tools, Cloud, Zugangsdaten oder Modellwechsel. Die Modellwahrscheinlichkeiten sind Schätzungen, keine kalibrierten Messwerte oder Handlungserlaubnis. PilotSuite steuert dabei keine Geräte. Kein bevorzugtes Modell wird geändert.",
+        "data": {
+          "host": "Lokale IPv4-Adresse (ohne Port/URL)",
+          "model": "Installiertes Modell mit explizitem Tag",
+          "global_confirm": "Globale KI-Aufgaben-Verfügbarkeit ausdrücklich zulassen",
+          "local_inference_confirm": "Dedizierte lokale, toolfreie Inferenz ohne Cloud und Zugangsdaten bestätigt",
+          "decision_estimates_confirm": "Modellschätzungen sind keine Messwerte oder Schaltfreigabe; nur ausdrücklich übergebene Eingaben."
+        }
       }
     },
     "error": {
-      "confirmation_required": "Bitte bestätige die Einrichtung ausdrücklich."
+      "confirmation_required": "Bitte bestätige die Einrichtung ausdrücklich.",
+      "ai_data_inference_invalid": "Bitte prüfe Adresse, Modell-Tag und beide ausdrücklichen Bestätigungen.",
+      "ai_decision_inference_invalid": "Bitte prüfe Adresse, Modell-Tag und alle drei ausdrücklichen Bestätigungen."
     },
     "abort": {
       "managed_scenes_unavailable": "Verwaltete Szenen sind in dieser PilotSuite-Version noch nicht verfügbar. Bestehende Einstellungen bleiben unverändert.",
       "already_configured": "Dieser PilotSuite-Bereich ist bereits eingerichtet.",
-      "workspace_owned_by_yaml": "PilotSuite ist bereits per YAML eingerichtet. Vorhandene Einstellungen wurden nicht geändert."
+      "workspace_owned_by_yaml": "PilotSuite ist bereits per YAML eingerichtet. Vorhandene Einstellungen wurden nicht geändert.",
+      "ai_data_inference_unavailable": "Die lokale KI-Aufgaben-Entität ist noch nicht freigegeben.",
+      "ai_decision_inference_unavailable": "Die lokale KI-Entscheidungsentität ist noch nicht freigegeben."
     }
   },
   "issues": {
     "native_workspace_restart": {
       "title": "PilotSuite braucht einen Home-Assistant-Neustart",
       "description": "Starte Home Assistant neu, um das PilotSuite-Seitenpanel anzuzeigen. Bis dahin bleibt die bisherige Einrichtung unverändert."
+    }
+  },
+  "services": {
+    "get_zone_context": {
+      "name": "Habitus-Zonenkontext lesen",
+      "description": "Liest Anwesenheit und eindeutig zugeordnete Messwerte einer Habitus-Zone. Keine Geräteaktion; nur für angemeldete menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Zonen-Anwesenheitssensor",
+          "description": "Der vorhandene, eindeutig zugeordnete Habitus-Zonenanker (Binärsensor)."
+        }
+      }
+    },
+    "get_zone_activity": {
+      "name": "Habitus-Zonenaktivität lesen",
+      "description": "Beobachtete Anwesenheits- und Licht-Zustandswechsel der letzten zwei Stunden. Keine Ursachenanalyse, kein Steuerbefehl. Nur für aktive menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Zonen-Anwesenheitssensor",
+          "description": "Der vorhandene, eindeutig zugeordnete Habitus-Zonenanker (Binärsensor)."
+        }
+      }
+    },
+    "get_zone_routes": {
+      "name": "Habitus-Zonenwege lesen",
+      "description": "Beobachtete Hin- und Rückrichtungen der letzten sechs Stunden für eine gewählte Zone. Keine Personenverfolgung, keine Live-Aussage oder Geräteaktion. Nur aktive menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Zonen-Anwesenheitssensor",
+          "description": "Der vorhandene, eindeutig zugeordnete Habitus-Zonenanker (Binärsensor)."
+        }
+      }
+    },
+    "preview_zone_scene": {
+      "name": "Habitus-Zonenszene voranzeigen",
+      "description": "Vergleicht eine vorhandene eindeutig zugeordnete native Lichtszene mit dem aktuellen Zustand. Keine Aktivierung, Speicherung oder Testschaltung. Nur aktive menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Zonen-Anwesenheitssensor",
+          "description": "Der vorhandene, eindeutig zugeordnete Habitus-Zonenanker (Binärsensor)."
+        },
+        "scene": {
+          "name": "Native Lichtszene",
+          "description": "Die vorhandene, für diese Zone eindeutig freigegebene native Home-Assistant-Lichtszene."
+        }
+      }
+    },
+    "compare_afterrun": {
+      "name": "Nachlaufzeiten beobachten und vergleichen",
+      "description": "Vergleicht beobachtete geschlossene Abwesenheitsintervalle (Aus→Ein) der letzten zwei Stunden mit dem aktuellen Originalhelfer und einer ausgewählten Dauer. Keine Kausalität, Empfehlung, Bewertung, Schaltung oder Änderung. Nur aktive menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus-Zonenanker",
+          "description": "Vorhandener eindeutig zugeordneter Anwesenheitssensor."
+        },
+        "rule": {
+          "name": "Originalautomation",
+          "description": "Die tatsächlich geladene und eindeutig zugeordnete Nachlaufregel."
+        },
+        "helper": {
+          "name": "Original-Nachlaufhelfer",
+          "description": "Vorhandener Minutenhelfer aus dieser Regel."
+        },
+        "path": {
+          "name": "Original-Regelpfad",
+          "description": "Einer der beiden bestätigten Timer-Start-Pfade (Abwesenheitsstart oder Präsenzimpuls). Auswahl ändert keine Automation."
+        },
+        "candidate": {
+          "name": "Vergleichsdauer",
+          "description": "Nur Vorschau in Minuten (5–30 und im Raster des Originalhelfers)."
+        }
+      }
+    },
+    "get_zone_rule_context": {
+      "name": "Bestätigte Regelparameter lesen",
+      "description": "Liest für eine ausgewählte geladene und eingeschaltete Originalautomation nur bestätigte Minuten-, Lux- oder Prozenthelfer. Kein Ausführungsnachweis, keine Änderung. Nur aktive menschliche Administratoren.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus-Zonenanker",
+          "description": "Vorhandener eindeutig zugeordneter Anwesenheitssensor."
+        },
+        "rule": {
+          "name": "Originalautomation",
+          "description": "Tatsächlich geladene, direkt zugeordnete Originalregel."
+        }
+      }
+    },
+    "get_enrolled_zone_status": {
+      "name": "Global freigegebenes Zonensignal lesen",
+      "description": "Nur ein ausdrücklich global freigegebenes Anwesenheitssignal dieser Zone. Alle Core-Systemaufrufer; keine Schaltung, Historie oder Modellabfrage.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus-Zonenanker",
+          "description": "Genau dieser separat global freigegebene Anwesenheitssensor."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "zone_context_authorization": {
+      "message": "Für diese Aktion ist ein aktiver menschlicher Administrator erforderlich."
+    },
+    "zone_context_workspace": {
+      "message": "Der native PilotSuite-Arbeitsbereich ist derzeit nicht geladen."
+    },
+    "zone_context_unavailable": {
+      "message": "Der ausgewählte Habitus-Zonenanker ist nicht eindeutig verfügbar oder lesbar."
+    },
+    "zone_activity_changed": {
+      "message": "Zonenzuordnung oder Berechtigung hat sich geändert. Keine Auswertung zurückgegeben."
+    },
+    "zone_scene_unavailable": {
+      "message": "Die native Lichtszene oder die zugeordneten Geräte konnten nicht eindeutig geprüft werden. Keine Szene ausgeführt."
+    },
+    "zone_afterrun_unavailable": {
+      "message": "Nachlaufregel, Helfer, Vergleichsdauer oder aktuelle Zuordnung sind nicht eindeutig bestätigt. Nichts geändert."
+    },
+    "zone_rule_context_unavailable": {
+      "message": "Originalregel, Zonenzuordnung oder die geprüften Parameter sind nicht eindeutig verfügbar. Keine Änderung."
     }
   }
 }

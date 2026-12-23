@@ -14,6 +14,10 @@ test('native details only emit for an exact currently exposed entity, without ac
   assert.equal(open('light.fixture'),true);
   assert.equal(open('sensor.other'),false);
   assert.equal(open('light.fixture '),false);
+  panel.dataset={pilotAppShell:'true'};
+  assert.equal(open('light.fixture'),false);
+  panel.dataset={};panel.ha.states['sensor.other']={entity_id:'sensor.mismatch'};
+  assert.equal(open('sensor.other'),false);
   panel.offline=true;
   assert.equal(open('sensor.real'),false);
   panel.offline=false;

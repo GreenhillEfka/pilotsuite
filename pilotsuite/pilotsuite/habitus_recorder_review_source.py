@@ -7,18 +7,20 @@ from .habitus_action_provenance import ActionWitness, LightStateEdge, normalize_
 from .habitus_light_evidence_file import AuthorizedLightScope
 from .habitus_light_review import LightOpportunity
 from .habitus_light_review_api import ScopedLightEvidence
+from .habitus_coverage import IndependentCoverage, qualified_lights
 
 _LIGHT = re.compile(r'light\.[a-z0-9_]{1,128}\Z')
 
 
 @dataclass(frozen=True)
 class ScopedRecorderWindow:
-    """One independently verified, fully observed same-revision opportunity."""
+    """One authorized same-revision observation; independent coverage is optional."""
     start: datetime
     end: datetime
     eligible_lights: frozenset[str]
     recorder_report: dict
     witnesses: tuple = ()
+    coverage: IndependentCoverage | None = None
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,13 @@ def bind_recorder_review_source(load_report):
                         return None
                 actions = normalize_light_actions(edges, witnesses, start=window.start,
                                                    end=window.end, zone_lights=comparable)
-                episodes.append(LightOpportunity(window.start, comparable, actions))
+                # Known Recorder samples alone do not prove complete coverage.
+                # An independent typed exact-scope attestation is mandatory for
+                # absence and training/holdout; trusted action evidence remains visible.
+                covered = qualified_lights(window.coverage, scope=scope, start=window.start,
+                                           end=window.end, eligible=comparable, edges=edges)
+                episodes.append(LightOpportunity(window.start, comparable, actions,
+                                                complete_lights=covered))
             return ScopedLightEvidence(report.zone_lights, report.rule_targets, report.group_members, tuple(episodes))
         except (ValueError, TypeError, KeyError, AttributeError):
             return None

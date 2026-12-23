@@ -3,12 +3,48 @@ const CAMERA=/^camera\.[a-z0-9_]+$/;
 const NATIVE_HLS=/^\/api\/hls\/[a-f0-9]{32,128}\/master_playlist\.m3u8$/;
 const MIME=new Set(['image/jpeg','image/png','image/webp','image/avif']);
 
+// Only these exact registry dependency IDs are retained for the open detail.
+// The server already proved membership; this data is invalidation-only.
+export function cameraWatchScope(raw,anchor,entity){
+  if(raw?.schema!=='pilotsuite/camera-watch/1')return null;
+  const valid=(list,min,max)=>Array.isArray(list)&&list.length>=min&&list.length<=max&&
+    new Set(list).size===list.length&&list.every(id=>typeof id==='string'&&/^[a-zA-Z0-9_.:-]{1,128}$/.test(id));
+  if(!valid(raw.entity_ids,2,2)||!raw.entity_ids.includes(anchor)||!raw.entity_ids.includes(entity)||
+     !valid(raw.registry_ids,2,2)||!valid(raw.area_ids,1,2)||!valid(raw.device_ids,0,1)||
+     !valid(raw.label_ids,2,2)||!raw.label_ids.includes('habitus_zone'))return null;
+  return Object.fromEntries(['entity_ids','registry_ids','area_ids','device_ids','label_ids'].map(key=>[key,[...raw[key]].sort()]));
+}
+export function cameraScopeAffected(scope,type,data){
+  if(!scope||!data||typeof data!=='object')return false;
+  const matches=(ids,...values)=>values.some(value=>typeof value==='string'&&ids.includes(value));
+  const affected=fields=>{
+    if(data.action!=='update')return true;
+    if(!data.changes||typeof data.changes!=='object'||Array.isArray(data.changes))return true;
+    return Object.keys(data.changes).some(key=>fields.includes(key));
+  };
+  if(type==='entity_registry_updated'){
+    if(matches(scope.entity_ids,data.entity_id,data.old_entity_id)||matches(scope.registry_ids,data.id,data.registry_id))
+      return affected(['entity_id','area_id','device_id','labels','disabled_by','hidden_by','unique_id','config_entry_id']);
+    // Another directly marked zone anchor may create ambiguous ownership.
+    // Only inspect label metadata present in this event, not the global registry.
+    if(!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(data.entity_id??''))return false;
+    const tag=scope.label_ids.find(value=>value!=='habitus_zone');
+    const labels=data.changes?.labels;
+    return [data.labels,data.old_labels,data.new_labels,labels,labels?.old,labels?.new,labels?.old_value,labels?.new_value]
+      .some(values=>Array.isArray(values)&&values.length<=128&&values.includes(tag));
+  }
+  if(type==='area_registry_updated')return matches(scope.area_ids,data.area_id,data.old_area_id)&&affected(['labels','area_id']);
+  if(type==='device_registry_updated')return matches(scope.device_ids,data.device_id,data.old_device_id)&&affected(['area_id','disabled_by']);
+  if(type==='label_registry_updated')return matches(scope.label_ids,data.label_id,data.old_label_id);
+  return false;
+}
+
 export function nativeCameraStreamPath(value) {
   return typeof value==='string'&&NATIVE_HLS.test(value)?value:null;
 }
 
 export function mountZoneCameraDetail(host,{
-  anchor,entity,name='Kamera',loadSnapshot,loadStream,attachHls,
+  anchor,entity,name='Kamera',loadSnapshot,loadStream,attachHls,showHeading=true,
 }={}) {
   if(typeof anchor!=='string'||!anchor||typeof entity!=='string'||!CAMERA.test(entity))
     throw new TypeError('Invalid camera target');
@@ -18,7 +54,8 @@ export function mountZoneCameraDetail(host,{
   const region=make('section');region.className='ps-camera-detail';
   const status=make('p');status.setAttribute('role','status');
   const media=make('div');
-  region.append(make('h3',typeof name==='string'?name.slice(0,120):'Kamera'),status,media);
+  if(showHeading)region.append(make('h3',typeof name==='string'?name.slice(0,120):'Kamera'));
+  region.append(status,media);
   host.append(region);
   let current=null,closed=false,objectUrl=null,video=null,stopTransport=null;
   const clean=()=>{
@@ -40,12 +77,13 @@ export function mountZoneCameraDetail(host,{
 
   async function show({depth,authorized,revision,canStream=false}={}){
     if(closed)return;
-    const advanced=depth==='camera-detail';
+    const live=depth==='camera-detail';
+    const advanced=live||depth==='camera-preview';
     region.hidden=!advanced;
     if(!advanced||authorized!==true||typeof revision!=='string'||!revision||revision.length>200){
       clean();status.textContent=advanced?'Kamera hier nicht verfügbar.':'';return;
     }
-    const key=JSON.stringify([revision,canStream===true]);
+    const key=JSON.stringify([depth,revision,canStream===true]);
     if(current?.key===key)return;
     clean();
     const cycle={key,controller:new AbortController()};
@@ -60,8 +98,8 @@ export function mountZoneCameraDetail(host,{
       allowed=answer?.anchor===anchor&&answer.entity===entity&&answer.revision===revision&&answer.authorized===true;
       if(allowed)hasImage=still(answer.blob);
     }catch{if(!active())return;}
-    status.textContent=hasImage?'Standbild. Livebild nicht verfügbar.':'Kein Kamerabild verfügbar.';
-    if(!allowed||canStream!==true||typeof loadStream!=='function')return;
+    status.textContent=hasImage?(live?'Standbild. Livebild nicht verfügbar.':'Standbild.'):'Kein Kamerabild verfügbar.';
+    if(!live||!allowed||canStream!==true||typeof loadStream!=='function')return;
     const candidate=make('video');
     const native=Boolean(candidate.canPlayType('application/vnd.apple.mpegurl'));
     if(!native&&typeof attachHls!=='function')return;

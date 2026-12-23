@@ -13,6 +13,8 @@ from .managed_scene_store import ManagedSceneStore
 from .scene import publish_stored_scene
 
 DOMAIN="pilotsuite_single_action"
+# Enable only after the pinned genuine Core edited-route fixture has run.
+EDITED_SCENE_SAVE_READY=False
 
 
 def entry_enabled(hass):
@@ -37,6 +39,9 @@ class ManagedSceneRoutes:
 
     def writable(self,user):
         return bool(user and user.is_admin and entry_enabled(self.hass))
+
+    def edited_writable(self,user):
+        return EDITED_SCENE_SAVE_READY is True and self.writable(user)
 
     async def catalog(self,connection,anchor):
         authorized=await self.adapter._authorize(connection,anchor)
@@ -74,11 +79,16 @@ class ManagedSceneRoutes:
         return await self.adapter.prepare(connection,anchor=msg["anchor"],
                                           name=msg["name"],selected=msg["selected"])
 
-    async def confirm(self,connection,msg):
+    async def prepare_edited(self,connection,msg):
+        if EDITED_SCENE_SAVE_READY is not True or not entry_enabled(self.hass):return {'status':'unavailable'}
+        return await self.adapter.prepare_edited(connection,anchor=msg['anchor'],name=msg['name'],desired=msg['desired'])
+
+    async def confirm(self,connection,msg,*,edited=False):
+        if edited and EDITED_SCENE_SAVE_READY is not True:return {'status':'unavailable'}
         if not entry_enabled(self.hass):
             return {"status":"unavailable"}
         result=await self.adapter.confirm(connection,anchor=msg["anchor"],
-                                         receipt=msg["receipt"],confirmed=msg["confirmed"])
+                                         receipt=msg["receipt"],confirmed=msg["confirmed"],edited=edited)
         # Queue only after an exact successful, consumed commit. A receipt
         # marked unconfirmed only supplies a readback UID, never publication.
         if result["status"]=="stored_registration_pending" and result.get("sceneUid"):
@@ -114,6 +124,21 @@ def register_managed_scene_routes(hass,source,*,workspace_listing,current,policy
     async def prepare(_hass,connection,msg):
         connection.send_result(msg["id"],await routes.prepare(connection,msg))
 
+    @ws.websocket_command({"type":DOMAIN+"/managed_scene_edited_prepare",vol.Required("anchor"):str,
+                          vol.Required("name"):str,vol.Required("desired"):[{vol.Required("entity"):str,
+                              vol.Required("state"):str,vol.Optional("brightness"):int}]})
+    @ws.require_admin
+    @ws.async_response
+    async def prepare_edited(_hass,connection,msg):
+        connection.send_result(msg["id"],await routes.prepare_edited(connection,msg))
+
+    @ws.websocket_command({"type":DOMAIN+"/managed_scene_edited_confirm",vol.Required("anchor"):str,
+                          vol.Required("receipt"):str,vol.Required("confirmed"):bool})
+    @ws.require_admin
+    @ws.async_response
+    async def confirm_edited(_hass,connection,msg):
+        connection.send_result(msg["id"],await routes.confirm(connection,msg,edited=True))
+
     @ws.websocket_command({"type":DOMAIN+"/managed_scene_confirm",vol.Required("anchor"):str,
                           vol.Required("receipt"):str,vol.Required("confirmed"):bool})
     @ws.require_admin
@@ -137,6 +162,6 @@ def register_managed_scene_routes(hass,source,*,workspace_listing,current,policy
     hass.data[scene_entry.INVOCATION_KEY]=ManualSceneInvocation(
         hass,registry=er.async_get(hass),workspace_listing=workspace_listing,current=current,
         enabled=lambda:source._active() and entry_enabled(hass))
-    for callback in (prepare,confirm,status,catalog):
+    for callback in (prepare,confirm,prepare_edited,confirm_edited,status,catalog):
         ws.async_register_command(hass,callback)
     return routes

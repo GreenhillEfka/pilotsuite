@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+<title id="title">PilotSuite</title>
+<defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0a152c"/><stop offset=".55" stop-color="#111936"/><stop offset="1" stop-color="#21123c"/></linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#43e7ff"/><stop offset=".53" stop-color="#576dba"/><stop offset="1" stop-color="#ad75ff"/></linearGradient>
+  <linearGradient id="word" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#43f0ff"/><stop offset="1" stop-color="#d89aff"/></linearGradient>
+</defs>
+<rect x="3" y="3" width="122" height="122" rx="25" fill="url(#tile)" stroke="url(#edge)" stroke-width="2.5"/>
+<image x="-3" y="-3" width="134" height="134" xlink:href="brain-mark.png"/>
+<path d="M54 115H74" stroke="url(#edge)" stroke-width="2.5" stroke-linecap="round" opacity=".85"/>
+</svg>

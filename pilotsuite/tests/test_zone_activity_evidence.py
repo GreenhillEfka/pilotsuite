@@ -64,3 +64,56 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(report['actions'][0]['at'],T1)
         self.assertFalse(report['actions'][0]['reversible'])
         self.assertEqual(reader('work',{LIGHT:[row(T1,'on')]},{LIGHT},at(T0),at(T2))['actions'],[])
+
+    def test_habitus_observed_uses_exact_window_and_no_causal_claims(self):
+        from datetime import datetime, timedelta, timezone
+        reader=importlib.import_module(package.__name__+'.zone_activity_evidence').recorder_zone_activity
+        start=datetime(2026,1,1,tzinfo=timezone.utc);end=start+timedelta(hours=2)
+        anchor='binary_sensor.fixture_zone';other='light.other';missing='light.missing'
+        def row(entity, seconds,state,attrs=None):
+            return types.SimpleNamespace(entity_id=entity,last_changed=start+timedelta(seconds=seconds),state=state,attributes=attrs or {})
+        history={anchor:[row(anchor,0,'off'),row(anchor,30,'on'),row(anchor,90,'off'),row(anchor,200,'on'),row(anchor,400,'off')],
+                 LIGHT:[row(LIGHT,0,'off'),row(LIGHT,45,'on'),row(LIGHT,70,'off'),row(LIGHT,215,'on'),row(LIGHT,220,'off'),row(LIGHT,350,'on')],
+                 other:[row(other,0,'off'),row(other,40,'unknown'),row(other,50,'on'),row(other,51,'off'),row(other,55,'on')],
+                 'light.foreign':[row('light.foreign',0,'off'),row('light.foreign',60,'on')]}
+        summary=reader(anchor,history,{anchor,LIGHT,other,missing},start,end)['habitus_observed']
+        self.assertEqual(summary,{'schema':'pilotsuite/habitus-observed-recorder/1','source':'ha_recorder','start':start.isoformat(),'end':end.isoformat(),
+                                  'light_entities':3,'series_with_known_gaps':2,'presence_starts':2,'light_ons':4,
+                                  'starts_with_near_light_on':2,'near_light_ons':3,'coverage_confirmed':False,'origin':'unknown'})
+        observed=importlib.import_module(package.__name__+'.zone_activity_evidence').observed_habitus_summary
+        patterns=observed(anchor,history,{anchor,LIGHT,other,missing},start,end,True)['light_patterns']
+        self.assertFalse(patterns['arrival_series_known_gap'])
+        self.assertEqual({r['entity']:r for r in patterns['lights']}[LIGHT],
+            {'entity':LIGHT,'light_ons':3,'near_light_ons':2,'arrival_starts_with_near_light_on':2,
+             'light_series_known_gap':False})
+        self.assertEqual({r['entity']:r for r in patterns['lights']}[missing]['light_series_known_gap'],True)
+        self.assertNotIn('light.foreign',str(patterns))
+        self.assertEqual(observed(anchor,history,{anchor,LIGHT,other,missing},start,end,True)['light_patterns'],patterns)
+        self.assertIsNone(reader(anchor,history,{LIGHT},start,end)['habitus_observed'])
+        self.assertIsNone(reader(anchor,history,{anchor},start,end)['habitus_observed'])
+
+    def test_habitus_observed_gaps_ties_restored_and_no_baseline(self):
+        from datetime import datetime, timedelta, timezone
+        observed=importlib.import_module(package.__name__+'.zone_activity_evidence').observed_habitus_summary
+        start=datetime(2026,1,1,tzinfo=timezone.utc);end=start+timedelta(hours=2)
+        anchor='binary_sensor.fixture_zone'
+        def row(entity, seconds,state,attrs=None):
+            return types.SimpleNamespace(entity_id=entity,last_changed=start+timedelta(seconds=seconds),state=state,attributes=attrs or {})
+        history={anchor:[row(anchor,1,'on'),row(anchor,9,'off'),row(anchor,10,'on'),row(anchor,15,'off',{'restored':True}),row(anchor,20,'on')],
+                 LIGHT:[row(LIGHT,0,'off'),row(LIGHT,12,'on'),row(LIGHT,12,'off'),row(LIGHT,13,'on'),row(LIGHT,14,'off'),row(LIGHT,17,'on'),row(LIGHT,18,'off'),row(LIGHT,22,'on')]}
+        data=observed(anchor,history,{anchor,LIGHT},start,end)
+        self.assertEqual(data['presence_starts'],1)
+        self.assertEqual(data['light_ons'],2)
+        self.assertEqual(data['near_light_ons'],0)
+        self.assertEqual(data['series_with_known_gaps'],2)
+        self.assertFalse(data['coverage_confirmed'])
+        self.assertEqual(data['origin'],'unknown')
+        repeated={anchor:[row(anchor,0,'off'),row(anchor,5,'on'),row(anchor,100,'off'),row(anchor,200,'on')],
+                  LIGHT:[row(LIGHT,0,'off'),row(LIGHT,10,'on'),row(LIGHT,20,'off'),row(LIGHT,30,'on'),
+                         row(LIGHT,50,'off'),row(LIGHT,210,'on')]}
+        pattern=observed(anchor,repeated,{anchor,LIGHT},start,end,True)['light_patterns']['lights'][0]
+        self.assertEqual(pattern['near_light_ons'],3)
+        self.assertEqual(pattern['arrival_starts_with_near_light_on'],2)
+        empty=observed(anchor,{}, {anchor,LIGHT},start,end)
+        self.assertEqual(empty['series_with_known_gaps'],2)
+        self.assertEqual(empty['light_ons'],0)

@@ -1469,12 +1469,27 @@ function start(script,args,find){
   const panel=appFrame.locator('.brain-panel');
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
   const expectedLegend=[
-    ['configured','Nur konfiguriert'],['pulse','Sensorwert geändert'],
-    ['verified','Regelweg belegt'],['active-path','Pfad läuft'],
-    ['timer','Nachlauf aktiv'],['target','Ziel aus Regelspur'],
-    ['manual','Manueller Modus · Licht an'],
+    ['configured','Nur konfiguriert','.brain-configured-edge'],
+    ['pulse','Sensorwert geändert','.brain-live-input-pulse'],
+    ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
+    ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
+    ['active-path','Pfad läuft','.brain-running-path'],
+    ['timer','Nachlauf aktiv','.brain-timer-active'],
+    ['target','Ziel aus Regelspur','.brain-resolved-target'],
+    ['manual','Manueller Modus · Licht an','.brain-manual-path'],
   ];
   const legendRows=legend.locator('.brain-legend-list > li');
+  const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
+  const legendNote=legend.getByText(/Ein aktiver Nachlauf ist/);
+  const checkVisibleLegend=async()=>assert.deepEqual(...await legend.evaluate((node,kinds)=>{
+    const drawing=node.parentElement.querySelector('.brain-drawing');
+    const actual=[...node.querySelectorAll('.brain-legend-list > li:not([hidden])')].map(li=>li.dataset.legendKind);
+    const expected=kinds.filter(([, ,selector])=>drawing.querySelector(selector)).map(([kind])=>kind);
+    return [actual,expected];
+  },expectedLegend),'collapsed legend contains only types drawn in this view');
+  await checkVisibleLegend();
+  await legendToggle.press('Enter');
+  await legendNote.waitFor();
   for(const [kind,label] of expectedLegend){
     await legend.getByText(label,{exact:true}).waitFor();
     assert.equal(await legend.locator('.brain-legend-'+kind).innerText(),label);
@@ -1490,21 +1505,23 @@ function start(script,args,find){
     assert.equal(new Set(patterns).size,expectedLegend.length,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
-  const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
-  const legendNote=legend.getByText(/Ein aktiver Nachlauf ist/);
+  await legendToggle.press('Enter');
+  await legendNote.waitFor({state:'hidden'});
   for(const width of [320,393]){
     await primary.setViewportSize({width,height:852});
     await settleBrainSize();
     const geometryBeforeHelp=await scopeGeometry();
-    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
+    await checkVisibleLegend();
     assert.equal(await legendNote.isVisible(),false);
     assert.equal(await legendToggle.evaluate(el=>{const box=el.getBoundingClientRect();
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
     await legendToggle.press('Enter');
     await legendNote.waitFor();
+    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
     assert.deepEqual(await scopeGeometry(),geometryBeforeHelp);
     await legendToggle.press('Enter');
     await legendNote.waitFor({state:'hidden'});
+    await checkVisibleLegend();
     assert.deepEqual(await scopeGeometry(),geometryBeforeHelp);
   }
   await stage.focus();

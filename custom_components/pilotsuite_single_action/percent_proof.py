@@ -69,3 +69,24 @@ def consumer_proof(helper, sources):
     if len(owners)!=1:return None
     revisions.sort()
     return {'owner':owners[0], 'consumers':[row[0] for row in revisions], 'revisions':revisions}
+
+
+def trigger_projection(evidence, *, helper, attrs, observed, binding_revision):
+    """The proven literal owner trigger, never a downstream lamp dim level."""
+    if (type(evidence) is not dict or type(attrs) is not dict or type(helper) is not str or not HELPER.fullmatch(helper)
+            or type(binding_revision) is not str or not re.fullmatch(r'[a-f0-9]{64}',binding_revision)):
+        return None
+    owner=evidence.get('owner');consumers=evidence.get('consumers');rows=evidence.get('revisions');scope=evidence.get('scope')
+    if (not isinstance(owner,str) or not re.fullmatch(r'automation\.[a-z0-9_]{1,128}',owner)
+            or type(consumers) is not list or type(rows) is not list or not 1<=len(rows)<=32
+            or type(scope) is not list or len(scope)!=6 or not all(type(item) is str and item for item in scope[:4])
+            or not all(type(item) is list and all(type(value) is str for value in item) for item in scope[4:])):
+        return None
+    if any(type(row) is not list or len(row)!=4 or type(row[0]) is not str or not ENTITY.fullmatch(row[0])
+            or any(type(value) is not str or not value for value in row[1:]) or not re.fullmatch(r'[a-f0-9]{64}',row[3]) for row in rows):
+        return None
+    if consumers!=[row[0] for row in rows] or len(set(consumers))!=len(consumers):return None
+    owners=[row for row in rows if row[0]==owner]
+    if len(owners)!=1 or grid(attrs,observed) is None:return None
+    return {'kind':'percent_trigger','percent':_number(observed),'unit':'%',
+            'config_revision':owners[0][3],'binding_revision':binding_revision}

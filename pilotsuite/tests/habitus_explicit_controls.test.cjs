@@ -9,6 +9,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};this.dataset={};}
     attachShadow(){this.shadowRoot=new Node('root')}
     append(...children){for(const node of children)node.parentNode=this;this.children.push(...children)}
+    prepend(...children){for(const node of children)node.parentNode=this;this.children.unshift(...children)}
     before(node){this.parentNode.insertBefore(node,this)}
     insertBefore(elem,next){elem.parentNode=this;this.children.splice(this.children.indexOf(next),0,elem)}
     replaceChildren(){this.children=[]}
@@ -17,11 +18,11 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     querySelector(tag){return this.querySelectorAll(tag)[0]}
     querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):tag==='[data-ps-presence-anchor]'?Object.hasOwn(e.dataset,'psPresenceAnchor'):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}
   }
-  const document={createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
+  const document={visibilityState:'visible',addEventListener(){},removeEventListener(){},createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
     HTMLElement:Node,document,location:{search:''},URLSearchParams,Intl,
-    // This structural device fixture never opens the timeline. Real mutation
-    // delivery is covered by test_native_timeline_disclosure_browser.cjs.
+    // The structural device fixture also records the initial zone timeline read.
+    // Real mutation delivery is covered by test_native_timeline_disclosure_browser.cjs.
     MutationObserver:class {observe(){} disconnect(){}},
     customElements:{get(){},define(_,element){implementation=element}},
     setTimeout(){return 1},clearTimeout(){}
@@ -37,6 +38,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
       const row=targets.find(z=>z.anchor===request.anchor);
       if(request.type.endsWith('/workspace'))return row?{zone:row.name,presence:row.state,members:[row]}:{zones:targets};
       if(request.type.endsWith('/end_status'))return {available:false};
+      if(request.type.endsWith('/zone_activity')){assert(row);assert.equal(request.run_proofs,undefined);return {zone:row.anchor,timeline:[],actions:[]};}
       if(request.type.endsWith('/inspect')){
         const report=reports.get(row.entity);
         return {zone:row.name,entity:row.entity,name:row.name,value:report?.value??row.state,revision:'r',reported:'t',
@@ -85,6 +87,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     byText(dashboard.shadowRoot.querySelector('.ps-location-back'),'Alle Zonen').onclick();
     await pending();
   }
+  assert.deepEqual(calls.filter(r=>r.type.endsWith('/zone_activity')).map(r=>r.anchor),targets.map(row=>row.anchor));
   assert.equal(calls.filter(r=>r.type.endsWith('/preview')).length,26);
   assert.equal(calls.filter(r=>r.type.endsWith('/confirm')).length,26);
 });

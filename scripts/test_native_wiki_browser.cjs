@@ -52,9 +52,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   const diagnostics=await page.evaluate(()=>document.querySelector('home-assistant').hass.callWS({
    type:'pilotsuite_single_action/workspace_diagnostics'}));
   assert.deepEqual(Object.keys(diagnostics).sort(),
-   ['backup','core_version','integration_version','light_http','managed_scenes','native_entry','swagger','wiki']);
-  assert.equal(diagnostics.wiki,true);assert.equal(diagnostics.swagger,true);
-  await nav.getByRole('button',{name:'Zonen',exact:true}).click();
+   ['app_store_entry','backup','core_version','integration_version','light_http','managed_scenes','native_entry','native_protocol','runtime_attested','swagger','wiki']);
+  assert.equal(diagnostics.wiki,true);assert.equal(diagnostics.swagger,true);assert.equal(diagnostics.runtime_attested,true);assert.equal(diagnostics.native_protocol,3);
+  assert.equal(diagnostics.app_store_entry.installed_version,'0.1.0-alpha.135');
+  assert.equal(diagnostics.app_store_entry.latest_version,'0.1.0-alpha.999');
+  assert.equal(diagnostics.app_store_entry.state,'available');
+  await status.getByText('0.1.0-alpha.135',{exact:true}).waitFor();
+  await status.getByText('0.1.0-alpha.999',{exact:true}).waitFor();
+  await nav.getByRole('button',{name:'Habitus-Zonen',exact:true}).click();
   await host.getByRole('button',{name:/^native presence 0(?:\s|$)/i}).click();
   const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
   await zone.waitFor();

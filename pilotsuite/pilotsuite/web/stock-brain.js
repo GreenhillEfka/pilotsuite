@@ -1,13 +1,13 @@
 /* Reconstructed stock-only map. It reuses the shipped camera; registry membership is not a causal graph. */
 import {BrainScene} from './app-panel/brain-scene-v5.js';
-import {readStockHabitusInventory,stockSnapshotText,openStockOriginal,readStockLightHistory,readStockSensorHistory} from './stock-habitus-inventory.js';
+import {zoneNavigationName,readStockHabitusInventory,stockSnapshotText,openStockOriginal,readStockLightHistory,readStockSensorHistory} from './stock-habitus-inventory.js';
 import {mountStockMotionComparison} from './stock-brain-motion.js';
 import {mountStockScenePreview} from './stock-scene-preview.js';
 
 export function stockBrainNodes(rows, anchor=null){
   const zones=Array.isArray(rows)?rows:[];
-  if(!anchor)return {scope:'overview',all:zones.map(zone=>({id:zone.id,name:zone.name,state:zone.presence})),
-    markers:zones.slice(0,30).map(zone=>({id:zone.id,name:zone.name,state:zone.presence}))};
+  if(!anchor)return {scope:'overview',all:zones.map(zone=>({id:zone.id,name:zoneNavigationName(zone.name),state:zone.presence})),
+    markers:zones.slice(0,30).map(zone=>({id:zone.id,name:zoneNavigationName(zone.name),state:zone.presence}))};
   const zone=zones.find(row=>row.id===anchor);
   if(!zone)return {scope:'missing',all:[],markers:[]};
   const all=zone.members.map(({id,name,state,unit})=>({id,name,state,unit}));
@@ -86,7 +86,7 @@ export function mountStockActivity(host,{facade,active,anchor,onMarker=()=>{},du
     if(attempt!==generation)return;
     const zone=fresh.selected&&fresh.zones.find(candidate=>candidate.id===anchor);
     if(!valid()||!zone){stop('Beobachtung nicht möglich: Zone nicht aktuell lesbar.');return;}
-    const candidates=[{id:anchor,name:zone.name+' · Präsenz'},...zone.members.filter(row=>scopedTypes.test(row.id))];
+    const candidates=[{id:anchor,name:zoneNavigationName(zone.name)+' · Präsenz'},...zone.members.filter(row=>scopedTypes.test(row.id))];
     if(candidates.length>64){stop('Beobachtung nicht möglich: mehr als 64 lesbare Zonenpunkte.');return;}
     for(const {id,name} of candidates){
       const value=stockActivitySnapshot(facade.states,id);
@@ -115,7 +115,7 @@ export function mountStockBrain(host,{facade,active=()=>true}={}){
   const view=e('div'), camera=e('div','','brain-camera');
   const stage=e('div','','brain-figure');stage.tabIndex=0;
   stage.setAttribute('aria-label','Räumliche Karte der Habitus-Zonen');
-  stage.dataset.cameraZoom='anchored';
+  stage.dataset.cameraZoom='anchored';stage.dataset.brainPrimaryViewport='';
   const zoomHelp=e('p','Maus oder Trackpad: Erst die Karte fokussieren, dann stufenlos zoomen. Mit zwei Fingern geht es direkt auf der Karte.','stock-brain-zoom-help');
   const helpId='ps-stock-brain-zoom-help';
   zoomHelp.id=helpId;stage.setAttribute('aria-describedby',helpId);
@@ -159,7 +159,7 @@ export function mountStockBrain(host,{facade,active=()=>true}={}){
     const data=stockBrainNodes(rows,next);
     const mapped=rows.find(zone=>zone.id===next);
     let scopeLost=false;
-    title.textContent=mapped?'3D-Brain · '+mapped.name:'3D-Brain · Habitus-Zonen';
+    title.textContent=mapped?'3D-Brain · '+zoneNavigationName(mapped.name):'3D-Brain · Habitus-Zonen';
     read.textContent='Zuordnungen erneut prüfen';back.hidden=!mapped;
     list.replaceChildren();pins.replaceChildren();clearSelection();motion.replaceChildren();scenePreview.replaceChildren();
     if(!next&&rows.length>=2)mountStockMotionComparison(motion,{zones:rows,facade,active:available});

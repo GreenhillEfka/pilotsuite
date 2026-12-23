@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="250" height="100" viewBox="0 0 250 100" role="img" aria-labelledby="title">
+<title id="title">PilotSuite</title>
+<defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0a152c"/><stop offset=".55" stop-color="#111936"/><stop offset="1" stop-color="#21123c"/></linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#43e7ff"/><stop offset=".53" stop-color="#576dba"/><stop offset="1" stop-color="#ad75ff"/></linearGradient>
+  <linearGradient id="cyanFill" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#125a91" stop-opacity=".75"/><stop offset="1" stop-color="#10253e" stop-opacity=".45"/></linearGradient>
+  <linearGradient id="violetFill" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4a2d86" stop-opacity=".72"/><stop offset="1" stop-color="#281842" stop-opacity=".48"/></linearGradient>
+  <linearGradient id="word" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#43f0ff"/><stop offset="1" stop-color="#d89aff"/></linearGradient>
+</defs>
+<rect x="2" y="2" width="246" height="96" rx="17" fill="url(#tile)" stroke="url(#edge)" stroke-width="1.8"/>
+<g transform="translate(7.5 9) scale(.64)"><g stroke-linecap="round" stroke-linejoin="round">
+  <rect x="3" y="3" width="122" height="122" rx="25" fill="url(#tile)" stroke="url(#edge)" stroke-width="2.5"/>
+  <!-- Compass/roof, deliberately secondary to the neural silhouette. -->
+  <path d="M37 33 64 12 91 33" fill="none" stroke="#9db5e8" stroke-width="2.3" opacity=".8"/>
+  <path d="m61 16 3-4 3 4" fill="none" stroke="#e9faff" stroke-width="2.3"/>
+  <!-- The mirrored contours are newly drawn, not a medical atlas. -->
+  <path d="M60 35C51 26 39 29 34 40C23 41 16 51 20 64C13 73 19 87 30 88C29 98 42 108 52 103L60 99Z" fill="none" stroke="#36ddff" stroke-width="8" opacity=".12"/>
+  <path d="M68 35C77 26 89 29 94 40C105 41 112 51 108 64C115 73 109 87 98 88C99 98 86 108 76 103L68 99Z" fill="none" stroke="#a879ff" stroke-width="8" opacity=".14"/>
+  <path d="M60 35C51 26 39 29 34 40C23 41 16 51 20 64C13 73 19 87 30 88C29 98 42 108 52 103L60 99Z" fill="url(#cyanFill)" stroke="#50e8ff" stroke-width="3.6"/>
+  <path d="M68 35C77 26 89 29 94 40C105 41 112 51 108 64C115 73 109 87 98 88C99 98 86 108 76 103L68 99Z" fill="url(#violetFill)" stroke="#be8bff" stroke-width="3.6"/>
+  <!-- Few high-contrast, deliberate circuit nodes, visible at 48px. -->
+  <g fill="none" stroke-width="2.7">
+   <path d="M35 44 43 57 56 57 M24 68 43 57 43 78 30 88 M43 78 56 91" stroke="#65eaff"/>
+   <path d="M93 44 85 57 72 57 M104 68 85 57 85 78 98 88 M85 78 72 91" stroke="#ce9bff"/>
+   <path d="M56 57H72 M56 91H72" stroke="#edf6ff" opacity=".86"/>
+  </g>
+  <g stroke="#10253e" stroke-width="1.7" fill="#b8f8ff"><circle cx="43" cy="57" r="4.3"/><circle cx="43" cy="78" r="4.3"/></g>
+  <g stroke="#281842" stroke-width="1.7" fill="#e2b9ff"><circle cx="85" cy="57" r="4.3"/><circle cx="85" cy="78" r="4.3"/></g>
+  <circle cx="64" cy="57" r="4" stroke="#15233e" stroke-width="1.5" fill="#f2faff"/>
+  <path d="M54 113H74" stroke="url(#edge)" stroke-width="2.5" opacity=".9"/>
+</g></g>
+<g font-family="DejaVu Sans, sans-serif" font-weight="700">
+  <text x="92" y="45" font-size="26.5" letter-spacing="-1.6"><tspan fill="#f6f8ff">Pilot</tspan><tspan fill="url(#word)">Suite</tspan></text>
+  <path d="M94 52H229" stroke="url(#word)" stroke-width="2.2" stroke-linecap="round"/>
+  <text x="94" y="66" fill="#eef3ff" font-size="10.8" font-weight="600" letter-spacing=".12">Dein Zuhause</text>
+  <text x="94" y="79" fill="#bcd1f6" font-size="10.8" font-weight="400" letter-spacing=".08">denkt mit.</text>
+</g>
+</svg>

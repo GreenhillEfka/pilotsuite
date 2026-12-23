@@ -102,3 +102,41 @@ class ReleasePreflightTests(unittest.TestCase):
         self.git("checkout", "--orphan", "unrelated-same")
         with self.assertRaises(subprocess.CalledProcessError):
             release.check_source(self.root, self.commit_version(14, {"NOTE.md": "unrelated root"}), self.old)
+
+    def test_companion_protocol_literal_and_constant_committed(self):
+        path = "custom_components/pilotsuite_single_action"
+        expressions = (
+            'def panel():\n    return {"pilotsuite_control_protocol": 3}',
+            'NATIVE_CONTROL_PROTOCOL = 3\ndef panel():\n    return {"pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL}',
+        )
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                candidate = self.commit_version(15, {
+                    f"{path}/manifest.json": '{"domain":"pilotsuite_single_action","version":"0.0.3"}',
+                    f"{path}/native.py": expression,
+                })
+                receipt = release.inspect_companion(self.root, {"commit": candidate}, "0.0.3", 3)
+                self.assertEqual(receipt["control_protocol"], 3)
+                self.assertEqual(receipt["tree"], self.git("rev-parse", f"{candidate}:{path}"))
+                with self.assertRaisesRegex(ValueError, "protocol mismatch"):
+                    release.inspect_companion(self.root, {"commit": candidate}, "0.0.3", 4)
+
+    def test_companion_protocol_ambiguous_or_computed_fails_closed(self):
+        field = '{"pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL}'
+        definition = "NATIVE_CONTROL_PROTOCOL = 3\n"
+        for source in (
+            'panel = {"pilotsuite_control_protocol": 3 + 0}',
+            'panel = {"pilotsuite_control_protocol": True}',
+            'panel = {"pilotsuite_control_protocol": 3, "pilotsuite_control_protocol": 3}',
+            definition + f"panel = {field}\nother = {field}",
+            'NATIVE_CONTROL_PROTOCOL = 1 + 2\n' + f"panel = {field}",
+            definition + "NATIVE_CONTROL_PROTOCOL = 3\n" + f"panel = {field}",
+            definition + "NATIVE_CONTROL_PROTOCOL += 1\n" + f"panel = {field}",
+            definition + f"def panel(NATIVE_CONTROL_PROTOCOL):\n    return {field}",
+            definition + "from other import protocol as NATIVE_CONTROL_PROTOCOL\n" + f"panel = {field}",
+            f"panel = {field}\n" + definition,
+            "if True:\n    " + definition + f"panel = {field}",
+            definition + f"panel = {field}\ndel NATIVE_CONTROL_PROTOCOL",
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "protocol mismatch"):
+                release.resolve_control_protocol(source)

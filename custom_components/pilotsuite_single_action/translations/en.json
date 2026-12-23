@@ -5,7 +5,9 @@
         "title": "Set up PilotSuite",
         "menu_options": {
           "native_workspace": "PilotSuite sidebar",
-          "managed_scenes": "Managed scenes"
+          "managed_scenes": "Managed scenes",
+          "ai_data_inference": "PilotSuite · Local AI data generation",
+          "ai_decision_inference": "PilotSuite · Local AI decision tasks"
         }
       },
       "native_workspace": {
@@ -21,21 +23,165 @@
         "data": {
           "confirm": "Enroll the managed-scene platform"
         }
+      },
+      "ai_data_inference": {
+        "title": "Global local AI data generation",
+        "description": "This optional AI Task entity is available to authorized Home Assistant users and system automations. Not a private Styx provider. Dedicated local Ollama inference only, without tools, cloud, HA credentials or fallback. Explicit task text is sent unencrypted to the configured local IPv4 address (port 11434). Independently verify the local server and preinstalled model. No preferred model is changed.",
+        "data": {
+          "host": "Local IPv4 address (no port or URL)",
+          "model": "Installed model with explicit tag",
+          "global_confirm": "Explicitly allow global AI Task availability",
+          "local_inference_confirm": "Confirmed dedicated local tool-free inference without cloud or credentials"
+        }
+      },
+      "ai_decision_inference": {
+        "title": "Global local AI decision tasks",
+        "description": "This optional entity is separate from data generation and Styx. Only explicitly provided questions and input state are sent unencrypted to the verified local Ollama server on port 11434. No automatic home data query, attachments, tools, cloud, credentials or model switching. Model probabilities are estimates, not calibrated measurements or permission to act. PilotSuite does not control devices. No preferred model is changed.",
+        "data": {
+          "host": "Local IPv4 address (no port or URL)",
+          "model": "Installed model with explicit tag",
+          "global_confirm": "Explicitly allow global AI Task availability",
+          "local_inference_confirm": "Confirmed dedicated local tool-free inference without cloud or credentials",
+          "decision_estimates_confirm": "Model estimates are not measurements or permission to control devices; only explicitly provided inputs."
+        }
       }
     },
     "error": {
-      "confirmation_required": "Explicit confirmation is required."
+      "confirmation_required": "Explicit confirmation is required.",
+      "ai_data_inference_invalid": "Check the address, model tag and both explicit confirmations.",
+      "ai_decision_inference_invalid": "Check the address, model tag and all three explicit confirmations."
     },
     "abort": {
       "managed_scenes_unavailable": "Managed scenes are not available in this PilotSuite version. Existing settings are unchanged.",
       "already_configured": "This PilotSuite feature is already configured.",
-      "workspace_owned_by_yaml": "PilotSuite is already configured in YAML. Existing settings have not been changed."
+      "workspace_owned_by_yaml": "PilotSuite is already configured in YAML. Existing settings have not been changed.",
+      "ai_data_inference_unavailable": "The local AI Task entity has not yet been enabled.",
+      "ai_decision_inference_unavailable": "The local AI decision entity has not yet been enabled."
     }
   },
   "issues": {
     "native_workspace_restart": {
       "title": "PilotSuite needs a Home Assistant restart",
       "description": "Restart Home Assistant to show the PilotSuite sidebar. Until then the existing setup stays unchanged."
+    }
+  },
+  "services": {
+    "get_zone_context": {
+      "name": "Read Habitus zone context",
+      "description": "Reads presence and uniquely assigned zone readings. No device action; active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Zone occupancy sensor",
+          "description": "Existing, uniquely assigned Habitus zone anchor (binary sensor)."
+        }
+      }
+    },
+    "get_zone_activity": {
+      "name": "Read Habitus zone activity",
+      "description": "Observed presence and light state transitions over the last two hours. No causal inference or device command. Active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Zone presence sensor",
+          "description": "The existing uniquely assigned Habitus zone anchor (binary sensor)."
+        }
+      }
+    },
+    "get_zone_routes": {
+      "name": "Read Habitus zone routes",
+      "description": "Observed outbound and inbound directions during the last six hours for one selected zone. No person tracking, live claim or device command. Active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Zone presence sensor",
+          "description": "The existing uniquely assigned Habitus zone anchor (binary sensor)."
+        }
+      }
+    },
+    "preview_zone_scene": {
+      "name": "Preview Habitus zone scene",
+      "description": "Compare an existing exactly assigned native light scene against current state. No activation, saving or test switching. Active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Zone presence sensor",
+          "description": "The existing uniquely assigned Habitus zone anchor (binary sensor)."
+        },
+        "scene": {
+          "name": "Native light scene",
+          "description": "The existing native Home Assistant light scene uniquely admitted for this zone."
+        }
+      }
+    },
+    "compare_afterrun": {
+      "name": "Compare observed afterrun durations",
+      "description": "Compares observed closed absence intervals (off→on) in the last two hours with the current original helper and a selected duration. No causality, recommendation, score, actuation or change. Active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus zone anchor",
+          "description": "Existing, uniquely assigned occupancy anchor."
+        },
+        "rule": {
+          "name": "Original automation",
+          "description": "The actually loaded, uniquely assigned afterrun automation."
+        },
+        "helper": {
+          "name": "Original afterrun helper",
+          "description": "Existing minutes helper used by this exact automation."
+        },
+        "path": {
+          "name": "Original rule path",
+          "description": "One of the two confirmed timer-start paths (absence start or presence impulse). Selection does not edit the automation."
+        },
+        "candidate": {
+          "name": "Comparison duration",
+          "description": "Preview only, minutes (5–30 and on the original helper grid)."
+        }
+      }
+    },
+    "get_zone_rule_context": {
+      "name": "Read verified rule parameters",
+      "description": "Read only verified minute, lux or percent helpers of one selected loaded enabled native rule. No evidence of execution and no changes. Active human administrators only.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus zone anchor",
+          "description": "Existing unambiguously assigned presence sensor."
+        },
+        "rule": {
+          "name": "Original automation",
+          "description": "Actually loaded and directly assigned native rule."
+        }
+      }
+    },
+    "get_enrolled_zone_status": {
+      "name": "Read globally enrolled zone status",
+      "description": "Read only one expressly globally enrolled zone presence signal. Any Core system caller; no actuation, history or model query.",
+      "fields": {
+        "anchor": {
+          "name": "Habitus zone anchor",
+          "description": "Exactly the separately globally enrolled presence sensor."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "zone_context_authorization": {
+      "message": "This action requires an active human administrator."
+    },
+    "zone_context_workspace": {
+      "message": "The native PilotSuite workspace is not currently loaded."
+    },
+    "zone_context_unavailable": {
+      "message": "The selected Habitus zone anchor is not uniquely available or readable."
+    },
+    "zone_activity_changed": {
+      "message": "Zone membership or authorization changed. No activity report was returned."
+    },
+    "zone_scene_unavailable": {
+      "message": "The native light scene or assigned devices could not be verified. No scene was executed."
+    },
+    "zone_afterrun_unavailable": {
+      "message": "Afterrun rule, helper, comparison duration or current assignment could not be verified. Nothing changed."
+    },
+    "zone_rule_context_unavailable": {
+      "message": "The original rule, zone scope or reviewed parameters are not confirmed. No changes were made."
     }
   }
 }

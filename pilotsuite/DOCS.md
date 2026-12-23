@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.136. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.137. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -8,11 +8,13 @@
 - Voraussetzung: Home Assistant OS auf `x86_64` (`amd64`), HA ab 2026.4.0. Supervisor baut die App aus Quellcode. Basisimage und gepinnte Python-Abhängigkeiten benötigen HTTPS-Zugriff auf die im Dockerfile und Lock benannten Herausgeber. ARM ist für diese Version nicht unterstützt.
 - **Installieren:** Einstellungen → Apps → App installieren → Menü **Repositories** → `https://github.com/GreenhillEfka/pilotsuite` hinzufügen, falls nicht vorhanden. **PilotSuite** wählen und die angebotene Version mit dem zugehörigen GitHub-Release vergleichen. Auto-Update aus lassen; **Starten** manuell. Am iPhone in der Home-Assistant-App **Seitenleiste → PilotSuite** öffnen. Keinen weiteren Login und keinen Atlas-Schlüssel eingeben.
 - **Aktualisieren:** stabilen Repo-Endpunkt und Slug behalten. PilotSuite stellt nur geprüfte höhere Versionen bereit. Der Betriebsowner aktualisiert nach Sicherung ausschließlich diese App via HA, kontrolliert danach Version, Start und Ingress. Veröffentlichte alte Revisionen bleiben unverändert. Ein Rückweg mit altem Code braucht ein passendes App-only-Backup samt Daten; keine migrierte SQLite-Datei in einer älteren App öffnen.
-- **Sicherheit:** Ingress intern `8099`, kein veröffentlichter Hostport. Admin-Panel, TCP-Peer-Schranke und AppArmor bleiben aktiv. `homeassistant_api` dient dem Lesen; kein Supervisor-Verwaltungszugang aus der App. Die ausgelieferte Fassung schreibt keine HA-Regeln, Rollen, Labels oder Gerätebefehle. Die Schaltfläche für HA-Apps führt nicht zur alten Store-App.
+- **Sicherheit:** Ingress intern `8099`, kein veröffentlichter Hostport. Admin-Panel, TCP-Peer-Schranke und AppArmor bleiben aktiv. `homeassistant_api` wird für die vorgesehenen HA-Datenzugriffe benötigt; technisch ist der Core-Proxytoken administrativ und kein Read-only-Token. Kein Supervisor-Verwaltungszugang aus der App. AppArmor schützt Betriebssystemressourcen, nicht einzelne HA-API-Aktionen. Der separat sichtbare HA-Sicherheitswert ist eine Konfigurationsbewertung; derzeit wird kein eigenes, ungeprüftes AppArmor-Profil ausgeliefert. Die ausgelieferte Fassung schreibt keine HA-Regeln, Rollen, Labels oder Gerätebefehle. Die Schaltfläche für HA-Apps führt nicht zur alten Store-App.
 
 ## Konfiguration: Was gehört wohin?
 
 **Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration** ist die einzige Schreibstelle für die App-Optionen. `config.yaml` definiert Standardwerte und Schema; der Supervisor validiert die Eingaben und stellt sie beim App-Start in `/data/options.json` bereit. Nach dem Speichern die **PilotSuite-App** neu starten (nicht ganz Home Assistant). [Offizielle Anleitung zu App-Optionen](https://contributors.home-assistant.io/apps/guides/options/#read-the-options)
+
+Optional für Hermes Agent: `styx_hermes_catalog_url` ist auf die lokale HTTPS-Adresse `https://homeassistant.local:8443` voreingestellt. `styx_hermes_catalog_key` ist ein getrenntes Supervisor-Passwortfeld. Die Optionen aktivieren noch keine Verbindung oder KI-Steuerung. Die Schlüsseloption ist nicht verschlüsselt durch das Passwortschema; Sicherungen geschützt aufbewahren. Zertifikatsprüfung bleibt verpflichtend. Der aktuelle Stand besitzt einen isoliert geprüften Katalogtransport, aber noch keinen freigegebenen Verbindungstest im laufenden App-Panel.
 
 | Ebene / Einstellung | Maßgebliche Quelle und Standard | Änderung und Neustart |
 |---|---|---|
@@ -216,7 +218,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.136`
+- Release: `0.1.0-alpha.137`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 
@@ -304,6 +306,8 @@ letzten drei Paketversionen, der über HA gemeldete Updatezustand und der Zugang
 nativen Installation. Die Installationsbestätigung erfolgt in Home Assistant; vor
 einem Update ist weiter eine frische geprüfte PilotSuite-only-App-Sicherung nötig.
 
+In **Einstellungen → Version und Update** und **Diagnose** unterscheiden wir die tatsächlich laufende App von der über den vorhandenen HA-Store-Eintrag gemeldeten installierten/angebotenen App-Version und von der separat bestätigten nativen Laufzeit/Protokollversion. Die native Anbindung wird nur aus der bestehenden authentifizierten Verbindungsprüfung bestätigt; bei Trennung oder älterer unvollständiger Antwort wird kein neuer nativer Stand behauptet. Ein App-Update allein aktualisiert keine native Core-Integration. Die Oberfläche bleibt in PilotSuite und nutzt den bestehenden Verbindungs-/Updateweg; hier wird nichts automatisch installiert.
+
 **Speicherpunkt erstellen** sichert Zonen, Auswahl, Rollen und Lernparameter lokal.
 Diese älteren Teil-Speicherpunkte enthalten Zonenlabel-Verbindung und die neueren
 Präsenz-/Lichtmodule nicht vollständig. Sobald eine betroffene Zone solche Module
@@ -377,3 +381,7 @@ gemeldetem Lichtwechsel; indirekte und unbekannte Fälle zählen nicht. Die
 App speichert keine Benutzer- oder Ereigniskennung, nur Tagesdatum,
 vorgegebene Tagesphase und begrenzte Ergebnisdaten. Kein Vorschlag startet
 eine Automation. Ergebnisse stehen unter „Neue Routinen prüfen“.
+
+### Native Home-Assistant-Aktion (neuer nativer Kandidat)
+
+`pilotsuite_single_action.get_zone_context` liest für einen explizit gewählten Habitus-Zonenanker Anwesenheit und eindeutig zugeordnete Messwerte. Die Aktion erfordert das passende native PilotSuite-Paket und einen aktiven menschlichen Administrator; das App-Update allein aktiviert sie bei älterer nativer Installation nicht. Sie verändert keine Geräte oder Konfiguration. Details: [Native Aktion – Zonenkontext](https://github.com/GreenhillEfka/pilotsuite/blob/main/docs/NATIVE_ZONE_CONTEXT.md).

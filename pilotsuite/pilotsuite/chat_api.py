@@ -296,6 +296,9 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
+        if product and settings.hermes_catalog_configured:
+            text = text.replace('Hermes-Katalogschlüssel noch nicht eingerichtet.',
+                                'Hermes-Katalogschlüssel in der App-Konfiguration vorhanden; nicht geprüft.')
         if product:
             text = (text.replace('<body class="house-chat ps-workspace-ready">', '<body class="house-chat ps-workspace-ready" data-chat-product="true">')
                     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')
@@ -460,6 +463,10 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
             return web.json_response({'error':'Gewähltes Modell antwortet gerade nicht. Anbieter wurde nicht gewechselt.'},
                                      status=503, headers=NO_STORE)
 
+    from .hermes_catalog_api import register_hermes_catalogue
+    register_hermes_catalogue(app,settings)
+    from .hermes_manual_api import register_hermes_manual_chat
+    register_hermes_manual_chat(app,settings)
     app.router.add_get('/chat', page)
     app.router.add_get('/api/v1/chat/models', models)
     if styx_settings is not None:

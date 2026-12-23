@@ -1,0 +1,79 @@
+"""Public HA image action boundary with one inert image provider.
+
+Actual pinned Core/service/media upload, no external requests, no PilotSuite
+image capability, provider secrets, remote access, or household data. The
+disposable image provider is merely a fixture and cannot be enrolled by PilotSuite.
+"""
+import asyncio
+from base64 import b64decode
+from importlib.metadata import version
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
+from homeassistant import setup
+from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.components.ai_task import AITaskEntity,AITaskEntityFeature,GenImageTaskResult,async_generate_image
+from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES
+from homeassistant.components.network import network
+from homeassistant.core import Context
+from homeassistant.helpers.chat_session import async_get_chat_session
+from test_native_workspace_install_core import DOMAIN,ROOT,boot,no_adapters
+import shutil
+
+PNG=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA24AAAAASUVORK5CYII=")
+
+class FixtureImage(AITaskEntity):
+    _attr_name="Fixture Image"
+    _attr_unique_id="fixture-image"
+    _attr_supported_features=AITaskEntityFeature.GENERATE_IMAGE
+    async def _async_generate_image(self,task,chat_log):
+        self.calls.append((task.instructions,task.attachments,chat_log.conversation_id,tuple(type(row).__name__ for row in chat_log.content)))
+        return GenImageTaskResult(image_data=PNG,conversation_id=chat_log.conversation_id,mime_type="image/png",width=1,height=1,model="fixture-only")
+
+async def run():
+    runtime=version("homeassistant")
+    assert runtime in ("2026.12.2","2026.12.3")
+    network.async_load_adapters=no_adapters
+    with tempfile.TemporaryDirectory(prefix="ps-image-api-boundary-") as directory:
+        shutil.copytree(ROOT/"custom_components"/DOMAIN,Path(directory)/"custom_components"/DOMAIN,
+            ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
+        hass=await boot(directory)
+        try:
+            media=Path(directory,"fixture-media");media.mkdir()
+            hass.config.media_dirs={"local":str(media)}
+            hass.config.allowlist_external_dirs.add(str(media))
+            assert await setup.async_setup_component(hass,"ai_task",{})
+            provider=FixtureImage();provider.calls=[]
+            component=hass.data[DATA_COMPONENT]
+            await component.async_add_entities([provider])
+            await hass.async_block_till_done()
+            assert provider.entity_id and provider.supported_features==AITaskEntityFeature.GENERATE_IMAGE
+            prefs=hass.data[DATA_PREFERENCES].as_dict()
+            assert not prefs["gen_image_entity_id"]
+            user=await hass.auth.async_create_user("Fixture administrator",group_ids=[GROUP_ID_ADMIN])
+            context=Context(user_id=user.id)
+            # Pinned Core's public nested session contract reuses the active
+            # session; it does not isolate a subordinate provider by default.
+            with async_get_chat_session(hass,context=context) as outer:
+                with async_get_chat_session(hass,context=context) as inner:
+                    assert inner is outer
+            with patch("aiohttp.ClientSession.post",side_effect=AssertionError("unexpected outbound call")):
+                answer=await async_generate_image(hass,entity_id=provider.entity_id,
+                    task_name="Fixture image",instructions="Synthetic geometric shape",context=context)
+                assert len(provider.calls)==1 and provider.calls[0][:2]==("Synthetic geometric shape",None)
+                assert "image_data" not in answer and answer["mime_type"]=="image/png"
+                assert answer["media_source_id"].startswith("media-source://ai_task/image/")
+                assert isinstance(answer["url"],str) and answer["url"].startswith("/") and "authSig=" in answer["url"]
+                assert answer["width"]==answer["height"]==1 and answer["model"]=="fixture-only"
+                files=list((media/"ai_task"/"image").glob("*.png"))
+                assert len(files)==1 and files[0].read_bytes()==PNG
+            assert hass.data[DATA_PREFERENCES].as_dict()==prefs
+            # No capability falsely registered by PilotSuite.
+            from custom_components.pilotsuite_single_action.ai_task import PilotSuiteDataTask,PilotSuiteDecisionTask
+            assert not (PilotSuiteDataTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
+            assert not (PilotSuiteDecisionTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
+        finally:await hass.async_stop()
+    print(f"PASS pinned Core {runtime}: actual public image API stores media and returns signed result, no raw bytes; nested session reuses context, no PilotSuite image entity")
+
+if __name__=="__main__":asyncio.run(asyncio.wait_for(run(),60))

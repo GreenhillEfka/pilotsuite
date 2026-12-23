@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 
+from .habitus_light_decision import recommend_added_light
+
 _LIGHT = re.compile(r"light\.[a-z0-9_]+\Z")
 
 
@@ -13,6 +15,9 @@ class LightOpportunity:
     comparable_lights: frozenset[str]
     actions: tuple[tuple[str, str], ...] = ()
     complete: bool = True
+    # None preserves the explicitly complete typed scoring input; Recorder
+    # adapters must give the exact independently covered subset, even empty.
+    complete_lights: frozenset[str] | None = None
 
 
 def added_light_evidence(*, zone_lights, rule_targets, group_members, episodes):
@@ -42,27 +47,34 @@ def added_light_evidence(*, zone_lights, rule_targets, group_members, episodes):
             continue
         bins = dict(manual=[], no_action=[], automation=[], ambiguous=[])
         usable = []
+        qualified_manual = 0
+        qualified_observations = 0
         for start, rows in sorted(by_start.items()):
             eligible = [row for row in rows if lamp in row.comparable_lights]
             if not eligible:
                 continue
             origins = {origin for row in eligible for target, origin in row.actions if target == lamp}
+            independently_covered = bool(len(rows) == 1 and eligible[0].complete and
+                           (eligible[0].complete_lights is None or lamp in eligible[0].complete_lights))
             if len(rows) != 1 or not eligible[0].complete or len(origins) > 1:
                 reason = 'ambiguous'
             elif not origins:
-                reason = 'no_action'
+                reason = 'no_action' if independently_covered else 'ambiguous'
             else:
                 origin, = origins
                 reason = origin if origin in {'manual', 'automation'} else 'ambiguous'
             bins[reason].append(start.isoformat())
-            if reason in {'manual', 'no_action'}:
+            qualified_observations += independently_covered
+            if independently_covered and reason in {'manual', 'no_action'}:
                 usable.append((start, reason))
+                qualified_manual += reason == 'manual'
         training, holdout = usable[:-1], usable[-1:]
         hit_dates = {start.date() for start, reason in training if reason == 'manual'}
         total = sum(len(items) for items in bins.values())
-        recommend = bool(len(hit_dates) >= 2 and holdout and holdout[0][1] == 'manual'
-                         and 4 * len(bins['manual']) >= 3 * total
-                         and by_start and holdout[0][0] == max(by_start))
+        recommend = recommend_added_light(training_hit_days=hit_dates,
+                         holdout_manual=bool(holdout and holdout[0][1] == 'manual'),
+                         qualified_manual=qualified_manual,total=total,
+                         holdout_is_latest=bool(by_start and holdout and holdout[0][0] == max(by_start)))
         reports[lamp] = {**bins, 'holdout': holdout[0][0].isoformat() if holdout else None,
-                         'recommend': recommend}
+                         'recommend': recommend, 'qualified_observations': qualified_observations}
     return {'status': 'evaluated', 'lights': reports}
