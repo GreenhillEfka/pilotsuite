@@ -1,0 +1,9 @@
+# Bearbeitete Lichtszene als neue Szene speichern
+
+Vorbereiteter, **noch nicht produktiv freigeschalteter** Pfad. Die laufende Szene-Erfassung bleibt unverändert. Die neue Capability und beide neuen Schreibvorbereitungs-/Bestätigungsrouten bleiben gesperrt (`EDITED_SCENE_SAVE_READY=False`), bis die echte Core-WebSocket-Prüfung mit dem vorhandenen Companion-Eintrag bestätigt ist. Die Browserfixture aktiviert nur die isolierte Testoberfläche.
+
+Die neue Szene beginnt im gleichen lokalen Szenenentwurf oder als ausdrücklich bezeichnete neue Kopie einer vorhandenen Szene. Der Benutzer wählt Leuchten, Ein/Aus und Helligkeit. Die separate serverseitige Prüfung zeigt echte Ist- und Sollzustände. Nur Aus, Ein an einem bestätigten reinen Ein/Aus-Gerät und Ein mit expliziter Helligkeit 1–255 im bestätigten nativen `brightness`-Modus werden unterstützt. Bei anderen Farbmodi oder nicht vorgegebener Helligkeit wird abgelehnt, statt Farb-/Effektzustände zu erfinden. Keine bestehende Szenen-ID, Roh-YAML oder Servicewahl wird angenommen.
+
+Ein separater, einmaliger, kurzlebiger Receipt bindet die vollständige aktuelle Zonen-/Registry-Revision, den aktuellen Akteur samt Session, die tatsächlichen ausgewählten Ausgangswerte, Fähigkeiten und den geprüften Sollzustand (Digest). Bestätigen lädt und vergleicht dieselben Fakten erneut. Der vorhandene managed Scene Store erzeugt ausschließlich eine neue stabile ID. Gespeichert und als Home-Assistant-Szene verfügbar sind getrennte Zustände; es gibt keine automatische Wiederholung oder Aktivierung. Änderungen am Original, Live-Test und Rückgängig bleiben separat offen. Eingaben aus einem älteren Backend bleiben lokale Vorschau.
+
+Lokal: echte temporäre SQLite-Speicherung, synthetische HA-Autorität, native und App-Modul-WebKit bei 320/1280, ohne Gerätebefehle. Die neue echte Core-Route wird im gepinnten CI-Job geprüft, ist lokal noch nicht ausgeführt.

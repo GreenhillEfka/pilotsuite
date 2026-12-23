@@ -1,5 +1,5 @@
 /** Read-only view for pilotsuite-motion-routes/1; no device/HA services. */
-export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onOpenZone=null}={}) {
+export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onOpenZone=null,onObservePair=null}={}) {
   const doc=host.ownerDocument;
   const number=new Intl.NumberFormat('de-DE');
   const percent=new Intl.NumberFormat('de-DE',{style:'percent',maximumFractionDigits:0});
@@ -26,12 +26,12 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   };
   section.append(heading,explanation,frequency,label,openZone,status,output);
   host.append(section);
-  let current=zone, currentRoom='';
+  let current=zone, currentRoom='',disposePair=null;
   let zoneNames=new Map();
   const validCount=n=>Number.isSafeInteger(n)&&n>=0;
 
   function draw() {
-    output.replaceChildren();
+    disposePair?.();disposePair=null;output.replaceChildren();
     openZone.hidden=typeof onOpenZone!=='function'||!zoneNames.has(current);
     if(!openZone.hidden)
       openZone.setAttribute('aria-label','Automationen der Zone '+zoneNames.get(current)+' öffnen');
@@ -92,6 +92,63 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       list.append(item);
     }
     if(edges.length)output.append(list);
+    const proposal=el('section');
+    proposal.dataset.psMotionProposal='';
+    proposal.append(el('h4','Vorschläge · Historische Sensorfolgen'));
+    const review=report.proposal_review;
+    const valid=(review?.schema==='pilotsuite-motion-proposals/1'&&review.status==='reconciled_observation'&&
+      Number.isSafeInteger(review.observed_minutes)&&review.observed_minutes>=5&&review.observed_minutes<=15&&
+      review.max_gap_seconds===45&&Array.isArray(review.proposals)&&review.proposals.length===2);
+    const rowsForPair=valid?review.proposals:[];
+    const validRow=row=>row&&row.from!==row.to&&zoneNames.has(row.from)&&zoneNames.has(row.to)&&
+      validCount(row.observed_follows)&&row.observed_follows>=3&&validCount(row.counterexamples)&&
+      validCount(row.censored)&&validCount(row.distinct_minute_bins)&&row.distinct_minute_bins>=2&&
+      row.distinct_minute_bins<=review.observed_minutes+1&&row.distinct_minute_bins<=row.observed_follows&&
+      row.next_analysis==='review_existing_zone_rules';
+    const qualified=rowsForPair.length===2&&rowsForPair.every(validRow)&&
+      rowsForPair[0].from===rowsForPair[1].to&&rowsForPair[0].to===rowsForPair[1].from;
+    const selected=qualified?rowsForPair.filter(row=>row.from===current||row.to===current):[];
+    if(!selected.length){
+      proposal.append(el('p',review?.status==='repetition_insufficient'?
+        'Kein Vorschlag: beidseitige Wiederholungen in getrennten Zeitabschnitten fehlen.':
+        'Kein Vorschlag: vollständige zeitliche Abdeckung ist nicht nachgewiesen.'));
+    }else{
+      proposal.append(el('p','Abgeglichene Beobachtung über '+review.observed_minutes+
+        ' Minuten, nur für diese Sensoren. Keine Personenwege oder Ursachen; auch unbeobachtete Bewegungen bleiben unbekannt.'));
+      for(const row of selected){
+        const label=zoneNames.get(row.from)+' → '+zoneNames.get(row.to);
+        const box=el('div');
+        box.append(el('strong',label),el('p',row.observed_follows+' passende Folgen · '+
+          row.counterexamples+' Gegenbeispiele ohne passende Folge innerhalb von 45 s · '+
+          row.censored+' am Fensterrand nicht bewertbar.'));
+        if(typeof onOpenZone==='function'){
+          const analyze=el('button','Vorhandene Regeln und Nachlauf-Helfer prüfen');
+          analyze.type='button';
+          analyze.setAttribute('aria-label','Vorhandene Regeln und Nachlauf-Helfer in '+zoneNames.get(row.to)+' prüfen');
+          analyze.onclick=()=>{if(section.isConnected&&zoneNames.has(row.to))onOpenZone(row.to);};
+          box.append(analyze);
+        }
+        proposal.append(box);
+      }
+    }
+    if(report.finite_route_learning===true&&typeof onObservePair==='function'&&zoneNames.size>1){
+      const label=el('label','Zweite Habituszone für den Lernabgleich ');
+      const peer=el('select');const blank=el('option','Zone wählen');blank.value='';peer.append(blank);
+      for(const [key,name] of zoneNames)if(key!==current){
+        const option=el('option',name);option.value=key;peer.append(option);
+      }
+      label.append(peer);proposal.append(label);
+      const slot=el('div');proposal.append(slot);
+      peer.onchange=()=>{
+        const selectedPeer=peer.value;disposePair?.();disposePair=null;slot.replaceChildren();peer.value=selectedPeer;
+        if(peer.value&&zoneNames.has(peer.value)&&peer.value!==current)
+          {
+            const dispose=onObservePair(current,peer.value,slot,onOpenZone);
+            disposePair=()=>{dispose?.();slot.replaceChildren();peer.value='';};
+          }
+      };
+    }
+    output.append(proposal);
     const details=el('details');
     details.append(el('summary','Teilräume'));
     const rows=el('ul'), placeEdges=[], roomNames=new Set();
@@ -156,5 +213,5 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   }
   chooser.onchange=()=>{current=chooser.value;currentRoom='';draw();};
   update(report);
-  return {update,destroy:()=>section.remove()};
+  return {update,stopObservation:()=>{disposePair?.();disposePair=null;},destroy:()=>{disposePair?.();section.remove();}};
 }

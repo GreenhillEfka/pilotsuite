@@ -1,6 +1,11 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const productChat = document.body?.dataset?.chatProduct === 'true';
+// The Brain opens the same chat with a static mode marker, not a payload.
+// In that mode even the local model catalogue waits for an explicit action.
+const brainDraftEntry=productChat&&location.hash==='#styx-brain-draft';
+let catalogueRequested=!brainDraftEntry;
+const chatCatalogueCheck=byId('chat-catalogue-check');
 const form = byId('chat-form');
 const mode = byId('chat-mode');
 const model = byId('chat-model');
@@ -102,6 +107,7 @@ function controls() {
     for (const el of [mode, model, input, reset, consent]) el.disabled = locked;
     form.setAttribute('aria-busy', String(busy));
     updateStyxSettingsControls();
+    if(chatCatalogueCheck){chatCatalogueCheck.hidden=!brainDraftEntry||!!styxSettings;chatCatalogueCheck.disabled=locked;}
     const connectionLocked = !window.isSecureContext || locked || styxConnectionsBusy;
     for (const el of [styxOllamaKey, styxOllamaModels, styxOllamaSave]) el.disabled = connectionLocked || styxOllamaEdit.hidden;
     styxOllamaRemove.disabled = connectionLocked || styxOllamaRemove.hidden;
@@ -471,8 +477,32 @@ if (productChat) {
     if (styxSettings.assist_text === 'legacy_conflict') payload.settings_revision = styxSettings.revision;
     requestStyxSettings(payload);
   });
-  styxSettingsRetry.addEventListener('click', () => requestStyxSettings());
+  styxSettingsRetry.addEventListener('click', () => {catalogueRequested=true;requestStyxSettings();if(brainDraftEntry&&!styxConnections)requestStyxConnections();});
+  chatCatalogueCheck?.addEventListener('click',()=>{catalogueRequested=true;requestStyxSettings();});
   styxConnectionsRetry.addEventListener('click', () => requestStyxConnections());
+  const hermesTest=byId('styx-hermes-test'),hermesStatus=byId('styx-hermes-status');
+  if(hermesTest&&hermesStatus){
+    hermesTest.hidden=false;
+    hermesTest.addEventListener('click',async()=>{
+      if(hermesTest.disabled)return;
+      hermesTest.disabled=true;hermesStatus.textContent='Administrator und Hermes-Modellliste werden geprüft …';
+      try{
+        const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store'});
+        const data=await reply.json();
+        if(data.status==='connected'&&Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
+          hermesStatus.textContent='Verbindung bestätigt: '+data.model_count+' Modelle. Keine Modellantwort getestet.';
+        else hermesStatus.textContent=({not_configured:'Kein gültiger separater Schlüssel in der App-Konfiguration.',
+          authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',
+          denied:'Verbindungstest nur für bestätigte Administratoren im Ingress.',
+          auth_failed:'Hermes hat die Zugangsdaten abgelehnt.',
+          invalid_ca:'CA-Eintrag ungültig. Nur ein öffentliches CA-Zertifikat im PEM-Format eintragen.',
+          tls_untrusted:'HTTPS-Zertifikat oder Hostname nicht bestätigt. Vertrauenswürdige Hermes-CA in der App-Konfiguration eintragen oder Zertifikat korrigieren.',
+          busy:'Ein Verbindungstest läuft bereits.'})[data.status]||'Verbindung nicht bestätigt. HTTPS-Zertifikat und Anschluss prüfen.';
+      }catch{hermesStatus.textContent='Verbindung nicht bestätigt.';}
+      finally{hermesTest.disabled=false;}
+    });
+  }
+
   styxOllamaForm.addEventListener('submit', event => {
     event.preventDefault();
     const key = styxOllamaKey.value;
@@ -502,17 +532,28 @@ if (productChat) {
     styxSettingsView.hidden = !settings;
     if (focus || settings) byId(settings ? 'styx-settings-heading' : 'chat-heading').focus();
     if (settings) {
-      requestStyxSettings();
-      requestStyxConnections();
+      if(catalogueRequested){requestStyxSettings();requestStyxConnections();}
+      else{styxSettingsStatus.textContent='Textanbieter erst bewusst prüfen.';styxSettingsRetry.hidden=false;}
     }
   };
   addEventListener('hashchange', event => {
     if (new URL(event.newURL).hash === '#styx-settings') abandonStyxTurn();
     syncStyxView(true);
   });
+  if(brainDraftEntry)document.addEventListener('click',event=>{
+    const link=event.target.closest('a[href]');
+    const target=link?.getAttribute('href');
+    if(!['#styx-settings','#chat-dialog'].includes(target)||event.defaultPrevented)return;
+    // The parent owns the one modal history entry. Changing its internal
+    // subview must not insert iframe history steps before the parent return.
+    event.preventDefault();
+    if(target==='#styx-settings')abandonStyxTurn();
+    window.history.replaceState(window.history.state,'',target);syncStyxView(true);
+  });
   addEventListener('pagehide', abandonStyxTurn);
   syncStyxView(false);
-  if (styxSettingsView.hidden) requestStyxSettings();
+  if (styxSettingsView.hidden&&catalogueRequested) requestStyxSettings();
+  else if(brainDraftEntry&&!catalogueRequested){status.textContent='Textanbieter erst bewusst prüfen. Dein Entwurf bleibt lokal.';controls();}
 }
 
 async function submitStyxTurn(text) {

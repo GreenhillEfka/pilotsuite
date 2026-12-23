@@ -11,6 +11,15 @@ WORDS = {'light':r'licht(?:er)?|leuchten?|lampen?|beleuchtung|helligkeit|dimm\w*
          'switch':r'schalter|steckdosen?', 'fan':r'ventilator(?:en)?', 'media_player':'medienplayer',
          'climate':'heizung|thermostat', 'cover':'rollladen', 'vacuum':'sauger|staubsauger'}
 
+# These are explicit measurement intents, not a setting/brightness command.
+MEASUREMENTS={
+    'temperature':(r'(?:raum)?temperatur(?:en|wert)?','Temperatur',{'°C','°F'}),
+    'humidity':(r'luftfeucht(?:e|igkeit)|feuchte|feuchtigkeit','Luftfeuchtigkeit',{'%'}),
+    'illuminance':(r'lux|beleuchtungsstärke|lichtstärke|helligkeits(?:mess)?wert','Beleuchtungsstärke',{'lx','lux'}),
+}
+_ACTION_WORDS=r'(?:schalt|stell|setz|änder|dimm|einschalt|ausschalt|erhöh|senk|regulier)\w*'
+
+
 
 def tokens(value):
     return re.findall(r'[^\W_]+',unicodedata.normalize('NFKC',value).casefold())
@@ -70,6 +79,43 @@ def scoped_presence_example(hass,registry,user,anchor):
     return {'area':name,'draft':draft} if exact==scoped else None
 
 
+def measurement_answer(hass,registry,user,room,kind):
+    """Use only the existing current reference reading and exclusive source roster."""
+    from .native import workspace_readings,workspace_sensors
+    from math import isfinite
+    name,anchor,_,presence=room
+    unavailable=lambda:reply('measurement_unavailable',f'{name}: Kein eindeutiger aktueller Messwert bestätigt.')
+    if (presence.state not in ('on','off') or presence.attributes.get('restored') or presence.attributes.get('assumed_state')):
+        return unavailable()
+    # Resolve the original source through both existing projections; never
+    # select a different reading by removing an ambiguous/shared candidate.
+    try:
+        rows=[row for row in workspace_readings(hass,registry,user,anchor.entity_id) if row.get('kind')==kind]
+        if len(rows)!=1:return unavailable()
+        row,=rows;entity=row.get('entity')
+        exclusive=workspace_sensors(hass,registry,user,anchor.entity_id,exclusive=True)
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):return unavailable()
+    candidates=[item for item in exclusive.get('items',()) if item.get('entity')==entity]
+    value,unit=row.get('value'),row.get('unit')
+    _,caption,units=MEASUREMENTS[kind]
+    if (exclusive.get('truncated') or len(candidates)!=1 or candidates[0].get('unit')!=unit
+            or not isinstance(unit,str) or unit not in units or type(value) not in (int,float) or not isfinite(value)
+            or not user.permissions.check_entity(entity,POLICY_READ)):
+        return unavailable()
+    # The current state sample must still be a finite value of this same unit;
+    # all reads above are synchronous inside the authenticated request.
+    sample=hass.states.get(entity)
+    if (not sample or sample.attributes.get('device_class')!=kind or sample.attributes.get('unit_of_measurement')!=unit
+            or sample.attributes.get('restored') or sample.attributes.get('assumed_state')):
+        return unavailable()
+    try:
+        if float(sample.state)!=value:return unavailable()
+    except (ValueError,TypeError,OverflowError):return unavailable()
+    shown=str(value)
+    if shown.endswith('.0'):shown=shown[:-2]
+    return reply('measurement',f'{name}: {caption} {shown.replace(".",",")} {unit}. Aktueller eindeutig zugeordneter Messwert.')
+
+
 def answer(hass,user,text,selection):
     from .native import current, capable
     registry=er.async_get(hass);devices=dr.async_get(hass)
@@ -79,6 +125,29 @@ def answer(hass,user,text,selection):
     markers,visible,rooms=visible_rooms(hass,registry,user)
     if markers and not visible:return denied()
     exact=[r for r in rooms if matches(query,r[0])]
+    # The zone name itself is not a measurement intent (e.g. a room named
+    # "Lux Büro"). Exclude only the complete exact name, never a guess.
+    intent=query
+    if len(exact)==1:
+        parts=tokens(exact[0][0]);positions=set()
+        for index in range(len(query)-len(parts)+1):
+            if query[index:index+len(parts)]==parts:positions.update(range(index,index+len(parts)))
+        intent=[word for index,word in enumerate(query) if index not in positions]
+    measurements=[kind for kind,(pattern,_,_) in MEASUREMENTS.items() if any(re.fullmatch(pattern,word) for word in intent)]
+    if measurements:
+        if (len(measurements)!=1 or any(re.fullmatch(_ACTION_WORDS,word) for word in intent)
+                or any(word in ('leuchtdichte','luminanz','sollwert','zielwert','thermostat','heizung') for word in intent)
+                or any(word.startswith(('anwes','abwes','präsenz')) or word in ('jemand','niemand','leer','belegt') for word in intent)):
+            return reply('type','Bitte nenne genau einen aktuellen Messwert, ohne Einstell- oder Schaltwunsch.')
+        if selection:return changed()
+        if len(exact)!=1:
+            return reply('ambiguous' if len(exact)>1 else 'unknown','Bitte nenne genau einen vollständigen Home-Assistant-Zonennamen für den aktuellen Messwert.')
+        return measurement_answer(hass,registry,user,exact[0],measurements[0])
+    if 'helligkeit' in intent and not any(re.fullmatch(r'dimm\w*',word) for word in intent):
+        return reply('type','Meinst du Beleuchtungsstärke in Lux oder die Dimmung einer Leuchte? Bitte nenne Lux oder Dimmen.')
+    if any(word in ('leuchtdichte','luminanz') for word in intent):
+        return reply('type','Leuchtdichte ist nicht dasselbe wie Beleuchtungsstärke in Lux. Dafür ist kein Messwert bestätigt.')
+
     # A missing qualifier must not silently resolve to a different room.
     def short_name(room):
         parts=tokens(room[0])

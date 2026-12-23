@@ -1,0 +1,100 @@
+'use strict';
+// Actual native Zone / Mini / Full media UI with synthetic exact scoped native command receipts only.
+const assert=require('node:assert/strict'),path=require('node:path');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+(async()=>{
+ const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+ const root=path.resolve(__dirname,'../custom_components/pilotsuite_single_action');
+ const assets={'brain-v7.js':'native_brain.js','brain-scene-v5.js':'shared_brain_scene.js','zone-media-detail-v1.js':'zone_media_detail.js'};
+ try{for(const width of [320,1280]){
+  const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
+  await page.route('http://deep-media.fixture/**',route=>{
+   const name=assets[new URL(route.request().url()).pathname.split('/').pop()];
+   return name?route.fulfill({contentType:'text/javascript',path:path.join(root,name)}):route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'});
+  });
+  await page.route(url=>url.hostname!=='deep-media.fixture',route=>route.abort());
+  await page.goto('http://deep-media.fixture/');await page.addScriptTag({path:path.join(root,'zone.js')});
+  const host=page.locator('ps-zone-action');
+  await host.evaluate(el=>{
+   const anchor='binary_sensor.demo_zone',id='media_player.fixture_tv',sonos='media_player.fixture_sonos';
+   const members=[{entity:id,name:'Test Fire TV'},{entity:sonos,name:'Test Sonos'}];
+   const state=(entity_id,name,revision,title)=>({entity_id,state:'playing',last_updated:revision,attributes:{friendly_name:name,
+    media_title:title,source:'Radio',source_list:['Radio','Streaming'],volume_level:.25}});
+   const states={[id]:state(id,'Test Fire TV','2026-01-03T10:00:00+00:00','Titel'),[sonos]:state(sonos,'Test Sonos','2026-01-03T10:00:00+00:00','Sonos Titel')};
+   window.calls=[];window.accepted=0;window.revoked=false;window.denied=false;
+   const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,
+    callWS:async req=>{
+     calls.push(req);
+     if(req.type.endsWith('/workspace')){
+      if(!req.anchor)return {zones:[{anchor,name:'Testzone',state:'on'}]};
+      return {zone:'Testzone',presence:'on',members,sensors:{items:[],truncated:false},
+       ...(req.include_device_scope?{device_scope:{players:[id,sonos],devices:[{id:'tv',name:'Test Fire TV',entities:[id]},{id:'sonos',name:'Test Sonos',entities:[sonos]}],
+        media_capabilities:window.denied?{}:{[id]:{pause:true,play:true,volume:true,source:true,remote:{authorized:true,anchor,player:id,entity:'remote.fixture_tv',keys:['home','back']}},[sonos]:{play:true,pause:true,volume:true}}}}:{})};
+     }
+     if(req.type.endsWith('/brain_topology'))return {rules:[]};
+     if(req.type.endsWith('/zone_media_command')){
+      if(req.anchor!==anchor||req.entity!==id||req.revision!==hass.states[id].last_updated||req.kind!=='pause'||window.revoked)throw Error('refused fixture');
+      accepted++;return {submitted:true};
+     }
+     return {};
+    }};
+   const update=(revision,title,restored=false)=>{
+    hass.states={...hass.states,[id]:{...state(id,'Test Fire TV',revision,title),attributes:{...state(id,'Test Fire TV',revision,title).attributes,restored}}};
+    el.hass={...hass};
+   };
+   window.updateMedia=update;window.openFull=()=>el.openView('brain',{anchor});window.openZone=()=>el.openView('zones',{anchor});
+   el.hass=hass;window.openZone();
+  });
+  const commands=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/zone_media_command')));
+  const scopeReads=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length);
+  let title='Titel';
+  for(const [index,mode] of ['zone','mini','full'].entries()){
+   let scope=host,card;
+   if(mode==='zone'){
+    card=host.locator('[data-ps-zone-media-card="media_player.fixture_tv"]');
+    await card.getByRole('button',{name:'Pause'}).waitFor();
+    const sonosCard=host.locator('[data-ps-zone-media-card="media_player.fixture_sonos"]');
+    await sonosCard.getByText('Wiedergabe · Sonos Titel · Quelle: Radio',{exact:true}).waitFor();await sonosCard.getByRole('button',{name:'Pause'}).waitFor();
+    assert.equal(await scopeReads(),1);
+   }else{
+    if(mode==='mini'){scope=host.locator('[data-ps-mini-brain]');if(!await scope.evaluate(el=>el.open))await scope.locator('summary').first().click();}
+    else await page.evaluate(()=>window.openFull());
+    const pin=scope.locator('.native-brain-markers button[data-brain-key="device:tv"]');await pin.waitFor();
+    const beforeReads=await scopeReads(),beforeCommands=(await commands()).length;
+    await pin.press('+');card=scope.locator('.brain-deep-media');await card.getByRole('button',{name:'Pause'}).waitFor();
+    assert.equal(await scopeReads(),beforeReads);assert.equal((await commands()).length,beforeCommands);
+    assert.equal(await card.count(),1);
+   }
+   await card.getByText('Wiedergabe · '+title+' · Quelle: Radio',{exact:true}).waitFor();
+   assert.equal(await card.getByRole('slider',{name:/Lautstärke/}).inputValue(),'25');
+   assert.equal(await card.getByRole('group',{name:'Fernbedienung'}).getByRole('button',{name:'Home',exact:true}).count(),1);
+   const before=await commands(),old=await card.getByRole('button',{name:'Pause'}).elementHandle();
+   title='Titel '+index;
+   await page.evaluate(({revision,title})=>window.updateMedia(revision,title),{revision:'2026-01-03T10:00:0'+(index+1)+'+00:00',title});
+   await card.getByText('Wiedergabe · '+title+' · Quelle: Radio',{exact:true}).waitFor();
+   await old.evaluate(el=>el.click());assert.equal((await commands()).length,before.length);
+   await card.getByRole('button',{name:'Pause'}).click();await card.getByText('Befehl gesendet.',{exact:true}).waitFor();
+   assert.equal((await commands()).length,before.length+1);assert.equal(await page.evaluate(()=>accepted),index+1);
+   if(mode!=='zone'){
+    const stale=await card.getByRole('button',{name:'Pause'}).elementHandle();
+    await scope.locator('.native-brain-crumbs').getByRole('button',{name:'Testzone',exact:true}).click();
+    assert.equal(await scope.locator('.brain-deep-media').count(),0);await stale.evaluate(el=>el.click());
+    assert.equal((await commands()).length,before.length+1);
+    const sonosPin=scope.locator('.native-brain-markers button[data-brain-key="device:sonos"]');await sonosPin.press('+');
+    const sonos=scope.locator('.brain-deep-media');await sonos.getByText('Wiedergabe · Sonos Titel · Quelle: Radio',{exact:true}).waitFor();
+    await sonos.getByRole('button',{name:'Pause'}).waitFor();assert.equal(await sonos.count(),1);
+    assert.equal((await commands()).length,before.length+1);
+    await scope.locator('.native-brain-crumbs').getByRole('button',{name:'Testzone',exact:true}).click();
+   }
+   console.log(width+': native '+mode+' identical title/source/volume/remote, one explicit scoped pause, stale/close no command');
+  }
+  // Denied binding: selected player remains truthful read-only and no action.
+  await page.evaluate(()=>{window.denied=true;window.openFull();});
+  const pin=host.locator('.native-brain-markers button[data-brain-key="device:tv"]');await pin.press('+');
+  const denied=host.locator('.brain-deep-media');await denied.getByText('Wiedergabe · '+title+' · Quelle: Radio',{exact:true}).waitFor();
+  assert.equal(await denied.getByRole('button',{name:'Pause'}).count(),0);
+  assert.equal(await denied.getByRole('group',{name:'Mediensteuerung'}).count(),0);
+  assert.equal((await commands()).length,3);assert.equal(await page.evaluate(()=>calls.filter(row=>row.type==='call_service').length),0);
+  await page.close();
+ }}finally{await browser.close()}
+})().catch(err=>{console.error(err);process.exitCode=1;});

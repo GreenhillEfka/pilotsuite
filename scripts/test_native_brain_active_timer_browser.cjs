@@ -217,7 +217,13 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       emitRulePinch('pointerup',1,-18);emitRulePinch('pointerup',2,18);
     });
     assert.notEqual(await geometry(),ruleGeometry,'held pinch remains active in the selected rule');
+    // Rule maps are leaves: outward zoom changes the camera, not the
+    // selected rule. The explicit zone crumb is the authorized return path.
+    const beforeRuleZoomOut=await geometry();
     await pinch(await scene.boundingBox(),false);
+    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'rule');
+    assert.notEqual(await geometry(),beforeRuleZoomOut,'outward rule pinch still moves the camera');
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Testzone 1',exact:true}).click();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     await scene.scrollIntoViewIfNeeded();
     await pinch(await scene.boundingBox(),false);
@@ -477,13 +483,25 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       await page.setViewportSize({width,height:852});
       assert.equal(await page.evaluate(()=>window.openReceiptRule(false)),true);
       await context.getByText('Historische Regelspur · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
+      await page.locator('.brain-drawing .brain-verified-history').first().waitFor();
+      const legend=page.getByRole('region',{name:'Legende der Karte'});
+      await legend.getByText('Historisch belegter Regelweg',{exact:true}).waitFor();
+      assert.equal(await legend.locator('.brain-legend-verified').isVisible(),false);
+      const oldDash=await page.locator('.brain-drawing .brain-verified-history').first().evaluate(el=>getComputedStyle(el).strokeDasharray);
+      assert.notEqual(oldDash,'none');
       assert.equal(await page.locator('.brain-verified-live').count(),0);
       assert.ok(await context.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
       assert.equal(await page.evaluate(()=>window.openReceiptRule(true)),true);
       await context.getByText('Neu bestätigt · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
       assert.ok(await page.locator('.brain-verified-live').count()>0);
+      await legend.getByText('Neu bestätigter Regelweg',{exact:true}).waitFor();
+      assert.equal(await legend.locator('.brain-legend-verified-history').isVisible(),false);
+      const newDash=await page.locator('.brain-drawing path.brain-verified-edge.brain-verified-live').first().evaluate(el=>getComputedStyle(el).strokeDasharray);
+      assert.notEqual(newDash,oldDash);
       await page.evaluate(()=>window.clearVerifiedReceipt());
       await context.waitFor({state:'hidden'});
+      assert.equal(await legend.locator('.brain-legend-verified').isVisible(),false);
+      assert.equal(await legend.locator('.brain-legend-verified-history').isVisible(),false);
     }
     await page.setViewportSize({width:393,height:852});
     await page.getByRole('button',{name:'Testzone 1',exact:true}).click();

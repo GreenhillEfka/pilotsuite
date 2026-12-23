@@ -73,6 +73,7 @@ class Settings:
     ha_lab_audio_sha256: str = ''
     light_dependency_sha256: str = ''
     zone_sonos_favorite_sha256: str = ''
+    hermes_catalog_configured: bool = False
 
     @classmethod
     def load(cls) -> "Settings":
@@ -95,6 +96,8 @@ class Settings:
             sorted({item.strip() for item in area_ids if isinstance(item, str) and item.strip()})
         )
 
+        from .hermes_models_contract import catalog_options_status
+        hermes_status = catalog_options_status(options) if canonical else 'not_configured'
         return cls(
             data_dir=data_dir,
             options_path=options_path,
@@ -120,6 +123,7 @@ class Settings:
             local_knowledge=None if canonical else LocalKnowledgeSettings.load(),
             local_test_build=not canonical and os.getenv('PILOTSUITE_LOCAL_TEST_BUILD') == '1',
             canonical_build=canonical,
+            hermes_catalog_configured=hermes_status == 'configured',
             product_atlas_manifest_sha256=(options.get('product_atlas_manifest_sha256', '')
                 if canonical and isinstance(options.get('product_atlas_manifest_sha256', ''), str) else ''),
             product_atlas_current_scope=(options.get('product_atlas_current_scope', '')

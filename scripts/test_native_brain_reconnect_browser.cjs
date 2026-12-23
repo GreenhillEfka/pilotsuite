@@ -19,12 +19,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.addScriptTag({path:source('zone.js')});
   await page.locator('ps-zone-action').evaluate(host=>{
    const current=Object.assign(new EventTarget(),{connected:true}),anchor='binary_sensor.arbeitszimmer';
-   window.ops=[];
-   host.hass={connection:current,user:{id:'fixture',is_admin:false},states:{},callWS:async req=>{
+   window.ops=[];window.originals=[];document.addEventListener('hass-more-info',e=>originals.push(e.detail.entityId));
+   const light='light.fixture';
+   host.hass={connection:current,user:{id:'fixture',is_admin:false},states:{[light]:{entity_id:light,state:'off',attributes:{friendly_name:'Testlicht'}}},callWS:async req=>{
     window.ops.push(req);
     if(req.type.endsWith('/brain_topology'))return {rules:[]};
-    return req.anchor?{zone:'Arbeitszimmer',presence:'off',members:[],sensors:{items:[]}}:
-      {zones:[{anchor,name:'Arbeitszimmer',state:'off'}]};
+    return req.anchor?{zone:'Arbeitszimmer\u00a0ZONENPRÄSENZ\u00a0',presence:'off',members:[{entity:light,name:'Testlicht'}],sensors:{items:[]}}:
+      {zones:[{anchor,name:'Arbeitszimmer\u00a0ZONENPRÄSENZ\u00a0',state:'off'}]};
    }};
    host.openView('brain',{anchor});
    window.disconnect=()=>current.dispatchEvent(new Event('disconnected'));
@@ -32,6 +33,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   });
   const scene=page.getByRole('heading',{name:'Zonenkarte: Arbeitszimmer',exact:true});
   await scene.waitFor();
+  const mapSize=await page.locator('.brain-figure').evaluate(el=>{
+   const r=el.getBoundingClientRect(),host=el.getRootNode().host;
+   return {w:r.width,h:r.height,left:r.left,right:r.right,layout:el.closest('.brain-panel').dataset.brainLayout,host:host.hasAttribute('data-ps-brain-workspace')};
+  });
+  assert.equal(mapSize.layout,'primary');assert.equal(mapSize.host,true);
+  assert(mapSize.w>=(width===1280?1000:240)&&mapSize.h>=(width===1280?500:390),JSON.stringify(mapSize));
+  assert(mapSize.left>=0&&mapSize.right<=width);
+  const original=page.locator('[data-brain-key="light.fixture"]');
+  const before=await page.evaluate(()=>ops.length);await original.click();
+  assert.deepEqual(await page.evaluate(()=>originals),['light.fixture']);
+  assert.equal(await page.evaluate(()=>ops.length),before);assert.equal(browser.contexts().flatMap(c=>c.pages()).length,1);
   await page.evaluate(()=>window.disconnect());
   await page.getByText('Verbindung getrennt',{exact:true}).waitFor();
   await page.evaluate(()=>window.reconnect());

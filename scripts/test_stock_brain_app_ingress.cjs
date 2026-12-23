@@ -96,7 +96,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.deepEqual(calls.filter(type=>type.startsWith('config/')).sort(),Object.keys(reg).sort());
    const stage=section.locator('.brain-figure');
    assert.equal(await stage.evaluate(el=>getComputedStyle(el).position),'relative');
-   assert.ok(await stage.evaluate(el=>el.getBoundingClientRect().height>=250));
+   const mapSize=await stage.evaluate(el=>{const r=el.getBoundingClientRect();return {w:r.width,h:r.height,left:r.left,right:r.right};});
+   assert(mapSize.w>=(width===1280?900:230)&&mapSize.h>=(width===1280?500:390),JSON.stringify(mapSize));
+   assert(mapSize.left>=0&&mapSize.right<=width);
    const overviewEntry=text.getByRole('button',{name:/Laborbüro/});
    const geometry=()=>stage.locator('.brain-cortex').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('d')));
    await section.getByRole('button',{name:'Heranzoomen',exact:true}).click();

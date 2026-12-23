@@ -17,8 +17,8 @@ class Node {
   contains(node){return this===node||this.nodes.some(child=>child instanceof Node&&child.contains(node));}
   focus(){doc.activeElement=this;}
 }
-const doc={createElement:tag=>new Node(tag),activeElement:null};
-class MutationObserver{constructor(fn){this.fn=fn;}observe(node,options){assert.deepEqual(Array.from(options.attributeFilter),['open']);node.onMutation=this.fn;}}
+const doc={createElement:tag=>new Node(tag),activeElement:null,visibilityState:'visible',addEventListener(){},removeEventListener(){}};
+class MutationObserver{constructor(fn){this.fn=fn;}observe(node,options){assert.deepEqual(Array.from(options.attributeFilter),['open']);node.onMutation=this.fn;}disconnect(){}}
 const find=(node,fn)=>[...(fn(node)?[node]:[]),...(node?.nodes||[]).flatMap(n=>find(n,fn))];
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {resolve,promise};};
 const srcToModule=(file,names)=>vm.runInNewContext(
@@ -39,8 +39,9 @@ vm.runInNewContext(load('zone.js').replace(/\bimport\(/g,'loadImport('),{
     actions:[{at:'2026-01-01T10:00:00Z',id:'a',label:'Altlicht',reversible:true},
       {at:'2026-01-01T10:00:00Z',id:'b',label:'Zweites Altlicht',reversible:true}]};
   const scene={anchor,rows:[{name:'Aktuelles Licht',entity:'light.fixture',state:{state:'off'}}]};
-  const panel=Object.assign(Object.create(Panel.prototype),{seq:1,anchor,ha:{user:{id:'fixture',is_admin:true}},
-    connection:{},shadowRoot:host,call:(op,scope)=>{
+  const connection={connected:true,addEventListener(){},removeEventListener(){}};
+  const panel=Object.assign(Object.create(Panel.prototype),{seq:1,anchor,ha:{user:{id:'fixture',is_admin:true},connection},
+    connection,shadowRoot:host,call:(op,scope)=>{
       log.push([op,scope.anchor]);const wait=deferred();pending.push(wait);return wait.promise;
     }});
   const pending=[];
@@ -49,20 +50,25 @@ vm.runInNewContext(load('zone.js').replace(/\bimport\(/g,'loadImport('),{
   const [history,preview]=host.nodes;
   const toggle=(node,open)=>{node.open=open;return node.handlers.toggle?.()??Promise.resolve();};
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
-  let historyRead=toggle(history,true),sceneRead=toggle(preview,true);
+  assert.deepEqual(log,[['zone_activity',anchor]],'initial timeline read, no proof or write');
+  let sceneRead=toggle(preview,true);
   await toggle(history,false);
-  panel.connection={};
+  panel.connection=panel.ha.connection={...connection};
   pending[0].resolve(data);pending[1].resolve(scene);
-  await Promise.all([historyRead,sceneRead]);await settle();
+  await sceneRead;await settle();
   assert.equal(find(host,n=>n?.className==='ps-zone-activity').length,0);
   assert.equal(find(host,n=>n?.tagName==='fieldset').length,0);
   await toggle(preview,false);
-  historyRead=toggle(history,true);sceneRead=toggle(preview,true);
+  await toggle(history,true);await settle();
+  assert.equal(log.length,2,'old timeline cannot read after connection identity changes');
+  panel.mountNativeZoneActivity(anchor,{},1);
+  const currentHistory=host.nodes.at(-1);
+  sceneRead=toggle(preview,true);
   pending[2].resolve(data);pending[3].resolve(scene);
-  await Promise.all([historyRead,sceneRead]);await settle();
+  await sceneRead;await settle();
   assert.equal(find(host,n=>n?.className==='ps-zone-activity').length,1);
   assert.equal(find(host,n=>n?.textContent==='Noch keine Schaltaktionen.').length,0);
-  assert.equal(find(history,n=>n?.tagName==='button').length,0,'Recorder rows must not show undo or batch affordances');
+  assert.deepEqual(find(currentHistory,n=>n?.tagName==='button').map(n=>n.textContent),['Zonenverlauf aktualisieren'],'only read-only refresh, no Undo or batch actions');
   assert.equal(find(preview,n=>n?.tagName==='button').length,0,'scene capture remains read-only');
   assert.match(find(preview,n=>n?.tagName==='textarea')[0].value,/"state": "off"/);
   assert.deepEqual(log,[['zone_activity',anchor],['scene_capture_preview',anchor],['zone_activity',anchor],['scene_capture_preview',anchor]]);

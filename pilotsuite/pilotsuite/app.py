@@ -49,6 +49,7 @@ RUN_INSPECTOR_KEY = web.AppKey('synthetic_run_inspector', bool)
 LAB_STYX_KEY = web.AppKey('lab_scoped_styx', bool)
 INCIDENTS_KEY = web.AppKey('synthetic_incidents', SyntheticAccess)
 DAILY_EVIDENCE_KEY = web.AppKey('daily_evidence_source', object)
+HABITUS_RECORDER_REVIEW_KEY = web.AppKey('habitus_recorder_review_configured', bool)
 
 
 @web.middleware
@@ -148,6 +149,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     service = PilotSuiteService(resolved)
     app = web.Application(middlewares=[request_context, ingress_guard], client_max_size=128 * 1024)
     app[SERVICE_KEY] = service
+    app[HABITUS_RECORDER_REVIEW_KEY] = bool(resolved.canonical_build and habitus_light_authorize is not None and habitus_light_read_evidence is not None)
     app[RUN_INSPECTOR_KEY] = supports_binding(brain_evidence_source)
     app[LAB_STYX_KEY] = lab_scoped_styx
     if app[RUN_INSPECTOR_KEY]:
@@ -1114,7 +1116,9 @@ async def _version(_: web.Request) -> web.Response:
 
 
 async def _status(request: web.Request) -> web.Response:
-    return web.json_response(await request.app[SERVICE_KEY].status())
+    status = await request.app[SERVICE_KEY].status()
+    status['habitus']['recorder_review_configured'] = request.app[HABITUS_RECORDER_REVIEW_KEY]
+    return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
 
 async def _architecture(_: web.Request) -> web.Response:

@@ -51,6 +51,8 @@ const modules=new Set(['styx_native_text_panel.js','styx_native_text_client.js',
    });
    const check=page.getByRole('button',{name:'Verfügbare Textanbieter prüfen',exact:true});
    await check.waitFor();
+   await page.getByText(/Hermes Agent: nur separater manueller Anschluss geplant/).waitFor();
+   assert.equal(await page.locator("[data-ps-hermes-manual-boundary]").count(),1);
    assert.deepEqual(await page.evaluate(()=>window.calls),[]);
    await check.click();
    await page.getByRole('button',{name:'Chat',exact:true}).click();

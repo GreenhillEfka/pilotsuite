@@ -34,6 +34,7 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
     if(type==='brain_motion_routes'){
       const report={schema:'pilotsuite-motion-routes/1',recorded_inputs:2,assigned_inputs:2,
         window_start:Date.parse('2026-12-21T10:00:00Z')/1000,window_end:Date.parse('2026-12-21T16:00:00Z')/1000,
+        proposal_review:{schema:'pilotsuite-motion-proposals/1',status:'coverage_unverified',proposals:[]},
         topology_configured:true,zones:[{a:zones[0].anchor,b:zones[1].anchor,confirmed:true,a_to_b:2,b_to_a:1}]};
       return window.deferRoutes?new Promise(resolve=>{window.finishRoutes=()=>resolve({...report,recorded_inputs:0});}):report;
     }
@@ -70,6 +71,7 @@ const source=file=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
    if(await brainNav.getAttribute('aria-pressed')!=='true')await brainNav.click();
    await page.getByText('Historische Bewegungswege',{exact:true}).click();
    await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
+   await page.getByText('Kein Vorschlag: vollständige zeitliche Abdeckung ist nicht nachgewiesen.').waitFor();
    await page.getByRole('combobox',{name:'Habituszone',exact:false}).selectOption(target);
    const name=target.endsWith('_b')?'Flur':'Arbeitszimmer';
    await page.getByRole('button',{name:'Automationen der Zone '+name+' öffnen'}).click();

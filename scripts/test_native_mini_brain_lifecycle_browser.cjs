@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
-const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js'};
+const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js','/zone-activity-v2.js':'zone_activity_panel.js'};
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
@@ -17,34 +17,47 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
     const panel=document.createElement('ps-zone-action');
     panel.start=()=>{};
     window.panel=panel;
-    panel.ha={user:{id:'fixture',is_admin:true},connection:{},states:{}};
-    panel.anchor='binary_sensor.test_zone';
-    window.work=[];
-    panel.call=(op)=>op==='workspace'?new Promise(resolve=>work.push(resolve)):Promise.resolve({rules:[]});
+    panel.ha={user:{id:'fixture',is_admin:true},connection:{connected:true},states:{}};
+    panel.anchor='binary_sensor.test_zone';panel.workspace=true;panel.offline=false;
+    window.work=[];window.commands=[];
+    panel.call=(op,args)=>{
+     commands.push([op,args]);
+     if(op==='workspace'&&args?.include_device_scope)return new Promise(resolve=>work.push(resolve));
+     if(op==='workspace')return Promise.resolve({zone:'Testzone',presence:'unknown',sensors:{items:[]},members:[]});
+     if(op==='brain_topology')return Promise.resolve({rules:[]});
+     if(op==='brain_runs')return Promise.resolve({runs:[],active_paths:[]});
+     if(op==='zone_activity')return Promise.resolve({zone:args.anchor,timeline:[],actions:[]});
+     throw Error('unexpected command');
+    };
     document.body.append(panel);
-    panel.mountNativeMiniBrain(panel.anchor,{},panel.seq);
+    return panel.showWorkspace();
    });
    const summary=page.getByText('Mini-Brain für diese Zone',{exact:true});
    const open=()=>summary.click();
    const setWorkspace=i=>page.evaluate(index=>work[index]({zone:'Testzone',sensors:{items:[]},members:[]}),i);
-   assert.equal(await page.evaluate(()=>work.length),0);
-   await open();await page.waitForFunction(()=>work.length===1);
+   await page.waitForFunction(()=>work.length===1);
+   assert.equal(await summary.evaluate(el=>el.parentElement.previousElementSibling?.matches('nav.ps-location-nav')),true);
+   assert.equal(await page.evaluate(()=>commands.filter(row=>row[0]==='brain_runs').length),1);
    await open();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('details').open);
    await setWorkspace(0);
    await open();await page.waitForFunction(()=>work.length===2);
    await setWorkspace(1);
    await page.getByRole('heading',{name:'Zonenkarte: Testzone',exact:true}).waitFor();
    assert.equal(await page.locator('ps-zone-action .brain-panel').count(),1);
+   const miniSize=await page.locator('ps-zone-action .brain-figure').evaluate(el=>({h:el.getBoundingClientRect().height,layout:el.closest('.brain-panel').dataset.brainLayout,host:el.getRootNode().host.hasAttribute('data-ps-brain-workspace')}));
+   assert.equal(miniSize.layout,'mini');assert.equal(miniSize.host,false);
+   assert.equal(miniSize.h,302,'ordinary zone Mini keeps its existing empty map size');
    await open();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('.brain-panel'));
    await open();await page.waitForFunction(()=>work.length===3);
    await page.evaluate(()=>{
-    panel.ha={...panel.ha,connection:{},user:{id:'other',is_admin:true}};
+    panel.ha={...panel.ha,connection:{connected:true},user:{id:'other',is_admin:true}};
    });
    await setWorkspace(2);
    await page.waitForFunction(()=>!panel.shadowRoot.querySelector('.brain-panel'));
    assert.equal(await page.locator('ps-zone-action .brain-panel').count(),0);
+   assert.ok(await page.evaluate(()=>commands.every(([op,args])=>['workspace','brain_topology','zone_activity','brain_runs'].includes(op)&&args.anchor===panel.anchor)));
    await page.close();
   }
-  console.log('WebKit: lazy Mini-Brain, close before reply, one map, disposal and session guard');
+  console.log('WebKit: selected-zone automatic Mini-Brain, close before reply, one map, disposal and session guard');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

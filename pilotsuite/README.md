@@ -1,8 +1,11 @@
-# PilotSuite für Home Assistant
+# PilotSuite
 
-PilotSuite zeigt, wie Habituszonen aus dem vorhandenen Home-Assistant-Bestand zusammenhängen. In einer Oberfläche findest du Hirnkarte, Zonendokumentation, lokale Lichtvergleiche und Audio-Einstellungen. Geräte und native Regeln bleiben bei Home Assistant.
+**Beyond Smart Home**
 
-Unter **Belege und Wissen** findest du Laufinspektor und Styx mit gemeinsamem lesendem Laufbeleg sowie die Ansicht für geprüfte PilotSuite-Wissensquellen. Ohne explizit freigegebene Quelle zeigt die App eine Lücke, keine Beispieldaten.
+PilotSuite hilft dir, Zusammenhänge in deinem Smart Home sichtbar zu machen. Habituszonen verbinden Räume, Sensoren, Geräte und Automationen; das 3D-Brain macht diese Struktur nachvollziehbar. Ausgewählte Geräte lassen sich gezielt bedienen, während Verläufe und Regelbelege erklären, was Home Assistant tatsächlich gemeldet hat.
 
-**Offizielles GitHub-App-Repository, HAOS x86_64.** Öffne PilotSuite aus der Seitenleiste mit deiner bestehenden Home-Assistant-Administratorsitzung; du brauchst kein zusätzliches App-Passwort. Sensible oder nicht belegte Quellen werden nicht automatisch angebunden. Installation, Bedienung und Fehlerhilfe stehen unter [Dokumentation](DOCS.md), Änderungen im [Changelog](CHANGELOG.md). Lizenz: [LICENSE.md](https://github.com/GreenhillEfka/pilotsuite/blob/main/LICENSE.md).
+Home Assistant bleibt die Quelle für Geräte, Zustände, Labels und Regeln. PilotSuite entwickelt die Bedienung in einer gemeinsamen Oberfläche weiter. Der vollständige gemeinsame Einstieg, die Verbindung auf allen Geräten und weitere integrierte Funktionen werden noch erprobt. Eine vorhandene ältere Home-Assistant-Anbindung kann den sichtbaren Funktionsumfang begrenzen. Die App-Installation ersetzt oder aktualisiert die native Integration nicht automatisch. Nicht belegte Vorgänge zeigt die App nicht als gesichert an.
 
+Unter **Belege und Wissen** findest du Laufinspektor, Styx und geprüfte PilotSuite-Wissensquellen. Sensible oder nicht belegte Quellen werden nicht automatisch angebunden.
+
+**Experimentelle Alpha für HAOS x86_64 (amd64).** Installiere und aktualisiere über das [PilotSuite-App-Repository](https://github.com/GreenhillEfka/pilotsuite). Für Hinweise zur bestehenden Home-Assistant-Anmeldung, zur Bedienung und Fehlerhilfe nutze die [Dokumentation](DOCS.md). Die Änderungen der Versionen stehen im [Changelog](CHANGELOG.md). Lizenz: [LICENSE.md](https://github.com/GreenhillEfka/pilotsuite/blob/main/LICENSE.md).

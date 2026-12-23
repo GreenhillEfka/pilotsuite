@@ -17,7 +17,7 @@
  function savePrefs(){try{localStorage.setItem('pilotsuite.workspace.v1',JSON.stringify(prefs));}catch{say('Darstellung gilt nur für diese Sitzung.');}}
  function appearance(){const auto=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.psTheme=prefs.theme==='auto'?auto:prefs.theme;document.documentElement.dataset.psDensity=prefs.density;document.documentElement.dataset.psIds=String(prefs.ids);}
  const sidebar=E('aside','','ps-sidebar');sidebar.setAttribute('aria-label','PilotSuite Navigation');
- const brand=E('div','','ps-brand');brand.append(E('strong','PilotSuite'),E('small','HABITUSZONEN'));sidebar.append(brand);
+ const brand=E('div','','ps-brand');brand.append(E('strong','PilotSuite'),E('small','Beyond Smart Home'));sidebar.append(brand);
  const nav=E('nav','','ps-nav');nav.id='ps-main-navigation';nav.setAttribute('aria-label','Arbeitsbereiche');
  const productEvidence=!operatorPreview&&document.querySelector('.topbar a[href="belege"]');
  const canonical=!!productEvidence;
@@ -27,6 +27,9 @@
  const nativeRoutes={ 'native-zones':'zones','native-rules':'rules','native-brain':'brain','native-settings':'settings','native-editor':'editor','native-styx':'styx' };
  const nativeAuthKey='pilotsuite.ingress.oauth.v1';
  let nativePanel,nativeConnecting,nativeAuthError,nativeFacade,nativeHost;
+ let nativeSession=null,nativeRecovery=null; // Own OAuth grant, current document only. Never persisted or sent to the App server.
+ const nativeSocketClosers=new WeakMap();
+ let nativeCloseDetail=null; // Local to the current document; never log peer text or credentials.
  let stockView=null,nativeOpenSerial=0,appUtility=null;
  let deferredNativeRender=null;
  function syncNativeRender(facade,{defer=false}={}){
@@ -79,7 +82,7 @@
   const clean=new Map();
   for(const row of Array.isArray(rows)?rows.slice(0,128):[]){
    if(typeof row?.anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(row.anchor)&&
-       typeof row.name==='string'&&row.name.trim()&&!clean.has(row.anchor))clean.set(row.anchor,row.name.slice(0,120));
+       typeof row.name==='string'&&row.name.trim()&&!clean.has(row.anchor))clean.set(row.anchor,M.zoneNavigationName(row.name).slice(0,120));
   }
   const changed=zoneNavFacade!==facade||JSON.stringify([...clean])!==JSON.stringify([...zoneNavRows]);
   zoneNavFacade=facade;zoneNavRows=clean;
@@ -87,7 +90,9 @@
   if(changed){
    zoneNavList.replaceChildren();
    for(const [anchor,name] of clean){
-    const row=E('li'),item=B(name,()=>jumpNativeSidebarZone(facade,anchor));
+    // Legacy workspace names may come from the zone's presence helper.
+    const label=name;
+    const row=E('li'),item=B(label,()=>jumpNativeSidebarZone(facade,anchor));
     item.dataset.zoneAnchor=anchor;row.append(item);zoneNavList.append(row);
    }
   }
@@ -148,9 +153,11 @@
  }
  function updateZoneEditorMenu(){
   if(zoneLabelsMenuLink){
-   const available=nativeLabelAdminAvailable();
-   zoneLabelsMenuLink.hidden=!available;
-   if(available)zoneLabelsMenuLink.href='/config/labels';
+   const inPanel=nativeLabelAdminAvailable()&&appScopedEditor();
+   zoneLabelsMenuLink.hidden=!inPanel;
+   zoneLabelsMenuLink.removeAttribute('target');zoneLabelsMenuLink.removeAttribute('rel');
+   zoneLabelsMenuLink.title='Labels im PilotSuite-Zonen-Editor öffnen.';
+   if(inPanel)zoneLabelsMenuLink.href='#ps-native-editor';
    else zoneLabelsMenuLink.removeAttribute('href');
   }
   if(!zoneEditorMenuLink)return;
@@ -160,15 +167,28 @@
    zoneEditorMenuLink.textContent='Geräte verwalten';
    zoneEditorMenuLink.href='#ps-native-editor';
   }else if(mode==='native'){
-   zoneEditorMenuLink.textContent='Entitäten in Home Assistant öffnen (neuer Tab)';
-   zoneEditorMenuLink.href='/config/entities';zoneEditorMenuLink.target='_blank';zoneEditorMenuLink.rel='noopener';
+   zoneEditorMenuLink.removeAttribute('aria-current');
+   zoneEditorMenuLink.textContent='Habitus-Zonen öffnen (Editor nicht verfügbar)';
+   zoneEditorMenuLink.href='#ps-native-zones';
   }else{
+   zoneEditorMenuLink.removeAttribute('aria-current');
    zoneEditorMenuLink.textContent=mode==='stock'?'Zonenbestand lesen':'Habitus-Zonen öffnen';
    zoneEditorMenuLink.href='#ps-native-zones';
   }
  }
+ function updateMaintenanceAttestation(){
+  const frame=appUtility?.route==='maintenance'?appUtility.frame:null;
+  if(!frame)return;
+  const contract=nativeFacade?.connection?.connected===true?nativeFacade.panelContract:null;
+  const status=contract?.mode==='native'&&contract.legacy!==true?contract.nativeStatus:null;
+  frame.dataset.psNativeState=status?'confirmed':contract?.mode==='native'?'legacy':'unknown';
+  if(status){frame.dataset.psNativeVersion=status.version;frame.dataset.psNativeProtocol=String(status.protocol);}
+  else{delete frame.dataset.psNativeVersion;delete frame.dataset.psNativeProtocol;}
+  // Same-origin presentation only. No credentials, scope or request dispatch.
+  try{frame.contentDocument?.dispatchEvent(new Event('ps-native-attestation'));}catch{}
+ }
  function updateConnectionSettings(){
-  updateZoneEditorMenu();updateSwaggerHandoff();updateSceneEditorHandoff();
+  updateZoneEditorMenu();updateSwaggerHandoff();updateSceneEditorHandoff();updateMaintenanceAttestation();
   if(!connectionStatusNode)return;
   const connected=!!nativeFacade?.connection?.connected;
   connectionStatusNode.textContent=connected?'Home Assistant verbunden':'Home Assistant nicht verbunden';
@@ -195,22 +215,87 @@
  let nativeAuthWindow=null,nativeAuthInFlight=false;
  const nativeBootstrapTypes=new Set(['auth/current_user','subscribe_events','get_config','get_states']);
  const nativeBootstrapTimeout=12000,nativeRequestTimeout=45000;
- async function exchangeNativeAuth(code,verifier){
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),nativeBootstrapTimeout);
-  let token;
+ const transientNativeClose=new Set([1001,1006,1012,1013]);
+ function validNativeToken(value){return typeof value==='string'&&value.length>0&&value.length<=16384;}
+ function readNativeToken(reply){
+  if(!validNativeToken(reply?.access_token)||!Number.isFinite(reply.expires_in)||reply.expires_in<=0||reply.expires_in>86400)
+   throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+  return {access:reply.access_token,expires:Date.now()+reply.expires_in*1000,
+   refresh:validNativeToken(reply.refresh_token)?reply.refresh_token:null};
+ }
+ function forgetNativeSession(){
+  if(nativeSession){nativeSession.access=null;nativeSession.refresh=null;nativeSession=null;}
+ }
+ function cancelNativeRecovery(){
+  const recovery=nativeRecovery;nativeRecovery=null;
+  if(recovery){recovery.controller.abort();if(nativeConnecting===recovery.pending)nativeConnecting=null;forgetNativeSession();}
+ }
+ async function nativeTokenRequest(params,signal){
+  const controller=new AbortController(),cancel=()=>controller.abort();
+  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
+  const timer=setTimeout(cancel,nativeBootstrapTimeout);
   try{
    const reply=await fetch('/auth/token',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-    signal:controller.signal,body:new URLSearchParams({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier})});
+    signal:controller.signal,body:new URLSearchParams(params)});
    if(!reply.ok)throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
-   token=await reply.json();
-  }catch(error){
-   if(controller.signal.aborted)throw Error('Home Assistant hat die Anmeldung nicht rechtzeitig bestätigt. Bitte neu verbinden.');
-   throw error;
-  }finally{clearTimeout(timer);}
-  if(typeof token?.access_token!=='string'||!Number.isFinite(token.expires_in)||token.expires_in<=0)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
-  return await nativeSocket(token.access_token);
+   return readNativeToken(await reply.json());
+  }catch{throw Error('Home-Assistant-Sitzung nicht bestätigt. Bitte neu verbinden.');}
+  finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
  }
+ async function exchangeNativeAuth(code,verifier){
+  cancelNativeRecovery();forgetNativeSession();
+  const own=await nativeTokenRequest({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier});
+  try{
+   const facade=await nativeSocket(own.access);
+   if(!facade.connection.connected)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+   nativeSession={...own,origin:location.origin,client:oauthClient,actor:facade.user.id,attempts:[]};return facade;
+  }finally{own.access=null;own.refresh=null;}
+ }
+ function nativeRecoveryCurrent(recovery){
+  return recovery===nativeRecovery&&nativeSession===recovery.session&&!recovery.controller.signal.aborted&&
+   view===recovery.route&&!appUtility&&location.origin===recovery.session.origin&&oauthClient===recovery.session.client;
+ }
+ function continueNativeRecovery(){
+  const recovery=nativeRecovery;
+  if(!recovery||recovery.pending||document.hidden||!nativeRecoveryCurrent(recovery))return;
+  const session=recovery.session,signal=recovery.controller.signal;
+  recovery.pending=(async()=>{
+   try{
+    // Only the app's own, still valid access grant is reused. Refresh is
+    // performed once only when its known expiry requires it, never on a denial.
+    if(session.expires<=Date.now()+5000){
+     if(!session.refresh)throw Error('Sitzung abgelaufen.');
+     const fresh=await nativeTokenRequest({grant_type:'refresh_token',client_id:session.client,refresh_token:session.refresh},signal);
+     if(!nativeRecoveryCurrent(recovery)||document.hidden)throw Error('Sitzung geändert.');
+     session.access=fresh.access;session.expires=fresh.expires;if(fresh.refresh)session.refresh=fresh.refresh;
+     fresh.access=null;fresh.refresh=null;
+    }
+    if(!nativeRecoveryCurrent(recovery)||document.hidden||!validNativeToken(session.access))throw Error('Sitzung geändert.');
+    const facade=await nativeSocket(session.access,{expectedActor:session.actor,signal});
+    if(!nativeRecoveryCurrent(recovery)||document.hidden||!facade.connection.connected){nativeSocketClosers.get(facade)?.();throw Error('Sitzung geändert.');}
+    nativeRecovery=null;nativeAuthError=null;nativeCloseDetail=null;return facade;
+   }catch{
+    if(nativeRecovery===recovery){nativeRecovery=null;recovery.controller.abort();forgetNativeSession();nativeAuthError='Home-Assistant-Verbindung konnte nicht wiederhergestellt werden. Bitte neu verbinden.';}
+    return null;
+   }
+  })();
+  nativeConnecting=recovery.pending;
+  if(Object.hasOwn(nativeRoutes,view))void openNativeView(view,recovery.location);
+ }
+ function beginNativeRecovery(code){
+  const session=nativeSession;
+  if(!session||!transientNativeClose.has(code)||!Object.hasOwn(nativeRoutes,view)||appUtility||
+     session.origin!==location.origin||session.client!==oauthClient){forgetNativeSession();return false;}
+  const now=Date.now();session.attempts=session.attempts.filter(at=>now-at<300000);
+  if(session.attempts.length>=2){forgetNativeSession();return false;}
+  session.attempts.push(now);
+  nativeRecovery={session,route:view,location:authReturnLocation(view,nativeLocation(view)),controller:new AbortController(),pending:null};
+  nativeAuthError='Home-Assistant-Verbindung getrennt. Bestehende Sitzung wird erneut geprüft.';
+  // A backgrounded WebView waits until visible rather than starting a loop.
+  if(document.hidden)nativeHost?.replaceChildren(E('p','Home-Assistant-Verbindung wird bei Rückkehr geprüft …'));
+  else continueNativeRecovery();return true;
+ }
+
  function popupAuthorization(popup,state,authorize){
   return new Promise((resolve,reject)=>{
    let poll,timer;
@@ -253,7 +338,7 @@
     return;
    }
    const code=await popupAuthorization(popup,state,url);
-   nativeFacade=await exchangeNativeAuth(code,verifier);nativeAuthError=null;updateConnectionSettings();
+   nativeFacade=await exchangeNativeAuth(code,verifier);nativeAuthError=null;nativeCloseDetail=null;updateConnectionSettings();
    if(Object.hasOwn(nativeRoutes,view))await openNativeView(view);
   }finally{nativeAuthInFlight=false;if(popup){nativeAuthWindow=null;if(!popup.closed)popup.close();}}
  }
@@ -280,35 +365,50 @@
   const picked=returned?authReturnLocation(returned,draft.returnLocation):null;
   const historyLocation=picked?(returned==='native-zones'?{psNativeZone:picked}:
    returned==='native-editor'?{psNativeEditor:picked}:
+   returned==='native-settings'?{psNativeSettings:picked}:
    returned==='native-rules'?{psNativeRules:picked}:{psNativeSensor:picked}):null;
   history.replaceState(historyLocation,'',location.pathname+(returned?'#ps-'+returned:''));
   if(!correlated||query.has('error')||typeof code!=='string'||!code||code.length>4096)
    throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
   return await exchangeNativeAuth(code,draft.verifier);
  }
- async function nativeSocket(access){
+ async function nativeSocket(access,{expectedActor=null,signal}={}){
+  if(signal?.aborted)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
   const conn=new EventTarget();conn.connected=false;
   const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/websocket');
-  let serial=0,subscribeId=null,authReady,authFailed,facade;
+  let serial=0,subscribeId=null,authReady,authFailed,facade,authorizationRejected=false;
   const pending=new Map(),buffer=[],registryHooks=new Map();
   let historyStreamComplete=true,habitusSession=null,habitusFactory=null;
   const complete=new Promise((ok,no)=>{authReady=ok;authFailed=no;});
+  const abort=()=>socket.close();signal?.addEventListener('abort',abort,{once:true});
   const authDeadline=setTimeout(()=>{authFailed(Error('Home-Assistant-Verbindung nicht bestätigt.'));socket.close();},8000);
-  socket.onclose=()=>{
-   clearTimeout(authDeadline);access=null;conn.connected=false;authFailed(Error('Home-Assistant-Verbindung getrennt.'));
+  socket.onclose=event=>{
+   clearTimeout(authDeadline);signal?.removeEventListener('abort',abort);access=null;conn.connected=false;authFailed(Error('Home-Assistant-Verbindung getrennt.'));
    for(const slot of pending.values()){clearTimeout(slot.timer);slot.reject(Error('Verbindung getrennt. Kein Neuversuch.'));}
    pending.clear();registryHooks.clear();habitusSession?.cancel();conn.dispatchEvent(new Event('disconnected'));
-   if(facade){if(deferredNativeRender===facade)deferredNativeRender=null;clearStockView();clearNativeZoneSidebar();nativeFacade=null;nativePanel=null;nativeConnecting=null;updateConnectionSettings();nativeAuthError='Home-Assistant-Verbindung getrennt. Bitte neu verbinden.';if(Object.hasOwn(nativeRoutes,view))openNativeView(view);}
+   if(facade&&facade===nativeFacade){
+    const code=event?.code;
+    if(facade===nativeFacade)nativeCloseDetail=code===1006?'WebSocket unerwartet getrennt (1006). Der Browser kennt den Grund nicht.':
+     code===1000?'WebSocket normal geschlossen (1000).':
+     code===1001?'WebSocket-Endpunkt nicht mehr verfügbar (1001).':
+     code===1012?'WebSocket meldet einen Dienstneustart (1012).':
+     'Der WebSocket dieser Ansicht wurde geschlossen. Eine abgelaufene Anmeldung ist damit nicht bestätigt.';
+    if(deferredNativeRender===facade)deferredNativeRender=null;clearStockView();clearNativeZoneSidebar();nativeFacade=null;nativePanel=null;nativeConnecting=null;updateConnectionSettings();
+    nativeAuthError='Home-Assistant-Verbindung getrennt. Bitte neu verbinden.';
+    if(authorizationRejected)forgetNativeSession();
+    if(!beginNativeRecovery(code)&&Object.hasOwn(nativeRoutes,view))void openNativeView(view);
+   }
   };
   socket.onmessage=event=>{
    let m;try{m=JSON.parse(event.data);}catch{return;}
    if(m.type==='auth_required'&&access){socket.send(JSON.stringify({type:'auth',access_token:access}));access=null;return;}
-   if(m.type==='auth_invalid'){socket.close();return;}
+   if(m.type==='auth_invalid'){authorizationRejected=true;socket.close();return;}
    if(m.type==='auth_ok'){clearTimeout(authDeadline);conn.connected=true;authReady();return;}
    if(m.type==='result'&&pending.has(m.id)){const slot=pending.get(m.id);pending.delete(m.id);clearTimeout(slot.timer);if(m.success)slot.resolve(m.result);else slot.reject(Object.assign(Error(m.error?.message||'Home Assistant hat den Auftrag abgelehnt.'),{code:m.error?.code}));return;}
    if(m.type==='event'&&registryHooks.has(m.id)){
-    // No registry payload is read or retained; any notice invalidates.
-    registryHooks.get(m.id).invalidate();return;
+    // Generic watchers invalidate on any notice; a scoped camera watcher
+    // examines only the exact dependency identifiers in this one event.
+    registryHooks.get(m.id).invalidate(m.event?.data);return;
    }
    if(m.type==='event'&&m.id===subscribeId){
     const row=m.event?.data;
@@ -346,8 +446,8 @@
     void call({type:'unsubscribe_events',subscription:id}).catch(()=>{});
    };
    const stop=()=>{stopped=true;for(const id of ids)remove(id);ids.clear();};
-   const ready=Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:()=>{
-    if(!stopped)invalidate();
+   const ready=Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:data=>{
+    if(!stopped)invalidate(event_type,data);
    }}).then(id=>{if(stopped)remove(id);else ids.add(id);}))).then(()=>!stopped,()=>{stop();return false;});
    return {ready,stop};
   }
@@ -355,6 +455,7 @@
    await complete;
    const user=await call({type:'auth/current_user'});
    if(user?.is_admin!==true)throw Error('PilotSuite-Zonen sind in diesem Ingress-Panel nur für Administrierende zugänglich.');
+   if(typeof user.id!=='string'||!user.id||expectedActor!==null&&user.id!==expectedActor||signal?.aborted)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
    await call({type:'subscribe_events',event_type:'state_changed'});
    const [config,items]=await Promise.all([call({type:'get_config'}),call({type:'get_states'})]);
    // 0.1.7 rejects two newer optional workspace fields. Only a format
@@ -392,7 +493,103 @@
     if(!session)habitusFactory=null;
     return validHabitus()?session:null;
    };
+   const brainEntityScope=({anchor,entity,isCurrent}={},expectedView='native-brain')=>{
+     const sensor=/^(sensor|binary_sensor)[.][a-z0-9_]{1,128}$/.test(entity??'');
+     const media=/^media_player[.][a-z0-9_]{1,128}$/.test(entity??'');
+     const climate=/^climate[.][a-z0-9_]{1,128}$/.test(entity??'');
+     const vacuum=/^vacuum[.][a-z0-9_]{1,128}$/.test(entity??'');
+     const camera=/^camera[.][a-z0-9_]{1,128}$/.test(entity??'');
+     const fan=/^fan[.][a-z0-9_]{1,128}$/.test(entity??'');
+     if(!exactZone(anchor)||typeof entity!=='string'||(!/^(light|switch)[.][a-z0-9_]{1,128}$/.test(entity)&&
+      (!(sensor||media||climate||vacuum||camera||fan)||(panelContract.legacy===true&&!media))))
+      return null;
+     const current=()=>facade===nativeFacade&&conn.connected&&panelContract.mode==='native'&&
+      historyStreamComplete&&view===expectedView&&!appUtility&&!document.hidden&&isCurrent?.()===true&&facade.states?.[entity]?.entity_id===entity;
+     const verify=async(withCard=false)=>{
+      const data=await callWS({type:'pilotsuite_single_action/workspace',anchor,...((media||camera)&&panelContract.legacy!==true?{include_device_scope:true}:{})});
+      if(!current()||typeof data?.zone!=='string'||!data.zone.trim())return false;
+      if(media){
+       if(panelContract.legacy===true){
+        const matched=Array.isArray(data.members)&&data.members.filter(row=>row?.entity===entity).length===1;
+        return matched&&(withCard?{anchor,entity,capabilities:{}}:true);
+       }
+       const match=Array.isArray(data.device_scope?.players)&&data.device_scope.players.filter(id=>id===entity).length===1;
+       if(!match||!withCard)return match;
+       const caps=data.device_scope.media_capabilities;
+       return {anchor,entity,capabilities:caps&&Object.hasOwn(caps,entity)?caps[entity]:{}};
+      }
+      if(climate){
+       const rows=panelContract.legacy!==true&&Array.isArray(data.thermostats)?data.thermostats.filter(row=>row?.entity===entity):[];
+       if(rows.length!==1)return false;
+       if(!withCard)return true;
+       // Exact native inventory supplies the same revision used by the
+       // ordinary Zone thermostat editor. A readable state alone never grants it.
+       const revision=rows[0].revision;
+       return {anchor,entity,...(typeof revision==='string'&&/^[a-f0-9]{64}$/.test(revision)?{climate:{entity,revision}}:{})};
+      }
+      if(camera)return panelContract.legacy!==true&&Array.isArray(data.device_scope?.cameras)&&
+       data.device_scope.cameras.filter(id=>id===entity).length===1;
+      if(vacuum){
+       const rows=panelContract.legacy!==true&&Array.isArray(data.vacuums)?data.vacuums.filter(row=>row?.entity===entity):[];
+       if(rows.length!==1)return false;
+       if(!withCard)return true;
+       const {revision,actions}=rows[0];
+       // The current native inventory, not device location or shared service
+       // membership, supplies an exact set of already authorized commands.
+       const valid=typeof revision==='string'&&/^[a-f0-9]{64}$/.test(revision)&&Array.isArray(actions)&&
+        actions.length<=3&&new Set(actions).size===actions.length&&actions.every(action=>['start','pause','return_to_base'].includes(action));
+       return {anchor,entity,...(valid?{vacuum:{entity,revision,actions:[...actions]}}:{})};
+      }
+      const rows=sensor&&data?.sensors?.truncated===false?data.sensors.items:sensor?null:data?.members;
+      return Array.isArray(rows)&&rows.filter(row=>row?.entity===entity).length===1;
+     };
+     return {current,verify};
+   };
+   // The app already owns this short-lived OAuth grant for its same-origin
+   // HA WebSocket. Use it for exactly one scoped camera JPEG/PNG/WebP/AVIF
+   // read, never expose it to component code, a URL, storage or another origin.
+   const readScopedCameraSnapshot=async({anchor,entity,revision,signal,isCurrent,verifyAccess}={})=>{
+    const session=nativeSession,expectedView=view;
+    if(!['native-brain','native-zones'].includes(expectedView)||!exactZone(anchor)||
+       !/^camera[.][a-z0-9_]{1,128}$/.test(entity??'')||typeof revision!=='string'||!revision||revision.length>200||
+       !signal||typeof isCurrent!=='function')return null;
+    const scope=brainEntityScope({anchor,entity,isCurrent},expectedView);
+    const current=()=>scope?.current()===true&&panelContract.legacy!==true&&facade.user?.is_admin===true&&
+     nativeSession===session&&session?.actor===facade.user.id&&session.origin===location.origin&&session.client===oauthClient&&
+     session.expires>Date.now()&&validNativeToken(session.access)&&!signal.aborted;
+    const attest=async()=>{
+     if(!current())return false;
+     const reply=await callWS({type:'pilotsuite_single_action/zone_camera_access',anchor,entity});
+     return current()&&reply?.anchor===anchor&&reply.entity===entity&&reply.authorized===true&&reply.revision===revision&&
+      (verifyAccess===undefined||typeof verifyAccess==='function'&&verifyAccess(reply)===true);
+    };
+    if(!current())return null;
+    const controller=new AbortController(),cancel=()=>controller.abort();
+    const timer=setTimeout(cancel,10000);signal.addEventListener('abort',cancel,{once:true});conn.addEventListener('disconnected',cancel,{once:true});
+    let reader;
+    try{
+     if(!await attest()||controller.signal.aborted)return null;
+     const response=await fetch('/api/camera_proxy/'+entity,{method:'GET',credentials:'omit',cache:'no-store',redirect:'error',
+      referrerPolicy:'no-referrer',signal:controller.signal,headers:{Authorization:'Bearer '+session.access}});
+     const type=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+     const length=response.headers.get('content-length'),limit=8000000;
+     if(!response.ok||!current()||!['image/jpeg','image/png','image/webp','image/avif'].includes(type)||
+        length!==null&&(!/^\d+$/.test(length)||Number(length)>limit)||!response.body)return null;
+     reader=response.body.getReader();const chunks=[];let total=0;
+     while(true){
+      const part=await reader.read();if(part.done)break;
+      if(!current()||controller.signal.aborted||!(part.value instanceof Uint8Array)||((total+=part.value.byteLength)>limit))return null;
+      chunks.push(part.value);
+     }
+     if(!total||controller.signal.aborted||!await attest()||!current())return null;
+     return {anchor,entity,revision,authorized:true,blob:new Blob(chunks,{type})};
+    }catch{return null;}
+    finally{cancel();try{await reader?.cancel();}catch{}clearTimeout(timer);signal.removeEventListener('abort',cancel);conn.removeEventListener('disconnected',cancel);}
+   };
    facade={connection:conn,user,config,states:Object.fromEntries(items.map(row=>[row.entity_id,row])),callWS,panelContract,
+    readScopedCameraSnapshot,
+    watchCameraRegistry:invalidate=>facade===nativeFacade&&conn.connected&&panelContract.mode==='native'&&
+     panelContract.legacy!==true&&!document.hidden&&!appUtility?watchHabitusRegistry(invalidate):null,
     watchStockBrainScope:invalidate=>facade===nativeFacade&&conn.connected&&panelContract.mode==='stock'&&
      !document.hidden&&!appUtility?watchHabitusRegistry(invalidate):null,
     prepareLegacyHabitusObservation:async request=>(await getHabitusSession())?.prepare(request)??null,
@@ -423,31 +620,24 @@
       return session&&current()&&await session.original({anchor,entity,registry,isCurrent:current});
      });
     },
-    openBrainOriginal:({anchor,entity,isCurrent}={})=>{
-     const sensor=/^(sensor|binary_sensor)[.][a-z0-9_]{1,128}$/.test(entity??'');
-     const media=/^media_player[.][a-z0-9_]{1,128}$/.test(entity??'');
-     const climate=/^climate[.][a-z0-9_]{1,128}$/.test(entity??'');
-     const vacuum=/^vacuum[.][a-z0-9_]{1,128}$/.test(entity??'');
-     const camera=/^camera[.][a-z0-9_]{1,128}$/.test(entity??'');
-     if(!exactZone(anchor)||typeof entity!=='string'||(!/^(light|switch)[.][a-z0-9_]{1,128}$/.test(entity)&&
-      (!(sensor||media||climate||vacuum||camera)||panelContract.legacy===true)))
-      return Promise.resolve('unavailable');
-     const current=()=>facade===nativeFacade&&conn.connected&&panelContract.mode==='native'&&
-      historyStreamComplete&&view==='native-brain'&&!appUtility&&!document.hidden&&isCurrent?.()===true&&facade.states?.[entity]?.entity_id===entity;
-     return openVerifiedOriginal(entity,current,async()=>{
-      const data=await callWS({type:'pilotsuite_single_action/workspace',anchor,...((media||camera)?{include_device_scope:true}:{})});
-      if(!current()||typeof data?.zone!=='string'||!data.zone.trim())return false;
-      if(media)return panelContract.legacy!==true&&Array.isArray(data.device_scope?.players)&&
-       data.device_scope.players.filter(id=>id===entity).length===1;
-      if(climate)return panelContract.legacy!==true&&Array.isArray(data.thermostats)&&
-       data.thermostats.filter(row=>row?.entity===entity).length===1;
-      if(camera)return panelContract.legacy!==true&&Array.isArray(data.device_scope?.cameras)&&
-       data.device_scope.cameras.filter(id=>id===entity).length===1;
-      if(vacuum)return panelContract.legacy!==true&&Array.isArray(data.vacuums)&&
-       data.vacuums.filter(row=>row?.entity===entity).length===1;
-      const rows=sensor&&data?.sensors?.truncated===false?data.sensors.items:sensor?null:data?.members;
-      return Array.isArray(rows)&&rows.filter(row=>row?.entity===entity).length===1;
-     });
+    openBrainOriginal:request=>{
+     if(/^camera[.]/.test(request?.entity??''))return Promise.resolve('unavailable');
+     const scope=brainEntityScope(request);
+     return scope?openVerifiedOriginal(request.entity,scope.current,scope.verify):Promise.resolve('unavailable');
+    },
+    verifyBrainDetails:async request=>{
+     const scope=brainEntityScope(request);
+     if(!scope?.current())return false;
+     const card=request?.mediaCard===true&&/^media_player[.]/.test(request.entity)||request?.climateCard===true&&/^climate[.]/.test(request.entity)||request?.vacuumCard===true&&/^vacuum[.]/.test(request.entity);
+     const verified=await scope.verify(card);
+     return scope.current()&&(card?verified:!!verified);
+    },
+    verifyZoneDetails:async request=>{
+     const scope=brainEntityScope(request,'native-zones');
+     if(!scope?.current())return false;
+     const card=request?.mediaCard===true&&/^media_player[.]/.test(request.entity)||request?.climateCard===true&&/^climate[.]/.test(request.entity)||request?.vacuumCard===true&&/^vacuum[.]/.test(request.entity);
+     const verified=await scope.verify(card);
+     return scope.current()&&(card?verified:!!verified);
     },
     openModernRuleEditor:({anchor,entity,id,isCurrent}={})=>{
      if(!exactZone(anchor)||typeof entity!=='string'||!/^automation[.][a-z0-9_]{1,128}$/.test(entity)||
@@ -474,29 +664,36 @@
      return openVerifiedOriginal(entity,current,verify);
     },
     cancelLegacyHabitusObservation:()=>habitusSession?.cancel()};
+   nativeSocketClosers.set(facade,()=>socket.close());
    for(const row of buffer){if(row.new_state)facade.states[row.entity_id]=row.new_state;else delete facade.states[row.entity_id];}
    return facade;
   }catch(error){socket.close();throw error;}
+  finally{signal?.removeEventListener('abort',abort);}
  }
- const zoneHistory=(next,location=nativePanel?.workspaceLocation?.())=>
+ const zoneHistory=(next,location=nativePanel?.navigationLocation?.(nativeRoutes[next])??nativePanel?.workspaceLocation?.())=>
   next==='native-zones'&&location?{psNativeZone:location}:
-  next==='native-editor'&&exactZone(location?.anchor)?{psNativeEditor:{anchor:location.anchor}}:
+  next==='native-editor'&&location?{psNativeEditor:{anchor:exactZone(location.anchor),...(location.section==='labels'?{section:'labels'}:{})}}:
+  next==='native-settings'&&location?{psNativeSettings:{anchor:exactZone(location.anchor),...(location.section==='habitus'?{section:'habitus'}:{})}}:
   next==='native-rules'&&exactZone(location?.anchor)?{psNativeRules:{anchor:location.anchor}}:null;
  const nativeLocation=next=>next==='native-zones'?history.state?.psNativeZone??null:
   next==='native-brain'?history.state?.psNativeSensor??null:
   next==='native-editor'?history.state?.psNativeEditor??null:
+  next==='native-settings'?history.state?.psNativeSettings??null:
   next==='native-rules'?history.state?.psNativeRules??null:null;
  // Navigation only: restored data still goes through the normal scoped HA reads.
  function authReturnLocation(view,pick){
-  if(typeof pick?.anchor!=='string'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(pick.anchor))return null;
-  const anchor=pick.anchor;
+  const anchor=exactZone(pick?.anchor);
+  if(view==='native-editor'&&pick)return {anchor,...(pick.section==='labels'?{section:'labels'}:{})};
+  if(view==='native-settings'&&pick)return {anchor,...(pick.section==='habitus'?{section:'habitus'}:{})};
+  if(!anchor)return null;
   const room=typeof pick.room==='string'&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(pick.room)?pick.room:null;
   if(view==='native-zones')return {anchor,room};
-  if(view==='native-editor'||view==='native-rules')return {anchor};
+  if(view==='native-rules')return {anchor};
   if(view!=='native-brain')return null;
   if(typeof pick.rule==='string'&&/^automation\.[a-z0-9_]{1,128}$/.test(pick.rule))return {anchor,rule:pick.rule};
   if(typeof pick.entity==='string'&&/^(sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(pick.entity)&&
-     ['°C','°F','%','lx','lux',null].includes(pick.unit))return {anchor,room,entity:pick.entity,unit:pick.unit};
+     (pick.unit===null||pick.entity.startsWith('sensor.')&&typeof pick.unit==='string'&&pick.unit===pick.unit.trim()&&
+      /^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(pick.unit)))return {anchor,room,entity:pick.entity,unit:pick.unit};
   return pick.rule==null&&pick.entity==null?{anchor}:null;
  }
  function sameAppBrowserLink(next){
@@ -512,14 +709,14 @@
   if(c.mode!=='pending')return;
   if(!c.discovery)c.discovery=M.panelCapability(facade.callWS).then(result=>{
    if(facade!==nativeFacade||!facade.connection.connected)return;
-   c.mode=result.mode;c.legacy=result.legacy;c.nativeEntry=result.nativeEntry===true;c.nativeLightSwagger=result.nativeLightSwagger===true;c.initialZones=result.rows;
+   c.mode=result.mode;c.legacy=result.legacy;c.nativeEntry=result.nativeEntry===true;c.nativeLightSwagger=result.nativeLightSwagger===true;c.initialZones=result.rows;c.nativeStatus=result.nativeStatus??null;
    updateConnectionSettings();loadNativeZoneSidebar();
   });
   await c.discovery;
  }
  async function showStockView(next,facade,active){
   clearStockView();nativeHost.replaceChildren();
-  const section=E('section','','panel ps-stock-inventory');
+  const section=E('section','','panel ps-stock-inventory'+(next==='native-brain'?' ps-stock-brain-workspace':''));
   section.append(E('h3','Home Assistant · Nur lesen'));
   const current={section,dispose:null,route:next};stockView=current;nativeHost.append(section);
   const stillActive=()=>stockView===current&&active()&&section.isConnected&&
@@ -562,7 +759,11 @@
  function openAppPanelView(next,locationHint){
   if(next!=='native-editor')return nativePanel.openView(nativeRoutes[next],locationHint);
   if(!appScopedEditor())return openEditorUnavailable();
-  nativePanel.showNativeZoneEditor(exactZone(locationHint?.anchor)??exactZone(nativePanel.workspaceLocation()?.anchor));
+  const anchor=locationHint&&Object.hasOwn(locationHint,'anchor')?exactZone(locationHint.anchor):
+   exactZone(nativePanel.navigationLocation?.('editor')?.anchor)??exactZone(nativePanel.workspaceLocation()?.anchor);
+  const focusLabels=locationHint?.section==='labels';
+  if(focusLabels&&nativePanel.navigationLocation?.('editor')?.anchor===anchor&&nativePanel.focusNativeLabelAdministration())return;
+  nativePanel.showNativeZoneEditor(anchor,{focusLabels});
  }
  async function openNativeView(next,locationHint=nativeLocation(next)){
   if(stockView&&nativeFacade?.panelContract.mode==='stock'&&stockView.route===next)return;
@@ -581,6 +782,10 @@
    if(nativeAuthError){
     const error=E('p',nativeAuthError,'ps-native-connect-error');
     error.setAttribute('role','alert');card.append(error);
+   }
+   if(nativeCloseDetail){
+    const details=E('details');details.append(E('summary','Verbindungsdetails'),E('p',nativeCloseDetail));
+    card.append(details);
    }
    if(secure){
     const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
@@ -611,7 +816,7 @@
    note.setAttribute('role','status');
    const retry=B('PilotSuite-Anbindung erneut prüfen',()=>{
     if(!active()||nativeFacade!==facade||!facade.connection.connected)return;
-    const c=facade.panelContract;c.mode='pending';c.discovery=null;
+    const c=facade.panelContract;c.mode='pending';c.discovery=null;c.nativeStatus=null;updateConnectionSettings();
     void openNativeView(next,locationHint);
    });
    nativeHost.replaceChildren(note,retry);return;
@@ -624,7 +829,7 @@
     if(event.currentTarget!==nativePanel||nativeHost.hidden)return;
     const target='native-'+event.detail;
     if(target===view||!Object.hasOwn(nativeRoutes,target))return;
-    markNativeRoute(target);updateSceneEditorHandoff();
+    markNativeRoute(target,nativePanel.navigationLocation?.(event.detail)??null);updateSceneEditorHandoff();
     if(location.hash!=='#ps-'+target){
      // A zone-only jump has no sensor/rule detail, but Back/Forward must
      // still restore that same scoped zone rather than the Brain overview.
@@ -634,12 +839,26 @@
     }
     if(target==='native-brain')title.focus();
    });
+   nativePanel.addEventListener('ps-native-brain-styx-chat',event=>{
+    const opener=event.detail?.opener;
+    if(event.currentTarget!==nativePanel||view!=='native-brain'||nativeHost.hidden||appUtility||
+       nativeFacade!==facade||!facade.connection.connected||!opener?.isConnected||opener.getRootNode()!==nativePanel.shadowRoot)return;
+    // Same modal/chat instance as the main menu; no search text, scope,
+    // provider, credentials or command passed from Brain.
+    openAppUtility('chat',opener,{section:'brain-chat'});
+   });
    nativePanel.addEventListener('ps-native-zone-menu',event=>{
     if(event.currentTarget===nativePanel&&!nativeHost.hidden)updateNativeZoneSidebar(facade,event.detail);
    });
    nativePanel.addEventListener('ps-native-rules-location',event=>{
     if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-rules'||location.hash!=='#ps-native-rules')return;
     history.replaceState(zoneHistory('native-rules',event.detail),'',location.href);
+   });
+   nativePanel.addEventListener('ps-native-editor-location',event=>{
+    if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-editor')return;
+    history.replaceState(zoneHistory(view,event.detail.before),'',location.href);
+    history.pushState(zoneHistory(view,event.detail.after),'',location.href);
+    markNativeRoute(view,event.detail.after);
    });
    nativePanel.addEventListener('ps-native-workspace-location',event=>{
     if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-zones')return;
@@ -745,8 +964,12 @@
   const target=new URL(route,nativeBase);
   if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
   const maintenanceSection=route==='maintenance'&&[...settingsMaintenanceLinks.values()].includes(section)?section:'';
-  if(maintenanceSection)target.hash=maintenanceSection;
-  nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
+  const wikiSection=route==='dokumentation'&&section==='#aenderungsverlauf'?section:'';
+  const brainChat=route==='chat'&&section==='brain-chat';
+  const utilitySection=brainChat?'brain-chat':maintenanceSection||wikiSection;
+  if(maintenanceSection||wikiSection)target.hash=maintenanceSection||wikiSection;
+  else if(brainChat)target.hash='#styx-brain-draft';
+  cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
   const dialog=E('dialog','','ps-app-utility'),header=E('header','','ps-app-utility-bar');
   const label=E('strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
   const frame=E('iframe','','ps-app-utility-frame');
@@ -765,8 +988,8 @@
   }
   dialog.append(frame);
   appUtility={route,dialog,opener,frame,label,back,localStyx:null,localStyxOpener:null,swagger};
-  updateSwaggerHandoff();
-  if(push)history.pushState({...history.state,psAppUtility:route,...(maintenanceSection?{psAppUtilitySection:maintenanceSection}:{})},'',location.href);
+  updateSwaggerHandoff();updateMaintenanceAttestation();
+  if(push)history.pushState({...history.state,psAppUtility:route,...(utilitySection?{psAppUtilitySection:utilitySection}:{})},'',location.href);
   dialog.addEventListener('cancel',event=>{event.preventDefault();returnFromAppUtility();});
   frame.addEventListener('load',()=>{
    if(appUtility?.dialog!==dialog)return;
@@ -786,13 +1009,24 @@
       event.preventDefault();
       const opener=appUtility.opener;
       closeAppUtility({switching:true});
-      if(openAppUtility(peer,opener,{push:false}))
-       history.replaceState({...history.state,psAppUtility:peer},'',location.href);
+      if(openAppUtility(peer,opener,{push:false})){
+       const {psAppUtilitySection,...saved}=history.state??{};history.replaceState({...saved,psAppUtility:peer},'',location.href);
+      }
       return;
      }
      if(route==='chat'&&here.pathname===target.pathname&&link.dataset.psStyxLocal==='true'&&
         dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search&&dest.hash===localStyxHash){
       event.preventDefault();openChatLocalStyx(link);return;
+     }
+     if(route==='maintenance'&&here.pathname===target.pathname&&link.dataset.psMaintenanceConfig==='true'&&
+        dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search&&dest.hash==='#ps-config'){
+      event.preventDefault();
+      if(dirty())return;
+      // Replace the open utility history entry with the selected internal
+      // Settings view. Back still returns to the preceding exact App route.
+      closeAppUtility({switching:true});
+      if(navigate('config',{focus:true,hash:false}))history.replaceState(null,'','#ps-config');
+      return;
      }
      if(dest.origin===location.origin&&dest.pathname===location.pathname&&!dest.search){
       event.preventDefault();returnFromAppUtility();
@@ -832,8 +1066,7 @@
    const zoneEditor=E('details','','ps-sidebar-branch ps-sidebar-zone-editor');
    zoneEditorMenuLink=A('Habitus-Zonen öffnen','native-zones');
    zoneLabelsMenuLink=E('a','Labels verwalten');zoneLabelsMenuLink.hidden=true;
-   zoneLabelsMenuLink.target='_blank';zoneLabelsMenuLink.rel='noopener noreferrer';
-   zoneLabelsMenuLink.title='Öffnet das Home-Assistant-Register in einem neuen Tab. PilotSuite bleibt offen.';
+   zoneLabelsMenuLink.title='Labels im PilotSuite-Zonen-Editor öffnen.';
    zoneLabelsMenuLink.addEventListener('click',event=>{if(!nativeLabelAdminAvailable())event.preventDefault();});
    zoneEditor.append(E('summary','Zonen-Editor'),zoneEditorMenuLink,zoneLabelsMenuLink);
    nav.append(zoneNav,zoneEditor);
@@ -848,12 +1081,13 @@
   }else nav.append(styx);
   const settingsNav=E('details','','ps-sidebar-branch ps-sidebar-settings');
   settingsNav.append(E('summary','Einstellungen'),A('PilotSuite & Verbindung','config'));
-  settingsNav.append(link('Diagnose','maintenance'));
+  if(ingressNative)settingsNav.append(A('Habitus-Engine','native-settings'));
+  settingsNav.append(link('Version und Update','maintenance#maintenance-updates'));
   const helpNav=E('nav','','ps-sidebar-sections');
   helpNav.setAttribute('aria-label','Wiki und API');
-  helpNav.append(E('small','Wiki und API'),link('Dokumentation','dokumentation'),link('Swagger','swagger'));
+  helpNav.append(E('small','Wiki und API'),link('Dokumentation','dokumentation'),link('Änderungsverlauf','dokumentation#aenderungsverlauf'),link('Swagger','swagger'));
   sidebar.append(helpNav);
-  nav.append(settingsNav);
+  nav.append(settingsNav,link('Diagnose','maintenance'));
   productEvidence.remove();
   setMenu(!smallScreen.matches);
   smallScreen.addEventListener('change',()=>setMenu(!smallScreen.matches));
@@ -1568,6 +1802,25 @@
   const links=E('ul');
   const engine=E('li');
   const engineDetails=E('details');engineDetails.append(E('summary','Habitus-Engine'));
+  const runtimeResult=E('div');runtimeResult.setAttribute('role','status');
+  const runtimeRead=B('Lernstatus prüfen',async()=>{
+   runtimeRead.disabled=true;runtimeResult.textContent='Lernstatus wird gelesen …';
+   try{
+    const {habitus}=await json('api/v1/status',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+    const runtime=habitus?.learning_runtime;
+    const labels={not_projected:'Lernstatus noch nicht ermittelt.',disconnected:'Live-Erfassung nicht bereit: Verbindung oder aktueller Zustand fehlt.',no_profiles:'Keine lokalen Lernprofile vorhanden.',not_enabled:'Lernen in keinem aktiven lokalen Profil eingeschaltet.',no_source:'Keine gültige Präsenzquelle für die aktivierten Lernprofile.',collecting:'Live-Erfassung für gültige Präsenzquellen bereit.'};
+    if(!runtime||!Object.hasOwn(labels,runtime.status))throw Error();
+    runtimeResult.replaceChildren(E('p',labels[runtime.status]));
+    const p=runtime.profiles;
+    if(p&&['total','enabled','learning_enabled','with_source','partial_source'].every(k=>Number.isSafeInteger(p[k])&&p[k]>=0)){
+     runtimeResult.append(E('p',`Letzter lokaler Stand: ${p.total} Profile, ${p.enabled} aktiv, ${p.learning_enabled} mit Lernen, ${p.with_source} mit gültiger Quelle.`,'ps-muted'));
+     if(p.partial_source>0)runtimeResult.append(E('p',`${p.partial_source} Lernprofile mit nur teilweise gültigen Quellen.`,'ps-warning'));
+    }
+    runtimeResult.append(E('p','Bereitschaft ist kein Beleg für gespeicherte Beobachtungen oder Vorschläge.','ps-muted'));
+    runtimeResult.append(E('p',habitus.recorder_review_configured===false?'Historische Lichtauswertung: Recorder-Quelle noch nicht angebunden.':habitus.recorder_review_configured===true?'Historische Lichtauswertung: Quelle konfiguriert; Befunde separat lesen.':'Historische Lichtauswertung: Quellenstatus nicht verfügbar.','ps-muted'));
+   }catch{runtimeResult.textContent='Lernstatus derzeit nicht verfügbar.';}
+   finally{runtimeRead.disabled=false;}
+  });
   const engineResult=E('div'),engineStatus=E('p','','ps-muted');
   engineStatus.setAttribute('role','status');
   const reviewEngine=B('Lokale Lichtbefunde lesen',async()=>{
@@ -1584,6 +1837,7 @@
     const list=E('ul');
     for(const [id,row] of rows){
      const item=E('li');item.append(E('strong',id),E('p',row.recommend===true?'Vorschlag zur Prüfung':'Kein Vorschlag'));
+     if(Number.isSafeInteger(row.qualified_observations)&&row.qualified_observations>=0)item.append(E('p',`Unabhängig abgedeckte Beobachtungen: ${row.qualified_observations}. Nicht belegte Abdeckung liefert keinen Gegenbeweis.`, 'ps-muted'));
      for(const [key,caption] of [['manual','Manuell ergänzt'],['no_action','Nicht ergänzt'],['automation','Andere Automation'],['ambiguous','Unklar']]){
       const dates=row[key].filter(stamp=>typeof stamp==='string'&&stamp.length<=40&&/^\d{4}-\d{2}-\d{2}T/.test(stamp)&&Number.isFinite(Date.parse(stamp)));
       item.append(E('p',caption+': '+dates.length+(dates.length?' · '+dates.slice(-3).map(stamp=>new Date(stamp).toLocaleString('de-DE')).join(' · '):''),'ps-muted'));
@@ -1594,7 +1848,7 @@
    }catch{engineStatus.textContent='Lichtbefunde derzeit nicht verfügbar. Es wurde nichts geändert.';}
    finally{reviewEngine.disabled=false;}
   });
-  engineDetails.append(E('p','Ergänzte Lampen und Gegenbeispiele ansehen. Diese Ansicht ist rein lesend.','ps-muted'),reviewEngine,engineStatus,engineResult);
+  engineDetails.append(E('p','Lokale Lernprofile und historische Lichtbefunde sind getrennte Quellen.','ps-muted'),runtimeRead,runtimeResult,E('p','Ergänzte Lampen und Gegenbeispiele ansehen. Diese Ansicht ist rein lesend.','ps-muted'),reviewEngine,engineStatus,engineResult);
   engine.append(engineDetails);
   links.append(engine);
   for(const [label,href,help] of [
@@ -2418,8 +2672,9 @@
   const doc={format:'pilotsuite-zone-documentation',zone:zone(),structure:structureData.profile,identities:structureData.member_identities,verification:currentVerification(),plans:structureData.plans||[],exported_at:new Date().toISOString()};
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
- function markNativeRoute(next){
-  view=next;title.textContent=next==='native-rules'?'Automationen & Szenen':next==='native-brain'?'3D-Brain':next==='native-settings'?'Zoneneinstellungen':next==='native-editor'?'Zonen-Editor':next==='native-styx'?'Styx · Zonenauskunft':'Habituszonen';
+ function markNativeRoute(next,locationHint=nativeLocation(next)){
+  const labels=next==='native-editor'&&locationHint?.section==='labels';
+  view=next;title.textContent=next==='native-rules'?'Automationen & Szenen':next==='native-brain'?'3D-Brain':next==='native-settings'?(locationHint?.section==='habitus'?'Habitus-Engine':'Zoneneinstellungen'):next==='native-editor'?'Zonen-Editor':next==='native-styx'?'Styx · Zonenauskunft':'Habituszonen';
   subtitle.textContent={
    'native-rules':'Vorhandene Regeln, Helfer und Szenen pro Zone.',
    'native-brain':'Zonen erkunden und bestätigte Regelwege nachvollziehen.',
@@ -2429,8 +2684,10 @@
    'native-styx':'Lokale Auskunft über freigegebene Zonen. Kein Modell, keine Schaltung.',
   }[next];
   for(const a of sidebar.querySelectorAll('a')){
-   if(a.hash==='#ps-'+next)a.setAttribute('aria-current','page');
-   else if(next==='native-settings'&&a.hash==='#ps-native-zones')a.setAttribute('aria-current','location');
+   // The unavailable Editor shortcut deliberately points to the same zone
+   // page, but it is not that page's primary navigation entry.
+   const editorFallback=a===zoneEditorMenuLink&&a.hash==='#ps-native-zones';
+   if(!editorFallback&&a.hash==='#ps-'+next&&(next!=='native-editor'||(a===zoneLabelsMenuLink?labels:!labels)))a.setAttribute('aria-current','page');
    else a.removeAttribute('aria-current');
   }
   if(next==='native-styx'&&styxNav)styxNav.open=true;
@@ -2439,17 +2696,17 @@
  function navigate(next,{focus=false,hash=true,openZone,restoreNative=false,nativeZone=null}={}){
   if(ingressNative&&Object.hasOwn(nativeRoutes,next)){
    if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-   if(next!==view)nativeFacade?.cancelLegacyHabitusObservation?.();
-   markNativeRoute(next);
+   if(next!==view){cancelNativeRecovery();nativeFacade?.cancelLegacyHabitusObservation?.();}
+   const restore=nativeZone??(restoreNative?nativeLocation(next):null);
+   markNativeRoute(next,restore);
    context.hidden=cockpit.hidden=setup.hidden=docs.hidden=true;nativeHost.hidden=false;if(connectionSection)connectionSection.hidden=true;
    updateSceneEditorHandoff();
-   const restore=nativeZone??(restoreNative?nativeLocation(next):null);
    if(hash)history.replaceState(next==='native-brain'&&restore?{psNativeSensor:restore}:zoneHistory(next,restore),'','#ps-'+next);
    if(focus)title.focus();void openNativeView(next,restore);markNativeZoneSidebar();return true;
   }
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
   if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
-  nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
+  cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
   nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
@@ -2477,7 +2734,8 @@
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
    if(a===zoneNavOverview&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
    const destination=a===zoneNavOverview?{anchor:null,room:null}:
-    next==='native-editor'?{anchor:exactZone(nativePanel?.workspaceLocation?.()?.anchor)}:null;
+    next==='native-editor'?{anchor:exactZone(view==='native-editor'?nativePanel?.navigationLocation?.('editor')?.anchor:nativePanel?.workspaceLocation?.()?.anchor),...(a===zoneLabelsMenuLink?{section:'labels'}:{})}:
+    next==='native-settings'?{anchor:null,section:'habitus'}:null;
    if(navigate(next,{focus:true,hash:false,nativeZone:destination})){
     history.pushState(zoneHistory(next,destination??undefined),'','#ps-'+next);
     if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
@@ -2485,9 +2743,11 @@
    }
    return;
   }
-  const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),section=
-   view==='config'&&a?.closest('.ps-settings-intro')?settingsMaintenanceLinks.get(href):null;
-  const utility=section?'maintenance':sidebarUtility?href:null;
+  const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),maintenanceSection=
+   sidebarUtility||view==='config'&&a?.closest('.ps-settings-intro')?settingsMaintenanceLinks.get(href):null;
+  const wikiSection=sidebarUtility&&href==='dokumentation#aenderungsverlauf'?'#aenderungsverlauf':null;
+  const section=maintenanceSection??wikiSection;
+  const utility=maintenanceSection?'maintenance':wikiSection?'dokumentation':sidebarUtility?href:null;
   if(ingressNative&&Object.hasOwn(appUtilityRoutes,utility)&&
      !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
    event.preventDefault();event.stopImmediatePropagation();
@@ -2512,16 +2772,20 @@
    void openNativeView(view,event.state.psNativeZone);
   else if(ingressNative&&view==='native-brain'&&location.hash==='#ps-native-brain')
    void openNativeView(view,event.state?.psNativeSensor??null);
+  else if(ingressNative&&['native-editor','native-rules','native-settings'].includes(view)&&location.hash==='#ps-'+view){
+   const restored=nativeLocation(view);markNativeRoute(view,restored);void openNativeView(view,restored);
+  }
  });
  window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false,restoreNative:true}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(zoneHistory(next),'','#ps-'+next);});
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden)nativeFacade?.cancelLegacyHabitusObservation?.();
-  else syncNativeRender(nativeFacade);
+  if(document.hidden){nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}
+  else{continueNativeRecovery();syncNativeRender(nativeFacade);}
   if(nativeFacade?.panelContract.mode!=='stock'||!Object.hasOwn(nativeRoutes,view))return;
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
+ window.addEventListener('pagehide',()=>{cancelNativeRecovery();forgetNativeSession();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);

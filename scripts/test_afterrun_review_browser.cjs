@@ -23,13 +23,26 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.evaluate(()=>window.review({baseline:10,candidate:5}));
    await page.getByText('Zu wenig vergleichbare Fälle. Keine Empfehlung.').waitFor();
    await page.getByText('Keine bestätigte Übernahme.',{exact:false}).waitFor();
-   const rendered={baseline:10,candidate:5,replay:{sufficient_coverage:true,counts:{
+   const rendered={baseline:10,candidate:5,replay:{sufficient_coverage:true,eligible:8,counts:{
     shorter_empty_timer:4,return_coverage_changed:2,unchanged:2,indeterminate:1}},
     trial:{state:'observing',applied:true,observed_ids:['case-1','case-2']}};
    await page.evaluate(input=>window.review(input),rendered);
    await page.getByText('Rückkehr anders abgedeckt').waitFor();
    await page.getByText('2 bestätigte Fälle nach der Übernahme im nativen Editor.').waitFor();
    assert.equal(await page.getByRole('button').count(),0);
+   const quality={schema:'pilotsuite/afterrun-quality/1',policy:'return_80_empty_hold_20_v1',status:'qualified_preview',
+      qualified:8,returns:4,no_action:4,excluded:0,execution_available:false,
+      baseline:{minutes:10,score:7,covered_returns:3,missed_returns:1,empty_hold_permille:838},
+      candidate:{minutes:5,score:5,covered_returns:2,missed_returns:2,empty_hold_permille:432}};
+   // Contract scores recomputed from exactly the published integer metrics.
+   quality.candidate.score=6;
+   await page.evaluate(input=>window.review(input),{...rendered,quality});
+   await page.getByText(/Original · 10 Min.: 7\/10/).waitFor();
+   await page.getByText(/Variante · 5 Min.: 6\/10/).waitFor();
+   assert.equal(await page.getByRole('button').count(),0);
+   await page.evaluate(input=>window.review(input),{...rendered,quality:{...quality,candidate:{...quality.candidate,score:10}}});
+   await page.getByText(/Kein Qualitätsindex:/).waitFor();
+   assert.equal(await page.getByText(/10\/10/).count(),0);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    await page.evaluate(input=>window.review({...input,trial:{state:'helper_changed'}}),rendered);
    await page.getByText('Regel oder Helfer wurde verändert.',{exact:false}).waitFor();

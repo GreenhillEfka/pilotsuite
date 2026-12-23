@@ -19,41 +19,54 @@ from homeassistant.components.vacuum.const import VacuumEntityFeature
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr, device_registry as dr
+try:
+    from homeassistant.helpers import instance_id as ha_instance_id
+except ImportError:  # Optional presentation field, not a startup requirement.
+    ha_instance_id = None
 from . import Binding, DOMAIN
 from .executor import Executor
 from .dashboard_thresholds import boolean_grid, bounded_grid, reference_kind, requested_value
 from .light_closure import LightNode, verify_light_closure
-from .brain_device_scope import project_devices, project_manual_lighting, project_players
+from .brain_device_scope import MANUAL_LIGHTING_LABEL, project_devices, project_manual_lighting, project_manual_control, project_players, camera_membership_keys
 from .brain_entity_labels import project_entity_labels
-from .zone_label_membership import project_zone_label_membership
+from .zone_label_membership import project_zone_label_membership, project_brain_search
 from .zone_membership_review import project_zone_membership_review
 from .native_zone_label_edit import bind_membership, changed_labels, LabelPreviews
 from .brain_motion_routes import Place, recorded_motion_routes
 from .brain_motion_topology import read_confirmed_topology
 from .habitus_views import dashboard_zone_actions, existing_numeric_settings, existing_scene_calls, existing_zone_end, structured_dashboard, subrooms, zone_summary_refs
 from .scene_scope import SCENE_LABEL, native_scene
+from .native_end_script_revision import loaded_end_script_revision
 from .switch_wrapper import wrapper_proof
 from .zone_activity_evidence import recorder_zone_activity
 from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, matching_androidtv_remote, media_command
 from .zone_scene_snapshot import capture_scene, compare_loaded_light_scene
+from .lux_proof import condition_projection as project_lux_condition
+from .percent_proof import trigger_projection as project_percent_trigger
 
 PANEL = 'pilotsuite-zone'
+NATIVE_CONTROL_PROTOCOL = 3
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
+READ_ONLY_COVER_CLASSES=frozenset(('blind','curtain','shade','shutter'))
+READ_ONLY_COVER_STATES=frozenset(('open','closed','opening','closing'))
 CONTROL_LABEL = 'pilotsuite_control'
 VACUUM_ACTIONS = {'start':VacuumEntityFeature.START,'pause':VacuumEntityFeature.PAUSE,
                   'return_to_base':VacuumEntityFeature.RETURN_HOME}
-from .parameters import (DIM, MINUTES, LUX, PERCENT, brightness, limits, linked_rule,
+from .parameters import (DIM, MINUTES, LUX, PERCENT, brightness, limits, linked_rule, linked_lux_rule, linked_percent_rule,
                          lux_limits, lux_source, minutes_source, percent_limits, percent_source, whole, command)
 
 
-def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _inventory=False):
+def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _stock_cover=False, _inventory=False, _anchor_index=None):
     climate = _stock_climate and entity.startswith('climate.')
     vacuum = _stock_vacuum and entity.startswith('vacuum.')
-    stock = climate or vacuum
+    cover = _stock_cover and entity.startswith('cover.')
+    stock = climate or vacuum or cover
     registry = er.async_get(hass)
     a, e = registry.async_get(anchor), registry.async_get(entity)
     if (not a or not e or a.entity_id != anchor or e.entity_id != entity or a.disabled or e.disabled
             or a.domain != 'binary_sensor' or 'habitus_zone' not in a.labels or not a.unique_id
+            or not isinstance(getattr(a,'id',None),str) or not a.id
+            or not isinstance(getattr(e,'id',None),str) or not e.id
             or not e.unique_id or (e.domain not in DOMAINS and not stock) or e.entity_category is not None
             or e.platform=='template' or e.hidden_by):
         return None
@@ -74,6 +87,12 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     if climate and state.state not in ('off','heat','cool','heat_cool','auto','dry','fan_only'):
         return None
     if vacuum and state.state not in ('docked','idle','cleaning','paused','returning','error'):return None
+    if cover:
+        kind=state.attributes.get('device_class')
+        if (not isinstance(kind,str) or kind not in READ_ONLY_COVER_CLASSES or state.state not in READ_ONLY_COVER_STATES
+                or e.platform in ('group','template','switch_as_x') or 'entity_id' in state.attributes
+                or any(value is not None and value!=kind for value in (getattr(e,'device_class',None),getattr(e,'original_device_class',None)))):
+            return None
     if not stock and not unavailable and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
     if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
@@ -88,11 +107,22 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     tags = {t for t in a.labels & area.labels if t!='habitus_zone' and labels.async_get_label(t)}
     if len(tags)!=1:return None
     tag, = tags
-    anchors = [x for x in registry.entities.values() if 'habitus_zone' in x.labels]
-    target_labels = e.labels | set(getattr(device(e),'labels',()))
-    if ('habitus_zone' in target_labels or tag not in target_labels or any(x.id!=a.id and tag in x.labels for x in anchors)
-            or any((x.labels & target_labels)-{'habitus_zone',tag} for x in anchors)):
-        return None
+    if _anchor_index is not None and _anchor_index[0] is registry:
+        # Only the synchronous workspace inventory uses this request-local
+        # index. It includes every marked row (even hidden/disabled/non-zone
+        # rows), exactly like the conservative scan used by action proofs.
+        owners = _anchor_index[1]
+        target_labels = e.labels | set(getattr(device(e),'labels',()))
+        if ('habitus_zone' in target_labels or tag not in target_labels or
+                owners.get(tag,set())-{a.id} or (target_labels-{'habitus_zone',tag}) & owners.keys()):
+            return None
+    else:
+        anchors = [x for x in registry.entities.values() if 'habitus_zone' in x.labels]
+        target_labels = e.labels | set(getattr(device(e),'labels',()))
+        if ('habitus_zone' in target_labels or tag not in target_labels or any(getattr(x,'id',None)!=a.id and tag in x.labels for x in anchors)
+                or any((x.labels & target_labels)-{'habitus_zone',tag} for x in anchors)):
+            return None
+    if cover and tag not in e.labels:return None
     if e.domain == 'input_boolean' and (e.platform != 'input_boolean' or tag not in e.labels
             or CONTROL_LABEL not in e.labels or not labels.async_get_label(CONTROL_LABEL)):
         return None
@@ -132,6 +162,18 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     data.append(proofs)
     revision = sha256(json.dumps(data,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,entity),state
+
+
+def current_afterrun(hass,user,anchor,rule,helper,path):
+    """One loaded native parameter resolver for both WS UI and read-only action."""
+    from .afterrun_native_scope import resolve_native_afterrun
+    return resolve_native_afterrun(user,anchor,rule,helper,path,
+        entity_read=lambda actor,entity:actor.permissions.check_entity(entity,POLICY_READ),
+        current=lambda scope,entity:current(hass,scope,entity),
+        lookup=er.async_get(hass).async_get,state_for=hass.states.get,
+        linked_rule=lambda actor,bound:linked_rule(hass,actor,bound),
+        minutes_source=lambda tag,scope,entity:minutes_source(hass,tag,scope,entity),
+        limits=limits,whole=whole)
 
 
 def group_targets(hass, anchor, entity, user=None):
@@ -223,7 +265,11 @@ def shutdown(hass, anchor, *, review_user=None):
             or not st or st.state!='off' or st.attributes.get('restored')
             or st.attributes.get('assumed_state') or not hass.services.has_service('script',service)):
         return None
-    evidence=[area.id,sorted(area.labels),tag,END_LABEL,[
+    script_revision=loaded_end_script_revision(hass,e)
+    if script_revision is None:return None
+    # The existing grant key and Executor's final synchronous binding fence
+    # now include the *loaded* script content, not merely its labels/identity.
+    evidence=['loaded-end-script/1',area.id,sorted(area.labels),tag,END_LABEL,script_revision,[
         [r.id,r.entity_id,r.unique_id,r.platform,r.device_id,r.area_id,sorted(r.labels)] for r in (a,e)]]
     revision=sha256(json.dumps(evidence,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,e.entity_id),st
@@ -382,11 +428,54 @@ def dashboard_scene(hass,registry,user,anchor,view,entity):
     return {'entity':entity,'name':state.name,'revision':revision,'from_dashboard':True,'view':view}
 
 
+def visual_instance_metadata(hass, user, listing):
+    """Optional browser-only scope, never initialize or expose Core's UUID."""
+    # Exact reviewed Core contract: instance_id.DATA_KEY is the singleton
+    # cache key and singleton replaces its in-progress Future with a string.
+    # Unknown versions/layouts are neutral until separately reviewed.
+    # https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/instance_id.py
+    # https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/helpers/singleton.py
+    if CORE_VERSION != '2026.12.2' or getattr(ha_instance_id,'DATA_KEY',None)!='core.uuid':
+        return {}
+    if getattr(user,'is_admin',None) is not True or getattr(user,'is_active',None) is not True or getattr(user,'system_generated',None) is not False:
+        return {}
+    actor=getattr(user,'id',None)
+    if not isinstance(actor,str) or not re.fullmatch(r'[a-zA-Z0-9._-]{1,128}',actor):
+        return {}
+    # Listing already contains only the principal's readable zone anchors.
+    if not listing.get('visual_id') and not any(row.get('visual_id') for row in listing.get('zones',())):
+        return {}
+    try:
+        cached=hass.data.get(ha_instance_id.DATA_KEY)
+    except (AttributeError,TypeError):
+        return {}
+    if type(cached) is not str or not re.fullmatch(r'[0-9a-f]{32}',cached):
+        return {}
+    digest=sha256(('pilotsuite.brain-anatomy.instance.v1\0'+cached+'\0'+actor).encode()).hexdigest()
+    return {'visual_instance_id':digest}
+
+
 def workspace_listing(hass, registry, user, anchor):
     def readable(entity):
         return user.permissions.check_entity(entity,POLICY_READ)
     anchors={}
+    visual_claims={}
+    entity_claims={}
+    anchor_owners={}
     for row in registry.entities.values():
+        # Presentation identity only, from this already available registry
+        # snapshot. An ambiguous/corrupt ID never chooses a winner.
+        registry_id=getattr(row,'id',None)
+        if anchor is not None and 'habitus_zone' in row.labels:
+            # Unknown or unhashable owner identity must remain a conflicting
+            # marking, not crash the inventory or disappear from ownership.
+            owner=registry_id if isinstance(registry_id,str) and registry_id else object()
+            for tag in row.labels-{'habitus_zone'}:
+                anchor_owners.setdefault(tag,set()).add(owner)
+        visual=registry_id if isinstance(registry_id,str) and re.fullmatch(r'[0-9a-f]{32}',registry_id) else None
+        if visual:
+            visual_claims[visual]=visual_claims.get(visual,0)+1
+        entity_claims[row.entity_id]=entity_claims.get(row.entity_id,0)+1
         if (row.domain!='binary_sensor' or 'habitus_zone' not in row.labels or row.disabled
                 or row.hidden_by or not readable(row.entity_id)):
             continue
@@ -397,7 +486,12 @@ def workspace_listing(hass, registry, user, anchor):
             continue
         value=state.state if state and state.state in ('on','off') and not (
             caps.get('restored') or caps.get('assumed_state')) else 'unknown'
-        anchors[row.entity_id]={'name':state.name if state else row.entity_id,'state':value}
+        anchors[row.entity_id]={'name':state.name if state else row.entity_id,'state':value,
+                                **({'visual_id':'registry:'+visual} if visual else {})}
+    for entity,entry in anchors.items():
+        visual=entry.get('visual_id')
+        if visual and (visual_claims[visual.removeprefix('registry:')]!=1 or entity_claims[entity]!=1):
+            entry.pop('visual_id')
     if len(anchors)>128 or (anchor is not None and anchor not in anchors):
         return None
     if anchor is None:
@@ -440,9 +534,11 @@ def workspace_listing(hass, registry, user, anchor):
         zones=[{'anchor':key,**state,'players':sorted(speakers.get(key,()))[:16],
                 'windows':sorted(windows.get(key,()))[:32]} for key,state in anchors.items()]
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
+    anchor_index=(registry,anchor_owners)
     members=[]
     thermostats=[]
     vacuums=[]
+    covers=[]
     scenes=[]
     for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
         if row.domain=='scene' and SCENE_LABEL in row.labels and (target:=native_scene(hass,anchor,row.entity_id,user)):
@@ -451,7 +547,7 @@ def workspace_listing(hass, registry, user, anchor):
             if len(scenes)>32:return None
         if (row.domain=='vacuum' and readable(row.entity_id)
                 and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
-                and (target:=current(hass,anchor,row.entity_id,_stock_vacuum=True))):
+                and (target:=current(hass,anchor,row.entity_id,_stock_vacuum=True,_anchor_index=anchor_index))):
             binding,state=target
             features=state.attributes.get('supported_features',0)
             actions=[op for op,feature in VACUUM_ACTIONS.items() if features & feature and hass.services.has_service('vacuum',op)]
@@ -459,11 +555,19 @@ def workspace_listing(hass, registry, user, anchor):
             if len(vacuums)>32:return None
         if (row.domain=='climate' and readable(row.entity_id)
                 and user.permissions.check_entity(row.entity_id,POLICY_CONTROL)
-                and (target:=current(hass,anchor,row.entity_id,_stock_climate=True))
+                and (target:=current(hass,anchor,row.entity_id,_stock_climate=True,_anchor_index=anchor_index))
                 and target[1].attributes.get('supported_features',0) & 3):
             thermostats.append({'entity':row.entity_id,'name':target[1].name,'revision':target[0].revision})
             if len(thermostats)>32:return None
-        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True)):
+        if (row.domain=='cover' and readable(row.entity_id)
+                and (target:=current(hass,anchor,row.entity_id,_stock_cover=True,_anchor_index=anchor_index))):
+            binding,state=target
+            position=state.attributes.get('current_position')
+            covers.append({'entity':row.entity_id,'name':state.name,'kind':state.attributes['device_class'],
+                'state':state.state,'position':position if type(position) is int and 0<=position<=100 else None,
+                'revision':binding.revision,'original':bool(user.permissions.check_entity(row.entity_id,POLICY_CONTROL))})
+            if len(covers)>32:return None
+        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True,_anchor_index=anchor_index)):
             members.append({'entity':row.entity_id,'name':result[1].name})
             if len(members)>128:
                 return None
@@ -487,14 +591,47 @@ def workspace_listing(hass, registry, user, anchor):
         tag_owners=ownership,readable_anchors=eligible,can_read=readable)
     lighting=lighting_preferences(hass,registry,anchor,members)
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
+            **({'visual_id':anchors[anchor]['visual_id']} if 'visual_id' in anchors[anchor] else {}),
             'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
             'sensors':workspace_sensors(hass,registry,user,anchor),
             'label_membership':direct_membership,
             'lighting_preferences':lighting,
             'thermostats':sorted(thermostats,key=lambda row:(row['name'].casefold(),row['entity'])),
             'vacuums':sorted(vacuums,key=lambda row:(row['name'].casefold(),row['entity'])),
+            'covers':sorted(covers,key=lambda row:(row['name'].casefold(),row['entity'])),
             'scenes':sorted(scenes,key=lambda row:(row['name'].casefold(),row['entity'])),
             'members':sorted(members,key=lambda row:(row['name'].casefold(),row['entity']))}
+
+
+async def route_assignments(hass,user):
+    registry=er.async_get(hass)
+    overview=workspace_listing(hass,registry,user,None)
+    if overview is None:return None
+    zones=overview.get('zones',[])
+    if len(zones)>24:return None
+    assignments={}
+    duplicates=set()
+    for row in zones:
+        anchor=row['anchor']
+        inputs=workspace_sensors(hass,registry,user,anchor,exclusive=True)
+        if inputs.get('truncated'):return None
+        eligible=set()
+        for item in inputs['items']:
+            entity=item['entity']
+            entry=registry.async_get(entity)
+            state=hass.states.get(entity)
+            if (entry and entry.domain=='binary_sensor' and
+                    ((state.attributes.get('device_class') if state else None)
+                     or entry.device_class or entry.original_device_class) in ('motion','occupancy','presence')):
+                eligible.add(entity)
+        if not eligible:continue
+        rooms,_,_,_=await existing_subrooms(hass,registry,anchor,{'sensors':inputs},user)
+        for entity in eligible:
+            if entity in assignments:
+                duplicates.add(entity);continue
+            names={room['name'] for room in rooms if entity in room['entities']}
+            assignments[entity]=Place(anchor,next(iter(names)) if len(names)==1 else '')
+    return {k:v for k,v in assignments.items() if k not in duplicates} if len(assignments)<=48 else None
 
 
 def workspace_search_cards(hass, registry, user, zones):
@@ -740,7 +877,45 @@ def ordinary_grant_rows(hass, peer, user, anchors):
     return rows
 
 
-def native_brain_trace_bindings(hass,registry,user,anchor):
+def workspace_rule_parameters(hass,user,anchor,members,*,rule_filter=None):
+    """Reuse the reviewed original-helper projection in UI and response actions."""
+    rows=[]
+    for helper in members:
+        entity=helper['entity']
+        if not entity.startswith('input_number.') or not user.permissions.check_entity(entity,POLICY_READ):
+            continue
+        target=current(hass,anchor,entity)
+        if not target:continue
+        binding,state=target
+        lux_grid=lux_limits(state)
+        percent_grid=percent_limits(state)
+        lux=linked_lux_rule(hass,user,binding) if lux_grid else None
+        percent=linked_percent_rule(hass,user,binding) if percent_grid else None
+        owner=((lux[0] if lux else None) if lux_grid else
+               (percent['owner'] if percent else None) if percent_grid else linked_rule(hass,user,binding))
+        if not owner or (rule_filter is not None and owner!=rule_filter) or not user.permissions.check_entity(owner,POLICY_READ):
+            continue
+        rule=hass.states.get(owner)
+        if not rule or rule.state!='on':continue
+        item={'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name}
+        if lux:
+            detail=project_lux_condition(lux,helper=entity,attrs=dict(state.attributes),
+                observed=state.state,binding_revision=binding.revision)
+            if detail:item.update(detail)
+        elif percent:
+            detail=project_percent_trigger(percent,helper=entity,attrs=dict(state.attributes),
+                observed=state.state,binding_revision=binding.revision)
+            if detail:item.update(detail)
+        elif limits(state) and not percent_grid:
+            # linked_rule has proved the exact native minutes template and inputs.
+            item.update(kind='afterrun_minutes',minutes=int(float(state.state)),
+                        step_paths=['action/0/choose/0/sequence/0','action/1/then/0'])
+        if rule_filter is not None:item['_selected_binding_revision']=binding.revision
+        rows.append(item)
+    return rows
+
+
+def native_brain_trace_bindings(hass,registry,user,anchor,*,inventory=None):
     """Resolve existing direct, read-scoped zone inputs and native rules."""
     from .brain_provenance import bind_native_scope
     row=registry.async_get(anchor)
@@ -753,12 +928,12 @@ def native_brain_trace_bindings(hass,registry,user,anchor):
     tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
     if len(tags)!=1:return None
     tag,=tags
-    all_anchors=[e for e in registry.entities.values() if 'habitus_zone' in e.labels]
+    all_anchors=inventory['anchors'] if inventory is not None else [e for e in registry.entities.values() if 'habitus_zone' in e.labels]
     if any(e.entity_id!=anchor and tag in e.labels for e in all_anchors):return None
     foreign=set().union(*(e.labels for e in all_anchors if e.entity_id!=anchor))-{'habitus_zone'}
     sensors={anchor}
     result={}
-    for e in registry.entities.values():
+    for e in (inventory['by_tag'].get(tag,()) if inventory is not None else registry.entities.values()):
         if tag not in e.labels or e.disabled or e.hidden_by or bool(foreign & e.labels):continue
         if e.domain in ('sensor','binary_sensor') and e.entity_id!=anchor:sensors.add(e.entity_id)
         if e.domain=='automation' and e.platform=='automation' and e.unique_id:
@@ -770,17 +945,57 @@ def native_brain_trace_bindings(hass,registry,user,anchor):
     return matched
 
 
-def recent_native_trace_candidates(hass,bindings,earliest,newest):
-    """Bound Core trace inspection; candidates alone never prove a device action."""
+def native_rule_context_snapshot(hass,user,anchor,rule):
+    """Current exact loaded reviewed parameter facts, plus private revision evidence."""
+    registry=er.async_get(hass)
+    if len(registry.entities)>20000:return None
+    listing=workspace_listing(hass,registry,user,anchor)
+    if not listing or listing.get('presence') not in ('on','off') or not isinstance(listing.get('visual_id'),str):return None
+    scoped=native_brain_trace_bindings(hass,registry,user,anchor)
+    binding=scoped.get(rule) if scoped is not None else None
+    rule_row=registry.async_get(rule);rule_state=hass.states.get(rule)
+    if (binding is None or rule_row is None or rule_state is None or rule_state.state!='on'
+            or rule_state.attributes.get('restored') or rule_state.attributes.get('assumed_state')
+            or not isinstance(getattr(rule_row,'id',None),str) or not rule_row.id):return None
+    rows=workspace_rule_parameters(hass,user,anchor,listing['members'],rule_filter=rule)
+    out=[];revisions=[];seen=set()
+    for row in rows:
+        kind=row.get('kind')
+        if kind not in ('afterrun_minutes','lux_condition','percent_trigger'):continue
+        helper=row['entity'];revision=row['_selected_binding_revision']
+        if (helper in seen or not isinstance(revision,str) or not re.fullmatch(r'[a-f0-9]{64}',revision)):return None
+        seen.add(helper)
+        if kind=='afterrun_minutes':
+            value=row['minutes'];unit='min'
+            relation={'timer_start_paths':row['step_paths']}
+        elif kind=='lux_condition':
+            value=row['lx'];unit='lx'
+            relation={'condition_sensor':row['condition_sensor'],'condition_bound':row['condition_bound'],
+                      'condition_index':row['condition_index'],'condition_scope':'global'}
+        else:
+            value=row['percent'];unit='%';relation={'role':'state_trigger'}
+        if type(value) not in (int,float) or not isfinite(value):return None
+        out.append({'helper':helper,'kind':kind,'value':value,'unit':unit,**relation})
+        revisions.append((helper,revision,row.get('config_revision')))
+    if not 1<=len(out)<=16:return None
+    return ({'status':'configured','coverage':'reviewed_parameters_only','rule':rule,'enabled':True,
+             'parameters':sorted(out,key=lambda item:item['helper'])},
+            (listing.get('visual_id'),rule_row.id,binding,tuple(sorted(revisions))))
+
+
+def bounded_native_trace_runs(hass,binding):
+    """Newest 24 traces for an already resolved exact native rule binding."""
     from itertools import islice
     from homeassistant.components.trace.const import DATA_TRACE
-    from homeassistant.util import dt as dt_util
+    bucket=hass.data[DATA_TRACE].get('automation.'+binding.native_rule_id)
+    # O(1) newest-first iterator; never traverse unbounded retained or
+    # not-triggered trace history, even when stored_traces is large.
+    return islice(reversed(bucket.runs.values()),24) if bucket else ()
 
-    def bounded_runs(binding):
-        bucket=hass.data[DATA_TRACE].get('automation.'+binding.native_rule_id)
-        # O(1) newest-first iterator; never traverse unbounded retained or
-        # not-triggered trace history, even when stored_traces is large.
-        return islice(reversed(bucket.runs.values()),24) if bucket else ()
+
+def recent_native_trace_candidates(hass,bindings,earliest,newest):
+    """Bound Core trace inspection; candidates alone never prove a device action."""
+    from homeassistant.util import dt as dt_util
     candidates=[]
     for name,binding in bindings.items():
         # Core's last_triggered is a budget hint only, never evidence of a match.
@@ -788,7 +1003,7 @@ def recent_native_trace_candidates(hass,bindings,earliest,newest):
         latest=state.attributes.get('last_triggered') if state else None
         if isinstance(latest,str):latest=dt_util.parse_datetime(latest)
         if not getattr(latest,'tzinfo',None) or not earliest<=latest<=newest:continue
-        for candidate in bounded_runs(binding):
+        for candidate in bounded_native_trace_runs(hass,binding):
             run=candidate.as_short_dict()
             started=run.get('timestamp',{}).get('start')
             if isinstance(started,str):started=dt_util.parse_datetime(started)
@@ -796,6 +1011,144 @@ def recent_native_trace_candidates(hass,bindings,earliest,newest):
                     and run.get('script_execution')=='finished'):
                 candidates.append((started,name,run.get('run_id')))
     return sorted(candidates,key=lambda row:row[0],reverse=True)[:12]
+
+
+def native_active_paths(hass,registry,user,anchor,bindings,now,*,inventory=None,budget=None):
+    """Same current-run witness as the selected zone, with optional aggregate budget."""
+    from .brain_provenance import configured_active_pairs, project_active_paths
+    from .parameters import native_component
+    # Refresh anchor, permissions and exact target membership after all awaits.
+    row=registry.async_get(anchor)
+    areas=ar.async_get(hass)
+    area=areas.async_get_area(row.area_id) if row and row.area_id else None
+    labels=lr.async_get(hass)
+    tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+    others=[entry for entry in (inventory['anchors'] if inventory is not None else registry.entities.values())
+            if entry.entity_id!=anchor and 'habitus_zone' in entry.labels]
+    foreign=set().union(*(entry.labels for entry in others))-{'habitus_zone'}
+    devices=dr.async_get(hass)
+    component=native_component(hass,'automation')
+    light_component=native_component(hass,'light')
+    active_by_pair={}
+    ambiguous_pairs=set()
+
+    def readable_target(actor,entity):
+        entry=registry.async_get(entity)
+        return bool(actor and entry and not entry.disabled and not entry.hidden_by and
+                    hass.states.get(entity) and actor.permissions.check_entity(entity,POLICY_READ))
+
+    def active_target(entity):
+        entry=registry.async_get(entity)
+        state=hass.states.get(entity)
+        if (not entry or not state or not readable_target(user,entity)
+                or not user.permissions.check_entity(entity,POLICY_CONTROL)
+                or len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels):
+            return False
+        if entry.domain=='timer':
+            # Use native timers only; no timer-like template or proxy.
+            return entry.platform=='timer'
+        if entry.domain not in ('light','switch') or entry.platform in ('group','template','mqtt_template'):
+            return False
+        if ('entity_id' in state.attributes or 'group' in state.attributes
+                or state.attributes.get('is_hue_group') is True):
+            return False
+        if entry.domain=='light' and entry.platform=='hue':
+            native_light=light_component.get_entity(entity) if light_component else None
+            if not native_light or hasattr(native_light,'hue_group'):return False
+        device=devices.async_get(entry.device_id) if entry.device_id else None
+        location_id=entry.area_id or getattr(device,'area_id',None)
+        location=areas.async_get_area(location_id) if location_id else None
+        return bool(location and tags<=location.labels and not foreign & location.labels)
+
+    for binding in bindings.values():
+        if not component or not all(user.permissions.check_entity(entity,POLICY_READ)
+                                    for entity in (anchor,binding.rule)):
+            continue
+        runtime=component.get_entity(binding.rule)
+        entry=registry.async_get(binding.rule)
+        if (not runtime or not entry or entry.disabled or entry.hidden_by or entry.platform!='automation'
+                or entry.unique_id!=binding.native_rule_id or not tags<=entry.labels or foreign & entry.labels):
+            continue
+        config=getattr(runtime,'raw_config',None)
+        current_contexts={}
+        pairs=configured_active_pairs(config)
+        if budget is not None:
+            budget['pairs']-=len(pairs)
+            if budget['pairs']<0:raise ValueError('overview pair budget')
+        for targets in pairs:
+            if not all(active_target(entity) for entity in targets):
+                continue
+            timer,output=(hass.states.get(entity) for entity in targets)
+            context_id=timer.context.id
+            if timer.state!='active' or output.state!='on' or not context_id or output.context.id!=context_id:
+                continue
+            current_contexts.setdefault(context_id,set()).add(targets)
+        if not current_contexts:
+            continue
+        # One bounded scan per rule. Proof is selected by the outputs'
+        # current context, not the age of the historical run list.
+        matches={}
+        ambiguous=set()
+        for candidate in bounded_native_trace_runs(hass,binding):
+            context_id=candidate.context.id
+            if context_id not in current_contexts:continue
+            if context_id in matches:
+                ambiguous.add(context_id)
+            else:matches[context_id]=candidate
+        for context_id,candidate in matches.items():
+            if context_id in ambiguous:continue
+            for path in project_active_paths(candidate.as_extended_dict(),binding,candidate.run_id,current_config=config,
+                    get_state=hass.states.get,can_use=active_target,now=now):
+                if (pair:=(path['timer'],path.get('light') or path.get('switch'))) in current_contexts[context_id]:
+                    if pair in active_by_pair:
+                        ambiguous_pairs.add(pair)
+                    else:active_by_pair[pair]=path
+    active=[path for pair,path in active_by_pair.items() if pair not in ambiguous_pairs]
+    return active
+
+
+# Default-off until the genuine pinned Core two-zone fixture and surface proof pass.
+OVERVIEW_ACTIVE_PATHS_READY=False
+
+
+def native_overview_active_paths(hass,registry,user,anchors,now):
+    """Bounded current-only aggregate; never retrieves historical trace receipts."""
+    if len(registry.entities)>20000:raise ValueError('overview registry budget')
+    listing=workspace_listing(hass,registry,user,None)
+    if not listing or set(anchors)!={row['anchor'] for row in listing['zones']}:
+        raise ValueError('overview roster changed')
+    areas=ar.async_get(hass)
+    labels=lr.async_get(hass)
+    relevant=set()
+    for anchor in anchors:
+        row=registry.async_get(anchor)
+        area=areas.async_get_area(row.area_id) if row and row.area_id else None
+        if area:
+            relevant.update(tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag))
+    inventory={'anchors':[],'by_tag':{tag:[] for tag in relevant}}
+    for row in registry.entities.values():
+        if 'habitus_zone' in row.labels:inventory['anchors'].append(row)
+        for tag in relevant & row.labels:inventory['by_tag'][tag].append(row)
+    result=[]
+    budget={'pairs':64}
+    rules=64
+    for anchor in anchors:
+        bindings=native_brain_trace_bindings(hass,registry,user,anchor,inventory=inventory)
+        if bindings is None:
+            result.append({'anchor':anchor,'status':'unverified','paths':[]})
+            continue
+        rules-=len(bindings)
+        if rules<0:raise ValueError('overview rule budget')
+        paths=native_active_paths(hass,registry,user,anchor,bindings,now,inventory=inventory,budget=budget)
+        witnesses=[]
+        for path in paths:
+            domain='light' if 'light' in path else 'switch'
+            witnesses.append({'timer':path['timer'],'output':path[domain],
+                'finishes_at':path['finishes_at'],'timer_updated':path['timer_updated'],
+                'output_updated':path[domain+'_updated'],'timer_context':path['timer_context'],
+                'output_context':path[domain+'_context']})
+        result.append({'anchor':anchor,'status':'observed','paths':witnesses})
+    return {'schema':'pilotsuite/overview-active-paths/1','zones':result}
 
 
 async def register_styx_panel_preview(hass, authorize):
@@ -813,6 +1166,16 @@ async def register_styx_panel_preview(hass, authorize):
 
 
 async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None,styx_text_preview=False,timeline_run_preview=False):
+    # Capture metadata of the loaded integration during native registration,
+    # never from an available release file or a later App package manifest.
+    from homeassistant import loader
+    from .store_version_observation import APP_SLUG,VERSION_RE,observe_store_version
+    try:
+        integration=await loader.async_get_integration(hass,DOMAIN)
+        running_version=str(integration.version) if integration.version else None
+        if not running_version or not VERSION_RE.fullmatch(running_version):running_version=None
+    except (loader.IntegrationNotFound,AttributeError,RuntimeError,ValueError):
+        running_version=None
     peer=NativeBindings(hass)
     source.peer=peer
     if http_origin is not None:
@@ -820,11 +1183,20 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         register_native_http_light_views(hass,source,peer,origin=http_origin,
             registry=er.async_get(hass),workspace_listing=workspace_listing,
             current=current,capable=capable,policy_read=POLICY_READ,policy_control=POLICY_CONTROL)
+    from .native_global_zone_status import register_global_zone_status
+    global_zone_status=register_global_zone_status(hass,source)
     from .native_turnon_undo import NativeTurnOnUndo
     turn_on_undo=NativeTurnOnUndo()
     from .manual_light_witnesses import ManualLightWitnesses
+    from .native_finite_learning import FINITE_LEARNING_READY,FiniteWitnesses,register_finite_learning
     witness_buffer=ManualLightWitnesses() if manual_light_evidence is True else None
-    executor=Executor(source,peer.fence,turn_on_undo=turn_on_undo,manual_light_witnesses=witness_buffer)
+    finite_witnesses=(witness_buffer if witness_buffer is not None else FiniteWitnesses(ManualLightWitnesses())) if FINITE_LEARNING_READY is True else None
+    finite_learning=register_finite_learning(hass,source,finite_witnesses,registry=er.async_get(hass),
+        workspace_listing=workspace_listing,current=current) if finite_witnesses is not None else None
+    executor=Executor(source,peer.fence,turn_on_undo=turn_on_undo,manual_light_witnesses=witness_buffer or finite_witnesses)
+    from .native_scene_live_test import register_scene_live_test,DIRECT_UNDO_TIMELINE_READY,ZONE_UNDO_TIMELINE_READY
+    scene_live_test=register_scene_live_test(hass,source,executor,registry=er.async_get(hass),resolve=current,capable=capable)
+    combined_undo=bool(scene_live_test and DIRECT_UNDO_TIMELINE_READY is True and ZONE_UNDO_TIMELINE_READY is True)
     if witness_buffer is not None:
         from .native_manual_observations import register_manual_observations
         register_manual_observations(hass,source,witness_buffer,registry=er.async_get(hass),
@@ -845,26 +1217,88 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
 
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/ai_task_catalogue',
+        vol.Optional('choices'):{vol.Required('generate_data'):vol.Any(str,None),
+            vol.Required('generate_image'):vol.Any(str,None),vol.Required('evaluate'):vol.Any(str,None)},
+        vol.Optional('commit'):{vol.Required('binding_revision'):str,vol.Required('selection_revision'):str,vol.Required('confirmed'):bool}})
+    @ws.async_response
+    async def ai_task_catalogue(_hass,connection,msg):
+        from .native_ai_task_catalog import visible_stock_tasks,checked_draft
+        from .native_ai_task_binding import current_workspace,public_binding,preview_binding,save_binding
+        from .ai_local_task_runtime import public_local_tasks
+        actor=await self_admin(connection)
+        refresh=getattr(connection,'refresh_token_id',None)
+        if not actor or not refresh:
+            connection.send_error(msg['id'],'unavailable','AI task catalogue unavailable');return
+        latest=await self_admin(connection)
+        if not latest or latest.id!=actor.id or getattr(connection,'refresh_token_id',None)!=refresh:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        # All reads and the optional metadata commit below are synchronous;
+        # never transfer provider options, execute a task, or choose a default.
+        try:candidates=visible_stock_tasks(hass,latest)
+        except (ImportError,AttributeError,TypeError,ValueError):candidates=None
+        if candidates is None:
+            connection.send_error(msg['id'],'unavailable','AI task catalogue unavailable');return
+        entry=current_workspace(hass,source)
+        if 'commit' in msg:
+            if 'choices' not in msg or entry is None:
+                connection.send_error(msg['id'],'unavailable','AI task binding unavailable');return
+            try:result=save_binding(hass,entry,latest,candidates,msg['choices'],msg['commit'])
+            except Exception:
+                connection.send_error(msg['id'],'unconfirmed','Configuration update not confirmed; read again');return
+            if result is None:
+                connection.send_error(msg['id'],'changed','AI task selection no longer available');return
+            connection.send_result(msg['id'],result);return
+        if 'choices' in msg:
+            draft=checked_draft(candidates,msg['choices'])
+            if draft is None:
+                connection.send_error(msg['id'],'changed','AI task selection no longer available');return
+            if entry is not None:draft.update(preview_binding(entry,latest,candidates,msg['choices']) or {'persistence_available':False})
+            connection.send_result(msg['id'],draft);return
+        connection.send_result(msg['id'],{'status':'catalogue','execution_available':False,
+            'candidates':[candidate.public() for candidate in candidates],
+            'local_profiles':public_local_tasks(hass,latest),**public_binding(entry,latest,candidates)})
+
     @ws.websocket_command({'type':DOMAIN+'/workspace_diagnostics'})
     @ws.require_admin
     @ws.async_response
     async def workspace_diagnostics(_hass,connection,msg):
-        from homeassistant import loader
         from .managed_scene_ws import entry_enabled
 
         actor=await self_admin(connection)
         if not actor:
             connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
-        try:
-            integration=await loader.async_get_integration(hass,DOMAIN)
-            version=str(integration.version) if integration.version else None
-        except loader.IntegrationNotFound:
-            version=None
         latest=await self_admin(connection)
         if not latest or latest.id!=actor.id:
             connection.send_error(msg['id'],'unavailable','Diagnostics unavailable');return
+        # Existing Core state/registry only; no Supervisor request or write.
+        rows=[row for row in er.async_get(hass).entities.values() if row.platform=='hassio'
+              and row.unique_id==APP_SLUG+'_version_latest']
+        registry=[{'entity_id':row.entity_id,'platform':row.platform,'unique_id':row.unique_id,
+                   'disabled_by':row.disabled_by,'hidden_by':getattr(row,'hidden_by',True),'registry_id':getattr(row,'id',None)} for row in rows]
+        visible={row.entity_id:{'state':state.state,'attributes':dict(state.attributes),
+                               'reported':state.last_updated.isoformat(),'context':state.context.id} for row in rows
+                 if latest.permissions.check_entity(row.entity_id,POLICY_READ)
+                 and (state:=hass.states.get(row.entity_id)) is not None}
+        observation=observe_store_version(registry,visible,fresh=True)
+        # Original card provenance is read-only and optional. Core owns the
+        # install service and any deliberate click in its original entity card.
+        original=None
+        if observation.get('state')=='available':
+            try:
+                from homeassistant.components.update import UpdateEntityFeature
+                from .native_store_update_card import project_store_original
+                original=project_store_original(registry,visible,current_admin=latest.is_admin,
+                    can_control=lambda entity:latest.permissions.check_entity(entity,POLICY_CONTROL),
+                    install_service=hass.services.has_service('update','install'),install_mask=int(UpdateEntityFeature.INSTALL))
+            except (ImportError,AttributeError,TypeError,ValueError):
+                original=None
         connection.send_result(msg['id'],{
-            'integration_version':version,'core_version':CORE_VERSION,
+            'integration_version':running_version,'core_version':CORE_VERSION,
+            'runtime_attested':running_version is not None,'native_protocol':NATIVE_CONTROL_PROTOCOL,
+            'app_store_entry':observation,
+            **({'app_store_original':original} if original is not None else {}),
             'native_entry':source.workspace_entry_id is not None,
             'wiki':frontend.async_panel_exists(hass,'pilotsuite-dokumentation'),
             'swagger':frontend.async_panel_exists(hass,'pilotsuite-swagger'),
@@ -1053,14 +1487,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         connection.send_result(msg['id'],updated.summary())
 
     def exact_afterrun(user,anchor,rule,helper,path):
-        from .afterrun_native_scope import resolve_native_afterrun
-        return resolve_native_afterrun(user,anchor,rule,helper,path,
-            entity_read=lambda actor,entity:actor.permissions.check_entity(entity,POLICY_READ),
-            current=lambda scope,entity:current(hass,scope,entity),
-            lookup=er.async_get(hass).async_get,state_for=hass.states.get,
-            linked_rule=lambda actor,bound:linked_rule(hass,actor,bound),
-            minutes_source=lambda tag,scope,entity:minutes_source(hass,tag,scope,entity),
-            limits=limits,whole=whole)
+        return current_afterrun(hass,user,anchor,rule,helper,path)
 
     from .native_afterrun_cap import register_afterrun_cap_comparison
     if CORE_VERSION!='2026.12.2':afterrun_cap_source=None
@@ -1076,12 +1503,10 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         vol.Required('candidate'):int})
     @ws.async_response
     async def afterrun_review(_hass,connection,msg):
-        from .afterrun_review import bind_afterrun_session, read_afterrun_review
-        async def unobserved(_proof):
-            return None  # No independently attested native episodes yet.
+        from .afterrun_review import bind_afterrun_session,read_observed_native_review
         resolve=await bind_afterrun_session(connection,principal=self_admin,resolve_current=exact_afterrun)
         request={k:msg[k] for k in ('anchor','rule','helper','path','candidate')}
-        reply=await read_afterrun_review(request,resolve=resolve,read_cases=unobserved) if resolve else None
+        reply=await read_observed_native_review(hass,request,resolve=resolve,include_quality=True) if resolve else None
         if reply is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         connection.send_result(msg['id'],reply)
@@ -1121,36 +1546,6 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         binding,state=result
         return user,binding,state
 
-    async def route_assignments(user):
-        registry=er.async_get(hass)
-        overview=workspace_listing(hass,registry,user,None)
-        if overview is None:return None
-        zones=overview.get('zones',[])
-        if len(zones)>24:return None
-        assignments={}
-        duplicates=set()
-        for row in zones:
-            anchor=row['anchor']
-            inputs=workspace_sensors(hass,registry,user,anchor,exclusive=True)
-            if inputs.get('truncated'):return None
-            eligible=set()
-            for item in inputs['items']:
-                entity=item['entity']
-                entry=registry.async_get(entity)
-                state=hass.states.get(entity)
-                if (entry and entry.domain=='binary_sensor' and
-                        ((state.attributes.get('device_class') if state else None)
-                         or entry.device_class or entry.original_device_class) in ('motion','occupancy','presence')):
-                    eligible.add(entity)
-            if not eligible:continue
-            rooms,_,_,_=await existing_subrooms(hass,registry,anchor,{'sensors':inputs},user)
-            for entity in eligible:
-                if entity in assignments:
-                    duplicates.add(entity);continue
-                names={room['name'] for room in rooms if entity in room['entities']}
-                assignments[entity]=Place(anchor,next(iter(names)) if len(names)==1 else '')
-        return {k:v for k,v in assignments.items() if k not in duplicates} if len(assignments)<=48 else None
-
     @ws.websocket_command({'type':DOMAIN+'/brain_motion_routes'})
     @ws.async_response
     async def brain_motion_routes(_hass,connection,msg):
@@ -1159,7 +1554,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         user=await source._principal(connection)
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
-        assignments=await route_assignments(user)
+        assignments=await route_assignments(hass,user)
         if assignments is None:
             connection.send_error(msg['id'],'unavailable','Motion scope is not confirmed or exceeds the limit');return
         end=datetime.now(timezone.utc)
@@ -1178,14 +1573,23 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'unavailable','Recorder history unavailable');return
         latest=await source._principal(connection)
         if (not latest or latest.id!=user.id or not source._active() or
-                await route_assignments(latest)!=assignments):
+                await route_assignments(hass,latest)!=assignments):
             connection.send_error(msg['id'],'changed','Refresh required');return
         verified_topology=await hass.async_add_executor_job(
             read_confirmed_topology,hass.config.config_dir,set(assignments.values()))
         latest=await source._principal(connection)
         if (topology!=verified_topology or not latest or latest.id!=user.id or not source._active()
-                or await route_assignments(latest)!=assignments):
+                or await route_assignments(hass,latest)!=assignments):
             connection.send_error(msg['id'],'changed','Refresh required');return
+        # Ordinary historical Recorder reads cannot attest uninterrupted
+        # recording. Do not silently promote observed arrows into proposals.
+        report['proposal_review']={'schema':'pilotsuite-motion-proposals/1',
+            'status':'coverage_unverified','proposals':[]}
+        # Only the existing finite-learning lifecycle can open pair cohorts.
+        if getattr(latest,'is_admin',False):
+            from .native_finite_learning import FINITE_LEARNING_READY,MOTION_PROPOSALS_READY
+            if FINITE_LEARNING_READY and MOTION_PROPOSALS_READY:
+                report['finite_route_learning']=True
         connection.send_result(msg['id'],report)
 
     def zone_activity_scope(user,anchor):
@@ -1198,12 +1602,34 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         return {key for key in entities if user.permissions.check_entity(key,POLICY_READ)}
 
     async def read_zone_activity(anchor,scope):
-        from homeassistant.components.recorder import get_instance, history
-        end=datetime.now(timezone.utc)
-        start=end-timedelta(hours=2)
-        rows=await get_instance(hass).async_add_executor_job(
-            history.get_significant_states,hass,start,end,sorted(scope),None,True,False,False,False,False)
+        from .zone_recorder_window import read_significant_zone_window
+        rows,start,end=await read_significant_zone_window(hass,scope,hours=2)
         return await hass.async_add_executor_job(recorder_zone_activity,anchor,rows,scope,start,end)
+
+    def extended_observation_scope(scope,anchor):
+        # Same already-authorized membership; only the anchor and lights are
+        # needed for this read-only aggregate. No sensor/device fan-out.
+        lights={entity for entity in scope if entity.startswith('light.')}
+        return {anchor,*lights} if anchor in scope and 1<=len(lights)<=31 else None
+
+    def extended_observation_identity(user,anchor,scope):
+        # The existing native action already resolves stable current registry
+        # identities and exact light revisions. Pattern detail is available
+        # only when that stricter roster agrees with the selected scope.
+        from .services import _activity_scope
+        try:
+            proof=_activity_scope(hass,user,anchor)
+            if proof and {anchor,*[row[0] for row in proof[1]]}==scope:return proof
+        except (ValueError,TypeError,KeyError,RuntimeError,AttributeError):
+            pass
+        return None
+
+    async def read_extended_observation(anchor,scope,include_patterns=False):
+        from .zone_activity_evidence import observed_habitus_summary
+        from .zone_recorder_window import read_significant_zone_window
+        rows,start,end=await read_significant_zone_window(hass,scope,hours=6)
+        summary=await hass.async_add_executor_job(observed_habitus_summary,anchor,rows,scope,start,end,include_patterns)
+        return {'zone':anchor,'revision':end.isoformat(),'observation_hours':6,'habitus_observed':summary}
 
     if timeline_run_preview is True:
         from .native_timeline_run import TimelineReceipts
@@ -1255,7 +1681,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         register_timeline_run_receipt(hass,timeline_receipts,authorize=timeline_actor,reread=reread_timeline_receipt)
 
     @ws.websocket_command({'type':DOMAIN+'/zone_activity',vol.Required('anchor'):str,
-                           vol.Optional('run_proofs'):bool})
+                           vol.Optional('run_proofs'):bool,vol.Optional('observation_hours'):vol.All(int,vol.In((6,)))})
     @ws.async_response
     async def zone_activity(_hass,connection,msg):
         user=await source._principal(connection)
@@ -1263,31 +1689,45 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         scope=zone_activity_scope(user,anchor) if user and source._active() else None
         if not scope:
             connection.send_error(msg['id'],'unavailable','Zone activity scope unavailable');return
+        extended=msg.get('observation_hours')==6
+        if extended and msg.get('run_proofs') is not None:
+            connection.send_error(msg['id'],'unavailable','Observation does not include run proofs');return
+        observed_scope=extended_observation_scope(scope,anchor) if extended else None
+        if extended and not observed_scope:
+            connection.send_error(msg['id'],'unavailable','Extended observation scope unavailable');return
         try:
-            report=await read_zone_activity(anchor,scope)
+            identity=extended_observation_identity(user,anchor,observed_scope) if extended else None
+            report=(await read_extended_observation(anchor,observed_scope,identity is not None) if extended else
+                    await read_zone_activity(anchor,scope))
         except (ValueError,TypeError,KeyError,RuntimeError,AttributeError):
             connection.send_error(msg['id'],'unavailable','Recorder history unavailable');return
         latest=await source._principal(connection)
         if not latest or latest.id!=user.id or not source._active() or zone_activity_scope(latest,anchor)!=scope:
             connection.send_error(msg['id'],'changed','Refresh required');return
-        if timeline_run_preview is True and msg.get('run_proofs') is True:
+        if identity is not None and extended_observation_identity(latest,anchor,observed_scope)!=identity:
+            connection.send_error(msg['id'],'changed','Refresh required');return
+        if not extended and timeline_run_preview is True and msg.get('run_proofs') is True:
             report=await populate_timeline_receipts(report,connection,anchor,receipts=timeline_receipts,
                                                     **timeline_callbacks(connection))
             latest=await source._principal(connection)
             if not latest or latest.id!=user.id or not source._active() or zone_activity_scope(latest,anchor)!=scope:
                 connection.send_error(msg['id'],'changed','Refresh required');return
-        if undo_range_preview is True:
+        if not extended and undo_range_preview is True and not combined_undo:
             report['undo_range_preview']=True
+        if not extended and scene_live_test and latest.is_admin:
+            from .native_scene_live_test import ZONE_UNDO_TIMELINE_READY
+            if ZONE_UNDO_TIMELINE_READY is True:report['witnessed_undo_available']=True
         connection.send_result(msg['id'],report)
 
-    if undo_range_preview is True:
+    if undo_range_preview is True and not combined_undo:
         from .native_undo_range_routes import register_native_undo_range
         register_native_undo_range(hass,source,executor,turn_on_undo,
             scope_for=zone_activity_scope,read_history=read_zone_activity,resolve=current,capable=capable,
             preview_enabled=True,execute_enabled=undo_range_execute)
 
     media_features={'play':MediaPlayerEntityFeature.PLAY,'pause':MediaPlayerEntityFeature.PAUSE,
-                    'volume':MediaPlayerEntityFeature.VOLUME_SET}
+                    'volume':MediaPlayerEntityFeature.VOLUME_SET,'source':MediaPlayerEntityFeature.SELECT_SOURCE,
+                    'turn_on':MediaPlayerEntityFeature.TURN_ON,'turn_off':MediaPlayerEntityFeature.TURN_OFF}
 
     def media_scope(user,anchor):
         registry=er.async_get(hass)
@@ -1310,7 +1750,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.websocket_command({'type':DOMAIN+'/zone_media_command',**schema,
                            vol.Required('kind'):vol.In((*COMMANDS,'remote')),vol.Required('revision'):str,
                            vol.Optional('key'):vol.In(tuple(ANDROIDTV_KEYS)),
-                           vol.Optional('value'):vol.Any(float,int)})
+                           vol.Optional('value'):vol.Any(float,int),vol.Optional('source'):str})
     @ws.async_response
     async def zone_media_command(_hass,connection,msg):
         user=await source._principal(connection)
@@ -1329,12 +1769,13 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             except ValueError:
                 fresh=False
             key=ANDROIDTV_KEYS.get(msg.get('key'))
-            if not target or not fresh or not key or 'value' in msg:
+            if not target or not fresh or not key or 'value' in msg or 'source' in msg:
                 connection.send_error(msg['id'],'changed','Refresh required');return
             domain='remote';service='send_command';args={'entity_id':target,'command':[key]}
         else:
-            plan=media_command(msg['kind'],msg.get('value'),hass.states.get(entity),msg['revision'],media_features)
-            if 'key' in msg or not plan or not hass.services.has_service('media_player',plan[0]):
+            kind=msg['kind']
+            plan=media_command(kind,msg.get('source') if kind=='source' else msg.get('value'),hass.states.get(entity),msg['revision'],media_features)
+            if ('source' in msg)!=(kind=='source') or kind=='source' and 'value' in msg or 'key' in msg or not plan or not hass.services.has_service('media_player',plan[0]):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             domain='media_player';service,values=plan;args={'entity_id':entity,**values}
         try:
@@ -1364,8 +1805,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         if not found:connection.send_error(msg['id'],'unavailable','Not confirmed');return
         row=found[1]
         mask=row.attributes.get('supported_features')
+        watch_scope=camera_membership_keys(msg['anchor'],msg['entity'],er.async_get(hass).async_get,
+            ar.async_get(hass).async_get_area,dr.async_get(hass).async_get,lr.async_get(hass).async_get_label)
         connection.send_result(msg['id'],{'anchor':msg['anchor'],'entity':msg['entity'],'authorized':True,
-            'revision':row.last_updated.isoformat(),'canStream':type(mask) is int and bool(mask&CameraEntityFeature.STREAM)})
+            'revision':row.last_updated.isoformat(),'canStream':type(mask) is int and bool(mask&CameraEntityFeature.STREAM),
+            'scope_watch':watch_scope})
 
     @ws.websocket_command({'type':DOMAIN+'/zone_camera_stream',**schema,vol.Required('revision'):str})
     @ws.async_response
@@ -1388,7 +1832,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'changed','Refresh required');return
         connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool})
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool,vol.Optional('include_brain_search'):bool})
     @ws.async_response
     async def workspace(_hass,connection,msg):
         # Discovery is read-only. Each actual action still requires inspect,
@@ -1399,9 +1843,21 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         latest=user  # The straight overview has no later await/re-authentication.
         registry=er.async_get(hass)
         anchor=msg.get('anchor')
+        search=msg.get('include_brain_search') is True
+        # Never combine global search with another scope/operation. Reject
+        # mixed requests before any scope-specific data is read.
+        if search and (anchor is not None or any(key.startswith('include_') and key!='include_brain_search' for key in msg)):
+            connection.send_error(msg['id'],'unavailable','Search scope not confirmed');return
         listing=workspace_listing(hass,registry,user,anchor)
         if listing is None:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        if search:
+            areas,devices,labels=ar.async_get(hass),dr.async_get(hass),lr.async_get(hass)
+            payload=project_brain_search(list(registry.entities.values()),
+                anchors={row['anchor'] for row in listing['zones']},area_lookup=areas.async_get_area,
+                device_lookup=devices.async_get,valid_label=labels.async_get_label,
+                can_read=lambda entity:user.permissions.check_entity(entity,POLICY_READ))
+            connection.send_result(msg['id'],{'brain_search':payload});return
         if anchor:
             rooms,summary,scenes,settings=await existing_subrooms(
                 hass,registry,anchor,listing,user,settings=bool(msg.get('include_rule_parameters')))
@@ -1442,8 +1898,26 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 listing['readings_origin']='existing_zone_summary'
             if msg.get('include_history_sources'):
                 listing['history_sources']=workspace_sensors(hass,registry,latest,anchor,exclusive=True)['items']
+            # The same manually labelled scope is used by zone and both Brain views.
+            # Current direct membership proves CONTROL_LABEL, not a grant. Only
+            # an explicit inspect can determine the currently granted actions.
+            labels=lr.async_get(hass)
+            can_read=lambda entity:latest.permissions.check_entity(entity,POLICY_READ)
+            manual=None
+            if labels.async_get_label(MANUAL_LIGHTING_LABEL):
+                members={item['entity'] for item in listing['members']}
+                # Avoid a second registry scan for zones with no admitted marked light.
+                if any(entity.startswith('light.') and MANUAL_LIGHTING_LABEL in getattr(registry.async_get(entity),'labels',())
+                       for entity in members):
+                    manual=project_manual_lighting(anchor,registry.entities.values(),ar.async_get(hass).async_get_area,
+                        labels.async_get_label,can_read,members)
+                if manual:
+                    manual=project_manual_control(manual,anchor=anchor,zone_members=members,can_read=can_read,
+                        can_control=lambda entity:latest.permissions.check_entity(entity,POLICY_CONTROL),
+                        resolve=lambda zone,entity:current(hass,zone,entity))
+                    listing['manual_lighting']=manual
             if msg.get('include_device_scope'):
-                surface=[item for key in ('members','vacuums','thermostats','scenes') for item in listing[key]]
+                surface=[item for key in ('members','vacuums','thermostats','scenes','covers') for item in listing[key]]
                 surface.extend(listing['sensors']['items'])
                 entity_ids={item['entity'] for item in surface
                             if latest.permissions.check_entity(item['entity'],POLICY_READ)}
@@ -1470,30 +1944,10 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                         if remote:caps[entity]['remote']={'authorized':True,'anchor':anchor,
                             'player':entity,'entity':remote,'keys':list(ANDROIDTV_KEYS)}
                 listing['device_scope']['media_capabilities']=caps
-                manual=project_manual_lighting(anchor,registry.entities.values(),ar.async_get(hass).async_get_area,
-                    lr.async_get(hass).async_get_label,can_read,{item['entity'] for item in listing['members']})
                 if manual:listing['device_scope']['manual_lighting']=manual
 
             if msg.get('include_rule_parameters'):
-                rows=[]
-                for helper in listing['members']:
-                    entity=helper['entity']
-                    if not entity.startswith('input_number.') or not latest.permissions.check_entity(entity,POLICY_READ):
-                        continue
-                    target=current(hass,anchor,entity)
-                    if not target:continue
-                    binding,state=target
-                    owner=linked_rule(hass,latest,binding)
-                    if not owner or not latest.permissions.check_entity(owner,POLICY_READ):
-                        continue
-                    rule=hass.states.get(owner)
-                    if not rule or rule.state!='on':continue
-                    item={'entity':entity,'name':state.name,'rule':owner,'rule_name':rule.name}
-                    if limits(state) and not lux_limits(state) and not percent_limits(state):
-                        # linked_rule has proved the exact native minutes template and inputs.
-                        item.update(kind='afterrun_minutes',minutes=int(float(state.state)),
-                                    step_paths=['action/0/choose/0/sequence/0','action/1/then/0'])
-                    rows.append(item)
+                rows=workspace_rule_parameters(hass,latest,anchor,listing['members'])
                 listing['rule_parameters']=rows
                 known={item['entity'] for item in rows}
                 dashboard=[]
@@ -1574,6 +2028,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         if managed_scenes.writable(latest):
             if anchor:
                 listing['managed_scene_catalog']=True
+                if managed_scenes.edited_writable(latest):listing['managed_scene_edited_save']=True
                 runtime=hass.data.get(SCENE_RUNTIME_KEY)
                 if runtime is not None and latest.is_admin and DEVICE_DISPATCH_KEY and hass.data.get(DEVICE_DISPATCH_KEY) is not None:
                     device=dr.async_get(hass).async_get_device_by_identifier(DEVICE_IDENTIFIER,runtime.entry_id)
@@ -1587,6 +2042,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             example=scoped_presence_example(hass,registry,latest,anchor)
             if example is not None:
                 listing['styx_presence_example']=example
+        if anchor and latest.is_admin and global_zone_status is not None and msg.get('include_zone_membership_review'):
+            listing['global_zone_status_ready']=True
         if anchor and latest.is_admin and msg.get('include_habitus_availability'):
             # No complete arrival/absence cohort is produced by the native runtime.
             # Motion history and optional positive manual-light witnesses cannot attest it.
@@ -1598,8 +2055,18 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             listing['afterrun_cap_locations']=True
         if anchor and witness_buffer is not None and latest.is_admin:
             listing['manual_light_observation']=True
+        if anchor and finite_learning is not None and latest.is_admin and finite_learning(latest,anchor,connection.refresh_token_id):
+            listing['habitus_finite_learning']=True
         if anchor and timeline_run_preview is True and latest.is_admin:
             listing['timeline_run_preview']=True
+        if anchor and latest.permissions.check_entity(anchor,POLICY_READ):
+            lights={row['entity'] for row in listing['members'] if row['entity'].startswith('light.')}
+            if 1<=len(lights)<=31 and all(latest.permissions.check_entity(entity,POLICY_READ) for entity in lights):
+                listing['habitus_observation_hours']=[2,6]
+        # Latest principal was already validated above; no await or new read.
+        if anchor is None and OVERVIEW_ACTIVE_PATHS_READY and latest.is_admin and 1<=len(listing['zones'])<=13:
+            listing['overview_active_paths_ready']=True
+        listing.update(visual_instance_metadata(hass,latest,listing))
         connection.send_result(msg['id'],listing)
 
     @ws.require_admin
@@ -1690,8 +2157,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         from datetime import timedelta
         from homeassistant.components.trace.util import async_get_trace, async_restore_traces
         from homeassistant.util import dt as dt_util
-        from .brain_provenance import configured_active_pairs, project_active_paths, read_brain_run
-        from .parameters import native_component
+        from .brain_provenance import read_brain_run
         anchor=msg['anchor']
         registry=er.async_get(hass)
         owner=await source._principal(connection)
@@ -1731,84 +2197,35 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             final=await bindings(with_user=True)
             if final is None or final[1]!=first:raise ValueError('scope changed')
             latest=final[0]
-            # Refresh anchor, permissions and exact target membership after all awaits.
-            row=registry.async_get(anchor)
-            areas=ar.async_get(hass)
-            area=areas.async_get_area(row.area_id) if row and row.area_id else None
-            labels=lr.async_get(hass)
-            tags={tag for tag in row.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
-            others=[entry for entry in registry.entities.values()
-                    if entry.entity_id!=anchor and 'habitus_zone' in entry.labels]
-            foreign=set().union(*(entry.labels for entry in others))-{'habitus_zone'}
-            devices=dr.async_get(hass)
-            component=native_component(hass,'automation')
-            light_component=native_component(hass,'light')
-            active=[]
-            seen=set()
-            now=dt_util.utcnow()
-
-            def active_target(entity):
-                entry=registry.async_get(entity)
-                state=hass.states.get(entity)
-                if (not entry or not state or not readable_target(latest,entity)
-                        or not latest.permissions.check_entity(entity,POLICY_CONTROL)
-                        or len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels):
-                    return False
-                if entry.domain=='timer':
-                    # Use native timers only; no timer-like template or proxy.
-                    return entry.platform=='timer'
-                if entry.domain not in ('light','switch') or entry.platform in ('group','template','mqtt_template'):
-                    return False
-                if ('entity_id' in state.attributes or 'group' in state.attributes
-                        or state.attributes.get('is_hue_group') is True):
-                    return False
-                if entry.domain=='light' and entry.platform=='hue':
-                    native_light=light_component.get_entity(entity) if light_component else None
-                    if not native_light or hasattr(native_light,'hue_group'):return False
-                device=devices.async_get(entry.device_id) if entry.device_id else None
-                location_id=entry.area_id or getattr(device,'area_id',None)
-                location=areas.async_get_area(location_id) if location_id else None
-                return bool(location and tags<=location.labels and not foreign & location.labels)
-
-            for binding in first.values():
-                if not component or not all(latest.permissions.check_entity(entity,POLICY_READ)
-                                            for entity in (anchor,binding.rule)):
-                    continue
-                runtime=component.get_entity(binding.rule)
-                entry=registry.async_get(binding.rule)
-                if (not runtime or not entry or entry.disabled or entry.hidden_by or entry.platform!='automation'
-                        or entry.unique_id!=binding.native_rule_id or not tags<=entry.labels or foreign & entry.labels):
-                    continue
-                config=getattr(runtime,'raw_config',None)
-                current_contexts={}
-                for targets in configured_active_pairs(config):
-                    if targets in seen or not all(active_target(entity) for entity in targets):
-                        continue
-                    timer,output=(hass.states.get(entity) for entity in targets)
-                    context_id=timer.context.id
-                    if timer.state!='active' or output.state!='on' or not context_id or output.context.id!=context_id:
-                        continue
-                    current_contexts.setdefault(context_id,set()).add(targets)
-                if not current_contexts:
-                    continue
-                # One bounded scan per rule. Proof is selected by the outputs'
-                # current context, not the age of the historical run list.
-                for candidate in bounded_runs(binding):
-                    targets=current_contexts.pop(candidate.context.id,None)
-                    if targets:
-                        for path in project_active_paths(candidate.as_extended_dict(),binding,candidate.run_id,current_config=config,
-                                get_state=hass.states.get,can_use=active_target,now=now):
-                            if (pair:=(path['timer'],path.get('light') or path.get('switch'))) in targets:
-                                seen.add(pair)
-                                active.append(path)
-                    if not current_contexts:
-                        break
+            active=native_active_paths(hass,registry,latest,anchor,first,dt_util.utcnow())
             for proof in proofs:
                 if not all(readable_target(latest,entity) for entity in proof.get('resolved_targets',[])):
                     proof.pop('resolved_targets',None)
         except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
             connection.send_error(msg['id'],'unavailable','No verified zone scope');return
         connection.send_result(msg['id'],{'runs':proofs,'active_paths':active})
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/brain_overview_active_paths',vol.Required('anchors'):[str]})
+    @ws.async_response
+    async def brain_overview_active_paths(_hass,connection,msg):
+        if not OVERVIEW_ACTIVE_PATHS_READY:
+            connection.send_error(msg['id'],'unavailable','Overview proof not available');return
+        from homeassistant.components.trace.util import async_restore_traces
+        from homeassistant.util import dt as dt_util
+        anchors=msg['anchors']
+        if not 1<=len(anchors)<=13 or len(set(anchors))!=len(anchors):
+            connection.send_error(msg['id'],'unavailable','Overview scope unavailable');return
+        try:
+            owner=await source._principal(connection)
+            if not owner or not owner.is_admin or not source._active():raise ValueError('scope')
+            await async_restore_traces(hass)
+            user=await source._principal(connection)
+            if not user or user.id!=owner.id or not user.is_admin or not source._active():raise ValueError('scope')
+            result=native_overview_active_paths(hass,er.async_get(hass),user,anchors,dt_util.utcnow())
+        except (ValueError,TypeError,KeyError,AttributeError,TimeoutError):
+            connection.send_error(msg['id'],'unavailable','Overview scope unavailable');return
+        connection.send_result(msg['id'],result)
 
     @ws.websocket_command({'type':DOMAIN+'/temperature',**schema,vol.Required('revision'):str,
                            vol.Optional('temperature'):vol.Any(float,int),vol.Optional('observed'):str})
@@ -1971,8 +2388,13 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         result={'anchor':anchor,'rows':[
             {'entity':key,'name':names[key],'state':value} for key,value in captured.entities.items()
         ],'excluded':len(captured.skipped),'writable':writable}
+        if scene_live_test and (cap:=scene_live_test.capability(user,anchor)):
+            result['scene_live_test']=cap
         if writable:
             result['managed_save']={'schema':'pilotsuite/managed-scene-save/1',
+                'authorized':True,'anchor':anchor,'actor':user.id}
+        if writable and managed_scenes.edited_writable(user):
+            result['managed_edited_save']={'schema':'pilotsuite/managed-scene-edited-save/1',
                 'authorized':True,'anchor':anchor,'actor':user.id}
         connection.send_result(msg['id'],result)
 
@@ -1994,10 +2416,13 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         changes=compare_loaded_light_scene(obj.scene_config.states,live,found[2])
         if changes is None:
             connection.send_error(msg['id'],'changed','Refresh required');return
-        connection.send_result(msg['id'],{'entity':entity,'revision':found[0].revision,'rows':[
+        result={'entity':entity,'revision':found[0].revision,'rows':[
             {'entity':row.entity,'name':live[row.entity].name if live[row.entity] else row.entity,
              'status':row.status,'current':row.current,'target':row.target} for row in changes
-        ]})
+        ]}
+        if scene_live_test and (cap:=scene_live_test.capability(user,msg['anchor'])):
+            result['scene_live_test']=cap
+        connection.send_result(msg['id'],result)
 
     @ws.websocket_command({'type':DOMAIN+'/scene_preview',**schema,vol.Required('revision'):str})
     @ws.async_response
@@ -2548,6 +2973,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.websocket_command({'type':DOMAIN+'/light_undo_preview',**schema,vol.Required('candidate'):str})
     @ws.async_response
     async def light_undo_preview(_hass,connection,msg):
+        if combined_undo:
+            connection.send_error(msg['id'],'unavailable','Use witnessed zone Undo');return
         found=await load(connection,msg)
         candidate=msg['candidate']
         if found and re.fullmatch(r'[A-Za-z0-9_-]{32}',candidate):
@@ -2563,7 +2990,10 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.websocket_command({'type':DOMAIN+'/confirm',vol.Required('proof'):str})
     @ws.async_response
     async def confirm(_hass,connection,msg):
-        receipt=await executor.confirm(connection,msg['proof'],msg)
+        if combined_undo:
+            receipt=await scene_live_test.direct_confirm(connection,msg['proof'],msg)
+        else:
+            receipt=await executor.confirm(connection,msg['proof'],msg)
         if receipt and 'minutes' in receipt:
             binding,original,undo=receipt.pop('minutes')
             state=hass.states.get(binding.member_id)
@@ -2586,7 +3016,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
         connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
 
-    for handler in (workspace,zone_label_membership,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,brain_topology,brain_runs,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
+    for handler in (ai_task_catalogue,workspace,zone_label_membership,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,brain_topology,brain_runs,brain_overview_active_paths,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
     ws.async_register_command(hass,workspace_diagnostics)
     if timeline_run_preview is True:
         await hass.http.async_register_static_paths([
@@ -2597,6 +3027,14 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     await hass.http.async_register_static_paths([
         StaticPathConfig(url,str(Path(__file__).with_name('zone.js')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-v7.js',str(Path(__file__).with_name('native_brain.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-renderer-v1.js',str(Path(__file__).with_name('brain_anatomy_renderer.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-slots-v1.js',str(Path(__file__).with_name('brain_anatomy_slots.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-preferences-v1.js',str(Path(__file__).with_name('brain_anatomy_preferences.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-paint-v1.js',str(Path(__file__).with_name('brain_anatomy_paint.js')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-vertices-v1.bin',str(Path(__file__).with_name('brain-anatomy-vertices-v1.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-indices-v1.bin',str(Path(__file__).with_name('brain-anatomy-indices-v1.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-segments-v1.json',str(Path(__file__).with_name('brain-anatomy-segments-v1.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-anatomy-attribution-v1.txt',str(Path(__file__).with_name('brain-anatomy-attribution-v1.txt')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-motion-routes-v1.js',str(Path(__file__).with_name('brain_motion_routes_view.js')),False),
         StaticPathConfig('/pilotsuite-single-action/zone-activity-v2.js',str(Path(__file__).with_name('zone_activity_panel.js')),False),
         StaticPathConfig('/pilotsuite-single-action/zone-media-detail-v1.js',str(Path(__file__).with_name('zone_media_detail.js')),False),
@@ -2624,7 +3062,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         sidebar_icon="mdi:home-automation" if sidebar else None,
         sidebar_default_visible=sidebar, frontend_url_path=PANEL, require_admin=sidebar,
         config={
-            "pilotsuite_control_protocol": 3,
+            "pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL,
             **({"pilotsuite_styx_text_preview": True} if styx_preview else {}),
             "_panel_custom": {
                 "name": "ps-zone-action", "module_url": url, "embed_iframe": False,

@@ -1,0 +1,35 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const src=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone_scene_capture_view.js'),'utf8');
+const {sceneDraftRows,sceneDraftState,compareSceneDraft}=vm.runInNewContext(src.replaceAll('export function','function')+'\n;({sceneDraftRows,sceneDraftState,compareSceneDraft})',{});
+const a='light.a',b='light.b',plain=v=>JSON.parse(JSON.stringify(v));
+test('draft accepts exact verified light rows and explicit brightness, no group/capability guesses',()=>{
+ const rows=[{entity:a,name:'Licht A',state:{state:'off'}},{entity:b,name:'Licht B',state:{state:'on',brightness:89,color_mode:'brightness'}}];
+ const live={[a]:{entity_id:a,state:'off',attributes:{supported_color_modes:['brightness']}}};
+ const before=JSON.stringify(rows);
+ const draft=sceneDraftRows(rows,live);
+ assert.deepEqual(plain(draft.map(row=>[row.entity,row.current,row.target,row.canDim])),[[a,{state:'off'},{state:'off'},true],[b,{state:'on',brightness:89},{state:'on',brightness:89},true]]);
+ assert.equal(sceneDraftRows(rows,{} )[0].canDim,false);
+ assert.equal(sceneDraftRows(rows,{[a]:{...live[a],attributes:{...live[a].attributes,entity_id:['light.foreign']}}})[0].canDim,false);
+ assert.equal(sceneDraftRows(rows,{[a]:{...live[a],attributes:{...live[a].attributes,restored:true}}})[0].canDim,false);
+ assert.equal(sceneDraftRows([...rows,rows[0]],live),null);
+ assert.equal(sceneDraftRows([...rows,{entity:'switch.foreign',name:'Fremd',state:{state:'on'}}],live),null);
+ assert.equal(sceneDraftState({state:'off',brightness:90}),null);
+ assert.equal(sceneDraftState({state:'on',brightness:256}),null);
+ assert.equal(JSON.stringify(rows),before);
+});
+test('copy is a local state/dim-only draft of an exact known current and target; dry differences never infer missing values',()=>{
+ const original=[{entity:a,name:'Licht',status:'changed',current:{state:'off'},target:{state:'on',brightness:120,color_mode:'brightness'}}];
+ const rows=sceneDraftRows(original,{},true);
+ assert.deepEqual(plain(rows[0].target),{state:'on',brightness:120});
+ rows[0].target.brightness=200;
+ assert.equal(original[0].target.brightness,120);
+ assert.equal(sceneDraftRows([{...original[0],current:null}],{},true),null);
+ assert.equal(sceneDraftRows([{...original[0],target:{}}],{},true),null);
+ assert.equal(compareSceneDraft({state:'off'},{state:'on',brightness:120}),'changed');
+ assert.equal(compareSceneDraft({state:'on',brightness:120},{state:'on',brightness:120}),'unchanged');
+ assert.equal(compareSceneDraft({state:'on'},{state:'on',brightness:120}),'unknown');
+ assert.equal(compareSceneDraft({state:'on',brightness:80},{state:'on'}),'unchanged');
+ assert.equal(compareSceneDraft(null,{state:'off'}),'unknown');
+});

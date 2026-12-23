@@ -2,13 +2,23 @@
 from datetime import datetime
 from math import isfinite
 
-COMMANDS={'play':'media_play','pause':'media_pause','volume':'volume_set'}
+COMMANDS={'play':'media_play','pause':'media_pause','volume':'volume_set',
+          'source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
+
+def media_sources(attrs):
+    sources=attrs.get('source_list')
+    if (not isinstance(sources,list) or not 1<=len(sources)<=64 or
+            any(type(value) is not str or not value.strip() or len(value)>120 or any(ord(char)<32 for char in value) for value in sources)
+            or len(set(sources))!=len(sources)):
+        return ()
+    return tuple(sources)
 
 
 def allowed_media(attrs,kind,features):
     mask=attrs.get('supported_features')
     return (kind in COMMANDS and type(mask) is int and mask>=0 and not attrs.get('restored')
-            and not attrs.get('assumed_state') and bool(mask & features[kind]))
+            and not attrs.get('assumed_state') and bool(mask & features.get(kind,0))
+            and (kind!='source' or bool(media_sources(attrs))))
 
 
 def media_command(kind,value,state,reported,features):
@@ -26,6 +36,10 @@ def media_command(kind,value,state,reported,features):
         if type(value) not in (int,float) or not 0<=value<=1 or not isfinite(value):
             return None
         return COMMANDS[kind],{'volume_level':value}
+    if kind=='source':
+        return (COMMANDS[kind],{'source':value}) if type(value) is str and value in media_sources(state.attributes) else None
+    if kind=='turn_on' and state.state not in ('off','standby') or kind=='turn_off' and state.state in ('off','standby'):
+        return None
     return (COMMANDS[kind],{}) if value is None else None
 
 

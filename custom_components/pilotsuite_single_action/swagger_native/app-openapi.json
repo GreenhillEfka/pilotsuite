@@ -2,7 +2,7 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.136"
+    "version": "0.1.0-alpha.137"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -227,6 +227,32 @@
           }
         },
         "summary": "PUT /api/v1/chat/connections",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat/hermes-manual": {
+      "post": {
+        "description": "Staged manual Hermes Agent prompt; disabled until an exact, current human administrator HA session can be attested end-to-end. Catalogue configuration alone is not consent. No automated tasks, provider fallback, house context, attachments, tool instructions or direct device service. Hermes may itself act; no guarantee of read-only provider behavior. No Swagger execution.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_chat_hermes_manual",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/chat/hermes-manual",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/chat/hermes-models": {
+      "post": {
+        "description": "Canonical Ingress only; explicit same-origin `X-PilotSuite-Chat: 1`, no body or query. Exact supported Supervisor/Core versions and current human administrator proof required. Reads only the fixed verified HTTPS Hermes GET /v1/models using the separately saved key and optional public CA. Returns status or bounded model count, never a secret or model identity. No inference or setting changes. See [Hermes catalogue boundary](HERMES_CATALOG_ADMIN_BOUNDARY.md).\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_chat_hermes_models",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/chat/hermes-models",
         "x-pilotsuite-try": false
       }
     },
@@ -686,7 +712,7 @@
     },
     "/api/v1/status": {
       "get": {
-        "description": "Consolidated runtime and connector status.\n\nIm App-Build geprüft; hier nur Referenz.",
+        "description": "Consolidated runtime and connector status, including cached local Habitus learning-profile readiness and whether its separate historical light-review source is configured.\n\nIm App-Build geprüft; hier nur Referenz.",
         "operationId": "get_api_v1_status",
         "responses": {
           "200": {
@@ -2414,7 +2440,7 @@
   },
   "x-pilotsuite-coverage": {
     "mode": "reference-only",
-    "registered_operations": 111,
+    "registered_operations": 113,
     "reviewed_read_tests": 0,
     "scope": "canonical-app-build"
   }

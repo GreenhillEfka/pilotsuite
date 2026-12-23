@@ -41,13 +41,41 @@ async def main():
                 home=await read(workspace)
                 expected={row['anchor']:row['light'] for row in info['native']}
                 assert len(expected)==13 and {row['anchor'] for row in home['zones']}==set(expected)
+                visual={row['anchor']:row['visual_id'] for row in info['native']}
+                assert len(set(visual.values()))==13
+                assert {row['anchor']:row['visual_id'] for row in home['zones']}==visual
                 for anchor,light in expected.items():
                     zone=await read(workspace,anchor=anchor)
+                    assert zone['visual_id']==visual[anchor]
                     assert [row['entity'] for row in zone['members'] if row['entity'].startswith('light.')]==[light]
                     inspect=await read('pilotsuite_single_action/inspect',anchor=anchor,entity=light)
                     assert inspect['value']=='off' and not inspect.get('actions')
                 lux=info['native_lux']
                 prefix='pilotsuite_single_action/'
+                # Actual manual helper membership and revision; label does not grant an action.
+                manual_zone=await read(workspace,anchor=lux['anchor'],include_device_scope=True)
+                manual=manual_zone['manual_lighting']
+                assert manual['helper']==lux['manual_helper'] and manual['targets']==[lux['manual_light']]
+                assert manual_zone['device_scope']['manual_lighting']==manual
+                assert manual['control']['value']=='off' and len(manual['control']['revision'])==64
+                manual_status=await read(prefix+'inspect',anchor=lux['anchor'],entity=lux['manual_helper'])
+                assert manual_status['revision']==manual['control']['revision'] and manual_status['reported']==manual['control']['reported']
+                assert manual_status['value']=='off' and not manual_status['actions']
+                # Same real loaded automation and HA label/permission projection; no grant/write.
+                helpers=await read(workspace,anchor=lux['anchor'],include_rule_parameters=True)
+                conditions=[row for row in helpers['rule_parameters'] if row['entity']==lux['condition_helper']]
+                condition,=conditions
+                assert condition['kind']=='lux_condition' and condition['lx']==25 and condition['unit']=='lx'
+                assert condition['rule']==lux['condition_rule'] and condition['condition_scope']=='global'
+                assert condition['condition_index']==0 and condition['condition_sensor']==lux['sensor'] and condition['condition_bound']=='below'
+                assert len(condition['config_revision'])==64 and len(condition['binding_revision'])==64
+                topology=await read(prefix+'brain_topology',anchor=lux['anchor'])
+                configured,=[row for row in topology['rules'] if row['entity']==lux['condition_rule']]
+                group,=[row for row in configured['conditions'] if row['scope']=='global']
+                assert group['items'][0]['below']==lux['condition_helper'] and group['items'][0]['entities']==[lux['sensor']]
+                assert not any(row.get('kind')=='lux_condition' for row in helpers['rule_parameters'] if row['entity']==lux['helper'])
+                ungranted=await read(prefix+'inspect',anchor=lux['anchor'],entity=lux['condition_helper'])
+                assert float(ungranted['value'])==25 and not ungranted.get('parameter')
                 scope={'anchor':lux['anchor'],'entity':lux['helper']}
                 before=await read(prefix+'inspect',**scope)
                 assert float(before['value'])==40 and before['unit']=='lx' and not before.get('parameter')
@@ -82,6 +110,14 @@ async def main():
                 scope={'anchor':lux['anchor'],'entity':percent['helper']}
                 before=await read(prefix+'inspect',**scope)
                 assert before['unit']=='%' and not before.get('parameter') and float(before['value'])==40
+                # Actual loaded literal % owner trigger; no new grant or action for this read.
+                workspace_rows=await read(workspace,anchor=lux['anchor'],include_rule_parameters=True)
+                percent_row,=[row for row in workspace_rows['rule_parameters'] if row['entity']==percent['helper']]
+                assert percent_row['kind']=='percent_trigger' and percent_row['percent']==40 and percent_row['unit']=='%'
+                assert percent_row['rule']==percent['rule'] and percent_row['binding_revision']==before['revision'] and len(percent_row['config_revision'])==64
+                topology=await read(prefix+'brain_topology',anchor=lux['anchor'])
+                owner,=[row for row in topology['rules'] if row['entity']==percent['rule']]
+                assert [source for source in owner['sources'] if source.get('entity')==percent['helper']]==[{'kind':'state','entity':percent['helper']}]
                 await read(prefix+'change',operation='grant',user_id=lux['user'],zone_id=lux['anchor'],
                            registry_id=before['registry_id'],binding_revision=before['revision'],
                            member_id=percent['helper'],action='set_percent')
@@ -126,7 +162,10 @@ async def main():
                 assert (await read(prefix+'confirm',proof=proof['proof']))['status']=='submitted'
                 assert (await read(prefix+'confirm',success=False,proof=proof['proof']))['code']=='refused'
                 assert await fixture_command('native_zone_end_audit')=={'end_events':1}
+                pending=await read(prefix+'end_preview',anchor=end['anchor'])
                 await read(prefix+'change',operation='revoke',**decision)
+                assert (await read(prefix+'confirm',success=False,proof=pending['proof']))['code']=='refused'
+                assert await fixture_command('native_zone_end_audit')=={'end_events':1}
                 assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
                 print('ok - native zone-end role, no execution on preview, exact inert script once, and revoke enforced',flush=True)
     finally:

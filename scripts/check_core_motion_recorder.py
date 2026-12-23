@@ -3,6 +3,7 @@
 Only delivery and identity admission are local test seams. No network, external
 HA, manufactured Recorder rows, service commands or supplied credentials.
 """
+import argparse
 import ast
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -25,8 +26,8 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 from custom_components.pilotsuite_single_action import native
 
 
-async def run():
-    assert version("homeassistant") == "2026.12.2"
+async def run(expected_core):
+    assert version("homeassistant") == expected_core
     with tempfile.TemporaryDirectory(prefix="ps-r4-core-recorder-") as directory:
         path=Path(directory)
         path.joinpath(".storage").mkdir()
@@ -110,7 +111,7 @@ async def run():
             scope=dict(vars(native),hass=hass,datetime=frozen,
                 source=SimpleNamespace(_principal=actor,_active=lambda:True))
             exec(compile(ast.Module(body=nodes,type_ignores=[]),native.__file__,"exec"),scope)
-            assignments=await scope["route_assignments"](principal)
+            assignments=await scope["route_assignments"](hass,principal)
             assert set(assignments)=={x,y,c},assignments
             # Verify actual Core API output is full lazy State rows, with
             # start snapshot and explicitly filtered Recorder input absent.
@@ -129,12 +130,42 @@ async def run():
             assert report["sensor_sequences"]==[
                 {"from":x,"to":y,"count":1},{"from":y,"to":x,"count":1},
             ],report
+            assert report["proposal_review"] == {"schema":"pilotsuite-motion-proposals/1",
+                "status":"coverage_unverified","proposals":[]}
+            # Exercise private witness admission and revocation on actual Core.
+            from custom_components.pilotsuite_single_action.native_motion_proposal_source import (
+                MOTION_PROPOSALS_READY,start_motion_proposal_source)
+            assert MOTION_PROPOSALS_READY is False
+            for key in (x,y,c):
+                hass.states.async_set(key,"off",{"device_class":"motion"})
+            await hass.async_block_till_done()
+            await recorder.async_block_till_done()
+            allowed=True
+            pair={key:assignments[key] for key in (x,y)}
+            lease=lambda candidate:allowed and candidate==pair
+            assert start_motion_proposal_source(hass,pair,opted_in=False,still_authorized=lease) is None
+            denied={key:assignments[key] for key in (x,c)}
+            assert start_motion_proposal_source(hass,denied,opted_in=True,
+                still_authorized=lambda candidate:candidate==denied) is None
+            cohort=start_motion_proposal_source(hass,pair,opted_in=True,still_authorized=lease)
+            assert cohort is not None
+            finish,cancel=cohort
+            try:
+                assert await finish() is None
+                allowed=False
+                hass.states.async_set(x,"on",{"device_class":"motion"})
+                await hass.async_block_till_done()
+                assert await finish() is None
+            finally:
+                cancel()
             assert calls==[],calls
         finally:
             remove()
             await hass.async_stop()
-    print("PASS Core 2026.12.2 SQLite Recorder → native Wegkarte: baseline, unavailable, permission denial, excluded input; zero commands")
+    print(f"PASS Core {expected_core} SQLite Recorder → native Wegkarte: baseline, unavailable, permission denial, excluded input; zero commands")
 
 
 if __name__=="__main__":
-    asyncio.run(asyncio.wait_for(run(),60))
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--expected-core", choices=("2026.12.2","2026.12.3"),default="2026.12.2")
+    asyncio.run(asyncio.wait_for(run(parser.parse_args().expected_core),60))

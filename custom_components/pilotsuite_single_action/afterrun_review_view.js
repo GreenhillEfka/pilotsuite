@@ -1,5 +1,5 @@
 /** Review-only presentation. Start/apply remain in the native helper editor. */
-export function drawAfterrunReview(host,{baseline,candidate,replay,trial,nearby}={}){
+export function drawAfterrunReview(host,{baseline,candidate,replay,trial,nearby,quality,observed_return_gaps:observed}={}){
   const doc=host.ownerDocument;
   const section=doc.createElement('section');
   section.dataset.afterrunReview='';
@@ -29,6 +29,9 @@ export function drawAfterrunReview(host,{baseline,candidate,replay,trial,nearby}
   }
   data.append(el('p','Die Simulation verändert nichts und belegt keine Lichtschaltung.'));
   section.append(data);
+  drawQuality(section,quality,baseline,candidate,replay);
+  if(observed)drawObservedGaps(section,observed,baseline,candidate);
+  else if(observed===null)section.append(el('p','Aufgezeichnete Präsenz-Rückkehrabstände derzeit nicht verfügbar.'));
   if(nearby)drawNearbyCaps(section,nearby);
   const observation=doc.createElement('section');
   observation.append(el('h4','Beobachtung nach Übernahme'));
@@ -43,6 +46,80 @@ export function drawAfterrunReview(host,{baseline,candidate,replay,trial,nearby}
   host.replaceChildren(section);
 }
 
+/** Only this exact paired qualified contract may display a 1–10 index. */
+function drawQuality(host,report,baseline,candidate,replay){
+  const doc=host.ownerDocument,section=doc.createElement('section'),create=(tag,text)=>{const node=doc.createElement(tag);node.textContent=text;return node;};
+  section.setAttribute('aria-label','Nachlauf-Qualitätsindex');
+  section.append(create('h4','Nachlauf-Qualitätsindex (1–10)'));
+  const integer=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
+  const valid=report?.schema==='pilotsuite/afterrun-quality/1'&&report.policy==='return_80_empty_hold_20_v1'&&
+    report.execution_available===false&&integer(report.qualified,0,256)&&integer(report.returns,0,report.qualified)&&
+    integer(report.no_action,0,report.qualified)&&integer(report.excluded,0,256)&&
+    report.returns+report.no_action===report.qualified&&report.excluded+report.qualified<=256;
+  function variant(row,minutes){
+    if(row?.minutes!==minutes||!integer(row.score,1,10)||!integer(row.covered_returns,0,report.returns)||
+       row.missed_returns!==report.returns-row.covered_returns||!integer(row.empty_hold_permille,0,1000))return false;
+    const denominator=100000*report.returns;
+    const numerator=denominator+9*(80000*row.covered_returns+20*(1000-row.empty_hold_permille)*report.returns);
+    return row.score===Math.floor((2*numerator+denominator)/(2*denominator));
+  }
+  const consistent=valid&&report.baseline&&report.candidate&&
+    (candidate>baseline?report.candidate.covered_returns>=report.baseline.covered_returns&&report.candidate.empty_hold_permille>=report.baseline.empty_hold_permille:
+      candidate<baseline?report.candidate.covered_returns<=report.baseline.covered_returns&&report.candidate.empty_hold_permille<=report.baseline.empty_hold_permille:
+      report.candidate.covered_returns===report.baseline.covered_returns&&report.candidate.empty_hold_permille===report.baseline.empty_hold_permille);
+  if(valid&&consistent&&replay?.sufficient_coverage===true&&integer(replay.eligible,report.qualified,256)&&
+     report.status==='qualified_preview'&&report.qualified>=8&&report.returns>=3&&report.no_action>=3&&
+     variant(report.baseline,baseline)&&variant(report.candidate,candidate)){
+    section.append(create('p',report.qualified+' qualifizierte Fälle · '+report.returns+' Rückkehr · '+report.no_action+' ohne Rückkehr/externen Eingriff · '+report.excluded+' ausgeschlossen.'));
+    for(const [name,row] of [['Original',report.baseline],['Variante',report.candidate]]){
+      section.append(create('p',name+' · '+row.minutes+' Min.: '+row.score+'/10 · '+row.covered_returns+' von '+report.returns+' Rückkehrfällen abgedeckt · '+(row.empty_hold_permille/10).toLocaleString('de-DE',{maximumFractionDigits:1})+' % Leerzeitanteil.'));
+    }
+    section.append(create('p','Bewertung: 80 % Rückkehrabdeckung und 20 % geringer Leerzeitanteil auf denselben vollständigen Fällen. Kein Nachweis einer Lichtwirkung oder Energieersparnis. Kein automatischer Eingriff.'));
+  }else{
+    section.append(create('p','Kein Qualitätsindex: unabhängige vollständige Timer-, Helfer-, Laufspur- und Rückkehr-/No-Action-Belege fehlen oder reichen nicht aus.'));
+    if(valid&&report.status==='insufficient_evidence'&&report.baseline===null&&report.candidate===null){
+      section.append(create('p',report.qualified+' qualifizierte Fälle · '+report.returns+' Rückkehr · '+report.no_action+' ohne Rückkehr/externen Eingriff · '+report.excluded+' ausgeschlossen.'));
+    }
+  }
+  host.append(section);
+}
+
+/** Observed closed presence-signal gaps, never completed timers or score. */
+function observedGaps(report,baseline,candidate){
+  const validNumber=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+  if(report?.schema!=='pilotsuite/afterrun-observed-gaps/1'||report.source!=='ha_recorder'||report.baseline!==baseline||
+     !Array.isArray(report.grid)||report.grid.length!==3||!report.grid.every(Number.isSafeInteger)||
+     !validNumber(report.observed,0,1500)||!validNumber(report.gaps,0,1500)||typeof report.initial_sample!=='boolean'||
+     typeof report.start!=='string'||typeof report.end!=='string'||Date.parse(report.end)-Date.parse(report.start)!==7200000||
+     !Array.isArray(report.variants)||report.variants.length!==5)return null;
+  const [min,max,step]=report.grid;
+  const eligible=n=>step>0&&n>=Math.max(5,min)&&n<=Math.min(30,max)&&(n-min)%step===0;
+  const valid=(row,n)=>row?.minutes===n&&row.eligible===eligible(n)&&
+    (row.eligible&&report.observed>0?validNumber(row.covered,0,report.observed):row.covered===null);
+  if(!eligible(baseline)||!eligible(candidate)||!report.variants.every((row,i)=>row?.offset===i-2&&valid(row,baseline+i-2))||
+     !valid(report.selected,candidate))return null;
+  const rows=[...report.variants,report.selected].filter(row=>row.covered!==null).sort((a,b)=>a.minutes-b.minutes);
+  if(rows.some((row,i)=>i>0&&(row.covered<rows[i-1].covered||row.minutes===rows[i-1].minutes&&row.covered!==rows[i-1].covered)))return null;
+  return report;
+}
+function drawObservedGaps(host,report,baseline,candidate){
+  const data=observedGaps(report,baseline,candidate);if(!data)return;
+  const doc=host.ownerDocument,section=doc.createElement('section'),create=(tag,text)=>{const node=doc.createElement(tag);node.textContent=text;return node;};
+  section.setAttribute('aria-label','Aufgezeichnete Präsenz-Rückkehrabstände');
+  section.append(create('h4','Aufgezeichnete Präsenz-Rückkehrabstände · 2 Stunden'),
+    create('p',data.observed?`Geschlossene aufgezeichnete Intervalle: ${data.observed}.`:'Keine auswertbaren aufgezeichneten Intervalle.'),
+    create('p','Nur zeitliche Aus→Ein-Abstände am heutigen Originalregler. Kein Nachweis der damaligen Einstellung, eines Timerendes, von Lichtwirkung oder Energieersparnis. Keine Qualitätsbewertung.'));
+  if(data.gaps||!data.initial_sample)section.append(create('p','Erkannte Lücken oder fehlende Startprobe; keine Aussage über vollständige Erfassung.'));
+  const list=doc.createElement('ul'),base=data.variants[2];
+  for(const row of [...data.variants,...(Math.abs(candidate-baseline)>2?[data.selected]:[])]){
+    const label=row.minutes===baseline?'Aktueller Basiswert':row.offset===undefined?'Gewählter Vergleichswert':(row.offset>0?'+':'−')+Math.abs(row.offset)+' Min.';
+    const count=!row.eligible?'Nicht im gültigen Helferraster':row.covered===null?'Keine auswertbaren Beispiele':`${row.covered} von ${data.observed} innerhalb der Schwelle`;
+    let delta='';if(row.minutes!==baseline&&row.covered!==null&&base.covered!==null){const d=row.covered-base.covered;delta=d===0?' · Gleich viele wie beim Basiswert':` · ${Math.abs(d)} ${d>0?'mehr':'weniger'} als beim Basiswert`;}
+    list.append(create('li',`${label} · ${row.minutes} Min. · ${count}${delta}`));
+  }
+  section.append(list);host.append(section);
+}
+function basisKey(basis){return basis?JSON.stringify(basis):null;}
 /** Bind a read-only review to one exact native helper association. */
 function exactAfterrun(rows, rule, helper, path){
   if(!/^automation\.[a-z0-9_]{1,128}$/.test(rule??'')||
@@ -54,7 +131,7 @@ function exactAfterrun(rows, rule, helper, path){
   return found.length===1&&found[0].entity===helper&&Number.isSafeInteger(found[0].minutes)&&
     found[0].minutes>=5&&found[0].minutes<=30?found[0]:null;
 }
-export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,readReview,isCurrent}){
+export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,readReview,isCurrent,readBasis}){
   let generation=0;
   const invalidate=()=>{generation++;host.replaceChildren();};
   const request=async candidate=>{
@@ -64,7 +141,7 @@ export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,rea
        !Number.isSafeInteger(candidate)||candidate<5||candidate>30)return false;
     const before=exactAfterrun(scope(),rule,helper,path);
     if(!before)return false;
-    const baseline=before.minutes;
+    const baseline=before.minutes,basis=readBasis?.()??null;
     let payload;
     try{payload=await readReview({anchor,rule,helper,path,candidate});}catch{return false;}
     if(seq!==generation||!isCurrent()||!host.isConnected)return false;
@@ -72,6 +149,9 @@ export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,rea
     if(!after||after.minutes!==baseline||
        payload?.anchor!==anchor||payload.rule!==rule||payload.helper!==helper||payload.path!==path||
        payload.baseline!==baseline||payload.candidate!==candidate)return false;
+    if(readBasis&&basisKey(readBasis())!==basisKey(basis))return false;
+    if(payload.observed_return_gaps&&(!basis||!observedGaps(payload.observed_return_gaps,baseline,candidate)||
+      basis.grid.some((n,i)=>n!==payload.observed_return_gaps.grid[i])))return false;
     drawAfterrunReview(host,payload);
     return true;
   };
@@ -89,24 +169,28 @@ export function mountAfterrunEditorComparison(host, options){
   compare.type='button';compare.textContent='Nachlauf simulieren';
   status.setAttribute('role','status');
   root.append(label,compare,status,out);host.append(root);
-  let generation=0,disposed=false;
-  const live=()=>!disposed&&options.isCurrent()&&root.isConnected;
+  let generation=0,disposed=false,displayBasis=null;
+  root.dataset.psAfterrunComparison='';
+  const live=()=>!disposed&&options.isCurrent()&&root.isConnected&&!doc.hidden;
   const review=mountExactAfterrunReview(out,{...options,isCurrent:live});
-  input.addEventListener('input',()=>{
-    generation++;review.invalidate();status.textContent='';compare.disabled=false;
-  });
+  const clear=()=>{generation++;displayBasis=null;review.invalidate();status.textContent='';compare.disabled=false;};
+  input.addEventListener('input',clear);
+  root.syncAfterrun=()=>{if(displayBasis!==null&&(!live()||basisKey(options.readBasis?.())!==displayBasis))clear();};
+  const hidden=()=>{if(doc.hidden)clear();};doc.addEventListener('visibilitychange',hidden);
+  const observer=new MutationObserver(()=>{if(!root.isConnected)dispose();});observer.observe(host.getRootNode(),{childList:true,subtree:true});
+  function dispose(){if(disposed)return;disposed=true;clear();observer.disconnect();doc.removeEventListener('visibilitychange',hidden);root.remove();}
   compare.onclick=async()=>{
     if(!live()||compare.disabled)return;
     const candidate=input.valueAsNumber,request=++generation;
     if(!Number.isInteger(candidate)||candidate<5||candidate>30){
       review.invalidate();status.textContent='Wähle einen ganzen Wert zwischen 5 und 30 Minuten.';return;
     }
-    compare.disabled=true;status.textContent='Nachlaufvergleich wird gelesen …';
+    displayBasis=basisKey(options.readBasis?.());compare.disabled=true;status.textContent='Nachlaufvergleich wird gelesen …';
     const ok=await review.request(candidate);
     if(request!==generation||!live())return;
     compare.disabled=false;status.textContent=ok?'':'Für diesen Nachlauf ist kein geprüfter Vergleich verfügbar.';
   };
-  return {dispose(){disposed=true;generation++;review.invalidate();root.remove();}};
+  return {dispose};
 }
 
 /** Explicit local trial metadata form; never changes the native helper. */

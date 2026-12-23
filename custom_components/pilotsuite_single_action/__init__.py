@@ -92,6 +92,7 @@ class Decisions:
         self._reset_allowed = False
         self.workspace_entry_id = None
         self.workspace_revoked = False
+        self.native_workspace_active = False
         self.peer: BindingPeer | None = None
 
     @classmethod
@@ -351,6 +352,7 @@ async def async_setup(hass, config):
         await register_native(hass, source, sidebar=sidebar, http_origin=http_origin,
                               manual_light_evidence=manual_light_evidence,undo_range_preview=undo_range_preview,
                               undo_range_execute=undo_range_execute,afterrun_cap_source=cap_source)
+        source.native_workspace_active = True
     if host is not None:
         try:
             peer = await BindingPeer.open(hass, host)
@@ -362,10 +364,17 @@ async def async_setup(hass, config):
             source.peer = peer
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, peer.close)
             register(hass, source, peer)
+    from .services import async_setup_services
+    async_setup_services(hass)
     return True
 
 
 async def async_setup_entry(hass, entry):
+    from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
+    if entry.unique_id == ai_entry.UNIQUE_ID:
+        return await ai_entry.setup_entry(hass,entry)
+    if entry.unique_id == decision_entry.UNIQUE_ID:
+        return await decision_entry.setup_entry(hass,entry)
     if entry.unique_id == workspace_entry.UNIQUE_ID:
         if not workspace_entry.is_workspace_entry(entry) or hass.data.get(workspace_entry.YAML_OWNER) is not False:
             return False
@@ -389,6 +398,11 @@ async def async_setup_entry(hass, entry):
 
 
 async def async_unload_entry(hass, entry):
+    from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
+    if entry.unique_id == ai_entry.UNIQUE_ID:
+        return await ai_entry.unload_entry(hass,entry)
+    if entry.unique_id == decision_entry.UNIQUE_ID:
+        return await decision_entry.unload_entry(hass,entry)
     if entry.unique_id == workspace_entry.UNIQUE_ID:
         from homeassistant.helpers import issue_registry as ir
 

@@ -41,6 +41,18 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("no-cache",response.headers["Cache-Control"])
             module=await response.text()
             self.assertNotIn("import('/pilotsuite-single-action/",module)
+        from hashlib import sha256
+        from pilotsuite.panel_assets import PANEL_DATA_ASSETS, PANEL_DATA_SHA256
+        for name in PANEL_DATA_ASSETS:
+            response=await self.client.get(ingress+name)
+            self.assertEqual(200,response.status,name)
+            self.assertEqual("no-cache",response.headers["Cache-Control"])
+            expected_type={".bin":"application/octet-stream",".json":"application/json",".txt":"text/plain"}[Path(name).suffix]
+            self.assertEqual(expected_type,response.content_type)
+            self.assertEqual(PANEL_DATA_SHA256[name],sha256(await response.read()).hexdigest())
+            self.assertEqual(405,(await self.client.post(ingress+name)).status)
+        for name in ('not-listed.bin','brain-anatomy-vertices-v2.bin','not-listed.json','not-listed.txt'):
+            self.assertEqual(404,(await self.client.get(ingress+name)).status)
         self.assertEqual(404,(await self.client.get(ingress+'not-listed.js')).status)
         self.assertEqual(405,(await self.client.post(ingress+'zone-v27.js')).status)
         js=await (await self.client.get('/assets/workspace.js')).text()

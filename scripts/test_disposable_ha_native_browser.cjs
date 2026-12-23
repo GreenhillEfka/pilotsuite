@@ -192,9 +192,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
     const level=page.locator('.brain-panel');
     assert.equal(await level.getAttribute('data-brain-level'),'overview');
-    const marker=page.locator('.native-brain-markers button').filter({hasText:/^native presence 0$/i});
+    const marker=page.locator('.native-brain-markers button[data-brain-key="'+data.native[0].anchor+'"]');
+    // The preceding directed-edge rotation deliberately changes the camera.
+    // A semantic key on an occluded marker is not a valid user interaction:
+    // Playwright.press may silently address the stage instead. Find the
+    // exact zone's visible spatial point through ordinary camera controls,
+    // never expose a hidden marker or bypass the semantic zoom handler.
+    assert.equal(await marker.count(),1);
+    for(let i=0;i<24&&!await marker.isVisible();i++)
+      await page.getByRole('button',{name:'Rechts drehen',exact:true}).tap();
+    assert.ok(await marker.isVisible(),'exact native zone marker is visible after camera rotation');
+    await marker.focus();
+    assert.equal(await marker.evaluate(el=>el.getRootNode().activeElement===el),true,'semantic zoom targets the exact visible point');
     await marker.press('+');
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByText('Zonenkarte: native presence 0',{exact:true}).waitFor();
+    console.log('PASS native spatial keyboard zoom into exact visible zone after camera rotation');
     await page.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
     const brainIndex = page.locator('details.brain-index');
     assert.equal(await brainIndex.evaluate(el=>el.open),false,'the optional index is collapsed by default');
@@ -252,8 +265,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await pairs.count(),2,'navigation restores the exact run branch');
 
 
+    // A selected automation is a semantic leaf: camera zoom never
+    // discards the original rule/step evidence or its editor selection.
+    // Use the explicit zone breadcrumb for the separate navigation action.
+    await page.getByRole('button',{name:'Heranzoomen',exact:true}).tap();
+    const closeGraph=await pairs.first().getAttribute('d');
     await page.getByRole('button',{name:'Herauszoomen',exact:true}).tap();
+    assert.equal(await level.getAttribute('data-brain-level'),'rule');
+    await page.getByText('Regelkarte: Pilot Native Brain Fixture',{exact:true}).waitFor();
+    await actualStep.waitFor();
+    assert.equal(await pairs.count(),2,'zoom does not discard the confirmed rule step');
+    assert.notEqual(await pairs.first().getAttribute('d'),closeGraph,'zoom changes only the graph projection');
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:/^native presence 0$/i}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByText('Zonenkarte: native presence 0',{exact:true}).waitFor();
+    assert.equal(await chooseBrain.evaluate(el=>el.getRootNode().activeElement===el),true,'explicit zone return restores the selected rule entry');
+    console.log('PASS native rule camera zoom preserves exact receipt; zone breadcrumb restores exact rule-entry focus');
     const findTime=page.getByRole('button',{name:'Weitere Automationen',exact:true});
     const chooseTime=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Topology Fixture/});
     for(let i=0;i<16&&!await chooseTime.count();i++){
@@ -507,7 +534,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await settingsScope.locator('ps-zone-action,[data-ps-light-preference]').count(),0);
     await fixturePresence('on');
     assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
-    await workspace.getByRole('button',{name:'Zonen',exact:true}).tap();
+    await workspace.getByRole('button',{name:'Habitus-Zonen',exact:true}).tap();
     await page.getByRole('heading',{name:/native light 0/i}).waitFor();
     await page.getByRole('button',{name:'Einschalten',exact:true}).tap();
     await page.getByRole('button',{name:'Ausschalten',exact:true}).waitFor();
@@ -599,4 +626,4 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       if(child.exitCode===null)child.kill();
     }
   }
-})().catch(err=>{console.error(err.message);process.exitCode=1;});
+})().catch(err=>{console.error(err.stack||err.message);process.exitCode=1;});

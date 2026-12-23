@@ -46,3 +46,20 @@ class PercentProofTests(unittest.TestCase):
         self.assertIsNone(proof.grid(native,'unavailable'))
         self.assertIsNone(proof.grid({**native,'unit_of_measurement':'lx'},75))
         self.assertIsNone(proof.grid({**native,'editable':False},75))
+
+    def test_exact_owner_trigger_projection_not_downstream_target(self):
+        evidence=proof.consumer_proof(self.helper,self.sources())
+        evidence['scope']=['zone','parent_area','helper_registry','subroom',['zone-tag'],['zone-tag','pilotsuite_control']]
+        native={'unit_of_measurement':'%','editable':True,'min':0,'max':100,'step':5}
+        rev='a'*64
+        def project(result,attrs=native,observed='40',binding_revision=rev):
+            return proof.trigger_projection(result,helper=self.helper,attrs=attrs,observed=observed,binding_revision=binding_revision)
+        self.assertEqual(project(evidence),{'kind':'percent_trigger','percent':40,'unit':'%',
+            'config_revision':evidence['revisions'][0][3],'binding_revision':rev})
+        self.assertIsNone(project({**evidence,'scope':None}))
+        self.assertIsNone(project({**evidence,'owner':'automation.foreign'}))
+        self.assertIsNone(project({**evidence,'revisions':[]}))
+        self.assertIsNone(project({**evidence,'consumers':['automation.fixture_owner']}))
+        self.assertIsNone(project(evidence,observed='41'))
+        self.assertIsNone(project(evidence,attrs={**native,'editable':False}))
+        self.assertIsNone(project(evidence,binding_revision='unknown'))

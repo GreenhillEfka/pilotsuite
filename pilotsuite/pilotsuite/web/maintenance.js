@@ -26,9 +26,9 @@
     }
     const globalHelpers=document.querySelector('#maintenance-helpers a[href="./#ps-config"]');
     if(globalHelpers){
-      globalHelpers.textContent='Globale Funktionsauswahl (neuer Tab)';
-      globalHelpers.target='_blank';
-      globalHelpers.rel='noopener noreferrer';
+      globalHelpers.textContent='Globale Funktionsauswahl in PilotSuite';
+      globalHelpers.dataset.psMaintenanceConfig='true';
+      globalHelpers.removeAttribute('target');
     }
   }
 
@@ -147,23 +147,46 @@
       (setup.assist_bridge_key_present ? 'Assist-Brücke: Schlüssel hinterlegt. ' : 'Assist-Brücke: Schlüssel fehlt. ') +
       'Erreichbarkeit nicht geprüft.';
   }
+  const versionString=value=>typeof value==='string'&&/^[0-9A-Za-z.+_-]{1,80}$/.test(value)?value:null;
+  function renderNativeAttestation(){
+    const frame=window.frameElement;
+    const state=frame?.dataset.psMaintenancePanel==='true'?frame.dataset.psNativeState:null;
+    const version=versionString(frame?.dataset.psNativeVersion),protocol=frame?.dataset.psNativeProtocol;
+    const confirmed=state==='confirmed'&&version&&/^[1-9][0-9]{0,2}$/.test(protocol??'');
+    byId('maintenance-native-version').textContent=confirmed?version+' · native Laufzeit bestätigt':
+      state==='legacy'?'Native Anbindung erkannt · Laufzeitversion nicht bestätigt':'Native Anbindung nicht bestätigt';
+    byId('maintenance-native-protocol').textContent=confirmed?protocol:'Nicht bestätigt';
+    byId('maintenance-native-action').hidden=!!confirmed;
+  }
+  document.addEventListener('ps-native-attestation',renderNativeAttestation);
+  renderNativeAttestation();
+  function renderStoreObservation(update){
+    const row=update?.store_entry;
+    const known=row?.source==='ha_update_entity'&&versionString(row.installed_version)&&versionString(row.latest_version);
+    byId('maintenance-store-installed').textContent=known?row.installed_version:'Nicht bestätigt';
+    byId('maintenance-store-latest').textContent=known?row.latest_version:'Nicht bestätigt';
+    return known?row:null;
+  }
   function render(value) {
     renderOperatingOptions(value.operating_options);
     renderAssistSetup(value.assist_setup);
     byId('maintenance-version').textContent = value.version;
     if(byId('maintenance-version-card'))byId('maintenance-version-card').textContent=value.version || '—';
     const shortLabels={current:'Aktuell',available:'Update verfügbar',installing:'Installation läuft',skipped:'Übersprungen',version_mismatch:'Stand prüfen'};
-    if(byId('maintenance-update-card'))byId('maintenance-update-card').textContent=shortLabels[value.update?.state]||'Ungeprüft';
+    const store=renderStoreObservation(value.update);
+    if(byId('maintenance-update-card'))byId('maintenance-update-card').textContent=store?shortLabels[store.state]||'Stand prüfen':shortLabels[value.update?.state]||'Ungeprüft';
     if(byId('maintenance-point-count'))byId('maintenance-point-count').textContent=value.savepoint_error?'Nicht lesbar':String((value.savepoints||[]).filter(point=>point.valid===true).length);
     if(byId('maintenance-read-at'))byId('maintenance-read-at').textContent='Abruf: '+new Date().toLocaleString('de-DE');
     byId('rescue-warning').hidden = !value.rescue_mode;
-    byId('update-message').textContent = (updateLabels[value.update.state] || updateLabels.unknown)
-      + (value.update.latest_version ? ' Angebot: ' + value.update.latest_version : '');
-    byId('native-install').textContent = value.update.install_available ? 'Neue Version in Home Assistant installieren' : 'PilotSuite in Home Assistant öffnen';
+    byId('update-message').textContent = store?'Store-Eintrag: '+(updateLabels[store.state]||updateLabels.unknown)+
+      (store.installed_version!==value.version?' Laufzeit und Store-Meldung weichen voneinander ab.':''):
+      (updateLabels[value.update.state] || updateLabels.unknown)+(value.update.latest_version?' Angebot: '+value.update.latest_version:'');
+    byId('native-install').textContent = value.update.source==='home_assistant_apps'?'Installierte Apps in Home Assistant öffnen':
+      value.update.install_available ? 'Neue Version in Home Assistant installieren' : 'PilotSuite in Home Assistant öffnen';
     const history = byId('release-history'); history.replaceChildren();
     for (const row of value.release_history || []) {
       const details = document.createElement('details');
-      details.append(text('summary', row.version + (row.running ? ' · installiert' : '')), text('pre', row.notes));
+      details.append(text('summary', row.version + (row.running ? ' · laufendes Paket' : '')), text('pre', row.notes));
       history.append(details);
     }
     const points = byId('savepoints'); points.replaceChildren();
@@ -184,6 +207,7 @@
     renderOperatingOptions();
     renderAssistSetup();
     byId('helper-results').replaceChildren(); byId('helper-message').textContent='';
+    renderStoreObservation(null);
     byId('update-message').textContent=updateLabels.unknown;
     for(const id of ['maintenance-version','maintenance-version-card','maintenance-point-count'])if(byId(id))byId(id).textContent='—';
     if(byId('maintenance-update-card'))byId('maintenance-update-card').textContent='Nicht bestätigt';
@@ -214,7 +238,9 @@
         : 'Wartungsdaten geladen. HA-Konfiguration bleibt unangetastet.');
     } catch (error) {
       invalidateReadback(); byId('savepoints').replaceChildren(); byId('release-history').replaceChildren();
-      byId('helper-zone').replaceChildren(); byId('rescue-warning').hidden=true; byId('native-install').textContent='PilotSuite in Home Assistant öffnen'; show(error.name==='TimeoutError'?error.message:`Aktueller Status nicht bestätigt. ${error.message}`);
+      byId('helper-zone').replaceChildren(); byId('rescue-warning').hidden=true;
+      const install=byId('native-install');install.textContent=install.getAttribute('href')==='/config/apps/installed'?'Installierte Apps in Home Assistant öffnen':'PilotSuite in Home Assistant öffnen';
+      show(error.name==='TimeoutError'?error.message:`Aktueller Status nicht bestätigt. ${error.message}`);
     }
   }
   async function refresh(event) {

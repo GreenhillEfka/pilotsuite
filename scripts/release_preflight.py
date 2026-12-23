@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -80,6 +81,54 @@ def check_source(root: Path, candidate: str, published: str) -> dict:
             "deployment_authorized": False}
 
 
+def resolve_control_protocol(source: str) -> int:
+    """Resolve one explicit literal advertisement, without importing native code."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError("companion panel protocol mismatch") from exc
+    nodes = list(ast.walk(tree))
+    key = "pilotsuite_control_protocol"
+    references = [node for node in nodes
+                  if isinstance(node, ast.Constant) and node.value == key]
+    advertised = [value for node in nodes if isinstance(node, ast.Dict)
+                  for field, value in zip(node.keys, node.values)
+                  if len(references) == 1 and field is references[0]]
+    if len(advertised) != 1:
+        raise ValueError("companion panel protocol mismatch")
+    value = advertised[0]
+    if isinstance(value, ast.Name) and value.id == "NATIVE_CONTROL_PROTOCOL":
+        name = value.id
+        # The only supported indirection is one unconditional, simple
+        # module-level literal assignment. Multiple or nested writes, deletes,
+        # import aliases and lexical shadowing are not an attested constant.
+        definitions = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and len(node.targets) == 1
+                       and isinstance(node.targets[0], ast.Name)
+                       and node.targets[0].id == name]
+        bindings = [node for node in nodes if (
+            isinstance(node, ast.Name) and node.id == name
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+        ) or (
+            isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) == name
+        ) or (
+            isinstance(node, ast.arg) and node.arg == name
+        ) or (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler,
+                              ast.MatchAs, ast.MatchStar)) and node.name == name
+        ) or (
+            isinstance(node, ast.MatchMapping) and node.rest == name
+        )]
+        if len(definitions) != 1 or bindings != definitions[0].targets:
+            raise ValueError("companion panel protocol mismatch")
+        if definitions[0].lineno >= value.lineno:
+            raise ValueError("companion panel protocol mismatch")
+        value = definitions[0].value
+    if not isinstance(value, ast.Constant) or type(value.value) is not int or value.value < 1:
+        raise ValueError("companion panel protocol mismatch")
+    return value.value
+
+
 def inspect_companion(root: Path, candidate: dict, expected_version: str, expected_protocol: int) -> dict:
     """Bind the companion shipped with the add-on to the exact candidate commit."""
     ref = candidate["commit"]
@@ -90,8 +139,7 @@ def inspect_companion(root: Path, candidate: dict, expected_version: str, expect
             or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", expected_version)):
         raise ValueError("companion manifest/version mismatch")
     native = git(root, "show", f"{ref}:{path}/native.py")
-    advertised = re.findall(r"['\"]pilotsuite_control_protocol['\"]\s*:\s*([0-9]+)", native)
-    if expected_protocol < 1 or advertised != [str(expected_protocol)]:
+    if expected_protocol < 1 or resolve_control_protocol(native) != expected_protocol:
         raise ValueError("companion panel protocol mismatch")
     return {"version": expected_version, "control_protocol": expected_protocol,
             "tree": git(root, "rev-parse", f"{ref}:{path}")}

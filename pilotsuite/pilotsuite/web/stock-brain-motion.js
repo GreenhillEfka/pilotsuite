@@ -1,5 +1,5 @@
 /* Reconstructed, read-only temporal comparison. No learned/topological edges. */
-import {readStockHabitusInventory} from './stock-habitus-inventory.js';
+import {zoneNavigationName,readStockHabitusInventory} from './stock-habitus-inventory.js';
 
 const WINDOW=7200000, GAP=45000, LIMIT=1500;
 export function motionPair(zones,a,b){
@@ -123,7 +123,7 @@ export function mountStockMotionComparison(host,{zones,facade,active,read=(a,b,c
   const chooser=name=>{
     const label=el('label',name+' '), select=el('select');label.append(select);box.append(label);
     const blank=el('option','Zone wählen');blank.value='';select.append(blank);
-    for(const zone of zones){const option=el('option',zone.name);option.value=zone.id;select.append(option);}
+    for(const zone of zones){const option=el('option',zoneNavigationName(zone.name));option.value=zone.id;select.append(option);}
     return select;
   };
   box.append(note);const a=chooser('Erste Zone'),b=chooser('Zweite Zone');

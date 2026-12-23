@@ -17,6 +17,8 @@ class Scope:
     revision: str
     anchor: str
     lights: tuple[str, ...]
+    # None means configured direct rule coverage was not independently resolved.
+    review_lights: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

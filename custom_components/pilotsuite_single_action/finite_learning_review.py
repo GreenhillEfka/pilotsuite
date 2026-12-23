@@ -1,0 +1,85 @@
+"""Sufficient statistics for the canonical review threshold; no raw events."""
+from datetime import date, timezone
+
+from .habitus_light_decision import recommend_added_light
+
+
+def review_stats():
+    return {"days":{},"latest_day":None,"latest_manual":None,"blocked":True}
+
+
+def day_key(value):
+    try:return isinstance(value,str) and date.fromisoformat(value).isoformat()==value
+    except ValueError:return False
+
+
+def valid_stats(profile):
+    stats=profile.get("review")
+    if not isinstance(stats,dict) or set(stats)!={"days","latest_day","latest_manual","blocked"} or type(stats["blocked"]) is not bool:return False
+    days=stats["days"];latest=stats["latest_day"];manual=stats["latest_manual"]
+    lights=profile["lights"]
+    if not isinstance(days,dict) or len(days)>64:return False
+    if not all(day_key(key) for key in days):return False
+    if latest is not None and (not day_key(latest) or latest not in days or latest!=max(days)):return False
+    if manual is not None and (not isinstance(manual,list) or len(manual)!=len(set(manual))
+            or any(key not in lights for key in manual)):return False
+    if latest is not None and manual is None:return False
+    if manual is not None and (not profile["episodes"] or any(lights[key]<1 for key in manual)):return False
+    observed=0;counts=dict.fromkeys(lights,0)
+    for row in days.values():
+        if (not isinstance(row,dict) or set(row)!={"episodes","manual"}
+                or type(row["episodes"]) is not int or row["episodes"]<=0
+                or not isinstance(row["manual"],dict) or set(row["manual"])!=set(lights)
+                or any(type(n) is not int or not 0<=n<=row["episodes"] for n in row["manual"].values())):return False
+        observed+=row["episodes"]
+        for key,n in row["manual"].items():counts[key]+=n
+    if observed>profile["episodes"] or any(n>lights[key] for key,n in counts.items()):return False
+    # Unallocated legacy/cross-day cases remain in total and manual totals,
+    # never silently become training days or inflate eligible hit counts.
+    if any(lights[key]-n>profile["episodes"]-observed for key,n in counts.items()):return False
+    if latest is not None and any(days[latest]["manual"][key]<1 for key in manual):return False
+    return True
+
+
+def extend_stats(profile,episodes,started,ended):
+    """Count only independently complete finite cohorts, with UTC-day precision."""
+    old=profile["review"]
+    days={key:{"episodes":row["episodes"],"manual":dict(row["manual"])} for key,row in old["days"].items()}
+    if not episodes:return old
+    # No per-arrival timestamp is kept. A cross-midnight window can
+    # contribute to the denominator but cannot fabricate a day or holdout date.
+    first=started.astimezone(timezone.utc).date().isoformat()
+    last=ended.astimezone(timezone.utc).date().isoformat()
+    latest=first if first==last else None
+    if latest is not None:
+        row=days.setdefault(latest,{"episodes":0,"manual":dict.fromkeys(profile["lights"],0)})
+        row["episodes"]+=len(episodes)
+        for episode in episodes:
+            for light in episode.manual_targets:row["manual"][light]+=1
+    return {"days":days,"latest_day":latest,"latest_manual":list(episodes[-1].manual_targets),"blocked":False}
+
+
+def qualified_review(profile,scope):
+    """Use exactly the canonical threshold; do not score unresolved rule coverage."""
+    stats=profile["review"];latest=stats["latest_day"];last=stats["latest_manual"]
+    evaluated=[]
+    candidates=scope.review_lights
+    available=(profile["enrolled"] is True and isinstance(candidates,tuple)
+               and set(candidates)<=set(scope.lights))
+    for entity in scope.lights:
+        counts=profile["lights"][entity]
+        dates={day for day,row in stats["days"].items() if row["manual"][entity]-
+               int(day==latest and last is not None and entity in last)>0}
+        eligible=available and entity in candidates
+        positive=latest is not None and last is not None and entity in last
+        evaluated.append({"entity":entity,"eligible_for_review":bool(eligible),
+                          "qualified_observations":profile["episodes"],
+                          "manual":counts,"no_action":profile["episodes"]-counts,
+                          "training_hit_days":len(dates),
+                          "positive_holdout":bool(positive),
+                          "recommend":bool(eligible and not stats["blocked"] and recommend_added_light(training_hit_days=dates,
+                              holdout_manual=positive,qualified_manual=counts,
+                              total=profile["episodes"],holdout_is_latest=latest is not None))})
+    status=("unresolved_rule_scope" if not available else
+            "awaiting_complete_holdout" if stats["blocked"] or latest is None else "evaluated")
+    return {"status":status,"day_basis":"UTC","lights":evaluated}

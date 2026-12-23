@@ -7,8 +7,8 @@ const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/native_brain.js'),'utf8');
 const sandbox={module:{exports:{}}};
 vm.runInNewContext(source.replace(/^import .*\n/,'').replaceAll('export function','function')+
- '\nmodule.exports={summarizeNativeHistory,drawNativeSensorHistory};',sandbox);
-const {summarizeNativeHistory,drawNativeSensorHistory}=sandbox.module.exports;
+ '\nmodule.exports={summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory};',sandbox);
+const {summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory}=sandbox.module.exports;
 const reading=(lu,s,unit='°C',attrs={})=>({lu,s:String(s),a:{unit_of_measurement:unit,...attrs}});
 
 test('dense Recorder history preserves real extrema and run boundaries within a display budget',()=>{
@@ -68,4 +68,48 @@ test('readable summary uses the last recorded measurement, not a trailing unavai
  assert.match(caption.textContent,/10,25 °C bis 10,75 °C/);
  const dots=svg.children.filter(item=>item.tag==='circle');
  assert.match(dots.at(-1).children[0].textContent,/10,75 °C$/);
+});
+
+test('generic history descriptor accepts exact measurement units but no binary or malformed source',()=>{
+ let Panel;
+ const panelSource=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8');
+ vm.runInNewContext(panelSource,{HTMLElement:class{},customElements:{get(){},define(_,value){Panel=value;}}});
+ const p=Object.create(Panel.prototype);
+ for(const unit of ['W','kWh','ppm','µg/m³','m/s','€/kWh','%','°C']){
+  const row={entity:'sensor.valid',name:'Fixture',unit};
+  assert.equal(p.historySource(row),true);
+  assert.equal(p.nativeHistorySensor({...row,room:null}).unit,unit);
+  assert.equal(p.historyInScope({history_sources:[row]},row),true);
+  assert.equal(p.historyInScope({history_sources:[row,{...row,unit:'other'}]},row),false);
+  const series=summarizeNativeHistory([reading(1,0,unit),reading(2,'unknown',unit),reading(3,14,'other'),reading(4,1.5,unit)],unit,0,10);
+  assert.deepEqual(Array.from(series.samples,row=>[row.value,row.run]),[[0,0],[1.5,1]]);
+ }
+ for(const unit of [null,'',' W','W ','<script>','bad\nunit','x'.repeat(17)])assert.equal(p.historySource({entity:'sensor.valid',unit}),false);
+ assert.equal(p.historySource({entity:'binary_sensor.valid',unit:'W'}),false);
+ assert.equal(p.nativeHistorySensor({entity:'binary_sensor.valid',unit:null}).unit,null);
+});
+
+test('binary timeline keeps exact categorical reports, invalid classes and conflicts unknown without inferred intervals',()=>{
+ const row=(lu,s,device_class='motion',extra={})=>({lu,s,a:{device_class,...extra}});
+ const result=summarizeNativeBinaryHistory([row(10,'on'),row(20,'off'),row(30,'unknown'),row(40,'on','presence'),
+  row(50,'on'),row(50,'off'),row(60,'off','motion',{restored:true}),row(70,'on'),
+  row(-1,'off'),row(1000,'off')],'motion',0,100);
+ assert.deepEqual(Array.from(result,x=>[x.t,x.state]),[[10,'on'],[20,'off'],[30,'unknown'],[40,'unknown'],[50,'unknown'],[60,'unknown'],[70,'on']]);
+ assert.equal(summarizeNativeBinaryHistory(Array.from({length:513},(_,i)=>row(i,'on')),'motion',0,1000),null);
+ assert.equal(summarizeNativeBinaryHistory([row(10,'on')],'door',0,100),null);
+});
+test('binary history requires exact current unitless HA class and scope',()=>{
+ let Panel;const panelSource=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8');
+ vm.runInNewContext(panelSource,{HTMLElement:class{},customElements:{get(){},define(_,value){Panel=value;}}});
+ const p=Object.create(Panel.prototype),row={entity:'binary_sensor.valid',name:'Fixture',unit:null};
+ const sample={entity_id:row.entity,state:'on',attributes:{device_class:'motion'}};
+ p.ha={states:{[row.entity]:sample}};
+ const descriptor=p.historyDescriptor(row);assert.equal(descriptor.binaryClass,'motion');
+ assert.equal(p.historyInScope({history_sources:[row]},descriptor),true);
+ assert.equal(p.historyInScope({history_sources:[row,row]},descriptor),false);
+ p.ha.states[row.entity]={...sample,attributes:{device_class:'presence'}};
+ assert.equal(p.historyInScope({history_sources:[row]},descriptor),false);
+ p.ha.states[row.entity]={...sample,entity_id:'binary_sensor.other'};assert.equal(p.historySource(row),false);
+ p.ha.states[row.entity]={...sample,state:'unavailable'};assert.equal(p.historySource(row),false);
+ p.ha.states[row.entity]={...sample,attributes:{device_class:'door'}};assert.equal(p.historySource(row),false);
 });

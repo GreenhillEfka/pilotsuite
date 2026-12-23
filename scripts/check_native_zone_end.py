@@ -9,14 +9,15 @@ path=Path('custom_components/pilotsuite_single_action/native.py')
 tree=ast.parse(path.read_text())
 fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='shutdown')
 rows={}; areas={}; states={}; labels={'habitus_zone','pilotsuite_control'}
-services=set()
+services=set(); script_revisions={}
 def row(entity,area,tags):
     domain=entity.partition('.')[0]
     rows[entity]=N(entity_id=entity,id='registry:'+entity,domain=domain,area_id=area,
                    labels=set(tags),disabled=False,hidden_by=None,unique_id='unique:'+entity,
                    device_id=None,entity_category=None,platform=domain)
     states[entity]=N(entity_id=entity,name=entity,state='off',attributes={'device_class':'occupancy'} if domain=='binary_sensor' else {})
-    if domain=='script':services.add(entity.partition('.')[2])
+    if domain=='script':
+        services.add(entity.partition('.')[2]);script_revisions[entity]='synthetic-loaded-revision'
 for num in range(13):
     tag=f'tag{num}';labels.add(tag);areas[tag]=N(id=tag,labels={tag})
     row(f'binary_sensor.anchor{num}',tag,{'habitus_zone',tag})
@@ -28,7 +29,8 @@ permissions=N(check_entity=lambda entity,action:entity!='script.existing10')
 ns=dict(er=N(async_get=lambda h:registry),lr=N(async_get=lambda h:N(async_get_label=lambda k:k in labels)),
         dr=N(async_get=lambda h:N(async_get=lambda _:None)),
         ar=N(async_get=lambda h:N(async_get_area=areas.get)),CONTROL_LABEL='pilotsuite_control',
-        END_LABEL='pilotsuite_zone_end',POLICY_READ='read',sha256=sha256,json=json,Binding=lambda *args:args)
+        END_LABEL='pilotsuite_zone_end',POLICY_READ='read',sha256=sha256,json=json,Binding=lambda *args:args,
+        loaded_end_script_revision=lambda h,e:script_revisions.get(e.entity_id))
 exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path),'exec'),ns)
 shutdown=ns['shutdown']
 for num in range(13):
@@ -42,6 +44,11 @@ for num in range(13):
     rows[e].labels.add('pilotsuite_zone_end')
     binding,state=shutdown(hass,a)
     assert binding[:2]==(a,'registry:'+e) and binding[-1]==e and state is states[e]
+before_content=shutdown(hass,'binary_sensor.anchor0')[0]
+script_revisions['script.existing0']='changed-loaded-revision'
+assert shutdown(hass,'binary_sensor.anchor0')[0]!=before_content
+script_revisions.pop('script.existing1')
+assert shutdown(hass,'binary_sensor.anchor1') is None
 before=shutdown(hass,'binary_sensor.anchor2')[0]
 rows['script.existing2'].id='registry:new'
 assert shutdown(hass,'binary_sensor.anchor2')[0]!=before

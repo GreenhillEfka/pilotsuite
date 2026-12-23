@@ -1,5 +1,7 @@
 # PilotSuite
 
+**Beyond Smart Home**
+
 PilotSuite ergänzt Home Assistant um verständliche Habitus-Zonen: relevante
 Quellen kombinieren, Präsenz mit begrenztem Nachlauf erklären und verfügbare
 Verläufe auswerten. Home Assistant bleibt Eigentümer von Geräten, Zuständen und

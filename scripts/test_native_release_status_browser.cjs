@@ -5,14 +5,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
-  for(const [width,admin] of [[1280,true],[320,true],[320,false]]){
+  for(const [width,admin,modern] of [[1280,true,true],[320,true,true],[1280,true,false],[320,true,false],[320,false,false]]){
    const page=await browser.newPage({viewport:{width,height:820}});
    page.setDefaultTimeout(7500);
    const routes=[];
    await page.route('**/*',r=>{routes.push(r.request().url());return r.abort();});
    await page.setContent('<ps-zone-action></ps-zone-action>');
    await page.addScriptTag({path:path.join(__dirname,'../custom_components/pilotsuite_single_action/zone.js')});
-   await page.locator('ps-zone-action').evaluate((host,admin)=>{
+   await page.locator('ps-zone-action').evaluate((host,{admin,modern})=>{
     const connection=Object.assign(new EventTarget(),{connected:true});
     host.ha={user:{id:'fixture',is_admin:admin},connection,states:{},panels:{}};
     host.workspace=true;host.offline=false;
@@ -22,13 +22,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      if(kind==='workspace')return Promise.resolve({zones:[]});
      if(kind==='workspace_diagnostics')return new Promise((resolve,reject)=>{
       window.finish=backup=>resolve({integration_version:'0.1.10',core_version:'2026.12.2',backup,
+        ...(modern?{runtime_attested:true,native_protocol:3,app_store_entry:{source:'ha_update_entity',state:'available',installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999'}}:{}),
         native_entry:true,wiki:true,swagger:true,managed_scenes:false,light_http:false});
       window.fail=reject;
      });
      throw Error(kind);
     };
     void host.showNativeSettings(null);
-   },admin);
+   },{admin,modern});
    await page.getByText('Zone auswählen. Ein Öffnen oder Lesen ändert nichts.',{exact:true}).waitFor();
    const section=page.getByRole('region',{name:'Version und Sicherungen',exact:true});
    const read=section.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true});
@@ -41,7 +42,16 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await read.getAttribute('aria-disabled'),'true');
     assert.equal(await page.evaluate(()=>window.calls.filter(row=>row.kind==='workspace_diagnostics').length),1);
     await page.evaluate(()=>window.finish(true));
-    await section.getByText('0.1.10',{exact:true}).waitFor();
+    if(modern){
+     await section.getByText('0.1.10',{exact:true}).waitFor();
+     await section.getByText('3',{exact:true}).waitFor();
+     await section.getByText('0.1.0-alpha.135',{exact:true}).waitFor();
+     await section.getByText('0.1.0-alpha.999',{exact:true}).waitFor();
+    }else{
+     await section.getByText('Native Anbindung erkannt · Laufzeitversion nicht bestätigt',{exact:true}).waitFor();
+     assert.equal(await section.getByText('0.1.10',{exact:true}).count(),0);
+    }
+    await section.getByText('Nicht bestätigt · in der laufenden App-Diagnose prüfen',{exact:true}).waitFor();
     await section.getByText('2026.12.2',{exact:true}).waitFor();
     await section.getByText('Geladen',{exact:true}).waitFor();
     await section.getByText('Vorhandene Sicherungen, Umfang und Wiederherstellbarkeit wurden hier nicht geprüft.',{exact:true}).waitFor();
@@ -58,15 +68,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await section.getByText('Nicht erkannt',{exact:true}).waitFor();
     assert.equal(await link.count(),0,'no unverified HA backup affordance');
     await read.press('Enter');await page.evaluate(()=>window.fail(Error('fixture')));
-    await section.getByText('PilotSuite-Status ist nicht verfügbar.',{exact:true}).waitFor();
+    await section.getByText('PilotSuite-Status ist nicht verfügbar. Native Anbindung nicht bestätigt.',{exact:true}).waitFor();
     assert.equal(await section.getByText('0.1.10',{exact:true}).count(),0,'failed refresh never shows a stale version/backup indication');
     assert.equal(await page.evaluate(()=>window.calls.filter(row=>row.kind==='workspace_diagnostics').length),3);
+    await page.locator('ps-zone-action').evaluate(host=>host.showNativeSettings(null,{section:'diagnostics'}));
+    assert.equal(await page.evaluate(()=>window.calls.filter(row=>row.kind==='workspace_diagnostics').length),4,'direct Diagnose automatically reads exactly once');
+    await page.evaluate(()=>window.finish(false));
+    await section.getByText('Nicht erkannt',{exact:true}).waitFor();
    }else{
     assert.equal(await section.count(),0);
     assert.equal(await page.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).count(),0);
    }
    assert.deepEqual(routes,[]);
-   console.log(width+'px admin='+admin+': explicit diagnostics only, no backup claim or write, HA link and collapsible details');
+   console.log(width+'px admin='+admin+' attested='+modern+': generic Settings read-on-demand, explicit Diagnose auto-read once, isolated current/legacy status, no writes');
    await page.close();
   }
  }finally{await browser.close();}

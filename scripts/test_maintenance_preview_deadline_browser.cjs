@@ -214,7 +214,7 @@ async function exercise(browser, fixture, fault) {
     const received = page.waitForResponse(response => new URL(response.url()).pathname === prefix + '/assets/maintenance.js');
     const url = `http://127.0.0.1:${server.address().port}${prefix}/maintenance`;
     await page.goto(url);
-    assert.equal(await page.locator('#native-install').getAttribute('href'), '/hassio/dashboard');
+    assert.equal(await page.locator('#native-install').getAttribute('href'), '/config/apps/installed');
     const response = await received;
     assert.equal(response.status(), 200);
     servedHash = sha256(await response.body());

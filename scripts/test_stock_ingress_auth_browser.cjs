@@ -38,7 +38,7 @@ function start(script,args,find){
   const context=await browser.newContext({hasTouch:true,viewport:{width:393,height:852}});
   const sceneRequests=[];
   const deviceWrites=[];
-  let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=false;
+  let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=null;
   let failZoneEditorRead=false,failEditorTopology=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
   const historyRequests=[];
   await context.routeWebSocket(url=>url.host===new URL(origin).host&&url.pathname==='/api/websocket',socket=>{
@@ -62,8 +62,8 @@ function start(script,args,find){
      }
     }
     if(request?.type==='pilotsuite_single_action/scene_existing')sceneRequests.push(request);
-    if(failZoneEvidence&&request?.type==='pilotsuite_single_action/brain_runs'){
-     failZoneEvidence=false;
+    if(failZoneEvidence&&request?.type==='pilotsuite_single_action/brain_runs'&&request.anchor===failZoneEvidence){
+     failZoneEvidence=null;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture evidence fetch failed'}}));
      return;
     }
@@ -500,11 +500,17 @@ function start(script,args,find){
   assert.equal(await appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash),zoneListHash);
   await primary.setViewportSize({width:393,height:852});
   const zoneEvidence=appFrame.locator('details.ps-zone-runs');
-  const openEvidence=()=>zoneEvidence.locator('summary').click();
+  const openEvidence=async()=>{
+   await zoneEvidence.locator('summary').waitFor();
+   assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone evidence is automatically opened on entry');
+  };
+  // The initial automatic shared Mini-Brain/evidence request must fail for
+  // the newly selected exact zone, not a previous zone or a manual toggle.
+  failZoneEvidence='binary_sensor.native_presence_1';
   await appFrame.getByRole('button',{name:/^native presence 1(?:\s|$)/}).click();
-  failZoneEvidence=true;
   await openEvidence();
   await zoneEvidence.getByText('Regelspuren für diese Zone konnten nicht abgerufen werden.',{exact:true}).waitFor();
+  assert.equal(failZoneEvidence,null,'initial exact zone read consumed the injected failure');
   assert.equal(await zoneEvidence.locator('.ps-run-check time').count(),0,'a failed read has no successful timestamp');
   await zoneEvidence.getByRole('button',{name:'Regelspuren aktualisieren',exact:true}).press('Enter');
   await zoneEvidence.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.',{exact:true}).waitFor();
@@ -563,7 +569,8 @@ function start(script,args,find){
   };
   await zoneReading.filter({hasText:/^20,5 °C$/}).waitFor();
   const sensors=appFrame.locator('.ps-workspace-sensors');
-  await sensors.locator('summary').click();
+  await sensors.locator('summary').waitFor();
+  assert.equal(await sensors.evaluate(el=>el.open),true,'sensor values and visible histories open automatically');
   const searchSensors=sensors.getByRole('searchbox',{name:'Sensorwerte suchen',exact:true});
   await searchSensors.waitFor();
   await primary.setViewportSize({width:320,height:852});
@@ -580,6 +587,7 @@ function start(script,args,find){
   assert.ok(await sensorRows.count()>6);
   assert.equal(await searchSensors.evaluate(el=>el.getRootNode().activeElement===el),true);
   await sensors.locator('summary').click();
+  assert.equal(await sensors.evaluate(el=>el.open),false,'the user can deliberately collapse the sensor list');
   await primary.setViewportSize({width:393,height:852});
   const brainLink=appFrame.getByRole('button',{name:'Diese Zone im Brain',exact:true});
   await brainLink.focus();
@@ -588,11 +596,14 @@ function start(script,args,find){
    ['assumed',/^Nicht bestätigt$/],['unit_mismatch',/^Einheit geändert$/],['valid',/^21,4 °C$/]
   ])await reading('zone',value,zoneReading,expected);
   assert.equal(await brainLink.evaluate(el=>el.getRootNode().activeElement===el),true);
-  const current=key=>appFrame.locator(`#ps-main-navigation a[href="#ps-native-${key}"]`).getAttribute('aria-current');
+  const current=key=>appFrame.locator(key==='zones'
+   ?'#ps-main-navigation .ps-sidebar-zones a[href="#ps-native-zones"]'
+   :`#ps-main-navigation a[href="#ps-native-${key}"]`).getAttribute('aria-current');
   const appHash=()=>appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash);
   const zoneSidebar=appFrame.locator('#ps-main-navigation .ps-sidebar-zones');
   const currentZoneButtons=zoneSidebar.locator('button[data-zone-anchor][aria-current]');
   const checkZoneNavigation=async(anchor='binary_sensor.native_presence_0')=>{
+   assert.equal(await appFrame.locator('#ps-main-navigation .ps-sidebar-zone-editor a[href="#ps-native-zones"][aria-current]').count(),0,'Editor fallback is never another current zone entry');
    if(anchor===null){
     await zoneSidebar.locator('a[href="#ps-native-zones"][aria-current="page"]').waitFor({state:'attached'});
     assert.equal(await currentZoneButtons.count(),0,'overview is the only selected zone entry');
@@ -900,7 +911,8 @@ function start(script,args,find){
   await appFrame.locator('.brain-drawing .brain-verified-edge').first().waitFor({state:'visible'});
   assert.equal(await appFrame.locator('.brain-drawing .brain-verified-live').count(),0);
   const proofList=appFrame.locator('.brain-index').filter({hasText:'Regelschritte und Ziele als Liste'});
-  await proofList.locator('summary').click();
+  await proofList.locator('summary').waitFor();
+  if(!await proofList.evaluate(el=>el.open))await proofList.locator('summary').click();
   await proofList.locator('[data-brain-list-step="branch:action/9"]').getByText('Früher bestätigt',{exact:true}).waitFor();
   assert.equal(await proofList.locator('.brain-step-proof:not([hidden])').count(),1);
   assert.equal(await current('brain'),'page');
@@ -1338,7 +1350,24 @@ function start(script,args,find){
   assert.equal(await currentSensorList.evaluate(el=>el.open),true);
   assert.equal(await currentSensorList.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'sensor jump stays in the exact zone');
-  assert.equal(historyCalls,oldRecorderCalls,'opening live readings does not load recorder history');
+  // The detail jump may bring automatically hydrated, confirmed sensor
+  // histories into view. It must not request the bulk/no-unit/foreign
+  // inventory or an unbounded interval from Recorder.
+  const allowedAutoHistory=new Set(['sensor.native_zone_00_temperatur','sensor.native_zone_00_luftfeuchtigkeit',
+   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux']);
+  const assertAutoHistory=()=>{
+   const reads=historyRequests.slice(oldRecorderCalls),entities=reads.flatMap(read=>read.entity_ids);
+   assert.equal(new Set(entities).size,entities.length,'visible automatic histories are not fetched twice within the same zone view');
+   for(const read of reads){
+    assert.ok(Array.isArray(read.entity_ids)&&read.entity_ids.length>=1&&read.entity_ids.length<=8);
+    assert.equal(new Set(read.entity_ids).size,read.entity_ids.length);
+    assert.ok(read.entity_ids.every(id=>allowedAutoHistory.has(id)),JSON.stringify(read.entity_ids));
+    assert.equal(Date.parse(read.end_time)-Date.parse(read.start_time),6*3600000);
+    assert.equal(read.include_start_time_state,false);assert.equal(read.significant_changes_only,false);
+    assert.equal(read.minimal_response,false);assert.equal(read.no_attributes,false);
+   }
+  };
+  assertAutoHistory();
   const returnToJumps=appFrame.getByRole('button',{name:'Zur Bereichsauswahl',exact:true});
   assert.equal(await returnToJumps.count(),1);
   assert.equal(await currentSensorList.evaluate(el=>el.nextElementSibling?.textContent),'Zur Bereichsauswahl');
@@ -1347,11 +1376,14 @@ function start(script,args,find){
   assert.equal(await returnToJumps.count(),0,'return button is removed once focus returns to its source');
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'return does not create a navigation entry');
   const runJump=jumps.getByRole('button',{name:'Regelspuren',exact:true});
-  assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'rendering the zone does not open evidence');
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone automatically opens evidence');
+  await zoneEvidence.locator('summary').click();
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'the user can deliberately collapse evidence');
   await runJump.press('Enter');
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true);
   assert.equal(await zoneEvidence.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   await zoneEvidence.locator('.ps-run-check time').waitFor();
+  assertAutoHistory();
   await returnToJumps.press('Enter');
   assert.equal(await runJump.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'reading evidence does not leave the zone');
@@ -1418,7 +1450,8 @@ function start(script,args,find){
   assert.notDeepEqual(await scopeGeometry(),rotated,'the touch zoom button still changes the camera');
   const overviewBookmark=await scopeGeometry();
   assert.notDeepEqual(overviewBookmark,initialOverview,'overview zoom and rotation move the marks');
-  const findBrainZone=appFrame.getByRole('searchbox',{name:'Zonen im Brain suchen',exact:true});
+  const brainSearch=appFrame.locator('.brain-zone-search');
+  const findBrainZone=brainSearch.getByRole('searchbox',{name:'Brain durchsuchen',exact:true});
   await primary.setViewportSize({width:320,height:852});
   const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
     const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
@@ -1426,7 +1459,11 @@ function start(script,args,find){
   await settleBrainSize();
   const narrowBookmark=await scopeGeometry();
   await findBrainZone.fill('native 0');
-  await appFrame.locator('.brain-zone-search').getByRole('status').filter({hasText:/^2 von 13 Zonen/}).waitFor();
+  // Modern overview search includes confirmed device/entity hints as well
+  // as zones. Its status counts all candidates, while the map list still
+  // filters only zone names and must not change markers or geometry.
+  await brainSearch.getByRole('status').filter({hasText:/^[1-9]\d* Treffer(?: · erste [1-9]\d* sichtbar)?$/}).waitFor();
+  for(const id of [0,10])await brainSearch.getByRole('button',{name:`Im Brain finden: native presence ${id} · native presence ${id} · binary_sensor.native_presence_${id}`,exact:true}).waitFor();
   assert.equal(await mapList.locator('li:visible').count(),2);
   assert.equal(await mapCard.isVisible(),true);
   assert.equal(await appFrame.locator('.native-brain-markers button').count(),13,'filter leaves all map markers available');
@@ -1435,7 +1472,8 @@ function start(script,args,find){
   await presence('on','Anwesend',mapStatus);
   assert.equal(await findBrainZone.evaluate(el=>el.getRootNode().activeElement===el),true);
   await findBrainZone.fill('not a matching map zone');
-  await appFrame.locator('.brain-zone-search').getByRole('status').filter({hasText:'Keine passende Zone in der Liste.'}).waitFor();
+  await brainSearch.getByRole('status').filter({hasText:'Keine passenden Treffer im geladenen Bereich.'}).waitFor();
+  assert.equal(await brainSearch.locator('.brain-search-results button').count(),0);
   assert.equal(await mapList.locator('li:visible').count(),0);
   await appFrame.locator('.brain-zone-search').getByRole('button',{name:'Suche leeren',exact:true}).click();
   assert.equal(await mapList.locator('li:visible').count(),13);
@@ -1469,12 +1507,27 @@ function start(script,args,find){
   const panel=appFrame.locator('.brain-panel');
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
   const expectedLegend=[
-    ['configured','Nur konfiguriert'],['pulse','Sensorwert geändert'],
-    ['verified','Regelweg belegt'],['active-path','Pfad läuft'],
-    ['timer','Nachlauf aktiv'],['target','Ziel aus Regelspur'],
-    ['manual','Manueller Modus · Licht an'],
+    ['configured','Nur konfiguriert','.brain-configured-edge'],
+    ['pulse','Sensorwert geändert','.brain-live-input-pulse'],
+    ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
+    ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
+    ['active-path','Pfad läuft','.brain-running-path'],
+    ['timer','Nachlauf aktiv','.brain-timer-active'],
+    ['target','Ziel aus Regelspur','.brain-resolved-target'],
+    ['manual','Manueller Modus · Licht an','.brain-manual-path'],
   ];
   const legendRows=legend.locator('.brain-legend-list > li');
+  const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
+  const legendNote=legend.getByText(/Ein aktiver Nachlauf ist/);
+  const checkVisibleLegend=async()=>assert.deepEqual(...await legend.evaluate((node,kinds)=>{
+    const drawing=node.parentElement.querySelector('.brain-drawing');
+    const actual=[...node.querySelectorAll('.brain-legend-list > li:not([hidden])')].map(li=>li.dataset.legendKind);
+    const expected=kinds.filter(([, ,selector])=>drawing.querySelector(selector)).map(([kind])=>kind);
+    return [actual,expected];
+  },expectedLegend),'collapsed legend contains only types drawn in this view');
+  await checkVisibleLegend();
+  await legendToggle.press('Enter');
+  await legendNote.waitFor();
   for(const [kind,label] of expectedLegend){
     await legend.getByText(label,{exact:true}).waitFor();
     assert.equal(await legend.locator('.brain-legend-'+kind).innerText(),label);
@@ -1490,21 +1543,23 @@ function start(script,args,find){
     assert.equal(new Set(patterns).size,expectedLegend.length,'map symbols remain visually distinct in '+colorScheme);
   }
   await primary.emulateMedia({colorScheme:'light'});
-  const legendToggle=legend.getByText('Was bedeutet das?',{exact:true});
-  const legendNote=legend.getByText(/Ein aktiver Nachlauf ist/);
+  await legendToggle.press('Enter');
+  await legendNote.waitFor({state:'hidden'});
   for(const width of [320,393]){
     await primary.setViewportSize({width,height:852});
     await settleBrainSize();
     const geometryBeforeHelp=await scopeGeometry();
-    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
+    await checkVisibleLegend();
     assert.equal(await legendNote.isVisible(),false);
     assert.equal(await legendToggle.evaluate(el=>{const box=el.getBoundingClientRect();
       return box.height>=44&&box.right<=el.ownerDocument.defaultView.innerWidth;}),true);
     await legendToggle.press('Enter');
     await legendNote.waitFor();
+    assert.equal(await legendRows.evaluateAll(rows=>rows.filter(row=>row.getClientRects().length).length),expectedLegend.length);
     assert.deepEqual(await scopeGeometry(),geometryBeforeHelp);
     await legendToggle.press('Enter');
     await legendNote.waitFor({state:'hidden'});
+    await checkVisibleLegend();
     assert.deepEqual(await scopeGeometry(),geometryBeforeHelp);
   }
   await stage.focus();
@@ -1911,7 +1966,9 @@ function start(script,args,find){
   await visibleZoneCards.getByRole('button',{name:/^native presence 0/}).press('Enter');
   await settingsReturn.waitFor();
   assert.equal(await appHash(),'#ps-native-settings');
-  assert.equal(await current('zones'),'location');
+  assert.equal(await current('settings'),'page','the selected Settings view is the current primary route');
+  assert.equal(await current('zones'),null);
+  assert.equal(await currentZoneButtons.count(),0,'a Settings context does not select a zone navigation item');
   const preference=role=>appFrame.locator(`[data-ps-light-preference="${role}"]`);
   await preference('dynamic').getByText('Aus',{exact:true}).waitFor();
   await preference('mood').getByText('Aus',{exact:true}).waitFor();

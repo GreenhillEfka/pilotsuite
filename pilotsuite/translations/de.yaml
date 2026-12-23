@@ -62,6 +62,12 @@ configuration:
   styx_assist_hermes_key:
     name: "Optional · Hermes: Verbindungsschlüssel"
     description: "Privater Schlüssel für Hermes, getrennt von Assist und LiteLLM."
+  styx_hermes_catalog_url:
+    name: "Optional · Hermes Modellkatalog: HTTPS-Adresse"
+    description: "Nur der vorgesehene lokale HTTPS-Anschluss. Zertifikat und Erreichbarkeit sind noch ungeprüft."
+  styx_hermes_catalog_key:
+    name: "Optional · Hermes Modellkatalog: API-Schlüssel"
+    description: "Eigenständiges Hermes Access Password. Noch keine aktive Verbindung. Die App-Option ist beim Supervisor gespeichert; Sicherungen geschützt aufbewahren."
   styx_litellm_key:
     name: "Optional · LiteLLM: Verbindungsschlüssel"
     description: "Nur für eine ausdrücklich eingerichtete LiteLLM-Verbindung."

@@ -5,7 +5,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const text=await fs.readFile(path.join(__dirname,'../custom_components/pilotsuite_single_action/zone_camera_detail.js'));
   const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   try {
-    const page=await browser.newPage({viewport:{width:320,height:900}});
+    for(const width of [320,1280]){
+    const page=await browser.newPage({viewport:{width,height:900}});
     const requests=[];
     page.on('request',req=>requests.push(req.url()));
     await page.route('https://fixture.invalid/**',r=>r.fulfill({contentType:'text/html',body:'<main></main>'}));
@@ -53,17 +54,27 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>window.openCamera('bad'));
     assert.equal(await page.getByRole('img',{name:'Standbild der Kamera'}).count(),1);
     assert.equal(await page.locator('video').count(),0);
+    await page.evaluate(()=>window.detail.show({depth:'camera-preview',authorized:true,revision:'preview',canStream:true}));
+    assert.equal(await page.getByRole('img',{name:'Standbild der Kamera'}).count(),1);
+    assert.equal(await page.locator('video').count(),0);
+    assert.equal(await page.evaluate(()=>window.calls.some(([kind,rev])=>kind==='stream'&&rev==='preview')),false);
     await page.evaluate(()=>window.openCamera('live'));
     assert.equal(await page.locator('video').count(),1);
+    await page.evaluate(()=>window.detail.show({depth:'camera-preview',authorized:true,revision:'back',canStream:true}));
+    assert.equal(await page.locator('video').count(),0);
+    assert.equal(await page.getByRole('img',{name:'Standbild der Kamera'}).count(),1);
+    assert.equal(await page.evaluate(()=>window.calls.some(([kind,rev])=>kind==='stream'&&rev==='back')),false);
     await page.evaluate(()=>window.detail.hide());
     assert.equal(await page.locator('img,video').count(),0);
     assert.deepEqual(await page.evaluate(()=>window.calls.filter(row=>row[0]==='dispose')),[['dispose',true]]);
-    assert.equal(await page.evaluate(()=>window.revoke.length),2);
+    assert.equal(await page.evaluate(()=>window.revoke.length),4);
     await page.evaluate(()=>{window.inflight=window.openCamera('pending');});
     await page.evaluate(async()=>{window.detail.hide();window.resume();await window.inflight;});
     assert.equal(await page.locator('img,video').count(),0);
     assert.equal(await page.evaluate(()=>window.calls.some(([kind,rev])=>kind==='stream'&&rev==='pending')),false);
     assert.equal(requests.filter(url=>url.includes('/api/')).length,0);
-    console.log('WebKit: scope/denials, no outer fetch, unsafe stream fallback, URL revoke/shutdown, stale response dropped');
+    console.log(width+': WebKit camera snapshot/explicit live/return to still, scope/denials, no outer fetch, unsafe stream fallback, URL revoke/shutdown, stale response dropped');
+    await page.close();
+    }
   } finally {await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

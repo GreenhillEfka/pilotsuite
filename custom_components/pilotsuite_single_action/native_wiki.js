@@ -39,7 +39,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
     this.shadowRoot.replaceChildren(this.style(),main);
   }
   style(){
-    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}`);
+    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}summary{min-height:44px;line-height:1.55;cursor:pointer}summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}`);
   }
   render(data){
     const parsed=new DOMParser().parseFromString(data.html,'text/html');
@@ -88,7 +88,31 @@ class PilotSuiteNativeWiki extends HTMLElement {
         const item=copy(node);if(item)main.append(item);
       }
     }
+    if(typeof data.changelog==='string'&&data.changelog.trim()&&data.changelog.length<=300000){
+      const section=this.element('section'),title=this.element('h2','Änderungsverlauf');
+      const more=this.element('details'),summary=this.element('summary','Vollständigen Changelog anzeigen');
+      const entries=this.element('pre');
+      section.id='aenderungsverlauf';more.append(summary,entries);section.append(title,more);
+      // The exact Markdown source is text, never inserted as HTML or fetched from another surface.
+      more.ontoggle=()=>{if(more.open&&!entries.textContent)entries.textContent=data.changelog;};
+      const index=main.querySelector('nav');
+      if(index){
+        const list=index.querySelector('ul,ol'),link=this.element('a','Änderungsverlauf');
+        link.href='#aenderungsverlauf';link.onclick=event=>{
+          event.preventDefault();title.tabIndex=-1;title.focus({preventScroll:true});section.scrollIntoView({block:'start'});
+        };
+        if(list){const item=this.element('li');item.append(link);list.append(item);}
+        else index.append(link);
+      }
+      const footer=main.querySelector('footer');
+      if(footer)footer.before(section);else main.append(section);
+    }
     this.shadowRoot.replaceChildren(this.style(),main);
+    if(this.ownerDocument.defaultView?.location.hash==='#aenderungsverlauf'){
+      const section=this.shadowRoot.getElementById('aenderungsverlauf'),title=section?.querySelector('h2'),more=section?.querySelector('details');
+      if(more){more.open=true;more.querySelector('pre').textContent=data.changelog;}
+      if(title){title.tabIndex=-1;title.focus({preventScroll:true});section.scrollIntoView({block:'start'});}
+    }
   }
 }
 if(!customElements.get('ps-native-wiki'))customElements.define('ps-native-wiki',PilotSuiteNativeWiki);

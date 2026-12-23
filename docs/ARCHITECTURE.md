@@ -90,6 +90,13 @@ Ausfall-/Wiederanlaufgarantien und eine getestete Migration bieten.
 - Unveränderte Checkpoints und identische Ansichten möglichst nicht neu schreiben
   beziehungsweise rendern. Zuerst Schreib-/Renderhäufigkeit messen; notwendige
   Gültigkeitsaktualisierung nicht wegoptimieren.
+  Im isolierten Brain-Browserfall verursachten 100 irrelevante HA-Zustandsupdates
+  zuvor 1.300 beobachtete DOM-Mutationen an abgeleiteten Anzeigen (Native 320 px).
+  Dieselbe Messung ergibt nach idempotenten Schreibvorgängen null Mutationen in
+  App und Native bei 320/1280 px. Sensor-, Energie-, Medien-, manuelle Pfad- und
+  Gültigkeitsänderungen bleiben sofort wirksam; unveränderte absolute
+  Pfadfristen und Countdowns benötigen keine Neuterminierung. Das misst keine
+  tatsächliche Laufzeit einer bewohnten Home-Assistant-Instanz.
 - Zustandsereignisse und Deadline-Prüfung koordinieren, ohne Historien-I/O unter
   den Projektionslock zu ziehen oder einen Broker einzuführen.
 - Legacy-Pfade erst nach Aufruferinventar, Migrations-/Rollbacktests und eigener

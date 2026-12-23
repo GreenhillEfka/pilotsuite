@@ -52,6 +52,9 @@ def register_habitus_light_review(app, *, authorize=None, read_evidence=None):
                     or len(evidence.episodes) > 256
                     or any(not isinstance(episode, LightOpportunity)
                            or len(episode.actions) > 128 or len(episode.comparable_lights) > 128
+                           or (episode.complete_lights is not None and
+                               (type(episode.complete_lights) is not frozenset or
+                                not episode.complete_lights <= episode.comparable_lights))
                            for episode in evidence.episodes)):
                 return unavailable()
             return web.json_response(added_light_evidence(zone_lights=evidence.zone_lights,

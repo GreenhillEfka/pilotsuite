@@ -56,6 +56,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         self.plans = PlanStore(settings.data_dir, self.audit, self.context)
         self.attribution = EventAttribution()
         self._learning_sources = {}
+        self._learning_projection = None
         self._shadow_init()
         self._zone_presence_init()
         self._presence_runtime_enabled: set[str] = set()
@@ -677,8 +678,21 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
                 "mood_count": len(self._moods),
                 "suggestion_count": len(self._suggestions),
                 "ruleset": RULESET_VERSION,
+                "learning_runtime": self._learning_runtime_status(ready),
             },
         }
+
+    def _learning_runtime_status(self, ready):
+        # Only the last completed local projection; no new HA or storage reads.
+        if self._learning_projection is None:
+            return {"status": "not_projected" if ready else "disconnected", "profiles": None}
+        profiles = dict(self._learning_projection)
+        state = ("disconnected" if not ready else
+                 "no_profiles" if not profiles['total'] else
+                 "not_enabled" if not profiles['learning_enabled'] else
+                 "no_source" if not profiles['with_source'] else
+                 "collecting")
+        return {"status": state, "profiles": profiles}
 
     async def golden_zone(self) -> dict[str, Any]:
         return {
@@ -734,6 +748,10 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         results, neurons, moods, suggestions = [], {}, [], []
         raw, resolved, missing, requested = {}, set(), set(), set()
         active_ids = []
+        # A failed/in-progress derivation cannot attest a fresh learning projection.
+        self._learning_projection = None
+        learning = {'total': len(all_definitions), 'enabled': len(definitions),
+                    'learning_enabled': 0, 'with_source': 0, 'partial_source': 0}
         self._learning_sources = {}
         for zone in definitions:
             scope = await self.world.scope(tuple(zone['area_ids']), tuple(zone['extra_entity_ids']))
@@ -752,8 +770,13 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
             zone_neurons = apply_role_overrides(zone_neurons, cfg['roles'])
             summary, climate_neurons = context_summary(zone_neurons, cfg['roles'])
             presence = [n.entity_id for n in zone_neurons if n.entity_id in cfg['roles'].get('presence', []) and n.kind in {'presence', 'occupancy', 'motion'} and n.quality == 'good']
-            if cfg['learning'] and presence:
-                self._learning_sources[zone['zone_id']] = presence
+            if cfg['learning']:
+                learning['learning_enabled'] += 1
+                if presence:
+                    learning['with_source'] += 1
+                    if len(presence) < len(cfg['roles'].get('presence', [])):
+                        learning['partial_source'] += 1
+                    self._learning_sources[zone['zone_id']] = presence
             transport_ready = (await self.status())['ready']
             check_state = 'disconnected' if not transport_ready else 'no_source' if not presence else 'partial_source' if len(presence) < len(cfg['roles'].get('presence', [])) else 'ready'
             await self.context.checkpoint(zone['zone_id'], check_state)
@@ -788,6 +811,7 @@ class PilotSuiteService(OrganizationServiceMixin, PresenceShadowServiceMixin, Zo
         self._neurons = list(neurons.values())
         self._moods = moods
         self._suggestions = suggestions
+        self._learning_projection = learning
         if not self._learning_sources:
             self.attribution.clear()
 

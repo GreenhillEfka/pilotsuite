@@ -1,5 +1,5 @@
 // Actual application, disposable data, synthetic HA reads. Never household control.
-const {chromium}=require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const assert=require('node:assert/strict');
@@ -41,8 +41,10 @@ async function confirmRestoreWithKeyboard(page){
 (async()=>{
   let f,browser;
   try{
-    f=await fixture();browser=await chromium.launch({headless:true,
-      ...(process.env.PILOTSUITE_CHROMIUM?{executablePath:process.env.PILOTSUITE_CHROMIUM}:{})});
+    const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
+    const executablePath=isWebKit?process.env.PILOTSUITE_WEBKIT_PATH:process.env.PILOTSUITE_CHROMIUM;
+    f=await fixture();browser=await (isWebKit?webkit:chromium).launch({headless:true,
+      ...(executablePath?{executablePath}:{})});
     const page=await browser.newPage({viewport:{width:390,height:844}});page.setDefaultTimeout(10000);
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
     await openFixture(page,f.info.url);await page.waitForFunction(()=>!selectionBusy && structureData);

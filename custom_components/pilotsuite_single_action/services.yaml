@@ -1,0 +1,109 @@
+get_zone_context:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+get_zone_activity:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+get_zone_routes:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+preview_zone_scene:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+    scene:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: scene
+          multiple: false
+compare_afterrun:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+    rule:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: automation
+          multiple: false
+    helper:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: input_number
+          multiple: false
+    path:
+      required: true
+      selector:
+        select:
+          options:
+            - value: action/0/choose/0/sequence/0
+              label: Start bei Abwesenheit
+            - value: action/1/then/0
+              label: Neustart bei Präsenzimpuls
+    candidate:
+      required: true
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 1
+          unit_of_measurement: min
+          mode: box
+get_zone_rule_context:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false
+    rule:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: automation
+          multiple: false
+get_enrolled_zone_status:
+  fields:
+    anchor:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+          multiple: false

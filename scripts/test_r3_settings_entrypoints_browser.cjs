@@ -59,17 +59,26 @@ async function run(){
    }
    const report=await settings();
    await report.getByText('Habitus-Engine',{exact:true}).press('Enter');
+   const unwired=process.env.PILOTSUITE_TEST_UNWIRED_RECORDER==='1';
+   const runtimeReply=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/api/v1/status')&&r.status()===200);
+   await report.getByRole('button',{name:'Lernstatus prüfen'}).press('Enter');
+   await runtimeReply;
+   await report.getByText('Live-Erfassung nicht bereit: Verbindung oder aktueller Zustand fehlt.',{exact:true}).waitFor();
+   await report.getByText(unwired?'Historische Lichtauswertung: Recorder-Quelle noch nicht angebunden.':'Historische Lichtauswertung: Quelle konfiguriert; Befunde separat lesen.',{exact:true}).waitFor();
    const requestReport=report.getByRole('button',{name:'Lokale Lichtbefunde lesen'});
    const reply=code=>page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/api/v1/habitus-light-review')&&r.status()===code);
    let pending=reply(503);await requestReport.press('Enter');await pending;
    await report.getByText('Lichtbefunde derzeit nicht verfügbar. Es wurde nichts geändert.',{exact:true}).waitFor();
    assert.equal(await report.getByText('light.fixture',{exact:true}).count(),0);
+   if(!unwired){
    pending=reply(200);await requestReport.press('Enter');await pending;
    await report.getByText('light.fixture',{exact:true}).waitFor();
    assert.match(await report.innerText(),/Manuell ergänzt: 0/);
    assert.match(await report.innerText(),/Nicht ergänzt: 0/);
    assert.match(await report.innerText(),/Unklar: 1/);
+   assert.match(await report.innerText(),/Unabhängig abgedeckte Beobachtungen: 0/);
    assert.match(await report.innerText(),/Kein Vorschlag/);
+   }
    assert.deepEqual(actions,[],'settings navigation does not submit changes');
    assert.deepEqual(outside,[],'settings navigation does not contact a provider');
    await page.close();

@@ -10,12 +10,18 @@ installation history, downloadable old images, or a downgrade selector.
 Update status comes from the existing cached HA state/registry snapshot. Only the
 hassio update entity with unique ID `0d79c5e8_pilotsuite_version_latest` is trusted;
 renames are allowed, duplicates/stale/malformed/version-mismatched data are unknown.
-The install link goes to the canonical native HA app page; HA asks for installation
-confirmation. PilotSuite does NOT call update/install itself. There is no new
+The canonical App hands off explicitly to Home Assistant's installed-app list (`/config/apps/installed`) in the same top-level tab; the operator selects PilotSuite and confirms the update there. The former `/hassio/dashboard` destination is no longer the current Apps router. [Frontend 20260325.4](https://github.com/home-assistant/frontend/blob/20260325.4/src/panels/config/apps/ha-config-apps.ts) and [20261125.7](https://github.com/home-assistant/frontend/blob/20261125.7/src/panels/config/apps/ha-config-apps.ts) both define this installed route. No automatic navigation, second tab, or service call is performed by opening Diagnose. PilotSuite does NOT call update/install itself. There is no new
 Supervisor privilege, generic service executor, Store reload or background install.
 Native cold app backup can stop this very process, so a reliable native backup /
 update transaction cannot be hosted by pretending this app survives its own backup.
 The existing release runbook remains the deployment mechanism.
+
+### Version attribution in the integrated Diagnose view
+
+Three reports are deliberately kept separate: the **running App process** reports its own version; the **canonical App Store entry** reports the installed/offered versions according to the existing current HA `hassio` update entity; the **native integration host** reports its loaded version and control protocol on the already authenticated workspace diagnostic handshake. The exact registry identity remains required even if its display name changes. An App process cannot attest that it is the same installation as the matching Store entity, and a Core-only native panel cannot attest the running App process. A Store discrepancy is displayed, not silently equated or used to dispatch installation. Missing, disabled, unavailable/restored, duplicate or stale update observations do not expose a fabricated latest version. The native host captures its integration metadata when registering the actual runtime; it does not advertise an available ZIP or an App-bundled manifest as the installed native version. Older or denied diagnostic replies cannot attest a specific native runtime/protocol. The App reuses the successful handshake for that connection and clears the readout on disconnect; no new authentication, polling, privilege, Store path, or write. In the native host, direct Diagnose automatically reads the existing bounded status once; general Settings remains read-on-demand. Unknown: use the existing PilotSuite & Verbindung settings, not a new installation/login path. An App update alone cannot establish that the independently installed native integration was also updated.
+
+Source identity: pinned Core [update entity .2](https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/hassio/update.py), [.3](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/hassio/update.py), [registry identity .2](https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/hassio/entity.py), [.3](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/hassio/entity.py). The shared App/native observation implementation is byte-identical across the two runtimes and checked by tests. These displays do not prove actual Store availability or a successful household update during development.
+
 
 ## Three different recovery tools
 

@@ -1,7 +1,7 @@
 name: PilotSuite
-version: 0.1.0-alpha.136
+version: 0.1.0-alpha.137
 slug: pilotsuite
-description: Habituszonen, Licht- und Audiokontext sowie nachvollziehbare Belege für Home Assistant.
+description: "Beyond Smart Home: Habitus-Zonen, 3D-Brain und nachvollziehbare Regeln."
 url: https://github.com/GreenhillEfka/pilotsuite
 arch:
   - amd64
@@ -39,6 +39,9 @@ options:
   follow_on_review_sha256: ""
   product_run_catalog_sha256: ""
   product_run_instance_id: ""
+  styx_hermes_catalog_url: "https://homeassistant.local:8443"
+  styx_hermes_catalog_ca: ""
+  styx_hermes_manual_enabled: false
 
 schema:
   log_level: list(trace|debug|info|warning|error)
@@ -63,6 +66,11 @@ schema:
   styx_assist_provider: list(ollama_local|hermes_inference)?
   styx_assist_hermes_url: str?
   styx_assist_hermes_key: password?
+  styx_hermes_catalog_url: "match(^https://homeassistant[.]local:8443/?$)"
+  styx_hermes_catalog_key: password?
+  styx_hermes_catalog_ca: str?
+  styx_hermes_manual_enabled: bool?
+  styx_hermes_manual_profile: str?
   styx_litellm_key: password?
   styx_litellm_shared_peer: str?
   styx_litellm_mode: list(zone_focus|text)?

@@ -395,7 +395,11 @@ async function exercise(directory, phase) {
           const mainBranches=mainNav.locator(':scope > details > summary:visible');
           const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
           assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
-            ? ['3D-Brain','Automationen & Szenen'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx']);
+            ? ['3D-Brain','Automationen & Szenen','Diagnose'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx','Diagnose']);
+          const diagnosis=mainNav.getByRole('link',{name:'Diagnose',exact:true});
+          assert.equal(await diagnosis.count(),1);
+          assert.equal(await diagnosis.getAttribute('href'),'maintenance');
+          assert.equal(await diagnosis.getAttribute('target'),null);
           assert.deepEqual(await mainBranches.allTextContents(),ingress?['Habitus-Zonen','Zonen-Editor','Styx','Einstellungen']:['Einstellungen']);
           const rows=await mainLinks.evaluateAll(links=>links.map(link=>{
             const style=getComputedStyle(link), box=link.getBoundingClientRect();

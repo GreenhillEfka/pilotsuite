@@ -83,6 +83,31 @@ async def main():
                                          resolve=resolve_proof,read_trace=trace)
             assert result is not None and result["item_id"]==RULE_KEY
             print("PASS Core scoped observation: exact automation, timer events, final trace; no recommendation or action")
+            # A second finite observation with a real returning anchor before
+            # natural completion exposes the existing gate's limitation. It
+            # must not silently become a discarded return in a quality cohort.
+            lifecycle.close()
+            hass.states.async_set(ANCHOR,"on")
+            await hass.async_block_till_done()
+            gate=NativeRunGate(enrolled,proof)
+            subscribe,snapshot=native_observer_source(hass,enrolled,expected_start_context=gate.expected_start_context)
+            observations.clear()
+            boundary=await lifecycle.open(enrolled,explicit=True,subscribe=subscribe,resolve=resolve_enrolled,
+                snapshot=snapshot,clock=lambda:(datetime.now(timezone.utc).timestamp(),monotonic()),consume=consume)
+            assert boundary is not None
+            hass.states.async_set(ANCHOR,"off")
+            for _ in range(40):
+                if gate.deadline is not None or any(not item[2] for item in observations):break
+                await asyncio.sleep(.025)
+            assert gate.deadline is not None,observations
+            hass.states.async_set(ANCHOR,"on")
+            await hass.async_block_till_done()
+            assert lifecycle._boundary is None and any(not item[2] for item in observations),observations
+            assert await gate.exact_trace(is_current=lambda:lifecycle._boundary is boundary,
+                                         resolve=resolve_proof,read_trace=trace) is None
+            from custom_components.pilotsuite_single_action.afterrun_quality import QUALITY_EVIDENCE_READY
+            assert QUALITY_EVIDENCE_READY is False
+            print("PASS real early return is not admitted by one-run gate; cannot certify a complete quality cohort")
         finally:
             lifecycle.close()
             await hass.async_stop()

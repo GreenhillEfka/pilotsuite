@@ -1,5 +1,58 @@
+/** Shared scoped observation renderer: no timeline controls, reads or persistence. */
+export function renderHabitusObserved(observation,value,{timeZone,maxHours=2}={}){
+    const d=observation.ownerDocument;
+    const el=(tag,text='')=>{const node=d.createElement(tag);node.textContent=text;return node;};
+    const format=new Intl.DateTimeFormat('de-DE',{dateStyle:'medium',timeStyle:'short',...(timeZone?{timeZone}:{})});
+    const stamp=at=>{const node=el('time',format.format(new Date(at)));node.dateTime=at;return node;};
+    observation.replaceChildren();observation.hidden=true;
+    const fields=['light_entities','series_with_known_gaps','presence_starts','light_ons','starts_with_near_light_on','near_light_ons'];
+    if(value?.schema!=='pilotsuite/habitus-observed-recorder/1'||value.source!=='ha_recorder'||
+      value.coverage_confirmed!==false||value.origin!=='unknown'||fields.some(k=>!Number.isSafeInteger(value[k])||value[k]<0||value[k]>4000)||
+      value.light_entities<1||value.light_entities>127||value.series_with_known_gaps>value.light_entities+1||
+      value.starts_with_near_light_on>Math.min(value.presence_starts,value.near_light_ons)||value.near_light_ons>value.light_ons||
+      ![value.start,value.end].every(v=>typeof v==='string'&&/(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v)))||
+      Date.parse(value.end)<=Date.parse(value.start)||Date.parse(value.end)-Date.parse(value.start)>(maxHours===6?6:2)*3600000)return false;
+    observation.hidden=false;
+    const window=el('p','Quelle: Home Assistant Recorder · ');
+    window.append(stamp(value.start),' – ',stamp(value.end));
+    observation.append(el('h3','Habitus · Historische Beobachtung'),window,
+      el('p',`${value.presence_starts} beobachtete Anwesenheitsbeginne · ${value.light_ons} beobachtete Licht-Einschaltungen.`),
+      el('p',`${value.starts_with_near_light_on} Anwesenheitsbeginne mit einer beobachteten Einschaltung innerhalb von 120 Sekunden (${value.near_light_ons} Licht-Einschaltungen).`),
+      el('p',`${value.light_entities} Licht-Entitäten im Lesebereich (einschließlich möglicher Gruppen). ${value.series_with_known_gaps} Reihen ohne gültigen Anfangswert oder mit erkannten Lücken.`),
+      el('p','Vollständigkeit und Ursprung nicht bestätigt. Zeitliche Nähe belegt keine Automation oder manuelle Handlung. Fehlende Ereignisse sind keine Gegenbeispiele und keine Empfehlung.'));
+    const pattern=value.light_patterns;
+    const rows=pattern?.lights;
+    const integer=n=>Number.isSafeInteger(n)&&n>=0&&n<=4000;
+    if(maxHours===6&&pattern?.schema==='pilotsuite/habitus-arrival-light-patterns/1'&&
+      typeof pattern.arrival_series_known_gap==='boolean'&&Array.isArray(rows)&&
+      rows.length===value.light_entities&&rows.length<=31&&new Set(rows.map(r=>r?.entity)).size===rows.length&&
+      rows.every(r=>typeof r?.entity==='string'&&/^light\.[a-z0-9_]{1,128}$/.test(r.entity)&&
+        typeof r.light_series_known_gap==='boolean'&&integer(r.light_ons)&&integer(r.near_light_ons)&&
+        integer(r.arrival_starts_with_near_light_on)&&r.near_light_ons<=r.light_ons&&
+        r.arrival_starts_with_near_light_on<=Math.min(value.presence_starts,r.near_light_ons)&&
+        r.arrival_starts_with_near_light_on<=value.starts_with_near_light_on)&&
+      rows.reduce((a,r)=>a+r.light_ons,0)===value.light_ons&&
+      rows.reduce((a,r)=>a+r.near_light_ons,0)===value.near_light_ons&&
+      rows.filter(r=>r.light_series_known_gap).length+Number(pattern.arrival_series_known_gap)===value.series_with_known_gaps){
+      const section=el('section');section.append(el('h4','Beobachtete Lichtmuster je Entität'),
+        el('p','Wiederholung bedeutet mindestens zwei verschiedene beobachtete Anwesenheitsbeginne mit einer zeitnahen Einschaltung. Keine Trefferquote oder Aussage über Ursache, manuelle Bedienung oder fehlende Einschaltungen.'));
+      const list=el('ul');
+      for(const row of rows){
+        const li=el('li'),heading=el('strong',row.entity);
+        const distinct=row.arrival_starts_with_near_light_on;
+        li.append(heading,el('p',distinct+' verschiedene beobachtete Anwesenheitsbeginne · '+
+          row.near_light_ons+' zeitnahe Einschaltungen · '+row.light_ons+' beobachtete Einschaltungen insgesamt.'),
+          el('p',(distinct>=2?'Wiederholt beobachtete zeitliche Nähe. ':'Keine Wiederholung nachgewiesen. ')+
+            (pattern.arrival_series_known_gap||row.light_series_known_gap?'Bekannte Lücken in Anwesenheits- oder Lichtreihe.':'Keine Lücke erkannt; Vollständigkeit nicht belegt.')));
+        list.append(li);
+      }
+      section.append(list);observation.append(section);
+    }
+    return true;
+}
+
 /** Native zonal Activity UI; the owner supplies permission-scoped data and guarded callbacks. */
-export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt, originalFactory} = {}) {
+export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRangeConfirm, proofFactory, readRunReceipt, originalFactory, readWitnessedUndo, restoreWitnessedUndo} = {}) {
   const d = host.ownerDocument;
   const format = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'medium', timeStyle: 'short', ...(timeZone ? {timeZone} : {})
@@ -16,9 +69,12 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     const node=el('time',format.format(new Date(at)));node.dateTime=at;return node;
   };
   const root=el('section');root.className='ps-zone-activity';
-  const timeline=el('section'), log=el('section'), status=el('p');
+  const observation=el('section'), timeline=el('section'), log=el('section'), status=el('p');
+  observation.hidden=true;
+  log.className='ps-zone-activity-log';
   status.setAttribute('role','status');
-  root.append(timeline,log,status);host.append(root);
+  const witnessed=el('section');
+  root.append(observation,timeline,log,witnessed,status);host.append(root);
   let snapshot=null,pending=false,closed=false,review=null,timelineRows=[];
   const mountedProofs=new Set();
   const disposeProofs=()=>{
@@ -52,6 +108,67 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     }finally{
       pending=false;if(!closed)renderLog();
     }
+  }
+
+  function renderWitnessed(view){
+    witnessed.replaceChildren();
+    if(typeof readWitnessedUndo!=='function'||typeof restoreWitnessedUndo!=='function')return;
+    const valid=()=>!closed&&view===snapshot;
+    const message=el('p','Nur nachgewiesene eigene Ein/Aus-Aktionen derselben Sitzung. Keine Wiederherstellung aus dem Recorder.');
+    const content=el('div'),load=makeButton('Rückgängig-Verfügbarkeit prüfen',async()=>{
+      if(!valid()||load.disabled)return;
+      load.disabled=true;content.replaceChildren(el('p','Aktuelle Freigaben werden geprüft …'));
+      try{
+        const result=await readWitnessedUndo({zone:view.zone});
+        if(!valid())return;
+        if(!validResult(result,'observed'))throw Error('scope');
+        const rows=result.actions;
+        if(!rows.length){content.replaceChildren(el('p','Keine aktuell nachgewiesene rückgängig machbare Aktion.'));return;}
+        const list=el('ol'),preview=el('div'),selected=new Set();
+        let generation=0;
+        const check=makeButton('Auswahl als Vorschau prüfen',async()=>{
+          if(!valid()||check.disabled||!selected.size)return;
+          const ids=[...selected],request=++generation;
+          preview.replaceChildren(el('p','Aktuelle Gegenaktionen werden geprüft …'));
+          try{
+            const answer=await readWitnessedUndo({zone:view.zone,selected:ids});
+            if(!valid()||request!==generation)return;
+            if(!validResult(answer,'preview_only')||answer.actions.length!==ids.length||
+                 answer.actions.some(row=>!ids.includes(row.id)||!rows.some(old=>old.id===row.id&&old.entity===row.entity&&old.at===row.at)))throw Error('selection');
+            const steps=el('ol');
+            for(const row of answer.actions){const li=el('li');li.append(stamp(row.at),' · ',row.entity,' · Ein → Aus');steps.append(li);}
+            preview.replaceChildren(el('p',ids.length>1?'Nur Vorschau; mehrere Aktionen werden nicht gemeinsam ausgeführt.':'Einzelne Gegenaktion bewusst bestätigen:'),steps);
+            if(ids.length===1){
+              const confirm=makeButton('Einzeln rückgängig machen',async()=>{
+                if(!valid()||!confirm.isConnected||request!==generation||confirm.disabled)return;
+                confirm.disabled=true;check.disabled=true;load.disabled=true;generation++;
+                try{
+                  const outcome=await restoreWitnessedUndo({zone:view.zone,receipt:ids[0],confirmed:true});
+                  if(valid())preview.replaceChildren(el('p',outcome?.status==='restored'?'Zurückgesetzt und durch aktuellen Zustand bestätigt.':'Nicht bestätigt. Zustand prüfen; kein automatischer Wiederholungsversuch.'));
+                }catch{if(valid())preview.replaceChildren(el('p','Nicht bestätigt. Zustand zuerst prüfen.'));}
+                finally{if(valid())load.disabled=false;}
+              });preview.append(confirm);
+            }
+          }catch{if(valid()&&request===generation)preview.replaceChildren(el('p','Auswahl nicht mehr verfügbar. Erneut prüfen.'));}
+        });
+        check.disabled=true;
+        for(const row of rows){
+          const li=el('li'),label=el('label'),input=el('input');input.type='checkbox';
+          input.onchange=()=>{generation++;preview.replaceChildren();if(input.checked)selected.add(row.id);else selected.delete(row.id);check.disabled=!selected.size;};
+          label.append(input,' ',stamp(row.at),' · ',row.entity,' · Ein → Aus');li.append(label);list.append(li);
+        }
+        content.replaceChildren(list,check,preview);
+      }catch{if(valid())content.replaceChildren(el('p','Rückgängig-Verfügbarkeit nicht bestätigt.'));}
+      finally{if(valid())load.disabled=false;}
+    });
+    function validResult(result,kind){
+      return result?.status===kind&&result.anchor===view.zone&&result.batch_execution_available===false&&
+        Array.isArray(result.actions)&&result.actions.length<=5&&new Set(result.actions.map(row=>row?.id)).size===result.actions.length&&
+        result.actions.every(row=>typeof row?.id==='string'&&/^[A-Za-z0-9_-]{32}$/.test(row.id)&&
+          /^light\.[a-z0-9_]{1,128}$/.test(row.entity??'')&&typeof row.at==='string'&&Number.isFinite(Date.parse(row.at))&&row.from==='on'&&row.to==='off');
+    }
+    witnessed.append(el('h3','Nachgewiesene Rückgängig-Aktionen (bis zu fünf)'),message,load,content);
+    void load.onclick();
   }
 
   function renderTimeline(restore){
@@ -227,9 +344,11 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
     if(review)showConfirmation();
   }
 
+
+
   return {
     /** Each update cancels stale confirmation and may switch the scoped zone. */
-    update({zone,revision,timeline:events=[],actions=[]}={}){
+    update({zone,revision,timeline:events=[],actions=[],habitus_observed}={}){
       if(closed)return;
       const restore=timelineFocus(zone);
       const approved=new Set();
@@ -248,7 +367,7 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         status.textContent='Verlauf geändert. Bitte Sammelauswahl erneut prüfen.';
         review=null;
       }
-      renderTimeline(restore);renderLog();
+      renderHabitusObserved(observation,habitus_observed,{timeZone});renderTimeline(restore);renderLog();renderWitnessed(snapshot);
     },
     destroy(){closed=true;review=null;disposeProofs();timelineRows=[];root.remove();}
   };

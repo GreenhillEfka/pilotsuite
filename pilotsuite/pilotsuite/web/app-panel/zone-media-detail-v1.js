@@ -7,6 +7,7 @@ const STATUS={playing:'Wiedergabe',paused:'Pausiert',idle:'Bereit',
   buffering:'Wird geladen',off:'Aus',on:'Ein',standby:'Standby'};
 const owns=(object,key)=>Object.hasOwn(object,key);
 const safeText=(x,max=120)=>typeof x==='string'?x.trim().slice(0,max):'';
+const safeSources=rows=>Array.isArray(rows)&&rows.length>0&&rows.length<=64&&rows.every(value=>typeof value==='string'&&value.trim()&&value.length<=120&&!/[\x00-\x1f]/.test(value))&&new Set(rows).size===rows.length?rows:[];
 const safeVolume=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1;
 
 export function mediaArtwork(entity,picture){
@@ -64,8 +65,13 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       cover.referrerPolicy='no-referrer';cover.loading='lazy';cover.width=108;cover.height=108;
       cover.onerror=()=>cover.remove();root.append(cover);
     }
-    const group=make('div');group.setAttribute('role','group');group.setAttribute('aria-label','Mediensteuerung');
-    const enabled=typeof onAction==='function'&&Boolean(view.revision);
+    const group=make('div');group.setAttribute('role','group');
+    const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
+      view.powerOff&&!['off','standby'].includes(view.playback)||
+      view.play&&view.playback!=='playing'||view.pause&&view.playback==='playing'||
+      view.volumeSet&&view.volume!==null||view.sources.length>0||view.remoteKeys.length>0;
+    const enabled=typeof onAction==='function'&&Boolean(view.revision)&&actionable;
+    group.setAttribute('aria-label',enabled?'Mediensteuerung':'Medienstatus');
     const mark=(node,key)=>{
       node.dataset.mediaControl=key;node.disabled=!enabled;
       if(pending&&enabled)node.setAttribute('aria-disabled','true');
@@ -74,6 +80,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       const node=make('button',label);node.type='button';mark(node,action.kind);
       node.onclick=()=>void send(view,action);group.append(node);
     };
+    if(view.powerOn&&['off','standby'].includes(view.playback))button('Einschalten',{kind:'turn_on'});
+    if(view.powerOff&&!['off','standby'].includes(view.playback))button('Ausschalten',{kind:'turn_off'});
     if(view.play&&view.playback!=='playing')button('Wiedergabe',{kind:'play'});
     if(view.pause&&view.playback==='playing')button('Pause',{kind:'pause'});
     if(view.volume!==null&&view.volumeSet){
@@ -95,6 +103,16 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       };
       label.append(slider,' ',number);group.append(label);
     }else if(view.volume!==null)group.append(make('p','Lautstärke '+Math.round(view.volume*100)+' %'));
+    if(view.sources.length){
+      const label=make('label','Quelle '),select=make('select'),initial=view.sources.includes(view.currentSource)?view.currentSource:'';
+      label.append(select);const placeholder=make('option','Quelle auswählen');placeholder.value='';placeholder.disabled=true;select.append(placeholder);
+      for(const source of view.sources){const option=make('option',source);option.value=source;select.append(option);}
+      select.value=initial;mark(select,'source-select');
+      const apply=make('button','Quelle übernehmen');apply.type='button';mark(apply,'source');apply.disabled=true;
+      select.onchange=()=>{apply.disabled=!enabled||pending||select.value===initial||!view.sources.includes(select.value);};
+      apply.onclick=()=>{if(select.value!==initial&&view.sources.includes(select.value))void send(view,{kind:'source',source:select.value});};
+      group.append(label,apply);
+    }
     if(group.childNodes.length)root.append(group);
     if(view.remoteKeys.length){
       const remote=make('div');remote.setAttribute('role','group');remote.setAttribute('aria-label','Fernbedienung');
@@ -134,7 +152,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           cover:playing?mediaArtwork(entity,attrs.entity_picture):null,
           volume:available&&safeVolume(attrs.volume_level)?attrs.volume_level:null,
           volumeSet:capabilities?.volume===true,play:capabilities?.play===true,
-          pause:capabilities?.pause===true,remoteKeys};
+          pause:capabilities?.pause===true,powerOn:capabilities?.turn_on===true,powerOff:capabilities?.turn_off===true,
+          sources:available&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys};
       }
       if(!snapshot?.available){scopeVersion++;notice.textContent='';}
       render();

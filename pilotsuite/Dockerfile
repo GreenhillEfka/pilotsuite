@@ -25,7 +25,7 @@ RUN python fetch.py
 
 FROM base
 
-ARG BUILD_VERSION="0.1.0-alpha.136"
+ARG BUILD_VERSION="0.1.0-alpha.137"
 ARG BUILD_ARCH="amd64"
 
 LABEL \
@@ -36,7 +36,7 @@ LABEL \
     io.hass.description="Explainable, policy-governed Habitus intelligence for Home Assistant" \
     io.hass.url="https://github.com/GreenhillEfka/pilotsuite" \
     org.opencontainers.image.title="PilotSuite" \
-    org.opencontainers.image.description="PilotSuite v23 for Home Assistant" \
+    org.opencontainers.image.description="PilotSuite · Beyond Smart Home for Home Assistant" \
     org.opencontainers.image.source="https://github.com/GreenhillEfka/pilotsuite" \
     org.opencontainers.image.version="${BUILD_VERSION}"
 

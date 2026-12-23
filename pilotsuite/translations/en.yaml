@@ -62,6 +62,12 @@ configuration:
   styx_assist_hermes_key:
     name: "Optional · Hermes connection key"
     description: "Private Hermes key, distinct from Assist and LiteLLM."
+  styx_hermes_catalog_url:
+    name: "Optional · Hermes model catalog: HTTPS endpoint"
+    description: "Only the intended local HTTPS endpoint. Certificate and reachability are not yet verified."
+  styx_hermes_catalog_key:
+    name: "Optional · Hermes model catalog: API key"
+    description: "Separate Hermes access password. No active connection yet. The Supervisor stores this app option; protect backups."
   styx_litellm_key:
     name: "Optional · LiteLLM connection key"
     description: "For an explicitly configured LiteLLM connection only."

@@ -63,6 +63,12 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
         void panel.showNativeBrain(anchor,null,ids.legacyWayfinding?null:{rule});
       },ids);
       const verifyConfiguredRead=async()=>{
+        // Modern Brain deliberately loads its bounded trace view once on entry;
+        // configured conditions must not trigger another read or any action.
+        if(!legacyWayfinding)await page.waitForFunction(()=>calls.some(([op])=>op==='brain_runs'));
+        const runsBefore=await page.evaluate(()=>calls.filter(([op])=>op==='brain_runs'));
+        assert.equal(runsBefore.length,legacyWayfinding?0:1);
+        assert(runsBefore.every(([,data])=>data.anchor===ids.anchor));
         const visible=page.getByRole('button',{name:'Auslöser, Bedingungen und Ziele',exact:true});
         await visible.waitFor();
         assert(await visible.evaluate(el=>Boolean(el.compareDocumentPosition(el.getRootNode().querySelector('.brain-figure'))&
@@ -84,11 +90,12 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
         await panel.getByText('Das sind Ziele aus der Konfiguration, keine bestätigten Geräteaktionen.',{exact:true}).waitFor();
         await panel.getByRole('button',{name:'Zur Regelkarte',exact:true}).click();
         assert(await visible.evaluate(el=>el.getRootNode().activeElement===el));
-        assert.equal(await page.evaluate(()=>window.calls.some(([op])=>op==='brain_runs')),false);
+        assert.deepEqual(await page.evaluate(()=>calls.filter(([op])=>op==='brain_runs')),runsBefore);
+        assert.equal(await page.evaluate(()=>calls.some(([op])=>/parameter|preview|confirm|afterrun_trial/.test(op))),false);
       };
       if(legacyWayfinding){
         await page.getByText('Zonenkarte: Arbeitszimmer',{exact:true}).waitFor();
-        const guide=page.getByText('Grau gestrichelt: konfiguriert. Grün: belegte Regelspur. Türkis: belegter, laufender Pfad.',{exact:true});
+        const guide=page.getByText('Grau gestrichelt: konfiguriert. Gedämpft gestrichelt: historische Regelspur. Grün durchgehend: neu bestätigt. Türkis gemustert: belegter, laufender Pfad.',{exact:true});
         await guide.waitFor();
         const rules=page.getByRole('button',{name:'Regeln dieser Zone anzeigen',exact:true});
         assert(await rules.evaluate(el=>Boolean(el.compareDocumentPosition(el.getRootNode().querySelector('.brain-figure'))&

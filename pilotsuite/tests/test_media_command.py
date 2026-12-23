@@ -46,3 +46,19 @@ class MediaCommandTest(unittest.TestCase):
         self.assertIsNone(match(player,[remote,row('remote.ambiguous')],lambda _:True,lambda _:True))
         self.assertEqual(keys['select'],'CENTER')
         self.assertNotIn('shell',keys)
+
+    def test_exact_power_and_reported_source_only(self):
+        features=FEATURES|{'source':2048,'turn_on':128,'turn_off':256}
+        mask=16389|2048|128|256
+        row=player(mask,source_list=['HDMI 1','Streaming'])
+        self.assertEqual(command('source','Streaming',row,TIME.isoformat(),features),('select_source',{'source':'Streaming'}))
+        for value in ['Other','HDMI 1 ',None,True]:
+            self.assertIsNone(command('source',value,row,TIME.isoformat(),features))
+        for sources in [['HDMI 1','HDMI 1'],['','Streaming'],[1,'Streaming'],['Streaming\n']]:
+            self.assertIsNone(command('source','Streaming',player(mask,source_list=sources),TIME.isoformat(),features))
+        self.assertIsNone(command('source','Streaming',player(16389,source_list=['Streaming']),TIME.isoformat(),features))
+        self.assertIsNone(command('source','Streaming',row,'2026-12-20T00:00:00Z',features))
+        self.assertEqual(command('turn_off',None,row,TIME.isoformat(),features),('turn_off',{}))
+        self.assertIsNone(command('turn_on',None,row,TIME.isoformat(),features))
+        self.assertEqual(command('turn_on',None,player(mask,'off'),TIME.isoformat(),features),('turn_on',{}))
+        self.assertIsNone(command('turn_off',None,player(mask,'off'),TIME.isoformat(),features))

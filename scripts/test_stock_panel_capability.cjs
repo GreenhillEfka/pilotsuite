@@ -29,6 +29,9 @@ test('native diagnostics or exact old absent diagnostic plus valid workspace',as
   assert.deepEqual(await probe({...diagnostics,native_entry:true},workspace),
     {mode:'native',rows:workspace.zones,legacy:false,nativeEntry:true,nativeLightSwagger:false});
   assert.equal((await probe({...diagnostics,swagger:true,light_http:true},workspace)).nativeLightSwagger,true);
+  assert.deepEqual((await probe({...diagnostics,runtime_attested:true,native_protocol:3},workspace)).nativeStatus,{version:'0.1.10',protocol:3});
+  for(const payload of [{runtime_attested:false,native_protocol:3},{runtime_attested:true,native_protocol:'3'},{runtime_attested:true,native_protocol:3,integration_version:'unsafe\ntext'}])
+    assert.equal((await probe({...diagnostics,...payload},workspace)).nativeStatus,undefined);
   for(const flags of [{swagger:true,light_http:false},{swagger:false,light_http:true},{swagger:true,light_http:'yes'}])
     assert.equal((await probe({...diagnostics,...flags},workspace)).nativeLightSwagger,false);
   assert.equal((await probe(unknown,{zones:[]})).mode,'native');
