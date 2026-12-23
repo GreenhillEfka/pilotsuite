@@ -1,6 +1,7 @@
 """Real HA Core and inert fixture only; no Supervisor or device effects."""
 import asyncio, json, shutil, socket, sys, tempfile
 from datetime import timedelta
+from itertools import count
 from unittest.mock import patch
 from aiohttp import ClientSession
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
@@ -476,9 +477,17 @@ async def main():
             await ws.send_json({'type':'auth','access_token':token})
             assert (await ws.receive_json())['type']=='auth_ok'
 
-          async def request(ws, sequence, command, **extra):
+          # Core requires strictly increasing IDs on every authenticated
+          # socket. Allocate centrally, including interleaved visitor requests,
+          # so inserting another assertion cannot accidentally reuse an ID.
+          sequence_ids=count(1)
+          async def request(ws, command, **extra):
+            sequence=next(sequence_ids)
             await ws.send_json(dict(id=sequence,type=comp+'/'+command,**extra))
-            return await ws.receive_json()
+            answer=await ws.receive_json()
+            assert answer.get('id')==sequence and answer.get('type')=='result',answer
+            assert answer.get('error',{}).get('code')!='id_reuse',answer
+            return answer
 
           def proofs(answer):
             assert answer['success'], answer
@@ -486,34 +495,34 @@ async def main():
 
           async with ClientSession() as session, session.ws_connect(url+'/api/websocket') as ws:
             await connect(tokens[0],ws)
-            workspace=await request(ws,1,'workspace',anchor=binding.anchor)
+            workspace=await request(ws,'workspace',anchor=binding.anchor)
             assert workspace['result']['timeline_run_preview'] is True, workspace
             async with session.get(url+'/pilotsuite-single-action/zone-timeline-run-proof-v1.js') as js:
               assert js.status==200 and 'export function createZoneTimelineRunProof' in await js.text()
-            assert proofs(await request(ws,2,'zone_activity',anchor=binding.anchor))==[]
+            assert proofs(await request(ws,'zone_activity',anchor=binding.anchor))==[]
             assert workspace['result']['habitus_observation_hours']==[2,6],workspace
-            extended=await request(ws,20,'zone_activity',anchor=binding.anchor,observation_hours=6)
+            extended=await request(ws,'zone_activity',anchor=binding.anchor,observation_hours=6)
             assert extended['success'],extended
             aggregate=extended['result']
             assert set(aggregate)=={'zone','revision','observation_hours','habitus_observed'},aggregate
             assert aggregate['zone']==binding.anchor and aggregate['observation_hours']==6
             summary=aggregate['habitus_observed']
             assert summary and summary['coverage_confirmed'] is False and summary['origin']=='unknown',summary
-            assert not (await request(ws,21,'zone_activity',anchor=binding.anchor,observation_hours=6,run_proofs=True))['success']
-            assert not (await request(ws,22,'zone_activity',anchor=binding.anchor,observation_hours=24))['success']
-            result=await request(ws,3,'zone_activity',anchor=binding.anchor,run_proofs=True)
+            assert not (await request(ws,'zone_activity',anchor=binding.anchor,observation_hours=6,run_proofs=True))['success']
+            assert not (await request(ws,'zone_activity',anchor=binding.anchor,observation_hours=24))['success']
+            result=await request(ws,'zone_activity',anchor=binding.anchor,run_proofs=True)
             receipts_on_panel=proofs(result)
             assert len(receipts_on_panel)==1, result
             receipt=receipts_on_panel[0]
-            assert (await request(ws,4,'timeline_run_receipt',receipt=receipt))['result']=={
+            assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={
                 'status':'verified','action':'turn_on'}
             async with session.ws_connect(url+'/api/websocket') as visitor:
               await connect(tokens[1],visitor)
-              assert proofs(await request(visitor,1,'zone_activity',anchor=binding.anchor,run_proofs=True))==[]
-              assert not (await request(visitor,2,'timeline_run_receipt',receipt=receipt))['success']
+              assert proofs(await request(visitor,'zone_activity',anchor=binding.anchor,run_proofs=True))==[]
+              assert not (await request(visitor,'timeline_run_receipt',receipt=receipt))['success']
             reg.async_update_entity(binding.rule,labels=set())
             await hass.async_block_till_done()
-            assert (await request(ws,5,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
+            assert (await request(ws,'timeline_run_receipt',receipt=receipt))['result']=={'status':'unavailable'}
           print('PASS opt-in timeline request and exact receipt via real Home Assistant',flush=True)
         print('PASS real isolated Recorder + completed native trace + sanitized timeline receipt',flush=True)
         return

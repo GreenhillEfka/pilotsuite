@@ -3174,11 +3174,22 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await panel.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
    if(brainDevices){
     const pin=id=>panel.locator('.brain-region[data-brain-key="'+id+'"]');
-    for(const [id,glyph,icon] of [[light,'light','💡'],[socketId,'outlet','🔌'],['device:'+socketId,'outlet','🔌']]){
-     assert.equal(await pin(id).getAttribute('data-node-glyph'),glyph);
+    const glyph=async(id,kind,icon)=>{
+     assert.equal(await pin(id).getAttribute('data-node-glyph'),kind);
      assert.ok((await pin(id).evaluate(el=>getComputedStyle(el,':after').content)).includes(icon));
+    };
+    await glyph(light,'light','💡');await glyph('device:'+socketId,'outlet','🔌');
+    // CI also enables the scene fixture, adding a fourth light. The zone map
+    // intentionally pages the independent entity pins four at a time.
+    const next=panel.getByRole('button',{name:'Weitere Geräte',exact:true});
+    const previous=panel.getByRole('button',{name:'Vorige Geräte',exact:true});
+    if(sceneCapture){
+     assert.equal(await pin(socketId).count(),0);
+     await next.click();
     }
+    await glyph(socketId,'outlet','🔌');
     assert.equal(await pin(socketId).getAttribute('data-switch-state'),'on');
+    if(sceneCapture){await previous.click();await glyph(light,'light','💡');}
     assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
    }
    if(process.env.PILOTSUITE_TEST_SEMANTIC_WHEEL==='1'){
