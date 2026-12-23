@@ -167,9 +167,11 @@
    zoneEditorMenuLink.textContent='Geräte verwalten';
    zoneEditorMenuLink.href='#ps-native-editor';
   }else if(mode==='native'){
+   zoneEditorMenuLink.removeAttribute('aria-current');
    zoneEditorMenuLink.textContent='Habitus-Zonen öffnen (Editor nicht verfügbar)';
    zoneEditorMenuLink.href='#ps-native-zones';
   }else{
+   zoneEditorMenuLink.removeAttribute('aria-current');
    zoneEditorMenuLink.textContent=mode==='stock'?'Zonenbestand lesen':'Habitus-Zonen öffnen';
    zoneEditorMenuLink.href='#ps-native-zones';
   }
@@ -2682,7 +2684,10 @@
    'native-styx':'Lokale Auskunft über freigegebene Zonen. Kein Modell, keine Schaltung.',
   }[next];
   for(const a of sidebar.querySelectorAll('a')){
-   if(a.hash==='#ps-'+next&&(next!=='native-editor'||(a===zoneLabelsMenuLink?labels:!labels)))a.setAttribute('aria-current','page');
+   // The unavailable Editor shortcut deliberately points to the same zone
+   // page, but it is not that page's primary navigation entry.
+   const editorFallback=a===zoneEditorMenuLink&&a.hash==='#ps-native-zones';
+   if(!editorFallback&&a.hash==='#ps-'+next&&(next!=='native-editor'||(a===zoneLabelsMenuLink?labels:!labels)))a.setAttribute('aria-current','page');
    else a.removeAttribute('aria-current');
   }
   if(next==='native-styx'&&styxNav)styxNav.open=true;

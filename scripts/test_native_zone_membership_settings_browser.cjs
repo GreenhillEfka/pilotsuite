@@ -24,7 +24,7 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
     window.receipts=[];
     const hass={connection,entities,states:{},user:{id:'fixture',is_admin:true},callWS:async req=>{
      const op=req.type.split('/').pop();
-     window.receipts.push([op,req.action,req.entity,req.anchor]);
+     window.receipts.push([op,req.action,req.entity,req.anchor,req.include_device_scope===true,req.include_rule_parameters===true]);
      if(op==='brain_topology')return {rules:[]};
      if(op==='workspace'&&req.anchor){
       const ids=req.anchor===anchor?['light.known',...(current['light.new'].labels.includes('native_zone')?['light.new']:[])]:['light.other'];
@@ -117,12 +117,19 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[1]==='save').length),1);
    await page.evaluate(()=>window.openZone());
    await page.getByText('Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.',{exact:true}).waitFor();
-   const scopedReads=()=>page.evaluate(()=>window.receipts.filter(r=>r[0]==='workspace'&&r[3]==='binary_sensor.test_zone').length);
+   // An open modern zone hydrates its Mini-Brain once with an additional
+   // scoped device projection. Count the two request shapes independently:
+   // polling for the transient aggregate +1 raced the automatic Mini read.
+   const scopedReads=()=>page.evaluate(()=>window.receipts.filter(r=>r[0]==='workspace'&&r[3]==='binary_sensor.test_zone').map(r=>r.slice(4)));
+   const miniStatus=page.locator('[data-ps-mini-brain] > [role="status"]');
+   await miniStatus.filter({hasText:/^Zonenstruktur und aktuelle Entitäten/}).waitFor();
    const before=await scopedReads();
    await page.evaluate(async()=>{window.registryChange('light.other',['other_zone','reading']);await new Promise(r=>setTimeout(r,350));});
-   assert.equal(await scopedReads(),before);
+   assert.deepEqual(await scopedReads(),before,'foreign label changes do not reload this zone');
    await page.evaluate(()=>window.registryChange('light.new',['native_zone','reading']));
-   await page.waitForFunction(count=>window.receipts.filter(r=>r[0]==='workspace'&&r[3]==='binary_sensor.test_zone').length===count+1,before);
+   await page.waitForFunction(count=>window.receipts.filter(r=>r[0]==='workspace'&&r[3]==='binary_sensor.test_zone'&&!r[4]).length===count+1,before.filter(r=>!r[0]).length);
+   await miniStatus.filter({hasText:/^Zonenstruktur und aktuelle Entitäten/}).waitFor();
+   assert.deepEqual((await scopedReads()).slice(before.length),[[false,false],[true,true]],'one selected-zone reload plus exactly one automatic scoped Mini projection');
    assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[0]==='workspace'&&r[3]==='binary_sensor.other_zone').length),0);
    await page.evaluate(()=>window.openBrain());
    const tags=page.getByRole('checkbox',{name:'Tags anzeigen'});

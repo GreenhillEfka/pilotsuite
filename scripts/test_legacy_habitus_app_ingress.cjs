@@ -1561,6 +1561,19 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.equal(await entry.getAttribute('target'),null);
      assert.equal(await branch.getByRole('link',{name:'Labels verwalten',exact:true}).count(),0);
      assert.equal(await branch.getByRole('link',{name:'Geräte verwalten',exact:true}).count(),0);
+     const zones=page.locator('#ps-main-navigation .ps-sidebar-zones');
+     const fallback=branch.locator('a[href="#ps-native-zones"]');
+     const overview=zones.locator('a[href="#ps-native-zones"]');
+     assert.equal(await overview.textContent(),'Zonenübersicht');
+     assert.equal(await fallback.getAttribute('aria-current'),null,'fallback is not the selected zone page');
+     assert.equal(await overview.getAttribute('aria-current'),null);
+     await zones.locator('summary').waitFor();if(!await zones.evaluate(el=>el.open))await zones.locator('summary').click();
+     await zones.locator('button[data-zone-anchor="'+anchor+'"][aria-current="location"]').waitFor({state:'attached'});
+     await overview.click();await zone.waitFor();assert.equal(await overview.getAttribute('aria-current'),'page');
+     assert.equal(await fallback.getAttribute('aria-current'),null,'fallback never becomes a second current page');
+     assert.equal(await zones.locator('button[aria-current]').count(),0);
+     await zone.click();await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
+     assert.equal(await overview.getAttribute('aria-current'),null);assert.equal(await fallback.getAttribute('aria-current'),null);
     }else{
      const editorEntry=branch.getByRole('link',{name:labelListTest||navigationContract?'Labels verwalten':'Geräte verwalten',exact:true});
      if(labelListTest){assert.equal(await editorEntry.getAttribute('href'),'#ps-native-editor');assert.equal(await editorEntry.getAttribute('target'),null);}
@@ -1980,10 +1993,15 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await panel.evaluate((el,a)=>el.openView('zones',{anchor:a,room:'room-one'}),anchor);
    await chart(genericPower).scrollIntoViewIfNeeded();await chart(genericPower).getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
    assert.equal(await chart(genericPower).locator('svg').count(),0);assert.equal(history().length,before+1);
-   roomRevoked=false;
+   // Keep the first room revoked during navigation. Restoring it before the
+   // asynchronous browser click creates a legitimate new old-room read race.
+   await chart(genericEnergy).scrollIntoViewIfNeeded();
+   await chart(genericEnergy).getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
+   assert.equal(await chart(genericEnergy).locator('svg').count(),0);
+   assert.equal(history().length,before+1,'revocation must fence the queued sibling sensor too');
    await panel.evaluate((el,a)=>el.openView('zones',{anchor:a,room:'room-two'}),anchor);
    await chart(genericCo2).scrollIntoViewIfNeeded();await chart(genericCo2).locator('svg').waitFor();
-   assert.equal(await chart(genericPower).count(),0);
+   assert.equal(await chart(genericPower).count(),0);assert.equal(await chart(genericEnergy).count(),0);
    const motion=chart('binary_sensor.generic_motion');await motion.scrollIntoViewIfNeeded();await motion.locator('[data-ps-binary-timeline]').waitFor();
    assert.deepEqual(await motion.locator('circle[data-state]').evaluateAll(nodes=>nodes.map(el=>el.getAttribute('data-state'))),['on','off','unknown']);
    assert.equal(await motion.locator('path').count(),0);

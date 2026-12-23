@@ -596,11 +596,14 @@ function start(script,args,find){
    ['assumed',/^Nicht bestätigt$/],['unit_mismatch',/^Einheit geändert$/],['valid',/^21,4 °C$/]
   ])await reading('zone',value,zoneReading,expected);
   assert.equal(await brainLink.evaluate(el=>el.getRootNode().activeElement===el),true);
-  const current=key=>appFrame.locator(`#ps-main-navigation a[href="#ps-native-${key}"]`).getAttribute('aria-current');
+  const current=key=>appFrame.locator(key==='zones'
+   ?'#ps-main-navigation .ps-sidebar-zones a[href="#ps-native-zones"]'
+   :`#ps-main-navigation a[href="#ps-native-${key}"]`).getAttribute('aria-current');
   const appHash=()=>appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash);
   const zoneSidebar=appFrame.locator('#ps-main-navigation .ps-sidebar-zones');
   const currentZoneButtons=zoneSidebar.locator('button[data-zone-anchor][aria-current]');
   const checkZoneNavigation=async(anchor='binary_sensor.native_presence_0')=>{
+   assert.equal(await appFrame.locator('#ps-main-navigation .ps-sidebar-zone-editor a[href="#ps-native-zones"][aria-current]').count(),0,'Editor fallback is never another current zone entry');
    if(anchor===null){
     await zoneSidebar.locator('a[href="#ps-native-zones"][aria-current="page"]').waitFor({state:'attached'});
     assert.equal(await currentZoneButtons.count(),0,'overview is the only selected zone entry');
@@ -1957,7 +1960,9 @@ function start(script,args,find){
   await visibleZoneCards.getByRole('button',{name:/^native presence 0/}).press('Enter');
   await settingsReturn.waitFor();
   assert.equal(await appHash(),'#ps-native-settings');
-  assert.equal(await current('zones'),'location');
+  assert.equal(await current('settings'),'page','the selected Settings view is the current primary route');
+  assert.equal(await current('zones'),null);
+  assert.equal(await currentZoneButtons.count(),0,'a Settings context does not select a zone navigation item');
   const preference=role=>appFrame.locator(`[data-ps-light-preference="${role}"]`);
   await preference('dynamic').getByText('Aus',{exact:true}).waitFor();
   await preference('mood').getByText('Aus',{exact:true}).waitFor();

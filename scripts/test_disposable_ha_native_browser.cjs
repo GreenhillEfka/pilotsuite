@@ -192,9 +192,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.').waitFor();
     const level=page.locator('.brain-panel');
     assert.equal(await level.getAttribute('data-brain-level'),'overview');
-    const marker=page.locator('.native-brain-markers button').filter({hasText:/^native presence 0$/i});
+    const marker=page.locator('.native-brain-markers button[data-brain-key="'+data.native[0].anchor+'"]');
+    // The preceding directed-edge rotation deliberately changes the camera.
+    // A semantic key on an occluded marker is not a valid user interaction:
+    // Playwright.press may silently address the stage instead. Find the
+    // exact zone's visible spatial point through ordinary camera controls,
+    // never expose a hidden marker or bypass the semantic zoom handler.
+    assert.equal(await marker.count(),1);
+    for(let i=0;i<24&&!await marker.isVisible();i++)
+      await page.getByRole('button',{name:'Rechts drehen',exact:true}).tap();
+    assert.ok(await marker.isVisible(),'exact native zone marker is visible after camera rotation');
+    await marker.focus();
+    assert.equal(await marker.evaluate(el=>el.getRootNode().activeElement===el),true,'semantic zoom targets the exact visible point');
     await marker.press('+');
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByText('Zonenkarte: native presence 0',{exact:true}).waitFor();
+    console.log('PASS native spatial keyboard zoom into exact visible zone after camera rotation');
     await page.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
     const brainIndex = page.locator('details.brain-index');
     assert.equal(await brainIndex.evaluate(el=>el.open),false,'the optional index is collapsed by default');
@@ -599,4 +612,4 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       if(child.exitCode===null)child.kill();
     }
   }
-})().catch(err=>{console.error(err.message);process.exitCode=1;});
+})().catch(err=>{console.error(err.stack||err.message);process.exitCode=1;});

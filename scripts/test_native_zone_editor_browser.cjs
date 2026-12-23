@@ -29,6 +29,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
        return {zones:[{name:'Erste Zone',anchor:'binary_sensor.first',state:'on'},
         {name:'Andere Zone',anchor:'binary_sensor.other',state:'off'}]};
       }
+      if(req.type==='pilotsuite_single_action/workspace_diagnostics'&&admin)
+       return {core_version:'fixture-core',integration_version:'fixture-native',runtime_attested:true,native_protocol:3,native_entry:true};
       if(req.type.endsWith('/zone_label_membership')&&admin){
        assertScope(req);
        const row={anchor:req.anchor,entity:req.entity,label:'other_zone',present:window.savedLabels.includes('other_zone'),revision:'fixture'};
@@ -141,11 +143,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const beforeDiag=await callCount();await diagnosis.click();
     const status=panel.getByRole('heading',{name:'Version und Sicherungen',exact:true});await status.waitFor();
     assert(await status.evaluate(el=>el===el.getRootNode().activeElement));assert.equal(await diagnosis.getAttribute('aria-pressed'),'true');
-    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeDiag),[{type:'pilotsuite_single_action/workspace'}]);
+    await panel.getByText('Status gelesen.',{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeDiag),[{type:'pilotsuite_single_action/workspace'},{type:'pilotsuite_single_action/workspace_diagnostics'}]);
     const diagLength=await page.evaluate(()=>history.length),beforeReconnect=await callCount();await disconnect();await ready();await status.waitFor();
     assert(await status.evaluate(el=>el===el.getRootNode().activeElement),'same-connection reconnect restores Diagnosis focus after a fresh read');
     assert.equal(await diagnosis.getAttribute('aria-pressed'),'true');
-    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeReconnect),[{type:'pilotsuite_single_action/workspace'}]);
+    await panel.getByText('Status gelesen.',{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeReconnect),[{type:'pilotsuite_single_action/workspace'},{type:'pilotsuite_single_action/workspace_diagnostics'}]);
     assert.equal(await page.evaluate(()=>history.length),diagLength);
     await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
     assert.equal(await members.count(),0); // Restored navigation, never a draft/action.

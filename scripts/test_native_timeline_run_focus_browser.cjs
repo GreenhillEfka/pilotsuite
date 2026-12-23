@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
-const source=file=>fs.readFileSync(path.join(__dirname,'../custom_components/pilotsuite_single_action',file),'utf8').replace('export function','function');
+const source=file=>'data:text/javascript;base64,'+fs.readFileSync(path.join(__dirname,'../custom_components/pilotsuite_single_action',file)).toString('base64');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
@@ -13,9 +13,9 @@ const source=file=>fs.readFileSync(path.join(__dirname,'../custom_components/pil
    const transport=[];
    await page.route('**/*',r=>{transport.push(r.request().url());return r.abort();});
    await page.setContent('<button id="outside">Außerhalb der Zeitleiste</button><main id="fixture"></main>');
-   await page.addScriptTag({content:source('zone_timeline_run_proof.js')});
-   await page.addScriptTag({content:source('zone_activity_panel.js')});
-   await page.evaluate(()=>{
+   await page.evaluate(async({proofSource,activitySource})=>{
+    const {createZoneTimelineRunProof}=await import(proofSource);
+    const {mountZoneActivity}=await import(activitySource);
     const root=document.querySelector('#fixture').attachShadow({mode:'open'});
     const where='2026-12-21T11:00:00+00:00';
     const a={at:where,label:'Bürolampe eingeschaltet',kind:'Zustand'};
@@ -45,7 +45,7 @@ const source=file=>fs.readFileSync(path.join(__dirname,'../custom_components/pil
     testView.destroy=()=>view.destroy();
     testView.focus=()=>root.activeElement;
     testView.update('first');
-   });
+   },{proofSource:source('zone_timeline_run_proof.js'),activitySource:source('zone_activity_panel.js')});
    const row=page.getByRole('listitem').filter({hasText:'Bürolampe eingeschaltet'});
    const button=row.getByRole('button',{name:'Laufbeleg öffnen',exact:true});
    const heading=page.getByRole('heading',{name:'Ereigniszeitleiste',exact:true});
