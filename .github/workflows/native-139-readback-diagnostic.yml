@@ -1,0 +1,88 @@
+name: Native 139 read-only delivery diagnosis
+on:
+  push:
+    branches: [diagnostic/native-139-delivery-readback]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  readback:
+    if: ${{ github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/diagnostic/native-139-delivery-readback' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read exact same-run tested artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pilotsuite-native-installable
+          path: expected
+          repository: GreenhillEfka/pilotsuite
+          run-id: 51440171676
+          github-token: ${{ github.token }}
+      - name: Read fixed release metadata and compare expected assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          python - <<'PY'
+          import hashlib, json, pathlib, subprocess
+          PREFIX = "repos/GreenhillEfka/pilotsuite"
+          TAG = "0.1.11"
+          MAIN = "ee3abec88413164da64fd1ce1fb6894d7cfa6542"
+          NAMES = ("pilotsuite-native.zip", "pilotsuite-native-receipt.json")
+          def api(path, binary=False):
+              accept = "application/octet-stream" if binary else "application/vnd.github+json"
+              p = subprocess.run(["gh","api","--hostname","github.com","--method","GET",path,"-H","Accept: "+accept],capture_output=True,timeout=45,check=False)
+              if p.returncode:
+                  raise RuntimeError("GET unavailable")
+              return p.stdout if binary else json.loads(p.stdout)
+          def pages(path):
+              rows=[]
+              for page in range(1,21):
+                  items=api(f"{path}?per_page=100&page={page}")
+                  if type(items) is not list or len(items)>100:
+                      raise RuntimeError("bad listing")
+                  rows.extend(items)
+                  if len(items)<100: return rows
+              raise RuntimeError("listing bound")
+          def oid(row):
+              v=row.get("id")
+              if type(v) is not int or v<1: raise RuntimeError("invalid ID")
+              return v
+          def resolve(obj):
+              for _ in range(5):
+                  if obj.get("type")=="commit": return obj.get("sha")
+                  s=obj.get("sha")
+                  if obj.get("type")!="tag" or not isinstance(s,str) or len(s)!=40 or any(c not in "0123456789abcdef" for c in s): raise RuntimeError("tag identity")
+                  obj=api(PREFIX+"/git/tags/"+s)["object"]
+              raise RuntimeError("tag nesting")
+          try:
+              main=api(PREFIX+"/git/ref/heads/main")
+              tag=api(PREFIX+"/git/ref/tags/"+TAG)
+              print("main_exact="+str(main.get("ref")=="refs/heads/main" and resolve(main["object"])==MAIN))
+              print("tag_exact="+str(tag.get("ref")=="refs/tags/"+TAG and resolve(tag["object"])==MAIN))
+              matches=[r for r in pages(PREFIX+"/releases") if r.get("tag_name")==TAG]
+              print("visible_release_count="+str(len(matches)))
+              if len(matches)==1:
+                  r=matches[0]
+                  target=r.get("target_commitish")
+                  print("draft="+str(r.get("draft") is True))
+                  print("target_class="+("exact" if target==MAIN else "main" if target=="main" else "other"))
+                  assets=pages(PREFIX+"/releases/"+str(oid(r))+"/assets")
+                  print("asset_count="+str(len(assets)))
+                  print("unexpected_count="+str(sum(a.get("name") not in NAMES for a in assets)))
+                  for name in NAMES:
+                      candidates=[a for a in assets if a.get("name")==name]
+                      print(name+" count="+str(len(candidates)))
+                      if len(candidates)==1:
+                          a=candidates[0]; expected=pathlib.Path("expected",name).read_bytes()
+                          if len(expected)>8_000_000: raise RuntimeError("expected asset bound")
+                          same_size=a.get("size")==len(expected)
+                          digest_ok=a.get("digest")=="sha256:"+hashlib.sha256(expected).hexdigest()
+                          print(name+" uploaded="+str(a.get("state")=="uploaded")+" size_match="+str(same_size)+" digest_match="+str(digest_ok))
+                          if same_size and a.get("state")=="uploaded":
+                              actual=api(PREFIX+"/releases/assets/"+str(oid(a)),binary=True)
+                              print(name+" bytes_match="+str(actual==expected))
+          except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+              raise SystemExit("Read-only diagnosis unavailable") from None
+          PY
