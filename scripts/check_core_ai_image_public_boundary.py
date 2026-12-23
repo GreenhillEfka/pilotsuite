@@ -8,6 +8,7 @@ import asyncio
 from base64 import b64decode
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -95,10 +96,25 @@ async def run():
                 assert [entry.resolve() for entry in files]==[path],files
                 assert await hass.async_add_executor_job(path.read_bytes)==PNG
             assert hass.data[DATA_PREFERENCES].as_dict()==prefs
-            # No capability falsely registered by PilotSuite.
+            # No capability falsely registered by PilotSuite. HA's entity
+            # metaclass exposes _attr_supported_features as a descriptor on
+            # the class; check the public property of actual instances.
+            from custom_components.pilotsuite_single_action import ai_data_inference_entry as data_entry, ai_decision_inference_entry as decision_entry
             from custom_components.pilotsuite_single_action.ai_task import PilotSuiteDataTask,PilotSuiteDecisionTask
-            assert not (PilotSuiteDataTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
-            assert not (PilotSuiteDecisionTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
+            from custom_components.pilotsuite_single_action.ai_local_task_runtime import public_local_tasks
+            assert data_entry.PLATFORM_READY is False and decision_entry.PLATFORM_READY is False
+            assert not hass.config_entries.async_entries(DOMAIN)
+            assert data_entry.DATA_KEY not in hass.data and decision_entry.DATA_KEY not in hass.data
+            assert public_local_tasks(hass,user)==[{'capability':'generate_data','status':'not_enabled'},
+                {'capability':'generate_image','status':'provider_missing'},
+                {'capability':'evaluate','status':'not_enabled'}]
+            inactive=SimpleNamespace(current=lambda **_:False)
+            for cls,feature in ((PilotSuiteDataTask,AITaskEntityFeature.GENERATE_DATA),
+                                (PilotSuiteDecisionTask,AITaskEntityFeature.EVALUATE)):
+                entity=cls(inactive)
+                assert entity.available is False and entity.supported_features==feature
+                assert not (entity.supported_features&AITaskEntityFeature.GENERATE_IMAGE)
+                assert not any(isinstance(loaded,cls) for loaded in component.entities)
         finally:await hass.async_stop()
     print(f"PASS pinned Core {runtime}: actual public image API stores media and returns signed result, no raw bytes; explicit same-ID session reuse, implicit fresh session, different owner denied, no PilotSuite image entity")
 

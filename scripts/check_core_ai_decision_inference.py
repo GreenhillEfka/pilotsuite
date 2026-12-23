@@ -107,6 +107,7 @@ async def run():
                     lambda:async_evaluate(hass,**(args|{'entity_id':data_id})),
                     lambda:async_generate_data(hass,entity_id=entity_id,task_name='Data',instructions='Denied'),
                     lambda:async_generate_image(hass,entity_id=entity_id,task_name='Image',instructions='Denied'),
+                    lambda:async_generate_image(hass,entity_id=data_id,task_name='Image',instructions='Denied'),
                     lambda:native._async_evaluate(EvaluationTask('Denied',questions,state,attachments=[object()]))):
                     try:await bad()
                     except HomeAssistantError:pass
