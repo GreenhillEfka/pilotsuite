@@ -10,7 +10,8 @@ from pilotsuite import native_session_handoff_api as api
 ACTOR='a'*32
 TOKEN='synthetic-ingress-token'
 ROW={'id':ACTOR,'is_active':True,'system_generated':False,'is_owner':False,'group_ids':['system-admin']}
-PANEL={'url_path':'pilotsuite-zone','component_name':'custom','config':{'pilotsuite_control_protocol':3,
+PANEL={'url_path':'pilotsuite-zone','component_name':'custom','title':'PilotSuite',
+       'require_admin':True,'default_visible':True,'show_in_sidebar':True,'config':{'pilotsuite_control_protocol':3,
        '_panel_custom':{'name':'ps-zone-action','module_url':'/pilotsuite-single-action/zone-v27.js',
                         'embed_iframe':False,'trust_external':False}}}
 
@@ -35,11 +36,15 @@ class Handoff(IsolatedAsyncioTestCase):
             self.assertEqual(calls,['info',{'type':'auth','access_token':TOKEN},{'id':1,'type':'config/auth/list'},
                                     {'id':2,'type':'get_panels'},{'id':3,'type':'config/auth/list'}])
             revoked=True;self.assertFalse(await authority.verify_admin(TOKEN,ACTOR,native_panel=True))
-            revoked=False;panels={};calls.clear();self.assertFalse(await authority.verify_admin(TOKEN,ACTOR,native_panel=True))
+            revoked=False;panels={'pilotsuite-zone':PANEL|{'title':None,'require_admin':False,'default_visible':False,'show_in_sidebar':False}}
+            self.assertFalse(await authority.verify_admin(TOKEN,ACTOR,native_panel=True))
+            panels={};calls.clear();self.assertFalse(await authority.verify_admin(TOKEN,ACTOR,native_panel=True))
             self.assertEqual(calls[-1],{'id':2,'type':'get_panels'})
     def test_exact_native_descriptor_only(self):
         self.assertTrue(authority.confirmed_native_panel({'pilotsuite-zone':PANEL}))
-        for changed in [PANEL|{'url_path':'/wrong'},PANEL|{'component_name':'iframe'},PANEL|{'config':{'pilotsuite_control_protocol':2}},
+        for changed in [PANEL|{'title':None,'require_admin':False,'default_visible':False,'show_in_sidebar':False},
+                        PANEL|{'show_in_sidebar':False},PANEL|{'default_visible':False},PANEL|{'require_admin':False},
+                        PANEL|{'title':'Companion'},PANEL|{'url_path':'/wrong'},PANEL|{'component_name':'iframe'},PANEL|{'config':{'pilotsuite_control_protocol':2}},
                         PANEL|{'config':PANEL['config']|{'_panel_custom':PANEL['config']['_panel_custom']|{'trust_external':True}}}]:
             self.assertFalse(authority.confirmed_native_panel({'pilotsuite-zone':changed}))
     async def test_actual_handler_returns_only_availability(self):

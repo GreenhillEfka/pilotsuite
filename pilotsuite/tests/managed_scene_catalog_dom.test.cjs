@@ -31,3 +31,23 @@ test('wrong actor absent, cross-zone row or duplicate denied',async()=>{
     assert.ok(flat(sub).some(n=>/nicht eindeutig gelesen/.test(n.textContent)));
   }
 });
+test('fenced metadata shows exact stored revision, no control, invalid or foreign hidden',async()=>{
+  const {mountManagedSceneCatalog}=await modulePromise;
+  const recovery={...payload,status:'recovery_required',recovery:[
+    {...row,previousRevision:1,pendingRevision:2,storedRevision:1},
+    {...twin,previousRevision:7,pendingRevision:8,storedRevision:8}]};
+  const host=doc.createElement('main');
+  assert.ok(mountManagedSceneCatalog(host,{payload:recovery,anchor,actor,existingEntities:[row.entity]}));
+  const lis=flat(host).filter(n=>n.tag==='li');
+  assert.equal(lis.length,2);
+  assert.match(lis[0].textContent,/Gespeicherte Revision 1.*nicht gespeichert/);
+  assert.match(lis[1].textContent,/Gespeicherte Revision 8.*Ausführung nicht freigegeben/);
+  assert.equal(flat(host).some(n=>['button','a','form','b'].includes(n.tag)),false);
+  for(const payload of [{...recovery,actor:'foreign'},{...recovery,recovery:[{...recovery.recovery[0],storedRevision:3}]},
+    {...recovery,recovery:[{...recovery.recovery[0],zone:'binary_sensor.foreign'}]},
+    {...recovery,recovery:[recovery.recovery[0],recovery.recovery[0]]}]){
+    const sub=doc.createElement('main');
+    assert.equal(mountManagedSceneCatalog(sub,{payload,anchor,actor}),null);
+    assert.equal(sub.children.length,0);
+  }
+});

@@ -23,3 +23,20 @@ Die Abnahme zählt bestätigte Zonen einzeln, nicht nur sichtbare Kacheln: Auswa
 In der Wiedergabe markiert eine gerichtete Kante ausschließlich den belegten Weg vom Sensor zum ausgeführten Regelzweig. Eine Geräterückmeldung bleibt unabhängig. Die Belegliste benennt dieselbe Unterscheidung ohne 3D.
 
 Für verschachtelte Lichtgruppen prüft die native Begleitkomponente vorhandene Mitglieder bis zu den konkreten Leuchten. Ein fremdes, fehlendes oder nicht freigegebenes Mitglied sperrt den Auftrag. Die erste Anbindung deckt Ein/Aus ab; Dimmen verschachtelter Gruppen und die bestätigte Einzelwirkung sind noch keine Freigabekriterien, die dieser Entwurf erfüllt.
+
+### Gefühl reference-point projection (not a score)
+
+`zone_light_observation.project_light_observation(readings)` is a pure
+contract over the already authorized `workspace_readings` reference list. It
+admits one exact canonical `sensor.*` with a finite nonnegative numeric value
+(including zero) and original `lx`/`lux` unit, independently of one bounded
+0–100 `%` coverage reference. Missing or duplicate candidates, conflicting
+identities, invalid units and invalid values remain unknown. Coverage is not
+confidence or an inferred desired light level. This input does not attest
+freshness, physical role, complete zone inventory, trend, recommendation or
+quality; neither the projection nor its tests read HA or dispatch commands.
+The existing selected-zone `workspace` response now includes this observation
+after its original scope/actor validation, using its final returned `readings`
+without another data read. Overview and search remain unchanged. No separate
+endpoint, control or score is introduced. The existing chart surface remains
+the UI source; do not feed a controller until separate evidence is qualified.

@@ -65,7 +65,7 @@ def public_local_tasks(hass,actor):
                 row['status']='unavailable'
                 try:
                     from homeassistant.auth.permissions.const import POLICY_READ
-                    from homeassistant.components.ai_task.const import DATA_COMPONENT
+                    from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES
                     from homeassistant.helpers import entity_registry as er
                     from . import ai_task
                     cls=ai_task.PilotSuiteDataTask if e is data else ai_task.PilotSuiteDecisionTask
@@ -75,7 +75,9 @@ def public_local_tasks(hass,actor):
                         if item.domain=='ai_task' and item.unique_id==e.UNIQUE_ID and item.platform=='pilotsuite_single_action']
                     if len(matches)==1 and runtime.current() and component is not None:
                         item=matches[0];entity=component.get_entity(item.entity_id);state=hass.states.get(item.entity_id)
-                        if (not item.disabled_by and not item.hidden_by and actor.permissions.check_entity(item.entity_id,POLICY_READ)
+                        preferences=hass.data.get(DATA_PREFERENCES)
+                        supported_default=e is not data or preferences is not None and preferences.gen_data_entity_id!=item.entity_id
+                        if (supported_default and not item.disabled_by and not item.hidden_by and actor.permissions.check_entity(item.entity_id,POLICY_READ)
                                 and type(entity) is cls and entity.runtime is runtime and entity.available
                                 and entity.supported_features==feature and state is not None and state.state!='unavailable'
                                 and state.attributes.get('supported_features')==feature):

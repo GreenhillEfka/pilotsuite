@@ -1,0 +1,190 @@
+"""Reviewed native ZIP and source identity use the same exact inventory."""
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+GEN = runpy.run_path(str(SCRIPTS / "sync_native_build_identity.py"))
+MEMBERS = GEN["MEMBERS"]
+PACKAGE = Path(MEMBERS["PREFIX"])
+BUILDER = runpy.run_path(str(SCRIPTS / "build_native_marketplace_zip.py"))["build"]
+
+
+class NativeBuildIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.records = MEMBERS["collect_worktree"](ROOT)
+        self.marker = GEN["source_stamps"](self.records)[1]
+
+    def test_exact_frontend_bytes_stamp_and_deterministic_order(self):
+        altered = dict(self.records)
+        altered["zone_media_detail.js"] += b"\n// An amended reviewed media presentation.\n"
+        self.assertNotEqual(GEN["source_stamps"](altered)[1], self.marker)
+        self.assertEqual(GEN["source_stamps"](dict(reversed(list(altered.items())))),
+                         GEN["source_stamps"](altered))
+        frontend = GEN["frontend_identity"]
+        baseline = frontend(self.records)
+        for name in ("native_wiki.js", "project_wiki.json", "swagger_native/LICENSE",
+                     "swagger_native/swagger-ui.css", "brain-anatomy-indices-v1.bin"):
+            with self.subTest(name=name):
+                self.assertNotEqual(frontend({**self.records, name: self.records[name]+b"\n"}), baseline)
+        self.assertEqual(frontend({**self.records, "native.py": self.records["native.py"]+b"\n"}), baseline)
+        zone = self.records["zone.js"]
+        stamp = json.loads(self.marker[self.marker.index(b'{'):self.marker.rindex(b'}')+1])
+        patched = GEN["replace_once"](zone, GEN["SOURCE_TUPLE"],
+            GEN["marker"](stamp['version'],stamp['protocol'],stamp['backend'],'f'*64))
+        self.assertEqual(frontend({**self.records, "zone.js": patched}), baseline)
+        protocol=stamp['protocol']
+        altered_protocol=patched.replace(f'"protocol":{protocol},'.encode(),f'"protocol":{protocol+1},'.encode(),1)
+        self.assertNotEqual(frontend({**self.records, "zone.js": altered_protocol}), baseline)
+        with self.assertRaisesRegex(ValueError, "unsupported historical"):
+            GEN["source_stamps"](self.records, historical_commit="b"*40)
+
+    def test_historical_inventory_remains_exact_with_new_current_member(self):
+        prior = "af1d0e2ec67f8cabd668e11175ad3e2a0d51ed65"
+        # All nine currently approved additions postdate this exact frozen 199-member
+        # ref. Preserve its independently frozen name fingerprint, not a generic
+        # current-minus-one-member allowance.
+        later = {"native_ai_data_authority.py", "stable_private_maintenance.py", "stable_private_enrollment.py",
+                 "zone_light_observation.py", "zone_energy_observation.py", "house_presence_observation.py", "house_weather_observation.py",
+                 "native_scene_aftercheck.py", "native_direct_undo_timeline.py"}
+        self.assertTrue(later <= self.records.keys())
+        old = {name: content for name, content in self.records.items() if name not in later}
+        self.assertEqual(MEMBERS["validate_records"](old, historical_commit=prior), old)
+        for name in later:
+            with self.subTest(extra=name), self.assertRaisesRegex(ValueError, "historical native package inventory differs"):
+                MEMBERS["validate_records"]({**old, name: self.records[name]}, historical_commit=prior)
+        with self.assertRaisesRegex(ValueError, "historical native package inventory differs"):
+            MEMBERS["validate_records"](self.records, historical_commit=prior)
+        with self.assertRaisesRegex(ValueError, "unsupported historical"):
+            MEMBERS["validate_records"](old, historical_commit="b"*40)
+        with self.assertRaisesRegex(ValueError, "missing native package members"):
+            MEMBERS["validate_records"](old)
+
+    def test_candidate_receipt_binds_pair_and_rejects_tampering(self):
+        builder = BUILDER.__globals__
+        commit, version, data = BUILDER("HEAD")
+        evidence = builder["candidate_receipt"](commit, version, data)
+        self.assertEqual(evidence["commit"], commit)
+        self.assertEqual(evidence["integration_version"], version)
+        self.assertEqual(evidence["members"], len(self.records))
+        self.assertEqual(evidence["repository_tree"], builder["git"]("rev-parse", f"{commit}^{{tree}}").decode().strip())
+        self.assertEqual(evidence["app_tree"], builder["git"]("rev-parse", f"{commit}:pilotsuite").decode().strip())
+        self.assertEqual(evidence["native_tree"], builder["git"]("rev-parse", f"{commit}:{str(PACKAGE)}").decode().strip())
+        self.assertEqual(evidence["evidence"], "committed_source_reproduction_only")
+        self.assertFalse(evidence["deployment_authorized"])
+        with tempfile.TemporaryDirectory() as temp:
+            asset = Path(temp, builder["ASSET_NAME"])
+            receipt = Path(temp, builder["RECEIPT_NAME"])
+            asset.write_bytes(data)
+            receipt.write_bytes(builder["receipt_bytes"](evidence))
+            verify = builder["verify_candidate"]
+            self.assertEqual(verify(asset, receipt, commit), evidence)
+            # Even a plausible unchanged ZIP and a forged paired App tree must
+            # not pass a release handoff. Reproduce rather than trusting JSON.
+            receipt.write_bytes(builder["receipt_bytes"]({**evidence, "app_tree": "f" * 40}))
+            with self.assertRaisesRegex(ValueError, "receipt differs"):
+                verify(asset, receipt, commit)
+            receipt.write_bytes(builder["receipt_bytes"](evidence))
+            asset.write_bytes(data + b"tampered")
+            with self.assertRaisesRegex(ValueError, "not byte-identical"):
+                verify(asset, receipt, commit)
+            with self.assertRaisesRegex(ValueError, "full candidate SHA"):
+                verify(asset, receipt, "HEAD")
+
+    def test_exact_worktree_inventory_and_regular_file_boundary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.materialize(root)
+            missing = root / PACKAGE / "zone_media_detail.js"
+            missing.unlink()
+            with self.assertRaisesRegex(ValueError, "missing native package members"):
+                GEN["expected"](root)
+            missing.symlink_to("native_brain.js")
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                GEN["expected"](root)
+            missing.unlink()
+            missing.write_bytes(self.records["zone_media_detail.js"])
+            (root / PACKAGE / "unreviewed.js").write_bytes(b"// Not in the package inventory.\n")
+            with self.assertRaisesRegex(ValueError, "unlisted native package member"):
+                GEN["expected"](root)
+
+    def materialize(self, root):
+        for name,value in self.records.items():
+            dest = root / PACKAGE / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(value)
+        for name in (Path("hacs.json"), GEN["APP_MODEL"], GEN["APP_ZONE"]):
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((ROOT / name).read_bytes())
+
+    def test_current_zip_rejects_stale_app_and_stale_frontend(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.materialize(root)
+            def git(*args):
+                return subprocess.check_output(("git","-C",str(root),*args),stderr=subprocess.STDOUT)
+            def commit():
+                git("add", ".")
+                git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture")
+            git("init","-q")
+            commit()
+            globals_ = BUILDER.__globals__
+            previous = globals_["git"]
+            globals_["git"]=git
+            try:
+                _, version, first = BUILDER("HEAD")
+                self.assertEqual(version, json.loads(self.records["manifest.json"])["version"])
+                with zipfile.ZipFile(io.BytesIO(first)) as archive:
+                    self.assertEqual(archive.namelist(), sorted(self.records))
+                self.assertEqual(BUILDER("HEAD")[2], first)
+                media = root / PACKAGE / "zone_media_detail.js"
+                with media.open("ab") as file:
+                    file.write(b"\n// About to amend this same-version media module.\n")
+                commit()
+                with self.assertRaisesRegex(ValueError, "stale committed"):
+                    BUILDER("HEAD")
+                self.assertNotEqual(GEN["expected"](root)[PACKAGE/"zone.js"], self.records["zone.js"])
+                old_app = (root / GEN["APP_MODEL"]).read_bytes()
+                GEN["sync"](False, root)
+                commit()
+                self.assertNotEqual(BUILDER("HEAD")[2], first)
+                app_model = root / GEN["APP_MODEL"]
+                app_model.write_bytes(old_app)
+                commit()
+                with self.assertRaisesRegex(ValueError, "stale committed"):
+                    BUILDER("HEAD")
+                with self.assertRaisesRegex(SystemExit, "Stale generated"):
+                    GEN["sync"](True, root)
+                (root/PACKAGE/"unexpected.js").write_bytes(b"// not approved\n")
+                commit()
+                with self.assertRaisesRegex(ValueError, "unlisted native package member"):
+                    BUILDER("HEAD")
+            finally:
+                globals_["git"]=previous
+
+
+class NativeBuildIdentityTest(unittest.TestCase):
+    def test_exact_generated_sources(self):
+        expected=GEN['expected'](ROOT)
+        self.assertTrue(all((ROOT/path).read_bytes()==content for path,content in expected.items()))
+        self.assertEqual(expected,GEN['expected'](ROOT))
+
+    def test_changed_source_same_version_distinct(self):
+        zero='0'*64
+        records={'native.py':f'NATIVE_BACKEND_BUILD = "{zero}"\n'.encode(),'manifest.json':b'{"version":"0.1.10"}','foo.py':b'x=1\n'}
+        digest=GEN['backend_identity'](records)
+        self.assertEqual(digest,GEN['backend_identity'](records|{'native.py':f'NATIVE_BACKEND_BUILD = "{digest}"\n'.encode()}))
+        self.assertNotEqual(digest,GEN['backend_identity'](records|{'foo.py':b'x=2\n'}))
+        marker=GEN['marker']('0.1.10',3,digest,zero)
+        first=GEN['frontend_identity']({'zone.js':marker+b'\nconst x=1;'})
+        self.assertEqual(first,GEN['frontend_identity']({'zone.js':GEN['marker']('0.1.10',3,digest,first)+b'\nconst x=1;'}))
+        self.assertNotEqual(first,GEN['frontend_identity']({'zone.js':marker+b'\nconst x=2;'}))
+        self.assertNotEqual(first,GEN['frontend_identity']({'zone.js':GEN['marker']('0.1.10',3,'f'*64,zero)+b'\nconst x=1;'}))

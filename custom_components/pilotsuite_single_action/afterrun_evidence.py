@@ -21,6 +21,41 @@ def context(obj):
     return field(field(obj,'context'),'id')
 
 
+def exact_timer_start(raw, *, timer, baseline, expected_path):
+    """Project only a positive exact timer.start action, not an outcome."""
+    if (not isinstance(raw,Mapping) or type(baseline) is not int or not 5<=baseline<=30
+            or expected_path not in ('action/0/choose/0/sequence/0','action/1/then/0')):
+        return None
+    steps=raw.get('trace')
+    if not isinstance(steps,Mapping) or len(steps)>160:return None
+    starts=[]
+    for path,rows in steps.items():
+        if isinstance(path,str) and path.startswith('action/') and isinstance(rows,(list,tuple)):
+            for row in rows:
+                result=field(row,'result')
+                params=field(result,'params')
+                if (field(params,'domain'),field(params,'service'))==('timer','start'):
+                    starts.append((path,row,result,params))
+    if len(starts)!=1:
+        return None
+    path,row,result,params=starts[0]
+    target,data=field(params,'target'),field(params,'service_data')
+    # Pinned Core's genuine script trace duplicates its exact resolved target
+    # in service_data. Accept that same single timer only, never a conflicting
+    # target, additional service fields or broad entity selector.
+    duration=(data.get('duration') if isinstance(data,Mapping) and
+              (set(data)=={'duration'} or set(data)=={'duration','entity_id'} and
+               data['entity_id'] in (timer,[timer])) else None)
+    seconds=duration.get('seconds') if isinstance(duration,Mapping) and set(duration)=={'seconds'} else duration
+    if (path!=expected_path or field(row,'error') or field(row,'path')!=path
+            or field(result,'running_script') is not False
+            or target not in ({'entity_id':timer},{'entity_id':[timer]})
+            or type(seconds) is not int or not 0<=seconds-baseline*60<=9999):
+        return None
+    start=stamp(field(row,'timestamp'))
+    return (start,seconds) if start is not None else None
+
+
 def normalize(raw, *, binding, native_rule_id, config, baseline, anchor_rows, timer_rows,
               coverage, nominal_at, guard_clear, completion_at, trace_checked):
     """Match exact native trace, initial timer, attested finish and recorder history.
@@ -53,26 +88,10 @@ def normalize(raw, *, binding, native_rule_id, config, baseline, anchor_rows, ti
         not isinstance(cause,str) or not cause or not isinstance(run,str) or not run or
         field(field(raw,'context'),'parent_id')!=cause):
         return None
-    starts=[]
-    for path,rows in steps.items():
-        if isinstance(path,str) and path.startswith('action/') and isinstance(rows,(list,tuple)):
-            for row in rows:
-                result=field(row,'result')
-                params=field(result,'params')
-                if (field(params,'domain'),field(params,'service'))==('timer','start'):
-                    starts.append((path,row,result,params))
-    if len(starts)!=1:
-        return None
-    path,row,result,params=starts[0]
-    target,data=field(params,'target'),field(params,'service_data')
-    duration=data.get('duration') if isinstance(data,Mapping) and set(data)=={'duration'} else None
-    seconds=duration.get('seconds') if isinstance(duration,Mapping) and set(duration)=={'seconds'} else duration
-    if (path!='action/0/choose/0/sequence/0' or field(row,'error') or field(row,'path')!=path
-            or field(result,'running_script') is not False
-            or target not in ({'entity_id':timer},{'entity_id':[timer]})
-            or type(seconds) is not int or not 0<=seconds-baseline*60<=9999):
-        return None
-    off_at,start=stamp(field(after,'last_updated')),stamp(field(row,'timestamp'))
+    started=exact_timer_start(raw,timer=timer,baseline=baseline,expected_path='action/0/choose/0/sequence/0')
+    if started is None:return None
+    start,seconds=started
+    off_at=stamp(field(after,'last_updated'))
     lo,end=coverage
     if (off_at is None or start is None or lo is None or end is None or not lo<=off_at<=start<=end
             or start-off_at>5 or nominal_at(helper,start)!=baseline):

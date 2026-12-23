@@ -106,9 +106,9 @@ function start(script,args,find){
   const primary=await context.newPage();await primary.goto(origin+'/pilot-release-test');
   const appFrame=primary.frameLocator('iframe[title="PilotSuite"]');
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
-  const legacyDisclosure=appFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  const legacyDisclosure=appFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
-    await appFrame.getByRole('button',{name:'Mit bestehender Home-Assistant-Sitzung öffnen',exact:true}).waitFor();
+    await appFrame.getByRole('button',{name:'Verbindung prüfen (ohne Ansichtswechsel)',exact:true}).waitFor();
     if(await close.count())await close.click();
     await legacyDisclosure.click();
   }
@@ -508,7 +508,7 @@ function start(script,args,find){
   await primary.setViewportSize({width:393,height:852});
   const zoneEvidence=appFrame.locator('details.ps-zone-runs');
   const openEvidence=async()=>{
-   await zoneEvidence.locator('summary').waitFor();
+   await zoneEvidence.locator(':scope > summary').waitFor();
    assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone evidence is automatically opened on entry');
   };
   // The initial automatic shared Mini-Brain/evidence request must fail for
@@ -1387,11 +1387,11 @@ function start(script,args,find){
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'return does not create a navigation entry');
   const runJump=jumps.getByRole('button',{name:'Regelspuren',exact:true});
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone automatically opens evidence');
-  await zoneEvidence.locator('summary').click();
+  await zoneEvidence.locator(':scope > summary').click();
   assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'the user can deliberately collapse evidence');
   await runJump.press('Enter');
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true);
-  assert.equal(await zoneEvidence.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.equal(await zoneEvidence.locator(':scope > summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   await zoneEvidence.locator('.ps-run-check time').waitFor();
   assertAutoHistory();
   await returnToJumps.press('Enter');
@@ -2186,7 +2186,7 @@ function start(script,args,find){
   await failurePage.goto(origin+'/pilot-release-test');
   const failureFrame=failurePage.frameLocator('iframe[title="PilotSuite"]');
   const failureConnect=failureFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  const failureDisclosure=failureFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  const failureDisclosure=failureFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   await failureDisclosure.waitFor();
   const failureNotice=failureFrame.locator('#app-release-notice[open] #app-release-close');
   if(await failureNotice.count())await failureNotice.click();

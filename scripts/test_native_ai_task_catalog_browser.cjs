@@ -5,7 +5,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
-  for(const width of [1280,320])for(const app of [false,true]){
+  for(const width of process.env.PS_TEST_WIDTH?[Number(process.env.PS_TEST_WIDTH)]:[1280,320])for(const app of [false,true]){
    const page=await browser.newPage({viewport:{width,height:820}});page.setDefaultTimeout(7500);
    const outside=[];await page.route('**/*',r=>{outside.push(r.request().url());return r.abort();});
    await page.setContent('<ps-zone-action></ps-zone-action>');
@@ -32,6 +32,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await panel.getByText(/Ein vorhandener Home-Assistant-Bildanbieter kann direkt/).waitFor();
    assert.equal(await panel.locator('[data-ps-ai-image-boundary]').count(),1);
    await data.waitFor();assert.equal(await data.inputValue(),'');assert.equal(await image.inputValue(),'');assert.equal(await evaluation.inputValue(),'');
+   const fields=await panel.getByRole('combobox').evaluateAll(nodes=>nodes.map(el=>{
+    const css=getComputedStyle(el),label=getComputedStyle(el.closest('label')),bounds=el.getBoundingClientRect();
+    return {font:css.fontSize,label:label.fontSize,family:css.fontFamily,labelFamily:label.fontFamily,labelLine:label.lineHeight,height:bounds.height,left:bounds.left,right:bounds.right,width:innerWidth};
+   }));
+   if(process.env.PILOTSUITE_SCREENSHOTS)await panel.screenshot({path:path.join(process.env.PILOTSUITE_SCREENSHOTS,`ai-form-${width}-${app?'app':'native'}.png`)});
+   console.log(width+': AI form metrics '+JSON.stringify(fields));
+   assert.equal(fields.length,3);
+   for(const field of fields){
+    assert.equal(field.font,field.label);
+    assert.equal(field.family,field.labelFamily);
+    assert(Number.parseFloat(field.labelLine)>=Number.parseFloat(field.label)*1.3,'readable label leading');
+    assert(field.height>=44 && field.left>=0 && field.right<=field.width+1,'aligned, bounded touch target');
+   }
    assert.deepEqual(await data.locator('option').evaluateAll(rows=>rows.map(r=>r.value)),['','ai_task.fixture_data']);
    assert.deepEqual(await image.locator('option').evaluateAll(rows=>rows.map(r=>r.value)),['','ai_task.fixture_data']);
    assert.deepEqual(await evaluation.locator('option').evaluateAll(rows=>rows.map(r=>r.value)),['','ai_task.fixture_eval']);

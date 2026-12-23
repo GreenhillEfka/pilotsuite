@@ -85,6 +85,8 @@ def native_observer_source(hass,enrollment,*,expected_start_context):
             document=dict(kind="timer_event",event_type=event.event_type,entity_id=timer,at=event.time_fired)
             if event.event_type=="timer.finished":
                 document["finished_at"]=event.data.get("finished_at")
+                document["context_id"]=event.context.id
+                document["user_id"]=event.context.user_id
             dispatch(document)
 
         @callback

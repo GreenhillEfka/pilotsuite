@@ -6,14 +6,17 @@ const vm=require('node:vm');
 test('13 synthetic Habitus anchors keep explicit native on and off in their own zone',async()=>{
   let implementation;
   class Node {
-    constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};this.dataset={};}
+    constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};this.dataset={};this.attributes=new Map();}
+    get classList(){return {add:(...tokens)=>{const classes=new Set((this.className??'').split(/\s+/).filter(Boolean));for(const token of tokens){assert(token&&!/\s/.test(token));classes.add(token)}this.className=[...classes].join(' ')}};}
     attachShadow(){this.shadowRoot=new Node('root')}
     append(...children){for(const node of children)node.parentNode=this;this.children.push(...children)}
     prepend(...children){for(const node of children)node.parentNode=this;this.children.unshift(...children)}
     before(node){this.parentNode.insertBefore(node,this)}
     insertBefore(elem,next){elem.parentNode=this;this.children.splice(this.children.indexOf(next),0,elem)}
     replaceChildren(){this.children=[]}
-    setAttribute(){}
+    setAttribute(name,value){this.attributes.set(name,String(value))}
+    getAttribute(name){return this.attributes.get(name)??null}
+    removeAttribute(name){this.attributes.delete(name)}
     addEventListener(name,fn){this[name]=fn}
     querySelector(tag){return this.querySelectorAll(tag)[0]}
     querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):tag==='[data-ps-presence-anchor]'?Object.hasOwn(e.dataset,'psPresenceAnchor'):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}

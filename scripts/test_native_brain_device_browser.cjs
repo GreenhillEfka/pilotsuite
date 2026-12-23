@@ -86,6 +86,8 @@ window.showPower=()=>{
  });
  brain.updateSensors(states);
 };
+window.setPowerMetadata=(state,stateClass,deviceClass='power',unit='W')=>{states['sensor.power_now']={entity_id:'sensor.power_now',state,attributes:{device_class:deviceClass,unit_of_measurement:unit,state_class:stateClass}};brain.updateSensors({...states});};
+window.setSignedPower=(declared)=>{states['sensor.power_now']={...states['sensor.power_now'],state:'-12.5',attributes:{device_class:'power',unit_of_measurement:'W',...(declared?{state_class:'measurement'}:{})}};states['sensor.power_energy'].state='-7';brain.updateSensors({...states});};
 window.invalidatePower=()=>{states['sensor.power_now'].state='unavailable';states['sensor.power_energy'].attributes.restored=true;brain.updateSensors({...states});};
 window.showSensorOnly=()=>brain.showZone(anchor,[],[],true,false,[],{devices:[{id:'air',name:'Raumfühler',entities:['sensor.temp']}]});
 window.showCamera=(allowed)=>{
@@ -389,13 +391,30 @@ const server=http.createServer(async(req,res)=>{
       assert.match(await powerSummary.textContent(),/Aktuelle Leistung \(sensor.power_now\): 12,5 W/);
       assert.match(await powerSummary.textContent(),/Energiezähler \(kumuliert\) \(sensor.power_energy\): 24,7 kWh/);
       assert.doesNotMatch(await powerSummary.textContent(),/900|power_bad|power_absent/);
+      assert.deepEqual(await powerSummary.locator('[data-energy-kind]').evaluateAll(rows=>rows.map(row=>[row.dataset.energyKind,row.querySelector('.brain-energy-value').textContent])),[['power','12,5 W'],['energy','24,7 kWh']]);
+      assert(await powerSummary.locator('[data-energy-kind]').evaluateAll(rows=>rows.length===2&&rows[1].getBoundingClientRect().top>rows[0].getBoundingClientRect().top&&rows.every(row=>row.scrollWidth<=row.clientWidth)));
+
       const beforePowerOpen=await page.evaluate(()=>window.sent.length);
+      await page.evaluate(()=>window.setPowerMetadata('0','measurement'));assert.match(await powerSummary.textContent(),/Aktuelle Leistung \(sensor.power_now\): 0 W/);
+      for(const [state,stateClass,deviceClass] of [['unavailable','measurement','power'],['7','measurement','energy'],['7','total','power'],['7','total_increasing','power']]){
+        await page.evaluate(args=>window.setPowerMetadata(...args),[state,stateClass,deviceClass]);
+        assert.equal(await powerSummary.locator('[data-energy-kind="power"]').count(),0,'unavailable or conflicting source never appears as actual power');
+        assert.match(await powerSummary.textContent(),/24,7 kWh/);
+      }
+      await page.evaluate(()=>window.setPowerMetadata('12.5',null));assert.match(await powerSummary.textContent(),/12,5 W/);
+      assert.equal(await page.evaluate(()=>window.sent.length),beforePowerOpen,'state-only metadata changes cause no additional commands');
       const powerDevice=page.locator('.brain-scoped-device').filter({hasText:'Messsteckdose'});
       await powerDevice.locator('summary').click();
       await powerDevice.getByRole('button',{name:'Gerät im Brain öffnen',exact:true}).click();
       await page.locator('.brain-device-energy').waitFor();
       assert.match(await page.locator('.brain-device-energy').textContent(),/12,5 W.*24,7 kWh/);
       assert.equal(await page.evaluate(()=>window.sent.length),beforePowerOpen);
+      await page.evaluate(()=>window.setSignedPower(true));
+      assert.match(await page.locator('.brain-device-energy').textContent(),/Gerätewerte aus Home Assistant:.*-12,5 W.*Flussrichtung nicht belegt/);
+      assert.doesNotMatch(await page.locator('.brain-device-energy').textContent(),/kWh|Einspeisung|Verbrauch|Am Gerät gemessen/);
+      assert.equal(await page.evaluate(()=>window.sent.length),beforePowerOpen);
+      await page.evaluate(()=>window.setSignedPower(false));
+      assert.equal(await page.locator('.brain-device-energy').isVisible(),false);
       await page.evaluate(()=>window.invalidatePower());
       assert.equal(await page.locator('.brain-device-energy').isVisible(),false);
       assert.equal(await page.locator('.brain-device-energy').textContent(),'');

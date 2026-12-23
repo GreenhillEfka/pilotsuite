@@ -10,6 +10,7 @@ from . import managed_scene_entry as scene_entry
 from .managed_scene_native_adapter import ManagedSceneNativeAdapter
 from .managed_scene_invocation import ManualSceneInvocation
 from .managed_scene_store import ManagedSceneStore
+from .managed_scene_revision import RevisionCoordinator
 from .scene import publish_stored_scene
 
 DOMAIN="pilotsuite_single_action"
@@ -45,7 +46,10 @@ class ManagedSceneRoutes:
 
     async def catalog(self,connection,anchor):
         authorized=await self.adapter._authorize(connection,anchor)
-        if not authorized:return {"status":"unavailable"}
+        if not authorized:
+            # Never reactivate global Decisions or prepare a recovery receipt.
+            metadata=await RevisionCoordinator(self.hass,self.adapter).quarantined_metadata(connection,anchor)
+            return metadata or {"status":"unavailable"}
         user,principal,scope=authorized
         payload={"schema":"pilotsuite/managed-scene-catalog/1","authorized":True,
                  "actor":user.id,"anchor":anchor,"status":"unavailable"}
@@ -61,7 +65,7 @@ class ManagedSceneRoutes:
         rows=[]
         registry=self.adapter.registry
         for record in records:
-            if record.zone!=anchor or not set(record.targets)<=visible_ids:continue
+            if record.zone!=anchor or not set(record.targets)<=visible_ids or not runtime.revision_available(record):continue
             entity=registry.async_get_entity_id("scene",DOMAIN,record.uid)
             row=registry.async_get(entity) if entity else None
             state=self.hass.states.get(entity) if entity else None

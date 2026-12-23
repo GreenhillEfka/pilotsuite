@@ -8,7 +8,7 @@ function fixture(initial){
  const media={matches:false,listeners:{},addEventListener(name,fn){this.listeners[name]=fn;}},events={};
  const window={PilotSuiteWorkspaceModel:model,matchMedia:()=>media,addEventListener(name,fn){events[name]=fn;}};
  const storage={getItem:key=>stored.get(key),setItem:(key,val)=>stored.set(key,val)};
- vm.runInNewContext(source,{window,document:{documentElement:{dataset},getElementById:id=>controls[id]},localStorage:storage});
+ vm.runInNewContext(source,{window,document:{documentElement:{dataset},getElementById:id=>controls[id],querySelector(selector){assert.equal(selector,'.ps-reference-page #aenderungsverlauf details');return null;}},localStorage:storage});
  return {dataset,controls,stored,storage,media,events};
 }
 test('maintenance uses the same validated theme and density preferences',()=>{

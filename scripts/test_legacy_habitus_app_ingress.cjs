@@ -31,6 +31,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const newZoneMember='light.new_zone_member';
   const connectionMode=process.env.PILOTSUITE_EXPECT_CONNECTION_MODE;
   const versionMode=process.env.PILOTSUITE_TEST_VERSION_ATTESTATION;
+  const expectedBuild=require('../pilotsuite/pilotsuite/web/workspace-model.js').nativeBuild;
+  const modernVersion=['modern','different','modern-no-build'].includes(versionMode);
   const appStoreOriginal=process.env.PILOTSUITE_TEST_APP_UPDATE_ORIGINAL==='1';
   const updateFixture='update.fixture_renamed',updateStamp='2026-12-23T09:00:00.123456+00:00',updateContext='fixture-context';
   const registrySearchMode=process.env.PILOTSUITE_TEST_BRAIN_REGISTRY_SEARCH;
@@ -120,6 +122,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     {entity:humidity,name:'Feuchte Test',kind:'humidity',value:50,unit:'%'},
     {entity:lux,name:'Helligkeit Test',kind:'illuminance',value:23,unit:'lx'},
     {entity:coverage,name:'Ausleuchtung Test',kind:'coverage',value:42,unit:'%'}];
+  const sparseInline=inlineHistory==='sparse';
+  if(sparseInline)inlineRows.splice(1);
   let inlineProofReads=0,roomRevoked=false,revokeOnRead=false;
   const inlineRooms=()=>subroomInline?[{path:'room-one',name:'Teilraum Eins',entities:roomRevoked?[]:[genericPower,genericEnergy]},{path:'room-two',name:'Teilraum Zwei',entities:[genericCo2,'binary_sensor.generic_motion']}]:[];
 
@@ -237,7 +241,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    put('sensor.unavailable','unavailable','power','W');
    put('sensor.foreign_watts','900','power','W');
   }
-  if(zoneMedia){stored[zoneTv]={...state(zoneTv,'playing',{friendly_name:'Fixture TV',device_class:'tv',source:'HDMI 1',source_list:['HDMI 1','Streaming'],volume_level:.25,...(mediaCommon?{media_title:'Fixture Titel'}:{})}),last_updated:stamp};
+  if(zoneMedia){stored[zoneTv]={...state(zoneTv,'playing',{friendly_name:'Fixture TV',device_class:'tv',source:'HDMI 1',source_list:['HDMI 1','Streaming'],volume_level:.25,...(mediaCommon?{media_title:'Fixture Titel',source_list:['HDMI 1','Streaming','HDMI 3 · '+('Langer bestätigter Quellenname '.repeat(3)).trim()]}:{})}),last_updated:stamp};
    stored[zoneReceiver]=mediaCommon?{...state(zoneReceiver,'playing',{friendly_name:'Test Sonos',media_title:'Sonos Titel',source:'Radio',volume_level:.4}),last_updated:stamp}:
     {...state(zoneReceiver,'off',{friendly_name:'Andere Medienentität',device_class:'tv'}),last_updated:stamp};}
   const fixtureLights=sceneCapture||partialTimeline?[light,inherited,group,high]:[light,inherited,group];
@@ -288,7 +292,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    brainOriginalVisits.push({method:route.request().method(),url:route.request().url()});
    return route.fulfill({contentType:'text/html; charset=utf-8',body:'<meta charset=utf-8><h1>Isoliertes Originalgerät</h1>'});
   });
-  if(swaggerMode)await context.route(app.origin+'/pilotsuite-swagger',route=>{
+  if(swaggerMode)await context.route(url=>url.origin===app.origin&&url.pathname==='/pilotsuite-swagger',route=>{
    nativeSwaggerVisits.push({method:route.request().method(),url:route.request().url()});
    return route.fulfill({contentType:'text/html; charset=utf-8',body:'<meta charset=utf-8><h1>Isolierte native Lichtprüfung</h1>'});
   });
@@ -359,8 +363,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      send({core_version:'2026.12.3',integration_version:'0.1.10',native_entry:true,runtime_attested:true,native_protocol:3,
       app_store_entry:{source:'ha_update_entity',state:'available',entity_id:updateFixture,installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999'},
       app_store_original:{schema:'pilotsuite/native-store-original/1',entity:updateFixture,registry_id:'a'.repeat(32),installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999',features:29,reported:updateStamp,context:updateContext}});
-    else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&versionMode==='modern')
-     send({core_version:'2026.12.3',integration_version:'0.1.10',native_entry:true,runtime_attested:true,native_protocol:3});
+    else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&modernVersion)
+     send({core_version:'2026.12.3',integration_version:expectedBuild.version,native_entry:true,runtime_attested:true,native_protocol:3,
+      ...(versionMode==='modern-no-build'?{}:{native_backend_build:versionMode==='modern'?expectedBuild.backend:'f'.repeat(64)})});
     else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&versionMode==='unknown')
      send(undefined,{code:'unauthorized',message:'fixture denied'});
     else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&swaggerMode==='denied')
@@ -389,7 +394,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     }
     else if(inlineHistory&&row.type==='pilotsuite_single_action/workspace'&&row.include_history_sources===true){
      assert.equal(row.anchor,anchor);inlineProofReads++;
-     send({subrooms:inlineRooms(),history_sources:inlineHistory==='revoked'&&inlineProofReads>1?[]:inlineRows.filter(item=>item.entity!==coverage&&(inlineHistory!=='unproven-lux'||item.entity!==lux))});
+     send({subrooms:inlineRooms(),history_sources:inlineHistory==='revoked'&&inlineProofReads>1?[]:inlineRows.filter(item=>inlineHistory!=='unproven-lux'||item.entity!==lux)});
     }
     else if(sensorPinned&&row.type==='pilotsuite_single_action/workspace'&&row.include_history_sources===true){
      assert.equal(row.anchor,anchor);
@@ -634,7 +639,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert(row.entity_ids.length>=1&&row.entity_ids.length<=8);
      assert([21600000,86400000].includes(Date.parse(row.end_time)-Date.parse(row.start_time)));
      const at=Date.parse(row.start_time)/1000+120,response={};
-     for(const id of row.entity_ids){const entry=inlineRows.find(value=>value.entity===id);assert([genericPower,genericEnergy,genericCo2,...(subroomInline?['binary_sensor.generic_motion']:[])].includes(id));
+     for(const id of row.entity_ids){const entry=inlineRows.find(value=>value.entity===id);assert([genericPower,genericEnergy,genericCo2,...(subroomInline?['binary_sensor.generic_motion']:['sensor.generic_unknown'])].includes(id));
       if(id==='binary_sensor.generic_motion'){response[id]=[{s:'on',lu:at,a:{device_class:'motion'}},{s:'off',lu:at+10,a:{device_class:'motion'}},{s:'unavailable',lu:at+20,a:{device_class:'motion'}}];continue;}
       response[id]=[{s:'0',lu:at,a:{unit_of_measurement:entry.unit}},{s:'unknown',lu:at+10,a:{unit_of_measurement:entry.unit}},
       {s:'99',lu:at+20,a:{unit_of_measurement:'wrong'}},{s:'1.5',lu:at+30,a:{unit_of_measurement:entry.unit}}];}
@@ -642,14 +647,19 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      send(response);
     }
     else if(inlineHistory&&row.type==='history/history_during_period'){
-     const detailRead=row.entity_ids.length===1;
-     assert.deepEqual(row.entity_ids,detailRead?[lux]:inlineHistory==='unproven-lux'?[temp,humidity]:[temp,humidity,lux]);
+     const detailRead=!sparseInline&&row.entity_ids.length===1;
+     assert.deepEqual(row.entity_ids,sparseInline?[temp]:detailRead?[lux]:inlineHistory==='unproven-lux'?[temp,humidity,coverage]:[temp,humidity,lux,coverage]);
      assert.equal(Date.parse(row.end_time)-Date.parse(row.start_time),detailRead?86400000:21600000);
      assert.equal(row.include_start_time_state,false);assert.equal(row.no_attributes,false);
      const at=Date.parse(row.start_time)/1000+120;
-     send({[temp]:[{s:'20.5',lu:at,a:{unit_of_measurement:'°C'}},{s:'unknown',lu:at+60,a:{unit_of_measurement:'°C'}},{s:'21.5',lu:at+420,a:{unit_of_measurement:'°C'}}],
+     const response={[temp]:[{s:'20.5',lu:at,a:{unit_of_measurement:'°C'}},{s:'unknown',lu:at+60,a:{unit_of_measurement:'°C'}},{s:'21.5',lu:at+420,a:{unit_of_measurement:'°C'}}],
       [humidity]:[{s:'unavailable',lu:at,a:{unit_of_measurement:'%'}},{s:'50',lu:at+100,a:{unit_of_measurement:'°C'}}],
-      [lux]:[{s:'20',lu:at,a:{unit_of_measurement:'lx'}},{s:'23',lu:at+100,a:{unit_of_measurement:'lx'}},{s:'unknown',lu:at+200,a:{unit_of_measurement:'lx'}},{s:'25',lu:at+300,a:{unit_of_measurement:'lux'}}]});
+      [lux]:[{s:'20',lu:at,a:{unit_of_measurement:'lx'}},{s:'23',lu:at+100,a:{unit_of_measurement:'lx'}},{s:'unknown',lu:at+200,a:{unit_of_measurement:'lx'}},{s:'25',lu:at+300,a:{unit_of_measurement:'lux'}}],
+      [coverage]:[{s:'40',lu:at,a:{unit_of_measurement:'%'}},{s:'42',lu:at+100,a:{unit_of_measurement:'%'}}]};
+     // The actual Recorder WebSocket returns only authorized requested entities.
+     // Inject a foreign key only in the deliberate negative response case.
+     send(inlineHistory==='ready-foreign'&&detailRead?response:
+      Object.fromEntries(row.entity_ids.map(entity=>[entity,response[entity]])));
     }
     else if(sensorPinned&&row.type==='history/history_during_period'){
      assert.deepEqual(row.entity_ids,[originalEntity]);
@@ -747,11 +757,24 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       [{entity:rule,name:'Nachlaufregel',sources:[{entity:anchor,kind:'state'}],targets:[light],
        steps:[{path:'action/0',targets:[light]}],
        conditions:[{scope:'global',items:[{kind:'state',entities:[anchor],state:'on'}]}]}]:modernCap?
-      [{entity:rule,name:'Nachlaufregel',sources:[],targets:[],steps:[]}]:[]});
+      [{entity:rule,name:'Nachlaufregel',sources:[],targets:[],steps:[]}]:anatomyBound&&row.anchor===anchor?
+      [{entity:rule,name:'Fixture Anatomie-Regel',sources:[{entity:anchor,kind:'state'}],targets:[light],steps:[{path:'action/0',targets:[light]}]}]:[]});
     else send(undefined,{code:'unknown_command',message:'not installed in fixture'});
    });
   });
-  const page=await context.newPage();page.setDefaultTimeout(10000);
+  const host=await context.newPage();host.setDefaultTimeout(10000);
+  const embeddedSwagger=swaggerMode==='modern'&&process.env.PILOTSUITE_TEST_SWAGGER_EMBEDDED==='1';
+  const framePath='/test-pilotsuite-app-host';
+  if(embeddedSwagger)await context.route(app.origin+framePath,route=>route.fulfill({contentType:'text/html',body:
+   String.raw`<!doctype html><iframe title="PilotSuite Test" style="border:0;width:100%;height:100vh" src="${app.pathname}"></iframe>
+   <script>addEventListener('message',function(event){
+    if(event.source!==document.querySelector('iframe').contentWindow||event.origin!==location.origin)return;
+    const data=event.data;
+    if(data?.type!=='home-assistant/navigate'||!/^\/pilotsuite-swagger(?:\?ps-return=[a-f0-9]{32})?$/.test(data.path))return;
+    if(Object.keys(data).sort().join(',')!=='path,type')return;
+    location.assign(data.path);
+   });</script>`}));
+  let page=host;
   if(anatomyBound)await page.addInitScript(()=>{
    window.anatomyDraws=[];
    const draw=WebGLRenderingContext.prototype.drawElements,uniform=WebGLRenderingContext.prototype.uniform3f;
@@ -763,7 +786,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     window.anatomyDraws.push({count,offset,tint:this.lastTint});return draw.call(this,mode,count,type,offset);
    };
   });
-  await page.goto(app.href);
+  if(embeddedSwagger){
+   await host.goto(app.origin+framePath);
+   const child=await host.locator('iframe[title="PilotSuite Test"]').elementHandle();
+   page=await child.contentFrame();assert(page);
+   await page.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true}).click();
+  }else await page.goto(app.href);
   const close=page.locator('#app-release-notice[open] #app-release-close');
   const connect=page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
   await connect.waitFor();if(await close.count())await close.click();
@@ -817,12 +845,18 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const status=child.locator('#maintenance-native-version'),protocol=child.locator('#maintenance-native-protocol');
    const updateLink=child.locator('#native-install');await updateLink.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();
    assert.equal(await updateLink.getAttribute('href'),'/config/apps/installed');assert.equal(await updateLink.getAttribute('target'),'_top');
-   if(versionMode==='modern'){
-    await status.getByText('0.1.10 · native Laufzeit bestätigt',{exact:true}).waitFor();
+   if(modernVersion){
+    await status.getByText(expectedBuild.version+' · native Laufzeit bestätigt',{exact:true}).waitFor();
     assert.equal(await protocol.innerText(),'3');
+    const build=child.locator('#maintenance-native-build');
+    assert.equal(await build.innerText(),versionMode==='modern'?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft · '+expectedBuild.backend.slice(0,12):versionMode==='different'?'Nativer Backend-Build weicht ab · Alter nicht belegt · '+'f'.repeat(12):'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
+    const actual=versionMode==='modern'?expectedBuild.backend:versionMode==='different'?'f'.repeat(64):null;
+    assert.equal(await build.getAttribute('title'),actual?'Backend: '+actual+' · Erwartet: '+expectedBuild.backend+' · Frontend nicht geprüft':'');
    }else{
     assert.equal(await status.innerText(),versionMode==='legacy'?'Native Anbindung erkannt · Laufzeitversion nicht bestätigt':'Native Anbindung nicht bestätigt');
     assert.equal(await protocol.innerText(),'Nicht bestätigt');
+    assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
+    assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
    }
    if(versionMode==='unknown'){
     assert.equal(await child.locator('#maintenance-store-installed').innerText(),'Nicht bestätigt');
@@ -834,9 +868,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    }
    assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
    assert.equal(calls.filter(row=>row.type==='auth').length,1);assert.equal(context.pages().length,1);
-   if(versionMode==='modern'){
+   if(modernVersion){
     await active.close({code:1000});await status.getByText('Native Anbindung nicht bestätigt',{exact:true}).waitFor();
     assert.equal(await protocol.innerText(),'Nicht bestätigt');
+    assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
+    assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
+    assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
    }else{
     const next=child.getByRole('link',{name:'PilotSuite & Verbindung öffnen',exact:true});
     assert.equal(await next.getAttribute('target'),null);await next.press('Enter');
@@ -1493,13 +1530,13 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await wiki.frameLocator('iframe').getByRole('link',{name:'Swagger UI öffnen',exact:true}).click();
    await swagger.waitFor({timeout:3000});
    assert.equal(await wiki.count(),0);
-   const native=swagger.getByRole('link',{name:'Native Lichtprüfung öffnen (neuer Tab)',exact:true});
+   const native=swagger.getByRole('button',{name:'Native Lichtprüfung öffnen',exact:true});
    assert.equal(await native.count(),swaggerMode==='modern'?1:0);
    if(swaggerMode==='legacy')await swagger.getByText('Die native Lichtprüfung ist für diese Verbindung nicht bestätigt.',{exact:false}).waitFor();
    await swagger.frameLocator('iframe').getByRole('link',{name:'Zur Projekt-Dokumentation',exact:true}).click();
    await wiki.waitFor();
    assert.equal(await swagger.count(),0);
-   assert.equal(await wiki.getByRole('link',{name:'Native Lichtprüfung öffnen (neuer Tab)',exact:true}).count(),0);
+   assert.equal(await wiki.getByRole('button',{name:'Native Lichtprüfung öffnen',exact:true}).count(),0);
    await wiki.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
    await wiki.waitFor({state:'hidden'});
    assert(await returnTarget.evaluate(el=>document.activeElement===el));
@@ -1513,7 +1550,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   if(swaggerMode){
    if(swaggerMode==='denied')
     await page.getByText('Home Assistant ist verbunden. Die PilotSuite-Anbindung konnte nicht bestätigt werden. Keine Steuerung verfügbar.',{exact:true}).waitFor();
-   else await panel.getByRole('button',{name:/Laborbüro/}).first().waitFor();
+   else {
+    const zone=panel.getByRole('button',{name:/Laborbüro/}).first();await zone.waitFor();
+    if(swaggerMode==='modern'){await zone.click();await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();}
+   }
    const menu=page.locator('.ps-menu-toggle');
    if(await menu.getAttribute('aria-expanded')==='false')await menu.click();
    const launch=page.getByRole('navigation',{name:'Wiki und API',exact:true}).getByRole('link',{name:'Swagger',exact:true});
@@ -1523,18 +1563,32 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const modal=page.getByRole('dialog',{name:'Swagger',exact:true});
    await modal.waitFor();
    await modal.frameLocator('iframe').getByRole('button',{name:'API-Referenz',exact:true}).waitFor();
-   const handoff=modal.getByRole('link',{name:'Native Lichtprüfung öffnen (neuer Tab)',exact:true});
+   const handoff=modal.getByRole('button',{name:'Native Lichtprüfung öffnen',exact:true});
    assert.deepEqual(nativeSwaggerVisits,[]);
    if(swaggerMode==='modern'){
     await handoff.waitFor();
-    assert.equal(await handoff.getAttribute('href'),'/pilotsuite-swagger');
-    assert.equal(await handoff.getAttribute('rel'),'noopener noreferrer');
-    const opened=page.waitForEvent('popup');await handoff.click();
-    const popup=await opened;
-    popup.setDefaultTimeout(7500);
-    await popup.getByRole('heading',{name:'Isolierte native Lichtprüfung',exact:true}).waitFor();
-    assert.deepEqual(nativeSwaggerVisits,[{method:'GET',url:app.origin+'/pilotsuite-swagger'}]);
-    await modal.waitFor();await popup.close();
+    const pages=context.pages().length;
+    const originBefore=await page.evaluate(()=>location.origin);
+    const authBefore=calls.filter(row=>row.type==='auth').length;
+    await handoff.click();
+    await host.getByRole('heading',{name:'Isolierte native Lichtprüfung',exact:true}).waitFor();
+    assert.equal(context.pages().length,pages);
+    const target=new URL(host.url());
+    assert.equal(target.origin,originBefore);
+    assert.equal(target.pathname,'/pilotsuite-swagger');assert.match(target.search,/^\?ps-return=[a-f0-9]{32}$/);
+    assert.deepEqual(nativeSwaggerVisits,[{method:'GET',url:host.url()}]);
+    const returnRecord=await host.evaluate(()=>JSON.parse(sessionStorage.getItem('ps-native-utility-return')));
+    assert.equal(returnRecord.token,target.searchParams.get('ps-return'));
+    assert.equal(returnRecord.location.anchor,anchor);assert.equal(returnRecord.location.view,'zones');
+    assert.deepEqual(Object.keys(returnRecord.location).sort(),['actor','anchor','room','view']);
+    assert.equal(calls.filter(row=>row.type==='auth').length,authBefore);
+    await host.goBack();
+    if(embeddedSwagger)assert.equal(new URL(host.url()).pathname,framePath);
+    else assert.match(new URL(host.url()).pathname,/^\/api\/hassio_ingress\//);
+    assert.equal(context.pages().length,pages);
+    console.log(width+': same-page native Swagger, scoped opaque return, Browser Back, no extra session or action');
+    assert(!calls.some(row=>row.type==='call_service'||row.type.endsWith('/confirm')));
+    return;
    }else{
     assert.equal(await handoff.count(),0);
     await modal.getByText('Die native Lichtprüfung ist für diese Verbindung nicht bestätigt.',{exact:false}).waitFor();
@@ -1898,6 +1952,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await card.getByText('Wiedergabe · '+title+' · Quelle: HDMI 1',{exact:true}).waitFor();
     assert.equal(await card.getByRole('slider',{name:/Lautstärke/}).inputValue(),'25');
     assert.equal(await card.getByRole('group',{name:'Fernbedienung'}).getByRole('button',{name:'Home',exact:true}).count(),1);
+    const source=card.getByRole('combobox',{name:'Quelle',exact:true});await source.focus();
+    assert(await source.evaluate(el=>{
+     const box=el.getBoundingClientRect(),card=el.closest('.ps-media-detail').getBoundingClientRect();
+     return el.getRootNode().activeElement===el&&box.height>=44&&box.width<=305&&box.right<=card.right+1&&box.right<=innerWidth+1;
+    }),'exact packaged source chooser remains in one card despite long names');
     const before=commands().length,stale=await card.getByRole('button',{name:'Pause'}).elementHandle();
     title='Fixture Titel '+index;
     const old_state=stored[zoneTv],new_state={...old_state,last_updated:'2026-01-03T10:00:0'+(index+1)+'+00:00',attributes:{...old_state.attributes,media_title:title}};
@@ -1947,7 +2006,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await panel.locator('[data-ps-mini-brain]').getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
     const scoped=calls.filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor&&row.include_device_scope===true);
     assert.equal(scoped.length,2,'one automatic projection and one explicit details check');
-    await tv.getByRole('combobox',{name:'Quelle'}).selectOption('Streaming');assert.deepEqual(commands(),[]);
+    const source=tv.getByRole('combobox',{name:'Quelle'}),beforePassive=calls.length;
+    await source.focus();await source.selectOption('Streaming');
+    const old_state=stored[zoneTv],new_state={...old_state,attributes:{...old_state.attributes,media_title:'Nächster Titel'}};
+    stored[zoneTv]=new_state;
+    active.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:zoneTv,old_state,new_state}}}));
+    await tv.getByText('Wiedergabe · Nächster Titel · Quelle: HDMI 1',{exact:true}).waitFor();
+    assert.equal(await source.inputValue(),'Streaming');assert(await source.evaluate(el=>el.getRootNode().activeElement===el));
+    assert.deepEqual(commands(),[]);assert.equal(calls.length,beforePassive);
     await apply.click();await tv.getByText('Befehl gesendet.').waitFor();
     assert.deepEqual(commands().map(({entity,kind,source})=>({entity,kind,source})),[{entity:zoneTv,kind:'source',source:'Streaming'}]);
     await tv.getByRole('button',{name:'Pause'}).click();await tv.getByText('Befehl gesendet.').waitFor();assert.equal(commands().length,2);
@@ -2044,14 +2110,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await sensors.getByRole('button',{name:/Kurzverlauf:/}).count(),0);
    const compact=id=>sensors.locator('[data-ps-sensor-compact="'+id+'"]');
    for(const row of inlineRows)assert.equal(await sensors.locator('dt').filter({hasText:row.name}).locator('.ps-entity-glyph').getAttribute('data-ps-entity-glyph'),row.kind==='motion'?'presence':row.kind);
-   for(const id of [genericPower,genericEnergy,genericCo2]){
+   for(const id of [genericPower,genericEnergy,genericCo2,'sensor.generic_unknown']){
     await compact(id).scrollIntoViewIfNeeded();await compact(id).locator('svg').waitFor();
     assert.equal(await compact(id).locator('circle').count(),2);
     assert.equal((await compact(id).locator('path').getAttribute('d')).match(/M/g).length,2);
     assert.equal(await compact(id).evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
    }
    const history=calls.filter(otherHistoryRead),before=count();
-   assert.deepEqual(history.flatMap(row=>row.entity_ids).sort(),[genericPower,genericEnergy,genericCo2].sort());
+   assert.deepEqual(history.flatMap(row=>row.entity_ids).sort(),[genericPower,genericEnergy,genericCo2,'sensor.generic_unknown'].sort());
    assert(history.every(row=>row.entity_ids.length<=8));assert.equal(inlineProofReads,before*2);
    await sensors.getByRole('button',{name:'Verlauf: CO2 Test',exact:true}).click();
    await panel.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
@@ -2060,19 +2126,53 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert(!calls.some(row=>realCommands.has(row.type)));
    console.log(width+': actual App automatic visible W/kWh/ppm compact batches and Brain detail, no duplicate/commands');return;
   }
+  if(sparseInline){
+   const grid=panel.locator('.ps-zone-summary .metric-grid'),tile=grid.locator(':scope > div');
+   const plot=tile.locator('svg');
+   await tile.scrollIntoViewIfNeeded();await plot.waitFor();
+   assert.equal(await tile.count(),1);
+   assert.equal(await tile.locator('[data-ps-sensor-reading]').textContent(),'21,5 °C');
+   const paths=await plot.locator('path').getAttribute('d');
+   assert.equal((paths.match(/M/g)||[]).length,2);assert.equal((paths.match(/L/g)||[]).length,0);
+   assert.equal(await plot.locator('circle').count(),2);
+   const labels=await plot.locator('text').evaluateAll(nodes=>nodes.map(el=>el.textContent));
+   assert.deepEqual(labels.slice(0,2),['21,5','20,5']);assert(labels.slice(2,-1).every(label=>/^\d{2}:\d{2}$/.test(label)));
+   assert.equal(labels.at(-1),'21,5 °C');
+   const last=plot.locator('[data-ps-history-end-point]');assert.equal(await last.getAttribute('data-value'),'21.5');
+   assert.equal(await plot.locator('[data-ps-history-end-balloon]').count(),1);
+   assert.equal(await plot.evaluate(svg=>{
+    const badge=svg.querySelector('[data-ps-history-end-balloon]').getBBox(),text=svg.querySelector('[data-ps-history-end-label]').getBBox();
+    return text.x>=badge.x&&text.x+text.width<=badge.x+badge.width+.5&&badge.x+badge.width<=240&&badge.y>=0&&badge.y+badge.height<=65;
+   }),true);
+   const readback=calls.filter(otherHistoryRead);
+   assert.equal(readback.length,1);assert.deepEqual(readback[0].entity_ids,[temp]);
+   const historyIndex=calls.indexOf(readback[0]),proof=req=>req.type==='pilotsuite_single_action/workspace'&&req.anchor===anchor&&req.include_history_sources===true;
+   assert(calls.slice(0,historyIndex).some(proof)&&calls.slice(historyIndex+1).some(proof),'exact scoped proof before and after the single Recorder read');
+   const geometry=await grid.evaluate(el=>{
+    const card=el.firstElementChild,plot=card.querySelector('svg'),bounds=node=>node.getBoundingClientRect();
+    const [frame,tile,chart]=[el,card,plot].map(bounds);
+    return {viewport:innerWidth,grid:frame.width,card:tile.width,chart:chart.width,chartHeight:chart.height,right:chart.right};
+   });
+   if(process.env.PILOTSUITE_SCREENSHOTS)await grid.screenshot({path:require('node:path').join(process.env.PILOTSUITE_SCREENSHOTS,`sparse-chart-${width}.png`)});
+   console.log(width+': sparse automatic temperature chart '+JSON.stringify(geometry));
+   assert(geometry.card<=305&&geometry.chart<=305&&geometry.right<=width&&geometry.chartHeight>=60,'compact card and readable plot stay bounded');
+   assert(!calls.some(row=>realCommands.has(row.type)));return;
+  }
   if(inlineHistory){
    const tiles=panel.locator('.metric-grid .ps-inline-history');
    await tiles.first().scrollIntoViewIfNeeded();
-   assert.equal(await tiles.count(),3);
+   assert.equal(await tiles.count(),4);
    const luxChart=panel.getByRole('button',{name:'Verlauf: Helligkeit Test',exact:true});
    assert.equal(await panel.locator('[data-ps-sensor-reading="'+lux+'"]').first().textContent(),'23 lx');
-   assert.equal(await panel.getByRole('button',{name:'Verlauf: Ausleuchtung Test',exact:true}).locator('svg').count(),0);
+   const coverageChart=panel.getByRole('button',{name:'Verlauf: Ausleuchtung Test',exact:true});
    if(inlineHistory==='revoked'){
     await tiles.first().getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
     assert.equal(await tiles.locator('svg').count(),0);
    }else{
     await tiles.first().locator('svg').waitFor();
     await tiles.nth(1).getByText('Keine passenden Messwerte',{exact:true}).waitFor();
+    await coverageChart.locator('svg').waitFor();
+    assert.equal(await coverageChart.locator('[data-ps-history-end-point]').getAttribute('data-value'),'42');
     if(inlineHistory==='unproven-lux'){await luxChart.getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();assert.equal(await luxChart.locator('svg').count(),0);}
     else{await luxChart.locator('svg').waitFor();assert.equal(await luxChart.locator('circle').count(),2);}
     const path=await tiles.first().locator('path').getAttribute('d');assert.equal((path.match(/M/g)||[]).length,2);assert.equal((path.match(/L/g)||[]).length,0);
@@ -2080,16 +2180,54 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     assert.equal(await tiles.first().getAttribute('aria-label'),'Verlauf: Temperatur Test');
     assert.equal(await tiles.first().evaluate(el=>el.getBoundingClientRect().right<=innerWidth&&el.getBoundingClientRect().height>=44),true);
    }
-   assert.equal(inlineProofReads,2);assert.equal(calls.filter(otherHistoryRead).length,1);
    assert(!calls.some(row=>realCommands.has(row.type)));
-   if(inlineHistory==='ready'){
+   if(['ready','ready-foreign'].includes(inlineHistory)){
+    const ledger=()=>calls.filter(row=>otherHistoryRead(row)||row.include_history_sources===true);
+    const sequence=rows=>rows.map(row=>{
+     if(otherHistoryRead(row))return 'recorder';
+     assert.equal(row.type,'pilotsuite_single_action/workspace');
+     assert.equal(row.anchor,anchor);
+     assert.equal(row.include_history_sources,true);
+     return 'scope';
+    });
+    const readback=()=>calls.filter(otherHistoryRead);
+    const initial=ledger(),initialSequence=sequence(initial);
+    // When entering the wide screen the initial visibility batch can leave
+    // the viewport while its scope request is pending. This may leave one
+    // leading preflight, but must never add a second Recorder request.
+    assert.deepEqual(initialSequence.slice(-3),['scope','recorder','scope']);
+    assert(initialSequence.length===3||(width===1280&&initialSequence.length===4&&initialSequence[0]==='scope'),
+     'only one canceled, read-free viewport preflight may precede the exact inline batch');
+    assert.equal(readback().length,1);
+    assert.deepEqual(readback()[0].entity_ids,[temp,humidity,lux,coverage]);
+    assert.equal(inlineProofReads,initialSequence.length-1);
     await luxChart.click();
     await panel.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
     const history=panel.getByRole('region',{name:'Aufgezeichneter Verlauf',exact:true});
-    await history.locator('svg').waitFor();
-    assert.equal(calls.filter(otherHistoryRead).length,2,'only deliberate detail opens a second Recorder read');
-    assert.equal(inlineProofReads,4);
+    const rejected=inlineHistory==='ready-foreign';
+    if(rejected){
+     await history.getByText('Der aufgezeichnete Verlauf konnte gerade nicht geladen werden.',{exact:true}).waitFor();
+     assert.equal(await history.locator('svg').count(),0);
+    }else{
+     const chart=history.getByRole('img',{name:'Helligkeit Test · Verlauf der letzten 24 Stunden',exact:true});
+     await chart.waitFor();
+     assert.equal(await chart.locator('circle').count(),2,'unavailable and unconfirmed historical units are not measured values');
+     await history.getByText('23 lx',{exact:true}).waitFor();
+    }
+    assert.equal(readback().length,2,'only deliberate detail opens a second Recorder read');
+    assert.deepEqual(readback()[1].entity_ids,[lux]);
+    assert.deepEqual(sequence(ledger().slice(initial.length)),rejected?['scope','recorder']:['scope','recorder','scope']);
+    assert.equal(inlineProofReads,initialSequence.length-1+(rejected?1:2));
     assert(!calls.some(row=>realCommands.has(row.type)));
+   }else{
+    assert.equal(inlineProofReads,2);
+    const reads=calls.filter(otherHistoryRead);
+    if(inlineHistory==='revoked'){
+     // A canceled visibility preflight can lose its scope before any Recorder read.
+     assert(reads.length<=1);
+     if(reads.length)assert.deepEqual(reads[0].entity_ids,[temp,humidity,lux,coverage]);
+     assert.equal(await tiles.locator('svg').count(),0);
+    }else assert.equal(reads.length,1);
    }
    console.log(width+': inline summary history '+inlineHistory+' 6h single bounded read; exact scope recheck, no actions');return;
   }
@@ -2327,6 +2465,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await measure.waitFor();
     assert.match(await measure.textContent(),/12,5 W.*24,7 kWh/);
     assert.doesNotMatch(await measure.textContent(),/900|bad_unit|unavailable/);
+    assert.deepEqual(await measure.locator('[data-energy-kind]').evaluateAll(rows=>rows.map(row=>[row.dataset.energyKind,row.querySelector('.brain-energy-value').textContent])),[['power','12,5 W'],['energy','24,7 kWh']]);
+    assert(await measure.locator('[data-energy-kind]').evaluateAll(rows=>rows.length===2&&rows[1].getBoundingClientRect().top>rows[0].getBoundingClientRect().top&&rows.every(row=>row.scrollWidth<=row.clientWidth)));
+
    }
    const before=calls.length;
    await device.locator('summary').click();
@@ -2453,6 +2594,16 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.deepEqual(calls.slice(beforeMini).filter(row=>row.type==='pilotsuite_single_action/brain_topology').map(row=>row.anchor),[anchor,anchor],'one exact full-zone and one Mini topology read');
    assert.deepEqual(calls.slice(beforeMini).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.include_device_scope).map(row=>row.anchor),[anchor,anchor],'one exact full-zone and one Mini scoped device read');
    assert.equal(await mini.getByRole('button',{name:'Regelstruktur und Gerätegruppen laden'}).isVisible(),false);
+   const zoneCrumb=mini.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Laborbüro',exact:true});
+   const surface=mini.locator('canvas.brain-anatomy-underlay'),localBefore=calls.length;
+   await surface.evaluate(el=>el.dataset.fixtureIdentity='original');await zoneCrumb.click();
+   assert.equal(await surface.getAttribute('data-fixture-identity'),'original');
+   const index=mini.locator('details.brain-index');if(!await index.evaluate(el=>el.open))await index.locator('summary').click();
+   await index.getByRole('button',{name:/Automation · Fixture Anatomie-Regel/}).click();
+   await mini.locator('.brain-panel[data-brain-level="rule"]').waitFor();await surface.waitFor({state:'detached'});
+   await zoneCrumb.click();await mini.getByText(/Dieselbe anatomische Zone/).waitFor();
+   assert.equal(await mini.locator('.brain-overview-swatch[data-zone-key="'+anchor+'"] circle').getAttribute('fill'),'#24b6a6');
+   assert.equal(await surface.count(),1);assert.equal(calls.length,localBefore,'current crumb and rule return must not reread HA');
    await mini.locator(':scope > summary').click();
    await mini.locator('.brain-panel').waitFor({state:'detached'});
    const beforeReopen=calls.length;
@@ -3613,7 +3764,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await disclosure.click();
    if(sceneMode==='legacy'){
     assert.deepEqual(onlySceneOps(),[]);
-    await section.getByText(/Dieser Companion kann hier keine neue Szene speichern/).waitFor();
+    await section.getByText('Hier zeigt PilotSuite nur die aktuellen Zustände direkt zugeordneter Leuchten. In dieser Ansicht lässt sich keine neue Szene speichern. Nichts wird geschaltet.',{exact:true}).waitFor();
+    assert.equal(await section.getByText(/Dieser Companion/).count(),0);
     await section.getByRole('button',{name:'Aktuelle Lichtzustände anzeigen',exact:true}).click();
     await section.getByText('Testlicht · Aus',{exact:true}).waitFor();
     assert.equal(await section.getByRole('button',{name:'Szene speichern',exact:true}).count(),0);
@@ -3643,7 +3795,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.equal(await draft.getByRole('button',{name:/Szene speichern|Jetzt starten|Live-Test/}).count(),0);
      assert.equal(await draft.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
      const box=section.locator('section.ps-device-frame').filter({hasText:'Gespeicherte Testszene'});
-     await box.getByText('Aktuell und Szene vergleichen',{exact:true}).click();
+     await box.getByText('Aktueller Soll-Ist-Abgleich',{exact:true}).click();
      const copy=box.locator('[data-ps-scene-draft]');
      await copy.locator('summary').click();
      await copy.getByRole('combobox',{name:'Sollzustand: Testlicht'}).selectOption('off');

@@ -77,6 +77,8 @@ def main():
     parser = ArgumentParser()
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
+    from sync_native_build_identity import sync as sync_build_identity
+    sync_build_identity(True)
     check_workspace_theme(check)
     check_entity_glyphs()
     if not check:

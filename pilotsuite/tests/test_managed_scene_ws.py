@@ -117,10 +117,22 @@ class ManagedRoutesTest(unittest.IsolatedAsyncioTestCase):
             self.fixture.registry[native_id]=Data(disabled=False,hidden_by=None,unique_id=uid,platform=native.DOMAIN,config_entry_id="exact")
             self.fixture.registry_uid[("scene",native.DOMAIN,uid)]=native_id
             self.fixture.live[native_id]=Data(state="unknown",attributes={})
-            self.assertEqual((await self.send("status",receipt=token))["entity"],native_id)
-            self.assertEqual(self.published,[uid])
-            self.fixture.registry[native_id].config_entry_id="foreign"
-            self.assertEqual((await self.send("status",receipt=token))["status"],"unavailable")
+            # Explicitly model the native runtime, distinct from registry/state.
+            scene_const=types.ModuleType("homeassistant.components.scene.const")
+            scene_const.DATA_COMPONENT="scene_component"
+            record,=self.fixture.store.list()
+            live=Data(entity_id=native_id)
+            runtime=self.hass.data[native.scene_entry.RUNTIME_KEY]
+            runtime.entities={uid:live}
+            runtime.revision_available=lambda row:False
+            self.hass.data[scene_const.DATA_COMPONENT]=Data(get_entity=lambda entity:live if entity==native_id else None)
+            with patch.dict(sys.modules,{scene_const.__name__:scene_const,native.scene_entry.__name__:native.scene_entry}):
+                self.assertEqual((await self.send("status",receipt=token))["status"],"stored_registration_pending")
+                runtime.revision_available=lambda row:row==record
+                self.assertEqual((await self.send("status",receipt=token))["entity"],native_id)
+                self.assertEqual(self.published,[uid])
+                self.fixture.registry[native_id].config_entry_id="foreign"
+                self.assertEqual((await self.send("status",receipt=token))["status"],"unavailable")
             self.assertEqual(self.fixture.live[self.fixture.entity].state,"off")
             self.entry.state=None
             self.assertFalse(invocation._active())

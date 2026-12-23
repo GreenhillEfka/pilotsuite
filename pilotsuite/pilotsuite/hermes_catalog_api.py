@@ -62,6 +62,10 @@ def confirmed_native_panel(panels):
     if type(panels) is not dict or len(panels)>256:return False
     panel=panels.get("pilotsuite-zone")
     if type(panel) is not dict or panel.get("url_path")!="pilotsuite-zone" or panel.get("component_name")!="custom":return False
+    # The hidden compatibility route shares protocol/module with the real
+    # native product, but is not a deliberately enrolled native entry.
+    if (panel.get("title")!="PilotSuite" or panel.get("require_admin") is not True
+            or panel.get("default_visible") is not True or panel.get("show_in_sidebar") is not True):return False
     config=panel.get("config")
     if type(config) is not dict or type(config.get("pilotsuite_control_protocol")) is not int or config["pilotsuite_control_protocol"]!=3:return False
     custom=config.get("_panel_custom")

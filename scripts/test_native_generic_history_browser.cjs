@@ -58,14 +58,37 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await chart(id).scrollIntoViewIfNeeded();await chart(id).locator('svg').waitFor();
    assert.equal(await chart(id).locator('circle').count(),2);
    assert.equal((await chart(id).locator('path').getAttribute('d')).match(/M/g).length,2);
-   assert.equal(await chart(id).evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+   const last=chart(id).locator('[data-ps-history-end-point]'),label=chart(id).locator('[data-ps-history-end-label]');
+   assert.equal(await last.getAttribute('data-value'),'1.5');
+   assert.equal(await label.textContent(),'1,5 '+(id.endsWith('power')?'W':'ppm'));
+   assert.equal(await chart(id).locator('[data-ps-history-end-balloon]').count(),1);
+   assert.equal(await chart(id).evaluate(el=>{
+     const svg=el.querySelector('svg'),dot=svg.querySelector('[data-ps-history-end-point]'),badge=svg.querySelector('[data-ps-history-end-balloon]'),label=svg.querySelector('[data-ps-history-end-label]'),b=badge.getBBox(),t=label.getBBox();
+     return el.getBoundingClientRect().right<=innerWidth&&b.x>Number(dot.getAttribute('cx'))&&t.x>=b.x&&t.x+t.width<=b.x+b.width+.5&&b.x+b.width<=240&&b.y>=0&&b.y+b.height<=65;
+   }),true);
   }
   await chart('sensor.fixture_energy').scrollIntoViewIfNeeded();await chart('sensor.fixture_energy').getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();
+  if(!roomMode){await chart('sensor.fixture_unknown').scrollIntoViewIfNeeded();await chart('sensor.fixture_unknown').locator('svg').waitFor();}
   const initialCalls=await page.evaluate(()=>ops.filter(req=>req.type==='history/history_during_period'));
-  assert.deepEqual(initialCalls.flatMap(req=>req.entity_ids).sort(),['sensor.fixture_co2','sensor.fixture_power']);
+  assert.deepEqual(initialCalls.flatMap(req=>req.entity_ids).sort(),['sensor.fixture_co2','sensor.fixture_power',...(!roomMode?['sensor.fixture_unknown']:[])].sort());
   assert(initialCalls.every(req=>Date.parse(req.end_time)-Date.parse(req.start_time)===21600000));
   assert.equal(await list.getByRole('button',{name:/Kurzverlauf:/}).count(),0);
   const initialCount=await count();
+  const powerReading=list.locator('[data-ps-sensor-reading="sensor.fixture_power"]');
+  assert.equal(await powerReading.isVisible(),true);
+  assert.equal(await powerReading.getAttribute('data-ps-history-distinct'),'');
+  const exactTime=Number(await chart('sensor.fixture_power').locator('[data-ps-history-end-point]').getAttribute('data-time'));
+  await host.evaluate((el,t)=>{
+    const id='sensor.fixture_power',next={...el.ha.states[id],state:'1.5',last_updated:new Date(t*1000).toISOString()};
+    el.hass={...el.ha,states:{...el.ha.states,[id]:next}};
+  },exactTime);
+  await powerReading.waitFor({state:'hidden'});
+  await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'unknown'}}};});
+  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'Nicht bestätigt');
+  assert.equal(await powerReading.getAttribute('data-ps-history-distinct'),'');
+  await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'15.5'}}};});
+  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'15.5 W');
+  assert.equal(await count(),initialCount,'current update does not trigger a new history read');
   if(roomMode){
    assert.equal(await list.getByText('Bewegung',{exact:true}).count(),0);
    const link=list.getByRole('button',{name:'Verlauf: Leistung',exact:true});

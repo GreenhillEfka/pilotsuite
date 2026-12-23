@@ -12,7 +12,7 @@ import tempfile
 from unittest.mock import patch
 
 import probatio
-from homeassistant.auth.const import GROUP_ID_USER
+from homeassistant.auth.const import GROUP_ID_ADMIN,GROUP_ID_USER,GROUP_ID_READ_ONLY
 from homeassistant.components.ai_task import AITaskEntityFeature,GenDataTask,GenDataTaskResult,async_generate_data
 from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES
 from homeassistant.components.conversation import ChatLog,SystemContent,UserContent
@@ -62,7 +62,10 @@ async def run():
             assert data_entity.supported_features==AITaskEntityFeature.GENERATE_DATA
             assert data_entity.available and hass.states.get(entity_id).state!='unavailable'
             preferences=hass.data[DATA_PREFERENCES].as_dict();assert not preferences['gen_data_entity_id']
+            await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
             user=await hass.auth.async_create_user('Fixture ordinary user',group_ids=[GROUP_ID_USER])
+            assert not user.is_owner and not user.is_admin
+            reader=await hass.auth.async_create_user('Fixture reader',group_ids=[GROUP_ID_READ_ONLY])
             from custom_components.pilotsuite_single_action import ai_task as platform
             requests=[];hold=asyncio.Event();release=asyncio.Event();wait=False
             async def fake_request(profile,body):
@@ -70,17 +73,37 @@ async def run():
                 requests.append(body)
                 if wait:hold.set();await release.wait()
                 return json.dumps({'model':profile.model,'done':True,'done_reason':'stop',
-                    'response':'{"ready":true}' if 'format' in body else 'Synthetic answer'}).encode()
+                    'response':json.dumps({name:True if field['type']=='boolean' else 'Synthetic value' for name,field in body['format']['properties'].items()}) if 'format' in body else 'Synthetic answer'}).encode()
             async def fake_generate(profile,task,*,current):
                 return await inference.generate_local_data(profile,task,current=current,request=fake_request)
             schema=probatio.Schema({probatio.Required('ready'):bool})
             with patch.object(platform,'generate_local_data',fake_generate),patch('aiohttp.ClientSession.post',side_effect=AssertionError('unexpected real local inference')):
-                for context in (None,Context(user_id=user.id)):
+                try:await async_generate_data(hass,entity_id=entity_id,task_name='Fixture',instructions='Synthetic task',structure=schema)
+                except HomeAssistantError:pass
+                else:raise AssertionError('contextless task accepted')
+                for context in (Context(user_id=user.id),Context(user_id=user.id)):
                     response=await async_generate_data(hass,entity_id=entity_id,task_name='Never forwarded',instructions='Synthetic task',structure=schema,context=context)
                     assert type(response) is GenDataTaskResult and response.data=={'ready':True}
                 assert len(requests)==2 and all(r['prompt']=='Synthetic task' and r['format']['additionalProperties'] is False for r in requests)
-                text=await async_generate_data(hass,entity_id=entity_id,task_name='Private task name',instructions='Synthetic text')
+                text=await async_generate_data(hass,entity_id=entity_id,task_name='Private task name',instructions='Synthetic text',context=Context(user_id=user.id))
                 assert text.data=='Synthetic answer' and 'format' not in requests[-1]
+                args={'entity_id':entity_id,'task_name':'Never forwarded private name','instructions':'Synthetic service',
+                      'structure':{'ready':{'required':True,'selector':{'boolean':{}}},
+                                   'label':{'required':True,'selector':{'text':{}}}}}
+                response=await hass.services.async_call('ai_task','generate_data',args,blocking=True,return_response=True,context=Context(user_id=user.id))
+                assert response['data']=={'ready':True,'label':'Synthetic value'}
+                assert requests[-1]['prompt']=='Synthetic service' and requests[-1]['format']['additionalProperties'] is False
+                count=len(requests)
+                for invalid in (args|{'structure':{'ready':{'required':False,'selector':{'boolean':{}}}}},
+                    args|{'structure':{'label':{'required':True,'selector':{'text':{'multiple':True}}}}},
+                    args|{'structure':{'label':{'required':True,'description':'Not forwarded','selector':{'text':{}}}}}):
+                    try:await hass.services.async_call('ai_task','generate_data',invalid,blocking=True,return_response=True,context=Context(user_id=user.id))
+                    except HomeAssistantError:pass
+                    else:raise AssertionError('unsupported selector accepted')
+                try:await hass.services.async_call('ai_task','generate_data',args,blocking=True,return_response=True,context=Context(user_id=reader.id))
+                except HomeAssistantError:pass
+                else:raise AssertionError('read-only caller accepted')
+                assert len(requests)==count
                 # Genuine task/schema/ChatLog projection must deny dropped constraints,
                 # attachments, tool APIs, extra fields and non-fresh chat history.
                 log=ChatLog(hass=hass,conversation_id='synthetic',content=[SystemContent(content='Never sent'),UserContent('Synthetic task')])
@@ -95,7 +118,7 @@ async def run():
                     except TaskUnavailable:pass
                     else:raise AssertionError('tools/attachments accepted')
                 wait=True
-                pending=asyncio.create_task(async_generate_data(hass,entity_id=entity_id,task_name='Fixture',instructions='Late task'))
+                pending=asyncio.create_task(async_generate_data(hass,entity_id=entity_id,task_name='Fixture',instructions='Late task',context=Context(user_id=user.id)))
                 await asyncio.wait_for(hold.wait(),10)
                 assert await hass.config_entries.async_unload(ident)
                 release.set()
@@ -110,7 +133,7 @@ async def run():
                 assert await hass.config_entries.async_unload(ident)
             enrollment.PLATFORM_READY=False
         finally:await hass.async_stop()
-    print(f'PASS genuine Core {runtime} opt-in global native data-only task lifecycle, contextless and ordinary caller, strict schema, late unload denial, stable entity and unchanged defaults (fake transport only)')
+    print(f'PASS genuine Core {runtime} opt-in global native data-only task lifecycle, contextless denied and ordinary caller, strict schema, late unload denial, stable entity and unchanged defaults (fake transport only)')
 
 
 if __name__=='__main__':asyncio.run(asyncio.wait_for(run(),90))

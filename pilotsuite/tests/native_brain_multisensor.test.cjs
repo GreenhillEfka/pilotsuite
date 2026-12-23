@@ -23,6 +23,12 @@ test('power and cumulative energy require exact owned device sensor, class, unit
     'switch.outlet':metric('switch.outlet','on','outlet',null),
     'switch.generic':metric('switch.generic','on','switch',null),
     'sensor.p':metric('sensor.p','12.5','power','W'),
+    'sensor.power_total':metric('sensor.power_total','7','power','W',{state_class:'total'}),
+    'sensor.power_total_increasing':metric('sensor.power_total_increasing','0','power','W',{state_class:'total_increasing'}),
+    'sensor.power_unknown_class':metric('sensor.power_unknown_class','7','power','W',{state_class:'other'}),
+    'sensor.signed':metric('sensor.signed','-12.5','power','W',{state_class:'measurement'}),
+    'sensor.unproven_sign':metric('sensor.unproven_sign','-12.5','power','W'),
+    'sensor.negative_total':metric('sensor.negative_total','-5','energy','kWh',{state_class:'total'}),
     'sensor.kw':metric('sensor.kw','0','power','kW'),
     'sensor.e':metric('sensor.e','24.7','energy','kWh',{state_class:'total_increasing'}),
     'sensor.wh':metric('sensor.wh','6','energy','Wh',{state_class:'total'}),
@@ -39,7 +45,7 @@ test('power and cumulative energy require exact owned device sensor, class, unit
   const device={entities:Object.keys(states).filter(id=>!['switch.generic','sensor.foreign'].includes(id))};
   const members=[{entity:'switch.outlet'},{entity:'switch.generic'}];
   assert.deepEqual(Array.from(energy(device,states,members),r=>[r.id,r.value,r.unit]),
-    [['sensor.kw',0,'kW'],['sensor.p',12.5,'W'],['sensor.e',24.7,'kWh'],['sensor.wh',6,'Wh']]);
+    [['sensor.kw',0,'kW'],['sensor.p',12.5,'W'],['sensor.signed',-12.5,'W'],['sensor.e',24.7,'kWh'],['sensor.wh',6,'Wh']]);
   assert.equal(energy(device,states,[]).length,0);
   assert.equal(energy({entities:['switch.generic','sensor.p']},states,members).length,0);
   assert.equal(energy({entities:['switch.outlet']},states,members).length,0);

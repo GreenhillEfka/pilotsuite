@@ -82,7 +82,8 @@ def qualify(episodes,*,binding,baseline,candidate,cohort=None):
     """
     if (type(episodes) not in (tuple,list) or len(episodes)>256 or type(binding) is not tuple
             or len(binding)!=5 or any(not isinstance(part,str) or not part for part in binding)
-            or any(type(n) is not int or not 5<=n<=30 for n in (baseline,candidate))):
+            or any(type(n) is not int or not 5<=n<=30 for n in (baseline,candidate))
+            or abs(candidate-baseline) not in (1,2)):
         return unavailable('insufficient_evidence')
     qualified=[];seen=set();excluded=0;last_end=None
     for pair in episodes:
@@ -123,6 +124,7 @@ def qualify(episodes,*,binding,baseline,candidate,cohort=None):
             or type(cohort.departures) is not int or cohort.departures!=len(episodes)
             or any(value is not True for value in (cohort.all_departures_accounted,cohort.outcome_independent,
                                                    cohort.all_timer_runs_resolved))
+            or excluded!=0 or n!=len(episodes)
             or n<MIN_CASES or returns<MIN_RETURNS or empty<MIN_NO_ACTION):
         return unavailable('insufficient_evidence',qualified=n,returns=returns,no_action=empty,excluded=excluded)
     def variant(index,minutes):

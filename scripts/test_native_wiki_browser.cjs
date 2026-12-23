@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const readline=require('node:readline');
 const path=require('node:path');
+const expectedBuild=require('../pilotsuite/pilotsuite/web/workspace-model.js').nativeBuild;
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT||'playwright');
 (async()=>{
  const child=spawn(process.env.HA_PROTOCOL_PYTHON,[path.join(__dirname,'disposable_ha_fixture.py'),
@@ -45,15 +46,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
   const status=host.getByRole('region',{name:'Version und Sicherungen',exact:true});
   await status.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).click();
-  await status.getByText('0.1.10',{exact:true}).waitFor();
+  await status.getByText(expectedBuild.version,{exact:true}).waitFor();
   assert.equal(await status.getByText('Bestehende YAML-Einrichtung',{exact:true}).isVisible(),false);
   await status.getByText('Technische Details',{exact:true}).click();
   await status.getByText('Bestehende YAML-Einrichtung',{exact:true}).waitFor();
   const diagnostics=await page.evaluate(()=>document.querySelector('home-assistant').hass.callWS({
    type:'pilotsuite_single_action/workspace_diagnostics'}));
   assert.deepEqual(Object.keys(diagnostics).sort(),
-   ['app_store_entry','backup','core_version','integration_version','light_http','managed_scenes','native_entry','native_protocol','runtime_attested','swagger','wiki']);
+   ['app_store_entry','backup','core_version','integration_version','light_http','managed_scenes','native_backend_build','native_entry','native_protocol','runtime_attested','swagger','wiki']);
   assert.equal(diagnostics.wiki,true);assert.equal(diagnostics.swagger,true);assert.equal(diagnostics.runtime_attested,true);assert.equal(diagnostics.native_protocol,3);
+  assert.equal(diagnostics.native_backend_build,expectedBuild.backend);
+  await status.getByText('Entspricht dem Paketstand dieses Panelmoduls',{exact:true}).waitFor();
+  assert.equal(await status.getByText('Natives Panel · '+expectedBuild.frontend.slice(0,12),{exact:true}).getAttribute('title'),expectedBuild.frontend);
   assert.equal(diagnostics.app_store_entry.installed_version,'0.1.0-alpha.135');
   assert.equal(diagnostics.app_store_entry.latest_version,'0.1.0-alpha.999');
   assert.equal(diagnostics.app_store_entry.state,'available');
@@ -116,7 +120,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
      `native Wiki links must stay visible and touch-sized at ${width}px: ${detail}`);
    console.log(`native Wiki ${width}px: navigation ${layout.nav.client}/${layout.nav.scroll}px, ${layout.links.length} usable links`);
   }
-  await wiki.getByRole('link',{name:'API, Swagger und MCP'}).click();
+  for(const width of [320,1280]){
+   await page.setViewportSize({width,height:900});
+   await wiki.getByRole('link',{name:'API, Swagger und MCP'}).press('Enter');
+   const anchor=await wiki.evaluate(el=>{
+    const section=el.shadowRoot.getElementById('schnittstellen'),heading=section.querySelector('h2'),dialog=el.closest('dialog');
+    const header=dialog.querySelector(':scope > header'),a=heading.getBoundingClientRect(),b=header.getBoundingClientRect();
+    return {focused:el.shadowRoot.activeElement===section,headingTop:a.top,headingBottom:a.bottom,headerBottom:b.bottom};
+   });
+   assert(anchor.focused&&anchor.headingTop>=anchor.headerBottom-1&&anchor.headingBottom<=900,
+     'keyboard anchor must remain visible below the sticky modal header at '+width+': '+JSON.stringify(anchor));
+   console.log('native Wiki keyboard anchor '+width+'px: heading starts '+Math.round(anchor.headingTop-anchor.headerBottom)+'px below modal header');
+  }
+  await page.setViewportSize({width:393,height:900});
   await wiki.getByText(/Die App-REST-Referenz ist nur zum Nachschlagen/).waitFor();
   await wiki.getByText(/Nur im separat eingerichteten Abschnitt „Native Licht-API“/).waitFor();
   assert.equal(await wiki.getByText(/sieben geprüfte Leseoperationen/).count(),0,'App-only execution wording does not leak into native Wiki');

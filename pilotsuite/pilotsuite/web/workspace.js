@@ -186,6 +186,11 @@
   frame.dataset.psNativeState=status?'confirmed':contract?.mode==='native'?'legacy':'unknown';
   if(status){frame.dataset.psNativeVersion=status.version;frame.dataset.psNativeProtocol=String(status.protocol);}
   else{delete frame.dataset.psNativeVersion;delete frame.dataset.psNativeProtocol;}
+  frame.dataset.psNativeBuildState=typeof M.nativeBuildDiagnosis==='function'?M.nativeBuildDiagnosis(status):'unknown';
+  if(status?.backendBuild&&/^[a-f0-9]{64}$/.test(status.backendBuild))frame.dataset.psNativeBuild=status.backendBuild;
+  else delete frame.dataset.psNativeBuild;
+  if(typeof M.nativeBuild?.backend==='string'&&/^[a-f0-9]{64}$/.test(M.nativeBuild.backend))frame.dataset.psExpectedNativeBuild=M.nativeBuild.backend;
+  else delete frame.dataset.psExpectedNativeBuild;
   // Same-origin presentation only. No credentials, scope or request dispatch.
   try{frame.contentDocument?.dispatchEvent(new Event('ps-native-attestation'));}catch{}
  }
@@ -698,9 +703,8 @@
       /^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(pick.unit)))return {anchor,room,entity:pick.entity,unit:pick.unit};
   return pick.rule==null&&pick.entity==null?{anchor}:null;
  }
- // The stock Ingress host supports this one fixed navigation message. It
- // never hands its credentials to the embedded App. The existing native
- // custom panel uses HA's injected, already authenticated session.
+ // The native availability probe does not authenticate the App.
+ // Never navigate the enclosing Home Assistant surface from Connect.
  function canNativeSessionHandoff(){
   try{return ingressNative&&window.parent!==window&&window.parent===window.top&&window.parent.location.origin===location.origin;}
   catch{return false;}
@@ -708,9 +712,9 @@
  function mountNativeSessionHandoff(card,active){
   if(!canNativeSessionHandoff())return;
   const status=E('p','','ps-native-connect-hint');status.setAttribute('role','status');
-  const button=B('Mit bestehender Home-Assistant-Sitzung öffnen',async()=>{
+  const button=B('Verbindung prüfen (ohne Ansichtswechsel)',async()=>{
    if(!active()||!canNativeSessionHandoff()||button.disabled||document.hidden)return;
-   button.disabled=true;status.textContent='Vorhandenen nativen PilotSuite-Einstieg prüfen …';
+   button.disabled=true;status.textContent='Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
    try{
     const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
@@ -718,11 +722,11 @@
     const result=response.ok?await response.json():null;
     if(!active()||!button.isConnected||document.hidden||!canNativeSessionHandoff())return;
     if(result?.status!=='available')throw Error('unavailable');
-    // Never use a destination or credentials supplied by the backend.
-    window.parent.postMessage({type:'home-assistant/navigate',path:'/pilotsuite-zone'},location.origin);
-    status.textContent='Home Assistant soll den bestätigten nativen Einstieg öffnen. Falls die Ansicht nicht wechselt, prüfe die PilotSuite-Integration.';
+    // A native panel descriptor is not an authenticated App connection.
+    // Do not unload the current iframe or send any host navigation message.
+    status.textContent='Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden. Die bestehende Home-Assistant-Sitzung kann hier noch nicht direkt übernommen werden. Du bleibst in dieser Ansicht.';
    }catch{
-    if(active()&&button.isConnected)status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Prüfe in Home Assistant unter Einstellungen → Geräte & Dienste die PilotSuite-Integration. Die App-Aktualisierung allein installiert sie nicht. Keine neue Anmeldung gestartet.';
+    if(active()&&button.isConnected)status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Du bleibst in dieser PilotSuite-App. Prüfe in Home Assistant unter Einstellungen → Geräte & Dienste die PilotSuite-Integration und ob der native PilotSuite-Seitenpanel-Einstieg bewusst aktiviert ist. Die App-Aktualisierung allein installiert oder aktualisiert ihn nicht. Keine neue Anmeldung gestartet.';
    }finally{clearTimeout(timer);if(button.isConnected)button.disabled=false;}
   });
   button.className='ps-native-connect-action';card.append(button,status);
@@ -808,7 +812,7 @@
    const heading=E('h3','Home Assistant nicht verbunden');
    const embedded=canNativeSessionHandoff();
    card.append(heading,E('p',embedded?
-    'Öffne den bereits eingerichteten nativen PilotSuite-Einstieg mit deiner aktuellen Home-Assistant-Sitzung. Kein neues Fenster.':secure?
+    'Die direkte Übernahme deiner Home-Assistant-Sitzung in diese App ist noch nicht verfügbar. Du kannst den vorhandenen Einstieg prüfen, ohne PilotSuite zu verlassen. Keine zweite Oberfläche wird geöffnet.':secure?
     'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
     'Öffne PilotSuite über die bestehende native Home-Assistant-Oberfläche. Eine neue App-Anmeldung ist nur über eine sichere Verbindung möglich.',
     'ps-native-connect-hint'));
@@ -825,8 +829,8 @@
     // Existing standalone HTTPS login stays same-tab. The older embedded
     // workaround remains explicit and collapsed, never the default action.
     const legacy=window.parent===window?card:E('details');
-    if(legacy!==card){legacy.className='ps-native-connect-legacy';legacy.append(E('summary','Bisherige separate Anmeldung (öffnet ein Fenster)'));
-      legacy.append(E('p','Nur wenn du bewusst die bisherige App-Anmeldung nutzen möchtest. Dieser Weg ist im mobilen HA-Fenster möglicherweise gesperrt.','ps-native-connect-hint'));card.append(legacy);}
+    if(legacy!==card){legacy.className='ps-native-connect-legacy';legacy.append(E('summary','Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)'));
+      legacy.append(E('p','Technischer Altweg zur Diagnose, nicht die normale Verbindung und nicht für den fensterlosen Mobilbetrieb geeignet. Er öffnet auf ausdrücklichen Klick ein separates Fenster und kann in der HA-App gesperrt sein.','ps-native-connect-hint'));card.append(legacy);}
     const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
     connect.className='ps-native-connect-action';legacy.append(connect);
     const fallback=sameAppBrowserLink(next);
@@ -974,13 +978,37 @@
     facade.panelContract?.mode==='native'&&facade.panelContract.legacy===false&&
     facade.panelContract.nativeLightSwagger===true;
  };
+ function swaggerHostAvailable(){
+  return window.top===window||canNativeSessionHandoff();
+ }
+ function openNativeSwagger(){
+  if(!appUtility?.swagger||!nativeSwaggerAvailable()||!swaggerHostAvailable())return;
+  const route='/pilotsuite-swagger';
+  let destination=route;
+  const pick=view==='native-zones'?authReturnLocation(view,nativeLocation(view)):null;
+  const actor=nativeFacade?.user?.id;
+  if(pick&&typeof actor==='string'&&actor){
+   try{
+    // Match the native panel's one-use return contract. Only passive zone
+    // location, never credentials, open drafts or a pending light action.
+    const token=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+    sessionStorage.setItem('ps-native-utility-return',JSON.stringify({token,created:Date.now(),location:{view:'zones',...pick,actor}}));
+    destination=route+'?ps-return='+token;
+   }catch{/* Same tab, with the native overview as a conservative return. */}
+  }
+  if(window.top===window)location.assign(destination);
+  else{
+   appUtility.swagger.note.textContent='Home Assistant soll die Lichtprüfung im selben Fenster öffnen. Falls die Ansicht nicht wechselt, öffne Swagger im nativen PilotSuite-Menü.';
+   window.parent.postMessage({type:'home-assistant/navigate',path:destination},location.origin);
+  }
+ }
  function updateSwaggerHandoff(){
   const handoff=appUtility?.swagger;
   if(!handoff)return;
-  const enabled=nativeSwaggerAvailable();
+  const enabled=nativeSwaggerAvailable()&&swaggerHostAvailable();
   handoff.open.hidden=!enabled;
   const note=enabled?
-   'Einen Lichtbefehl prüfst und bestätigst du in Home Assistant. Schließe danach den neuen Tab, um hier weiterzumachen.':
+   'Die native Lichtprüfung öffnet im selben Fenster. Dort bleiben Vorschau und Bestätigung getrennt. „Zurück zu PilotSuite“ führt zur nativen Ansicht.':
    'Die native Lichtprüfung ist für diese Verbindung nicht bestätigt. Unten bleibt die API-Referenz mit Lesetests verfügbar.';
   if(handoff.note.textContent!==note)handoff.note.textContent=note;
  }
@@ -1019,10 +1047,8 @@
   if(route==='swagger'){
    const section=E('section','','ps-app-swagger-native');
    section.setAttribute('aria-label','Native Lichtprüfung');
-   const note=E('p'),open=link('Native Lichtprüfung öffnen (neuer Tab)','/pilotsuite-swagger');
+   const note=E('p'),open=B('Native Lichtprüfung öffnen',openNativeSwagger);
    note.setAttribute('role','status');
-   open.target='_blank';open.rel='noopener noreferrer';
-   open.addEventListener('click',event=>{if(!nativeSwaggerAvailable())event.preventDefault();});
    section.append(note,open);dialog.append(section);swagger={note,open};
   }
   dialog.append(frame);
@@ -1090,7 +1116,13 @@
   return true;
  }
 
- const toggle=B('Menü öffnen',()=>setMenu(toggle.getAttribute('aria-expanded')!=='true'));
+ const toggle=B('Menü öffnen',()=>{
+  const opening=toggle.getAttribute('aria-expanded')!=='true';
+  setMenu(opening);
+  // The sidebar precedes this toggle in the DOM. Move focus inside so
+  // a keyboard user's next Tab reaches the navigation, not page content.
+  if(opening&&canonical)close.focus();
+ });
  toggle.className='ps-menu-toggle';toggle.setAttribute('aria-controls','ps-sidebar');
  const close=B('Menü schließen',()=>setMenu(false,{focus:true}));
  close.className='ps-menu-close';
@@ -1920,17 +1952,10 @@
    connectionStatusNode=E('p','','ps-muted');connectionStatusNode.setAttribute('role','status');
    connectionHintNode=E('p','','ps-muted');
    section.append(E('h3','Verbindung und Freigaben'),connectionStatusNode,connectionHintNode,A('Habituszonen öffnen','native-zones'));
-   const sidebarGuide=E('details'),steps=E('ol');
-   const help=link('Offizielle Anleitung zur Home-Assistant-Seitenleiste',
-    'https://www.home-assistant.io/dashboards/customizing-the-sidebar/#reordering-and-hiding-sidebar-items');
-   help.target='_blank';help.rel='noopener noreferrer';
-   sidebarGuide.append(E('summary','Nur einen PilotSuite-Eintrag behalten'),
-    E('p','Falls Home Assistant zwei PilotSuite-Einträge zeigt: Behalte den Eintrag, über den du diese App geöffnet hast. Blende den älteren Einstieg erst aus, wenn du deine benötigten Funktionen hier geprüft hast, zum Beispiel Zonenbedienung, 3D-Brain und Styx.'),
-    steps,
-    E('p','Das ändert nur die Seitenleiste deines Home-Assistant-Kontos und ist rückgängig zu machen. Apps und Integrationen bleiben installiert. PilotSuite ändert hier nichts automatisch.','ps-muted'),
-    help);
-   steps.append(E('li','Öffne im Home-Assistant-Menü dein Profil und dort Darstellung → Seitenleiste bearbeiten. Alternativ: Halte die Überschrift „Home Assistant“ in der Seitenleiste gedrückt.'),
-    E('li','Blende nur den eindeutig erkannten alten Eintrag aus und speichere. Sind die beiden Einträge nicht eindeutig unterscheidbar, lass beide sichtbar.'));
+   const sidebarGuide=E('details');
+   sidebarGuide.append(E('summary','Zwei PilotSuite-Einträge?'),
+    E('p','Der PilotSuite-Eintrag mit Haus-Symbol ist der vorgesehene gemeinsame Einstieg in Home Assistant. Er ersetzt den bisherigen Add-on-Einstieg erst, wenn die benötigten Funktionen dort geprüft sind.'),
+    E('p','Bis dahin lass deine Seitenleiste unverändert. PilotSuite blendet nichts aus und deinstalliert nichts.','ps-muted'));
    section.append(sidebarGuide);
    main.append(section);updateConnectionSettings();
   }

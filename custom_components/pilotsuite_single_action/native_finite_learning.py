@@ -7,22 +7,38 @@ import probatio as vol
 from homeassistant.auth.models import TOKEN_TYPE_NORMAL
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, __version__ as CORE_VERSION
+from homeassistant.auth import EVENT_USER_UPDATED, EVENT_USER_REMOVED
+from homeassistant.components.recorder import get_instance
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers import area_registry as ar, device_registry as dr, label_registry as lr
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, label_registry as lr
 from homeassistant.helpers.storage import Store
 
 from . import DOMAIN
 from .arrival_observation import Scope
-from .finite_learning_sessions import FiniteLearningSessions
+from .finite_learning_sessions import FiniteLearningSessions, profile_key
+from .finite_learning_review import native_observed_review
 from .finite_rule_targets import reviewed_targets
 from .native_reconciled_arrivals import start_reconciled_arrivals
 from .native_motion_proposal_source import MOTION_PROPOSALS_READY,start_motion_proposal_source
 from .finite_motion_profile import RouteScope
 from .brain_motion_routes import Place
 
-FINITE_LEARNING_READY=False  # Actual pinned Core CI and owner consent boundary remain gates.
+SUPPORTED_FINITE_CORE_VERSIONS=frozenset({"2026.12.2","2026.12.3"})
+
+
+def finite_learning_supported(hass,source,*,core_version=CORE_VERSION):
+    """Only proven Core pins and explicitly enrolled startup-owned native workspace.
+
+    This is route availability, never permission to observe. Legacy YAML and
+    stock-only sessions must not acquire a new writer or observer.
+    """
+    from .native_workspace_entry import is_workspace_entry,YAML_OWNER
+    entry_id=source.workspace_entry_id
+    return (core_version in SUPPORTED_FINITE_CORE_VERSIONS and isinstance(entry_id,str) and
+            hass.data.get(YAML_OWNER) is False and not source.workspace_revoked and
+            is_workspace_entry(hass.config_entries.async_get_entry(entry_id)))
 _OPERATIONS={"status":set(),"enroll":{"revision","confirmed"},"start":{"revision"},
              "stop":{"revision"},"revoke":{"revision","confirmed"}}
 _EXCLUDED={"group","template","switch_as_x"}
@@ -34,9 +50,9 @@ class FiniteWitnesses:
         self.buffer=buffer
         self.manager=None
 
-    def record_submitted(self,**row):
+    def record_submitted(self,*,connection=None,**row):
         run=self.manager.active if self.manager is not None else None
-        if (run is None or type(run.scope) is not Scope or row.get("actor")!=run.scope.actor or row.get("zone")!=run.scope.anchor
+        if (run is None or connection is not run.connection or type(run.scope) is not Scope or row.get("actor")!=run.scope.actor or row.get("zone")!=run.scope.anchor
                 or row.get("entity") not in run.scope.lights
                 or not self.manager._allowed(run.connection,run.scope)):return False
         return self.buffer.record_submitted(**row)
@@ -90,7 +106,10 @@ def resolve_route_scope(hass,registry,user,pair,session,workspace_listing):
 
 
 def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,current):
-    if FINITE_LEARNING_READY is not True or witnesses is None:return None
+    if not finite_learning_supported(hass,source) or type(witnesses) is not FiniteWitnesses:return None
+    # This event constant is absent on older Cores. Denied runtimes must
+    # still load the existing native panel without importing the new route.
+    from homeassistant.components.automation.const import EVENT_AUTOMATION_RELOADED
 
     def review_scope(user,anchor,eligible):
         # Same exact directly assigned zone rule roster as Brain, but unlike
@@ -130,7 +149,7 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
 
     def scope_for(user,anchor,session):
         if (not user or not user.is_active or user.system_generated or not user.is_admin or not session
-                or not source._active()):return None
+                or not source._active() or not finite_learning_supported(hass,source)):return None
         if isinstance(anchor,tuple):
             return resolve_route_scope(hass,registry,user,anchor,session,workspace_listing) if MOTION_PROPOSALS_READY is True else None
         if (not user or not user.is_active or user.system_generated or not user.is_admin or not session
@@ -138,10 +157,15 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
                 or not user.permissions.check_entity(anchor,POLICY_READ)):return None
         listing=workspace_listing(hass,registry,user,anchor)
         if not listing or not isinstance(listing.get("visual_id"),str):return None
+        # Workspace inventory includes inherited device-label membership;
+        # consented recurrence uses only directly assigned, exclusive lights.
+        membership=listing.get("label_membership")
+        if not isinstance(membership,dict) or membership.get("truncated") is not False:return None
+        direct={row["entity"] for row in membership.get("items",()) if row.get("relation")=="assignment"}
         lights=[]
         for member in listing.get("members",()):
             key=member.get("entity")
-            if not isinstance(key,str) or not key.startswith("light."):continue
+            if not isinstance(key,str) or not key.startswith("light.") or key not in direct:continue
             row=registry.async_get(key)
             if (not row or row.platform in _EXCLUDED
                     or not user.permissions.check_entity(key,POLICY_READ)
@@ -154,9 +178,19 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
         if not 1<=len(lights)<=32 or len({row[0] for row in lights})!=len(lights):return None
         lights.sort()
         eligible=tuple(row[0] for row in lights)
+        # Capability is not exposed when Recorder is stopped/excludes the
+        # selected evidence. A transient queued state still gates Start in the
+        # source; do not make a status read depend on an empty queue.
+        try:
+            recorder=get_instance(hass)
+            if (recorder.is_running is not True or recorder.enabled is not True or recorder.recording is not True
+                    or EVENT_STATE_CHANGED in recorder.exclude_event_types
+                    or recorder.entity_filter is not None and not all(recorder.entity_filter(key) for key in (anchor,*eligible))):
+                return None
+        except (KeyError,AttributeError,RuntimeError,TypeError):return None
         try:review=review_scope(user,anchor,set(eligible))
         except (ValueError,TypeError,AttributeError,RuntimeError,KeyError):review=None
-        revision=sha256(repr((listing["visual_id"],lights,review)).encode()).hexdigest()
+        revision=sha256(repr((source.workspace_entry_id,listing["visual_id"],lights,review)).encode()).hexdigest()
         return Scope(user.id,session,revision,anchor,eligible,review[0] if review is not None else None)
 
     async def resolve(connection,anchor):
@@ -187,13 +221,31 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
 
     manager=FiniteLearningSessions(store=Store(hass,1,DOMAIN+".finite_learning",private=True,atomic_writes=True),
         resolve=resolve,allowed=allowed,schedule=schedule,
-        start_observer=start_observer)
+        start_observer=start_observer,review_projection=native_observed_review)
 
-    if isinstance(witnesses,FiniteWitnesses):witnesses.manager=manager
+    witnesses.manager=manager
 
     @callback
-    def stopped(_):manager.cancel()
+    def stopped(_=None):
+        active=manager.active
+        if active is not None:
+            manager.failure=profile_key(active.scope)
+            manager.cancel()
+    # A revision can change and return before the next state edge. A complete
+    # window must not span that gap. Registry/automation edits conservatively
+    # invalidate only an active window, without reading or retaining payloads.
+    for event_type in (EVENT_AUTOMATION_RELOADED,er.EVENT_ENTITY_REGISTRY_UPDATED,
+                       ar.EVENT_AREA_REGISTRY_UPDATED,lr.EVENT_LABEL_REGISTRY_UPDATED,
+                       dr.EVENT_DEVICE_REGISTRY_UPDATED):
+        hass.bus.async_listen(event_type,stopped)
+    @callback
+    def actor_changed(event):
+        active=manager.active
+        if active is not None and event.data.get("user_id")==active.scope.actor:stopped()
+    for event_type in (EVENT_USER_UPDATED,EVENT_USER_REMOVED):
+        hass.bus.async_listen(event_type,actor_changed)
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,stopped)
+    source.finite_learning_cancel=stopped
 
     @ws.require_admin
     @ws.websocket_command({"type":DOMAIN+"/finite_learning",vol.Required("anchor"):str,

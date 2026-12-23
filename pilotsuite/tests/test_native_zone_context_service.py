@@ -122,6 +122,12 @@ class ZoneContext(TestCase):
                 call()
             self.assertIsNone(code._project_context(None))
             self.assertIsNone(code._project_context({"zone": "Z", "presence": "on", "readings": [{"kind": "temperature", "value": float("inf"), "unit": "°C"}]}))
+            for unit in ("lx", "lux"):
+                listing["readings"] = [{"kind": "illuminance", "value": 0, "unit": unit}]
+                self.assertEqual(call()["readings"], listing["readings"])
+                listing["readings"][0]["value"] = -0.5
+                with self.assertRaises(ServiceValidationError):
+                    call()
             # Existing real scope projection with one authorized light;
             # only aggregate observed data can leave the response handler.
             activity,activity_options=services.registered[domain,code.SERVICE_GET_ZONE_ACTIVITY]

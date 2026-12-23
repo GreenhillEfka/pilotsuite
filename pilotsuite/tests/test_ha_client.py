@@ -289,21 +289,23 @@ class HomeAssistantClientTests(unittest.IsolatedAsyncioTestCase):
             await HomeAssistantClient._receive_json(ErrorSocket())
 
 
-    async def test_bounded_timer_write_transport_emits_only_allowlisted_commands(self):
+    async def test_bounded_timer_writes_remain_closed_before_transport(self):
         key="pilotsuite_hz_living_anwesenheitsnachlauf"
-        socket=_Socket([{"type":"auth_required"},{"type":"auth_ok"},
-                        {"id":1,"success":True,"result":{"id":key}}])
-        client=HomeAssistantClient("ws://example.invalid/websocket","synthetic");client._session=_Session(socket)
-        await client.helper_create_timer(key=key,name="PilotSuite · hz_living · Anwesenheitsnachlauf",
-                                         duration="00:05:00",restore=True)
-        self.assertEqual("timer/create",socket.sent[-1]["type"])
-        self.assertEqual(key,socket.sent[-1]["id"])
-
-        socket=_Socket([{"type":"auth_required"},{"type":"auth_ok"},
-                        {"id":1,"success":True,"result":None}])
-        client._session=_Session(socket)
-        await client.helper_delete_timer(key)
-        self.assertEqual({"id":1,"type":"timer/delete","timer_id":key},socket.sent[-1])
+        # Core's actual storage API generates the timer ID from the name.
+        # A valid-looking acknowledgement, suffix or missing reply cannot
+        # enable a transport without reviewed ownership/recovery.
+        for reply in ({"id":key},{"id":key+"_2"},None):
+            with self.subTest(reply=reply):
+                socket=_Socket([{"type":"auth_required"},{"type":"auth_ok"},
+                    {"id":1,"success":True,"result":reply}])
+                client=HomeAssistantClient("ws://example.invalid/websocket","synthetic")
+                client._session=_Session(socket)
+                with self.assertRaisesRegex(HomeAssistantError,"creation is blocked"):
+                    await client.helper_create_timer(key=key,name=key,duration="00:05:00",restore=True)
+                with self.assertRaisesRegex(HomeAssistantError,"deletion is blocked"):
+                    await client.helper_delete_timer(key)
+                self.assertEqual(socket.sent,[])
+                self.assertEqual(client._session.kwargs,{})
 
     async def test_bounded_timer_write_rejects_non_pilotsuite_identity_before_network(self):
         client=HomeAssistantClient("ws://example.invalid/websocket","synthetic")

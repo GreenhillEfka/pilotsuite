@@ -59,11 +59,12 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       return;
     }
     const timeline=process.argv.includes('--timeline-route');
+    const timelineDesktop=timeline&&process.argv.includes('--timeline-desktop');
     const originalModal=process.argv.includes('--original-modal');
-    const page=await browser.newPage(originalModal?{viewport:{width:1280,height:900},locale:'en-US'}:
+    const page=await browser.newPage(originalModal||timelineDesktop?{viewport:{width:1280,height:900},locale:'en-US'}:
       {...devices['iPhone 13'],locale:'en-US',...(timeline?{viewport:{width:320,height:740}}:{})});
     page.setDefaultTimeout(25000);
-    const reads=[], inflight=new Set(), serviceCalls=[];
+    const reads=[], inflight=new Set(), serviceCalls=[],timelineReads=[];
     let maxInflight=0;
     page.on('websocket',socket=>{
       socket.on('framesent',frame=>{
@@ -71,6 +72,7 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         const row=JSON.parse(frame.payload);
         if(row.type==='call_service')serviceCalls.push(row.domain+'.'+row.service);
         if(row.type==='pilotsuite_single_action/confirm')serviceCalls.push(row.type);
+        if(row.type==='pilotsuite_single_action/zone_activity')timelineReads.push(row);
         if(row.type!=='pilotsuite_single_action/brain_runs')return;
         reads.push(Date.now());inflight.add(row.id);
         maxInflight=Math.max(maxInflight,inflight.size);
@@ -88,7 +90,7 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.locator('input[name="username"]').fill(fixture.username);
     await page.locator('input[name="password"]').fill(fixture.password);
     const signIn=page.getByRole('button',{name:/^(log in|sign in)$/i});
-    if(originalModal)await signIn.press('Enter');else await signIn.tap();
+    if(originalModal||timelineDesktop)await signIn.press('Enter');else await signIn.tap();
     await page.waitForFunction(()=>document.querySelector('home-assistant')?.hass?.connection?.connected===true);
     await page.goto(origin+'/pilotsuite-zone');
     await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
@@ -100,7 +102,8 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       assert(await timelineHeading.evaluate(el=>el.parentElement.open));
       const refresh=page.getByRole('button',{name:'Zonenverlauf aktualisieren',exact:true});
       await page.waitForFunction(el=>!el.disabled,await refresh.elementHandle());
-      await refresh.tap();
+      assert.equal(timelineReads.filter(row=>row.run_proofs===true).length,0);
+      if(timelineDesktop)await refresh.press('Enter');else await refresh.tap();
       const open=page.getByRole('button',{name:'Laufbeleg öffnen',exact:true});
       await open.waitFor();
       assert.equal(await open.count(),1);
@@ -108,7 +111,9 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       await page.getByText('Die Regelspur belegt einen Einschalt-Schritt.',{exact:true}).waitFor();
       await page.getByRole('button',{name:'Zurück zum Ereignis',exact:true}).press('Enter');
       assert.equal(await open.evaluate(el=>el.getRootNode().activeElement===el),true);
-      console.log('320: native HA login, zone timeline, exact receipt and return focus');
+      assert.equal(timelineReads.filter(row=>row.run_proofs===true).length,1);
+      assert.equal(serviceCalls.length,0);
+      console.log((timelineDesktop?'1280':'320')+': native HA login, zone timeline, exact receipt and return focus; no commands');
       return;
     }
     if(originalModal){

@@ -95,3 +95,89 @@ def native_scene(hass, anchor, entity, user=None):
               members]
     revision=sha256(json.dumps(evidence,separators=(',',':')).encode()).hexdigest()
     return Binding(anchor,e.id,revision,entity),state,tuple(row[0] for row in members)
+
+
+def mixed_scene_dry(hass, anchor, entity, user):
+    """Independent static light/switch comparison; never an execution Binding."""
+    from homeassistant.auth.permissions.const import POLICY_READ
+    from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
+    from homeassistant.helpers import area_registry as ar, device_registry as dr
+    from homeassistant.helpers import entity_registry as er, label_registry as lr
+    from .parameters import native_component
+    from .zone_scene_snapshot import compare_loaded_light_scene
+
+    if not user or not user.permissions.check_entity(anchor,POLICY_READ) or not user.permissions.check_entity(entity,POLICY_READ):
+        return None
+    registry,labels=er.async_get(hass),lr.async_get(hass)
+    a,e=registry.async_get(anchor),registry.async_get(entity)
+    if (not a or a.domain!='binary_sensor' or 'habitus_zone' not in a.labels or not e
+            or e.domain!='scene' or e.platform!='homeassistant' or e.device_id is not None
+            or SCENE_LABEL not in e.labels or not all(labels.async_get_label(k) for k in ('habitus_zone',SCENE_LABEL))):
+        return None
+    devices=dr.async_get(hass)
+    def device(row):return devices.async_get(row.device_id) if row.device_id else None
+    def valid(row):
+        return row and row.id and row.unique_id and not row.disabled and not row.hidden_by and row.entity_category is None and (
+            not row.device_id or (device(row) is not None and not device(row).disabled_by))
+    def identity(row):
+        return [row.id,row.entity_id,row.platform,row.unique_id,row.device_id,row.area_id,sorted(row.labels),
+                getattr(device(row),'area_id',None),sorted(getattr(device(row),'labels',()))]
+    if not valid(a) or not valid(e) or a.entity_id!=anchor or e.entity_id!=entity:return None
+    area=ar.async_get(hass).async_get_area(a.area_id or getattr(device(a),'area_id',None))
+    if not area:return None
+    tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
+    if len(tags)!=1:return None
+    tag,=tags
+    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    if any(r.id!=a.id and tag in r.labels for r in anchors):return None
+    foreign=set().union(*(r.labels for r in anchors if r.id!=a.id))-{'habitus_zone',tag}
+    def direct(row):
+        return (tag in row.labels and not (row.labels|set(getattr(device(row),'labels',()))) & (foreign|{'habitus_zone'})
+                and (row.area_id or getattr(device(row),'area_id',None)) in (None,area.id))
+    if not direct(e):return None
+    ast,state=hass.states.get(anchor),hass.states.get(entity)
+    if (not ast or ast.state not in ('on','off') or ast.attributes.get('device_class') not in ('occupancy','presence')
+            or not state or state.state=='unavailable' or any(s.attributes.get('restored') or s.attributes.get('assumed_state') for s in (ast,state))):
+        return None
+    platform=hass.data.get(DATA_PLATFORM);obj=platform.entities.get(entity) if platform else None
+    if type(obj) is not HomeAssistantScene or obj.from_service or obj.unique_id!=e.unique_id or state.attributes.get('id')!=e.unique_id:return None
+    saved=obj.scene_config.states;reported=state.attributes.get('entity_id')
+    if not isinstance(saved,dict) or not isinstance(reported,(list,tuple)) or not 1<=len(saved)<=MAX_TARGETS:
+        return None
+    if (not all(isinstance(k,str) for k in reported) or len(reported)!=len(saved) or set(reported)!=set(saved)
+            or not all(k.startswith(('light.','switch.')) for k in saved) or not any(k.startswith('switch.') for k in saved)
+            or not any(k.startswith('light.') for k in saved)):
+        return None
+    proof=[area.id,sorted(area.labels),tag,identity(a),identity(e)]
+    live={};rows=[];ids={a.id,e.id}
+    for key in sorted(saved):
+        row=registry.async_get(key)
+        if (not valid(row) or row.entity_id!=key or row.id in ids or row.platform in ('group','template','switch_as_x')
+                or not direct(row) or not user.permissions.check_entity(key,POLICY_READ)):
+            return None
+        ids.add(row.id)
+        component=native_component(hass,row.domain);leaf=component.get_entity(key) if component else None
+        sample=hass.states.get(key);target=saved[key]
+        if (not leaf or leaf.unique_id!=row.unique_id or hasattr(leaf,'hue_group') or not sample
+                or 'entity_id' in sample.attributes or sample.attributes.get('is_hue_group') is True
+                or target.entity_id!=key or target.state not in ('on','off')
+                or 'entity_id' in target.attributes or target.attributes.get('is_hue_group') is True):
+            return None
+        proof.append([identity(row),target.state,dict(target.attributes)])
+        live[key]=sample
+        if row.domain=='switch':
+            value=sample.state if sample.state in ('on','off') and not sample.attributes.get('restored') and not sample.attributes.get('assumed_state') else None
+            rows.append({'entity':key,'name':sample.name[:160],'status':'unknown' if value is None else 'unchanged' if value==target.state else 'changed',
+                         'current':{'state':value} if value is not None else None,'target':{'state':target.state}})
+    lights={k:saved[k] for k in saved if k.startswith('light.')}
+    if lights:
+        changes=compare_loaded_light_scene(lights,live,lights)
+        if not changes:return None
+        rows.extend({'entity':r.entity,'name':live[r.entity].name[:160],'status':r.status,'current':r.current,'target':r.target} for r in changes)
+    try:
+        encoded=json.dumps(proof,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    except (ValueError,TypeError,OverflowError):
+        return None
+    if len(encoded)>65536:return None
+    return {'entity':entity,'name':state.name[:160],'revision':sha256(encoded).hexdigest(),
+            'targets':len(saved),'dry_only':True}, sorted(rows,key=lambda row:row['entity'])

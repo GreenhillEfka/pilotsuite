@@ -141,6 +141,18 @@ function brainZoneColors(keys){
   return new Map([...keys].sort().map((key,index)=>[key,`hsl(${Math.round(index*137.508)%360} 72% 54%)`]));
 }
 
+// A frame-local index of already supplied presentation evidence. This never
+// persists proof across calls or changes the owner's scope/expiry validation.
+function brainEdgePairs(rows) {
+  const index=new Map();
+  if(Array.isArray(rows))for(const pair of rows){
+    if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||typeof pair[1]!=='string')continue;
+    if(!index.has(pair[0]))index.set(pair[0],new Set());
+    index.get(pair[0]).add(pair[1]);
+  }
+  return (a,b)=>index.get(a)?.has(b)===true;
+}
+
 class BrainScene {
   constructor(view, regions, onFailure) {
     this.view = view;
@@ -199,7 +211,7 @@ class BrainScene {
     this.anatomyRenderer?.destroy();
     this.anatomyRenderer=null;
     delete this.stage.dataset.anatomyUnderlay;
-    this.anatomyStatus=null;this.anatomyMini=false;
+    this.anatomyStatus=null;this.anatomyMini=false;this.anatomyPresenceSlots=null;
     const mini=this.stage.dataset.anatomyMini==='true'&&!!this.scope&&!this.scope.spatialOverview;
     if(!enabled||(!this.scope?.spatialOverview&&!mini)||this.lifetime.signal.aborted)return;
     const controller=new AbortController();
@@ -218,7 +230,9 @@ class BrainScene {
     }).then(renderer=>{
       if(!renderer)return;
       if(!current()){renderer.destroy();return;}
-      this.anatomyRenderer=renderer;this.draw();
+      this.anatomyRenderer=renderer;
+      this.anatomyPresenceSlots=mini?null:new Map(presentation?.presenceSlots??[]);
+      this.refreshAnatomicalPresence();this.draw();
       if(this.stage.dataset.anatomyUnderlay==='true')onStatus('ready');
     }).catch(failed);
   }
@@ -350,9 +364,19 @@ class BrainScene {
     }
   }
 
+  refreshAnatomicalPresence() {
+    if(!this.anatomyRenderer||!this.anatomyPresenceSlots||!this.scope?.spatialOverview)return;
+    const active=(this.scope.nodes??[]).flatMap(({button})=>{
+      const slot=this.anatomyPresenceSlots.get(button?.dataset.brainKey);
+      return button?.dataset.zonePresence==='on'&&Number.isInteger(slot)?[slot]:[];
+    });
+    this.anatomyRenderer.setActiveSlots(active);
+  }
+
   setZonePresence(key, state) {
     const volume=this.zoneVolumes?.get(key);
     if(volume?.getAttribute('data-presence')!==state)volume?.setAttribute('data-presence',state);
+    this.refreshAnatomicalPresence();
   }
 
   setAnatomicalPalette(palette) {
@@ -565,23 +589,27 @@ class BrainScene {
       this.edge.remove();
       if (!this.replayVisible) for (const item of this.objects) item.element.remove();
     }
+    const byKey=!this.scope?.spatialOverview&&(this.semanticGraph||this.manualEdges?.length)?
+      new Map(spheres.map(node=>[node.button?.dataset.brainKey,node])):null;
     if(this.semanticGraph&&!this.scope?.spatialOverview){
       const {links,proof}=this.semanticGraph;
-      const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
+      const isVerified=brainEdgePairs(proof?.pairs),isResolved=brainEdgePairs(proof?.resolved),
+        isTimer=brainEdgePairs(proof?.activeTimers),isRunning=brainEdgePairs(proof?.running),
+        isAssociation=brainEdgePairs(proof?.configuration),isFocused=brainEdgePairs(proof?.focused);
       this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
       const paint=[];
       for(const [a,b] of links){
         const left=byKey.get(a),right=byKey.get(b);
         if(!left||!right)continue;
         const line=svgObject('path');
-        const verified=proof?.pairs?.some(pair=>pair[0]===a&&pair[1]===b);
-        const resolved=proof?.resolved?.some(pair=>pair[0]===a&&pair[1]===b);
-        const activeTimer=proof?.activeTimers?.some(pair=>pair[0]===a&&pair[1]===b);
-        const running=proof?.running?.some(pair=>pair[0]===a&&pair[1]===b);
-        const association=proof?.configuration?.some(pair=>pair[0]===a&&pair[1]===b);
+        const verified=isVerified(a,b);
+        const resolved=isResolved(a,b);
+        const activeTimer=isTimer(a,b);
+        const running=isRunning(a,b);
+        const association=isAssociation(a,b);
         line.setAttribute('class',association?'brain-rule-association':running?'brain-running-path':activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge brain-verified-history'):
           resolved?'brain-resolved-target':'brain-configured-edge');
-        const focused=proof?.focused?.some(pair=>pair[0]===a&&pair[1]===b);
+        const focused=isFocused(a,b);
         if(focused)line.setAttribute('data-step-focus','selected');
         else if(proof?.focused?.length){
           line.setAttribute('data-step-focus','other');
@@ -596,7 +624,6 @@ class BrainScene {
       this.svg.insertBefore(this.graphEdges,this.layer);
     }else this.graphEdges?.remove();
     if(this.manualEdges?.length&&!this.scope?.spatialOverview){
-      const byKey=new Map(spheres.map(node=>[node.button?.dataset.brainKey,node]));
       this.manualLayer??=svgObject('g');this.manualLayer.replaceChildren();
       this.manualLayer.setAttribute('aria-hidden','true');
       for(const [a,b] of this.manualEdges){

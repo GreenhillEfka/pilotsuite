@@ -8,27 +8,30 @@ from homeassistant.helpers import entity_registry as er
 
 from .native_undo_range import PlannedLeaf
 from .native_undo_range_receipt import NativeItemOutcome
+from .scene_leaf_identity import single_leaf
 
 
 class NativeRangeItem:
     """One exact per-item native transaction with a bounded independent readback.
 
-    Only callable after the private range receipt has been confirmed; the
-    production composition site must not expose this callable separately.
+    Only callable after an exact private range or direct-only selection has
+    been confirmed. No standalone service or generic dispatch endpoint.
     """
-    def __init__(self,source,executor,witnesses,*,resolve,capable,clock=monotonic):
+    def __init__(self,source,executor,witnesses,*,resolve,capable,clock=monotonic,direct_only=False):
         self._source=source
         self._executor=executor
         self._witnesses=witnesses
         self._resolve=resolve
         self._capable=capable
         self._clock=clock
+        self._direct_only=direct_only is True
 
-    async def perform(self,connection,message,row):
+    async def perform(self,connection,message,row,*,is_current=None):
         denied=NativeItemOutcome(rejected=True)
         if (type(row) is not PlannedLeaf or not isinstance(connection,ActiveConnection)
             or connection.hass is not self._source._hass or self._executor._source is not self._source
             or self._executor._turn_on_undo is not self._witnesses
+            or self._direct_only and (not callable(is_current) or is_current() is not True)
             or not row.entity.startswith('light.') or row.binding.member_id!=row.entity):
             return denied
         hass=self._source._hass
@@ -38,7 +41,7 @@ class NativeRangeItem:
         async def principal():
             user=await self._source._principal(connection)
             if (not user or user.id!=actor or connection.refresh_token_id!=session
-                or not self._source._active()
+                or self._direct_only and (not user.is_admin or is_current() is not True) or not self._source._active()
                 or not user.permissions.check_entity(row.binding.zone_id,POLICY_READ)
                 or not all(user.permissions.check_entity(row.entity,p) for p in (POLICY_READ,POLICY_CONTROL))):
                 return None
@@ -52,7 +55,7 @@ class NativeRangeItem:
                 or entry.platform in ('group','template','switch_as_x')):
                 return None
             found=self._resolve(hass,row.binding.zone_id,row.entity)
-            return found[1] if found and found[0]==row.binding else None
+            return found[1] if found and found[0]==row.binding and (not self._direct_only or single_leaf(hass,entry,found[1])) else None
 
         if not await principal():
             return denied
@@ -64,11 +67,12 @@ class NativeRangeItem:
             return denied
         keys=tuple(key for key,witness in self._witnesses.server_candidates(connection,row.binding.zone_id)
             if witness.binding==row.binding and witness.context==row.context
+            and (not self._direct_only or witness.origin=='direct' and witness.inverse_epoch==row.grant_epoch)
             and self._witnesses.matches(key,connection,row.binding,observed))
         if len(keys)!=1:
             return denied
         proof=await self._executor.prepare(connection,row.binding,'turn_off',observed=observed,undo=True,
-            expected_undo_epoch=row.grant_epoch)
+            expected_undo_epoch=row.grant_epoch,**({"direct_undo":True,"direct_guard":is_current} if self._direct_only else {}))
         if not proof:
             return denied
         if (not await principal() or bound() is not observed

@@ -214,3 +214,13 @@ input[type="number"], input[type="datetime-local"] { width: 100%; min-width: 0; 
 .ps-reference-page #inhalt section dt {color:var(--ps-accent);padding:.5rem .65rem;background:var(--ps-soft);border-radius:var(--ps-radius-control);}
 .ps-reference-page #inhalt section dd {margin:0 0 .65rem;padding:0 .65rem .5rem;border-bottom:1px solid var(--ps-line);}
 @media(min-width:700px){.ps-reference-page #inhalt section dl {grid-template-columns:minmax(8rem,1fr) minmax(0,2.5fr);align-items:start;}.ps-reference-page #inhalt section dd {padding:.5rem .65rem;}}
+
+.ps-reference-page .ps-release-reader{--ps-release-bg:var(--ps-panel);--ps-release-soft:var(--ps-soft);--ps-release-line:var(--ps-line);--ps-release-muted:var(--ps-muted);--ps-release-radius:var(--ps-radius-control)}
+/* BEGIN SHARED WIKI RELEASE STYLE */
+.ps-release-reader{margin:1rem 0 1.25rem}
+.ps-release-reader label{display:block;font-weight:650;margin-bottom:.3rem}
+.ps-release-reader select{box-sizing:border-box;min-height:44px;width:min(100%,21rem);padding:.45rem .65rem;font:inherit;color:inherit;background:var(--ps-release-bg,#fff);border:1px solid var(--ps-release-line,#a9bbbd);border-radius:var(--ps-release-radius,.7rem)}
+.ps-release-reader select:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.ps-release-date{margin:.65rem 0;color:var(--ps-release-muted,#4c5f7b);font-size:.92em}
+.ps-release-reader [data-ps-release-notes]{white-space:pre-wrap;overflow-wrap:anywhere;max-width:76ch;padding:clamp(.65rem,2vw,1.15rem);background:var(--ps-release-soft,#e9eff9);border-radius:var(--ps-release-radius,.7rem)}
+/* END SHARED WIKI RELEASE STYLE */

@@ -1,10 +1,28 @@
 # Architecture Decision Log
 
 This is a historical decision log, not a live release or permission ledger.
-Current product direction: docs/VISION.md; implemented boundaries:
-docs/IMPLEMENTATION_STATUS.md; delivery: docs/RELEASE_STATE.json. Old statements
-such as “no alpha writes”, “PR remains off main” or separate learning consent apply
-to their recorded slice, not universally to today's zone-instance path.
+Current source handoff: [CURRENT_STATE](CURRENT_STATE.md); direction:
+[Vision](docs/VISION.md) and [Roadmap](docs/ROADMAP.md); acceptance:
+[Next combined candidate](docs/NEXT_COMBINED_RELEASE_ACCEPTANCE.md).
+The checked-in [release receipt](docs/RELEASE_STATE.json) is archival for
+the current handoff unless explicitly updated from verified artifacts.
+Historical ADRs remain below; older UI scope, acceptance and permission
+statements apply only to their recorded slices.
+
+## ADR-046 — One native user journey and five jointly accepted flows
+
+Accepted scope clarification, 2026-12-23. ADR-044 was the September delivery
+scope and no longer restricts the product to zone structure. Retain its
+HA ownership and structural safety boundaries and ADR-045's separation
+between original configuration and user consent to operate. Carry forward
+the five original Brain, Nachlauf, Habitus, Wegkarte and Zone timeline/device
+flows in one shared acceptance. Architecture parity means reusing actual
+native data, authorization and views, not reopening the old App as a
+second primary surface. The stable native host and any App-only release
+update use independent version and session evidence. Manual chat,
+catalogue and native AI Task are different authorities. No historical
+decision, version tag, generated release receipt or user authorization is
+rewritten by this clarification.
 
 ## ADR-044 — Limit the current product to Habitus zone structure
 

@@ -79,3 +79,111 @@ async def finish_candidate(pending,*,resolve,read_trace):
             or (field(before,"state"),field(after,"state"))!=("on","off") or context(after)!=pending.anchor_context):
         return None
     return raw
+
+
+@dataclass(frozen=True,slots=True)
+class CompletionContract:
+    trigger_id:str
+    stop:str
+
+
+def declared_completion(proof):
+    """Only the native reviewed three-trigger, literal stop completion shape."""
+    if not isinstance(proof,Mapping):return None
+    binding,config=proof.get('binding'),proof.get('config')
+    if type(binding) is not tuple or len(binding)!=5 or not isinstance(config,Mapping):return None
+    anchor,_,_,_,timer=binding
+    try:
+        away,pulse,done=config['triggers']
+        ids=(away['id'],pulse['id'],done['id'])
+        if len(set(ids))!=3 or not all(type(value) is str and value for value in ids):return None
+        motion=pulse['entity_id']
+        if (type(motion) is not str or not motion.startswith('binary_sensor.') or motion==anchor
+                or away!={'trigger':'state','entity_id':anchor,'to':'off','id':ids[0]}
+                or pulse!={'trigger':'state','entity_id':motion,'to':'on','id':ids[1]}
+                or done!={'trigger':'event','event_type':'timer.finished','event_data':{'entity_id':timer},'id':ids[2]}):
+            return None
+        choose,follow=config['actions']
+        first,completion=choose['choose']
+        start,=first['sequence']
+        stop=completion['sequence'][0]['stop']
+        if (type(stop) is not str or type(start) is not dict or set(start)!={'action','target','data'}
+                or start['action']!='timer.start' or start['target']!={'entity_id':timer}
+                or type(start['data']) is not dict or set(start['data'])!={'duration'}):
+            return None
+        def when(key):return [{'condition':'trigger','id':key}]
+        expected=[{'choose':[{'conditions':when(ids[0]),'sequence':[start]},
+                             {'conditions':when(ids[2]),'sequence':[{'stop':stop}]}]},
+                  {'if':when(ids[1]),'then':[start]}]
+        return CompletionContract(ids[2],stop) if config['actions']==expected else None
+    except (AttributeError,IndexError,KeyError,TypeError,ValueError):
+        return None
+
+
+@dataclass(frozen=True,slots=True)
+class PendingCompletion:
+    binding:tuple
+    native_rule_id:str
+    contract:CompletionContract
+    run_id:str
+    context_id:str
+    finish_context:str
+    finish_time:float
+    deadline:float
+
+
+def completion_candidate(*,proof,data,event_context,time_fired,finish_context,finish_time,deadline):
+    """A same-rule automation run is provisional only on exact finished event."""
+    contract=declared_completion(proof)
+    if contract is None or not isinstance(data,Mapping):return None
+    binding,native=proof.get('binding'),proof.get('native_rule_id')
+    run_id,ctx,at=data.get('run_id'),field(event_context,'id'),stamp(time_fired)
+    if (not isinstance(native,str) or not _ID.fullmatch(native)
+            or data.get('entity_id')!=binding[1] or data.get('item_id')!=native
+            or not isinstance(run_id,str) or not _RUN.fullmatch(run_id)
+            or not all(isinstance(value,str) and _ID.fullmatch(value) for value in (ctx,finish_context))
+            or ctx==finish_context or field(event_context,'parent_id')!=finish_context
+            or field(event_context,'user_id') is not None
+            or not isinstance(finish_time,(int,float)) or not isinstance(deadline,(int,float))
+            or at is None or not 0<=at-finish_time<=5):
+        return None
+    return PendingCompletion(binding,native,contract,run_id,ctx,finish_context,finish_time,deadline)
+
+
+async def finish_completion_candidate(pending,*,resolve,read_trace):
+    """Attest the exact literal stop branch, never ignore a broad rule run."""
+    if not isinstance(pending,PendingCompletion):return False
+    try:
+        proof=await resolve()
+        if (not isinstance(proof,Mapping) or declared_completion(proof)!=pending.contract
+                or (proof.get('binding'),proof.get('native_rule_id'))!=(pending.binding,pending.native_rule_id)):
+            return False
+        proof=deepcopy(dict(proof))
+        raw=await read_trace('automation.'+pending.native_rule_id,pending.run_id)
+        if await resolve()!=proof or not isinstance(raw,Mapping):return False
+        ctx=raw.get('context')
+        if (raw.get('domain')!='automation' or raw.get('item_id')!=pending.native_rule_id
+                or raw.get('run_id')!=pending.run_id or raw.get('config')!=proof['config']
+                or raw.get('state')!='stopped' or raw.get('script_execution')!='finished'
+                or raw.get('error') or raw.get('not_triggered')
+                or field(ctx,'id')!=pending.context_id or field(ctx,'parent_id')!=pending.finish_context
+                or field(ctx,'user_id') is not None):return False
+        trace=raw.get('trace')
+        paths={'trigger/2','action/0','action/0/choose/0','action/0/choose/0/conditions/0',
+               'action/0/choose/1','action/0/choose/1/conditions/0','action/0/choose/1/sequence/0'}
+        if not isinstance(trace,Mapping) or set(trace)!=paths:return False
+        for path,rows in trace.items():
+            if not isinstance(rows,(list,tuple)) or len(rows)!=1:return False
+            row=rows[0];result=field(row,'result')
+            if field(row,'error') or field(row,'path')!=path or field(result,'params') is not None:return False
+        trigger=field(field(trace['trigger/2'][0],'changed_variables'),'trigger')
+        event=field(trigger,'event');data=field(event,'data')
+        if (field(trigger,'id')!=pending.contract.trigger_id or field(trigger,'platform')!='event'
+                or field(event,'event_type')!='timer.finished' or context(event)!=pending.finish_context
+                or stamp(field(event,'time_fired'))!=pending.finish_time
+                or not isinstance(data,Mapping) or data.get('entity_id')!=pending.binding[4]
+                or stamp(data.get('finished_at'))!=pending.deadline):return False
+        stop=field(trace['action/0/choose/1/sequence/0'][0],'result')
+        return isinstance(stop,Mapping) and dict(stop)=={'stop':pending.contract.stop,'error':False}
+    except (AttributeError,KeyError,TypeError,ValueError,TimeoutError,OSError):
+        return False

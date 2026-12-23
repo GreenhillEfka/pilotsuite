@@ -1,6 +1,11 @@
 /* Presentation-only helpers: no configuration storage, inference or execution authority. */
 (function(root) {
   'use strict';
+  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.11","protocol":3,"backend":"790c9740ccd69200b645243e8d367b515ed2567768f8a8d46259f6711f7151d3","frontend":"e72fa53053866eb9f03b9827915e7e9e2d9430ec16f3f07f18c9ee7147a6e3e4"});
+  const nativeBuildDiagnosis=status=>{
+    if(!status||typeof status.backendBuild!=='string'||!/^[a-f0-9]{64}$/.test(status.backendBuild))return 'unknown';
+    return status.version===PS_NATIVE_BUILD.version&&status.protocol===PS_NATIVE_BUILD.protocol&&status.backendBuild===PS_NATIVE_BUILD.backend?'expected':'different';
+  };
   const views = Object.freeze(['cockpit','config','documentation']);
   const primaryView = view => views.includes(view)?view:'cockpit';
   const roles = Object.freeze({presence:'Präsenz & Bewegung',temperature:'Temperatur',humidity:'Feuchte',
@@ -125,12 +130,13 @@
       data.native_protocol>=1&&data.native_protocol<=999;
     return {mode:'native',rows:overview.zones,legacy:false,nativeEntry:data.native_entry===true,
       nativeLightSwagger:data.swagger===true&&data.light_http===true,
-      ...(attested?{nativeStatus:{version:data.integration_version,protocol:data.native_protocol}}:{})};
+      ...(attested?{nativeStatus:{version:data.integration_version,protocol:data.native_protocol,
+        ...(typeof data.native_backend_build==='string'&&/^[a-f0-9]{64}$/.test(data.native_backend_build)?{backendBuild:data.native_backend_build}:{})}}:{})};
   }
   function zoneNavigationName(name){
     return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz[.]*$/iu,'').replace(/[\p{White_Space}\uFEFF]*[.]+$/u,'').trim():name;
   }
-  const api=Object.freeze({zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
+  const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,nativeBuildDiagnosis,zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
     effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;

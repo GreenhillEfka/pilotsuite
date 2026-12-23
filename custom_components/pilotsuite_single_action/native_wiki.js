@@ -1,3 +1,35 @@
+// BEGIN SHARED WIKI RELEASE READER
+function createReleaseReader(owner, source){
+  // Leave the original bundled Markdown available in full. This picker only
+  // indexes canonical version headings and presents one exact section at a time.
+  const headings=[...source.matchAll(/^## \[([^\]\r\n]{1,60})\](?: - (\d{4}-\d{2}-\d{2}))?[ \t]*\r?$/gm)];
+  const versions=headings.map((item,index)=>({
+    version:item[1],date:item[2],
+    body:source.slice(item.index+item[0].length,headings[index+1]?.index??source.length).trim()
+  })).filter(item=>/^\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?$/.test(item.version)&&item.date);
+  if(!versions.length)return null;
+  const element=(tag,text='')=>{const node=owner.createElement(tag);node.textContent=text;return node;};
+  const reader=element('div'),label=element('label','Version auswählen');
+  const select=element('select'),date=element('p'),notes=element('div');
+  reader.className='ps-release-reader';
+  select.id='ps-wiki-release-version';label.htmlFor=select.id;
+  date.className='ps-release-date';date.setAttribute('role','status');
+  notes.setAttribute('data-ps-release-notes','');
+  for(const entry of versions){
+    const option=element('option',entry.version);option.value=entry.version;select.append(option);
+  }
+  const show=()=>{
+    const entry=versions[select.selectedIndex];
+    if(!entry)return;
+    const [year,month,day]=entry.date.split('-');
+    date.textContent='Versionsnotizen vom '+day+'.'+month+'.'+year;
+    notes.textContent=entry.body;
+  };
+  select.addEventListener('change',show);show();
+  reader.append(label,select,date,notes);
+  return reader;
+}
+// END SHARED WIKI RELEASE READER
 /* A static, same-origin product Wiki. No new session, add-on calls or HA service calls. */
 const WIKI='/pilotsuite-single-action/project-wiki-v1.json';
 const TAGS=new Set(['A','BR','DD','DL','DT','FIGCAPTION','FIGURE','FOOTER','H1','H2','HEADER','LI','NAV','OL','P','SECTION','SMALL','STRONG','UL']);
@@ -39,7 +71,17 @@ class PilotSuiteNativeWiki extends HTMLElement {
     this.shadowRoot.replaceChildren(this.style(),main);
   }
   style(){
-    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}summary{min-height:44px;line-height:1.55;cursor:pointer}summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}header{background:linear-gradient(90deg,#17617e,#6747ae) top/100% 2px no-repeat,var(--card-background-color,#fff)}.ps-reference-brand{color:var(--primary-color,#17617e);font-weight:750;letter-spacing:.04em}.ps-reference-brand small{color:var(--secondary-text-color,#4c5f7b);font-weight:400}.ps-wiki-lead{font-size:clamp(1rem,2.1vw,1.22rem);max-width:65ch;color:var(--secondary-text-color,#4c5f7b)}nav ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem;list-style:none;padding:0}nav a{box-sizing:border-box;width:100%;max-width:100%;padding:.45rem .75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem;color:var(--primary-text-color,#162238)}section h2{border-inline-start:3px solid #6747ae;padding-inline-start:.65rem}figure{padding:.75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dl{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem 1rem}section dt{color:var(--primary-color,#17617e);padding:.5rem .65rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dd{margin:0 0 .65rem;padding:0 .65rem .5rem;border-bottom:1px solid var(--divider-color,#a9bbbd)}@media(min-width:700px){section dl{grid-template-columns:minmax(8rem,1fr) minmax(0,2.5fr);align-items:start}section dd{padding:.5rem .65rem}}`);
+    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}summary{min-height:44px;line-height:1.55;cursor:pointer}summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}header{background:linear-gradient(90deg,#17617e,#6747ae) top/100% 2px no-repeat,var(--card-background-color,#fff)}.ps-reference-brand{color:var(--primary-color,#17617e);font-weight:750;letter-spacing:.04em}.ps-reference-brand small{color:var(--secondary-text-color,#4c5f7b);font-weight:400}.ps-wiki-lead{font-size:clamp(1rem,2.1vw,1.22rem);max-width:65ch;color:var(--secondary-text-color,#4c5f7b)}nav ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem;list-style:none;padding:0}nav a{box-sizing:border-box;width:100%;max-width:100%;padding:.45rem .75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem;color:var(--primary-text-color,#162238)}section h2{border-inline-start:3px solid #6747ae;padding-inline-start:.65rem}figure{padding:.75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dl{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem 1rem}section dt{color:var(--primary-color,#17617e);padding:.5rem .65rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dd{margin:0 0 .65rem;padding:0 .65rem .5rem;border-bottom:1px solid var(--divider-color,#a9bbbd)}
+.ps-release-reader{--ps-release-bg:var(--card-background-color,#fff);--ps-release-soft:var(--secondary-background-color,#e9eff9);--ps-release-line:var(--divider-color,#a9bbbd);--ps-release-muted:var(--secondary-text-color,#4c5f7b)}
+/* BEGIN SHARED WIKI RELEASE STYLE */
+.ps-release-reader{margin:1rem 0 1.25rem}
+.ps-release-reader label{display:block;font-weight:650;margin-bottom:.3rem}
+.ps-release-reader select{box-sizing:border-box;min-height:44px;width:min(100%,21rem);padding:.45rem .65rem;font:inherit;color:inherit;background:var(--ps-release-bg,#fff);border:1px solid var(--ps-release-line,#a9bbbd);border-radius:var(--ps-release-radius,.7rem)}
+.ps-release-reader select:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.ps-release-date{margin:.65rem 0;color:var(--ps-release-muted,#4c5f7b);font-size:.92em}
+.ps-release-reader [data-ps-release-notes]{white-space:pre-wrap;overflow-wrap:anywhere;max-width:76ch;padding:clamp(.65rem,2vw,1.15rem);background:var(--ps-release-soft,#e9eff9);border-radius:var(--ps-release-radius,.7rem)}
+/* END SHARED WIKI RELEASE STYLE */
+@media(min-width:700px){section dl{grid-template-columns:minmax(8rem,1fr) minmax(0,2.5fr);align-items:start}section dd{padding:.5rem .65rem}}`);
   }
   render(data){
     const parsed=new DOMParser().parseFromString(data.html,'text/html');
@@ -96,6 +138,8 @@ class PilotSuiteNativeWiki extends HTMLElement {
       section.id='aenderungsverlauf';more.append(summary,entries);section.append(title,this.element('p','Mitgelieferte Versionsnotizen des Pakets, keine Installationshistorie.'),more);
       // The exact Markdown source is text, never inserted as HTML or fetched from another surface.
       more.ontoggle=()=>{if(more.open&&!entries.textContent)entries.textContent=data.changelog;};
+      const reader=createReleaseReader(this.ownerDocument,data.changelog);
+      if(reader)more.before(reader);
       const index=main.querySelector('nav');
       if(index){
         const list=index.querySelector('ul,ol'),link=this.element('a','Änderungsverlauf');

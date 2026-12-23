@@ -2,7 +2,7 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.138"
+    "version": "0.1.0-alpha.139"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -603,7 +603,7 @@
     },
     "/api/v1/native-session-handoff": {
       "post": {
-        "description": "Deliberate same-origin Ingress check, `X-PilotSuite-Session-Handoff: 1`, no body/query. Exact supported Supervisor/Core versions, trusted peer and current human administrator before/after one fixed `get_panels` descriptor check. Returns availability only; no token, actor, URL, configuration or household data. Does not install a panel, authenticate or control devices.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "description": "Deliberate same-origin Ingress check, `X-PilotSuite-Session-Handoff: 1`, no body/query. Exact supported Supervisor/Core versions, trusted peer and current human administrator before/after one fixed `get_panels` descriptor check of the explicitly visible administrative PilotSuite entry (not the hidden compatibility route). Returns availability only; no token, actor, URL, configuration or household data. Does not install a panel, authenticate, navigate the host or control devices.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
         "operationId": "post_api_v1_native_session_handoff",
         "responses": {
           "default": {

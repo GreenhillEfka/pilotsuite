@@ -1,11 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pilotsuite.core.audit import AuditLog
 from pilotsuite.core.plans import PlanStore
-from pilotsuite.core.provisioning import provision_request, provisioning_preview, desired_helper, exact_timer
+from pilotsuite.core.provisioning import ProvisionRequest, provision_request, provisioning_preview, desired_helper, exact_timer
 from pilotsuite.core.selections import InvalidSelection, SelectionConflict
 from pilotsuite.core.settings import Settings
 from pilotsuite.ha.client import HomeAssistantError
@@ -66,6 +66,28 @@ class ProvisioningExecutionTests(unittest.IsolatedAsyncioTestCase):
             await self.service.provision_helper("hz_living",self.payload)
         self.service.client.helper_create_timer.assert_not_awaited()
         self.service.client.helper_collection.assert_not_awaited()
+        self.service.plans.helper_transaction.assert_not_awaited()
+
+    async def test_independent_execution_fence_survives_relaxed_request_validation(self):
+        # Even a hypothetical future successful plan validation cannot start
+        # the retired by-name/by-key transaction. No fake success on a lost
+        # ACK + matching list, acknowledged suffix or pre-existing match.
+        request=ProvisionRequest("hz_living",4,(("timer",self.key),))
+        for before,reply in (([],HomeAssistantError("lost")),([], {**self.row,"id":self.key+"_2"}),
+                             ([self.row],self.row),([],self.row)):
+            with self.subTest(before=before,reply=reply):
+                self.service.client.helper_collection=AsyncMock(side_effect=[before,[self.row]])
+                self.service.client.helper_create_timer=AsyncMock(
+                    side_effect=reply if isinstance(reply,Exception) else None,
+                    return_value=None if isinstance(reply,Exception) else reply)
+                self.service.client.helper_delete_timer=AsyncMock()
+                with patch("pilotsuite.core.provisioning.provision_request",return_value=request):
+                    with self.assertRaisesRegex(SelectionConflict,"Transaktionsidentität gesperrt"):
+                        await self.service.provision_helper("hz_living",self.payload)
+                self.service.client.helper_collection.assert_not_awaited()
+                self.service.client.helper_create_timer.assert_not_awaited()
+                self.service.client.helper_delete_timer.assert_not_awaited()
+                self.service.plans.helper_transaction.assert_not_awaited()
 
     async def test_concurrent_zone_edit_aborts_before_write(self):
         self.service.selection_inventory=AsyncMock(side_effect=[self.inventory,{**self.inventory,"revision":5}])

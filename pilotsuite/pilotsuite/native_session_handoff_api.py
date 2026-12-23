@@ -1,7 +1,7 @@
-"""Verify an existing native HA panel for a deliberate same-session navigation.
+"""Verify availability of an explicitly enabled native HA panel.
 
 This never issues a browser credential, calls a user service or installs a panel.
-The Home Assistant frontend performs the navigation using its own current session.
+Availability does not authenticate the App or request host navigation.
 """
 import asyncio
 from aiohttp import web

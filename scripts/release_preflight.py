@@ -8,6 +8,7 @@ import ast
 import json
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,6 +146,77 @@ def inspect_companion(root: Path, candidate: dict, expected_version: str, expect
             "tree": git(root, "rev-parse", f"{ref}:{path}")}
 
 
+def inspect_paired_documentation(root: Path, candidate: dict, *, native_changed: bool) -> None:
+    """Current docs markers and version-bound generated copies on exact source.
+
+    Full exact OpenAPI generation remains its existing independent CI check.
+    An intentionally retained identical native tree is not a new native package.
+    """
+    ref, version = candidate["commit"], candidate["version"]
+    read = lambda path: subprocess.check_output(
+        ["git", "-C", str(root), "show", f"{ref}:{path}"], stderr=subprocess.PIPE).decode("utf-8")
+    if re.findall(r"^> Dokumentation für PilotSuite (0[.]1[.]0-alpha[.][1-9][0-9]*)[.]", read("pilotsuite/DOCS.md"), re.M) != [version]:
+        raise ValueError("paired release DOCS heading version mismatch")
+    if re.findall(r'^PROJECT_WIKI_TARGET = "([^"]+)"$', read("pilotsuite/pilotsuite/workspace_api.py"), re.M) != [version]:
+        raise ValueError("paired release Wiki target version mismatch")
+    # Require exactly one current heading in each changelog, including malformed
+    # duplicates. Historical headings/body contents need not be identical.
+    current_heading = re.compile(rf"^## \[{re.escape(version)}\](?=[ \t]|$)[^\r\n]*$", re.M)
+    date_heading = re.compile(rf"## \[{re.escape(version)}\] - ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})")
+    dates = []
+    for path in ("CHANGELOG.md", "pilotsuite/CHANGELOG.md"):
+        headings = current_heading.findall(read(path))
+        if len(headings) != 1:
+            raise ValueError(f"paired release requires exactly one current changelog heading: {path}")
+        match = date_heading.fullmatch(headings[0])
+        if not match:
+            raise ValueError(f"paired release invalid changelog date: {path}")
+        try:
+            dates.append(date.fromisoformat(match[1]))
+        except ValueError as exc:
+            raise ValueError(f"paired release invalid changelog date: {path}") from exc
+    if dates[0] != dates[1]:
+        raise ValueError("paired release changelog dates differ")
+    if not native_changed:
+        return
+    native = "custom_components/pilotsuite_single_action"
+    wiki = json.loads(read(f"{native}/project_wiki.json"))
+    if (wiki.get("edition") != version or wiki.get("changelog") != read("CHANGELOG.md")
+            or wiki.get("html") != read("pilotsuite/pilotsuite/web/project-wiki.html")):
+        raise ValueError("paired release native Wiki source copy mismatch")
+    api = json.loads(read(f"{native}/swagger_native/app-openapi.json"))
+    if api.get("info", {}).get("version") != version:
+        raise ValueError("paired release native API version mismatch")
+
+
+def paired_preflight(root: Path, candidate: str, published: str,
+                     previous_native_source: str, expected_version: str, expected_protocol: int) -> dict:
+    """Fail closed on changed native product bytes with a reused version."""
+    result = preflight(root, candidate, published)
+    companion = inspect_companion(root, result["candidate"], expected_version, expected_protocol)
+    previous_commit = git(root, "rev-parse", "--verify", "--end-of-options",
+                          f"{previous_native_source}^{{commit}}")
+    path = "custom_components/pilotsuite_single_action"
+    previous_manifest = json.loads(git(root, "show", f"{previous_commit}:{path}/manifest.json"))
+    previous_version = previous_manifest.get("version")
+    semver = re.compile(r"(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)")
+    if (previous_manifest.get("domain") != "pilotsuite_single_action"
+            or not isinstance(previous_version, str) or not semver.fullmatch(previous_version)
+            or not semver.fullmatch(expected_version)):
+        raise ValueError("unsupported previous or candidate native manifest version")
+    previous_tree = git(root, "rev-parse", f"{previous_commit}:{path}")
+    previous_number = tuple(map(int, previous_version.split(".")))
+    candidate_number = tuple(map(int, expected_version.split(".")))
+    if candidate_number < previous_number or (candidate_number == previous_number and companion["tree"] != previous_tree):
+        raise ValueError("changed native product tree requires a newer native version; rollback is not a release")
+    git(root, "merge-base", "--is-ancestor", previous_commit, result["candidate"]["commit"])
+    inspect_paired_documentation(root, result["candidate"], native_changed=companion["tree"] != previous_tree)
+    result["companion"] = companion
+    result["previous_native_source"] = {
+        "version": previous_version, "commit": previous_commit, "tree": previous_tree}
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True, help="committed release candidate")
@@ -153,15 +225,18 @@ def main() -> None:
                         help="CI only: allow an identical published app tree")
     parser.add_argument("--companion-version", help="expected Core companion manifest version")
     parser.add_argument("--control-protocol", type=int, help="expected native panel protocol")
+    parser.add_argument("--previous-native-source", help="previous verified canonical native source commit; not proof of installation or publication")
     args = parser.parse_args()
-    if (args.companion_version is None) != (args.control_protocol is None):
-        parser.error("--companion-version and --control-protocol must be provided together")
+    paired = [args.companion_version, args.control_protocol, args.previous_native_source]
+    if any(value is not None for value in paired) and (any(value is None for value in paired) or args.allow_unchanged):
+        parser.error("paired release requires --companion-version, --control-protocol and --previous-native-source without --allow-unchanged")
     try:
-        check = check_source if args.allow_unchanged else preflight
-        result = check(ROOT, args.candidate, args.published)
-        if args.companion_version is not None:
-            result["companion"] = inspect_companion(
-                ROOT, result["candidate"], args.companion_version, args.control_protocol)
+        if args.previous_native_source is not None:
+            result = paired_preflight(ROOT, args.candidate, args.published, args.previous_native_source,
+                                      args.companion_version, args.control_protocol)
+        else:
+            check = check_source if args.allow_unchanged else preflight
+            result = check(ROOT, args.candidate, args.published)
     except (ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Release source check failed: {exc}\n")
     print(json.dumps(result, indent=2))

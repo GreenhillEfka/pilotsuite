@@ -30,6 +30,12 @@ async def main():
                 fixture.registry_uid[('scene','pilotsuite_single_action',record.uid)]=entity
                 fixture.live[entity]=module.Data(state='unknown',attributes={})
                 reply={'off':leaf.state=='off','records':len(records),'stored':record.targets['desk_reg']['state']}
+            elif method=='fixture_load':
+                [record]=fixture.store.list()
+                entity=fixture.registry_uid[('scene','pilotsuite_single_action',record.uid)]
+                assert entity in fixture.live and fixture.registry[entity].unique_id==record.uid
+                fixture.loaded_record=record  # synthetic exact runtime record, not registry-only availability
+                reply={'loaded':True,'off':leaf.state=='off'}
             elif method=='fixture_store':
                 reply={'off':leaf.state=='off','states':[record.targets['desk_reg']['state'] for record in fixture.store.list()]}
             else:raise ValueError('unexpected fixture operation')

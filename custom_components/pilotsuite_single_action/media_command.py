@@ -21,6 +21,28 @@ def allowed_media(attrs,kind,features):
             and (kind!='source' or bool(media_sources(attrs))))
 
 
+def sonos_singleton_group(entity,state,other_states):
+    """Only exact reported self-group; reject a contradictory peer claim.
+
+    Group-wide Sonos commands delegate to the coordinator. Current exclusive
+    zone authority never grants an entire dynamic group. Local volume does
+    not use this proof. No guessed group, joining, or coordinator redirection.
+    """
+    if (not state or state.entity_id!=entity or state.state in ('unknown','unavailable')
+        or state.attributes.get('assumed_state') or state.attributes.get('restored')):
+        return False
+    group=state.attributes.get('group_members')
+    if not isinstance(group,(list,tuple)) or tuple(group)!=(entity,):
+        return False
+    for other in other_states:
+        if other is None or other.entity_id==entity:
+            continue
+        members=other.attributes.get('group_members')
+        if isinstance(members,(list,tuple)) and entity in members:
+            return False
+    return True
+
+
 def media_command(kind,value,state,reported,features):
     if not state or state.state in ('unavailable','unknown') or not allowed_media(state.attributes,kind,features):
         return None

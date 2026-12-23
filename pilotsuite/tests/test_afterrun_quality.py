@@ -72,6 +72,18 @@ class QualityTest(unittest.IsolatedAsyncioTestCase):
             report=await review(reject)
             self.assertEqual(report['status'],'insufficient_evidence',key)
             self.assertIsNone(report['candidate'])
+        # More than the minimum cannot hide one declared but unqualified departure.
+        cases.append(case(8,None))
+        def reject_last(p,c,e):
+            from dataclasses import replace
+            a=attestation(p,c,e)
+            return replace(a,no_external_action=False) if e['id'].endswith('9') else a
+        extra=await review(reject_last)
+        self.assertEqual(extra['qualified'],8)
+        self.assertEqual(extra['excluded'],1)
+        self.assertEqual(extra['status'],'insufficient_evidence')
+        self.assertIsNone(extra['baseline'])
+        cases.pop()
         cases[7]['coverage']=(cases[7]['coverage'][0],cases[7]['completion_at']+1)
         report=await review()
         self.assertEqual(report['qualified'],7)

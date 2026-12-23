@@ -5,11 +5,12 @@ learning results. Production adapter remains unregistered after this fixture.
 """
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+from unittest.mock import patch
 
 from homeassistant import config_entries, loader, setup
 from homeassistant.bootstrap import async_load_base_functionality
@@ -22,6 +23,10 @@ from custom_components.pilotsuite_single_action.arrival_observation import Episo
 from custom_components.pilotsuite_single_action.manual_light_witnesses import ManualLightWitnesses
 from custom_components.pilotsuite_single_action.finite_learning_sessions import FiniteLearningSessions
 from custom_components.pilotsuite_single_action.native_reconciled_arrivals import start_reconciled_arrivals
+from custom_components.pilotsuite_single_action import native_reconciled_arrivals as source_module
+from custom_components.pilotsuite_single_action.arrival_recorder_reconciliation import (
+    reconciled_arrival_window, reconciled_anchor_duration,
+)
 
 
 async def run(expected_core):
@@ -68,17 +73,32 @@ async def run(expected_core):
             try:
                 assert await finish() is None  # too early, does not consume
                 await asyncio.sleep(.1)
-                await change(anchor,"on")
+                await change(anchor,"on");first_on=hass.states.get(anchor).last_updated
                 await change(light,"on",receipt=True)
                 await asyncio.sleep(1.2)
-                await change(anchor,"off")
+                await change(anchor,"off");first_off=hass.states.get(anchor).last_updated
                 await change(light,"off")
-                await change(anchor,"on")
+                await change(anchor,"on");second_on=hass.states.get(anchor).last_updated
                 await asyncio.sleep(1.2)
-                await change(anchor,"off")
+                await change(anchor,"off");second_off=hass.states.get(anchor).last_updated
                 await asyncio.sleep(2.6)
-                result=await finish()
+                # Test-only capture at the existing source's real, current
+                # independently compared Recorder+bus seam. Preserve the
+                # production boolean and return type; no new query or Store.
+                facts=[]
+                def checked(*args):
+                    covered=reconciled_arrival_window(*args)
+                    facts.append(reconciled_anchor_duration(*args,anchor=anchor))
+                    return covered
+                with patch.object(source_module,"reconciled_arrival_window",side_effect=checked):
+                    result=await finish()
                 assert result==(Episode((light,)),Episode(())),result
+                expected_on=((first_off-first_on)+(second_off-second_on))//timedelta(microseconds=1)
+                assert len(facts)==1 and facts[0] is not None,facts
+                assert facts[0].start_utc==cohort.start and facts[0].end_utc==cohort.end
+                assert facts[0].known_microseconds==5_000_000 and facts[0].on_microseconds==expected_on,facts
+                assert 0<expected_on<5_000_000
+                print(f"Private finite anchor duration: known=5s, exact ON={expected_on}us, no weekly/time coverage claim")
                 assert await finish() is None
             finally:
                 cancel()

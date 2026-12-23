@@ -153,3 +153,23 @@ def compare_loaded_light_scene(saved, live, leaves):
     targets=capture_scene(old,scope,{'light'}).entities
     known={diff.entity:diff for diff in compare_scene(targets,now,scope)}
     return tuple(known.get(entity, Difference(entity,'unknown',None,{})) for entity in sorted(scope))
+
+
+def configured_scene_oppositions(config, targets):
+    """Only literal direct light actions; never infer timing, execution or effects."""
+    if not isinstance(config,Mapping) or config.get('variables') or config.get('trigger_variables') or 'use_blueprint' in config:return ()
+    actions=config.get('actions',config.get('action'))
+    if not isinstance(actions,list) or not 1<=len(actions)<=32:return ()
+    directions={}
+    for row in actions:
+        if not isinstance(row,Mapping):return ()
+        kind=row.get('action',row.get('service'))
+        if ('action' in row and 'service' in row) or set(row)-{'action','service','target','data','alias','enabled'} or row.get('enabled',True) is not True:return ()
+        if kind not in ('light.turn_on','light.turn_off') or row.get('data',{})!={}:return ()
+        target=row.get('target')
+        if not isinstance(target,Mapping) or set(target)!={'entity_id'}:return ()
+        entity=target['entity_id']
+        if _domain(entity)!='light':return ()
+        directions.setdefault(entity,set()).add('on' if kind=='light.turn_on' else 'off')
+    return tuple((entity,next(iter(values))) for entity,values in sorted(directions.items())
+                 if entity in targets and len(values)==1 and next(iter(values))!=targets[entity])

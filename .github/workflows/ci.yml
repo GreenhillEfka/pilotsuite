@@ -32,6 +32,8 @@ jobs:
           cache-dependency-path: pilotsuite/requirements.txt
       - name: Validate repository contracts
         run: python scripts/validate.py
+      - name: Verify independent version-attribution collection
+        run: bash scripts/test_version_attribution_collection.sh
       - name: Validate versioned release source
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -107,6 +109,8 @@ jobs:
             BUILD_ARCH=amd64
       - name: Start the same App image without a network or model mounts
         run: bash scripts/check_styx_app_start.sh pilotsuite:ci
+      - name: Verify the staged publisher in two disposable local App images
+        run: bash scripts/check_stable_publisher_image.sh pilotsuite:ci
       - name: Assert candidate source remained unchanged
         run: bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
 
@@ -125,6 +129,8 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pilotsuite/requirements.txt
       - name: Install existing runtime dependencies for synthetic fixture
         run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt
       - name: Install pinned browser test dependency
@@ -217,6 +223,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
+          cache: pip
+          # Include the workflow because the Core/frontend pins are inline.
+          cache-dependency-path: |
+            pilotsuite/requirements.txt
+            .github/workflows/ci.yml
       - run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt
       - name: Install pinned WebKit test dependency
         run: npm install --no-save --package-lock=false playwright@1.62.1
@@ -274,6 +285,7 @@ jobs:
           for mode in modern legacy denied no-http no-panel; do
             PILOTSUITE_TEST_SWAGGER_HANDOFF="$mode" ci_check node scripts/test_legacy_habitus_app_ingress.cjs
           done
+          PILOTSUITE_TEST_SWAGGER_HANDOFF=modern PILOTSUITE_TEST_SWAGGER_EMBEDDED=1 ci_check node scripts/test_legacy_habitus_app_ingress.cjs
           ci_check node scripts/test_stock_inventory_history_browser.cjs
           ci_check node scripts/test_stock_brain_browser.cjs
           ci_check node scripts/test_stock_device_details_browser.cjs
@@ -302,7 +314,13 @@ jobs:
         env:
           PYTHON: python
           PILOTSUITE_BROWSER_ENGINE: webkit
-        run: bash scripts/check_candidate_webkit_acceptance.sh
+          WEBKIT_ACCEPTANCE_PROCESSES: ${{ vars.PILOTSUITE_WEBKIT_ACCEPTANCE_PROCESSES }}
+        run: |
+          case "${WEBKIT_ACCEPTANCE_PROCESSES:-1}" in
+            1) bash scripts/check_candidate_webkit_acceptance.sh ;;
+            2|3) bash scripts/check_candidate_webkit_acceptance.sh --parallel "$WEBKIT_ACCEPTANCE_PROCESSES" ;;
+            *) echo "Invalid WebKit acceptance process count" >&2; exit 2 ;;
+          esac
       - name: Verify native and App version attribution without further polling
         if: ${{ !cancelled() && steps.webkit_ready.outcome == 'success' }}
         timeout-minutes: 3
@@ -311,11 +329,7 @@ jobs:
           PILOTSUITE_BROWSER_ENGINE: webkit
         run: |
           bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
-          for mode in modern legacy unknown; do
-            for width in 320 1280; do
-              PILOTSUITE_TEST_VERSION_ATTESTATION="$mode" PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
-            done
-          done
+          bash scripts/check_version_attribution_browser.sh
       - name: Set up disposable Home Assistant Core
         id: webkit_core
         if: ${{ !cancelled() && steps.webkit_ready.outcome == 'success' }}
@@ -333,16 +347,41 @@ jobs:
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_native_browser.cjs
+      - name: Verify native selected zone after real WebSocket reconnect
+        if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: node scripts/test_disposable_ha_native_browser.cjs --native-sidebar --zone-reconnect
       - name: Verify the native Brain original-entity dialog and keyboard return
         if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_active_path_browser.cjs --original-modal
+      - name: Verify genuine anatomical Full and Mini Brain navigation and original entity
+        if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: node scripts/test_disposable_ha_anatomy_browser.cjs
+      - name: Verify evidence-bound anatomical overview pulse and static Mini
+        if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: node scripts/test_disposable_ha_anatomy_pulse_browser.cjs
       - name: Verify the native original inert update dialog without installation
         if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_active_path_browser.cjs --update-original-modal
+      - name: Verify exact native timeline receipts in disposable Core at both widths
+        if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+        run: |
+          source scripts/ci_collect.sh
+          ci_check node scripts/test_disposable_ha_active_path_browser.cjs --timeline-route
+          ci_check node scripts/test_disposable_ha_active_path_browser.cjs --timeline-route --timeline-desktop
+          ci_finish
       - name: Verify the native House documentation and Swagger in one HA session
         if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
         env:
@@ -368,6 +407,7 @@ jobs:
           ci_check node scripts/test_native_profile_summary_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit ci_check node scripts/test_native_zone_membership_settings_browser.cjs
           ci_check node scripts/test_native_zone_editor_browser.cjs
+          ci_check node scripts/test_native_zone_jumps_browser.cjs
           ci_check node scripts/test_native_workspace_empty_browser.cjs
           ci_finish
       - name: Verify the inactive Styx text transport with fake providers
@@ -381,10 +421,11 @@ jobs:
           source scripts/ci_collect.sh
           bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
           python scripts/build_native_marketplace_zip.py --ref "$CANDIDATE_SHA" --output-dir native-package
-          ci_check .ha-webkit-env/bin/python scripts/test_native_marketplace_probe.py
-          ci_check .ha-webkit-env/bin/python scripts/test_native_workspace_install_core.py --asset native-package/pilotsuite-native.zip
+          ci_check .ha-webkit-env/bin/python scripts/test_native_marketplace_probe.py --asset native-package/pilotsuite-native.zip --receipt native-package/pilotsuite-native-receipt.json --commit "$CANDIDATE_SHA"
+          ci_check env -u PYTHONPATH .ha-webkit-env/bin/python scripts/test_native_workspace_install_core.py --asset native-package/pilotsuite-native.zip
           ci_check .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.7
           ci_check .ha-webkit-env/bin/python scripts/test_native_marketplace_upgrade_core.py --asset native-package/pilotsuite-native.zip --previous 0.1.9
+          ci_check python scripts/native_marketplace_release_preflight.py --candidate-only --ci-commit "$CANDIDATE_SHA" --asset native-package/pilotsuite-native.zip --receipt native-package/pilotsuite-native-receipt.json
           ci_finish
       - name: Assert candidate source remained unchanged
         if: ${{ !cancelled() && steps.webkit_ready.outcome == 'success' }}
@@ -392,7 +433,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pilotsuite-native-installable
-          path: native-package/pilotsuite-native.zip
+          path: |
+            native-package/pilotsuite-native.zip
+            native-package/pilotsuite-native-receipt.json
           if-no-files-found: error
           retention-days: 7
 
@@ -446,6 +489,11 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.14"
+          cache: pip
+          # Include the workflow because all Core and Recorder installs are pinned here.
+          cache-dependency-path: |
+            pilotsuite/requirements.txt
+            .github/workflows/ci.yml
       - name: Install HA and PilotSuite in separate dependency environments
         id: core_legacy
         run: |
@@ -491,13 +539,23 @@ jobs:
           ci_check .ha-wrapper-env/bin/python scripts/check_core_managed_scene_device_dispatch.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_managed_scene_native_authority.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_edited_scene_save.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_managed_scene_revision.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_scene_revision_coordination.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_scene_revision_recovery.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_scene_live_test_contract.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_scene_live_test_routes.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_direct_witnessed_undo.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_managed_scene_device_setup.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_native_run_gate.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_activation.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/test_native_undo_range.py
           ci_finish
+      - name: Verify staged scene revision crash recovery on pinned Core 2026.12.2
+        if: ${{ !cancelled() && steps.core122.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          PYTHONPATH: ".:pilotsuite"
+        run: .ha-wrapper-env/bin/python scripts/check_core_scene_revision_crash.py
       - name: Verify actual current active-path proof on pinned Core 2026.12.2
         if: ${{ !cancelled() && steps.core122.outcome == 'success' }}
         timeout-minutes: 2
@@ -530,6 +588,8 @@ jobs:
           ci_check .ha-wrapper-env/bin/python scripts/test_native_undo_recorder.py
           ci_check .ha-wrapper-env/bin/python scripts/test_native_timeline_recorder.py
           ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --timeline-route
+          ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --rule-stops
+          ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --scene-overlap
           ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --styx-example
           ci_check .ha-wrapper-env/bin/python scripts/test_native_undo_range_service.py
           ci_check .ha-wrapper-env/bin/python scripts/test_direct_witnessed_undo.py
@@ -541,10 +601,15 @@ jobs:
           ci_check .ha-wrapper-env/bin/python scripts/check_core_ai_decision_inference.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_ai_image_public_boundary.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_hermes_attestation.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_stable_presentation.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_stable_discovery.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_stable_publisher.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_automation_context.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/test_native_zone_context_core.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_zone_membership_edit.py --expected-core 2026.12.2
+          ci_check env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_zone_light_observation.py --expected-core 2026.12.2
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_sonos_media_scope.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_native_finite_learning_route.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_global_zone_status.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_native_compatibility.py
@@ -555,11 +620,9 @@ jobs:
       - name: Verify native zone-end loaded script revision on pinned Core 2026.12.2
         if: ${{ !cancelled() && steps.core122.outcome == 'success' }}
         timeout-minutes: 2
-        env:
-          PYTHONPATH: ".:pilotsuite"
         run: |
           bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
-          .ha-wrapper-env/bin/python scripts/check_core_native_end_script_revision.py --expected-core 2026.12.2
+          env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_native_end_script_revision.py --expected-core 2026.12.2
       - name: Install pinned Home Assistant 2026.12.3
         id: core123
         if: ${{ !cancelled() && steps.core_python.outcome == 'success' }}
@@ -580,6 +643,9 @@ jobs:
           ci_check .ha-core123-env/bin/python scripts/check_core_ai_decision_inference.py
           ci_check .ha-core123-env/bin/python scripts/check_core_ai_image_public_boundary.py
           ci_check .ha-core123-env/bin/python scripts/check_core_hermes_attestation.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_stable_presentation.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_stable_discovery.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_stable_publisher.py
           ci_finish
       - name: Install pinned Core 2026.12.3 Recorder requirements
         id: recorder123
@@ -599,14 +665,26 @@ jobs:
           ci_check .ha-core123-env/bin/python scripts/test_native_zone_context_core.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_zone_membership_edit.py --expected-core 2026.12.3
+          ci_check env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_zone_light_observation.py --expected-core 2026.12.3
+          ci_check .ha-core123-env/bin/python scripts/check_core_sonos_media_scope.py
           ci_check .ha-core123-env/bin/python scripts/check_core_native_finite_learning_route.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_global_zone_status.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_timer_witness.py
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_native_run_gate.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_activation.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_edited_scene_save.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_managed_scene_revision.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_scene_revision_coordination.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_scene_revision_recovery.py
           ci_check .ha-core123-env/bin/python scripts/check_core_scene_live_test_routes.py
           ci_check .ha-core123-env/bin/python scripts/check_core_direct_witnessed_undo.py
           ci_finish
+      - name: Verify staged scene revision crash recovery on pinned Core 2026.12.3
+        if: ${{ !cancelled() && steps.core123.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          PYTHONPATH: ".:pilotsuite"
+        run: .ha-core123-env/bin/python scripts/check_core_scene_revision_crash.py
       - name: Verify actual current active-path proof on pinned Core 2026.12.3
         if: ${{ !cancelled() && steps.core123.outcome == 'success' }}
         timeout-minutes: 2
@@ -628,14 +706,12 @@ jobs:
       - name: Verify native zone-end loaded script revision on pinned Core 2026.12.3
         if: ${{ !cancelled() && steps.core123.outcome == 'success' }}
         timeout-minutes: 2
-        env:
-          PYTHONPATH: ".:pilotsuite"
         run: |
           bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
-          .ha-core123-env/bin/python scripts/check_core_native_end_script_revision.py --expected-core 2026.12.3
-      - name: Verify finite arrival source against pinned Core 2026.12.3 Recorder
+          env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_native_end_script_revision.py --expected-core 2026.12.3
+      - name: Verify finite arrival source and timeline against pinned Core 2026.12.3 Recorder
         if: ${{ !cancelled() && steps.recorder123.outcome == 'success' }}
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
           PYTHONPATH: ".:pilotsuite"
         run: |
@@ -644,6 +720,9 @@ jobs:
           ci_check .ha-core123-env/bin/python scripts/check_core_motion_recorder.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_reconciled_arrivals.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_observed_gaps.py --expected-core 2026.12.3
+          ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_active_path.py --timeline-route
+          ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_active_path.py --rule-stops
+          ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_active_path.py --scene-overlap
           ci_finish
       - name: Verify complete finite route observations on both pinned Core versions
         if: ${{ !cancelled() && steps.recorder122.outcome == 'success' && steps.recorder123.outcome == 'success' }}
@@ -664,3 +743,61 @@ jobs:
       - name: Assert candidate source remained unchanged
         if: ${{ !cancelled() && steps.core_python.outcome == 'success' }}
         run: bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
+
+  native-release-delivery:
+    name: Native release delivery (conditional, not a test gate)
+    needs: [test, container, browser, mobile-webkit, source, protocol]
+    if: ${{ success() && github.event_name == 'push' && github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/main' && !github.event.forced && !github.event.created && !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: pilotsuite-native-release-delivery
+      cancel-in-progress: false
+    steps:
+      - name: Check out exact successful main candidate without stored credentials
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check for a newly committed deliberate release intent
+        id: intent
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          bash scripts/check_ci_candidate.sh "$GITHUB_SHA"
+          [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]
+          git merge-base --is-ancestor "$BEFORE_SHA" "$GITHUB_SHA"
+          if ! git cat-file -e "$GITHUB_SHA:docs/RELEASE_INTENT.json" 2>/dev/null; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- docs/RELEASE_INTENT.json; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            [[ "$status" == 1 ]]
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Python only for a deliberate release
+        if: steps.intent.outputs.changed == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Download the exact same-run tested native artifact
+        if: steps.intent.outputs.changed == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: pilotsuite-native-installable
+          path: native-delivery
+      - name: Verify intent and publish only a byte-verified native release draft
+        if: steps.intent.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          PILOTSUITE_RELEASE_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bash scripts/check_ci_candidate.sh "$GITHUB_SHA"
+          python scripts/native_release_github.py --asset native-delivery/pilotsuite-native.zip --receipt native-delivery/pilotsuite-native-receipt.json

@@ -16,7 +16,7 @@ _SCOPE=("anchor","rule","helper","path")
 _OPERATIONS={"choices":set(),"status":set(),"preview":{"selection"},"confirm":{"proof","confirmed"}}
 
 
-def register_afterrun_guard_review(hass,*,principal,resolve_current):
+def register_afterrun_guard_review(hass,*,principal,resolve_current,source_active=lambda:False):
     storage_key=DOMAIN+".afterrun_guard_review"
 
     async def read_persisted():
@@ -94,3 +94,6 @@ def register_afterrun_guard_review(hass,*,principal,resolve_current):
         connection.send_result(msg["id"],reply)
 
     ws.async_register_command(hass,guard_review)
+    from .native_afterrun_activation import register_candidate_departure_activation
+    register_candidate_departure_activation(hass,reviews=reviews,principal=principal,
+        resolve_current=resolve_current,candidates=candidates,source_active=source_active)

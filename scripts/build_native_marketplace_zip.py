@@ -5,47 +5,23 @@ import argparse
 import hashlib
 import io
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAIN = "pilotsuite_single_action"
-PREFIX = f"custom_components/{DOMAIN}/"
-REQUIRED = {"__init__.py", "config_flow.py", "manifest.json", "services.py", "services.yaml", "zone.js", "shared_brain_scene.js",
-            "native_wiki.js", "project_wiki.json", "native_swagger.js", "swagger_native/app-openapi.json",
-            "brain-anatomy-vertices-v1.bin", "brain-anatomy-indices-v1.bin",
-            "brain-anatomy-segments-v1.json", "brain-anatomy-attribution-v1.txt",
-            "brain_anatomy_renderer.js", "brain_anatomy_slots.js", "brain_anatomy_preferences.js", "brain_anatomy_paint.js"}
-EXTENSIONS = {".css", ".js", ".json", ".py", ".txt"}
-SERVICE_METADATA_FILES = {"services.yaml"}
-LICENSE_FILES = {"swagger_native/LICENSE", "swagger_native/NOTICE"}
-BINARY_ASSETS = {"brain-anatomy-vertices-v1.bin", "brain-anatomy-indices-v1.bin"}
-REVIEWED_DATA_SHA256 = {
-    "brain-anatomy-vertices-v1.bin": "749f588dab9b974fb14cdf76f29dd07b684c7f23d1096719194ef1866aed0d4b",
-    "brain-anatomy-indices-v1.bin": "b7ae8e0c05e43c7ce2118315cbc445e38ec66bd1a7b7e28d0469ce58fe4d850d",
-    "brain-anatomy-segments-v1.json": "ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96",
-    "brain-anatomy-attribution-v1.txt": "23234ed93c5a7cb69a5fbceb537137831dec55f8a97bf16b58c623885ae07a4d",
-}
+MEMBERS = runpy.run_path(str(ROOT / "scripts/native_package_members.py"))
+DOMAIN, PREFIX, REQUIRED, BINARY_ASSETS, REVIEWED_DATA_SHA256, member_name = (
+    MEMBERS[key] for key in ("DOMAIN", "PREFIX", "REQUIRED", "BINARY_ASSETS", "REVIEWED_DATA_SHA256", "member_name")
+)
 
 
 def git(*args):
     return subprocess.check_output(("git", "-C", str(ROOT), *args))
-
-
-def member_name(path):
-    if not path.startswith(PREFIX):
-        raise ValueError(f"outside integration: {path}")
-    name = path.removeprefix(PREFIX)
-    member = PurePosixPath(name)
-    if (str(member) != name or member.is_absolute() or "\\" in name or
-            any(part == ".." or part.startswith(".") for part in member.parts) or
-            (member.suffix not in EXTENSIONS and name not in LICENSE_FILES and name not in BINARY_ASSETS and name not in SERVICE_METADATA_FILES)):
-        raise ValueError(f"not an installable source asset: {name}")
-    return name
 
 
 def build(ref):
@@ -63,23 +39,82 @@ def build(ref):
         if mode not in {"100644", "100755"} or kind != "blob":
             raise ValueError(f"not a tracked regular file: {path}")
         records[member_name(path)] = oid
-    if not REQUIRED <= records.keys():
-        raise ValueError(f"missing code: {sorted(REQUIRED - records.keys())}")
-    manifest = json.loads(git("cat-file", "blob", records["manifest.json"]))
+    historical_commit = commit if commit in MEMBERS["HISTORICAL_INVENTORIES"] else None
+    records = MEMBERS["validate_records"]({name: git("cat-file", "blob", oid) for name, oid in records.items()},
+        historical_commit=historical_commit)
+    manifest = json.loads(records["manifest.json"])
     if manifest.get("domain") != DOMAIN or not re.fullmatch(r"\d+\.\d+\.\d+", manifest.get("version", "")):
         raise ValueError("manifest would change integration domain or has invalid version")
+    # New packages must match the v2 identity. Only the exact documented
+    # predecessor can reproduce its old v1 ZIP, not a same-version successor.
+    generator=runpy.run_path(str(Path(__file__).with_name("sync_native_build_identity.py")))
+    expected_native,stamp=generator['source_stamps'](records,
+        historical_commit=historical_commit)
+    replace=generator['replace_once'];pattern=generator['TUPLE']
+    zone=records['zone.js']
+    app_model=git("show",f"{commit}:pilotsuite/pilotsuite/web/workspace-model.js")
+    app_zone=git("show",f"{commit}:pilotsuite/pilotsuite/web/app-panel/zone-v27.js")
+    if (records['native.py']!=expected_native or zone!=replace(zone,pattern,stamp) or
+            app_model!=replace(app_model,pattern,stamp) or
+            app_zone!=zone.replace(b"import('/pilotsuite-single-action/",b"import('./")):
+        raise ValueError('stale committed native source build identity')
     output = io.BytesIO()
     with zipfile.ZipFile(output, mode="w") as archive:
-        for name, oid in sorted(records.items()):
-            content = git("cat-file", "blob", oid)
-            if name in REVIEWED_DATA_SHA256 and hashlib.sha256(content).hexdigest() != REVIEWED_DATA_SHA256[name]:
-                raise ValueError(f"unreviewed data asset bytes: {name}")
+        for name, content in sorted(records.items()):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED,
                              compresslevel=9)
     return commit, manifest["version"], output.getvalue()
+
+
+ASSET_NAME = "pilotsuite-native.zip"
+RECEIPT_NAME = "pilotsuite-native-receipt.json"
+
+
+def candidate_receipt(commit, version, data):
+    """Evidence for one committed pair, never CI status or installation proof."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("expected one full candidate SHA")
+    app_version = git("show", f"{commit}:VERSION").decode().strip()
+    if not re.fullmatch(r"0\.1\.0-alpha\.[1-9][0-9]*", app_version):
+        raise ValueError("candidate has no canonical App version")
+    native_tree = git("rev-parse", f"{commit}:{PREFIX.rstrip('/')}").decode().strip()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        if names != sorted(set(names)) or "manifest.json" not in names or any(member_name(PREFIX + name) != name for name in names):
+            raise ValueError("unexpected native Marketplace ZIP root layout")
+        manifest = json.loads(archive.read("manifest.json"))
+        if manifest.get("domain") != DOMAIN or manifest.get("version") != version:
+            raise ValueError("native Marketplace manifest mismatch")
+    return {"schema": "pilotsuite/native-candidate-receipt/1", "commit": commit,
+            "repository_tree": git("rev-parse", f"{commit}^{{tree}}").decode().strip(),
+            "app_tree": git("rev-parse", f"{commit}:pilotsuite").decode().strip(),
+            "native_tree": native_tree, "app_version": app_version,
+            "integration_version": version, "integration_domain": DOMAIN,
+            "channel": "marketplace_repository_release_zip", "asset": ASSET_NAME,
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "members": len(names),
+            "evidence": "committed_source_reproduction_only", "deployment_authorized": False}
+
+
+def verify_candidate(asset: Path, receipt: Path, ci_commit: str):
+    """Reproduce both files from exact source; never trust a supplied receipt."""
+    if not re.fullmatch(r"[0-9a-f]{40}", ci_commit):
+        raise ValueError("expected one full candidate SHA")
+    if asset.name != ASSET_NAME or receipt.name != RECEIPT_NAME:
+        raise ValueError("wrong Marketplace candidate filenames")
+    revision, version, expected = build(ci_commit)
+    if revision != ci_commit or asset.stat().st_size != len(expected) or asset.read_bytes() != expected:
+        raise ValueError("Marketplace asset is not byte-identical to the candidate source package")
+    result = candidate_receipt(revision, version, expected)
+    if receipt.read_bytes() != receipt_bytes(result):
+        raise ValueError("Marketplace candidate receipt differs from exact source identity")
+    return result
+
+
+def receipt_bytes(receipt):
+    return (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
 def main():
@@ -89,12 +124,18 @@ def main():
     args = parser.parse_args()
     commit, version, data = build(args.ref)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    target = args.output_dir / "pilotsuite-native.zip"
-    # Never overwrite an earlier candidate asset.
+    target = args.output_dir / ASSET_NAME
+    receipt = args.output_dir / RECEIPT_NAME
+    evidence = candidate_receipt(commit, version, data)
+    # Never overwrite either earlier candidate file. The sidecar is generated
+    # from the committed source and exact ZIP, not the current worktree.
+    if target.exists() or receipt.exists():
+        raise FileExistsError("native Marketplace candidate already exists")
     with target.open("xb") as destination:
         destination.write(data)
-    print(json.dumps({"commit": commit, "integration_version": version, "asset": target.name,
-                      "sha256": hashlib.sha256(data).hexdigest()}))
+    with receipt.open("xb") as destination:
+        destination.write(receipt_bytes(evidence))
+    print(json.dumps(evidence))
 
 
 if __name__ == "__main__":

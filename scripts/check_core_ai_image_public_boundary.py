@@ -5,7 +5,8 @@ image capability, provider secrets, remote access, or household data. The
 disposable image provider is merely a fixture and cannot be enrolled by PilotSuite.
 """
 import asyncio
-from base64 import b64decode
+from io import BytesIO
+from PIL import Image,PngImagePlugin
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,26 +15,40 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from homeassistant import setup
-from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.auth.const import GROUP_ID_ADMIN,GROUP_ID_READ_ONLY
 from homeassistant.components.ai_task import AITaskEntity,AITaskEntityFeature,GenImageTaskResult,async_generate_image
 from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES,DATA_MEDIA_SOURCE
 from homeassistant.components.media_source import MediaSourceItem
 from homeassistant.components.network import network
 from homeassistant.core import Context
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import Unauthorized,HomeAssistantError
 from homeassistant.helpers.chat_session import async_get_chat_session
 from test_native_workspace_install_core import DOMAIN,ROOT,boot,no_adapters
 import shutil
 
-PNG=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA24AAAAASUVORK5CYII=")
+def fixture_png(size=(1,1),*,metadata=False):
+    buffer=BytesIO();image=Image.new('RGB',size,(1,2,3))
+    info=PngImagePlugin.PngInfo()
+    if metadata:info.add_text('fixture','private test metadata')
+    image.save(buffer,format='PNG',pnginfo=info);image.close()
+    return buffer.getvalue()
+
+PNG=fixture_png()
+
 
 class FixtureImage(AITaskEntity):
     _attr_name="Fixture Image"
     _attr_unique_id="fixture-image"
     _attr_supported_features=AITaskEntityFeature.GENERATE_IMAGE
     async def _async_generate_image(self,task,chat_log):
-        self.calls.append((task.instructions,task.attachments,chat_log.conversation_id,tuple(type(row).__name__ for row in chat_log.content)))
-        return GenImageTaskResult(image_data=PNG,conversation_id=chat_log.conversation_id,mime_type="image/png",width=1,height=1,model="fixture-only")
+        from custom_components.pilotsuite_single_action.native_ai_image_projection import project_image,native_image_result
+        from custom_components.pilotsuite_single_action.native_ai_task_contract import TaskUnavailable
+        try:
+            instructions=project_image(task,chat_log)
+            self.calls.append((instructions,task.attachments,chat_log.conversation_id,tuple(type(row).__name__ for row in chat_log.content)))
+            return await native_image_result(self.hass,chat_log,self.raw,expected_model='fixture-only',
+                supplied_model=self.model,current=lambda:self.current)
+        except TaskUnavailable:raise HomeAssistantError('image unavailable') from None
 
 async def run():
     runtime=version("homeassistant")
@@ -48,7 +63,7 @@ async def run():
         hass=await boot(directory,media_dirs={"local":str(media)})
         try:
             assert await setup.async_setup_component(hass,"ai_task",{})
-            provider=FixtureImage();provider.calls=[]
+            provider=FixtureImage();provider.calls=[];provider.raw=fixture_png(metadata=True);provider.model="fixture-only";provider.current=True
             component=hass.data[DATA_COMPONENT]
             await component.async_add_entities([provider])
             await hass.async_block_till_done()
@@ -95,6 +110,32 @@ async def run():
                 files=await hass.async_add_executor_job(lambda:list(root.iterdir()))
                 assert [entry.resolve() for entry in files]==[path],files
                 assert await hass.async_add_executor_job(path.read_bytes)==PNG
+                # The actual service must reject malformed output/mismatched model
+                # before its media storage step. No new file or raw result.
+                reader=await hass.auth.async_create_user('Fixture reader',group_ids=[GROUP_ID_READ_ONLY])
+                args={'entity_id':provider.entity_id,'task_name':'Denied fixture','instructions':'Synthetic image'}
+                with patch('aiohttp.ClientSession.post',side_effect=AssertionError('unexpected outbound call')):
+                    before=len(provider.calls)
+                    try:await hass.services.async_call('ai_task','generate_image',args,blocking=True,return_response=True,context=Context(user_id=reader.id))
+                    except HomeAssistantError:pass
+                    else:raise AssertionError('read-only caller accepted')
+                    assert len(provider.calls)==before
+                    for raw,model,current in ((b'not png','fixture-only',True),(PNG[:-12],'fixture-only',True),
+                            (fixture_png((1025,1)),'fixture-only',True),(PNG,'wrong-model',True),(PNG,'fixture-only',False)):
+                        provider.raw=raw;provider.model=model;provider.current=current
+                        try:await hass.services.async_call('ai_task','generate_image',args,blocking=True,return_response=True,context=context)
+                        except HomeAssistantError:pass
+                        else:raise AssertionError('unsafe image result accepted')
+                    assert await hass.async_add_executor_job(lambda:list(root.iterdir()))==files
+                    # Real service route, with the same strict projection.
+                    provider.raw=fixture_png(metadata=True);provider.model='fixture-only';provider.current=True
+                    service=await hass.services.async_call('ai_task','generate_image',args|{'task_name':'Second fixture'},blocking=True,return_response=True,context=context)
+                    assert service['mime_type']=='image/png' and service['width']==service['height']==1
+                    assert 'image_data' not in service and service['media_source_id']!=answer['media_source_id']
+                    second=await source.async_resolve_media(MediaSourceItem.from_uri(hass,service['media_source_id'],None))
+                    assert Path(second.path).resolve().parent==root
+                    assert await hass.async_add_executor_job(Path(second.path).read_bytes)==PNG
+                    assert len(await hass.async_add_executor_job(lambda:list(root.iterdir())))==2
             assert hass.data[DATA_PREFERENCES].as_dict()==prefs
             # No capability falsely registered by PilotSuite. HA's entity
             # metaclass exposes _attr_supported_features as a descriptor on

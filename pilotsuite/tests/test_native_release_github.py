@@ -1,0 +1,107 @@
+"""Offline process-contract and dormant workflow validation. No real gh call."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+import yaml
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'scripts'))
+from native_release_github import GitHubNativeRelease, PREFIX
+from native_release_intent import ASSETS, Intent, JOBS, publish_verified_draft
+
+COMMIT='a'*40
+TAG='0.1.11'
+
+class FakeGH:
+    def __init__(self):
+        self.calls=[]; self.mutations=[]; self.tag=None; self.draft=None; self.files={};self.main=COMMIT
+        self.next_id=20; self.error=None;self.tamper=False
+
+    def __call__(self,args,**kwargs):
+        assert args[:4]==['gh','api','--hostname','github.com'] and kwargs.get('check') is False
+        self.calls.append(args);method=args[args.index('--method')+1]; path=args[args.index('--method')+2]
+        fields={}
+        for i,arg in enumerate(args[:-1]):
+            if arg in ('-f','-F'):
+                key,value=args[i+1].split('=',1);fields[key]=value
+        def reply(data,status=200):
+            body=json.dumps(data).encode(); output=f'HTTP/2.0 {status} Test\r\nContent-Type: application/json\r\n\r\n'.encode()+body
+            return subprocess.CompletedProcess(args,0 if status in (200,201) else 1,output,b'')
+        if self.error is not None:return reply({'message':'private test error'},self.error)
+        if path==PREFIX+'/git/ref/heads/main':return reply({'ref':'refs/heads/main','object':{'type':'commit','sha':self.main}})
+        if path==PREFIX+'/git/ref/tags/'+TAG:return reply({'ref':'refs/tags/'+TAG,'object':{'type':'commit','sha':self.tag}}) if self.tag else reply({},404)
+        if path==PREFIX+'/git/refs':
+            assert method=='POST' and fields=={'ref':'refs/tags/'+TAG,'sha':COMMIT} and not self.tag
+            self.tag=COMMIT;self.mutations.append('tag');return reply({},201)
+        if path==PREFIX+'/releases?per_page=100&page=1':return reply([self.draft] if self.draft else [])
+        if path==PREFIX+'/releases':
+            assert method=='POST' and self.tag==COMMIT and self.draft is None
+            assert fields['draft']=='true' and fields['target_commitish']==COMMIT and fields['tag_name']==TAG
+            self.draft={'id':7,'tag_name':TAG,'target_commitish':COMMIT,'draft':True}; self.mutations.append('draft');return reply(self.draft,201)
+        if path==PREFIX+'/releases/7/assets?per_page=100&page=1':
+            return reply([{'name':name,'id':ident,'state':'uploaded'} for name,(ident,_) in self.files.items()])
+        if path==PREFIX+'/releases/7' and method=='GET':return reply(self.draft)
+        if path==PREFIX+'/releases/7' and method=='PATCH':
+            assert fields=={'draft':'false'} and self.draft['draft'];self.draft['draft']=False;self.mutations.append('publish');return reply(self.draft)
+        if path.startswith('https://uploads.github.com/'+PREFIX+'/releases/7/assets?name='):
+            name=path.split('?name=')[1];assert method=='POST' and name in ASSETS and name not in self.files
+            data=Path(args[args.index('--input')+1]).read_bytes(); self.next_id+=1
+            self.files[name]=(self.next_id,b'wrong' if self.tamper else data);self.mutations.append(name)
+            return reply({'name':name,'id':self.next_id,'state':'uploaded','size':len(data)},201)
+        if path.startswith(PREFIX+'/releases/assets/'):
+            asset=int(path.rsplit('/',1)[1]); [(ident,data)]=[(i,d) for i,d in self.files.values() if i==asset]
+            assert args[-1]=='Accept: application/octet-stream';return subprocess.CompletedProcess(args,0,data,b'')
+        raise AssertionError((method,path))
+
+class GitHubAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.fake=FakeGH(); self.adapter=GitHubNativeRelease(COMMIT,run=self.fake)
+        self.intent=Intent(COMMIT,'b'*40,'0.1.0-alpha.139',TAG,True);self.assets={name:name.encode() for name in ASSETS}
+
+    def publish(self):
+        return publish_verified_draft(self.intent,self.assets,adapter=self.adapter,
+            verify=lambda intent, assets:self.assertEqual((intent,assets),(self.intent,self.assets)))
+
+    def test_create_only_exact_redownload_and_idempotent(self):
+        self.assertEqual(self.publish(),'published_verified')
+        self.assertEqual(self.fake.mutations,['tag','draft',*sorted(ASSETS),'publish'])
+        self.fake.mutations.clear();self.assertEqual(self.publish(),'already_published');self.assertEqual(self.fake.mutations,[])
+        self.assertTrue(all('--clobber' not in args and '--force' not in args and 'DELETE' not in args for args in self.fake.calls))
+
+    def test_bad_tag_stale_main_auth_error_and_tamper_stop_without_publish(self):
+        self.fake.tag='c'*40
+        with self.assertRaises(ValueError):self.publish()
+        self.assertEqual(self.fake.mutations,[])
+        self.fake.tag=None;self.fake.main='c'*40
+        with self.assertRaises(ValueError):self.publish()
+        self.assertEqual(self.fake.mutations,[])
+        self.fake.main=COMMIT;self.fake.error=403
+        with self.assertRaises(ValueError):self.publish()
+        self.assertEqual(self.fake.mutations,[])
+        self.fake.error=None;self.fake.tamper=True
+        with self.assertRaises(ValueError):self.publish()
+        self.assertNotIn('publish',self.fake.mutations)
+
+    def test_draft_wrong_target_and_asset_unknown_are_not_modified(self):
+        self.fake.tag=COMMIT;self.fake.draft={'id':7,'tag_name':TAG,'target_commitish':'main','draft':True}
+        with self.assertRaises(ValueError):self.publish()
+        self.assertEqual(self.fake.mutations,[])
+        self.fake.draft['target_commitish']=COMMIT;self.fake.files['other']=(42,b'foreign')
+        with self.assertRaises(ValueError):self.publish()
+        self.assertEqual(self.fake.mutations,[])
+
+    def test_dormant_workflow_preserves_six_checks_and_least_privilege(self):
+        workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)
+        jobs=workflow['jobs']; self.assertEqual(set(jobs)-{'native-release-delivery'},JOBS)
+        self.assertEqual(workflow['permissions'],{'contents':'read'})
+        delivery=jobs['native-release-delivery'];self.assertEqual(set(delivery['needs']),JOBS)
+        self.assertEqual(delivery['permissions'],{'contents':'write'})
+        self.assertIn("github.event_name == 'push'",delivery['if']);self.assertIn("refs/heads/main",delivery['if'])
+        self.assertIn('!github.event.forced',delivery['if']);self.assertIn('success()',delivery['if'])
+        self.assertFalse((ROOT/'docs/RELEASE_INTENT.json').exists())
+        steps=delivery['steps'];self.assertEqual(steps[0]['with']['persist-credentials'],'false')
+        self.assertIn('git diff --quiet',steps[1]['run']);self.assertEqual(steps[-2]['with']['name'],'pilotsuite-native-installable')
+        self.assertEqual(steps[-1]['env']['GH_TOKEN'],'${{ github.token }}')
+        self.assertEqual(steps[-1]['if'],"steps.intent.outputs.changed == 'true'")

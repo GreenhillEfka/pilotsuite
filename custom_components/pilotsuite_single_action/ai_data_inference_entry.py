@@ -8,8 +8,9 @@ from .ai_local_task_runtime import LocalTaskRuntime, VERIFIED_CORE, setup_local_
 
 DATA_KEY="pilotsuite_single_action.ai_data_inference_runtime"
 LOCK_KEY=DATA_KEY+".lock"
-# Keep selector and configuration enrollment disabled until the genuine pinned
-# Core platform lifecycle and permission/transport fixture has passed.
+# Genuine direct transport passed, but the Core native hook omits explicit
+# selection provenance. The independent actor recheck is staged only; do not
+# advertise this entity or permit enrollment until that boundary is resolved.
 PLATFORM_READY=False
 
 

@@ -7,3 +7,5 @@ Direction adjacency must include all existing explicitly assigned, caller-readab
 Before and after the Recorder read, the same active workspace identity/epoch and current human administrator are rechecked, the identical readable assignments and exact native registry/label identities are required, and the confirmed topology is reread. A change discards the result. Unavailable history produces no invented counts.
 
 Local tests exercise the real response handler and existing observation projector; the existing pinned Core fixture additionally exercises genuine service registration, Context, user permissions, registry, and production projection with synthetic Recorder rows. Nothing runs against household data.
+
+In the shared native/App Wegkarte the existing report-level assigned/recorded input counts now explicitly distinguish absent series from observed zero: zero recorded inputs leave movements unassessable (confirmed topology may remain gray), partial series are disclosed, and even all series present never certifies continuous coverage. The bound-six-hour read and existing 45-second adjacency are unchanged. No extra Recorder request or inferred proposal.

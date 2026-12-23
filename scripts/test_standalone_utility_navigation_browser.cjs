@@ -15,6 +15,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const writes=[];await page.route('**/*',route=>{const req=route.request();if(new URL(req.url()).origin!==base.origin)return route.abort();if(req.method()!=='GET'){writes.push(req.method());return route.abort();}return route.continue();});
    await page.goto(base.href);await page.locator('body.ps-workspace-ready').waitFor();
    const sidebar=page.locator('#ps-sidebar'),menu=page.locator('.ps-menu-toggle');
+   const closeMenu=sidebar.getByRole('button',{name:'Menü schließen',exact:true});
+   if(await sidebar.isVisible())await closeMenu.click();
+   await menu.focus();await menu.press('Enter');await sidebar.waitFor();
+   assert.equal(await closeMenu.evaluate(el=>el===document.activeElement),true,
+    'opening the menu by keyboard enters the sidebar so Tab reaches its links');
+   await page.keyboard.press('Tab');
+   assert.equal(await sidebar.evaluate(el=>el.contains(document.activeElement)),true);
+   if(process.env.PILOTSUITE_VISUAL_SCREENSHOTS)
+    await sidebar.screenshot({path:path.join(process.env.PILOTSUITE_VISUAL_SCREENSHOTS,'stage3-sidebar-'+width+'.png')});
+   await page.keyboard.press('Escape');
+   assert.equal(await sidebar.isVisible(),false);
+   assert.equal(await menu.evaluate(el=>el===document.activeElement),true);
    const showMenu=async()=>{if(!await sidebar.isVisible())await menu.click();};
    const original=page.url();
    for(const [caption,title,route] of [['Styx','Styx','chat'],['Diagnose','Diagnose','maintenance'],['Dokumentation','Dokumentation','dokumentation'],['Änderungsverlauf','Dokumentation','dokumentation#aenderungsverlauf'],['Swagger','Swagger','swagger']]){

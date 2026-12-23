@@ -32,7 +32,9 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   const root=make('section');root.className='ps-media-detail';
   const notice=make('p');notice.setAttribute('role','status');
   host.append(root,notice);
-  let snapshot=null,pending=false,closed=false,scopeVersion=0;
+  let snapshot=null,pending=false,closed=false,scopeVersion=0,sourceDraft=null;
+  let artwork=null,artworkKey=null;
+  const clearArtwork=()=>{if(artwork){artwork.onerror=null;artwork.remove();}artwork=null;artworkKey=null;};
 
   async function send(view,action){
     if(closed||pending||view!==snapshot||typeof onAction!=='function')return;
@@ -51,19 +53,27 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     const view=snapshot,active=root.getRootNode()?.activeElement;
     const keep=root.contains(active)?active?.dataset?.mediaControl:null;
     const heading=make('h3',view?.name||'Mediengerät');heading.tabIndex=-1;
-    root.replaceChildren(heading);
+    // HA may advance the action revision on unrelated readbacks. Rebuild
+    // all revision-bound controls as before; retain only an unchanged local
+    // artwork node in this same authorized card (not a response cache).
+    const nextArtwork=view?.available&&view.cover?JSON.stringify([view.cover,view.title,view.source]):null;
+    if(!nextArtwork||artworkKey!==nextArtwork||artwork?.parentNode!==root)clearArtwork();
+    for(const child of [...root.childNodes])if(child!==artwork)child.remove();
+    root.prepend(heading);
     const restore=()=>{
       if(!keep)return;
       const matching=[...root.querySelectorAll('[data-media-control]')].find(el=>el.dataset.mediaControl===keep);
       (matching&&!matching.disabled?matching:heading).focus({preventScroll:true});
     };
     if(!view||!view.available){root.append(make('p','Medienstatus nicht verfügbar.'));restore();return;}
-    root.append(make('p',view.status+(view.title?' · '+view.title:'')
-      +(view.source?' · Quelle: '+view.source:'')));
-    if(view.cover){
+    const description=make('p',view.status+(view.title?' · '+view.title:'')
+      +(view.source?' · Quelle: '+view.source:''));
+    root.insertBefore(description,artwork);
+    if(view.cover&&!artwork){
       const cover=make('img');cover.src=view.cover;cover.alt='Albumcover';
       cover.referrerPolicy='no-referrer';cover.loading='lazy';cover.width=108;cover.height=108;
-      cover.onerror=()=>cover.remove();root.append(cover);
+      artwork=cover;artworkKey=nextArtwork;
+      cover.onerror=()=>{if(artwork===cover)clearArtwork();};root.append(cover);
     }
     const group=make('div');group.setAttribute('role','group');
     const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
@@ -107,10 +117,22 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       const label=make('label','Quelle '),select=make('select'),initial=view.sources.includes(view.currentSource)?view.currentSource:'';
       label.append(select);const placeholder=make('option','Quelle auswählen');placeholder.value='';placeholder.disabled=true;select.append(placeholder);
       for(const source of view.sources){const option=make('option',source);option.value=source;select.append(option);}
-      select.value=initial;mark(select,'source-select');
-      const apply=make('button','Quelle übernehmen');apply.type='button';mark(apply,'source');apply.disabled=true;
-      select.onchange=()=>{apply.disabled=!enabled||pending||select.value===initial||!view.sources.includes(select.value);};
-      apply.onclick=()=>{if(select.value!==initial&&view.sources.includes(select.value))void send(view,{kind:'source',source:select.value});};
+      select.value=sourceDraft?.choice??initial;mark(select,'source-select');
+      const apply=make('button','Quelle übernehmen');apply.type='button';mark(apply,'source');
+      const selectable=()=>enabled&&!pending&&select.value!==initial&&view.sources.includes(select.value);
+      apply.disabled=!selectable();
+      select.onchange=()=>{
+        // Recreate only a local choice, never a command or a past authorization.
+        // Unrelated playback readbacks may refresh the same card before Apply.
+        if(view!==snapshot||pending)return;
+        sourceDraft=selectable()?{choice:select.value,base:view.currentSource}:null;
+        apply.disabled=!selectable();
+      };
+      apply.onclick=()=>{
+        if(view!==snapshot||!selectable())return;
+        const source=select.value;sourceDraft=null;
+        void send(view,{kind:'source',source});
+      };
       group.append(label,apply);
     }
     if(group.childNodes.length)root.append(group);
@@ -144,6 +166,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           typeof remote.entity==='string'&&(REMOTE.test(remote.entity)||remote.entity===entity)&&
           Array.isArray(remote.keys)?[...new Set(remote.keys.filter(key=>typeof key==='string'&&owns(KEY_LABELS,key)))]:[];
         const playing=available&&['playing','paused','buffering'].includes(state.state);
+        const singleton=capabilities?.sonos_group_singleton!==true||
+          Array.isArray(attrs?.group_members)&&attrs.group_members.length===1&&attrs.group_members[0]===entity;
         snapshot={name:safeText(payload.name),available,
           revision:safeText(payload.revision,160)===payload.revision?payload.revision:'',
           status:available?STATUS[state.state]:'',playback:state?.state,
@@ -151,13 +175,15 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           source:available&&state.state!=='off'?safeText(attrs.source):'',
           cover:playing?mediaArtwork(entity,attrs.entity_picture):null,
           volume:available&&safeVolume(attrs.volume_level)?attrs.volume_level:null,
-          volumeSet:capabilities?.volume===true,play:capabilities?.play===true,
-          pause:capabilities?.pause===true,powerOn:capabilities?.turn_on===true,powerOff:capabilities?.turn_off===true,
-          sources:available&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys};
+          volumeSet:capabilities?.volume===true,play:singleton&&capabilities?.play===true,
+          pause:singleton&&capabilities?.pause===true,powerOn:singleton&&capabilities?.turn_on===true,powerOff:singleton&&capabilities?.turn_off===true,
+          sources:available&&singleton&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys};
       }
+      if(sourceDraft&&(!snapshot?.available||!snapshot.revision||snapshot.currentSource!==sourceDraft.base||
+        !snapshot.sources.includes(sourceDraft.choice)))sourceDraft=null;
       if(!snapshot?.available){scopeVersion++;notice.textContent='';}
       render();
     },
-    destroy(){closed=true;snapshot=null;root.remove();notice.remove();}
+    destroy(){closed=true;snapshot=null;sourceDraft=null;clearArtwork();root.remove();notice.remove();}
   };
 }

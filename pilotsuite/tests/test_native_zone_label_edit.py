@@ -58,6 +58,32 @@ class NativeZoneLabelEditTests(unittest.IsolatedAsyncioTestCase):
         inspected=(await self.request("inspect"))[2]
         return (await self.request("preview",revision=inspected["revision"],present=desired))[2]
 
+    def test_shared_service_is_exact_id_in_each_readable_zone_only(self):
+        other="binary_sensor.other"
+        self.add(other,["habitus_zone","other"],"other")
+        shared="media_player.shared"; vacuum="vacuum.shared"; twin="media_player.twin"; hidden="media_player.hidden"
+        self.add(shared,["work","other"],"work")
+        self.add(vacuum,["work","other"],"work")
+        self.add(twin,["other"],"other")
+        self.add(hidden,["work","other"],"work")
+        self.entries[hidden].hidden_by="user"
+        self.readable.update((other,shared,vacuum,twin,hidden))
+        owners={"work":{A},"other":{other}}
+        def projected(anchor,anchors={A,other}):
+            return project(self.entries.values(),anchor=anchor,tag_owners=owners,
+                readable_anchors=anchors,can_read=lambda entity:entity in self.readable)
+        for anchor,tag in ((A,"work"),(other,"other")):
+            rows=projected(anchor)["items"]
+            self.assertEqual({row["entity"] for row in rows if row["relation"]=="shared_service"},{shared,vacuum})
+            self.assertTrue(all(row["label_ids"]==[tag] for row in rows if row["relation"]=="shared_service"))
+            self.assertNotIn(hidden,{row["entity"] for row in rows})
+        self.readable.remove(shared)
+        self.assertNotIn(shared,{row["entity"] for row in projected(A)["items"]})
+        self.assertFalse(any(row["relation"]=="shared_service" for row in projected(A,{A})["items"]))
+        self.assertEqual(projected(other,{A})["items"],[])
+        self.assertEqual(self.entries[vacuum].area_id,"work")
+        self.assertEqual(self.writes,[])
+
     async def test_native_add_remove_preserves_other_and_multi_zone_labels(self):
         preview=await self.preview()
         args=dict(revision=preview["revision"],present=True,preview=preview["preview"])

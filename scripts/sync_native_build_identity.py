@@ -1,0 +1,103 @@
+"""Deterministic source stamps, not a runtime measurement or release attestation.
+
+The backend stamp covers reviewed Python and manifest/service metadata.
+The frontend stamp covers every approved other native ZIP member. Its entry
+reports a package identity, not proof of bytes loaded from browser caches.
+The App copies the expectation, and contributes no digest inputs. Runtime
+never rereads the package, invokes Git or contacts an external service.
+"""
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import runpy
+
+ROOT=Path(__file__).resolve().parents[1]
+MEMBERS=runpy.run_path(str(Path(__file__).with_name('native_package_members.py')))
+DOMAIN=Path(MEMBERS['PREFIX'])
+APP_MODEL=Path('pilotsuite/pilotsuite/web/workspace-model.js')
+APP_ZONE=Path('pilotsuite/pilotsuite/web/app-panel/zone-v27.js')
+ZERO='0'*64
+BACKEND=re.compile(rb'^NATIVE_BACKEND_BUILD = "[a-f0-9]{64}"$',re.M)
+TUPLE=re.compile(rb'const PS_NATIVE_BUILD=Object\.freeze\(\{"version":"[0-9.]+","protocol":[0-9]+,"backend":"[a-f0-9]{64}","frontend":"[a-f0-9]{64}"\}\);')
+SOURCE_TUPLE=re.compile(rb'^'+TUPLE.pattern+rb'$',re.M)
+
+
+def replace_once(content,pattern,replacement):
+    if len(pattern.findall(content))!=1:raise ValueError('missing/ambiguous generated build marker')
+    return pattern.sub(lambda _:replacement,content,count=1)
+
+
+def backend_identity(records):
+    digest=sha256(b'PilotSuite native backend source v1\0')
+    for name,content in sorted(records.items()):
+        if name=='native.py':content=replace_once(content,BACKEND,b'NATIVE_BACKEND_BUILD = "'+ZERO.encode()+b'"')
+        digest.update(name.encode('utf-8')+b'\0'+str(len(content)).encode()+b'\0'+content)
+    return digest.hexdigest()
+
+
+def marker(version,protocol,backend,frontend):
+    return ('const PS_NATIVE_BUILD=Object.freeze('+json.dumps(dict(version=version,protocol=protocol,backend=backend,frontend=frontend),separators=(',',':'))+');').encode()
+
+
+# Track only one historical, byte-identical candidate. Older installed hosts
+# continue to run without this tool; arbitrary v1/unstamped packaging is refused.
+V1_REPRODUCIBLE={'af1d0e2ec67f8cabd668e11175ad3e2a0d51ed65': '0.1.10'}
+
+
+def frontend_identity(records):
+    digest=sha256(b'PilotSuite native frontend ZIP source v2\0')
+    for name,content in sorted(records.items()):
+        if MEMBERS['classify'](name)!='frontend':
+            continue
+        if name=='zone.js':
+            # Normalize only the producer's self-hash field, leaving the
+            # version/protocol/backend fields and every other byte intact.
+            found=SOURCE_TUPLE.findall(content)
+            if len(found)!=1:raise ValueError('missing/ambiguous generated build marker')
+            producer=found[0]
+            empty=re.sub(rb'("frontend":")[a-f0-9]{64}(")',lambda m:m[1]+ZERO.encode()+m[2],producer,count=1)
+            content=replace_once(content,SOURCE_TUPLE,empty)
+        digest.update(name.encode('utf-8')+b'\0'+str(len(content)).encode()+b'\0'+content)
+    return digest.hexdigest()
+
+
+def source_stamps(records, *, historical_commit=None):
+    MEMBERS['validate_records'](records,historical_commit=historical_commit)
+    native=records['native.py'];version=json.loads(records['manifest.json'])['version']
+    protocol=int(re.search(rb'^NATIVE_CONTROL_PROTOCOL = ([0-9]+)$',native,re.M).group(1))
+    if not re.fullmatch(r'\d+\.\d+\.\d+',version) or not 1<=protocol<=999:raise ValueError('invalid native version/protocol')
+    backend=backend_identity({name:value for name,value in records.items() if MEMBERS['classify'](name)=='backend'})
+    entry=replace_once(records['zone.js'],SOURCE_TUPLE,marker(version,protocol,backend,ZERO))
+    if historical_commit is None:
+        frontend=frontend_identity({**records,'zone.js':entry})
+    else:
+        if V1_REPRODUCIBLE.get(historical_commit)!=version:
+            raise ValueError('unsupported historical native package')
+        frontend=sha256(b'PilotSuite native zone entry source v1\0'+entry).hexdigest()
+    return replace_once(native,BACKEND,b'NATIVE_BACKEND_BUILD = "'+backend.encode()+b'"'),marker(version,protocol,backend,frontend)
+
+
+def expected(root=ROOT):
+    records=MEMBERS['collect_worktree'](root)
+    native,stamp=source_stamps(records)
+    zone=replace_once(records['zone.js'],SOURCE_TUPLE,stamp)
+    return {DOMAIN/'native.py':native,
+        DOMAIN/'zone.js':zone,APP_MODEL:replace_once((root/APP_MODEL).read_bytes(),TUPLE,stamp),
+        APP_ZONE:zone.replace(b"import('/pilotsuite-single-action/",b"import('./")}
+
+
+def sync(check,root=ROOT):
+    for name,content in expected(root).items():
+        path=root/name
+        if path.read_bytes()==content:continue
+        if check:raise SystemExit(f'Stale generated native build identity: {name}')
+        path.write_bytes(content)
+    print('Verified deterministic native backend and frontend ZIP source identities.')
+
+
+if __name__=='__main__':
+    parser=ArgumentParser(description=__doc__);mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check',action='store_true');mode.add_argument('--write',action='store_true')
+    sync(parser.parse_args().check)

@@ -1,6 +1,7 @@
 from pathlib import Path
 from runpy import run_path
 import unittest
+from datetime import datetime, timezone
 
 topology=run_path(str(Path(__file__).resolve().parents[2] /
                       'custom_components/pilotsuite_single_action/brain_topology.py'))
@@ -89,3 +90,29 @@ class NativeTopology(unittest.TestCase):
         self.assertIsNone(resolve({'bath'},{'bath'},known,owners))
         self.assertIsNone(resolve({'hall'},{'hall'},known,dict(owners,hall=['binary_sensor.hall',None])))
         self.assertIsNone(resolve({'hall'},{'unmapped'},known,owners))
+
+
+class FixedDaily(unittest.TestCase):
+    def projected(self,at,now,zone='Europe/Berlin',**row):
+        return topology['project_fixed_daily']({'triggers':[{'trigger':'time','at':at,**row}]},
+                                              datetime.fromisoformat(now),zone)
+    def test_strict_next_and_midnight(self):
+        for now, expected in [('2026-12-24T05:00:00+00:00','2026-12-24T07:30:00+00:00'),
+                             ('2026-12-24T07:30:00+00:00','2026-12-25T07:30:00+00:00'),
+                             ('2026-12-24T23:59:00+00:00','2026-12-25T07:30:00+00:00')]:
+            self.assertEqual(self.projected('08:30',now)['at'],expected)
+        self.assertEqual(self.projected('00:00:01','2026-12-24T23:00:00+00:00')['at'],'2026-12-24T23:00:01+00:00')
+    def test_dst_unknown(self):
+        self.assertIsNone(self.projected('02:30','2026-03-29T00:00:00+00:00'))
+        self.assertIsNone(self.projected('02:30','2026-10-25T00:00:00+00:00'))
+        self.assertIsNone(self.projected('02:30','2026-10-25T00:40:00+00:00'))
+        self.assertEqual(self.projected('02:30','2026-10-25T01:40:00+00:00')['at'],'2026-10-26T01:30:00+00:00')
+    def test_unknown_literal_forms(self):
+        for at in ('2:30','24:00','sensor.time',['02:30'],'{{ helper }}',None):
+            self.assertIsNone(self.projected(at,'2026-12-24T00:00:00+00:00'))
+        for row in ({'enabled':False},{'weekday':['mon']},{'platform':'time'},{'alias':'{{ hidden }}'}):
+            self.assertIsNone(self.projected('02:30','2026-12-24T00:00:00+00:00',**row))
+        self.assertIsNone(self.projected('02:30','2026-12-24T00:00:00+00:00','bad'))
+        p=topology['project_fixed_daily']; now=datetime(2026,12,24,tzinfo=timezone.utc)
+        self.assertIsNone(p({'trigger':[{'platform':'time','at':'06:00'}]*2},now,'UTC'))
+        self.assertEqual(p({'trigger':[{'platform':'time','at':'06:00','id':'clock'}]},now,'UTC')['at'],'2026-12-24T06:00:00+00:00')

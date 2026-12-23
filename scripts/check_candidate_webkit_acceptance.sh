@@ -3,6 +3,69 @@
 # Neither an integrated test nor a CI success attests the live household.
 set -euo pipefail
 export PILOTSUITE_BROWSER_ENGINE=webkit
+usage() {
+  printf 'Usage: %s [--list [--shard INDEX COUNT] | --shard INDEX COUNT | --parallel COUNT]\n' "$0" >&2
+  printf 'Parallel COUNT is 2 or 3; INDEX is one-based. Without options run every case sequentially.\n' >&2
+  exit 2
+}
+parallel() {
+  local count=$1 dir index status=0 child_status=0 started=$SECONDS
+  local -a pids=()
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/pilotsuite-webkit-shards.XXXXXXXX")
+  cancel() {
+    if (( ${#pids[@]} )); then kill "${pids[@]}" 2>/dev/null || true; fi
+    wait || true
+    exit 130
+  }
+  trap "rm -rf -- ${dir@Q}" EXIT
+  trap cancel INT TERM
+  bash "$0" --list >"$dir/expected"
+  LC_ALL=C sort "$dir/expected" >"$dir/expected.sorted"
+  if [[ ! -s "$dir/expected.sorted" ]] || [[ $(LC_ALL=C uniq -d "$dir/expected.sorted") ]]; then
+    printf '[acceptance-shards] invalid/duplicated case inventory\n' >&2
+    exit 1
+  fi
+  for ((index=1;index<=count;index++)); do
+    mkdir "$dir/fixture-$index"
+    TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
+      bash "$0" --shard "$index" "$count" >"$dir/shard-$index.log" 2>&1 &
+    pids+=("$!")
+  done
+  for ((index=1;index<=count;index++)); do
+    if wait "${pids[index-1]}"; then child_status=0; else child_status=$?; status=1; fi
+    printf '\n[acceptance-shard] %d/%d exit=%d\n' "$index" "$count" "$child_status"
+    cat "$dir/shard-$index.log"
+  done
+  : >"$dir/observed"
+  for ((index=1;index<=count;index++)); do
+    if [[ -s "$dir/cases-$index" ]]; then cat "$dir/cases-$index" >>"$dir/observed"; else status=1; fi
+  done
+  cut -f1 "$dir/observed" | LC_ALL=C sort >"$dir/observed.sorted"
+  if ! diff -u "$dir/expected.sorted" "$dir/observed.sorted"; then status=1; fi
+  if ! awk -F '\t' 'NF!=2 || $2!="0" {failed=1} END{exit failed}' "$dir/observed"; then status=1; fi
+  printf '[acceptance-shards] processes=%d completed=%d expected=%d elapsed_seconds=%d exit=%d\n' \
+    "$count" "$(wc -l <"$dir/observed")" "$(wc -l <"$dir/expected")" "$((SECONDS-started))" "$status"
+  return "$status"
+}
+list=false
+shard_index=1
+shard_count=1
+if [[ ${1:-} == --parallel ]]; then
+  [[ $# == 2 && $2 =~ ^[23]$ ]] || usage
+  parallel "$2"
+  exit $?
+fi
+if [[ ${1:-} == --list ]]; then list=true; shift; fi
+if [[ ${1:-} == --shard ]]; then
+  [[ $# == 3 && $2 =~ ^[123]$ && $3 =~ ^[23]$ && $2 -le $3 ]] || usage
+  shard_index=$2 shard_count=$3
+  shift 3
+fi
+[[ $# == 0 ]] || usage
+case_index=0
+receipt=${PILOTSUITE_WEBKIT_SHARD_RECEIPT:-}
+if [[ -n $receipt ]] && ! $list; then : >"$receipt"; fi
+
 # Record only public case labels/timing/status. Never print environment values,
 # fixture payloads, or command arguments as part of this summary.
 suite_started=$SECONDS
@@ -13,17 +76,35 @@ summary() {
   printf '\n[acceptance-summary] completed=%d failed=%d elapsed_seconds=%d exit=%d\n'     "$completed" "$failed" "$((SECONDS-suite_started))" "$status"
   return "$status"
 }
-trap summary EXIT
+if ! $list; then trap summary EXIT; fi
+active_case_pid=''
+cancel_case() {
+  if [[ -n $active_case_pid ]]; then
+    kill "$active_case_pid" 2>/dev/null || true
+    wait "$active_case_pid" 2>/dev/null || true
+  fi
+  exit 130
+}
+if (( shard_count>1 )) && ! $list; then trap cancel_case INT TERM; fi
 run() {
   local label=$1 started=$SECONDS status=0
+  ((++case_index))
+  if (( (case_index-1)%shard_count+1 != shard_index )); then return 0; fi
+  if $list; then printf '%s\n' "$label"; return 0; fi
   printf '\n[acceptance] %s\n' "$label"
   shift
-  if timeout --signal=TERM --kill-after=5s 90s "$@"; then
+  if (( shard_count>1 )); then
+    timeout --signal=TERM --kill-after=5s 90s "$@" &
+    active_case_pid=$!
+    wait "$active_case_pid" || status=$?
+    active_case_pid=''
+  elif timeout --signal=TERM --kill-after=5s 90s "$@"; then
     status=0
   else
     status=$?
   fi
   ((++completed))
+  if [[ -n $receipt ]]; then printf '%s\t%d\n' "$label" "$status" >>"$receipt"; fi
   printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n'     "$label" "$((SECONDS-started))" "$status"
   if (( status != 0 )); then ((++failed)); fi
   return 0
@@ -34,18 +115,38 @@ run scene-search node scripts/test_brain_scene_search_browser.cjs
 run helper-search node scripts/test_brain_helper_search_browser.cjs
 run contextual-device-glyphs node scripts/test_context_entity_glyphs_browser.cjs
 run native-pinned-history node scripts/test_native_brain_history_expand_browser.cjs
+run native-history-close-listener node scripts/test_native_brain_history_expand_browser.cjs --close-listener-profile
+run app-history-close-listener env PILOTSUITE_TEST_PACKAGED_HISTORY=1 node scripts/test_native_brain_history_expand_browser.cjs --close-listener-profile
 run native-semantic-history env PILOTSUITE_TEST_SEMANTIC_HISTORY=1 node scripts/test_native_brain_history_expand_browser.cjs
 run native-semantic-camera node scripts/test_semantic_camera_zoom_browser.cjs
 run native-zone-camera-still node scripts/test_zone_camera_still_browser.cjs
+run shared-camera-registry-watch node scripts/test_camera_watch_shared_browser.cjs
 run native-binary-timeline node scripts/test_binary_sensor_timeline_browser.cjs
 run native-generic-history node scripts/test_native_generic_history_browser.cjs
+run shared-summary-timecursor node scripts/test_native_summary_time_cursor_browser.cjs
+run native-rule-stop-review node scripts/test_native_rule_stop_review_browser.cjs
+run zone-presence-attribute-refresh node scripts/test_house_presence_summary_browser.cjs --presence-attr-profile
+run house-weather-settings node scripts/test_house_weather_settings_browser.cjs
+run house-weather-reference-edit node scripts/test_house_weather_reference_edit_browser.cjs
+run brain-outgoing-target-groups node scripts/test_brain_outgoing_groups_browser.cjs
+run native-scene-overlap node scripts/test_native_scene_overlap_browser.cjs
+run compact-sensor-endpoint node scripts/test_compact_sensor_endpoint_browser.cjs
+run unknown-numeric-inline-history node scripts/test_unknown_numeric_inline_history_browser.cjs
+run label-invalidation-scroll node scripts/test_unknown_numeric_inline_history_browser.cjs --label-scroll
+run shared-history-lease node scripts/test_shared_history_lease_browser.cjs
 run native-subroom-history env PILOTSUITE_TEST_SUBROOM_HISTORY=1 node scripts/test_native_generic_history_browser.cjs
 run native-subroom-binary env PILOTSUITE_TEST_SUBROOM_HISTORY=1 node scripts/test_binary_sensor_timeline_browser.cjs
 run auto-mini-runs node scripts/test_zone_auto_mini_runs_browser.cjs
+run brain-proof-index node scripts/test_brain_proof_index_browser.cjs
+run selected-run-evidence node scripts/test_selected_run_evidence_browser.cjs
+run selected-run-evidence-parent-close node scripts/test_selected_run_evidence_browser.cjs --parent-close
+run native-historical-selection-authority node scripts/test_native_historical_selection_authority_browser.cjs
+run rule-zone-run-overview node scripts/test_rule_run_overview_browser.cjs
 run full-startup-path-authority node scripts/test_full_startup_path_authority_browser.cjs
 run overview-current-path-authority node scripts/test_brain_overview_current_paths_browser.cjs
 run mini-lifecycle node scripts/test_native_mini_brain_lifecycle_browser.cjs
 run mini-native-controls node scripts/test_native_mini_device_controls_browser.cjs
+run native-shared-service node scripts/test_native_shared_service_browser.cjs
 run native-fan-card node scripts/test_native_fan_card_browser.cjs
 run observed-only-cover node scripts/test_read_only_cover_browser.cjs
 run premium-theme node scripts/test_premium_theme_browser.cjs
@@ -53,31 +154,42 @@ run standalone-theme node scripts/test_standalone_theme_browser.cjs
 run standalone-utility-navigation node scripts/test_standalone_utility_navigation_browser.cjs
 run native-ai-catalogue node scripts/test_native_ai_task_catalog_browser.cjs
 run edited-scene-staged node scripts/test_edited_scene_save_browser.cjs
+run scene-recovery-status node scripts/test_scene_recovery_status_browser.cjs
 run dry-scene-draft node scripts/test_native_scene_draft_browser.cjs
+run mixed-dry-scene node scripts/test_mixed_scene_dry_browser.cjs
 run scene-live-staged node scripts/test_scene_live_test_browser.cjs
 run witnessed-zone-undo node scripts/test_witnessed_undo_timeline_browser.cjs
+run direct-witnessed-zone-undo node scripts/test_witnessed_undo_timeline_browser.cjs --direct-only
 run full-brain-rule-comparison node scripts/test_native_brain_inline_rule_comparison_browser.cjs
 run exact-lux-condition-link node scripts/test_native_brain_lux_condition_browser.cjs
+run exact-helper-selector-refresh node scripts/test_native_brain_lux_condition_browser.cjs --scan-profile
 run exact-percent-trigger-link node scripts/test_native_brain_percent_source_browser.cjs
 run exact-manual-helper node scripts/test_manual_helper_direct_browser.cjs
 run native-afterrun-editor-return node scripts/test_native_afterrun_junction_browser.cjs
 run native-legacy-rule-wayfinding node scripts/test_native_afterrun_junction_browser.cjs --legacy-rule-wayfinding
 run brain-shared-anatomy node scripts/test_shared_anatomy_browser.cjs
 run brain-anatomy-binding node scripts/test_native_brain_anatomical_binding_browser.cjs
+run brain-dense-zone-index node scripts/test_brain_dense_design_browser.cjs
 run brain-anatomy-default node scripts/test_brain_anatomical_default_browser.cjs
 run habitus-recorder-status node scripts/test_native_habitus_settings_recorder_browser.cjs
 run native-existing-observation-status node scripts/test_zone_existing_observation_status_browser.cjs
 run deep-media-parity node scripts/test_deep_media_parity_browser.cjs
 run media-capability-cards node scripts/test_native_zone_media_cards_browser.cjs
+run media-artwork-lifecycle node scripts/test_media_artwork_lifecycle_browser.cjs
+run native-sonos-group-scope node scripts/test_native_sonos_media_group_browser.cjs
 run stock-zone-names node scripts/test_stock_zone_display_names_browser.cjs
 run local-styx-brain node scripts/test_brain_styx_assistant_browser.cjs
 run local-styx-measurements node scripts/test_styx_local_measurements_browser.cjs
 run motion-route-history node scripts/test_brain_motion_routes_browser.cjs
+run selected-brain-motion-context node scripts/test_native_habitus_draft_junction_browser.cjs --contextual-only
 run finite-motion-learning node scripts/test_finite_motion_learning_browser.cjs
 run brain-derived-render-gate node scripts/test_brain_semantic_render_gate_browser.cjs
 run hermes-preset-gated node scripts/test_hermes_preset_browser.cjs
 run native-styx-text-gated node scripts/test_native_styx_text_panel_browser.cjs
 run native-wiki-changelog node scripts/test_native_wiki_changelog_browser.cjs
+run app-wiki-changelog env PILOTSUITE_BROWSER_ENGINE=webkit node scripts/test_project_wiki_browser.cjs
+run stable-zone-presentation-layout node scripts/test_stable_presentation_layout_browser.cjs
+run sparse-summary-chart-app-1920 env PILOTSUITE_TEST_INLINE_ZONE_HISTORY=sparse PILOTSUITE_LEGACY_HABITUS_VIEWPORT=1920 node scripts/test_legacy_habitus_app_ingress.cjs
 run native-original-store-update-card node scripts/test_native_store_original_card_browser.cjs
 run global-zone-status-enrollment node scripts/test_global_zone_status_enrollment_browser.cjs
 # Exercise the actual App shell, not just its packaged modules. The flags
@@ -127,4 +239,4 @@ for width in 320 1280; do
 done
 
 # All independent fixtures have now run. A single failure still fails CI.
-(( completed > 0 && failed == 0 ))
+$list || (( completed > 0 && failed == 0 ))

@@ -37,6 +37,7 @@ class SceneIntent:
     zone: str
     bindings: tuple[Binding,...]
     targets: dict
+    revision: int = 1
 
 
 def _error():
@@ -121,4 +122,4 @@ class CompanionManagedScene(Scene):
         # permissions immediately before acting with this exact Context. There
         # is deliberately no built-in service-call fallback or automatic retry.
         await self._dispatch_verified(context,SceneIntent(
-            record.uid,record.zone,tuple(exact.values()),deepcopy(capture.entities)))
+            record.uid,record.zone,tuple(exact.values()),deepcopy(capture.entities),record.revision))

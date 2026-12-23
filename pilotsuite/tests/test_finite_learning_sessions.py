@@ -20,8 +20,8 @@ SCOPE=arrival.Scope("actor","session",REV,ANCHOR,(LIGHT,))
 
 
 class Store:
-    def __init__(self):self.data=None;self.saves=0
-    async def async_load(self):return copy.deepcopy(self.data)
+    def __init__(self):self.data=None;self.saves=0;self.loads=0
+    async def async_load(self):self.loads+=1;return copy.deepcopy(self.data)
     async def async_save(self,value):self.saves+=1;self.data=copy.deepcopy(value)
 
 
@@ -69,6 +69,39 @@ class EnrollmentTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("revoke",True))["status"],"available")
         self.assertIsNone(await self.call("start"))
         self.assertEqual((await self.call("status"))["summary"]["episodes"],2)
+
+    async def test_accounting_only_on_authorized_status_uses_same_profile(self):
+        self.begin()
+        empty=await self.call("status")
+        self.assertNotIn("summary",empty)
+        enrolled=await self.call("enroll",True)
+        self.assertNotIn("observation_accounting",enrolled["summary"])
+        reads,self_saves=self.store.loads,self.store.saves
+        summary=(await self.call("status"))["summary"]
+        accounting=summary["observation_accounting"]
+        self.assertEqual(accounting["enrolled_lights"],1)
+        self.assertIsNone(accounting["review_eligible_lights"])
+        self.assertEqual(accounting["accepted_arrival_episodes"],0)
+        self.assertEqual((self.store.loads,self.store.saves),(reads,self_saves))
+        self.assertEqual(self.starts,0)
+        started=await self.call("start")
+        self.assertNotIn("observation_accounting",started["summary"])
+        during=(await self.call("status"))["summary"]["observation_accounting"]
+        self.assertEqual(during["completed_windows"],0)
+        self.now+=timedelta(seconds=31);await self.fire()
+        reads,self_saves=self.store.loads,self.store.saves
+        complete=(await self.call("status"))["summary"]["observation_accounting"]
+        self.assertEqual((complete["completed_windows"],complete["accepted_arrival_episodes"]), (1,2))
+        self.assertEqual(complete["continuous_coverage"],"unavailable")
+        self.assertEqual(complete["performance_quality"],"unavailable")
+        self.assertEqual((self.store.loads,self.store.saves),(reads,self_saves))
+        self.assertEqual(self.starts,1)
+        self.scope=arrival.Scope("another","session",REV,ANCHOR,(LIGHT,))
+        self.assertNotIn("summary",await self.call("status"))
+        self.scope=SCOPE;self.allowed=False
+        self.assertIsNone(await self.call("status"))
+        self.allowed=True;await self.call("revoke",True)
+        self.assertNotIn("observation_accounting",(await self.call("status"))["summary"])
 
     async def test_stop_disconnect_revocation_and_incomplete_never_save(self):
         for fault in ("stop","disconnect","scope","none"):

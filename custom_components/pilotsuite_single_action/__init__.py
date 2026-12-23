@@ -93,6 +93,7 @@ class Decisions:
         self.workspace_entry_id = None
         self.workspace_revoked = False
         self.native_workspace_active = False
+        self.finite_learning_cancel = None
         self.peer: BindingPeer | None = None
 
     @classmethod
@@ -113,6 +114,7 @@ class Decisions:
         async with self._guard:
             clean = self._ready and self._hass.data.get(DOMAIN) is self
             self._ready = self._reset_allowed = False
+            if self.finite_learning_cancel is not None:self.finite_learning_cancel()
             if clean:
                 try:
                     await self._hass.async_add_executor_job(self._ledger.finish_session)
@@ -344,14 +346,15 @@ async def async_setup(hass, config):
     ws.async_register_command(hass, _ws_reset)
     host = (config.get(DOMAIN) or {}).get('binding_peer_host')
     if native:
-        from .native import register as register_native
+        from .native import register as register_native, CORE_VERSION
         cap_source = None
         if cap_preview:
             from .native_afterrun_cap_reviews import load_cap_preview_source
             cap_source = await load_cap_preview_source(hass)
         await register_native(hass, source, sidebar=sidebar, http_origin=http_origin,
                               manual_light_evidence=manual_light_evidence,undo_range_preview=undo_range_preview,
-                              undo_range_execute=undo_range_execute,afterrun_cap_source=cap_source)
+                              undo_range_execute=undo_range_execute,afterrun_cap_source=cap_source,
+                              timeline_run_preview=CORE_VERSION in ('2026.12.2','2026.12.3'))
         source.native_workspace_active = True
     if host is not None:
         try:
@@ -371,6 +374,10 @@ async def async_setup(hass, config):
 
 async def async_setup_entry(hass, entry):
     from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
+    from . import stable_presentation_binding as presentation
+    if entry.unique_id == presentation.UNIQUE_ID:
+        # An enrolled staged machine binding creates no second UI/route.
+        return presentation.DISCOVERY_READY is True and presentation.entry_binding(entry) is not None
     if entry.unique_id == ai_entry.UNIQUE_ID:
         return await ai_entry.setup_entry(hass,entry)
     if entry.unique_id == decision_entry.UNIQUE_ID:
@@ -399,6 +406,9 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
+    from . import stable_presentation_binding as presentation
+    if entry.unique_id == presentation.UNIQUE_ID:
+        return True  # Current-entry checks revoke access immediately.
     if entry.unique_id == ai_entry.UNIQUE_ID:
         return await ai_entry.unload_entry(hass,entry)
     if entry.unique_id == decision_entry.UNIQUE_ID:
@@ -411,6 +421,7 @@ async def async_unload_entry(hass, entry):
             ir.async_delete_issue(hass, DOMAIN, workspace_entry.RESTART_ISSUE)
             return True
         source.workspace_revoked = True
+        if source.finite_learning_cancel is not None:source.finite_learning_cancel()
         from homeassistant.components import frontend
 
         for panel in ("pilotsuite-zone", "pilotsuite-dokumentation", "pilotsuite-swagger"):

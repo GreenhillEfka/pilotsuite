@@ -10,6 +10,11 @@
           "ai_decision_inference": "PilotSuite · Local AI decision tasks"
         }
       },
+      "hassio_confirm": {
+        "title": "PilotSuite: local presentation binding",
+        "description": "Only confirmed, non-executable presentation data from the local App host {host}. Compare fingerprint {fingerprint} with the trusted App administration. No second login, device action or general App API.",
+        "data": {"confirm": "Explicitly allow the local presentation binding", "fingerprint": "Verified public CA fingerprint (SHA-256)"}
+      },
       "native_workspace": {
         "title": "PilotSuite sidebar",
         "description": "Set up one PilotSuite entry using your existing Home Assistant login. This does not switch devices, add scenes, or change YAML.",
@@ -26,7 +31,7 @@
       },
       "ai_data_inference": {
         "title": "Global local AI data generation",
-        "description": "This optional AI Task entity is available to authorized Home Assistant users and system automations. Not a private Styx provider. Dedicated local Ollama inference only, without tools, cloud, HA credentials or fallback. Explicit task text is sent unencrypted to the configured local IPv4 address (port 11434). Independently verify the local server and preinstalled model. No preferred model is changed.",
+        "description": "This optional AI Task entity is intended only for authorized active human Home Assistant users; system automation and preferred-model use are blocked. Not a private Styx provider. Dedicated local Ollama inference only, without tools, cloud, HA credentials or fallback. Explicit task text is sent unencrypted to the configured local IPv4 address (port 11434). Independently verify the local server and preinstalled model. No preferred model is changed.",
         "data": {
           "host": "Local IPv4 address (no port or URL)",
           "model": "Installed model with explicit tag",
@@ -47,11 +52,14 @@
       }
     },
     "error": {
+      "presentation_confirmation_required": "Enter the independently verified CA fingerprint and explicit confirmation.",
       "confirmation_required": "Explicit confirmation is required.",
       "ai_data_inference_invalid": "Check the address, model tag and both explicit confirmations.",
       "ai_decision_inference_invalid": "Check the address, model tag and all three explicit confirmations."
     },
     "abort": {
+      "presentation_unavailable": "The local presentation binding is not available yet.",
+      "presentation_changed": "App identity, version or connection was not confirmed. No binding was made.",
       "managed_scenes_unavailable": "Managed scenes are not available in this PilotSuite version. Existing settings are unchanged.",
       "already_configured": "This PilotSuite feature is already configured.",
       "workspace_owned_by_yaml": "PilotSuite is already configured in YAML. Existing settings have not been changed.",

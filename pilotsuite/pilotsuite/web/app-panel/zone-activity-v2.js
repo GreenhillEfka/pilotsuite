@@ -124,7 +124,7 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         if(!valid())return;
         if(!validResult(result,'observed'))throw Error('scope');
         const rows=result.actions;
-        if(!rows.length){content.replaceChildren(el('p','Keine aktuell nachgewiesene rückgängig machbare Aktion.'));return;}
+        if(!rows.length){content.replaceChildren(el('p','Keine aktuell nachgewiesene rückgängig machbare Aktion.'),...(result.partial===true?[el('p','Weitere ältere Nachweise wurden im begrenzten Abruf nicht geprüft.')]:[]));return;}
         const list=el('ol'),preview=el('div'),selected=new Set();
         let generation=0;
         const check=makeButton('Auswahl als Vorschau prüfen',async()=>{
@@ -158,7 +158,7 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
           input.onchange=()=>{generation++;preview.replaceChildren();if(input.checked)selected.add(row.id);else selected.delete(row.id);check.disabled=!selected.size;};
           label.append(input,' ',stamp(row.at),' · ',row.entity,' · Ein → Aus');li.append(label);list.append(li);
         }
-        content.replaceChildren(list,check,preview);
+        content.replaceChildren(list,check,preview,...(result.partial===true?[el('p','Weitere ältere Nachweise wurden im begrenzten Abruf nicht geprüft.')]:[]));
       }catch{if(valid())content.replaceChildren(el('p','Rückgängig-Verfügbarkeit nicht bestätigt.'));}
       finally{if(valid())load.disabled=false;}
     });

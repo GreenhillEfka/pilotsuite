@@ -364,3 +364,109 @@ def bind_native_scope(user, anchor, rule, native_rule_id, sensors, permitted_rul
                        and re.fullmatch(r'(?:binary_sensor|sensor)\.[a-z0-9_]{1,160}', sensor)
                        and user.permissions.check_entity(sensor, read_policy))
     return BrainBinding(anchor, rule, native_rule_id, inputs)
+
+
+def literal_global_condition_parts(current_config):
+    if (not isinstance(current_config,Mapping) or current_config.get('variables')
+            or current_config.get('trigger_variables') or 'use_blueprint' in current_config):return None
+    triggers=current_config.get('triggers',current_config.get('trigger'))
+    conditions=current_config.get('conditions',current_config.get('condition'))
+    # Deliberately only one direct top-level condition, one literal state trigger.
+    # Unknown, multi-entity, template, nested and duration semantics are excluded.
+    if not isinstance(triggers,list) or len(triggers)!=1 or not isinstance(conditions,list) or len(conditions)!=1:return None
+    trigger,condition=triggers[0],conditions[0]
+    if (not isinstance(trigger,Mapping) or not isinstance(condition,Mapping)
+            or set(trigger)-{'trigger','platform','entity_id','from','to','id','alias'}
+            or trigger.get('trigger',trigger.get('platform'))!='state'
+            or ('trigger' in trigger and 'platform' in trigger)
+            or set(condition)-{'condition','entity_id','state','alias'} or condition.get('condition')!='state'):
+        return None
+    source,guard=trigger.get('entity_id'),condition.get('entity_id')
+    want=condition.get('state');to=trigger.get('to');before=trigger.get('from')
+    if (not all(isinstance(v,str) and v for v in (source,guard,want,to))
+            or want in ('unknown','unavailable') or to in ('unknown','unavailable')
+            or any('{{' in v or '{%' in v for v in (want,to))
+            or ('from' in trigger and (not isinstance(before,str) or before in ('unknown','unavailable') or '{{' in before or '{%' in before))):
+        return None
+    return trigger,condition
+
+
+def project_literal_global_condition(raw, binding, run_id, current_config, can_read):
+    """One retained literal-state condition outcome; never a run or effect count.
+
+    Staged projection only. The caller must bind the live loaded rule revision,
+    actual trusted trace source, and current scope before and after the read.
+    """
+    if (not isinstance(raw, Mapping) or not isinstance(current_config, Mapping)
+            or raw.get('config') != current_config or raw.get('domain') != 'automation'
+            or raw.get('item_id') != binding.native_rule_id or raw.get('run_id') != run_id
+            or raw.get('state') != 'stopped' or raw.get('not_triggered') or raw.get('error')
+            or raw.get('blueprint_inputs') is not None or current_config.get('variables')
+            or current_config.get('trigger_variables') or 'use_blueprint' in current_config):
+        return None
+    outcome=raw.get('script_execution')
+    if outcome not in ('failed_conditions','finished'):return None
+    parts=literal_global_condition_parts(current_config)
+    if not parts:return None
+    trigger,condition=parts
+    source,guard=trigger['entity_id'],condition['entity_id']
+    want,to,before=condition['state'],trigger['to'],trigger.get('from')
+    if source not in binding.inputs or guard not in binding.inputs or not can_read(source) or not can_read(guard):return None
+    steps=raw.get('trace')
+    if not isinstance(steps,Mapping) or not 3<=len(steps)<=160:return None
+    def one(path):
+        rows=steps.get(path)
+        if not isinstance(rows,(list,tuple)) or len(rows)!=1 or field(rows[0],'path')!=path or field(rows[0],'error'):return None
+        return rows[0]
+    start,end=(_timestamp(field(raw.get('timestamp'),k)) for k in ('start','finish'))
+    if start is None or end is None or end<start:return None
+    top,leaf,tr=one('condition/0'),one('condition/0/entity_id/0'),one('trigger/0')
+    if not top or not leaf or not tr:return None
+    actual=field(field(tr,'changed_variables'),'trigger')
+    old,new=field(actual,'from_state'),field(actual,'to_state')
+    ctx=field(new,'context');cause=field(ctx,'id');runctx=raw.get('context')
+    if (field(actual,'platform')!='state' or field(actual,'idx')!='0'
+            or field(actual,'id')!=trigger.get('id','0') or field(actual,'entity_id')!=source
+            or field(actual,'for') is not None or field(actual,'attribute') is not None
+            or field(old,'entity_id')!=source or field(new,'entity_id')!=source
+            or not isinstance(field(old,'state'),str) or field(old,'state') in ('unknown','unavailable',to)
+            or (before is not None and field(old,'state')!=before) or field(new,'state')!=to
+            or not isinstance(cause,str) or not cause or field(runctx,'parent_id')!=cause
+            or not isinstance(field(runctx,'id'),str) or not field(runctx,'id') or field(runctx,'id')==cause):return None
+    top_result,leaf_result=field(top,'result'),field(leaf,'result')
+    if not isinstance(top_result,Mapping) or not isinstance(leaf_result,Mapping):return None
+    passed=outcome=='finished';observed=leaf_result.get('state')
+    if (top_result.get('result') is not passed or leaf_result.get('result') is not passed
+            or leaf_result.get('wanted_state')!=want or not isinstance(observed,str)
+            or observed in ('unknown','unavailable') or (observed==want) is not passed):return None
+    stamps=[_timestamp(field(x,'timestamp')) for x in (tr,top,leaf)]
+    if any(stamp is None or not start<=stamp<=end for stamp in stamps) or stamps!=sorted(stamps):return None
+    expected={'trigger/0','condition/0','condition/0/entity_id/0'}
+    if not passed:
+        if set(steps)!=expected or raw.get('last_step')!='condition/0/entity_id/0':return None
+    else:
+        if not set(steps)>expected or any(not isinstance(key,str) or not re.fullmatch(r'action/\d+',key) or one(key) is None for key in set(steps)-expected):return None
+        if raw.get('last_step') not in set(steps)-expected or project_trace(raw,binding,run_id) is None:return None
+    return {'condition':guard,'outcome':'passed' if passed else 'blocked','started':start.isoformat()}
+
+
+def retained_literal_condition_review(rows, binding, current_config, can_read):
+    """Aggregate at most five *newest already selected* retained run records.
+
+    No denominator for unqualified/manual/revision/ambiguous traces, no
+    historical hit score, and no implication of exhaustive automation runs.
+    Caller must resolve retention order and current session/revision scope.
+    """
+    from itertools import islice
+    qualified=[];seen=set()
+    for raw in islice(rows,5):
+        run=field(raw,'run_id')
+        if not isinstance(run,str) or not run or run in seen:continue
+        seen.add(run)
+        item=project_literal_global_condition(raw,binding,run,current_config,can_read)
+        if item:qualified.append(item)
+    if not qualified:return {'status':'unknown','coverage':'retained_qualified_only'}
+    return {'status':'observed','coverage':'retained_qualified_only','condition':qualified[0]['condition'],
+            'qualified':len(qualified),'blocked':sum(item['outcome']=='blocked' for item in qualified),
+            'passed':sum(item['outcome']=='passed' for item in qualified),
+            'oldest':min(item['started'] for item in qualified)}
