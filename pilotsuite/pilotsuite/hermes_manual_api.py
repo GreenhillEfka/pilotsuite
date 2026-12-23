@@ -50,6 +50,21 @@ def configured_profile(settings):
     except (ValueError,TypeError,OSError,AttributeError,RecursionError):return None
 
 
+def request_revision(config_revision, model, request_id, text):
+    """One exact manual prompt identity, not a transferable credential.
+
+    Share the calculation with a *future independently attested* App challenge
+    preparer. Neither the text nor the provisioned configuration leaves App.
+    """
+    if (type(config_revision) is not str or not re.fullmatch(r'[a-f0-9]{64}',config_revision)
+            or type(model) is not str or not MODEL.fullmatch(model)
+            or type(request_id) is not str or not re.fullmatch(r'[a-f0-9]{32}',request_id)
+            or not valid_text(text)):
+        return None
+    return sha256(json.dumps([config_revision,model,request_id,
+        sha256(text.encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
+
+
 def register_hermes_manual_chat(app,settings,*,session_authority=None):
     if not settings.canonical_build:return
     gate=asyncio.Lock()
@@ -90,8 +105,8 @@ def register_hermes_manual_chat(app,settings,*,session_authority=None):
                 return reply('invalid_request',400)
             # Bind lease to this one explicit request, without giving the
             # authority adapter the prompt or provider credential.
-            revision=sha256(json.dumps([config_revision,model,body['request_id'],
-                sha256(body['text'].encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
+            revision=request_revision(config_revision,model,body['request_id'],body['text'])
+            if revision is None:return reply('invalid_request',400)
             transport=request.transport
             try:
                 async with asyncio.timeout(3):lease=await session_authority(request,actor,revision)

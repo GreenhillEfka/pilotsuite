@@ -58,6 +58,29 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.human.subscriptions,{})
         self.assertEqual(self.machine.subscriptions,{})
 
+    async def test_one_exact_http_request_adapter(self):
+        from pilotsuite.hermes_manual_api import PATH,request_revision
+        self.begin();wanted,response=await self.prepare()
+        self.assertIsNone(self.client.request_authority())
+        self.assertIsNotNone(await self.client.claim(response['token']))
+        verify=self.client.request_authority();self.assertIsNotNone(verify)
+        self.assertIsNone(self.client.request_authority())
+        transport=SimpleNamespace(is_closing=lambda:False)
+        route=SimpleNamespace(resource=SimpleNamespace(canonical=PATH))
+        request=SimpleNamespace(transport=transport,method='POST',match_info=SimpleNamespace(route=route),query={})
+        route.resource.canonical='/other';self.assertIsNone(await verify(request,ACTOR,REV))
+        route.resource.canonical=PATH;self.assertIsNone(await verify(request,'d'*32,REV))
+        self.assertEqual(await verify(request,ACTOR,REV),self.client.lease)
+        self.assertIsNone(await verify(SimpleNamespace(**vars(request)),ACTOR,REV))
+        request.transport=SimpleNamespace(is_closing=lambda:False)
+        self.assertIsNone(await verify(request,ACTOR,REV))
+        request.transport=transport;self.valid=False
+        self.assertIsNone(await verify(request,ACTOR,REV))
+        for changed in (('c'*64,'model','1'*32,'text'),(REV,'other','1'*32,'text'),(REV,'model','2'*32,'text'),(REV,'model','1'*32,'other')):
+            self.assertNotEqual(request_revision(REV,'model','1'*32,'text'),request_revision(*changed))
+        self.assertIsNone(request_revision(REV,'model','bad','text'))
+        await self.client.close()
+
     async def test_revocation_reconnect_and_role_changes(self):
         for fault in ('human_disconnect','machine_disconnect','user_revoked','role','session','generation','expiry'):
             self.begin();wanted,response=await self.prepare()

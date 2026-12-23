@@ -19,7 +19,8 @@ export function renderHabitusObserved(observation,value,{timeZone,maxHours=2}={}
       el('p',`${value.presence_starts} beobachtete Anwesenheitsbeginne · ${value.light_ons} beobachtete Licht-Einschaltungen.`),
       el('p',`${value.starts_with_near_light_on} Anwesenheitsbeginne mit einer beobachteten Einschaltung innerhalb von 120 Sekunden (${value.near_light_ons} Licht-Einschaltungen).`),
       el('p',`${value.light_entities} Licht-Entitäten im Lesebereich (einschließlich möglicher Gruppen). ${value.series_with_known_gaps} Reihen ohne gültigen Anfangswert oder mit erkannten Lücken.`),
-      el('p','Vollständigkeit und Ursprung nicht bestätigt. Zeitliche Nähe belegt keine Automation oder manuelle Handlung. Fehlende Ereignisse sind keine Gegenbeispiele und keine Empfehlung.'));
+      el('p','Vollständigkeit und Ursprung nicht bestätigt. Zeitliche Nähe belegt keine Automation oder manuelle Handlung. Fehlende Ereignisse sind keine Gegenbeispiele und keine Empfehlung.'),
+      el('p','Musterhäufigkeit: nicht bewertbar. Historische Recorder-Daten allein belegen keine vollständige Lernbeobachtung.'));
     const pattern=value.light_patterns;
     const rows=pattern?.lights;
     const integer=n=>Number.isSafeInteger(n)&&n>=0&&n<=4000;

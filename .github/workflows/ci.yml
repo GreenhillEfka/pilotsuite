@@ -544,6 +544,8 @@ jobs:
           ci_check .ha-wrapper-env/bin/python scripts/check_core_automation_context.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/test_native_zone_context_core.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.2
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_zone_membership_edit.py
+          ci_check .ha-wrapper-env/bin/python scripts/check_core_native_finite_learning_route.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_global_zone_status.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_native_compatibility.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_cap_helpers.py
@@ -596,6 +598,8 @@ jobs:
           ci_check .ha-core123-env/bin/python scripts/check_core_automation_context.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/test_native_zone_context_core.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.3
+          ci_check .ha-core123-env/bin/python scripts/check_core_zone_membership_edit.py
+          ci_check .ha-core123-env/bin/python scripts/check_core_native_finite_learning_route.py
           ci_check .ha-core123-env/bin/python scripts/check_core_global_zone_status.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_timer_witness.py
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_native_run_gate.py

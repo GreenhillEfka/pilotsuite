@@ -27,7 +27,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const labelListTest=process.env.PILOTSUITE_TEST_EDITOR_LABEL_LIST==='1';
   let labelListDenied=false;
   const labelCreateTest=process.env.PILOTSUITE_TEST_EDITOR_LABEL_CREATE==='1';
-  let addedLabel=null;
+  let addedLabel=null,addedZoneMember=false;
+  const newZoneMember='light.new_zone_member';
   const connectionMode=process.env.PILOTSUITE_EXPECT_CONNECTION_MODE;
   const versionMode=process.env.PILOTSUITE_TEST_VERSION_ATTESTATION;
   const appStoreOriginal=process.env.PILOTSUITE_TEST_APP_UPDATE_ORIGINAL==='1';
@@ -84,7 +85,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const miniPaths=process.env.PILOTSUITE_TEST_MINI_ACTIVE_PATHS==='1';let miniPathDelayed=false;
   const pathCue=miniPaths||!!startupPaths||process.env.PILOTSUITE_TEST_BRAIN_ACTIVE_PATH_CUE==='1';
   const presenceNames=process.env.PILOTSUITE_TEST_ZONE_PRESENCE_NAMES==='1';
-  const officeName=presenceNames?'Laborbüro\u00a0ZONENPRÄSENZ\u00a0':'Laborbüro';
+  const officeName=presenceNames?'Laborbüro.\u00a0ZONENPRÄSENZ.\u00a0':'Laborbüro';
   const pathTransport=process.env.PILOTSUITE_EXPECT_BRAIN_PATH_TRANSPORT==='1';
   const brainForward=process.env.PILOTSUITE_TEST_BRAIN_FORWARD_ZONE==='1';
   let releaseStartup;
@@ -464,9 +465,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      ...(editorMode?.startsWith('native')&&row.include_zone_membership_review===true?{
       zone_membership_review:{schema:'pilotsuite/zone-membership-review/1',
        anchor:editorMode==='native-mismatch'?'binary_sensor.other':anchor,
-       candidates:[{entity:light,name:'Testlicht',labels:[{id:'office',name:'Arbeitsbereich'},...(labelsHandoff?[{id:'terrace',name:'Terrasse'}]:[])]}],suggestions:[]},
+       candidates:[{entity:light,name:'Testlicht',labels:[{id:'office',name:'Arbeitsbereich'},...(labelsHandoff?[{id:'terrace',name:'Terrasse'}]:[])]},
+        {entity:newZoneMember,name:'Neue Zone Lampe',labels:addedZoneMember?[{id:'office',name:'Arbeitsbereich'}]:[]}],suggestions:[]},
+      label_membership:{truncated:false,items:[{entity:light,label_ids:['office']},...(addedZoneMember?[{entity:newZoneMember,label_ids:['office']}]:[])]},
      }:{}),
-    }:(anatomyBound?{zones:boundRoster??[{anchor,name:officeName,state:stored[anchor].state,visual_id:visualOffice}],visual_instance_id:instance,...(anatomyShared?{visual_slot_mapping:sharedProjection(instance,(boundRoster??[{visual_id:visualOffice}]).map(row=>row.visual_id))}:{})}:{zones:[{anchor,name:officeName,state:stored[anchor].state,...(brainSceneSearch?{search_scenes:sceneRows}: {})},...(miniTop||navigationContract||existingObservation?[{anchor:kitchen,name:navigationContract?'Laborküche Zonenpräsenz':'Laborküche',state:'off'}]:[]),...(motionPair?[{anchor:kitchen,name:presenceNames?'Außenbereich\u202fZonenPräsenz\u2003':'Laborküche',state:'off'},...Array.from({length:11},(_,i)=>({anchor:'binary_sensor.fixture_zone_'+i,name:(presenceNames&&['Badbereich\tzoNENpräsenz','Zonenpräsenz Archiv','Zonenpräsenz'][i])||'Weiterer langer Habitus-Funktionsbereich '+i,state:'off'}))]:[])]}));
+    }:(anatomyBound?{zones:boundRoster??[{anchor,name:officeName,state:stored[anchor].state,visual_id:visualOffice}],visual_instance_id:instance,...(anatomyShared?{visual_slot_mapping:sharedProjection(instance,(boundRoster??[{visual_id:visualOffice}]).map(row=>row.visual_id))}:{})}:{zones:[{anchor,name:officeName,state:stored[anchor].state,...(brainSceneSearch?{search_scenes:sceneRows}: {})},...(miniTop||navigationContract||existingObservation?[{anchor:kitchen,name:navigationContract?'Laborküche Zonenpräsenz':'Laborküche',state:'off'}]:[]),...(motionPair?[{anchor:kitchen,name:presenceNames?'Außenbereich.\u202fZonenPräsenz\u2003':'Laborküche',state:'off'},...Array.from({length:11},(_,i)=>({anchor:'binary_sensor.fixture_zone_'+i,name:(presenceNames&&['Badbereich\tzoNENpräsenz','Zonenpräsenz Archiv','Zonenpräsenz'][i])||'Weiterer langer Habitus-Funktionsbereich '+i,state:'off'}))]:[])]}));
     else if(manualMode&&row.type==='pilotsuite_single_action/inspect'&&row.entity===manualHelper){assert.equal(row.anchor,anchor);send({entity:manualHelper,name:'Manueller Modus',zone:'Laborbüro',value:stored[manualHelper].state,revision:manualRevision,reported:stored[manualHelper].last_updated,context:'fixture-manual',actions:manualDenied?[]:['turn_on','turn_off']});}
     else if(manualMode&&row.type==='pilotsuite_single_action/preview'&&row.entity===manualHelper){assert.equal(row.anchor,anchor);assert.equal(row.action,'turn_on');assert.equal(row.revision,manualRevision);assert.equal(row.reported,stored[manualHelper].last_updated);assert(!manualDenied);send({proof:'fixture-manual-preview-only'});}
     else if(percentTrigger&&row.type==='pilotsuite_single_action/inspect'&&row.entity===percentHelper){assert.equal(row.anchor,anchor);send({entity:percentHelper,name:'Zielwert Arbeitszimmer',zone:'Laborbüro',value:stored[percentHelper].state,unit:'%',parameter:'set_percent',bounds:[0,100,5],revision:'b'.repeat(64)});}
@@ -514,7 +517,16 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       revision:'synthetic-minutes-revision',registry_id:'synthetic-registry-id',context:helperContext,reported:stamp,
       bounds:[5,30,1],actions:[],name:'Nachlauf Basis',zone:'Laborbüro'});
     else if(editorMode==='native'&&row.type==='pilotsuite_single_action/zone_label_membership'){
-     assert.equal(row.anchor,anchor);assert.equal(row.entity,light);
+     assert.equal(row.anchor,anchor);
+     if(row.entity===newZoneMember){
+      const exact={anchor,entity:newZoneMember,label:'office',present:addedZoneMember,revision:addedZoneMember?'fixture-added':'fixture-new'};
+      if(row.action==='inspect')send(exact);
+      else if(row.action==='preview'){assert.equal(row.present,true);assert.equal(row.revision,'fixture-new');send({...exact,desired:true,preview:'fixture-new-proof'});}
+      else if(row.action==='save'){assert.equal(row.present,true);assert.equal(row.revision,'fixture-new');assert.equal(row.preview,'fixture-new-proof');assert(!addedZoneMember);addedZoneMember=true;send({...exact,present:true,revision:'fixture-added'});}
+      else throw Error('unexpected membership');
+      return;
+     }
+     assert.equal(row.entity,light);
      const exact={anchor,entity:light,label:'Arbeitsbereich',present:true,revision:'fixture-zone-label-revision'};
      if(row.action==='inspect')send(exact);
      else if(row.action==='preview'){
@@ -1257,7 +1269,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.deepEqual((await list.getByRole('button').allTextContents()).slice(0,5),expected);
    assert.equal(await office.getAttribute('data-zone-anchor'),anchor);
    await office.press('Enter');
-   await panel.getByRole('heading',{name:officeName,exact:true}).first().waitFor();
+   await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
    const switcher=panel.locator('.zone-menu');
    await switcher.locator('summary').press('Enter');
    assert.deepEqual((await switcher.getByRole('button').allTextContents()).slice(0,4),expected.slice(1));
@@ -1604,7 +1616,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       const sidebar=page.locator('#ps-sidebar'),areas=sidebar.getByRole('navigation',{name:'Arbeitsbereiche',exact:true});
       const openMenu=async()=>{if(await menu.getAttribute('aria-expanded')==='false')await menu.click();};
       await openMenu();const order=await areas.locator(':scope > *').evaluateAll(nodes=>nodes.map(n=>(n.querySelector('summary')??n).textContent));
-      assert.deepEqual(order.slice(0,3),['Habitus-Zonen','Zonen-Editor','3D-Brain']);
+      assert.deepEqual(order.slice(0,3),['Habitus-Zonen','3D-Brain','Zonen-Editor']);
       const settings=areas.locator('.ps-sidebar-settings');if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
       const engine=settings.getByRole('link',{name:'Habitus-Engine',exact:true});await engine.click();
       const engineHeading=panel.getByRole('heading',{name:'Habitus-Engine',exact:true});await engineHeading.waitFor();
@@ -1645,6 +1657,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      if(labelListTest){
       const heading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});
       await heading.waitFor();assert.ok(await heading.evaluate(el=>el.getRootNode().activeElement===el));
+      assert.equal(await panel.getByRole('heading',{name:'Geräte und Entitäten',exact:true}).count(),0);
       assert.equal(context.pages().length,1);
       const button=panel.getByRole('button',{name:'Vorhandene HA-Labels lesen',exact:true});
       const result=panel.getByRole('list',{name:'Vorhandene HA-Labels',exact:true});
@@ -1730,10 +1743,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       return;
      }
      const inspect=panel.getByRole('button',{name:'Native Tag-Zuordnung prüfen',exact:true});
-     assert.equal(await panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true}).getAttribute('href'),'/config/labels');
+     assert.equal(await panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true}).count(),0,'device view keeps registry administration separate');
      if(labelsHandoff&&editorMode==='native'){
       const filters=panel.getByRole('combobox',{name:'Nach vorhandenem HA-Tag filtern',exact:true});
       const shared=panel.getByRole('button',{name:'Testlicht · light.fixture',exact:true});
+      await panel.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('');
       await filters.selectOption('office');await shared.waitFor();
       await filters.selectOption('terrace');await shared.waitFor();
       assert.equal(await shared.count(),1);
@@ -1753,11 +1767,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
        assert.ok(await link.evaluate(el=>el.getRootNode().activeElement===el));
        assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.anchor),anchor);
       };
-      await openOne(panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true}));
       await openBranch();assert.equal(await nativeLabels.getAttribute('target'),null);
       await nativeLabels.click();
       const labelsHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});
       assert.ok(await labelsHeading.evaluate(el=>el.getRootNode().activeElement===el));
+      assert.equal(await panel.getByRole('heading',{name:'Geräte und Entitäten',exact:true}).count(),0);
+      await openOne(panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true}));
       assert.equal(visits,1);
       assert.equal(calls.filter(row=>row.type==='auth').length,1);
       assert(!calls.some(row=>row.type==='call_service'||row.type.includes('zone_label_membership')));
@@ -1766,6 +1781,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      }
      if(editorMode==='native'){
       assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/zone_label_membership').length,0);
+      await panel.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('');
       await panel.getByRole('searchbox',{name:'Name oder Entitäts-ID',exact:true}).fill('Testlicht');
       await panel.getByRole('button',{name:'Testlicht · light.fixture',exact:true}).click();
       await inspect.click();
@@ -1773,6 +1789,19 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       await panel.getByText('Vorschau: light.fixture · direkten Tag Arbeitsbereich entfernen.',{exact:false}).waitFor();
       await panel.getByRole('button',{name:'Abbrechen',exact:true}).click();
       assert.deepEqual(calls.filter(row=>row.type==='pilotsuite_single_action/zone_label_membership').map(row=>row.action),['inspect','preview']);
+      await panel.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('new');
+      await panel.getByRole('searchbox',{name:'Name oder Entitäts-ID',exact:true}).fill('Neue Zone Lampe');
+      await panel.getByRole('button',{name:'Neue Zone Lampe · light.new_zone_member',exact:true}).click();
+      await inspect.click();await panel.getByRole('button',{name:'Hinzufügen vorbereiten',exact:true}).click();
+      await panel.getByText('Vorschau: light.new_zone_member · direkten Tag office hinzufügen.',{exact:false}).waitFor();
+      const beforeSave=calls.length;
+      await panel.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern',exact:true}).click();
+      await panel.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true}).waitFor();
+      assert.deepEqual(calls.slice(beforeSave).filter(row=>row.type.startsWith('pilotsuite_single_action/')).map(row=>[row.type,row.anchor,row.action]),[
+       ['pilotsuite_single_action/zone_label_membership',anchor,'save'],['pilotsuite_single_action/workspace',anchor,undefined]]);
+      await panel.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('existing');
+      await panel.getByRole('searchbox',{name:'Name oder Entitäts-ID',exact:true}).fill('Neue Zone Lampe');
+      await panel.getByRole('button',{name:'Neue Zone Lampe · light.new_zone_member',exact:true}).waitFor();
      }else{
       assert.equal(await inspect.count(),0);
       await panel.getByRole('button',{name:'Originalentität prüfen',exact:true}).waitFor();
@@ -1784,7 +1813,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     }
    }
    assert(!calls.some(row=>row.type==='call_service'||
-    (row.type.includes('zone_label_membership')&&(editorMode!=='native'||row.action==='save'))));
+    (row.type.includes('zone_label_membership')&&(editorMode!=='native'||row.action==='save'&&row.entity!==newZoneMember))));
    console.log(width+': '+editorMode+' zone-editor menu capability and existing navigation verified');
    return;
   }
@@ -2069,16 +2098,19 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await summary.waitFor();
    assert.equal(await mini.count(),1);
    assert.equal(await mini.evaluate(el=>el.previousElementSibling?.matches('nav.ps-location-nav')),true);
-   assert.equal(await mini.evaluate(el=>el.open),false,'ordinary navigation does not automatically load the graph');
-   assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/brain_topology').length,0);
-   assert.equal(await panel.locator('.brain-panel').count(),0);
+   assert.equal(await mini.evaluate(el=>el.open),true,'ordinary navigation displays the Mini immediately');
+   await mini.getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
    const before=calls.length;
-   await summary.click();await mini.getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
+   if(miniTop!=='modern'){
+     assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/brain_topology').length,0,'legacy default does not fetch topology');
+     await mini.getByRole('button',{name:'Regelstruktur und Gerätegruppen laden',exact:true}).click();
+     await mini.getByText(/Zonenstruktur und aktuelle Entitäten/).waitFor();
+   }
    assert.equal(await mini.locator('.brain-panel').count(),1);
    assert.equal(await mini.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Gesamtübersicht'}).count(),0);
    assert.equal(await mini.getByRole('button',{name:'Laborküche',exact:true}).count(),0);
-   const callsHere=calls.slice(before).filter(row=>['pilotsuite_single_action/workspace','pilotsuite_single_action/brain_topology'].includes(row.type));
-   assert(callsHere.length>=2&&callsHere.every(row=>row.anchor===anchor));
+   const callsHere=(miniTop==='modern'?calls.filter(row=>row.anchor&&row.type==='pilotsuite_single_action/brain_topology'):calls.slice(before).filter(row=>['pilotsuite_single_action/workspace','pilotsuite_single_action/brain_topology'].includes(row.type)));
+   assert(callsHere.length>=(miniTop==='modern'?1:2)&&callsHere.every(row=>row.anchor===anchor));
    assert.equal(callsHere.filter(row=>row.type.endsWith('/brain_topology')).length,1);
    const legend=mini.getByRole('region',{name:'Legende der Karte',exact:true});
    const beforeLegend=calls.length;
@@ -2092,8 +2124,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(calls.length,beforeLegend,'Mini legend requires no Home Assistant calls');
    assert(!calls.some(row=>realCommands.has(row.type)));
    await summary.click();await mini.locator('.brain-panel').waitFor({state:'detached'});
-   assert(!calls.some(row=>otherHistoryRead(row)||row.type==='pilotsuite_single_action/brain_runs'));
-   console.log(width+': '+miniTop+' App scoped Mini-Brain first content, explicit open/close only, no unrelated zone or action');
+   assert(!calls.some(row=>otherHistoryRead(row)));
+   assert(calls.filter(row=>row.type==='pilotsuite_single_action/brain_runs').length<=(miniTop==='modern'?1:0));
+   console.log(width+': '+miniTop+' App default scoped Mini-Brain first content, no unrelated zone or action');
    return;
   }
   if(modernCap){
@@ -2333,7 +2366,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await panel.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Gesamtübersicht',exact:true}).click();
    await panel.getByText('Karte aller Habituszonen',{exact:true}).waitFor();
    const before=calls.length,toggle=panel.getByRole('checkbox',{name:'Anatomische Kontur (neutrale Vorschau)',exact:true});
-   await toggle.check();await panel.getByText(/Anatomische Zonenfarben aus bestätigter gemeinsamer PilotSuite-Zuordnung/).waitFor();
+   assert.equal(await toggle.isChecked(),true);await panel.getByText(/Anatomische Zonenfarben aus bestätigter gemeinsamer PilotSuite-Zuordnung/).waitFor();
    assert.equal(await panel.locator('[data-zone-volume="'+anchor+'"]').getAttribute('fill'),'#24b6a6');
    assert.equal(await local(),conflicting);assert.equal(calls.length,before);
    assert.equal(await panel.locator('canvas.brain-anatomy-underlay').count(),1);
@@ -2360,7 +2393,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(primary.layout,'primary');
    assert(primary.w>=(width===1280?900:230)&&primary.h>=(width===1280?500:390),JSON.stringify(primary));
    assert(primary.left>=0&&primary.right<=width);
-   const before=calls.length;await page.evaluate(()=>window.anatomyDraws=[]);await toggle.check();
+   const before=calls.length;assert.equal(await toggle.isChecked(),true);
    await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
    assert(await canvas.isVisible());assert.equal(calls.length,before);
    const first=await record();assert.deepEqual(first.assignments,[[visualOther,0],[visualOffice,1]]);
@@ -2434,7 +2467,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await panel.getByRole('button',{name:'Diese Zone im Brain',exact:true}).click();
    await panel.getByText('Zonenkarte: Laborbüro neu',{exact:true}).waitFor();
    await panel.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Gesamtübersicht',exact:true}).click();
-   await toggle.check();await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
+   assert.equal(await toggle.isChecked(),true);await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
    const next=await record();assert.deepEqual(next.assignments,[[visualOther,0],[visualOffice,1],[visualNew,2]]);
    assert.equal(await panel.locator('.brain-overview-swatch[data-zone-key="'+anchor+'"] circle').getAttribute('fill'),'#24b6a6');
    await zoneBack();
@@ -2446,7 +2479,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const beforeMismatch=calls.length;
    await mini.locator(':scope > summary').click();
    await mini.getByText(/Zonenstruktur und aktuelle Entitäten/).waitFor();
-   assert.equal(await mini.locator('canvas').count(),0);
+   await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
+   assert.equal(await mini.locator('canvas').count(),1);
    assert.deepEqual(calls.slice(beforeMismatch).map(row=>[row.type,row.anchor]).sort(),[['pilotsuite_single_action/brain_topology',anchor],['pilotsuite_single_action/workspace',anchor]]);
    assert.deepEqual(await record(),next);
    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('pilotsuite.brain-anatomy-slots.v1:')).length),1);
@@ -2464,7 +2498,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const toggle=panel.getByRole('checkbox',{name:'Anatomische Kontur (neutrale Vorschau)',exact:true});
    const stage=panel.locator('.brain-figure'),canvas=stage.locator('canvas.brain-anatomy-underlay');
    const before=calls.length;
-   assert.equal(await canvas.count(),0);await toggle.check();
+   assert.equal(await toggle.isChecked(),true);
    await panel.getByText('Neutrale Anatomie · Zonenpositionen weiterhin symbolisch. HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.',{exact:true}).waitFor();
    assert.equal(await stage.getAttribute('data-anatomy-underlay'),'true');
    assert(await canvas.isVisible());
@@ -2474,7 +2508,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await canvas.count(),0);assert.equal(await toggle.isVisible(),false);
    assert.equal(calls.filter(row=>row.type==='auth').length,1);
    assert(!calls.some(row=>realCommands.has(row.type)));
-   console.log(width+': actual App local anatomical underlay, existing zone return, no HA calls from opt-in');
+   console.log(width+': actual App local anatomical underlay, existing zone return, no HA calls from default anatomy');
    return;
   }
   if(manualMode){

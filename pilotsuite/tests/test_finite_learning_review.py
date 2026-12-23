@@ -91,6 +91,37 @@ class FiniteReviewTests(TestCase):
         self.assertEqual((ROOT/"habitus_light_decision.py").read_bytes(),
                          (ROOT.parents[1]/"pilotsuite/pilotsuite/habitus_light_decision.py").read_bytes())
 
+    def test_quality_requires_independent_complete_days_and_latest_holdout(self):
+        def quality(profile,scope=SCOPE):
+            row=next(row for row in review.qualified_review(profile,scope)["lights"] if row["entity"]==LIGHT)
+            return row["pattern_quality"]
+        p=manager.empty_profile(SCOPE)
+        self.assertIsNone(quality(p)["score"])
+        p=add(p,1,True);p=add(p,1,True,hour=13);p=add(p,2,True)
+        self.assertEqual(quality(p)["status"],"insufficient_evidence")
+        p=add(p,3,False)
+        self.assertEqual(quality(p),{"status":"evaluated","score":8,"training_days":2,"basis":"manual_arrival_share"})
+        self.assertFalse(review.qualified_review(p,SCOPE)["lights"][1]["recommend"])
+        p=add(p,4,True)
+        self.assertEqual(quality(p)["score"],8)
+        p["review"]["blocked"]=True
+        self.assertEqual(quality(p)["status"],"incomplete_holdout")
+        self.assertIsNone(quality(p)["score"])
+        p["review"]["blocked"]=False
+        p["enrolled"]=False
+        self.assertEqual(quality(p)["status"],"unresolved_scope")
+        self.assertIsNone(quality(p)["score"])
+        for hit,expected in [(False,1),(True,10)]:
+            p=manager.empty_profile(SCOPE)
+            for day in (1,2,3):p=add(p,day,hit)
+            self.assertEqual(quality(p)["score"],expected)
+        p=manager.empty_profile(SCOPE)
+        start=when(1,23)+timedelta(minutes=55)
+        p=manager.add_window(p,SCOPE,(arrival.Episode((LIGHT,)),),start,start+timedelta(minutes=15))
+        for day in (2,3,4):p=add(p,day)
+        self.assertEqual(quality(p)["status"],"incomplete_day_evidence")
+        self.assertIsNone(quality(p)["score"])
+
     def test_strict_direct_group_and_indirect_targets(self):
         group="light.group"
         config={"actions":[{"choose":[{"conditions":[],"sequence":[{"action":"light.turn_on","target":{"entity_id":group}}]}]},

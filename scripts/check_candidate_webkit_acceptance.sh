@@ -28,6 +28,7 @@ run() {
   if (( status != 0 )); then ((++failed)); fi
   return 0
 }
+run native-session-handoff node scripts/test_native_session_handoff_browser.cjs
 run registry-search node scripts/test_brain_registry_search_browser.cjs
 run scene-search node scripts/test_brain_scene_search_browser.cjs
 run helper-search node scripts/test_brain_helper_search_browser.cjs
@@ -49,6 +50,7 @@ run native-fan-card node scripts/test_native_fan_card_browser.cjs
 run observed-only-cover node scripts/test_read_only_cover_browser.cjs
 run premium-theme node scripts/test_premium_theme_browser.cjs
 run standalone-theme node scripts/test_standalone_theme_browser.cjs
+run standalone-utility-navigation node scripts/test_standalone_utility_navigation_browser.cjs
 run native-ai-catalogue node scripts/test_native_ai_task_catalog_browser.cjs
 run edited-scene-staged node scripts/test_edited_scene_save_browser.cjs
 run dry-scene-draft node scripts/test_native_scene_draft_browser.cjs
@@ -62,6 +64,7 @@ run native-afterrun-editor-return node scripts/test_native_afterrun_junction_bro
 run native-legacy-rule-wayfinding node scripts/test_native_afterrun_junction_browser.cjs --legacy-rule-wayfinding
 run brain-shared-anatomy node scripts/test_shared_anatomy_browser.cjs
 run brain-anatomy-binding node scripts/test_native_brain_anatomical_binding_browser.cjs
+run brain-anatomy-default node scripts/test_brain_anatomical_default_browser.cjs
 run habitus-recorder-status node scripts/test_native_habitus_settings_recorder_browser.cjs
 run native-existing-observation-status node scripts/test_zone_existing_observation_status_browser.cjs
 run deep-media-parity node scripts/test_deep_media_parity_browser.cjs

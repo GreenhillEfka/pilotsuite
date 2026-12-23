@@ -406,7 +406,7 @@ export function brainRuleAssociations(rule,parameters,visiblePaths,nameFor=id=>i
   }
   return {nodes,links};
 }
-export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,onOverview,memberName,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,cameraAdapter,prepareAnatomy,observePaths=true,embedded=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null}) {
+export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,onOverview,memberName,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,cameraAdapter,prepareAnatomy,observePaths=true,embedded=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null,defaultAnatomy=false}) {
   const svgNS='http://www.w3.org/2000/svg', doc=host.ownerDocument;
   // Only private static source rules enter this sheet. Constructible sheets
   // work under Home Assistant's stock style-src 'self' without a policy change.
@@ -469,9 +469,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   anatomyToggle.append(anatomyCheckbox,elem('span','','Anatomische Kontur (neutrale Vorschau)'));anatomyToggle.hidden=true;
   anatomyStatus.setAttribute('role','status');anatomyStatus.hidden=true;
   if(!embedded)camera.append(anatomyToggle,anatomyStatus);
-  let anatomyPreparation=null;
+  let anatomyPreparation=null,anatomyDisabledByUser=false;
   const cancelAnatomyPreparation=()=>{anatomyPreparation?.abort();anatomyPreparation=null;};
   anatomyCheckbox.addEventListener('change',async()=>{
+    anatomyDisabledByUser=!anatomyCheckbox.checked;
     if(!scene||embedded||view.dataset.brainLevel!=='overview')return;
     cancelAnatomyPreparation();
     if(!anatomyCheckbox.checked){
@@ -1641,6 +1642,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     }
     refreshSearch();
     setCameraScope('overview',true);refreshOverviewPresence();refreshLegend();
+    if(defaultAnatomy&&!anatomyDisabledByUser&&!anatomyToggle.hidden&&!anatomyCheckbox.checked){
+      anatomyCheckbox.checked=true;anatomyCheckbox.dispatchEvent(new Event('change'));
+    }
     focusMapOrList(focus);
   }
   let scopedDevices=[],scopedPlayers=[],scopedCameras=[],scopedCovers=[],scopedConcrete=new Set(),scopedScenes=[],scopedSearchRuleBindings=[];
@@ -2843,12 +2847,13 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     showTopology(anchor,sources,targets){scene?.setConfiguredRoute(anchor,sources,targets);refreshLegend();},
     clearTopology(){scene?.setConfiguredRoute(null);refreshLegend();},
     showMiniAnatomy(presentation){
-      if(!embedded||!scene||view.dataset.brainLevel!=='zone'||!presentation?.selectedVisualId)return;
+      if(!embedded||!scene||view.dataset.brainLevel!=='zone')return;
+      const verified=!!presentation?.selectedVisualId;
       const note=elem('p','brain-mini-anatomy-status');note.setAttribute('role','status');
       mapActions.append(note);
       scene.setAnatomicalSurface(true,result=>{
         if(!note.isConnected)return;
-        if(result==='ready'){applyAnatomicalPalette([[zone.key,presentation.selectedColor]]);note.textContent=(presentation.source==='shared'?'Dieselbe anatomische Zone · gemeinsame PilotSuite-Zuordnung':'Dieselbe anatomische Zone')+' · Knotenpositionen weiterhin symbolisch. HRA, CC BY 4.0.';}
+        if(result==='ready'){if(verified)applyAnatomicalPalette([[zone.key,presentation.selectedColor]]);note.textContent=(verified?(presentation.source==='shared'?'Dieselbe anatomische Zone · gemeinsame PilotSuite-Zuordnung':'Dieselbe anatomische Zone'):'Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt')+' · Knotenpositionen weiterhin symbolisch. HRA, CC BY 4.0.';}
         if(result==='fallback'){applyAnatomicalPalette(null);note.remove();}
       },presentation);
     },
@@ -2955,9 +2960,21 @@ export function drawCompactSensorHistory(host, rows, entry, start, end){
   if(!data?.samples.length){host.textContent='Keine passenden Messwerte';return;}
   const {samples,lo,hi}=data,doc=host.ownerDocument;
   const make=(tag,attrs)=>{const node=doc.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));return node;};
-  const chart=make('svg',{viewBox:'0 0 120 40',role:'presentation','aria-hidden':'true'});
+  const chart=make('svg',{viewBox:'0 0 240 86',role:'presentation','aria-hidden':'true'});
   const scale=Math.max(1,Math.abs(lo),Math.abs(hi)),span=hi/scale-lo/scale,pad=Math.max(span*.10,.01/scale);
-  const x=t=>3+114*(t-start)/(end-start),y=v=>37-34*(v/scale-lo/scale+pad)/(span+2*pad);
+  const x=t=>43+188*(t-start)/(end-start),y=v=>63-54*(v/scale-lo/scale+pad)/(span+2*pad);
+  const tick=(text,left,top,align)=>{
+    const label=make('text',{x:left,y:top,'text-anchor':align,fill:'currentColor','font-size':11,
+      'font-family':'system-ui,sans-serif'});label.textContent=text;chart.append(label);
+  };
+  const line=(x1,y1,x2,y2)=>chart.append(make('line',{x1,y1,x2,y2,stroke:'currentColor','stroke-opacity':.25}));
+  const valueFmt=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:5,notation:'compact'});
+  const timeFmt=new Intl.DateTimeFormat('de-DE',{hour:'2-digit',minute:'2-digit'});
+  for(const value of lo===hi?[lo]:[hi,lo]){
+    const pos=y(value);line(43,pos,231,pos);tick(valueFmt.format(value),38,pos+3,'end');
+  }
+  line(43,9,43,65);line(43,65,231,65);
+  tick(timeFmt.format(start*1000),43,80,'start');tick(timeFmt.format(end*1000),231,80,'end');
   let previous=-1,d='';
   for(const {t,value,run} of samples){
     const cx=x(t),cy=y(value);d+=(previous===run?'L':'M')+cx+' '+cy+' ';previous=run;
@@ -2966,7 +2983,8 @@ export function drawCompactSensorHistory(host, rows, entry, start, end){
   chart.append(make('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'currentColor','stroke-width':1.7}));
   host.append(chart);
   const last=samples[samples.length-1],stamp=doc.createElement('span');stamp.className='ps-inline-history-stamp';
-  stamp.textContent='Letzte Aufzeichnung '+new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  stamp.textContent='Letzte Aufzeichnung: '+new Intl.NumberFormat('de-DE',{maximumSignificantDigits:10}).format(last.value)+
+    (entry.unit?' '+entry.unit:'')+' · '+new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   host.append(stamp);
 }
 

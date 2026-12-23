@@ -4,6 +4,22 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.138] - 2026-12-23
+
+Korrekturkandidat zur Live-Abnahme von Alpha 137. Lokale Fixtures und offizielle CI sind getrennt von Store-Bereitstellung und Haushalts-Abnahme. Die Supervisor-App aktualisiert die native Core-Integration nicht automatisch.
+
+- **Verbindung:** Bei exakt bestätigter bereits installierter kompatibler nativer Integration kann die App bewusst im selben Home-Assistant-Kontext zur bestehenden Sitzung wechseln, ohne Popup oder Token-Weitergabe. Fehlt diese Bestätigung, bleibt die Einschränkung sichtbar; die ausdrücklich benannte ältere HTTPS-Anmeldung bleibt optionaler Übergangsweg. Kein Nachweis der physischen HA-App und kein automatischer nativer Installationswechsel.
+- **Bedienoberfläche:** 3D-Brain gleichrangig neben Habitus-Zonen vor dem Zoneneditor; Zonennamen ohne abschließende Punkte. Wiki, Änderungsverlauf, Swagger und interne Hilfsansichten mit Rückweg innerhalb der geprüften Oberfläche. Strukturierter responsiver Schnellstart und Bedienhandbuch, vollständige bisherige Änderungshistorie erhalten.
+- **Zonen und Labels:** Gerätezuordnung und Labelverwaltung getrennt. Neue berechtigte Entitäten erscheinen sofort in der Auswahl; bestätigte Zuordnung prüft die genau betroffene Mitgliederliste erneut. Ältere Anbindungen ohne bestätigte native Schreibfähigkeit bleiben lesend, keine zweite Label-Konfiguration.
+- **Anatomische Ansicht:** Anatomische Kontur standardmäßig aktiv, Mini-Brain automatisch sichtbar; exakte anatomische Teilregion nur bei bestätigter stabiler Zuordnung. Ohne diese Quelle klar gekennzeichnete neutrale Gesamtkontur. Keine erfundenen Segmente, keine zusätzlichen historischen Graphabfragen.
+- **Messwerte und Design:** Kompakte responsive Sensor-Karten, klare aktuelle Werte/Einheiten, Achsen und tatsächliche Lücken. Anwesenheitsbezeichnung ohne Umbruch mitten im Wort, keine zusätzliche Geräteschaltung. Binäre Verläufe bleiben Zustandszeitleisten.
+- **Wegkarte:** getrennte gewichtete Hin- und Rückpfeile aus bereits vorhandenen historischen, eindeutig belegten Richtungshäufigkeiten. Null und unbestätigt bleiben unterscheidbar; widersprüchliche Doppelwerte werden ausgeschlossen. Keine Personenverfolgung oder automatisch ausgelöste Aktionen.
+- **Habitus:** deterministische Musterhäufigkeit (1–10, nie bis immer) nur für vollständig abgeglichene Beobachtungen mit belegtem Nenner und unabhängigen Beobachtungstagen. Unzureichende Daten bleiben unbewertbar; kein allgemeiner Qualitäts-/Automationstrefferindex. Native produktive Lernfreigabe bleibt geschlossen, bis vollständige reale Beobachtungsfenster verifiziert sind.
+- **Nachlauf:** separater privater, begrenzter Beobachtungsledger zählt auch Rückkehrfälle, die vom bisherigen Einzel-Lauf-Nachweis ausgeschlossen werden. Echter Recorder-Kontext und Zustandsfolge werden abgeglichen. Der Qualitätsindex wird deswegen noch nicht automatisch freigeschaltet; keine Helper-Änderung.
+- **Szenen und Undo:** Gruppierte oder nicht eindeutig identifizierbare Hue-Leuchten bleiben bei den vorbereiteten rückgängig machbaren Einzelaktionen ausgeschlossen. Live-Vorschau-/Undo-Freigaben bleiben geschlossen; bestehende Entwurfs- und Vorschaufunktionen unverändert.
+- **Hermes und KI:** Testbarer sitzungsgebundener und einmaliger App-HTTP-Nachweis bis zu einem lokalen HTTPS-Testanbieter. Produktionsfreigabe bleibt geschlossen; keine echten Schlüssel, automatischen Modellaufrufe oder Bildgenerierungsbehauptungen.
+- **Qualität:** ergänzte lokale reale Core- und WebKit-Prüfungen für anatomischen Standard, neue Entitätszuordnung und native Lernroute; unabhängige Fehler werden gesammelt und die exakte Release-Abnahme bleibt verbindlich.
+
 ## [0.1.0-alpha.137] - 2026-12-23
 
 Gemeinsame PilotSuite-App-Fassung für den regulären Home-Assistant-Store-Weg. Dieser Eintrag beschreibt den integrierten Quellstand; offizielle CI, Veröffentlichung, Installation und Zielsystem-Abnahme sind getrennte Nachweise. Eine Store-App-Aktualisierung installiert oder aktualisiert die native Core-Integration nicht automatisch.

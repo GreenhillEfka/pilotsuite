@@ -21,6 +21,8 @@
  const nav=E('nav','','ps-nav');nav.id='ps-main-navigation';nav.setAttribute('aria-label','Arbeitsbereiche');
  const productEvidence=!operatorPreview&&document.querySelector('.topbar a[href="belege"]');
  const canonical=!!productEvidence;
+ // Product utilities are local presentation routes, not native HA authentication.
+ const localUtilities=canonical&&location.pathname.endsWith('/');
  // Native Home Assistant authorization for stock Supervisor Ingress only.
  // Never reuse frontend token storage or expose credentials to the app backend.
  const ingressNative=canonical&&/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(location.pathname);
@@ -696,6 +698,35 @@
       /^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(pick.unit)))return {anchor,room,entity:pick.entity,unit:pick.unit};
   return pick.rule==null&&pick.entity==null?{anchor}:null;
  }
+ // The stock Ingress host supports this one fixed navigation message. It
+ // never hands its credentials to the embedded App. The existing native
+ // custom panel uses HA's injected, already authenticated session.
+ function canNativeSessionHandoff(){
+  try{return ingressNative&&window.parent!==window&&window.parent===window.top&&window.parent.location.origin===location.origin;}
+  catch{return false;}
+ }
+ function mountNativeSessionHandoff(card,active){
+  if(!canNativeSessionHandoff())return;
+  const status=E('p','','ps-native-connect-hint');status.setAttribute('role','status');
+  const button=B('Mit bestehender Home-Assistant-Sitzung öffnen',async()=>{
+   if(!active()||!canNativeSessionHandoff()||button.disabled||document.hidden)return;
+   button.disabled=true;status.textContent='Vorhandenen nativen PilotSuite-Einstieg prüfen …';
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
+   try{
+    const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+     headers:{'X-PilotSuite-Session-Handoff':'1'},signal:controller.signal});
+    const result=response.ok?await response.json():null;
+    if(!active()||!button.isConnected||document.hidden||!canNativeSessionHandoff())return;
+    if(result?.status!=='available')throw Error('unavailable');
+    // Never use a destination or credentials supplied by the backend.
+    window.parent.postMessage({type:'home-assistant/navigate',path:'/pilotsuite-zone'},location.origin);
+    status.textContent='Home Assistant soll den bestätigten nativen Einstieg öffnen. Falls die Ansicht nicht wechselt, prüfe die PilotSuite-Integration.';
+   }catch{
+    if(active()&&button.isConnected)status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Prüfe in Home Assistant unter Einstellungen → Geräte & Dienste die PilotSuite-Integration. Die App-Aktualisierung allein installiert sie nicht. Keine neue Anmeldung gestartet.';
+   }finally{clearTimeout(timer);if(button.isConnected)button.disabled=false;}
+  });
+  button.className='ps-native-connect-action';card.append(button,status);
+ }
  function sameAppBrowserLink(next){
   if(window.top===window||!ingressNative||!globalThis.isSecureContext||!Object.hasOwn(nativeRoutes,next))return null;
   const url=new URL(location.href);
@@ -775,9 +806,11 @@
    const secure=globalThis.isSecureContext;
    const card=E('section','','panel ps-native-connect');
    const heading=E('h3','Home Assistant nicht verbunden');
-   card.append(heading,E('p',secure?
+   const embedded=canNativeSessionHandoff();
+   card.append(heading,E('p',embedded?
+    'Öffne den bereits eingerichteten nativen PilotSuite-Einstieg mit deiner aktuellen Home-Assistant-Sitzung. Kein neues Fenster.':secure?
     'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
-    'Öffne Home Assistant über seine HTTPS-Adresse und starte dort PilotSuite. Für die Anmeldung braucht der Browser eine sichere Verbindung.',
+    'Öffne PilotSuite über die bestehende native Home-Assistant-Oberfläche. Eine neue App-Anmeldung ist nur über eine sichere Verbindung möglich.',
     'ps-native-connect-hint'));
    if(nativeAuthError){
     const error=E('p',nativeAuthError,'ps-native-connect-error');
@@ -787,12 +820,18 @@
     const details=E('details');details.append(E('summary','Verbindungsdetails'),E('p',nativeCloseDetail));
     card.append(details);
    }
+   if(embedded)mountNativeSessionHandoff(card,active);
    if(secure){
+    // Existing standalone HTTPS login stays same-tab. The older embedded
+    // workaround remains explicit and collapsed, never the default action.
+    const legacy=window.parent===window?card:E('details');
+    if(legacy!==card){legacy.className='ps-native-connect-legacy';legacy.append(E('summary','Bisherige separate Anmeldung (öffnet ein Fenster)'));
+      legacy.append(E('p','Nur wenn du bewusst die bisherige App-Anmeldung nutzen möchtest. Dieser Weg ist im mobilen HA-Fenster möglicherweise gesperrt.','ps-native-connect-hint'));card.append(legacy);}
     const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
-    connect.className='ps-native-connect-action';card.append(connect);
+    connect.className='ps-native-connect-action';legacy.append(connect);
+    const fallback=sameAppBrowserLink(next);
+    if(fallback){fallback.classList.add('ps-native-connect-fallback');legacy.append(fallback);}
    }
-   const fallback=sameAppBrowserLink(next);
-   if(fallback){fallback.classList.add('ps-native-connect-fallback');card.append(fallback);}
    nativeHost.append(card);
    return;
   }
@@ -960,7 +999,7 @@
   else closeAppUtility();
  }
  function openAppUtility(route,opener,{push=true,section=''}={}){
-  if(!ingressNative||!Object.hasOwn(appUtilityRoutes,route)||appUtility)return false;
+  if(!localUtilities||!Object.hasOwn(appUtilityRoutes,route)||appUtility)return false;
   const target=new URL(route,nativeBase);
   if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
   const maintenanceSection=route==='maintenance'&&[...settingsMaintenanceLinks.values()].includes(section)?section:'';
@@ -998,10 +1037,23 @@
     const here=new URL(child.URL);
     if(here.origin===location.origin&&here.pathname===location.pathname){returnFromAppUtility();return;}
     if(here.origin!==location.origin||!here.pathname.startsWith(location.pathname))return;
+    if(route==='dokumentation'&&here.pathname===target.pathname&&here.hash==='#aenderungsverlauf'){
+     const historySection=child.getElementById('aenderungsverlauf');
+     const details=historySection?.querySelector('details');
+     if(details)details.open=true;
+    }
     child.addEventListener('click',event=>{
      const link=event.target.closest('a[href]');
      if(!link||link.target||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
      const dest=new URL(link.href);
+     // A Wiki contents jump is local to the already-open document. A child
+     // hash navigation would create a joint session-history entry, causing
+     // the modal's single Back action to traverse the iframe instead of close.
+     if(route==='dokumentation'&&here.pathname===target.pathname&&dest.origin===here.origin&&
+        dest.pathname===here.pathname&&dest.search===here.search&&/^#[a-z][a-z0-9-]*$/.test(dest.hash)){
+      const section=child.getElementById(dest.hash.slice(1));
+      if(section){event.preventDefault();section.tabIndex=-1;section.focus({preventScroll:true});section.scrollIntoView({block:'start'});return;}
+     }
      const peer=route==='dokumentation'?'swagger':route==='swagger'?'dokumentation':null;
      if(peer&&here.pathname===target.pathname&&dest.href===new URL(peer,nativeBase).href){
       // These two internal pages share the App's modal. Update the modal route
@@ -1069,10 +1121,9 @@
    zoneLabelsMenuLink.title='Labels im PilotSuite-Zonen-Editor öffnen.';
    zoneLabelsMenuLink.addEventListener('click',event=>{if(!nativeLabelAdminAvailable())event.preventDefault();});
    zoneEditor.append(E('summary','Zonen-Editor'),zoneEditorMenuLink,zoneLabelsMenuLink);
-   nav.append(zoneNav,zoneEditor);
-  }else nav.append(A('Habituszonen','cockpit'));
-  nav.append(ingressNative?A('3D-Brain','native-brain'):link('3D-Brain','brain'),
-    ingressNative?A('Automationen & Szenen','native-rules'):A('Zonendokumentation','documentation'));
+   nav.append(zoneNav,A('3D-Brain','native-brain'),zoneEditor);
+  }else nav.append(A('Habituszonen','cockpit'),link('3D-Brain','brain'));
+  nav.append(ingressNative?A('Automationen & Szenen','native-rules'):A('Zonendokumentation','documentation'));
   if(ingressNative){
    styxNav=E('details','','ps-sidebar-branch ps-sidebar-styx');
    styx.textContent='Chat';
@@ -2748,7 +2799,7 @@
   const wikiSection=sidebarUtility&&href==='dokumentation#aenderungsverlauf'?'#aenderungsverlauf':null;
   const section=maintenanceSection??wikiSection;
   const utility=maintenanceSection?'maintenance':wikiSection?'dokumentation':sidebarUtility?href:null;
-  if(ingressNative&&Object.hasOwn(appUtilityRoutes,utility)&&
+  if(localUtilities&&Object.hasOwn(appUtilityRoutes,utility)&&
      !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){
    event.preventDefault();event.stopImmediatePropagation();
    if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}

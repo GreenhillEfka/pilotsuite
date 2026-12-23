@@ -69,7 +69,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(roomMode){
    assert.equal(await list.getByText('Bewegung',{exact:true}).count(),0);
    const link=list.getByRole('button',{name:'Verlauf: Leistung',exact:true});
-   assert(await link.evaluate(el=>{const box=el.getBoundingClientRect(),value=el.closest('[data-history-available]').querySelector('dd').getBoundingClientRect();return box.height>=44&&Math.abs(box.y+box.height/2-value.y-value.height/2)<2;}));
+   assert(await link.evaluate(el=>{
+    const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
+    const chart=row.querySelector('.ps-sensor-compact-history'),box=node=>node.getBoundingClientRect();
+    const fits=node=>{const b=box(node);return b.left>=0&&b.right<=innerWidth&&b.width>0&&b.height>0;};
+    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart);
+    return chart&&[row,label,value,el,chart].every(fits)&&control.height>=44&&
+      name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&
+      control.top>=Math.max(name.bottom,reading.bottom)&&plot.top>=control.bottom;
+   }),'current value stays beside the sensor name; history action and plot stack in bounds below');
    await host.evaluate(el=>{window.delay=true;el.openView('zones',{anchor:'binary_sensor.test_zone',room:'room-one'});});
    await chart('sensor.fixture_power').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);
    await page.evaluate(()=>{window.roomRevoked=true;window.delay=false;window.release();window.release=null;});

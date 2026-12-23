@@ -33,7 +33,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      if(changed)hass.states['sensor.power']={...original['sensor.power'],attributes:{device_class:'energy',unit_of_measurement:'kWh'}};
      el.hass={...hass};for(const brain of brains)brain.updateSensors(hass.states);
     }
-    const result=observer.takeRecords().map(record=>record.attributeName);observer.disconnect();return result;
+    const result=observer.takeRecords().map(record=>({attribute:record.attributeName,scope:record.target.closest('[data-ps-mini-brain]')?'zone-mini':record.target.closest('main')?.id??'zone',entity:record.target.closest('[data-brain-key]')?.dataset.brainKey??record.target.closest('dt')?.textContent}));observer.disconnect();return result;
    };
   });
   const panel=page.locator('ps-zone-action'),list=panel.locator('.ps-workspace-sensors');await list.waitFor();
@@ -46,8 +46,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await pin.getAttribute('data-node-glyph'),key);assert.notEqual(await pin.evaluate(el=>getComputedStyle(el,':after').content),'none');
    }
   }
+  const realMini=panel.locator('[data-ps-mini-brain] .brain-region[data-brain-key="sensor.power"]');
+  await realMini.waitFor();assert.equal(await realMini.getAttribute('data-node-glyph'),'power');
   assert.deepEqual(await page.evaluate(()=>measureGlyphs()),[]);
-  const mutations=await page.evaluate(()=>measureGlyphs(true));assert.equal(mutations.length,4);
+  const mutations=await page.evaluate(()=>measureGlyphs(true));assert.deepEqual(mutations.map(row=>[row.scope,row.attribute]).sort(),[['full','data-node-glyph'],['mini','data-node-glyph'],['zone','data-ps-entity-glyph'],['zone','data-ps-glyph-symbol'],['zone-mini','data-node-glyph']].sort());
+  assert(mutations.every(row=>row.entity==='sensor.power'||row.entity?.includes('Fixture power')));
+  assert.equal(await realMini.getAttribute('data-node-glyph'),'sensor');
   assert.equal(await list.locator('dt').filter({hasText:'Fixture power'}).locator('.ps-entity-glyph').getAttribute('data-ps-entity-glyph'),'sensor');
   for(const id of ['full','mini'])assert.equal(await page.locator('#'+id+' .brain-region[data-brain-key="sensor.power"]').getAttribute('data-node-glyph'),'sensor');
   console.log((bundled?'App packaged modules':'native')+' '+width+': Zone/Mini/Full icon parity, exact unit mismatch neutral, 100 snapshots 0 writes, change '+mutations.length+' writes');await page.close();

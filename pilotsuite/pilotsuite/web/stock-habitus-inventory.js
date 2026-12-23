@@ -1,6 +1,6 @@
 // Display-only zone name; same contract as the two classic UI hosts.
 export function zoneNavigationName(name){
-  return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz$/iu,''):name;
+  return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz[.]*$/iu,'').replace(/[\p{White_Space}\uFEFF]*[.]+$/u,'').trim():name;
 }
 /* Rebuilt stock inventory, using only existing Home Assistant UI read rights. */
  const ROOT='habitus_zone';

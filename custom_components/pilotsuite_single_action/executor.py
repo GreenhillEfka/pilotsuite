@@ -195,6 +195,7 @@ class Executor:
         no batch and no save/restore automatically on any failure.
         """
         from .scene_live_test_contract import _reliable
+        from .scene_leaf_identity import single_leaf
         from homeassistant.auth.permissions.const import POLICY_CONTROL,POLICY_READ
         if (not self._source._guard.locked() or not isinstance(connection,ActiveConnection)
             or connection.hass is not self._hass or connection.user is None or enabled() is not True
@@ -213,6 +214,7 @@ class Executor:
                     or entry.entity_id!=leaf.entity or entry.domain!='light' or entry.platform!=leaf.platform
                     or entry.disabled or entry.hidden_by or entry.entity_category is not None
                     or state is not leaf.state or not _reliable(leaf,'on' if restore else 'off')
+                    or not single_leaf(self._hass,entry,state)
                     or not self._source.peer.allows(user,binding)
                     or not user.permissions.check_entity(binding.zone_id,POLICY_READ)
                     or not all(user.permissions.check_entity(leaf.entity,p) for p in (POLICY_READ,POLICY_CONTROL))

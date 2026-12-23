@@ -204,3 +204,13 @@ input[type="number"], input[type="datetime-local"] { width: 100%; min-width: 0; 
 .ps-reference-page #aenderungsverlauf pre {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;max-width:100%;margin-block:1rem;}
 .ps-reference-page #aenderungsverlauf summary {min-height:44px;cursor:pointer;line-height:1.5;}
 @media(max-width:560px){.ps-reference-page main{padding-block:16px;gap:12px}.ps-reference-page .panel{padding:16px;}}
+
+/* PilotSuite handbook: local, responsive, accessible, no script or remote media. */
+.ps-reference-page #inhalt .ps-wiki-lead {font-size:clamp(1rem,2.1vw,1.22rem);max-width:65ch;color:var(--ps-muted);}
+.ps-reference-page #inhalt nav ul {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem;list-style:none;padding:0;}
+.ps-reference-page #inhalt nav a {width:100%;padding:.45rem .75rem;background:var(--ps-soft);border-radius:var(--ps-radius-control);color:var(--ps-text);}
+.ps-reference-page #inhalt section h2 {border-inline-start:3px solid var(--ps-brand-violet);padding-inline-start:.65rem;}
+.ps-reference-page #inhalt section dl {display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem 1rem;margin-block:1rem;}
+.ps-reference-page #inhalt section dt {color:var(--ps-accent);padding:.5rem .65rem;background:var(--ps-soft);border-radius:var(--ps-radius-control);}
+.ps-reference-page #inhalt section dd {margin:0 0 .65rem;padding:0 .65rem .5rem;border-bottom:1px solid var(--ps-line);}
+@media(min-width:700px){.ps-reference-page #inhalt section dl {grid-template-columns:minmax(8rem,1fr) minmax(0,2.5fr);align-items:start;}.ps-reference-page #inhalt section dd {padding:.5rem .65rem;}}

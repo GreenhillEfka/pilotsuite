@@ -49,6 +49,8 @@ async def run():
         second_entry=registry.async_get_or_create('light','disposable','second_light',suggested_object_id='disposable_second')
         registry.async_update_entity(second_entry.entity_id,area_id=first_entry.area_id,labels=first_entry.labels)
         second=second_entry.entity_id
+        hue=registry.async_get_or_create('light','hue','ambiguous_hue_group',suggested_object_id='disposable_hue_group')
+        registry.async_update_entity(hue.entity_id,area_id=first_entry.area_id,labels=first_entry.labels)
         def attrs(power):return {'supported_features':0,'supported_color_modes':['onoff'],**({'color_mode':'onoff'} if power=='on' else {})}
         hass.states.async_set(leaf,'off',attrs('off'));hass.states.async_set(second,'off',attrs('off'));calls=[];entries=[]
         async def inert(call):
@@ -98,6 +100,14 @@ async def run():
                         async def undo(ticket):return (await send('undo',receipt=ticket['undo'],confirmed=True))['result']
                         assert (await prepare())['status']=='unavailable' and not calls
                         await grant('grant','turn_off')
+                        # Grouped Hue lights can share the same platform and onoff mode;
+                        # do not dispatch without a positive loaded leaf identity.
+                        for kind in ({'is_hue_group':True},{'hue_type':'room'},{'group':True},{}):
+                            hass.states.async_set(hue.entity_id,'off',{**attrs('off'),**kind})
+                            hue_binding,_=current(hass,zone,hue.entity_id)
+                            await grant('grant','turn_on',hue_binding);await grant('grant','turn_off',hue_binding)
+                            assert (await send('prepare',desired=[{'entity':hue.entity_id,'state':'on'}]))['result']['status']=='unavailable'
+                        assert not calls
                         assert not (await send('prepare',target=denied,desired=desired))['success']
                         assert (await send('prepare',desired=[{'entity':foreign,'state':'on'}]))['result']['status']=='unavailable'
                         assert not (await send('prepare',desired=[{'entity':leaf,'state':'on','brightness':128}]))['success']

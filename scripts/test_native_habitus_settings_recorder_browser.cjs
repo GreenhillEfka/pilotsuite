@@ -38,6 +38,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.evaluate(()=>reads[0].resolve(make()));
    await panel.getByText('2 beobachtete Anwesenheitsbeginne · 4 beobachtete Licht-Einschaltungen.',{exact:true}).waitFor();
    await panel.getByText('Vollständigkeit und Ursprung nicht bestätigt.',{exact:false}).waitFor();
+   await panel.getByText('Musterhäufigkeit: nicht bewertbar. Historische Recorder-Daten allein belegen keine vollständige Lernbeobachtung.',{exact:true}).waitFor();
    assert.equal(await panel.getByText('Nicht anzeigen',{exact:true}).count(),0);
    assert.equal(await panel.getByRole('button',{name:/Rückgängig|Schalten|Speichern/}).count(),0);
    const period=panel.getByLabel('Zeitraum');assert.equal(await period.inputValue(),'2');

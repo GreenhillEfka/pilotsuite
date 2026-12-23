@@ -57,7 +57,20 @@ async def _reject_redirect(*_):
     raise ValueError("redirect refused")
 
 
-async def verify_admin(token, actor):
+def confirmed_native_panel(panels):
+    """Only the exact current PilotSuite native route, never an arbitrary URL."""
+    if type(panels) is not dict or len(panels)>256:return False
+    panel=panels.get("pilotsuite-zone")
+    if type(panel) is not dict or panel.get("url_path")!="pilotsuite-zone" or panel.get("component_name")!="custom":return False
+    config=panel.get("config")
+    if type(config) is not dict or type(config.get("pilotsuite_control_protocol")) is not int or config["pilotsuite_control_protocol"]!=3:return False
+    custom=config.get("_panel_custom")
+    return (type(custom) is dict and custom.get("name")=="ps-zone-action" and
+            custom.get("module_url")=="/pilotsuite-single-action/zone-v27.js" and
+            custom.get("embed_iframe") is False and custom.get("trust_external") is False)
+
+
+async def verify_admin(token, actor, *, native_panel=False):
     """Fixed documented Supervisor/Core endpoints, existing app grant only."""
     trace=TraceConfig();trace.on_request_redirect.append(_reject_redirect)
     try:
@@ -81,7 +94,19 @@ async def verify_admin(token, actor):
                     if auth.get("type")!="auth_ok" or auth.get("ha_version")!=CORE_VERSION:return False
                     await socket.send_json({"id":1,"type":"config/auth/list"})
                     reply=await socket.receive_json()
-                    return (reply.get("id")==1 and reply.get("type")=="result" and reply.get("success") is True
+                    if not (reply.get("id")==1 and reply.get("type")=="result" and reply.get("success") is True
+                            and current_human_admin(reply.get("result"),actor)):return False
+                    if not native_panel:return True
+                    # The stock get_panels response is reduced immediately to
+                    # one exact native descriptor. No user identity, panel data,
+                    # credentials or URL are exposed to the browser.
+                    await socket.send_json({"id":2,"type":"get_panels"})
+                    reply=await socket.receive_json()
+                    if not (reply.get("id")==2 and reply.get("type")=="result" and reply.get("success") is True
+                            and confirmed_native_panel(reply.get("result"))):return False
+                    await socket.send_json({"id":3,"type":"config/auth/list"})
+                    reply=await socket.receive_json()
+                    return (reply.get("id")==3 and reply.get("type")=="result" and reply.get("success") is True
                             and current_human_admin(reply.get("result"),actor))
     except (ClientError,TimeoutError,ValueError,TypeError,AttributeError,OSError,RecursionError):
         return False

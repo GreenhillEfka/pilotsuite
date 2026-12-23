@@ -53,9 +53,9 @@ const assets={
    const panel=page.locator('ps-zone-action'),toggle=panel.getByRole('checkbox',{name:'Anatomische Kontur (neutrale Vorschau)',exact:true});
    const record=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
    await toggle.waitFor();
-   assert.equal(await record(),null);
+   assert.equal(await toggle.isChecked(),true);
    const before=await page.evaluate(()=>calls.length);
-   await toggle.check();await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
+   await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
    assert.equal(await page.evaluate(()=>calls.length),before);
    const first=await record();assert.deepEqual(first.assignments,[[other,0],[visual,1]]);
    const full=(await page.evaluate(()=>draws)).slice(-14);
@@ -85,26 +85,27 @@ const assets={
    // A mismatch invalidates previously scoped anatomy on the next exact read.
    await mini.locator(':scope > summary').click();
    await mini.getByText(/Zonenstruktur und aktuelle Entitäten\./).waitFor();
-   assert.equal(await mini.locator('canvas').count(),0);
+   await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
+   assert.equal(await mini.locator('canvas').count(),1);
    assert.deepEqual(await page.evaluate(n=>calls.slice(n).map(req=>[req.type.split('/').at(-1),req.anchor]).sort(),beforeGraph),[['brain_topology',anchor],['workspace',anchor]]);
    await mini.locator(':scope > summary').click();
    await mini.locator('.brain-panel').waitFor({state:'detached'});
    await mini.locator(':scope > summary').click();
    await mini.getByText(/Zonenstruktur und aktuelle Entitäten\./).waitFor();
-   assert.equal(await mini.locator('canvas').count(),0);
+   await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
+   assert.equal(await mini.locator('canvas').count(),1);
    assert.deepEqual(await record(),first);
    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('pilotsuite.brain-anatomy-slots.v1:')).length),1);
    // Suspend first metadata load under a new instance, then revoke the
    // authenticated actor before the old projection can create a preference.
-   await page.evaluate(()=>window.host.openView('brain'));
-   await toggle.waitFor();
    let release,seen;
    const hit=new Promise(resolve=>{seen=resolve;});
    await page.route(origin+'/brain-anatomy-segments-v1.json',async req=>{
     await new Promise(resolve=>{release=resolve;seen();});
     try{await req.fulfill({path:source('brain-anatomy-segments-v1.json'),contentType:'application/json'});}catch{}
    });
-   await toggle.click();await hit;
+   await page.evaluate(()=>window.host.openView('brain'));
+   await toggle.waitFor();assert.equal(await toggle.isChecked(),true);await hit;
    await page.evaluate(()=>{window.host.hass={...window.host.ha,user:{id:'revoked-fixture-actor',is_admin:false}};});
    release();
    await page.waitForTimeout(100);

@@ -50,7 +50,11 @@ async def run():
         try:
             from custom_components.pilotsuite_single_action import native_hermes_attestation as native
             source=hass.data[DOMAIN]
+            # First human created by Core owns the instance; demoting an owner
+            # by changing groups would not revoke admin. Use an ordinary admin.
+            owner=await hass.auth.async_create_user("Fixture independent owner",group_ids=[GROUP_ID_ADMIN])
             human=await hass.auth.async_create_user("Fixture human admin",group_ids=[GROUP_ID_ADMIN])
+            assert owner.is_owner and not human.is_owner
             other=await hass.auth.async_create_user("Fixture different admin",group_ids=[GROUP_ID_ADMIN])
             ordinary=await hass.auth.async_create_user("Fixture reader",group_ids=[GROUP_ID_USER])
             machine=await hass.auth.async_create_user("Fixture synthetic machine admission",group_ids=[GROUP_ID_ADMIN])
@@ -101,9 +105,12 @@ async def run():
                     assert await second.current(human.id,REV) is None
                     await second.close()
                     assert not manager.rows
+                    from check_core_hermes_manual_chain import prove_manual_chain
+                    await prove_manual_chain(hass=hass,domain=DOMAIN,manager=manager,client=client,connect=connect,
+                        machine_send=machine_send,human=human,other=other,ordinary=ordinary,origin=origin,directory=directory)
                     native.ATTESTATION_READY=False
             remove();assert calls==[],calls
         finally:await hass.async_stop()
     print(f"PASS actual Core {runtime} human refresh-session WS proof, replay/wrong actor/role, revoke and disconnect; simulated unique machine only, zero commands")
 
-if __name__=="__main__":asyncio.run(asyncio.wait_for(run(),60))
+if __name__=="__main__":asyncio.run(asyncio.wait_for(run(),120))
