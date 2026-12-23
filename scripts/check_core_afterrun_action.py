@@ -69,14 +69,33 @@ async def run(expected_core):
             'http':{'server_host':'127.0.0.1','server_port':port},'api':{},'websocket_api':{},'frontend':{},'config':{},
             DOMAIN:{'native_zones':True,'native_sidebar':False},
             'input_number':{'fixture_afterrun':{'min':5,'max':30,'step':1,'initial':10,'unit_of_measurement':'min'},
-              'fixture_rule_lux':{'min':0,'max':200,'step':1,'initial':25,'unit_of_measurement':'lx'},
-              'fixture_rule_percent':{'min':0,'max':100,'step':5,'initial':40,'unit_of_measurement':'%'}},
+              'fixture_rule_lux':{'min':0,'max':200,'step':1,'initial':25,'unit_of_measurement':'lx'}},
             'timer':{'fixture_afterrun':{'duration':'00:10:00','restore':False}},'automation':[doc,lux_doc,percent_doc]}
         try:
             assert await async_from_config_dict(config,hass) is hass
             await hass.async_start();await hass.async_block_till_done()
             admin=await hass.auth.async_create_user('Synthetic admin',group_ids=[GROUP_ID_ADMIN])
             reader=await hass.auth.async_create_user('Synthetic reader',group_ids=[GROUP_ID_USER])
+            # The reviewed percent-helper contract explicitly requires a
+            # native storage-created (editable) InputNumber. YAML-created
+            # input numbers advertise editable=False on both pinned Cores.
+            # Use the same native authenticated create endpoint as the
+            # existing protocol fixture, not a forged editable state.
+            origin=f'http://127.0.0.1:{port}'
+            refresh=await hass.auth.async_create_refresh_token(admin,client_id=origin+'/')
+            token=hass.auth.async_create_access_token(refresh)
+            async with ClientSession() as session,session.ws_connect(origin+'/api/websocket') as ws:
+                assert (await ws.receive_json())['type']=='auth_required'
+                await ws.send_json({'type':'auth','access_token':token})
+                assert (await ws.receive_json())['type']=='auth_ok'
+                await ws.send_json({'id':1,'type':'input_number/create','name':'Fixture Rule Percent',
+                    'min':0,'max':100,'step':5,'initial':40,'unit_of_measurement':'%'})
+                created=await ws.receive_json()
+                assert created['success'],created
+            await hass.async_block_till_done()
+            percent_state=hass.states.get(percent_helper)
+            assert percent_state and percent_state.attributes.get('editable') is True,percent_state
+            assert float(percent_state.state)==40,percent_state
             registry=er.async_get(hass);labels=lr.async_get(hass)
             tag=labels.async_create('Fixture Afterrun').label_id;general=labels.async_create('Habitus Zone').label_id
             area=ar.async_get(hass).async_create('Fixture Afterrun',labels={tag})
@@ -104,7 +123,7 @@ async def run(expected_core):
             registry.async_update_entity(percent_helper,area_id=room.id,labels={tag,control,percent_role})
 
             await hass.async_block_till_done()
-            from custom_components.pilotsuite_single_action.native import current_afterrun
+            from custom_components.pilotsuite_single_action.native import current_afterrun,native_rule_context_snapshot
             proof=current_afterrun(hass,admin,ANCHOR,rule,HELPER,PATH)
             assert proof and proof['baseline']==10 and proof['binding'][-1]==TIMER,proof
             assert hass.services.supports_response(DOMAIN,'compare_afterrun') is SupportsResponse.ONLY
@@ -123,6 +142,8 @@ async def run(expected_core):
                 (rule,HELPER,'afterrun_minutes',10,'min'),
                 (lux_rule,lux_helper,'lux_condition',25,'lx'),
                 (percent_rule,percent_helper,'percent_trigger',40,'%')):
+                snapshot=native_rule_context_snapshot(hass,admin,ANCHOR,selected)
+                assert snapshot is not None,('reviewed rule context not available',kind,selected)
                 result=await rule_context(selected)
                 assert result['status']=='configured' and result['coverage']=='reviewed_parameters_only' and result['enabled'] is True,result
                 parameter,=result['parameters']
@@ -138,9 +159,6 @@ async def run(expected_core):
             try:await rule_context(rule,parent=Context().id)
             except HomeAssistantError:pass
             else:raise AssertionError('inherited human context treated as direct human')
-            origin=f'http://127.0.0.1:{port}'
-            refresh=await hass.auth.async_create_refresh_token(admin,client_id=origin+'/')
-            token=hass.auth.async_create_access_token(refresh)
             async with ClientSession() as session,session.ws_connect(origin+'/api/websocket') as ws:
                 assert (await ws.receive_json())['type']=='auth_required'
                 await ws.send_json({'type':'auth','access_token':token})

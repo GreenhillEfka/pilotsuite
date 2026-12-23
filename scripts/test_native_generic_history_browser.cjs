@@ -23,7 +23,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     {entity:co2,name:'CO2',unit:'ppm',state:'500'},{entity:energy,name:'Energie',unit:'kWh',state:'1.234'},
     {entity:'binary_sensor.fixture_presence',name:'Bewegung',unit:'%',state:'on'},
     {entity:'sensor.fixture_unknown',name:'Unbekannt',unit:'W',state:'unknown'},
-    {entity:'sensor.fixture_text',name:'Text',unit:'<x>',state:'12'}];
+    {entity:'sensor.fixture_text',name:'Text',unit:'<x>',state:'12'},
+    {entity:'sensor.fixture_bulk_6',name:'Übersicht Fixture 6',unit:null,state:'6'},
+    {entity:'sensor.fixture_bulk_7',name:'Übersicht Fixture 7',unit:null,state:'7'}];
    const states=Object.fromEntries(rows.map(row=>[row.entity,{entity_id:row.entity,state:row.state,attributes:{unit_of_measurement:row.unit}}]));
    window.ops=[];window.revoke=energy;window.delay=false;window.release=null;
    el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states,callWS:async req=>{
@@ -80,6 +82,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.deepEqual((await page.evaluate(()=>ops.filter(req=>req.type==='history/history_during_period'))).at(-1).entity_ids,['sensor.fixture_power']);
    console.log(width+': room-only automatic numeric history, revoked roster drops late payload, detailed history retained');await page.close();continue;
   }
+  // A modern long sensor roster is already open; search is available on
+  // entry and pure unitless rows must never start Recorder history.
+  const search=list.getByRole('searchbox',{name:'Sensorwerte suchen',exact:true});await search.waitFor();
+  await search.fill('ubersicht 6');await list.getByRole('status').filter({hasText:/^1 von /}).waitFor();
+  assert.equal(await list.locator('dl>div:visible').count(),1);
+  assert.match(await list.locator('dl>div:visible').first().textContent(),/Übersicht Fixture 6/);
+  await search.fill('not a matching sensor');await list.getByRole('status').filter({hasText:'Keine passenden Sensorwerte.'}).waitFor();
+  assert.equal(await list.locator('dl>div:visible').count(),0);
+  await list.getByRole('button',{name:'Suche leeren',exact:true}).click();
+  assert.equal(await list.locator('dl>div:visible').count(),8);assert.equal(await search.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await list.locator('summary').click();assert.equal(await list.evaluate(el=>el.open),false);
+  await list.locator('summary').click();assert.equal(await list.evaluate(el=>el.open),true);
+  await page.waitForTimeout(100);assert.equal(await count(),initialCount,'filter, clear and reopen do not fetch unitless or previously loaded history');
   // Hidden views discard pending data; foreground visibility can resume a bounded read.
   await host.evaluate(el=>{window.delay=true;el.openView('zones',{anchor:'binary_sensor.test_zone'});});
   await list.waitFor();await chart('sensor.fixture_power').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);

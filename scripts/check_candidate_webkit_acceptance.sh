@@ -7,9 +7,10 @@ export PILOTSUITE_BROWSER_ENGINE=webkit
 # fixture payloads, or command arguments as part of this summary.
 suite_started=$SECONDS
 completed=0
+failed=0
 summary() {
   local status=$?
-  printf '\n[acceptance-summary] completed=%d elapsed_seconds=%d exit=%d\n'     "$completed" "$((SECONDS-suite_started))" "$status"
+  printf '\n[acceptance-summary] completed=%d failed=%d elapsed_seconds=%d exit=%d\n'     "$completed" "$failed" "$((SECONDS-suite_started))" "$status"
   return "$status"
 }
 trap summary EXIT
@@ -24,7 +25,8 @@ run() {
   fi
   ((++completed))
   printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n'     "$label" "$((SECONDS-started))" "$status"
-  return "$status"
+  if (( status != 0 )); then ((++failed)); fi
+  return 0
 }
 run registry-search node scripts/test_brain_registry_search_browser.cjs
 run scene-search node scripts/test_brain_scene_search_browser.cjs
@@ -120,3 +122,6 @@ for width in 320 1280; do
     run "fan-details-app-$device_view-$width" env PILOTSUITE_TEST_FAN_DIALOG="$device_view" PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   done
 done
+
+# All independent fixtures have now run. A single failure still fails CI.
+(( completed > 0 && failed == 0 ))

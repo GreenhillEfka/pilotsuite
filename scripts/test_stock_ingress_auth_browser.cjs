@@ -569,7 +569,8 @@ function start(script,args,find){
   };
   await zoneReading.filter({hasText:/^20,5 °C$/}).waitFor();
   const sensors=appFrame.locator('.ps-workspace-sensors');
-  await sensors.locator('summary').click();
+  await sensors.locator('summary').waitFor();
+  assert.equal(await sensors.evaluate(el=>el.open),true,'sensor values and visible histories open automatically');
   const searchSensors=sensors.getByRole('searchbox',{name:'Sensorwerte suchen',exact:true});
   await searchSensors.waitFor();
   await primary.setViewportSize({width:320,height:852});
@@ -586,6 +587,7 @@ function start(script,args,find){
   assert.ok(await sensorRows.count()>6);
   assert.equal(await searchSensors.evaluate(el=>el.getRootNode().activeElement===el),true);
   await sensors.locator('summary').click();
+  assert.equal(await sensors.evaluate(el=>el.open),false,'the user can deliberately collapse the sensor list');
   await primary.setViewportSize({width:393,height:852});
   const brainLink=appFrame.getByRole('button',{name:'Diese Zone im Brain',exact:true});
   await brainLink.focus();
@@ -906,7 +908,8 @@ function start(script,args,find){
   await appFrame.locator('.brain-drawing .brain-verified-edge').first().waitFor({state:'visible'});
   assert.equal(await appFrame.locator('.brain-drawing .brain-verified-live').count(),0);
   const proofList=appFrame.locator('.brain-index').filter({hasText:'Regelschritte und Ziele als Liste'});
-  await proofList.locator('summary').click();
+  await proofList.locator('summary').waitFor();
+  if(!await proofList.evaluate(el=>el.open))await proofList.locator('summary').click();
   await proofList.locator('[data-brain-list-step="branch:action/9"]').getByText('Früher bestätigt',{exact:true}).waitFor();
   assert.equal(await proofList.locator('.brain-step-proof:not([hidden])').count(),1);
   assert.equal(await current('brain'),'page');
