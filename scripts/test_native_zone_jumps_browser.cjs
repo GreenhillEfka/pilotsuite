@@ -107,6 +107,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(width===320){
    const assertCompact=async(label,allowance=44.5)=>{
     const actual=await measureNav(),original=await measureNav(true);
+    const sidePadding=await main.getByRole('button',{name:'Habitus-Zonen',exact:true}).evaluate(el=>{const c=getComputedStyle(el),r=getComputedStyle(document.documentElement);return {left:parseFloat(c.paddingLeft),right:parseFloat(c.paddingRight),rem:parseFloat(r.fontSize),display:getComputedStyle(el.parentElement).display}});
+    assert(sidePadding.display==='grid'&&Math.abs(sidePadding.left-sidePadding.rem/4)<.05&&Math.abs(sidePadding.right-sidePadding.rem/4)<.05,'actual narrow primary grid and physical insets '+JSON.stringify(sidePadding));
     const details=label+' '+JSON.stringify({actual,original});
     assert(actual.display==='grid'&&actual.fits&&!actual.overlap&&actual.primaryRow&&actual.arrowRow&&actual.secondaryPairs&&actual.wordsFit&&actual.docsSpacing,details);
     // Compare the same named controls at the same actual runtime font. When
@@ -124,10 +126,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     // The genuine HA shell uses sans-serif edge-to-edge; explicitly exercise
     // the wider monospaced fallback too, without assuming its measured height
     // or forcing every utility label into a single row.
-    for(const [family,margin,label] of [['sans-serif','0','ha-sans'],['monospace','8px','wide-fallback']]){
-     await page.evaluate(([family,margin])=>{document.body.style.margin=margin;document.body.style.fontFamily=family;document.documentElement.style.fontSize='16px';},[family,margin]);
+    for(const [family,margin,fontSize,label] of [['sans-serif','0','16px','ha-sans'],['monospace','8px','16px','wide-fallback'],['"DejaVu Sans Mono", monospace','8px','17px','wider-fallback']]){
+     await page.evaluate(([family,margin,fontSize])=>{document.body.style.margin=margin;document.body.style.fontFamily=family;document.documentElement.style.fontSize=fontSize;},[family,margin,fontSize]);
      await assertCompact(label);
-     if(label==='wide-fallback'){
+     if(label==='wide-fallback'||label==='wider-fallback'){
       const editor=main.locator('[data-ps-nav-branch=editor]'),disclosure=editor.locator('summary');
       const before=await ws();await disclosure.press('Enter');
       const items=await editor.getByRole('button').evaluateAll(buttons=>buttons.map(el=>{
