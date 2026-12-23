@@ -17,6 +17,7 @@ from homeassistant.components.ai_task import AITaskEntity,AITaskEntityFeature,Ge
 from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES
 from homeassistant.components.network import network
 from homeassistant.core import Context
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.chat_session import async_get_chat_session
 from test_native_workspace_install_core import DOMAIN,ROOT,boot,no_adapters
 import shutil
@@ -53,15 +54,26 @@ async def run():
             assert not prefs["gen_image_entity_id"]
             user=await hass.auth.async_create_user("Fixture administrator",group_ids=[GROUP_ID_ADMIN])
             context=Context(user_id=user.id)
-            # Pinned Core's public nested session contract reuses the active
-            # session; it does not isolate a subordinate provider by default.
+            # Explicitly requesting the active ID reuses the same session
+            # for the same owner. Omitting the ID instead starts a distinct
+            # conversation, including inside the public image operation.
+            other=await hass.auth.async_create_user("Other fixture administrator",group_ids=[GROUP_ID_ADMIN])
             with async_get_chat_session(hass,context=context) as outer:
-                with async_get_chat_session(hass,context=context) as inner:
-                    assert inner is outer
-            with patch("aiohttp.ClientSession.post",side_effect=AssertionError("unexpected outbound call")):
-                answer=await async_generate_image(hass,entity_id=provider.entity_id,
-                    task_name="Fixture image",instructions="Synthetic geometric shape",context=context)
+                outer_id=outer.conversation_id
+                with async_get_chat_session(hass,conversation_id=outer_id,context=context) as same:
+                    assert same is outer and same.user_id==user.id
+                with async_get_chat_session(hass,context=context) as fresh:
+                    assert fresh is not outer and fresh.conversation_id!=outer_id and fresh.user_id==user.id
+                try:
+                    with async_get_chat_session(hass,conversation_id=outer_id,context=Context(user_id=other.id)):
+                        raise AssertionError("foreign conversation owner accepted")
+                except Unauthorized:
+                    pass
+                with patch("aiohttp.ClientSession.post",side_effect=AssertionError("unexpected outbound call")):
+                    answer=await async_generate_image(hass,entity_id=provider.entity_id,
+                        task_name="Fixture image",instructions="Synthetic geometric shape",context=context)
                 assert len(provider.calls)==1 and provider.calls[0][:2]==("Synthetic geometric shape",None)
+                assert provider.calls[0][2]==answer["conversation_id"]!=outer_id
                 assert "image_data" not in answer and answer["mime_type"]=="image/png"
                 assert answer["media_source_id"].startswith("media-source://ai_task/image/")
                 assert isinstance(answer["url"],str) and answer["url"].startswith("/") and "authSig=" in answer["url"]
@@ -74,6 +86,6 @@ async def run():
             assert not (PilotSuiteDataTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
             assert not (PilotSuiteDecisionTask._attr_supported_features&AITaskEntityFeature.GENERATE_IMAGE)
         finally:await hass.async_stop()
-    print(f"PASS pinned Core {runtime}: actual public image API stores media and returns signed result, no raw bytes; nested session reuses context, no PilotSuite image entity")
+    print(f"PASS pinned Core {runtime}: actual public image API stores media and returns signed result, no raw bytes; explicit same-ID session reuse, implicit fresh session, different owner denied, no PilotSuite image entity")
 
 if __name__=="__main__":asyncio.run(asyncio.wait_for(run(),60))
