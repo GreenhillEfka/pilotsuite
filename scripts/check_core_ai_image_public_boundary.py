@@ -10,11 +10,13 @@ from importlib.metadata import version
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from homeassistant import setup
 from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.components.ai_task import AITaskEntity,AITaskEntityFeature,GenImageTaskResult,async_generate_image
-from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES
+from homeassistant.components.ai_task.const import DATA_COMPONENT,DATA_PREFERENCES,DATA_MEDIA_SOURCE
+from homeassistant.components.media_source import MediaSourceItem
 from homeassistant.components.network import network
 from homeassistant.core import Context
 from homeassistant.exceptions import Unauthorized
@@ -39,11 +41,11 @@ async def run():
     with tempfile.TemporaryDirectory(prefix="ps-image-api-boundary-") as directory:
         shutil.copytree(ROOT/"custom_components"/DOMAIN,Path(directory)/"custom_components"/DOMAIN,
             ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
-        hass=await boot(directory)
+        # Bind the disposable media root before Core startup. The AI Task
+        # LocalSource is a singleton that may already be loaded by frontend/config.
+        media=Path(directory,"fixture-media");media.mkdir()
+        hass=await boot(directory,media_dirs={"local":str(media)})
         try:
-            media=Path(directory,"fixture-media");media.mkdir()
-            hass.config.media_dirs={"local":str(media)}
-            hass.config.allowlist_external_dirs.add(str(media))
             assert await setup.async_setup_component(hass,"ai_task",{})
             provider=FixtureImage();provider.calls=[]
             component=hass.data[DATA_COMPONENT]
@@ -78,8 +80,20 @@ async def run():
                 assert answer["media_source_id"].startswith("media-source://ai_task/image/")
                 assert isinstance(answer["url"],str) and answer["url"].startswith("/") and "authSig=" in answer["url"]
                 assert answer["width"]==answer["height"]==1 and answer["model"]=="fixture-only"
-                files=list((media/"ai_task"/"image").glob("*.png"))
-                assert len(files)==1 and files[0].read_bytes()==PNG
+                # Resolve the returned exact media identifier through the
+                # loaded Core media source; do not guess a storage filename.
+                source=hass.data[DATA_MEDIA_SOURCE]
+                item=MediaSourceItem.from_uri(hass,answer["media_source_id"],None)
+                resolved=await source.async_resolve_media(item)
+                assert resolved.mime_type=="image/png" and resolved.path is not None,resolved
+                root=Path(source.media_dirs["image"]).resolve()
+                assert root==media.resolve()/"ai_task"/"image",root
+                path=Path(resolved.path).resolve()
+                assert path.parent==root and path.suffix==".png",path
+                assert urlsplit(answer["url"]).path==urlsplit(resolved.url).path
+                files=await hass.async_add_executor_job(lambda:list(root.iterdir()))
+                assert [entry.resolve() for entry in files]==[path],files
+                assert await hass.async_add_executor_job(path.read_bytes)==PNG
             assert hass.data[DATA_PREFERENCES].as_dict()==prefs
             # No capability falsely registered by PilotSuite.
             from custom_components.pilotsuite_single_action.ai_task import PilotSuiteDataTask,PilotSuiteDecisionTask

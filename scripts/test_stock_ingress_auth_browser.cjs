@@ -38,7 +38,7 @@ function start(script,args,find){
   const context=await browser.newContext({hasTouch:true,viewport:{width:393,height:852}});
   const sceneRequests=[];
   const deviceWrites=[];
-  let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=false;
+  let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=null;
   let failZoneEditorRead=false,failEditorTopology=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
   const historyRequests=[];
   await context.routeWebSocket(url=>url.host===new URL(origin).host&&url.pathname==='/api/websocket',socket=>{
@@ -62,8 +62,8 @@ function start(script,args,find){
      }
     }
     if(request?.type==='pilotsuite_single_action/scene_existing')sceneRequests.push(request);
-    if(failZoneEvidence&&request?.type==='pilotsuite_single_action/brain_runs'){
-     failZoneEvidence=false;
+    if(failZoneEvidence&&request?.type==='pilotsuite_single_action/brain_runs'&&request.anchor===failZoneEvidence){
+     failZoneEvidence=null;
      socket.send(JSON.stringify({id:request.id,type:'result',success:false,error:{code:'unknown_error',message:'Fixture evidence fetch failed'}}));
      return;
     }
@@ -500,11 +500,17 @@ function start(script,args,find){
   assert.equal(await appFrame.locator('html').evaluate(el=>el.ownerDocument.location.hash),zoneListHash);
   await primary.setViewportSize({width:393,height:852});
   const zoneEvidence=appFrame.locator('details.ps-zone-runs');
-  const openEvidence=()=>zoneEvidence.locator('summary').click();
+  const openEvidence=async()=>{
+   await zoneEvidence.locator('summary').waitFor();
+   assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone evidence is automatically opened on entry');
+  };
+  // The initial automatic shared Mini-Brain/evidence request must fail for
+  // the newly selected exact zone, not a previous zone or a manual toggle.
+  failZoneEvidence='binary_sensor.native_presence_1';
   await appFrame.getByRole('button',{name:/^native presence 1(?:\s|$)/}).click();
-  failZoneEvidence=true;
   await openEvidence();
   await zoneEvidence.getByText('Regelspuren für diese Zone konnten nicht abgerufen werden.',{exact:true}).waitFor();
+  assert.equal(failZoneEvidence,null,'initial exact zone read consumed the injected failure');
   assert.equal(await zoneEvidence.locator('.ps-run-check time').count(),0,'a failed read has no successful timestamp');
   await zoneEvidence.getByRole('button',{name:'Regelspuren aktualisieren',exact:true}).press('Enter');
   await zoneEvidence.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.',{exact:true}).waitFor();
@@ -1338,7 +1344,24 @@ function start(script,args,find){
   assert.equal(await currentSensorList.evaluate(el=>el.open),true);
   assert.equal(await currentSensorList.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'sensor jump stays in the exact zone');
-  assert.equal(historyCalls,oldRecorderCalls,'opening live readings does not load recorder history');
+  // The detail jump may bring automatically hydrated, confirmed sensor
+  // histories into view. It must not request the bulk/no-unit/foreign
+  // inventory or an unbounded interval from Recorder.
+  const allowedAutoHistory=new Set(['sensor.native_zone_00_temperatur','sensor.native_zone_00_luftfeuchtigkeit',
+   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux']);
+  const assertAutoHistory=()=>{
+   const reads=historyRequests.slice(oldRecorderCalls),entities=reads.flatMap(read=>read.entity_ids);
+   assert.equal(new Set(entities).size,entities.length,'visible automatic histories are not fetched twice within the same zone view');
+   for(const read of reads){
+    assert.ok(Array.isArray(read.entity_ids)&&read.entity_ids.length>=1&&read.entity_ids.length<=8);
+    assert.equal(new Set(read.entity_ids).size,read.entity_ids.length);
+    assert.ok(read.entity_ids.every(id=>allowedAutoHistory.has(id)),JSON.stringify(read.entity_ids));
+    assert.equal(Date.parse(read.end_time)-Date.parse(read.start_time),6*3600000);
+    assert.equal(read.include_start_time_state,false);assert.equal(read.significant_changes_only,false);
+    assert.equal(read.minimal_response,false);assert.equal(read.no_attributes,false);
+   }
+  };
+  assertAutoHistory();
   const returnToJumps=appFrame.getByRole('button',{name:'Zur Bereichsauswahl',exact:true});
   assert.equal(await returnToJumps.count(),1);
   assert.equal(await currentSensorList.evaluate(el=>el.nextElementSibling?.textContent),'Zur Bereichsauswahl');
@@ -1347,11 +1370,14 @@ function start(script,args,find){
   assert.equal(await returnToJumps.count(),0,'return button is removed once focus returns to its source');
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'return does not create a navigation entry');
   const runJump=jumps.getByRole('button',{name:'Regelspuren',exact:true});
-  assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'rendering the zone does not open evidence');
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),true,'modern zone automatically opens evidence');
+  await zoneEvidence.locator('summary').click();
+  assert.equal(await zoneEvidence.evaluate(el=>el.open),false,'the user can deliberately collapse evidence');
   await runJump.press('Enter');
   assert.equal(await zoneEvidence.evaluate(el=>el.open),true);
   assert.equal(await zoneEvidence.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
   await zoneEvidence.locator('.ps-run-check time').waitFor();
+  assertAutoHistory();
   await returnToJumps.press('Enter');
   assert.equal(await runJump.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'reading evidence does not leave the zone');

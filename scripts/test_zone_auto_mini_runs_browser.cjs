@@ -55,6 +55,26 @@ const appRoot=path.resolve(__dirname,'../pilotsuite/pilotsuite/web/app-panel');
   assert.equal(await page.locator('[data-ps-mini-brain]').evaluate(el=>el.open),false);
   assert.equal(await page.locator('.ps-zone-runs').evaluate(el=>el.open),false);
   assert.deepEqual(await page.evaluate(()=>commands),[]);
+  // Modern entry auto-opens and reads once; an injected failure never
+  // produces a timestamp. Explicit retry reuses the same exact scope.
+  await page.evaluate(()=>{
+    fixture.disposeBrain?.();fixture.shadowRoot.replaceChildren();commands.length=0;pending.length=0;
+    fixture.ha.panelContract={legacy:false};fixture.ha.connection=Object.assign(new EventTarget(),{connected:true});
+    const original=fixture.call;let fail=true;
+    fixture.call=(op,args)=>{if(op==='brain_runs'&&fail){fail=false;commands.push([op,args]);return Promise.reject(Error('fixture initial read'));}return original(op,args);};
+    const shared=fixture.zoneBrainReadScope(fixture.anchor,fixture.seq);fixture.mountWorkspaceRuns(fixture.anchor,fixture.seq,shared);
+  });
+  const evidence=page.locator('.ps-zone-runs');
+  assert.equal(await evidence.evaluate(el=>el.open),true);
+  await evidence.getByText('Regelspuren für diese Zone konnten nicht abgerufen werden.',{exact:true}).waitFor();
+  assert.equal(await evidence.locator('.ps-run-check time').count(),0);assert.equal(await reads(),1);
+  const refresh=evidence.getByRole('button',{name:'Regelspuren aktualisieren',exact:true});await refresh.press('Enter');
+  await page.waitForFunction(()=>pending.length===1);await page.evaluate(()=>pending.shift()());
+  await evidence.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.',{exact:true}).waitFor();
+  await evidence.locator('.ps-run-check time[datetime]').waitFor();assert.equal(await reads(),2);
+  assert.equal(await refresh.evaluate(el=>el.getRootNode().activeElement===el),true);
+  assert.deepEqual(await page.evaluate(()=>commands.map(([op,args])=>[op,args.anchor])),
+    [['brain_runs','binary_sensor.fixture_zone'],['brain_runs','binary_sensor.fixture_zone']]);
   console.log((app?'App ':'native ')+width+': Mini and Runs shared automatic snapshot, disconnect/close discard, no writes');await page.close();
  }}finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
