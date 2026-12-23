@@ -265,8 +265,22 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     assert.equal(await pairs.count(),2,'navigation restores the exact run branch');
 
 
+    // A selected automation is a semantic leaf: camera zoom never
+    // discards the original rule/step evidence or its editor selection.
+    // Use the explicit zone breadcrumb for the separate navigation action.
+    await page.getByRole('button',{name:'Heranzoomen',exact:true}).tap();
+    const closeGraph=await pairs.first().getAttribute('d');
     await page.getByRole('button',{name:'Herauszoomen',exact:true}).tap();
+    assert.equal(await level.getAttribute('data-brain-level'),'rule');
+    await page.getByText('Regelkarte: Pilot Native Brain Fixture',{exact:true}).waitFor();
+    await actualStep.waitFor();
+    assert.equal(await pairs.count(),2,'zoom does not discard the confirmed rule step');
+    assert.notEqual(await pairs.first().getAttribute('d'),closeGraph,'zoom changes only the graph projection');
+    await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:/^native presence 0$/i}).tap();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
+    await page.getByText('Zonenkarte: native presence 0',{exact:true}).waitFor();
+    assert.equal(await chooseBrain.evaluate(el=>el.getRootNode().activeElement===el),true,'explicit zone return restores the selected rule entry');
+    console.log('PASS native rule camera zoom preserves exact receipt; zone breadcrumb restores exact rule-entry focus');
     const findTime=page.getByRole('button',{name:'Weitere Automationen',exact:true});
     const chooseTime=page.locator('.native-brain-list button').filter({hasText:/Pilot Native Topology Fixture/});
     for(let i=0;i<16&&!await chooseTime.count();i++){

@@ -1450,7 +1450,8 @@ function start(script,args,find){
   assert.notDeepEqual(await scopeGeometry(),rotated,'the touch zoom button still changes the camera');
   const overviewBookmark=await scopeGeometry();
   assert.notDeepEqual(overviewBookmark,initialOverview,'overview zoom and rotation move the marks');
-  const findBrainZone=appFrame.getByRole('searchbox',{name:'Zonen im Brain suchen',exact:true});
+  const brainSearch=appFrame.locator('.brain-zone-search');
+  const findBrainZone=brainSearch.getByRole('searchbox',{name:'Brain durchsuchen',exact:true});
   await primary.setViewportSize({width:320,height:852});
   const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
     const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
@@ -1458,7 +1459,11 @@ function start(script,args,find){
   await settleBrainSize();
   const narrowBookmark=await scopeGeometry();
   await findBrainZone.fill('native 0');
-  await appFrame.locator('.brain-zone-search').getByRole('status').filter({hasText:/^2 von 13 Zonen/}).waitFor();
+  // Modern overview search includes confirmed device/entity hints as well
+  // as zones. Its status counts all candidates, while the map list still
+  // filters only zone names and must not change markers or geometry.
+  await brainSearch.getByRole('status').filter({hasText:/^[1-9]\d* Treffer(?: · erste [1-9]\d* sichtbar)?$/}).waitFor();
+  for(const id of [0,10])await brainSearch.getByRole('button',{name:`Im Brain finden: native presence ${id} · native presence ${id} · binary_sensor.native_presence_${id}`,exact:true}).waitFor();
   assert.equal(await mapList.locator('li:visible').count(),2);
   assert.equal(await mapCard.isVisible(),true);
   assert.equal(await appFrame.locator('.native-brain-markers button').count(),13,'filter leaves all map markers available');
@@ -1467,7 +1472,8 @@ function start(script,args,find){
   await presence('on','Anwesend',mapStatus);
   assert.equal(await findBrainZone.evaluate(el=>el.getRootNode().activeElement===el),true);
   await findBrainZone.fill('not a matching map zone');
-  await appFrame.locator('.brain-zone-search').getByRole('status').filter({hasText:'Keine passende Zone in der Liste.'}).waitFor();
+  await brainSearch.getByRole('status').filter({hasText:'Keine passenden Treffer im geladenen Bereich.'}).waitFor();
+  assert.equal(await brainSearch.locator('.brain-search-results button').count(),0);
   assert.equal(await mapList.locator('li:visible').count(),0);
   await appFrame.locator('.brain-zone-search').getByRole('button',{name:'Suche leeren',exact:true}).click();
   assert.equal(await mapList.locator('li:visible').count(),13);
