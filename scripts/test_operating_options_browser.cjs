@@ -6,7 +6,7 @@ const {createInterface} = require('node:readline');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+const {chromium, webkit, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 
 async function run(directory, use) {
   const child = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'stock_entry_browser_fixture.py'), directory, 'published'], {
@@ -36,7 +36,9 @@ async function run(directory, use) {
 (async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pilotsuite-operating-options-'));
   const options = path.join(directory, 'options.json');
-  const browser = await chromium.launch();
+  const browser = process.env.PILOTSUITE_BROWSER_ENGINE === 'webkit'
+    ? await webkit.launch(process.env.PILOTSUITE_WEBKIT_PATH ? {executablePath:process.env.PILOTSUITE_WEBKIT_PATH} : {})
+    : await chromium.launch();
   try {
     const expected = {log_level: 'warning', refresh_interval_seconds: 45, audit_retention: 2345};
     const updated = {log_level: 'error', refresh_interval_seconds: 75, audit_retention: 4321};
@@ -71,19 +73,31 @@ async function run(directory, use) {
         });
         try {
           await page.goto(workspace);
+          await page.locator('body.ps-workspace-ready').waitFor();
+          const menu=page.locator('.ps-menu-toggle');
+          if(await menu.getAttribute('aria-expanded')==='false')await menu.click();
+          const diagnosis=page.getByRole('complementary',{name:'PilotSuite Navigation'}).getByRole('link',{name:'Diagnose',exact:true});
+          await diagnosis.waitFor();
+          await page.evaluate(()=>window.psOperatingOptionsSameDocument=true);
           const result = page.waitForResponse(response => response.url() === api && response.ok());
-          await page.locator('a[href="maintenance"]:visible').first().click();
+          await diagnosis.click();
+          const dialog=page.getByRole('dialog',{name:'Diagnose',exact:true});
+          await dialog.waitFor();
+          const child=dialog.frameLocator('iframe[title="Diagnose"]');
+          assert.equal(await page.evaluate(()=>window.psOperatingOptionsSameDocument),true);
+          assert.equal(page.context().pages().length,1);
           const receipt = await result;
           assert.deepEqual((await receipt.json()).operating_options, values);
-          const panel = page.getByRole('region', {name:'Wirksame App-Optionen'});
+          const panel = child.getByRole('region', {name:'Wirksame App-Optionen'});
           for (const label of labels) await panel.getByText(label, {exact:true}).waitFor();
           assert.equal(await panel.locator('input, select, form, button').count(), 0);
           assert.doesNotMatch(await page.locator('body').innerText(), /synthetic-private-marker/);
+          assert.doesNotMatch(await child.locator('body').innerText(), /synthetic-private-marker/);
           if (phase === 'start') {
-            const refresh = page.getByRole('button', {name:'Status neu lesen', exact:true});
+            const refresh = child.getByRole('button', {name:'Status neu lesen', exact:true});
             fail = true;
             await refresh.click();
-            await page.getByText('Aktueller Status nicht bestätigt. Synthetischer Ausfall', {exact:true}).waitFor();
+            await child.getByText('Aktueller Status nicht bestätigt. Synthetischer Ausfall', {exact:true}).waitFor();
             assert.deepEqual(await panel.locator('dd').allTextContents(), ['—', '—', '—']);
             assert.equal(await fs.readFile(options, 'utf8'), before);
             // A test-operator change to the startup input is not a browser write or a hot reload.
@@ -93,6 +107,10 @@ async function run(directory, use) {
             for (const label of labels) await panel.getByText(label, {exact:true}).waitFor();
           }
           assert.equal(reads, phase === 'start' ? 3 : 1);
+          await dialog.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
+          await dialog.waitFor({state:'hidden'});
+          assert.equal(await page.evaluate(()=>window.psOperatingOptionsSameDocument),true);
+          assert.equal(page.context().pages().length,1);
           assert.deepEqual(writes, []);
           assert.deepEqual(errors, []);
         } finally { await page.context().close(); }

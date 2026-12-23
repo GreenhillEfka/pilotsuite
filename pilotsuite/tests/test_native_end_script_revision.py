@@ -63,3 +63,45 @@ class NativeEndScriptRevision(unittest.TestCase):
                   'homeassistant.components.script.entity':SimpleNamespace(ScriptEntity=FixtureScript),
                   'homeassistant.core':SimpleNamespace(SupportsResponse=SimpleNamespace(OPTIONAL=optional))}):
             self.assertIsNone(loaded_revision(hass,entry))
+
+    def test_pinned_legacy_core_and_no_unreviewed_module_fallback(self):
+        class FixtureScript:
+            async def _service_handler(self,call):raise AssertionError("must not execute")
+        class OtherScript(FixtureScript):pass
+        entry=SimpleNamespace(entity_id='script.fixture',unique_id='fixture')
+        obj=FixtureScript();obj.entity_id=entry.entity_id;obj.unique_id=entry.unique_id
+        obj.available=True;obj.is_on=False;obj.raw_config={'sequence':[{'event':'fixture_end'}]}
+        obj._blueprint_inputs=None
+        optional=object();registered=SimpleNamespace(job=SimpleNamespace(target=obj._service_handler),supports_response=optional)
+        hass=SimpleNamespace(data={'script':SimpleNamespace(get_entity=lambda target:obj)},
+                             services=SimpleNamespace(has_service=lambda d,s:True,
+                                async_services_for_domain=lambda _: {'fixture':registered}))
+        obj.hass=hass
+        for core in ('2026.9.3',):
+            with self.subTest(core=core), patch.dict(sys.modules,{
+                'homeassistant.const':SimpleNamespace(__version__=core),
+                'homeassistant.components.script':SimpleNamespace(ScriptEntity=FixtureScript),
+                'homeassistant.components.script.entity':None,
+                'homeassistant.core':SimpleNamespace(SupportsResponse=SimpleNamespace(OPTIONAL=optional))}):
+                self.assertEqual(loaded_revision(hass,entry),revision(obj.raw_config,None))
+                obj._blueprint_inputs={'use_blueprint':{'input':{'delay':7}}}
+                self.assertEqual(loaded_revision(hass,entry),revision(obj.raw_config,obj._blueprint_inputs))
+                del obj._blueprint_inputs
+                self.assertIsNone(loaded_revision(hass,entry));obj._blueprint_inputs=None
+                sys.modules['homeassistant.components.script.entity']=SimpleNamespace(ScriptEntity=OtherScript)
+                sys.modules['homeassistant.components.script']=None
+                self.assertIsNone(loaded_revision(hass,entry))
+
+        # December releases cannot silently fall back to the legacy class.
+        for core in ('2026.12.2','2026.12.3'):
+            with self.subTest(core=core), patch.dict(sys.modules,{
+                'homeassistant.const':SimpleNamespace(__version__=core),
+                'homeassistant.components.script':SimpleNamespace(ScriptEntity=FixtureScript),
+                'homeassistant.components.script.entity':None,
+                'homeassistant.core':SimpleNamespace(SupportsResponse=SimpleNamespace(OPTIONAL=optional))}):
+                self.assertIsNone(loaded_revision(hass,entry))
+                obj.raw_blueprint_inputs=None
+                sys.modules['homeassistant.components.script.entity']=SimpleNamespace(ScriptEntity=FixtureScript)
+                self.assertEqual(loaded_revision(hass,entry),revision(obj.raw_config,None))
+                del obj.raw_blueprint_inputs
+                self.assertIsNone(loaded_revision(hass,entry))

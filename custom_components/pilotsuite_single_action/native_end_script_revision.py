@@ -1,6 +1,6 @@
 """Content identity of the loaded, role-tagged native end script.
 
-Core script/config reads the loaded ScriptEntity.raw_config on the two
+Core script/config reads the loaded ScriptEntity.raw_config on the three
 reviewed versions; the loader compares that raw_config on reload. This
 is not an effects/causality proof or authority for unattended execution.
 """
@@ -8,8 +8,11 @@ from hashlib import sha256
 import json
 from math import isfinite
 import re
+import sys
 
-CORE_PINS=frozenset(('2026.12.2','2026.12.3'))
+CORE_PINS={'2026.9.3':('homeassistant.components.script','_blueprint_inputs'),
+           '2026.12.2':('homeassistant.components.script.entity','raw_blueprint_inputs'),
+           '2026.12.3':('homeassistant.components.script.entity','raw_blueprint_inputs')}
 _RESERVED=frozenset(('turn_on','turn_off','toggle','reload'))
 _MAX_CONFIG_NODES=8192
 _MAX_CONFIG_BYTES=256*1024
@@ -48,10 +51,19 @@ def content_revision(raw, blueprint):
 
 def loaded_end_script_revision(hass,entry):
     """Find the exact registered original; never read disk/draft or guess a script."""
-    from homeassistant.const import __version__ as core_version
-    from homeassistant.components.script.entity import ScriptEntity
-    from homeassistant.core import SupportsResponse
+    try:
+        from homeassistant.const import __version__ as core_version
+        from homeassistant.core import SupportsResponse
+    except ImportError:
+        return None
     if core_version not in CORE_PINS:return None
+    # The verified 9.3 protocol fixture defines ScriptEntity directly in
+    # the script package; the December versions define it in entity.py.
+    # Inspect only the already-loaded, version-specific Core module. Never
+    # import an optional module on the event loop or accept duck typing.
+    module,blueprint_field=CORE_PINS[core_version]
+    ScriptEntity=getattr(sys.modules.get(module),'ScriptEntity',None)
+    if not isinstance(ScriptEntity,type):return None
     entity=entry.entity_id
     service=entry.unique_id
     # Named script services are registered by unique_id, not a mutable entity
@@ -78,6 +90,8 @@ def loaded_end_script_revision(hass,entry):
                 or getattr(handler,'__self__',None) is not loaded
                 or getattr(handler,'__func__',None) is not ScriptEntity._service_handler):
             return None
-        return content_revision(loaded.raw_config,loaded.raw_blueprint_inputs)
+        # Exact reviewed field for this Core version. A missing field is
+        # not evidence that the loaded script has no blueprint.
+        return content_revision(loaded.raw_config,getattr(loaded,blueprint_field))
     except (AttributeError,TypeError,ValueError,KeyError,RuntimeError):
         return None

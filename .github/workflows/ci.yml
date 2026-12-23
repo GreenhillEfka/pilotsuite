@@ -67,8 +67,8 @@ jobs:
           node --test pilotsuite/tests/*.test.cjs
           python scripts/sync_app_panel_assets.py --check
           node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs
-      - name: Install runtime dependencies
-        run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt
+      - name: Install runtime and source-audit test dependencies
+        run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt PyYAML==6.0.3
       - name: Compile Python
         run: python -m compileall -q pilotsuite/pilotsuite pilotsuite/tests
       - name: Run unit tests
