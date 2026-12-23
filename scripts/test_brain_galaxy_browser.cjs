@@ -6,7 +6,7 @@ const {createInterface} = require('node:readline');
 const {mkdtemp, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
-const {chromium, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+const {chromium, webkit, devices} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
 
 async function main() {
   const dir = await mkdtemp(path.join(tmpdir(), 'ps-galaxy-'));
@@ -23,7 +23,9 @@ async function main() {
   const deadline = setTimeout(()=>proc.kill(), 100000);
   try {
     const {root,workspace} = await next();
-    browser = await chromium.launch(process.env.PILOTSUITE_CHROMIUM ? {executablePath:process.env.PILOTSUITE_CHROMIUM} : {});
+    const isWebKit=process.env.PILOTSUITE_BROWSER_ENGINE==='webkit';
+    const executablePath=isWebKit?process.env.PILOTSUITE_WEBKIT_PATH:process.env.PILOTSUITE_CHROMIUM;
+    browser = await (isWebKit?webkit:chromium).launch(executablePath?{executablePath}:{});
     for (const [mode, base] of [['root',root],['Ingress',workspace]]) for (const [screen, opts] of [['desktop',{viewport:{width:1440,height:960}}],['mobile',devices['iPhone 13']]]) {
       if (process.env.PILOTSUITE_GALAXY_SCREEN && process.env.PILOTSUITE_GALAXY_SCREEN !== screen) continue;
       await command('online');
@@ -416,11 +418,14 @@ async function main() {
         if(mode==='Ingress'){
           assert.equal(await diagnosis.count(),0);
           if(screen==='mobile')await toggle.tap();
-          if(!await settingsBranch.evaluate(details=>details.open))await settingsBranch.locator('summary').press('Enter');
-          const menuDiagnosis=settingsBranch.getByRole('link',{name:'Diagnose',exact:true});
+          assert.equal(await settingsBranch.getByRole('link',{name:'Diagnose',exact:true}).count(),0,'Diagnose ist ein eigener Menübereich');
+          const menuDiagnosis=sidebar.getByRole('navigation',{name:'Arbeitsbereiche',exact:true}).locator(':scope > a').filter({hasText:/^Diagnose$/});
+          assert.equal(await menuDiagnosis.count(),1);
           await menuDiagnosis.waitFor();
           assert.equal(await menuDiagnosis.getAttribute('href'),'maintenance');
+          assert.equal(await menuDiagnosis.getAttribute('target'),null);
           const settingsUrl=page.url();
+          await page.evaluate(()=>window.psGalaxyDiagnosisSameDocument=true);
           await menuDiagnosis.click();
           const diagnostic=page.getByRole('dialog',{name:'Diagnose',exact:true});
           await diagnostic.waitFor();
@@ -429,6 +434,8 @@ async function main() {
           await diagnostic.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
           await diagnostic.waitFor({state:'hidden'});
           assert.equal(page.url(),settingsUrl);
+          assert.equal(await page.evaluate(()=>window.psGalaxyDiagnosisSameDocument),true);
+          assert.equal(page.context().pages().length,1);
           await heading('Einstellungen').waitFor();
           if(screen==='mobile')assert.equal(await sidebar.isVisible(),false);
         }else assert.equal(await diagnosis.getAttribute('href'),'maintenance');

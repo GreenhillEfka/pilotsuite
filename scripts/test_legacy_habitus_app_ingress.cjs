@@ -2257,8 +2257,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await page.clock.fastForward(900000);
    await local.getByText('Beobachtung unvollständig oder Zuordnung geändert.',{exact:true}).waitFor();
    assert.equal(await local.getByRole('listitem').count(),0);
-   assert.ok(!calls.some(row=>/trace\/|history\/|call_service|parameter$|preview$|confirm$/.test(row.type)));
-   console.log('PASS actual App WebKit legacy protocol mock: one closed return gap; 8/9/10/11/12 min compare without Recorder, score, or writes');
+   const initialHistory=calls.filter(zoneTimelineRead);
+   assert.equal(initialHistory.length,1,JSON.stringify(calls.filter(row=>row.type.includes('history/'))));
+   assert.deepEqual(initialHistory[0].entity_ids,sceneCapture?[anchor,light,high]:[anchor,light]);
+   assert.ok(!calls.some(row=>otherHistoryRead(row)||/trace\/|call_service|parameter$|preview$|confirm$/.test(row.type)));
+   console.log('PASS actual App WebKit legacy protocol mock: one closed return gap; 8/9/10/11/12 min compare without additional Recorder reads, score, or writes');
    return;
   }
   if(powerReadings){

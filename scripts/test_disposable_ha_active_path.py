@@ -188,9 +188,12 @@ async def main():
         assert not (await overview_query(tokens[0]))['success']
         native.OVERVIEW_ACTIVE_PATHS_READY=True # disposable proof only
         for sensor in (motion,'binary_sensor.overview_motion'):
-          hass.states.async_set(sensor,'off')
+          # The production resolver requires the current binary sensor to
+          # actually identify motion/occupancy/presence. Preserve the same
+          # device class as the already-proven selected-zone fixture.
+          hass.states.async_set(sensor,'off',{'device_class':'motion'})
           await hass.async_block_till_done()
-          hass.states.async_set(sensor,'on',context=Context())
+          hass.states.async_set(sensor,'on',{'device_class':'motion'},context=Context())
           await hass.async_block_till_done()
         positive=await overview_query(tokens[0])
         assert positive['success'],positive
@@ -198,8 +201,28 @@ async def main():
         assert set(rows)=={anchor,alt_anchor} and all(len(row['paths'])==1 for row in rows.values()),positive
         assert rows[anchor]['paths'][0]['output']==light,positive
         assert rows[alt_anchor]['paths'][0]['output']=='light.alternate_fixture',positive
+        # Independently prove the same current evidence via each selected
+        # zone. The aggregate must not project a weaker proof.
+        for selected in (anchor,alt_anchor):
+          single=await query(tokens[0],selected)
+          assert single['success'] and len(single['result']['active_paths'])==1,single
+          path=single['result']['active_paths'][0]
+          assert rows[selected]['paths']==[{'timer':path['timer'],'output':path['light'],
+              'finishes_at':path['finishes_at'],'timer_updated':path['timer_updated'],
+              'output_updated':path['light_updated'],'timer_context':path['timer_context'],
+              'output_context':path['light_context']}],(single,positive)
         assert not (await overview_query(tokens[1]))['success']
         assert not (await overview_query(tokens[0],(anchor,)))['success']
+        # A binary state without its verified class is not a motion
+        # witness, even though its timer and output still share a context.
+        hass.states.async_set('binary_sensor.overview_motion','on',{})
+        unknown=await overview_query(tokens[0])
+        assert unknown['success'],unknown
+        unknown_rows={row['anchor']:row for row in unknown['result']['zones']}
+        assert len(unknown_rows[anchor]['paths'])==1 and unknown_rows[alt_anchor]['paths']==[],unknown
+        hass.states.async_set('binary_sensor.overview_motion','on',{'device_class':'motion'})
+        restored=await overview_query(tokens[0])
+        assert restored['success'] and all(len(row['paths'])==1 for row in restored['result']['zones']),restored
         reg.async_update_entity('light.alternate_fixture',labels=set())
         revoked=await overview_query(tokens[0])
         assert revoked['success'],revoked
