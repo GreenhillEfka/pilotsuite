@@ -158,6 +158,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
         app[INCIDENTS_KEY] = synthetic_incidents
     register_maintenance(app, SERVICE_KEY, WEB_DIR)
     register_workspace(app, WEB_DIR)
+    from .native_session_handoff_api import register_native_session_handoff
+    register_native_session_handoff(app, resolved)
     register_zone_presence(app, SERVICE_KEY)
     from .zone_evidence_api import register_zone_evidence
     register_zone_evidence(app, service, brain_evidence_source)

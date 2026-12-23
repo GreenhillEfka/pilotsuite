@@ -56,7 +56,7 @@ const clip=(first,last)=>{const a=source.indexOf(first),b=source.indexOf(last,a)
     await page.getByRole('button',{name:'Menü öffnen'}).click();
     const order=await page.getByRole('navigation',{name:'Arbeitsbereiche'}).locator(':scope > *').evaluateAll(nodes=>
       nodes.slice(0,3).map(node=>(node.querySelector('summary')??node).textContent));
-    assert.deepEqual(order,['Habitus-Zonen','Zonen-Editor','3D-Brain']);
+    assert.deepEqual(order,['Habitus-Zonen','3D-Brain','Zonen-Editor']);
     await page.getByText('Einstellungen',{exact:true}).click();
     assert.equal(await page.getByRole('link',{name:'PilotSuite & Verbindung'}).isVisible(),true);
     await page.getByText('Zonen-Editor',{exact:true}).click();

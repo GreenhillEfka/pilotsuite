@@ -28,7 +28,27 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   host.append(section);
   let current=zone, currentRoom='',disposePair=null;
   let zoneNames=new Map();
-  const validCount=n=>Number.isSafeInteger(n)&&n>=0;
+  const validCount=n=>Number.isSafeInteger(n)&&n>=0&&n<=25000;
+  // These are directional historical shares, not an inferred floor plan or live trace.
+  const svgNS='http://www.w3.org/2000/svg';
+  function directionalGraphic(out,incoming,outTotal,inTotal,confirmed){
+    const svg=doc.createElementNS(svgNS,'svg');
+    svg.setAttribute('viewBox','0 0 180 38');svg.setAttribute('width','180');svg.setAttribute('height','38');
+    svg.setAttribute('aria-hidden','true');svg.dataset.psDirectionalRoute='';
+    const stroke=(count,total,y,reverse)=>{
+      const color=count?(reverse?'#b45309':'#087c8e'):'#88939d';
+      const line=doc.createElementNS(svgNS,'line'),arrow=doc.createElementNS(svgNS,'path');
+      line.setAttribute('x1','16');line.setAttribute('x2','164');line.setAttribute('y1',y);line.setAttribute('y2',y);
+      line.setAttribute('stroke',color);line.setAttribute('stroke-width',count&&total?String(1+7*count/total):'1');
+      line.setAttribute('stroke-linecap','round');
+      if(!confirmed||!count)line.setAttribute('stroke-dasharray','5 4');
+      arrow.setAttribute('d',reverse?`M 22 ${y-5} L 15 ${y} L 22 ${y+5}`:`M 158 ${y-5} L 165 ${y} L 158 ${y+5}`);
+      arrow.setAttribute('fill','none');arrow.setAttribute('stroke',color);arrow.setAttribute('stroke-width','2');
+      svg.append(line,arrow);
+    };
+    stroke(out,outTotal,10,false);stroke(incoming,inTotal,28,true);
+    return svg;
+  }
 
   function draw() {
     disposePair?.();disposePair=null;output.replaceChildren();
@@ -43,20 +63,21 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       status.textContent='Keine auswertbare Bewegungshistorie verfügbar.';
       return;
     }
-    const seen=new Set(), edges=[];
+    const seen=new Map(), edges=[];
     for(const edge of report.zones){
       if(!edge||edge.a===edge.b||!zoneNames.has(edge.a)||!zoneNames.has(edge.b)||
          !validCount(edge.a_to_b)||!validCount(edge.b_to_a))continue;
       if(edge.a!==current&&edge.b!==current)continue;
       const forward=edge.a===current;
       const other=forward?edge.b:edge.a;
-      if(seen.has(other))continue;
-      seen.add(other);
-      edges.push({
+      if(seen.has(other)){seen.set(other,null);continue;}
+      seen.set(other,{
         other,confirmed:edge.confirmed===true,
         out:forward?edge.a_to_b:edge.b_to_a,in:forward?edge.b_to_a:edge.a_to_b,
       });
     }
+    edges.push(...[...seen.values()].filter(Boolean));
+    if([...seen.values()].includes(null))output.append(el('p','Mehrdeutige Verbindungen sind aus dieser Ansicht ausgeschlossen.'));
     const outgoing=edges.reduce((n,edge)=>n+edge.out,0);
     const incoming=edges.reduce((n,edge)=>n+edge.in,0);
     status.textContent=!edges.length?'Keine Bewegung zwischen dieser und anderen Zonen erfasst.':
@@ -65,6 +86,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       outgoing===0?'Nur Zufluss beobachtet. Kein beobachteter Abfluss ist kein Beweis für eine Sackgasse.':
       number.format(outgoing)+' Abfolgen hinaus, '+number.format(incoming)+' hinein.';
     const list=el('ul');
+    if(edges.length)output.append(el('p','Historische Wegkarte: gewählte Zone links, Zielzone rechts. Oben hinaus, unten hinein. Strichstärke entspricht dem jeweiligen Richtungsanteil; Grau bedeutet keine Beobachtung, gestrichelt keine bestätigte Verbindung oder keine Beobachtung.'));
     const flow=(name,count,total)=>{
       const row=el('div');
       row.append(el('span',name+': '+number.format(count)+(total?' ('+percent.format(count/total)+')':'')));
@@ -88,6 +110,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
         chooser.focus({preventScroll:true});
       };
       item.append(jump,' · ',el('span',edge.confirmed?'Räumlich bestätigt':'Beobachtete Folge · räumlich nicht bestätigt'),
+        el('div',zoneNames.get(current)+' ↔ '+name),directionalGraphic(edge.out,edge.in,outgoing,incoming,edge.confirmed),
         flow('Hinaus → '+name,edge.out,outgoing),flow('Hinein ← '+name,edge.in,incoming));
       list.append(item);
     }

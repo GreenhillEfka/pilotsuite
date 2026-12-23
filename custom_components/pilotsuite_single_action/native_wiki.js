@@ -1,6 +1,6 @@
 /* A static, same-origin product Wiki. No new session, add-on calls or HA service calls. */
 const WIKI='/pilotsuite-single-action/project-wiki-v1.json';
-const TAGS=new Set(['A','BR','DD','DL','DT','FIGCAPTION','FIGURE','FOOTER','H1','H2','HEADER','LI','NAV','OL','P','SECTION','STRONG','UL']);
+const TAGS=new Set(['A','BR','DD','DL','DT','FIGCAPTION','FIGURE','FOOTER','H1','H2','HEADER','LI','NAV','OL','P','SECTION','SMALL','STRONG','UL']);
 const HOUSE='/pilotsuite-zone';
 const SWAGGER='/pilotsuite-swagger';
 class PilotSuiteNativeWiki extends HTMLElement {
@@ -39,7 +39,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
     this.shadowRoot.replaceChildren(this.style(),main);
   }
   style(){
-    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}summary{min-height:44px;line-height:1.55;cursor:pointer}summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}`);
+    return this.element('style',`:host{display:block;color:var(--primary-text-color,#153135);padding:clamp(16px,5vw,36px);line-height:1.55}main{max-width:70rem;margin:auto;overflow-wrap:anywhere}header,nav,section{margin:0 0 1rem;padding:clamp(14px,4vw,25px);background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:1rem}footer{padding:.6rem 0}h1,h2{line-height:1.2}nav a,header a{display:inline-flex;min-height:44px;align-items:center}a{color:var(--primary-color,#006c61)}a:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}figure{margin:1rem 0}summary{min-height:44px;line-height:1.55;cursor:pointer}summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}dt,figcaption{font-weight:650}dd{margin:0 0 .45rem}ul,ol{padding-inline-start:1.25rem}button{font:inherit;min-height:44px;margin-inline-start:.5rem}header{background:linear-gradient(90deg,#17617e,#6747ae) top/100% 2px no-repeat,var(--card-background-color,#fff)}.ps-reference-brand{color:var(--primary-color,#17617e);font-weight:750;letter-spacing:.04em}.ps-reference-brand small{color:var(--secondary-text-color,#4c5f7b);font-weight:400}.ps-wiki-lead{font-size:clamp(1rem,2.1vw,1.22rem);max-width:65ch;color:var(--secondary-text-color,#4c5f7b)}nav ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem;list-style:none;padding:0}nav a{box-sizing:border-box;width:100%;max-width:100%;padding:.45rem .75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem;color:var(--primary-text-color,#162238)}section h2{border-inline-start:3px solid #6747ae;padding-inline-start:.65rem}figure{padding:.75rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dl{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem 1rem}section dt{color:var(--primary-color,#17617e);padding:.5rem .65rem;background:var(--secondary-background-color,#e9eff9);border-radius:.7rem}section dd{margin:0 0 .65rem;padding:0 .65rem .5rem;border-bottom:1px solid var(--divider-color,#a9bbbd)}@media(min-width:700px){section dl{grid-template-columns:minmax(8rem,1fr) minmax(0,2.5fr);align-items:start}section dd{padding:.5rem .65rem}}`);
   }
   render(data){
     const parsed=new DOMParser().parseFromString(data.html,'text/html');
@@ -65,6 +65,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
       const href=node.getAttribute('href');
       const el=this.element(node.tagName==='A'&&href==='swagger'&&!this.showSwagger?'span':node.tagName.toLowerCase());
       if(/^[a-z][a-z0-9-]*$/.test(node.id))el.id=node.id;
+      if(node.tagName==='P'&&['ps-reference-brand','ps-wiki-lead'].includes(node.className))el.className=node.className;
       if(node.tagName==='NAV')el.setAttribute('aria-label','Dokumentation-Inhaltsverzeichnis');
       if(node.tagName==='A'){
         if(href==='./')el.href=this.destination(HOUSE);
@@ -92,7 +93,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
       const section=this.element('section'),title=this.element('h2','Änderungsverlauf');
       const more=this.element('details'),summary=this.element('summary','Vollständigen Changelog anzeigen');
       const entries=this.element('pre');
-      section.id='aenderungsverlauf';more.append(summary,entries);section.append(title,more);
+      section.id='aenderungsverlauf';more.append(summary,entries);section.append(title,this.element('p','Mitgelieferte Versionsnotizen des Pakets, keine Installationshistorie.'),more);
       // The exact Markdown source is text, never inserted as HTML or fetched from another surface.
       more.ontoggle=()=>{if(more.open&&!entries.textContent)entries.textContent=data.changelog;};
       const index=main.querySelector('nav');
@@ -108,7 +109,7 @@ class PilotSuiteNativeWiki extends HTMLElement {
       if(footer)footer.before(section);else main.append(section);
     }
     this.shadowRoot.replaceChildren(this.style(),main);
-    if(this.ownerDocument.defaultView?.location.hash==='#aenderungsverlauf'){
+    if(this.initialSection==='aenderungsverlauf'||this.ownerDocument.defaultView?.location.hash==='#aenderungsverlauf'){
       const section=this.shadowRoot.getElementById('aenderungsverlauf'),title=section?.querySelector('h2'),more=section?.querySelector('details');
       if(more){more.open=true;more.querySelector('pre').textContent=data.changelog;}
       if(title){title.tabIndex=-1;title.focus({preventScroll:true});section.scrollIntoView({block:'start'});}

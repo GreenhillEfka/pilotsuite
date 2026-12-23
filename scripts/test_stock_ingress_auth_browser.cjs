@@ -106,6 +106,12 @@ function start(script,args,find){
   const primary=await context.newPage();await primary.goto(origin+'/pilot-release-test');
   const appFrame=primary.frameLocator('iframe[title="PilotSuite"]');
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
+  const legacyDisclosure=appFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
+    await appFrame.getByRole('button',{name:'Mit bestehender Home-Assistant-Sitzung öffnen',exact:true}).waitFor();
+    if(await close.count())await close.click();
+    await legacyDisclosure.click();
+  }
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
   if(!menuOnly){
@@ -212,6 +218,7 @@ function start(script,args,find){
    if(process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE==='1'){
     await appFrame.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
     await appFrame.getByRole('link',{name:'Zurück zum System'}).click();
+    if(await legacyDisclosure.count())await legacyDisclosure.click();
     await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
     console.log('REPRO Alpha124 full-document Diagnose → return loses the authenticated App workspace');
     return;
@@ -986,11 +993,14 @@ function start(script,args,find){
   await primary.setViewportSize({width:320,height:820});
   assert.equal(await roomLink.evaluate(el=>{
     const row=el.closest('[data-history-available]'),label=row.querySelector('dt'),value=row.querySelector('dd');
-    const control=el.getBoundingClientRect(),width=el.ownerDocument.defaultView.innerWidth;
-    const contains=node=>{const box=node.getBoundingClientRect();return box.left>=0&&box.right<=width;};
-    return control.height>=44&&[el,label,value].every(contains)&&
-      Math.abs(control.y+control.height/2-(value.getBoundingClientRect().y+value.getBoundingClientRect().height/2))<2;
-  }),true,'sensor name, value and optional history share one usable row at 320px');
+    const chart=row.querySelector('.ps-sensor-compact-history');
+    const width=el.ownerDocument.defaultView.innerWidth,box=node=>node.getBoundingClientRect();
+    const fits=node=>{const b=box(node);return b.left>=0&&b.right<=width&&b.width>0&&b.height>0;};
+    const name=box(label),reading=box(value),control=box(el),plot=chart&&box(chart);
+    return chart&&[row,label,value,el,chart].every(fits)&&control.height>=44&&
+      name.right<=reading.left&&Math.abs(name.top-reading.top)<2&&
+      control.top>=Math.max(name.bottom,reading.bottom)&&plot.top>=control.bottom;
+  }),true,'at 320px the current value stays beside the sensor name; history action and plot stack in bounds below');
   await primary.setViewportSize({width:393,height:852});
   await roomLink.press('Enter');
   const roomSensorTitle=appFrame.getByRole('heading',{name:'Fixture subroom temperature',exact:true});
@@ -2176,9 +2186,11 @@ function start(script,args,find){
   await failurePage.goto(origin+'/pilot-release-test');
   const failureFrame=failurePage.frameLocator('iframe[title="PilotSuite"]');
   const failureConnect=failureFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  await failureConnect.waitFor();
+  const failureDisclosure=failureFrame.getByText('Bisherige separate Anmeldung (öffnet ein Fenster)',{exact:true});
+  await failureDisclosure.waitFor();
   const failureNotice=failureFrame.locator('#app-release-notice[open] #app-release-close');
   if(await failureNotice.count())await failureNotice.click();
+  await failureDisclosure.click();await failureConnect.waitFor();
   const [failureLogin]=await Promise.all([failurePage.waitForEvent('popup'),failureConnect.click()]);
   await failureLogin.waitForURL(u=>u.pathname==='/auth/authorize');
   await failureLogin.locator('input[name="username"]').fill(data.browser.username);

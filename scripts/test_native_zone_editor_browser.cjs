@@ -22,7 +22,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
        if(window.deniedZone&&req.anchor===window.deniedZone)throw Error('scope no longer readable');
        if(req.anchor)return {zone:req.anchor.endsWith('first')?'Erste Zone':'Andere Zone',presence:'unknown',
         members:[{name:'Bekannte Lampe',entity:'light.known'}],
-        label_membership:{items:[{entity:'light.known',label_ids:[req.anchor.endsWith('first')?'first_zone':'other_zone']}],truncated:false},zone_membership_review:{
+        label_membership:{items:[{entity:'light.known',label_ids:[req.anchor.endsWith('first')?'first_zone':'other_zone']},...(req.anchor==='binary_sensor.other'&&window.savedLabels.includes('other_zone')?[{entity:'light.new',label_ids:['other_zone']}]:[])],truncated:false},zone_membership_review:{
          schema:'pilotsuite/zone-membership-review/1',anchor:req.anchor,candidates:[
           ...Array.from({length:400},(_,i)=>({entity:'sensor.other_'+i,name:'Anderer Sensor '+i})),
           {name:'Neue Küchenlampe',entity:'light.new',labels:[{id:'energy',name:'Energie'}]}]}};
@@ -56,7 +56,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await panel.getByRole('heading',{name:'Erste Zone',exact:true}).waitFor();
    const nav=panel.getByRole('navigation',{name:'PilotSuite',exact:true});
    const items=await nav.locator(':scope > *').evaluateAll(nodes=>nodes.map(el=>(el.querySelector('summary')??el).textContent));
-   assert.deepEqual(items.slice(0,3),['Habitus-Zonen','Zonen-Editor','3D-Brain']);
+   assert.deepEqual(items.slice(0,3),['Habitus-Zonen','3D-Brain','Zonen-Editor']);
    assert.equal(items.filter(name=>name==='Zonen-Editor').length,1);
    const branch=nav.locator('[data-ps-nav-branch="editor"]'),editor=branch.getByRole('button',{name:'Geräte verwalten',exact:true});
    const openEditor=async()=>{if(!await branch.evaluate(el=>el.open))await branch.locator('summary').click();await editor.click();};
@@ -75,12 +75,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.equal(await editor.getAttribute('aria-pressed'),'true');
    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
    const labels=panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true});
-   assert.equal(await labels.count(),admin?1:0);
-   if(admin)assert.equal(await labels.getAttribute('href'),'/config/labels');
-   assert.equal(await panel.getByRole('link',{name:'Tags an Home-Assistant-Entitäten zuweisen',exact:true}).count(),admin?1:0);
+   assert.equal(await labels.count(),0,'device view does not render global label administration');
+   assert.equal(await panel.getByRole('heading',{name:'Labels verwalten',exact:true}).count(),0);
+   assert.equal(await panel.getByRole('link',{name:'Tags an Home-Assistant-Entitäten zuweisen',exact:true}).count(),0);
    if(admin){
     const labelHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});
     await branch.getByRole('button',{name:'Labels verwalten',exact:true}).click();await labelHeading.waitFor();
+    assert.equal(await labels.getAttribute('href'),'/config/labels');
+    assert.equal(await panel.getByRole('heading',{name:'Geräte und Entitäten',exact:true}).count(),0);
+    assert.equal(await panel.getByRole('button',{name:'Geräte und Entitäten öffnen',exact:true}).count(),0);
     assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
     assert.equal(await callCount(),before);await page.goBack();
     await editor.waitFor();assert.equal(await editor.getAttribute('aria-pressed'),'true');
@@ -131,8 +134,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await members.getByRole('button',{name:'Hinzufügen vorbereiten'}).click();
     await members.getByText('Vorschau: light.new · direkten Tag other_zone hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.savedLabels),['energy']);
+    const beforeSave=await callCount();
     await members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).click();
-    await members.getByText(/Native Tag-Zuordnung bestätigt/).waitFor();
+    await panel.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true}).waitFor();
+    assert.equal(await callCount(),beforeSave+2,'save plus exactly one fresh selected-zone read');
+    assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.other',include_zone_membership_review:true});
+    await members.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('existing');
+    await members.getByRole('searchbox',{name:'Name oder Entitäts-ID'}).fill('Neue Küchenlampe');
+    await members.getByRole('button',{name:'Neue Küchenlampe · light.new',exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.savedLabels),['energy','other_zone']);
     assert.deepEqual(await page.evaluate(()=>window.otherLabels),['other_zone']);
     assert.deepEqual(await page.evaluate(()=>window.calls.filter(req=>req.type.endsWith('/zone_label_membership')).map(req=>[req.action,req.anchor,req.entity])),

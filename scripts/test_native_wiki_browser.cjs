@@ -64,10 +64,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   const zone=page.getByRole('heading',{name:'native presence 0',exact:true});
   await zone.waitFor();
   await nav.getByRole('link',{name:'Dokumentation',exact:true}).click();
-  await page.waitForURL(url=>url.pathname==='/pilotsuite-dokumentation'&&/^\?ps-return=[a-f0-9]{32}$/.test(url.search));
+  const wikiModal=page.getByRole('dialog',{name:'Dokumentation',exact:true});await wikiModal.waitFor();
+  assert.equal(page.url(),origin+'/pilotsuite-zone');
   await page.getByRole('heading',{name:'PilotSuite · Dokumentation',exact:true}).waitFor();
   const wiki=page.locator('ps-native-wiki');
   await wiki.getByRole('heading',{name:'Soll / Ist: fünf Lieferstränge'}).waitFor();
+  for(const label of ['Schnellstart','Verbindung, Anmeldung und Versionen','3D-Brain, Mini-Brain und Suche','Geräte und Sensoren bedienen','Hilfe bei fehlenden Funktionen'])
+   await wiki.getByRole('heading',{name:label,exact:true}).waitFor();
+  assert.equal(await wiki.locator('#lieferstand dt').count(),5);
+  assert.equal(await wiki.getByText('Beyond Smart Home',{exact:true}).isVisible(),true);
+  await wiki.getByRole('link',{name:'Hilfe bei fehlenden Funktionen',exact:true}).click();
+  assert.equal(new URL(page.url()).hash,'');
+
   for(const width of [320,393]){
    await page.setViewportSize({width,height:844});
    const info=wiki.getByRole('navigation',{name:'Dokumentation-Inhaltsverzeichnis'});
@@ -113,11 +121,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await wiki.getByText(/Nur im separat eingerichteten Abschnitt „Native Licht-API“/).waitFor();
   assert.equal(await wiki.getByText(/sieben geprüfte Leseoperationen/).count(),0,'App-only execution wording does not leak into native Wiki');
   assert.equal(new URL(page.url()).hash,'','local contents navigation does not affect the House history');
-  await page.goBack();
-  await page.waitForURL(origin+'/pilotsuite-zone');
-  await zone.waitFor();
+  await wikiModal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();
+  await wikiModal.waitFor({state:'hidden'});await zone.waitFor();
+  assert.equal(page.url(),origin+'/pilotsuite-zone');
+  assert.equal(await nav.getByRole('link',{name:'Dokumentation',exact:true}).evaluate(el=>el.getRootNode().activeElement===el),true);
   await nav.getByRole('link',{name:'Swagger',exact:true}).click();
-  await page.waitForURL(url=>url.pathname==='/pilotsuite-swagger'&&/^\?ps-return=[a-f0-9]{32}$/.test(url.search));
+  const swaggerModal=page.getByRole('dialog',{name:'Swagger',exact:true});await swaggerModal.waitFor();
+  assert.equal(page.url(),origin+'/pilotsuite-zone');
   await page.getByRole('heading',{name:'PilotSuite · Swagger',exact:true}).waitFor();
   await page.getByRole('button',{name:'PilotSuite-App REST · Referenz',exact:true}).click();
   const appCatalog=page.locator('[data-app-swagger]');
@@ -126,8 +136,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   assert.equal(await appCatalog.getByRole('button',{name:/Try it out|Authorize/}).count(),0);
 
   const back=page.getByRole('link',{name:'Zurück zu PilotSuite',exact:true});
-  assert.equal(await back.getAttribute('href'),'/pilotsuite-zone'+new URL(page.url()).search);
+  assert.equal(await back.getAttribute('href'),'/pilotsuite-zone');
   await back.click();
+  await swaggerModal.waitFor({state:'hidden'});
   await zone.waitFor();
   await page.waitForURL(origin+'/pilotsuite-zone');
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('ps-native-utility-return')),null);
@@ -137,14 +148,22 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await room.waitFor();
   await nav.getByRole('link',{name:'Dokumentation',exact:true}).click();
   await wiki.getByRole('link',{name:'Swagger UI öffnen'}).click();
-  const returned=(await back.getAttribute('href'));
+  await swaggerModal.waitFor();
+  assert.equal(page.url(),origin+'/pilotsuite-zone');
   await back.click();
   await room.waitFor();
   await page.waitForURL(origin+'/pilotsuite-zone');
   await page.reload();
   await room.waitFor();
 
-  // Replay a consumed or foreign/expired capability: no restoration or action.
+  // Legacy direct Utility links remain compatible; a consumed token cannot
+  // restore an earlier room a second time. New menu overlays create no token.
+  const legacyToken='e'.repeat(32);
+  await page.evaluate(token=>{const location=history.state.psNativeHostZone;sessionStorage.setItem('ps-native-utility-return',JSON.stringify({token,created:Date.now(),location}));},legacyToken);
+  const returned='/pilotsuite-zone?ps-return='+legacyToken;
+  await page.goto(origin+'/pilotsuite-dokumentation?ps-return='+legacyToken);
+  await wiki.getByRole('link',{name:'Swagger UI öffnen'}).click();
+  assert.equal(await back.getAttribute('href'),returned);await back.click();await room.waitFor();
   await page.goto(origin+returned);
   const overview=page.getByRole('heading',{name:'Habitus-Zonen',exact:true});
   await overview.waitFor();
@@ -168,7 +187,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
   await back.click();
   await overview.waitFor();
   assert.deepEqual(auth,[],'no second login or Ingress through the house');
-  assert.deepEqual(foreign,[]);
+  assert.deepEqual(foreign,[]);assert.equal(page.context().pages().length,1);
   console.log('PASS native house → bundled Wiki and Swagger on one HA browser login; one sidebar, narrow layout, scoped Browser Back and explicit return.');
  }finally{if(browser)await browser.close();child.kill();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

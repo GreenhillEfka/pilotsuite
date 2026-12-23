@@ -128,7 +128,7 @@
       ...(attested?{nativeStatus:{version:data.integration_version,protocol:data.native_protocol}}:{})};
   }
   function zoneNavigationName(name){
-    return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz$/iu,''):name;
+    return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz[.]*$/iu,'').replace(/[\p{White_Space}\uFEFF]*[.]+$/u,'').trim():name;
   }
   const api=Object.freeze({zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
     effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,panelCapability});

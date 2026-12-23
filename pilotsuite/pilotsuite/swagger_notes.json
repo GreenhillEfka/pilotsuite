@@ -230,6 +230,9 @@
   "POST /api/v1/maintenance/savepoints/{point_id}/restore": [
     "Restore after the endpoint's explicit confirmation and freshness checks."
   ],
+  "POST /api/v1/native-session-handoff": [
+    "Deliberate same-origin Ingress check, `X-PilotSuite-Session-Handoff: 1`, no body/query. Exact supported Supervisor/Core versions, trusted peer and current human administrator before/after one fixed `get_panels` descriptor check. Returns availability only; no token, actor, URL, configuration or household data. Does not install a panel, authenticate or control devices."
+  ],
   "POST /api/v1/plans": [
     "Create a dry-run plan; never executes it."
   ],

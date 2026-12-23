@@ -14,7 +14,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.goto('http://stock-zone-name.fixture/');
   await page.evaluate(async()=>{
    const ids=['binary_sensor.room','binary_sensor.other','binary_sensor.third'];
-   const names=['Arbeitsbereich\u00a0ZONENPRÄSENZ\u00a0','Zonenpräsenz Archiv','Zonenpräsenz'];
+   const names=['Arbeitsbereich.\u00a0ZONENPRÄSENZ.\u00a0','Zonenpräsenz Archiv','Zonenpräsenz'];
    window.rawNames=names;window.calls=[];
    const states=Object.fromEntries(ids.map((entity_id,i)=>[entity_id,{entity_id,state:'on',attributes:{device_class:'occupancy',friendly_name:names[i]}}]));
    window.states=states;

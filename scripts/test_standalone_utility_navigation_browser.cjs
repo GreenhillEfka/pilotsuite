@@ -1,0 +1,48 @@
+'use strict';
+// Actual packaged local App, no HA credentials or service invocation.
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+const {spawn}=require('node:child_process'),readline=require('node:readline');
+const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+(async()=>{
+ const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(process.env.TMPDIR||'/tmp','ps-utility-root-'));
+ const child=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixture.py',tmp,'empty'],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
+ let browser;
+ try{
+  const data=await new Promise((ok,fail)=>{const timeout=setTimeout(()=>fail(Error('Disposable fixture timeout')),15000);child.once('exit',code=>{clearTimeout(timeout);fail(Error('fixture exit '+code));});readline.createInterface({input:child.stdout}).on('line',line=>{if(line.startsWith('{"workspace"')){clearTimeout(timeout);ok(JSON.parse(line));}});});
+  const base=new URL(data.root);browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
+  for(const width of [320,1280]){
+   const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage();page.setDefaultTimeout(7500);
+   const writes=[];await page.route('**/*',route=>{const req=route.request();if(new URL(req.url()).origin!==base.origin)return route.abort();if(req.method()!=='GET'){writes.push(req.method());return route.abort();}return route.continue();});
+   await page.goto(base.href);await page.locator('body.ps-workspace-ready').waitFor();
+   const sidebar=page.locator('#ps-sidebar'),menu=page.locator('.ps-menu-toggle');
+   const showMenu=async()=>{if(!await sidebar.isVisible())await menu.click();};
+   const original=page.url();
+   for(const [caption,title,route] of [['Styx','Styx','chat'],['Diagnose','Diagnose','maintenance'],['Dokumentation','Dokumentation','dokumentation'],['Änderungsverlauf','Dokumentation','dokumentation#aenderungsverlauf'],['Swagger','Swagger','swagger']]){
+    await showMenu();const link=sidebar.getByRole('link',{name:caption,exact:true});await link.click();
+    const modal=page.getByRole('dialog',{name:title,exact:true});await modal.waitFor();
+    assert.equal(new URL(await modal.locator('iframe').getAttribute('src'),base).href,new URL(route,base).href);
+    assert.equal(page.url(),original);assert.equal(context.pages().length,1);
+    if(caption==='Dokumentation'){
+     const handbook=modal.frameLocator('iframe');await handbook.getByRole('heading',{name:'Schnellstart',exact:true}).waitFor();
+     for(const label of ['Verbindung, Anmeldung und Versionen','3D-Brain, Mini-Brain und Suche','Geräte und Sensoren bedienen','Hilfe bei fehlenden Funktionen'])
+      await handbook.getByRole('heading',{name:label,exact:true}).waitFor();
+     assert.equal(await handbook.locator('#lieferstand dt').count(),5);
+     assert(await handbook.locator('body').evaluate(el=>el.ownerDocument.documentElement.scrollWidth<=el.ownerDocument.defaultView.innerWidth+1));
+     assert(await handbook.locator('nav a').evaluateAll(nodes=>nodes.every(el=>el.getBoundingClientRect().height>=44)));
+     await handbook.getByRole('link',{name:'Hilfe bei fehlenden Funktionen',exact:true}).click();
+     assert.equal(page.url(),original);assert.equal(context.pages().length,1);
+     await handbook.locator('#aenderungsverlauf summary').click();
+     const notes=fs.readFileSync(path.join(root,'pilotsuite/CHANGELOG.md'),'utf8');
+     assert.equal(await handbook.locator('#aenderungsverlauf pre').textContent(),notes);
+    }
+    if(caption==='Änderungsverlauf'){
+     const history=modal.frameLocator('iframe').locator('#aenderungsverlauf details');await history.locator('pre').waitFor({state:'visible'});
+     assert.equal(await history.locator('pre').textContent(),fs.readFileSync(path.join(root,'pilotsuite/CHANGELOG.md'),'utf8'));
+    }
+    await modal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await modal.waitFor({state:'hidden'});
+    const focus=width<800?menu:link;assert(await focus.evaluate(el=>document.activeElement===el));
+   }
+   assert.deepEqual(writes,[]);assert.equal(context.pages().length,1);console.log(width+': actual standalone App utilities preserve one document/page and exact return focus, no writes');await context.close();
+  }
+ }finally{await browser?.close();child.stdin.end();await new Promise(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(tmp,{recursive:true,force:true});}
+})().catch(err=>{console.error(err);process.exitCode=1;});

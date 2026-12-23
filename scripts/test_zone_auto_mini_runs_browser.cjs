@@ -7,10 +7,11 @@ const appRoot=path.resolve(__dirname,'../pilotsuite/pilotsuite/web/app-panel');
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{for(const app of [false,true])for(const width of [320,1280]){
   const root=app?appRoot:nativeRoot,assets=app?{'brain-v7.js':'brain-v7.js','brain-scene-v5.js':'brain-scene-v5.js'}:{'brain-v7.js':'native_brain.js','brain-scene-v5.js':'shared_brain_scene.js'};
+  Object.assign(assets,{'brain-anatomy-renderer-v1.js':app?'brain-anatomy-renderer-v1.js':'brain_anatomy_renderer.js','brain-anatomy-vertices-v1.bin':'brain-anatomy-vertices-v1.bin','brain-anatomy-indices-v1.bin':'brain-anatomy-indices-v1.bin'});
   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
   await page.route('http://mini-paths.fixture/**',route=>{
    const file=assets[new URL(route.request().url()).pathname.split('/').pop()];
-   return file?route.fulfill({contentType:'text/javascript',path:path.join(root,file)}):route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'});
+   return file?route.fulfill({contentType:file.endsWith('.bin')?'application/octet-stream':'text/javascript',path:path.join(root,file)}):route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'});
   });
   await page.route(url=>url.hostname!=='mini-paths.fixture',route=>route.abort());
   await page.goto('http://mini-paths.fixture/');await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
@@ -52,7 +53,10 @@ const appRoot=path.resolve(__dirname,'../pilotsuite/pilotsuite/web/app-panel');
     fixture.mountNativeMiniBrain(fixture.anchor,{zone:'Legacy Zone',members:[],sensors:{items:[]}},fixture.seq);
     fixture.mountWorkspaceRuns(fixture.anchor,fixture.seq);
   });
-  assert.equal(await page.locator('[data-ps-mini-brain]').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('[data-ps-mini-brain]').evaluate(el=>el.open),true);
+  await page.getByText('Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt · Knotenpositionen weiterhin symbolisch. HRA, CC BY 4.0.',{exact:true}).waitFor();
+  assert(await page.locator('[data-ps-mini-brain] canvas.brain-anatomy-underlay').isVisible());
+  if(process.env.PS_SCREENSHOT_DIR)await page.screenshot({path:process.env.PS_SCREENSHOT_DIR+'/mini-default-'+(app?'app':'native')+'-'+width+'.png'});
   assert.equal(await page.locator('.ps-zone-runs').evaluate(el=>el.open),false);
   assert.deepEqual(await page.evaluate(()=>commands),[]);
   // Modern entry auto-opens and reads once; an injected failure never

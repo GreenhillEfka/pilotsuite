@@ -12,6 +12,7 @@ from time import monotonic
 
 from .managed_scene_edited_draft import DraftCapability
 from .managed_scene_save import Preview,ScopeBinding
+from .scene_leaf_identity import single_leaf
 from .scene_live_test_contract import TestLeaf,SceneTestReceipts,plan_scene_test,observe_scene_test,_reliable
 
 DOMAIN='pilotsuite_single_action'
@@ -86,7 +87,7 @@ class SceneLiveTest:
         binding,state=found
         if (binding.zone_id!=anchor or binding.member_id!=entity or entry.id!=binding.registry_id
             or entry.entity_id!=entity or entry.domain!='light' or not self.source.peer.allows(user,binding)
-            or not user.permissions.check_entity(anchor,self.read)):
+            or not user.permissions.check_entity(anchor,self.read) or not single_leaf(self.hass,entry,state)):
             return None
         leaf=TestLeaf(entity,ScopeBinding(binding.registry_id,binding.revision),entry.platform,state,
             not entry.disabled,not entry.hidden_by,entry.entity_category is None,

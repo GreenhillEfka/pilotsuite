@@ -155,7 +155,12 @@ class PilotSuiteAction extends HTMLElement {
       this.zoneMenuRows=null;this.nativeView=null;this.room=null;this.settingsAnchor=null;this.brainResume=null;this.zoneEditorAnchor=null;this.zoneSearchQuery='';this.zoneFilterOwner=undefined;this.zonePresenceOnly=false;this.zoneMediaOnly=false;this.zoneWindowsOnly=false;this.zoneFavoritesFallback=[];this.scenePins=new Map();this.deviceFinderSearch=new Map();this.ruleFilterQueries=new Map();
     }
     const old=this.ha;
+    if(this.nativeUtility&&(old?.user?.id!==hass.user?.id||old?.connection!==hass.connection||hass.user?.is_admin!==true||hass.connection?.connected!==true||hass.panels?.[this.nativeUtility.id]?.url_path!==this.nativeUtility.id))this.closeNativeUtility(false);
     this.ha=hass;
+    if(this.nativeUtility?.content){
+      this.nativeUtility.content.hass=hass;
+      if(this.nativeUtility.id==='pilotsuite-swagger')this.nativeUtility.content.panel=hass.panels[this.nativeUtility.id];
+    }
     if(this.dataset.pilotAppShell!=='true'&&!document.documentElement?.dataset?.psTheme&&typeof hass.themes?.darkMode==='boolean')this.dataset.psNativeTheme=hass.themes.darkMode?'dark':'light';
     else delete this.dataset.psNativeTheme;
     this.start();
@@ -186,7 +191,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   set route(route){this.start()}
   connectedCallback(){this.start()}
-  disconnectedCallback(){this.closeAppEntityDetails();this.disposeAiTaskCatalogue?.();this.disposeAiTaskCatalogue=null;this.disposeNativeZoneActivity?.();this.disposeNativeZoneActivity=null;this.disposeSettingsHabitus?.();this.disposeSettingsHabitus=null;this.disposeInlineHistory?.();this.disposeInlineHistory=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeLegacyZoneActivity?.();this.disposeLegacyZoneActivity=null;this.disposeLegacyScenePreview?.();this.disposeLegacyScenePreview=null;this.disposeLegacyHabitusPreparation?.();this.disposeLegacyHabitusPreparation=null;clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.disposeBrain?.();this.disposeBrain=null;this.disposeStyxText?.();this.disposeStyxText=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){this.closeNativeUtility(false);this.closeAppEntityDetails();this.disposeAiTaskCatalogue?.();this.disposeAiTaskCatalogue=null;this.disposeNativeZoneActivity?.();this.disposeNativeZoneActivity=null;this.disposeSettingsHabitus?.();this.disposeSettingsHabitus=null;this.disposeInlineHistory?.();this.disposeInlineHistory=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeLegacyZoneActivity?.();this.disposeLegacyZoneActivity=null;this.disposeLegacyScenePreview?.();this.disposeLegacyScenePreview=null;this.disposeLegacyHabitusPreparation?.();this.disposeLegacyHabitusPreparation=null;clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.disposeBrain?.();this.disposeBrain=null;this.disposeStyxText?.();this.disposeStyxText=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -197,6 +202,7 @@ class PilotSuiteAction extends HTMLElement {
     if(connection===this.connection)return;
     this.unwatch();clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.connection=connection;this.key=null;this.zoneMenuRows=null;
     this.lost=()=>{
+      this.closeNativeUtility(false);
       if(this.connection!==connection)return;
       this.zoneMenuRows=null;
       if(this.endInFlight)this.endOutcomeUnknown=true;
@@ -539,7 +545,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   workspaceZoneMenuName(name){
     // Strip only the helper suffix from zone-navigation labels, never an entity name.
-    return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz$/iu,''):name;
+    return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu,'').replace(/[\p{White_Space}\uFEFF]+Zonenpräsenz[.]*$/iu,'').replace(/[\p{White_Space}\uFEFF]*[.]+$/u,'').trim():name;
   }
   workspaceZoneCards(rows,{onSelect=null}={}){
     const overview=!onSelect;
@@ -1836,7 +1842,7 @@ class PilotSuiteAction extends HTMLElement {
     status.setAttribute('role','status');
     details.append(summary,expand,graph,trace,status,body);this.shadowRoot.append(details);
     let load=0,view=null,feed=null,anatomyController=null,initialController=null,traceCleanup=null,
-      assigned=null,interacted=false;
+      assigned=null,interacted=false,automaticOpen=false;
     const unmount=()=>{
       this.closeAppEntityDetails();traceCleanup?.();traceCleanup=null;trace.onclick=null;trace.disabled=false;trace.hidden=true;
       anatomyController?.abort();anatomyController=null;
@@ -1923,8 +1929,8 @@ class PilotSuiteAction extends HTMLElement {
           // conflict, never silently change the displayed selected segment.
           const conflict=assigned?.source==='shared'&&presentation?.source==='shared'&&assigned.selectedColor!==presentation.selectedColor;
           if(presentation&&!conflict)view?.showMiniAnatomy?.(presentation);
-          else if(deep)assigned=null;
-        }else if(deep)assigned=null;
+          else {if(deep)assigned=null;view?.showMiniAnatomy?.(null);}
+        }else {if(deep)assigned=null;view?.showMiniAnatomy?.(null);}
         feed=states=>{
           if(current()){
             view?.updateSensors(states);
@@ -1966,18 +1972,20 @@ class PilotSuiteAction extends HTMLElement {
       interacted=true;
       // The exact stored anatomy makes the already loaded zone visible. Old
       // or unsupported identity keeps the existing explicit graph disclosure.
-      void render(!!shared||!assigned);
+      const initial=automaticOpen;automaticOpen=false;
+      void render(!!shared||(!assigned&&!initial));
     });
     // Read a verified local visual preference against the existing zone
     // response. No new workspace/topology/history or graph-run request.
-    if(shared?.current())details.open=true;
+    const openDefault=()=>{if(samePanel()&&!interacted){automaticOpen=true;details.open=true;}};
+    if(shared?.current())openDefault();
     else if(this.ha.user?.is_admin===true&&typeof data.visual_id==='string'&&typeof data.visual_instance_id==='string'){
       initialController=new AbortController();
       void this.prepareNativeAnatomy(data,()=>samePanel()&&!interacted,{signal:initialController.signal}).then(presentation=>{
-        if(!presentation||interacted||!samePanel())return;
-        assigned=presentation;details.open=true;
+        if(interacted||!samePanel())return;
+        assigned=presentation;openDefault();
       });
-    }
+    }else openDefault();
   }
 
   mountLegacyZoneActivity(anchor,seq){
@@ -2722,7 +2730,7 @@ class PilotSuiteAction extends HTMLElement {
       const allowed=room?new Set(room.entities):null;
       const inRoom=row=>!allowed||allowed.has(row.entity);
       const notice=this.endOutcomeUnknown?' Voriger Skriptaufruf nicht bestätigt. Es wurde nichts erneut ausgeführt.':'';
-      const button=this.draw(room?.name||data.zone,(roomUnavailable?'Dieser Teilraum ist nicht mehr bestätigt. Du siehst die Gesamtzone. ':'')+(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
+      const button=this.draw(room?.name||this.workspaceZoneMenuName(data.zone),(roomUnavailable?'Dieser Teilraum ist nicht mehr bestätigt. Du siehst die Gesamtzone. ':'')+(data.presence==='unknown'?'Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.':
         'Messwerte und Geräte dieser Zone.')+notice);
       this.mountWorkspaceLocationNav(anchor,data,room);
       const shared=!room&&this.ha.user?.is_admin===true&&this.ha.panelContract?.legacy!==true?this.zoneBrainReadScope(anchor,seq):null;
@@ -3999,7 +4007,7 @@ class PilotSuiteAction extends HTMLElement {
     const {section,body}=this.workspaceSection('Entitäten und Zonen-Tags','zone-membership');
     const note=document.createElement('p'),label=document.createElement('label'),select=document.createElement('select'),
       verify=document.createElement('button'),status=document.createElement('p'),link=document.createElement('a');
-    note.textContent='Diese native Anbindung bestätigt nur die vorhandenen Mitglieder. Neue Entitäten suchen und hinzufügen ist mit dieser Anbindung in PilotSuite nicht verfügbar; verwende dafür die Home-Assistant-Labelverwaltung.';
+    note.textContent='Diese native Anbindung bestätigt nur die vorhandenen Mitglieder. Neue Entitäten können hier noch nicht hinzugefügt werden. Dafür ist die aktuelle PilotSuite-Integration in Home Assistant und ihr bestätigter Zonen-Editor nötig. Die App-Aktualisierung allein aktualisiert diese Integration nicht.';
     status.setAttribute('role','status');
     label.textContent='Entität dieser Zone ';label.append(select);
     verify.type='button';verify.textContent='Originalentität prüfen';
@@ -4059,7 +4067,7 @@ class PilotSuiteAction extends HTMLElement {
     };
     return section;
   }
-  mountNativeZoneMembership(anchor,data,seq){
+  mountNativeZoneMembership(anchor,data,seq,{reload=null}={}){
     if(this.ha?.panelContract?.legacy===true)return this.mountLegacyZoneMembership(anchor,data,seq);
     const {section,body}=this.workspaceSection('Entitäten und Zonen-Tags','zone-membership');
     const note=document.createElement('p');
@@ -4113,6 +4121,7 @@ class PilotSuiteAction extends HTMLElement {
     memberFilter.add(new Option('Alle lesbaren Entitäten',''));
     memberFilter.add(new Option(directKnown?'Noch nicht direkt zugeordnet':'Nicht in der Mitgliederliste','new'));
     memberFilter.add(new Option(directKnown?'Bereits direkt zugeordnet':'In der Mitgliederliste','existing'));
+    if(typeof reload==='function'&&verified)memberFilter.value='new';
     const filterLabel=document.createElement('label'), filter=document.createElement('select');
     filterLabel.append('Nach vorhandenem HA-Tag filtern',filter);
     const anyTag=document.createElement('option');anyTag.value='';anyTag.textContent='Alle vorhandenen Tags';filter.append(anyTag);
@@ -4216,7 +4225,9 @@ class PilotSuiteAction extends HTMLElement {
                   revision:row.revision,preview:prospect.preview});
                 if(!current(request,id))return;
                 if(!matches(result,id)||result.label!==row.label||result.present!==wanted)throw Error();
-                actions.replaceChildren();status.textContent='Native Tag-Zuordnung bestätigt. Einstellungen erneut öffnen, um die Mitgliederliste neu zu lesen.';
+                actions.replaceChildren();status.textContent='Native Tag-Zuordnung bestätigt.';
+                if(typeof reload==='function')void reload(id,wanted,row.label);
+                else status.textContent+=' Einstellungen erneut öffnen, um die Mitgliederliste neu zu lesen.';
               }catch{if(current(request,id)){actions.replaceChildren();status.textContent='Speicherung nicht bestätigt. Bitte native Zuordnung erneut prüfen.';}}
             };
           }catch{if(current(request,id)){actions.replaceChildren();status.textContent='Vorschau nicht bestätigt. Bitte Zuordnung erneut prüfen.';}}
@@ -4233,7 +4244,7 @@ class PilotSuiteAction extends HTMLElement {
       (this.ha.panelContract?.legacy!==true&&!this.appNativeZoneEditorAvailable()&&this.ha.panels?.['pilotsuite-zone']?.title!=='PilotSuite'))return;
     const {body}=this.workspaceSection(editor?'Labels verwalten':'Allgemeine Home-Assistant-Tags','native-label-administration');
     const note=document.createElement('p'),links=document.createElement('ul');
-    note.textContent=editor?'Vorhandene HA-Labels kannst du hier lesen, suchen und neue anlegen. Zonen-Zuordnungen verwaltest du oben unter Geräte und Entitäten. Für weitere globale Änderungen bleibt das Home-Assistant-Register verfügbar.':
+    note.textContent=editor?'Vorhandene HA-Labels kannst du hier lesen, suchen und neue anlegen. Zonen-Zuordnungen verwaltest du im eigenen Menüpunkt Geräte verwalten. Für weitere globale Änderungen bleibt das Home-Assistant-Register verfügbar.':
       'Globale Tags werden in Home Assistant verwaltet. Einzelne Zonen-Zuordnungen sind im Zonen-Editor zu finden.';
     if(this.dataset.pilotAppShell==='true')note.textContent+=' Die optionalen Links zum Originalregister öffnen sich in einem neuen Tab; PilotSuite bleibt offen.';
     const connection=this.ha.connection,actor=this.ha.user.id;
@@ -4441,6 +4452,12 @@ class PilotSuiteAction extends HTMLElement {
     this.setNativeWorkspaceView('editor',this.zoneEditorAnchor,{section:focusLabels?'labels':null});
     const seq=++this.seq;
     this.draw('Zonen-Editor','Zuordnungen und Labels bleiben in Home Assistant. Beim Öffnen wird nichts geändert.');
+    // Device assignments and the global HA label registry are different views.
+    // Never leave stale device controls mounted behind the Labels menu.
+    if(focusLabels&&this.ha.user?.is_admin===true){
+      this.mountNativeLabelAdministration({editor:true});
+      if(this.focusNativeLabelAdministration())return;
+    }
     const {body}=this.workspaceSection('Geräte und Entitäten','zone-editor-devices');
     const note=document.createElement('p'),controls=document.createElement('div'),status=document.createElement('p');
     status.setAttribute('role','status');
@@ -4454,11 +4471,13 @@ class PilotSuiteAction extends HTMLElement {
       el.onclick=()=>{if(current()&&el.isConnected&&!el.disabled){el.disabled=true;void run();}};
       controls.append(el);return el;
     };
-    const load=async(selected)=>{
+    const load=async(selected,changed=null)=>{
       if(!current())return;
       const request=++this.zoneEditorRead;
       const matching=()=>current()&&request===this.zoneEditorRead;
-      controls.replaceChildren();status.textContent=selected?'Zuordnungen werden gelesen …':'Zonen werden gelesen …';
+      controls.replaceChildren();
+      this.shadowRoot.querySelector('[data-ps-section="zone-membership"]')?.remove();
+      status.textContent=selected?'Zuordnungen werden gelesen …':'Zonen werden gelesen …';
       try{
         const payload=selected?{anchor:selected}:{};
         if(selected&&this.ha.user?.is_admin===true&&this.ha.panelContract?.legacy!==true)payload.include_zone_membership_review=true;
@@ -4477,7 +4496,12 @@ class PilotSuiteAction extends HTMLElement {
         this.zoneEditorAnchor=selected;this.setNativeWorkspaceView('editor',selected);
         if(this.dataset?.pilotAppShell==='true'&&(before.anchor!==selected||before.section==='labels'))
           this.dispatchEvent(new CustomEvent('ps-native-editor-location',{detail:{before,after:this.navigationLocation('editor')}}));
-        note.textContent='Zone: '+this.workspaceZoneMenuName(data.zone);status.textContent='';
+        note.textContent='Zone: '+this.workspaceZoneMenuName(data.zone);
+        const direct=data.label_membership;
+        const confirmed=changed&&direct?.truncated===false&&Array.isArray(direct.items)&&
+          direct.items.some(row=>row.entity===changed.entity&&row.label_ids?.includes(changed.label))===changed.present;
+        status.textContent=changed?(confirmed?'Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.':
+          'Native Tag-Zuordnung bestätigt. Der neue Mitgliederbestand ist noch nicht bestätigt. Bitte erneut lesen.') : '';
         const old=this.shadowRoot.querySelector('[data-ps-section="zone-membership"]');
         old?.remove();
         action('Andere Zone auswählen',()=>{this.shadowRoot.querySelector('[data-ps-section="zone-membership"]')?.remove();return load(null);});
@@ -4486,13 +4510,14 @@ class PilotSuiteAction extends HTMLElement {
         const exactReview=scope?.schema==='pilotsuite/zone-membership-review/1'&&scope.anchor===selected;
         const membership=this.ha.panelContract?.legacy===true||(modernApp&&!exactReview)?
           this.mountLegacyZoneMembership(selected,data,seq,{editor:true,scopedNative:modernApp}):
-          this.mountNativeZoneMembership(selected,data,seq);
-        this.shadowRoot.querySelector('[data-ps-section="native-label-administration"]')?.before(membership);
+          this.mountNativeZoneMembership(selected,data,seq,{reload:(entity,present,label)=>{
+            if(matching()&&this.zoneEditorAnchor===selected)return load(selected,{entity,present,label});
+          }});
         const title=membership.querySelector('h2');
         if(title){title.tabIndex=-1;title.focus();}
       }catch{
         if(!matching())return;
-        status.textContent=selected?'Diese Zuordnung ist nicht verfügbar. Es werden keine alten Ergebnisse angezeigt.':'Zonenliste nicht verfügbar.';
+        status.textContent=changed?'Native Tag-Zuordnung bestätigt. Mitgliederliste konnte nicht neu gelesen werden; bitte erneut versuchen.':selected?'Diese Zuordnung ist nicht verfügbar. Es werden keine alten Ergebnisse angezeigt.':'Zonenliste nicht verfügbar.';
         action('Erneut versuchen',()=>load(selected));
         if(selected)action('Andere Zone auswählen',()=>load(null));
       }
@@ -4500,8 +4525,6 @@ class PilotSuiteAction extends HTMLElement {
     this.zoneEditorRead=0;
     action(this.zoneEditorAnchor?'Geräte und Entitäten öffnen':'Zone auswählen',()=>load(this.zoneEditorAnchor));
     if(this.zoneEditorAnchor)action('Andere Zone auswählen',()=>load(null));
-    this.mountNativeLabelAdministration({editor:true});
-    if(focusLabels&&this.focusNativeLabelAdministration())return;
     const heading=this.shadowRoot.querySelector('h1');
     if(heading){heading.tabIndex=-1;heading.focus();}
   }
@@ -4677,6 +4700,14 @@ class PilotSuiteAction extends HTMLElement {
           row.qualified_observations===summary.episodes&&row.manual+row.no_action===row.qualified_observations&&
           row.manual===summary.per_light.find(item=>item.entity===row.entity)?.attested_manual_arrivals&&
           row.training_hit_days<=Math.min(64,row.manual)&&
+          (row.pattern_quality===undefined||(()=>{
+            const q=row.pattern_quality;
+            if(!q||q.basis!=='manual_arrival_share'||!['unresolved_scope','incomplete_holdout','incomplete_day_evidence','insufficient_evidence','evaluated'].includes(q.status)||
+               !Number.isSafeInteger(q.training_days)||q.training_days<0||q.training_days>64)return false;
+            if(q.status!=='evaluated')return q.score===null;
+            return review.status==='evaluated'&&row.eligible_for_review&&q.training_days>=2&&row.qualified_observations>=3&&
+              q.training_days<row.qualified_observations&&q.score===1+Math.floor((18*row.manual+row.qualified_observations)/(2*row.qualified_observations));
+          })())&&
           (!row.recommend||review.status==='evaluated'&&row.eligible_for_review&&row.positive_holdout&&
             row.training_hit_days>=2&&4*row.manual>=3*row.qualified_observations))))return false;
       if(payload.status==='observing'&&(typeof payload.ends_at!=='string'||!Number.isFinite(Date.parse(payload.ends_at))))return false;
@@ -4714,7 +4745,14 @@ class PilotSuiteAction extends HTMLElement {
             awaiting_complete_holdout:'Keine Vorschläge: Ein aktueller vollständiger Prüffall mit eindeutigem UTC-Tag fehlt.'}[review.status];
           result.append(h,p);
           const list=document.createElement('ul');
-          for(const row of review.lights){const li=document.createElement('li');li.textContent=row.entity+': '+row.manual+' bestätigte manuelle Einschaltungen · '+row.no_action+' vollständige 30-Sekunden-Beobachtungen ohne Einschaltung · '+row.training_hit_days+' Trainingstage. '+(row.recommend?'Vorschlag: Aufnahme in die geprüfte Zonen-Lichtautomatik prüfen.':row.eligible_for_review?'Noch kein Vorschlag.':'Nicht als zusätzliche Leuchte zur geprüften Regel ausgewertet.');list.append(li);}
+          for(const row of review.lights){
+            const li=document.createElement('li');li.textContent=row.entity+': '+row.manual+' bestätigte manuelle Einschaltungen · '+row.no_action+' vollständige 30-Sekunden-Beobachtungen ohne Einschaltung · '+row.training_hit_days+' Trainingstage. '+(row.recommend?'Vorschlag: Aufnahme in die geprüfte Zonen-Lichtautomatik prüfen.':row.eligible_for_review?'Noch kein Vorschlag.':'Nicht als zusätzliche Leuchte zur geprüften Regel ausgewertet.');
+            const quality=document.createElement('p'),q=row.pattern_quality;
+            const explanation={unresolved_scope:'Regelumfang oder Einwilligung nicht bestätigt.',incomplete_holdout:'Aktueller vollständiger Prüftag fehlt.',incomplete_day_evidence:'Nicht alle Beobachtungen haben bestätigte UTC-Tage.',insufficient_evidence:'Mindestens zwei Trainings-Tage und ein separater Prüftag nötig.'};
+            quality.textContent=q?.status==='evaluated'?'Musterhäufigkeit: '+q.score+'/10 · '+row.manual+' von '+row.qualified_observations+' vollständig abgeglichenen Anwesenheitsbeobachtungen mit bestätigter manueller Einschaltung; '+q.training_days+' getrennte Trainings-Tage. Skala: 1 = nie, 10 = immer. Kein Automationstrefferindex und keine Konfidenzaussage.':
+              'Musterhäufigkeit: nicht bewertbar. '+(explanation[q?.status]??'Die Anbindung liefert keine bewertbare Evidenz.');
+            li.append(quality);list.append(li);
+          }
           result.append(list);
         }
       }
@@ -6190,6 +6228,7 @@ class PilotSuiteAction extends HTMLElement {
           nativeConnection?.addEventListener?.('disconnected',invalidate);document.addEventListener('visibilitychange',hidden);
           return ()=>{if(this.brainRegistryInvalidate===invalidate)this.brainRegistryInvalidate=null;nativeConnection?.removeEventListener?.('disconnected',invalidate);document.removeEventListener('visibilitychange',hidden);};
         },
+        defaultAnatomy:true,
         prepareAnatomy:({signal,isCurrent})=>this.prepareNativeAnatomy(data,()=>seq===this.seq&&host.isConnected&&isCurrent(),{full:true,signal}),
         mountSceneCard:(anchor,row,slot,selected)=>{
           const scope=sceneSearchScope,current=()=>searchCurrent()&&sceneSearchScope===scope&&scope?.anchor===anchor&&selected();
@@ -6794,7 +6833,54 @@ class PilotSuiteAction extends HTMLElement {
       if(native&&!this.offline)button('Frage bearbeiten',()=>this.showNativeStyx({draft:question,focus:true}));
     }
   }
+  closeNativeUtility(focus=true){
+    const active=this.nativeUtility;if(!active)return;
+    this.nativeUtility=null;active.dialog.close();active.dialog.remove();
+    if(focus&&active.opener?.isConnected)active.opener.focus();
+  }
+  async openNativeUtility(id,opener,section=''){
+    const routes={
+      'pilotsuite-dokumentation':{module:'/pilotsuite-single-action/wiki-v1.js',tag:'ps-native-wiki',title:'Dokumentation'},
+      'pilotsuite-swagger':{module:'/pilotsuite-single-action/swagger/panel-v1.js',tag:'ps-native-swagger',title:'Swagger'},
+    };
+    const route=routes[id],actor=this.ha?.user?.id,connection=this.ha?.connection,seq=this.seq;
+    const panel=this.ha?.panels?.[id];
+    if(this.dataset.pilotAppShell==='true'||!route||!actor||!connection?.connected||this.ha.user.is_admin!==true||panel?.url_path!==id||this.offline||!opener?.isConnected)return;
+    this.closeNativeUtility(false);
+    this.pauseBrainActivity?.();
+    const dialog=document.createElement('dialog'),header=document.createElement('header'),title=document.createElement('strong'),
+      back=document.createElement('button'),body=document.createElement('div'),loading=document.createElement('p');
+    dialog.className='ps-native-utility';dialog.setAttribute('aria-label',route.title);
+    title.textContent=route.title;back.type='button';back.textContent='Zurück zu PilotSuite';
+    header.append(title,back);loading.setAttribute('role','status');loading.textContent='Wird geladen …';body.append(loading);dialog.append(header,body);
+    const active={id,dialog,opener,content:null};this.nativeUtility=active;
+    const current=()=>this.nativeUtility===active&&dialog.isConnected&&this.seq===seq&&this.ha?.user?.id===actor&&
+      this.ha.user.is_admin===true&&this.ha.connection===connection&&connection.connected===true&&!this.offline&&this.ha.panels?.[id]?.url_path===id;
+    back.onclick=()=>this.closeNativeUtility();dialog.addEventListener('cancel',e=>{e.preventDefault();this.closeNativeUtility();});
+    dialog.addEventListener('click',event=>{
+      const link=event.composedPath().find(node=>node?.tagName==='A');
+      if(!link||!current()||event.defaultPrevented||link.getAttribute('href')?.startsWith('#'))return;
+      const destination=new URL(link.href,this.ownerDocument.baseURI);
+      if(destination.origin!==this.ownerDocument.defaultView.location.origin)return;
+      if(destination.pathname==='/pilotsuite-zone'){
+        event.preventDefault();this.closeNativeUtility();
+      }else if(destination.pathname==='/pilotsuite-swagger'&&id==='pilotsuite-dokumentation'){
+        event.preventDefault();void this.openNativeUtility('pilotsuite-swagger',opener);
+      }
+    });
+    this.shadowRoot.append(dialog);dialog.showModal();back.focus();
+    try{
+      await import(route.module);
+      if(!current()){if(this.nativeUtility===active)this.closeNativeUtility(false);return;}
+      const content=document.createElement(route.tag);active.content=content;
+      if(id==='pilotsuite-dokumentation')content.initialSection=section==='#aenderungsverlauf'?'aenderungsverlauf':null;
+      content.hass=this.ha;
+      if(id==='pilotsuite-swagger')content.panel=panel;
+      body.replaceChildren(content);
+    }catch{if(current())loading.textContent='Ansicht ist gerade nicht verfügbar.';}
+  }
   draw(title,text,{shellHeading=false}={}){
+    this.closeNativeUtility(false);
     this.closeAppEntityDetails();
     this.disposeAiTaskCatalogue?.();this.disposeAiTaskCatalogue=null;
     this.disposeNativeZoneActivity?.();this.disposeNativeZoneActivity=null;this.disposeLegacyZoneActivity?.();this.disposeLegacyZoneActivity=null;
@@ -6835,6 +6921,7 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`.ps-device-original-detail{box-sizing:border-box;min-height:44px;max-width:100%;margin:.25rem 0 0;padding:.28rem .4rem;background:transparent;color:var(--primary-color,#006c61);border-color:transparent;box-shadow:none;text-decoration:underline;text-underline-offset:.18em;text-align:start;white-space:normal;overflow-wrap:anywhere}.ps-device-original-detail[hidden]{display:none}`);
     add('style',`.ps-workspace-sensors .ps-sensor-compact-history{grid-column:1/-1;min-width:0;text-align:start;padding:.4rem .55rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:.5rem;font-size:.81rem;color:var(--primary-color,#006c61)}.ps-sensor-compact-history svg{display:block;width:100%;height:64px}.ps-sensor-compact-history .ps-inline-history-stamp{display:block}@media(max-width:600px){.ps-workspace-sensors dl>div[data-history-available][data-compact-history]:not([data-subroom-history]){grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}.ps-workspace-sensors [data-compact-history]:not([data-subroom-history]) .ps-sensor-history-action{grid-column:1/-1;min-width:0}}`);
     add('style',`.ps-workspace-sensors{margin:.8rem 0 1.15rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);padding:0 .8rem;background:var(--card-background-color,#fff)}.ps-workspace-sensors summary{min-height:44px;align-content:center;cursor:pointer;font-weight:650}.ps-workspace-sensors dl{margin:0 0 .45rem}.ps-workspace-sensors dl>div{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:baseline;gap:.45rem;padding:.45rem 0;border-top:1px solid var(--divider-color,#a9bbbd);overflow-wrap:anywhere}.ps-workspace-sensors dt{color:var(--secondary-text-color,#436168)}.ps-workspace-sensors dd{margin:0;text-align:end;font-weight:650;font-variant-numeric:tabular-nums}.ps-sensor-history-link{min-height:44px;margin:.2rem 0}.ps-workspace-sensors dl>div[data-history-available]{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) max-content;align-items:center;gap:.45rem}.ps-workspace-sensors .ps-sensor-history-action{display:flex;flex-wrap:wrap;gap:.3rem}.ps-sensor-history-action :is(.ps-sensor-history-link,.ps-native-entity-details){min-width:44px;min-height:44px;margin:0;padding:.3rem .42rem;border:1px solid var(--divider-color,#a9bbbd);background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);box-shadow:none;font-size:.81rem}.ps-workspace-sensors [hidden]{display:none!important}.ps-sensor-search input{font-size:max(16px,1em)}.ps-sensor-search p{color:var(--secondary-text-color,#436168);font-size:.875rem}`);
+    add('style',`.ps-workspace-sensors dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.65rem;margin:0 0 .65rem}.ps-workspace-sensors dl>div,.ps-workspace-sensors dl>div[data-history-available]{grid-template-columns:minmax(0,1fr) auto;align-content:start;align-items:start;gap:.45rem;padding:.65rem;border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-control,.65rem);min-width:0;max-inline-size:19rem;box-sizing:border-box}.ps-workspace-sensors dl>div[data-compact-history][data-history-available]:not([data-subroom-history]){grid-template-columns:minmax(0,1fr) auto}.ps-workspace-sensors dt,.ps-workspace-sensors [data-ps-sensor-reading]{color:var(--primary-text-color,#153135);font-size:var(--ps-card-title,1rem);font-weight:650}.ps-workspace-sensors [data-ps-sensor-reading]{overflow-wrap:normal;word-break:normal}.ps-workspace-sensors .ps-sensor-history-action{grid-column:1/-1;min-width:0}.ps-workspace-sensors .ps-sensor-compact-history{text-align:start;background:var(--secondary-background-color,#eef4f7);border:0;padding:.3rem .4rem}.ps-sensor-compact-history svg,.ps-inline-history-plot svg{width:100%;height:auto;max-height:96px}.ps-sensor-compact-history .ps-inline-history-stamp{font-size:.8125rem;color:var(--secondary-text-color,#436168)}`);
     add('style',`.ps-zone-search button[aria-pressed]{min-height:44px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);border:1px solid var(--divider-color,#9baeb9);box-shadow:none}.ps-zone-search button[aria-pressed=true]{background:var(--ps-accent-soft,#bcebe2);color:var(--primary-color,#174c45);font-weight:750}`);
     add('style',`.ps-zone-list>li[hidden],.ps-zone-search [hidden]{display:none!important}.ps-zone-search .ps-zone-search-status{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.25rem .65rem}.ps-zone-search .ps-zone-search-status p{color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-zone-search .ps-zone-search-status button{margin:0 0 .1rem;padding:.3rem .6rem}.zone-rule-search.ps-zone-search input{font-size:max(16px,1em)}`);
     add('style',`.ps-zone-search-status>.ps-zone-filter-chips{display:flex;flex-wrap:wrap;gap:.32rem;max-width:100%;min-width:0}.ps-zone-search-status>.ps-zone-filter-chips>button,.ps-zone-search-status>.ps-zone-filter-chips~button{box-sizing:border-box;min-width:44px;min-height:44px}.ps-zone-search-status>.ps-zone-filter-chips>button{margin:0;padding:.3rem .6rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:var(--card-background-color,#fff);color:var(--primary-text-color,#182c32);font-size:.875rem;line-height:1.2;text-align:start;white-space:normal;overflow-wrap:anywhere}.ps-zone-search-status>.ps-zone-filter-chips>button[aria-pressed=true]{border:2px solid currentColor;padding:calc(.3rem - 1px) calc(.6rem - 1px);background:var(--ps-accent-soft,var(--secondary-background-color,#eef4f7));font-weight:750}.ps-zone-search-status>.ps-zone-filter-chips>button:focus-visible{outline:2px solid currentColor;outline-offset:2px}@media(max-width:365px){.ps-zone-search-status>.ps-zone-filter-chips{flex:1 0 100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.ps-zone-search-status>.ps-zone-filter-chips>button:nth-child(3 of button:not([hidden])){grid-column:1/-1}}`);
@@ -6849,7 +6936,7 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`.ps-brain-editor-back{display:inline-flex;align-items:center;gap:.32rem;box-sizing:border-box;min-width:44px;min-height:44px;max-width:100%;margin:0 0 .25rem;padding:.35rem .45rem;border:1px solid transparent;border-radius:var(--ps-radius-control,.65rem);background:transparent;color:var(--primary-color,#006c61);font-size:.875rem;line-height:1.3;text-align:start;text-decoration:underline;text-underline-offset:.18em;white-space:normal;overflow-wrap:anywhere}.ps-brain-editor-back:before{content:'';flex:0 0 .37rem;width:.37rem;height:.37rem;border-inline-start:1px solid currentColor;border-block-end:1px solid currentColor;transform:rotate(45deg);margin-inline-start:.1rem}.ps-brain-editor-back:hover:not(:disabled){border-color:transparent;background:var(--secondary-background-color,#eef4f7)}.ps-brain-editor-back:focus-visible{outline:2px solid currentColor;outline-offset:2px}`);
     add('style',`.zone-rule-search.ps-device-finder{margin:.45rem 0 .75rem}.ps-device-finder summary{cursor:pointer;min-height:44px;align-content:center;color:var(--primary-color,#006c61)}.zone-rule-search.ps-device-finder input{font-size:max(16px,1em)}.ps-device-finder ul{list-style:none;padding:0;margin:.35rem 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.3rem}.ps-device-finder li{min-width:0}.ps-device-finder .ps-device-finder-status{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.2rem .65rem}.ps-device-finder-status p{flex:1 1 11rem;color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-device-finder [hidden]{display:none!important}.ps-device-finder button{min-height:44px;margin:0;text-align:start;padding:.4rem .65rem;background:var(--card-background-color,#fff);overflow-wrap:anywhere}.ps-device-finder ul button{width:100%;display:flex;align-items:center;justify-content:space-between;gap:.5rem}.ps-device-finder ul button small{display:block;color:var(--secondary-text-color,#436168);font-size:.875rem;font-weight:500}.ps-device-finder-arrow{flex:none;color:var(--secondary-text-color,#436168);font-size:1.25rem}ps-zone-action[data-ps-device-card]{scroll-margin-block-start:1rem}ps-zone-action[data-ps-device-card]:focus-visible{outline:2px solid var(--primary-color,#006c61);outline-offset:.15rem;border-radius:var(--ps-radius-panel,1rem)}`);
     add('style',`.ps-device-finder>.ps-device-finder-enter-hint{display:block;width:fit-content;max-width:100%;margin:.08rem 0 .3rem;color:var(--secondary-text-color,#436168);font-size:.82rem;font-weight:650;line-height:1.35;overflow-wrap:anywhere}.ps-device-finder>.ps-device-finder-enter-hint[hidden]{display:none!important}`);
-    add('style',`.ps-zone-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:var(--ps-gap,.75rem);list-style:none;padding:0;margin:1.15rem 0}.ps-zone-list button,.ps-zone-context{background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);padding:var(--ps-pad,1rem)}.ps-zone-list button{display:grid;width:100%;height:100%;grid-template-columns:minmax(0,1fr) auto;gap:.45rem;align-items:center;text-align:start;margin:0}.ps-zone-list strong{font-size:var(--ps-card-title,1rem);grid-column:1}.ps-zone-chevron{grid-column:2;grid-row:1/span 2;color:var(--secondary-text-color,#436168);font-size:1.4rem}.ps-zone-presence{display:inline-flex;align-items:center;gap:.45rem;width:fit-content;padding:.15rem .55rem;border-radius:20px;font-size:.84rem;font-weight:650;background:var(--secondary-background-color,#eef4f7)}.ps-zone-presence:before{content:'';flex:0 0 .45rem;height:.45rem;border:1px solid currentColor;border-radius:50%}.ps-zone-presence[data-state=on]{color:var(--ps-status-active,#174c45);background:var(--ps-status-active-bg,var(--ps-accent-soft,#bcebe2))}.ps-zone-presence[data-state=on]:before{background:currentColor}.ps-zone-presence[data-state=unknown]{background:transparent;color:var(--secondary-text-color,#436168);outline:1px dashed var(--divider-color,#9baeb9);outline-offset:-1px}.ps-zone-presence[data-state=unknown]:before{border-style:dashed}.ps-zone-context{margin:.75rem 0}.ps-zone-context>p,.ps-zone-context details p{margin:0 0 .3rem;color:var(--secondary-text-color,#436168)}.ps-zone-context summary{cursor:pointer;min-height:44px;align-content:center;font-size:.87rem;font-weight:650}.ps-zone-summary h2{margin:0 0 .45rem;font-size:1.04rem}.ps-zone-summary-presence{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.32rem .6rem}.ps-zone-summary-presence p{margin:0;color:var(--secondary-text-color,#436168);font-size:.875rem;overflow-wrap:anywhere}.ps-zone-summary .metric-grid{margin:.65rem 0 .25rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.3rem),1fr))}.ps-zone-summary .metric-grid>div{background:var(--secondary-background-color,#eef4f7);padding:.5rem .65rem;overflow-wrap:anywhere}.ps-zone-summary .metric-grid dd{font-size:clamp(1rem,4vw,1.3rem)}`);
+    add('style',`.ps-zone-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:var(--ps-gap,.75rem);list-style:none;padding:0;margin:1.15rem 0}.ps-zone-list button,.ps-zone-context{background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem);padding:var(--ps-pad,1rem)}.ps-zone-list button{display:grid;width:100%;height:100%;grid-template-columns:minmax(0,1fr) auto;gap:.45rem;align-items:center;text-align:start;margin:0}.ps-zone-list strong{font-size:var(--ps-card-title,1rem);grid-column:1}.ps-zone-chevron{grid-column:2;grid-row:1/span 2;color:var(--secondary-text-color,#436168);font-size:1.4rem}.ps-zone-presence{display:inline-flex;align-items:center;gap:.45rem;inline-size:max-content;max-inline-size:100%;box-sizing:border-box;padding:.15rem .55rem;border-radius:20px;font-size:.875rem;font-weight:650;line-height:1.35;overflow-wrap:normal;word-break:normal;hyphens:none;background:var(--secondary-background-color,#eef4f7)}.ps-zone-presence:before{content:'';flex:0 0 .45rem;height:.45rem;border:1px solid currentColor;border-radius:50%}.ps-zone-presence[data-state=on]{color:var(--ps-status-active,#174c45);background:var(--ps-status-active-bg,var(--ps-accent-soft,#bcebe2))}.ps-zone-presence[data-state=on]:before{background:currentColor}.ps-zone-presence[data-state=unknown]{background:transparent;color:var(--secondary-text-color,#436168);outline:1px dashed var(--divider-color,#9baeb9);outline-offset:-1px}.ps-zone-presence[data-state=unknown]:before{border-style:dashed}.ps-zone-context{margin:.75rem 0}.ps-zone-context>p,.ps-zone-context details p{margin:0 0 .3rem;color:var(--secondary-text-color,#436168)}.ps-zone-context summary{cursor:pointer;min-height:44px;align-content:center;font-size:.87rem;font-weight:650}.ps-zone-summary h2{margin:0 0 .45rem;font-size:1.04rem}.ps-zone-summary-presence{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.32rem .6rem}.ps-zone-summary-presence p{margin:0;color:var(--secondary-text-color,#436168);font-size:.875rem;overflow-wrap:anywhere}.ps-zone-summary .metric-grid{margin:.65rem 0 .25rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.3rem),1fr))}.ps-zone-summary .metric-grid>div{background:var(--secondary-background-color,#eef4f7);padding:.5rem .65rem;overflow-wrap:anywhere}.ps-zone-summary .metric-grid dd{font-size:clamp(1rem,4vw,1.3rem)}`);
     add('style',`.ps-zone-search-rooms{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));align-items:start;gap:.15rem .4rem;min-width:0;margin:0 .55rem .2rem;padding:.38rem 0 0;border-block-start:1px solid var(--divider-color,#9baeb9)}.ps-zone-search-rooms[hidden],.ps-zone-search-rooms>button[hidden]{display:none!important}.ps-zone-search-rooms-label{grid-column:1/-1;color:var(--secondary-text-color,#436168);font-size:.77rem;font-weight:650;line-height:1.3;padding-inline:.35rem}.ps-zone-list .ps-zone-search-rooms>button{box-sizing:border-box;min-width:0;min-height:44px;padding:.35rem .45rem;border:1px solid transparent;border-radius:.5rem;background:transparent;color:var(--primary-text-color,#182c32);font-size:.86rem;line-height:1.25;overflow-wrap:anywhere;white-space:normal}.ps-zone-list .ps-zone-search-rooms>button:after{content:'';width:.34rem;height:.34rem;border-block-start:1px solid currentColor;border-inline-end:1px solid currentColor;transform:rotate(45deg);margin-inline-end:.15rem}.ps-zone-list .ps-zone-search-rooms>button:hover,.ps-zone-list .ps-zone-search-rooms>button:focus-visible{background:var(--secondary-background-color,#eef4f7)}.ps-zone-list .ps-zone-search-rooms>button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}`);
     add('style',`.ps-zone-search-rooms.ps-zone-search-devices{margin-block-end:.1rem}.ps-zone-search-devices>.ps-zone-search-rooms-label{display:flex;align-items:center;gap:.38rem}.ps-zone-search-devices>.ps-zone-search-rooms-label:before{content:'';flex:0 0 .58rem;box-sizing:border-box;width:.58rem;height:.58rem;border:1px solid currentColor;border-radius:48% 48% 43% 43%;box-shadow:0 .2rem 0 -.13rem currentColor;transform:translateY(-.04rem)}.ps-zone-search-rooms.ps-zone-search-devices>button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}`);
     add('style',`.ps-zone-search-devices[data-search-device-kind="outlet"]>.ps-zone-search-rooms-label:before{flex-basis:.74rem;width:.74rem;height:.67rem;border-radius:.16rem;box-shadow:none;background:radial-gradient(circle at 30% 50%,currentColor 0 .065rem,transparent .075rem),radial-gradient(circle at 70% 50%,currentColor 0 .065rem,transparent .075rem);transform:none}`);
@@ -6899,6 +6986,7 @@ class PilotSuiteAction extends HTMLElement {
           item.onclick=()=>{if(item.isConnected&&!this.offline)open();};parent.append(item);return item;
         };
         navButton(nav,'Habitus-Zonen',selectedView==='zones',()=>this.openView('zones'));
+        navButton(nav,'3D-Brain',selectedView==='brain',()=>this.openView('brain'));
         if(this.nativeZoneEditorAvailable()){
           const editor=document.createElement('details'),summary=document.createElement('summary');
           editor.className='shell-nav-branch';editor.dataset.psNavBranch='editor';summary.textContent='Zonen-Editor';editor.open=selectedView==='editor';
@@ -6910,7 +6998,6 @@ class PilotSuiteAction extends HTMLElement {
           });
           nav.append(editor);
         }
-        navButton(nav,'3D-Brain',selectedView==='brain',()=>this.openView('brain'));
         navButton(nav,'Automationen und Szenen',selectedView==='rules',()=>this.openView('rules'));
         navButton(nav,'Styx · Zonenauskunft',selectedView==='styx',()=>this.openView('styx'));
         navButton(nav,'Einstellungen',selectedView==='settings'&&this.nativeSection!=='diagnostics',()=>this.showNativeSettings(null,{focus:true}));
@@ -6920,10 +7007,11 @@ class PilotSuiteAction extends HTMLElement {
         for(const [caption,id,fragment] of [['Dokumentation','pilotsuite-dokumentation',''],['Änderungsverlauf','pilotsuite-dokumentation','#aenderungsverlauf'],['Swagger','pilotsuite-swagger','']]){
           if(this.ha?.user?.is_admin!==true||this.ha.panels?.[id]?.url_path!==id)continue;
           const link=document.createElement('a');link.textContent=caption;link.href='/'+id+fragment;
-          link.onclick=event=>this.keepUtilityReturn(event,'/'+id+fragment);
+          link.onclick=event=>{event.preventDefault();if(link.isConnected)void this.openNativeUtility(id,link,fragment);};
           wiki.append(link);
         }
         if(wiki.childElementCount)nav.append(wiki);
+        add('style',`.ps-native-utility{box-sizing:border-box;width:min(76rem,calc(100% - 1rem));max-width:100%;height:min(88vh,64rem);max-height:92vh;overflow:auto;padding:0 1rem 1rem;border:1px solid var(--divider-color,#9baeb9);border-radius:1rem;background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135)}.ps-native-utility::backdrop{background:#0008}.ps-native-utility>header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:.45rem;background:var(--card-background-color,#fff);padding:.5rem 0;border-bottom:1px solid var(--divider-color,#9baeb9)}.ps-native-utility>header button{margin:0}.ps-native-utility :is(ps-native-wiki,ps-native-swagger){display:block;box-sizing:border-box;min-width:0;max-width:100%}`);
         add('style','.shell-nav{display:flex;gap:.4rem;flex-wrap:wrap; margin-bottom:.8rem}.shell-nav button{margin:0;min-height:44px;padding:.45rem .65rem}.shell-nav button[aria-pressed=true]{background:var(--primary-color,#006c61);color:var(--text-primary-color,#fff)}form label,form input{display:block;width:100%;box-sizing:border-box}form input{padding:.65rem;font:inherit}');
         add('style',`.shell-nav-branch{max-width:100%;border:1px solid var(--divider-color,#9baeb9);border-radius:var(--ps-radius-inset,.9rem);padding:0 .35rem}.shell-nav-branch>summary{min-height:44px;display:list-item;align-content:center;cursor:pointer;font:inherit}.shell-nav-branch button{display:inline-flex;margin:.15rem;white-space:normal}.shell-nav-wiki{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;border-inline-start:1px solid var(--divider-color,#9baeb9);padding-inline-start:.35rem}.shell-nav-wiki a{display:inline-flex;min-height:44px;align-items:center;padding-inline:.35rem}`);
         add('style',`.shell-nav>button[aria-pressed]{position:relative;max-width:100%;white-space:normal;overflow-wrap:anywhere}.shell-nav>button[aria-pressed=true]:after{content:'';position:absolute;inset:auto auto .26rem 50%;transform:translateX(-50%);width:min(50%,1.4rem);height:2px;border-radius:1px;background:currentColor;pointer-events:none}`);

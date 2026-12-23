@@ -59,6 +59,31 @@ def extend_stats(profile,episodes,started,ended):
     return {"days":days,"latest_day":latest,"latest_manual":list(episodes[-1].manual_targets),"blocked":False}
 
 
+def pattern_quality(profile,scope_eligible,entity):
+    """Explainable recurrence index, not rule accuracy or causal attribution.
+
+    Use only the independently complete cohorts with UTC-day provenance.
+    Two training days and the latest distinct held-out day keep one afternoon
+    of repeated observations from looking like established behavior. Old or
+    cross-midnight samples with no allocated date do not get a score. A fully
+    observed negative latest day is allowed to lower the recurrence index.
+    """
+    stats=profile["review"];latest=stats["latest_day"]
+    total=profile["episodes"]
+    training_days=sum(day!=latest and row["episodes"]>0 for day,row in stats["days"].items())
+    score=None
+    if not scope_eligible:status="unresolved_scope"
+    elif stats["blocked"] or latest is None:status="incomplete_holdout"
+    elif sum(row["episodes"] for row in stats["days"].values())!=total:status="incomplete_day_evidence"
+    elif training_days<2 or total<3:status="insufficient_evidence"
+    else:
+        status="evaluated"
+        # Half-up rounding of 1 + 9 * observed manual-arrival share. Integer
+        # arithmetic is stable across Python/JavaScript and independent of AI.
+        score=1+(18*profile["lights"][entity]+total)//(2*total)
+    return {"status":status,"score":score,"training_days":training_days,"basis":"manual_arrival_share"}
+
+
 def qualified_review(profile,scope):
     """Use exactly the canonical threshold; do not score unresolved rule coverage."""
     stats=profile["review"];latest=stats["latest_day"];last=stats["latest_manual"]
@@ -77,6 +102,7 @@ def qualified_review(profile,scope):
                           "manual":counts,"no_action":profile["episodes"]-counts,
                           "training_hit_days":len(dates),
                           "positive_holdout":bool(positive),
+                          "pattern_quality":pattern_quality(profile,eligible,entity),
                           "recommend":bool(eligible and not stats["blocked"] and recommend_added_light(training_hit_days=dates,
                               holdout_manual=positive,qualified_manual=counts,
                               total=profile["episodes"],holdout_is_latest=latest is not None))})

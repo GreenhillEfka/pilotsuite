@@ -200,7 +200,7 @@ class BrainScene {
     this.anatomyRenderer=null;
     delete this.stage.dataset.anatomyUnderlay;
     this.anatomyStatus=null;this.anatomyMini=false;
-    const mini=!!presentation?.selectedVisualId&&this.stage.dataset.anatomyMini==='true'&&!!this.scope&&!this.scope.spatialOverview;
+    const mini=this.stage.dataset.anatomyMini==='true'&&!!this.scope&&!this.scope.spatialOverview;
     if(!enabled||(!this.scope?.spatialOverview&&!mini)||this.lifetime.signal.aborted)return;
     const controller=new AbortController();
     this.anatomyLoad=controller;this.anatomyStatus=onStatus;this.anatomyMini=mini;

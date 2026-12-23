@@ -55,6 +55,9 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
         assert.equal(await entry.count(),1);
         assert.equal(await page.evaluate(()=>document.querySelector('home-assistant')?.hass?.panels?.['pilotsuite-zone']?.title),'PilotSuite');
         assert.equal(await page.evaluate(()=>document.querySelector('home-assistant')?.hass?.panels?.['pilotsuite-zone']?.require_admin),true);
+        const descriptor=await page.evaluate(async()=>{const panels=await document.querySelector('home-assistant').hass.callWS({type:'get_panels'});
+          const panel=panels['pilotsuite-zone'],c=panel.config._panel_custom;return {route:panel.url_path,component:panel.component_name,protocol:panel.config.pilotsuite_control_protocol,name:c.name,module:c.module_url,iframe:c.embed_iframe,external:c.trust_external};});
+        assert.deepEqual(descriptor,{route:'pilotsuite-zone',component:'custom',protocol:3,name:'ps-zone-action',module:'/pilotsuite-single-action/zone-v27.js',iframe:false,external:false});
         await entry.click();
       }else await page.goto(origin+'/pilotsuite-zone');
       await page.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor({timeout:60000});
@@ -509,7 +512,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
         el.ha={...current,config:{...current.config,components:[...current.config.components,'hassio']}};
         await el.showNativeSettings(null);
       });
-      assert.equal(await adminAppsLink.getAttribute('href'),'/config/apps');
+      assert.equal(await adminAppsLink.getAttribute('href'),'/config/apps/installed');
       await host.evaluate(async el=>{
         el.ha=el.fixtureOriginalHass;delete el.fixtureOriginalHass;
         await el.showNativeSettings(null);

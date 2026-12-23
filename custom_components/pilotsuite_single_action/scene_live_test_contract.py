@@ -71,7 +71,8 @@ def _reliable(leaf, power):
         modes=attrs.get('supported_color_modes')
         return (state.entity_id==leaf.entity and state.state==power and
                 isinstance(modes,(list,tuple,set,frozenset)) and set(modes)=={'onoff'} and
-                'entity_id' not in attrs and 'brightness' not in attrs and
+                'entity_id' not in attrs and 'group' not in attrs and 'brightness' not in attrs and
+                attrs.get('is_hue_group') in (None,False) and attrs.get('hue_type') not in ('room','zone') and
                 attrs.get('color_mode') in ((None,'onoff') if power=='off' else ('onoff',)) and
                 not attrs.get('assumed_state') and not attrs.get('restored') and
                 attrs.get('effect') in (None,'off') and

@@ -8,7 +8,7 @@ import asyncio
 import re
 from time import monotonic
 
-from .hermes_manual_api import ManualAuthority,SCOPE
+from .hermes_manual_api import ManualAuthority,SCOPE,PATH
 
 HEX32=re.compile(r'[a-f0-9]{32}\Z')
 HEX64=re.compile(r'[a-f0-9]{64}\Z')
@@ -21,6 +21,7 @@ class HermesAuthorityClient:
         self.challenge=None;self.actor=None;self.revision=None
         self.expires=None;self.lease=None;self.token=None;self.closed=False
         self.lock=asyncio.Lock()
+        self._request_authority_issued=False
 
     async def _call(self,kind,**payload):
         async with asyncio.timeout(3):
@@ -77,6 +78,38 @@ class HermesAuthorityClient:
                 return self.lease
             except Exception:
                 self.lease=None;return None
+
+    def request_authority(self):
+        """One claimed lease may attach to exactly one manual HTTP request.
+
+        This staged adapter does not establish a trusted App channel. Its
+        caller must already hold a claimed native session proof for the exact
+        request revision. A second request, method, route or transport is never
+        accepted, even when it copies the same actor and revision.
+        """
+        if self.closed or self.lease is None or self._request_authority_issued:return None
+        self._request_authority_issued=True
+        expected=self.lease
+        request_identity=None;transport_identity=None
+        lock=asyncio.Lock()
+
+        async def verify(request,actor,revision):
+            nonlocal request_identity,transport_identity
+            async with lock:
+                try:
+                    transport=request.transport
+                    if (self.closed or self.lease!=expected or actor!=expected.actor or revision!=expected.revision
+                            or request.method!='POST' or request.match_info.route.resource.canonical!=PATH
+                            or request.query or transport is None or transport.is_closing()):return None
+                    if request_identity is None:
+                        request_identity=request;transport_identity=transport
+                    if request is not request_identity or transport is not transport_identity:return None
+                    lease=await self.current(actor,revision)
+                    if (lease!=expected or request.transport is not transport_identity
+                            or transport_identity.is_closing()):return None
+                    return lease
+                except (AttributeError,RuntimeError,TypeError):return None
+        return verify
 
     async def close(self):
         async with self.lock:
