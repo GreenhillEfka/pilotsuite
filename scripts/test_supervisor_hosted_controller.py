@@ -232,6 +232,45 @@ class Offline(unittest.TestCase):
         stages=sorted((n.lineno,n.col_offset,ast.literal_eval(n.args[0])) for n in ast.walk(hosted) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='stage')
         names=[n[2] for n in stages];start=names.index('actual_pinned_supervisor_core');end=names.index('native_authenticated_zone_build')
         self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restart_accepted','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
+    def test_actual_core_source_stage_and_fixed_config_receipts(self):
+        # Pure local disposable filesystem, no Docker/Core. Prove the exact
+        # public source copy, cert AST extraction, and backup path once end-to-end.
+        with tempfile.TemporaryDirectory() as t:
+            data=Path(t);cfg=data/'homeassistant';cfg.mkdir();original=b'default_config:\n'
+            (cfg/'configuration.yaml').write_bytes(original)
+            output=io.StringIO()
+            with redirect_stdout(output),patch.object(host,'DATA',data),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):host.stage_core('a'*32)
+            stages=[json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual(stages,[{'stage':name,'passed':True} for name in ('core_staging_mods_directory_created','core_staging_native_directory_created','core_staging_native_roster_copied','core_staging_probe_files_written','core_staging_cert_extraction_ready','core_staging_cert_written','core_staging_client_written','core_staging_config_backup_absent','core_staging_config_current_regular','core_staging_config_backup_preserved','core_staging_config_written')])
+            prefix='custom_components/pilotsuite_single_action/'
+            source_names=host.run(['git','-C',str(host.ROOT),'ls-tree','-r','--name-only',host.SOURCE,prefix]).splitlines()
+            actual={str(path.relative_to(cfg)) for path in (cfg/prefix).rglob('*') if path.is_file()}
+            self.assertEqual(actual,set(source_names));self.assertEqual(len(actual),211)
+            for name in source_names:self.assertEqual((cfg/name).read_bytes(),host.exported_source(name))
+            self.assertEqual((cfg/'configuration.yaml.original-fixture').read_bytes(),original)
+            self.assertIn(b'ps_hosted_pair_probe:',(cfg/'configuration.yaml').read_bytes())
+            self.assertEqual((cfg/'ps_hosted_core_client.py').read_bytes(),(host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+            probe=cfg/'custom_components/ps_hosted_pair_probe';self.assertEqual((probe/'__init__.py').read_bytes(),(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_bytes());ast.parse((probe/'cert_fixture.py').read_bytes())
+            with redirect_stdout(io.StringIO()),patch.object(host,'DATA',data):self.assertRaises(FileExistsError,host.stage_core,'a'*32)
+
+    def test_core_config_backup_refuses_unowned_paths(self):
+        for bad in ('missing','directory','symlink','backup_exists','backup_symlink'):
+            with self.subTest(bad=bad),tempfile.TemporaryDirectory() as t:
+                cfg=Path(t);existing=cfg/'configuration.yaml';backup=cfg/'configuration.yaml.original-fixture'
+                if bad=='directory':existing.mkdir()
+                elif bad=='symlink':existing.symlink_to(cfg/'outside')
+                elif bad.startswith('backup'):
+                    existing.write_bytes(b'original')
+                    if bad=='backup_exists':backup.write_bytes(b'prior')
+                    else:backup.symlink_to(cfg/'outside')
+                output=io.StringIO()
+                with redirect_stdout(output):self.assertRaises(ValueError,host.stage_core_config,cfg)
+                self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],[] if bad.startswith('backup') else [{'stage':'core_staging_config_backup_absent','passed':True}])
+                if bad.startswith('backup'):self.assertEqual(existing.read_bytes(),b'original')
+                if bad=='backup_exists':self.assertEqual(backup.read_bytes(),b'prior')
+                if bad=='backup_symlink':self.assertTrue(backup.is_symlink())
+                if bad=='symlink':self.assertTrue(existing.is_symlink())
+                if not bad.startswith('backup'):self.assertFalse(backup.exists())
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

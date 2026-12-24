@@ -199,24 +199,34 @@ def stage_fixture(work,run_id):
 
 def stage_core(run_id):
     cfg=DATA/'homeassistant';mods=cfg/'custom_components';mods.mkdir(mode=0o700,exist_ok=False)
-    native=mods/'pilotsuite_single_action';native.mkdir(mode=0o700)
+    stage('core_staging_mods_directory_created')
+    native=mods/'pilotsuite_single_action';native.mkdir(mode=0o700);stage('core_staging_native_directory_created')
     names=run(['git','-C',str(ROOT),'ls-tree','-r','--name-only',SOURCE,'custom_components/pilotsuite_single_action']).splitlines()
     prefix='custom_components/pilotsuite_single_action/'
     for path in names:
         assert path.startswith(prefix);rel=Path(path[len(prefix):]);assert '..' not in rel.parts
         target=native/rel;target.parent.mkdir(parents=True,exist_ok=True);private_write(target,exported_source(path))
+    stage('core_staging_native_roster_copied')
     test=mods/'ps_hosted_pair_probe';test.mkdir(mode=0o700)
     private_write(test/'__init__.py',(ROOT/'scripts/supervisor_hosted_core_probe.py').read_bytes())
     private_write(test/'manifest.json',b'{"domain":"ps_hosted_pair_probe","name":"Disposable test only","version":"1.0.0","dependencies":["pilotsuite_single_action","hassio"],"codeowners":[],"iot_class":"local_push"}')
     private_write(test/'fixture.json',json.dumps({'fixture_only':True,'source_commit':SOURCE,'run_id':run_id}).encode())
+    stage('core_staging_probe_files_written')
     src=exported_source('scripts/check_core_private_maintenance_mtls.py').decode();func=[n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef) and n.name=='cert'];assert len(func)==1
+    stage('core_staging_cert_extraction_ready')
     header='from datetime import datetime,timedelta,timezone\nimport os\nfrom types import SimpleNamespace as N\nfrom cryptography import x509\nfrom cryptography.hazmat.primitives import hashes,serialization\nfrom cryptography.hazmat.primitives.asymmetric import rsa\nfrom cryptography.x509.oid import NameOID,ExtendedKeyUsageOID\n'
-    private_write(test/'cert_fixture.py',(header+ast.get_source_segment(src,func[0])+'\n').encode())
-    private_write(cfg/'ps_hosted_core_client.py',(ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+    private_write(test/'cert_fixture.py',(header+ast.get_source_segment(src,func[0])+'\n').encode());stage('core_staging_cert_written')
+    private_write(cfg/'ps_hosted_core_client.py',(ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes());stage('core_staging_client_written')
+    stage_core_config(cfg)
+
+def stage_core_config(cfg):
     existing=cfg/'configuration.yaml';backup=cfg/'configuration.yaml.original-fixture'
-    if backup.exists() or not existing.is_file() or existing.is_symlink():raise ValueError('unowned config path')
-    existing.rename(backup)
-    private_write(existing,b'homeassistant:\n  name: Disposable Pair Probe\n  latitude: 0\n  longitude: 0\n  elevation: 0\n  unit_system: metric\n  time_zone: UTC\n\ndefault_config:\n\npilotsuite_single_action:\n  native_zones: true\n  native_sidebar: false\nps_hosted_pair_probe:\n')
+    if backup.exists() or backup.is_symlink():raise ValueError('unowned config path')
+    stage('core_staging_config_backup_absent')
+    if not existing.is_file() or existing.is_symlink():raise ValueError('unowned config path')
+    stage('core_staging_config_current_regular')
+    existing.rename(backup);stage('core_staging_config_backup_preserved')
+    private_write(existing,b'homeassistant:\n  name: Disposable Pair Probe\n  latitude: 0\n  longitude: 0\n  elevation: 0\n  unit_system: metric\n  time_zone: UTC\n\ndefault_config:\n\npilotsuite_single_action:\n  native_zones: true\n  native_sidebar: false\nps_hosted_pair_probe:\n');stage('core_staging_config_written')
 
 def birth(name):
     # Exact targeted scalars only, not full inspect/environment/mount dump.
