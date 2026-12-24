@@ -5,6 +5,14 @@ import asyncio,base64,hashlib,json,secrets,sys
 from aiohttp import ClientSession,ClientTimeout
 ORIGIN='http://127.0.0.1:8123';CLIENT=ORIGIN+'/';DOMAIN='pilotsuite_single_action';SLUG='local_ps_pair_fixture';ANCHOR='binary_sensor.pair_probe_presence'
 OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirmed_revision';BUILD='4e534ad1ae1dde84a1727c022f5be5351ec5fa16554daebe85a448c535d3b907'
+BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
+BOOTSTRAP_STEP='client_session'
+def bootstep(step):
+    global BOOTSTRAP_STEP
+    if step not in BOOTSTRAP_STEPS:raise ValueError('unknown bootstrap step')
+    BOOTSTRAP_STEP=step
+def initial_failure():
+    return {'phase':'initial_failure','step':BOOTSTRAP_STEP} if BOOTSTRAP_STEP in BOOTSTRAP_STEPS else None
 def report(value):print(json.dumps(value,sort_keys=True,separators=(',',':')),flush=True)
 async def request(s,path,body=None,form=False):
     async with s.post(ORIGIN+path,**({'data':body} if form else {'json':body}),allow_redirects=False) as response:
@@ -50,25 +58,34 @@ class WS:
             if endpoint!='/addons/'+SLUG+'/options' or set(data)!={'options'} or set(data['options'])!={OPTION,CONFIRM}:raise ValueError('only exact public options')
             fields['data']=data
         return await self.call('hassio/api',**fields)
-async def make_user(s,owner,name,group):
+async def make_user(s,owner,name,group,role):
     username='ps_'+secrets.token_hex(8);password=secrets.token_urlsafe(32)
-    info=await owner.call('config/auth/create',name=name,group_ids=[group])
-    uid=info['user']['id'];await owner.call('config/auth_provider/homeassistant/create',user_id=uid,username=username,password=password)
-    return await WS(s).open(await login(s,username,password))
+    bootstep(role+'_user');info=await owner.call('config/auth/create',name=name,group_ids=[group])
+    uid=info['user']['id'];bootstep(role+'_credentials');await owner.call('config/auth_provider/homeassistant/create',user_id=uid,username=username,password=password)
+    bootstep(role+'_login');token=await login(s,username,password);bootstep(role+'_ws');return await WS(s).open(token)
 async def main():
+    global BOOTSTRAP_STEP
     async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False) as s:
         # Fresh Core only. Already-onboarded instance must fail closed.
         owner_pw=secrets.token_urlsafe(32)
-        issued=await request(s,'/api/onboarding/users',{'name':'Fixture Owner','username':'ps_owner','password':owner_pw,'client_id':CLIENT,'language':'en'})
-        owner=await WS(s).open(await exchange(s,issued['auth_code']));actor=None;reader=None
+        bootstep('owner_onboarding');issued=await request(s,'/api/onboarding/users',{'name':'Fixture Owner','username':'ps_owner','password':owner_pw,'client_id':CLIENT,'language':'en'})
+        bootstep('owner_exchange');token=await exchange(s,issued['auth_code']);bootstep('owner_ws');owner=await WS(s).open(token);del token;actor=None;reader=None
         try:
-            actor=await make_user(s,owner,'Fixture nonowner admin','system-admin');reader=await make_user(s,owner,'Fixture reader','system-read-only');await owner.close()
+            actor=await make_user(s,owner,'Fixture nonowner admin','system-admin','admin');reader=await make_user(s,owner,'Fixture reader','system-read-only','reader');bootstep('owner_close');await owner.close()
             offer=None;rev=None;baseline=None;stage='initial'
             async def witness():
-                overview=await actor.call(DOMAIN+'/workspace'); zone=await actor.call(DOMAIN+'/workspace',anchor=ANCHOR); diag=await actor.call(DOMAIN+'/workspace_diagnostics')
-                if not any(row.get('anchor')==ANCHOR for row in overview.get('zones',[])) or zone.get('presence')!='on' or diag.get('native_backend_build')!=BUILD or diag.get('core_version')!='2026.12.3' or diag.get('integration_version')!='0.1.13':raise ValueError('native read not exact')
+                if BOOTSTRAP_STEP is not None:bootstep('initial_overview')
+                overview=await actor.call(DOMAIN+'/workspace')
+                if BOOTSTRAP_STEP is not None:bootstep('initial_zone')
+                zone=await actor.call(DOMAIN+'/workspace',anchor=ANCHOR)
+                if BOOTSTRAP_STEP is not None:bootstep('initial_diagnostics')
+                diag=await actor.call(DOMAIN+'/workspace_diagnostics')
+                if BOOTSTRAP_STEP is not None:bootstep('initial_scope_check')
+                if not any(row.get('anchor')==ANCHOR for row in overview.get('zones',[])) or zone.get('presence')!='on':raise ValueError('native read not exact')
+                if BOOTSTRAP_STEP is not None:bootstep('initial_build_check')
+                if diag.get('native_backend_build')!=BUILD or diag.get('core_version')!='2026.12.3' or diag.get('integration_version')!='0.1.13':raise ValueError('native read not exact')
                 return (zone.get('visual_id'),zone.get('visual_instance_id'),diag['native_backend_build'],diag['core_version'])
-            baseline=await witness();report({'phase':'initial','native_zone_build':True})
+            baseline=await witness();report({'phase':'initial','native_zone_build':True});BOOTSTRAP_STEP=None
             while True:
                 line=await asyncio.to_thread(sys.stdin.readline,16384)
                 if not line:raise ValueError('controller disconnected')
@@ -116,4 +133,7 @@ async def main():
                 if ws is not None:await ws.close()
 if __name__=='__main__':
     try:asyncio.run(main())
-    except Exception:raise SystemExit('Fixture stock Core phase rejected') from None
+    except Exception:
+        failure=initial_failure()
+        if failure is not None:report(failure)
+        raise SystemExit('Fixture stock Core phase rejected') from None

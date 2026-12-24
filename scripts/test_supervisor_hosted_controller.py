@@ -204,6 +204,34 @@ class Offline(unittest.TestCase):
                     for bad in (None,descriptor|{'digest':config},descriptor|{'platform':{'os':'linux','architecture':'arm64'}},descriptor|{'mediaType':'application/vnd.oci.image.index.v1+json'}):
                         with patch.object(host,'image_store',return_value=mode),patch.object(host,'birth',return_value=actual),patch.object(host,'docker',return_value=json.dumps(bad)):self.assertRaises(ValueError,host.require_pinned_birth,name,p,attested)
                     with patch.object(host,'image_store',return_value=mode),patch.object(host,'birth',side_effect=[actual,(actual[0],actual[1],'6',*actual[3:])]),patch.object(host,'docker',return_value=json.dumps(descriptor)):self.assertRaises(ValueError,host.require_pinned_birth,name,p,attested)
+    def test_bootstrap_initial_failure_fixed_enum_only(self):
+        # Execute exactly the child module's pure diagnostic definitions without
+        # importing aiohttp or launching a Core, and verify both host and child.
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+        definitions=[node for node in tree.body if (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('BOOTSTRAP_STEPS','BOOTSTRAP_STEP') for t in node.targets)) or (isinstance(node,ast.FunctionDef) and node.name in ('bootstep','initial_failure'))]
+        namespace={};exec(compile(ast.Module(body=definitions,type_ignores=[]),'exact_child_diagnostic','exec'),namespace)
+        self.assertEqual(namespace['BOOTSTRAP_STEPS'],host.BOOTSTRAP_STEPS)
+        for step in sorted(host.BOOTSTRAP_STEPS):
+            namespace['bootstep'](step);failure=namespace['initial_failure']();self.assertEqual(failure,{'phase':'initial_failure','step':step})
+            output=io.StringIO()
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,failure)
+            self.assertEqual(json.loads(output.getvalue()),{'stage':'native_actor_bootstrap','step':step,'passed':False})
+        secret='MUST-NOT-BE-PRINTED synthetic private error or output'
+        self.assertRaises(ValueError,namespace['bootstep'],secret)
+        namespace['BOOTSTRAP_STEP']=None;self.assertIsNone(namespace['initial_failure']())
+        namespace['BOOTSTRAP_STEP']=secret;self.assertIsNone(namespace['initial_failure']())
+        for bad in (None,[],{'phase':'initial_failure','step':secret},{'phase':'initial_failure','step':[]},{'phase':'initial_failure','step':'owner_ws','secret':secret},{'phase':'initial','native_zone_build':1},{'phase':'initial','native_zone_build':True,'secret':secret}):
+            output=io.StringIO()
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,bad)
+            self.assertEqual(output.getvalue(),'')
+        host.require_initial({'phase':'initial','native_zone_build':True})
+
+    def test_fixture_bootstrap_stage_order(self):
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_controller.py').read_bytes())
+        hosted=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='hosted')
+        stages=sorted((n.lineno,n.col_offset,ast.literal_eval(n.args[0])) for n in ast.walk(hosted) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='stage')
+        names=[n[2] for n in stages];start=names.index('actual_pinned_supervisor_core');end=names.index('native_authenticated_zone_build')
+        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restart_accepted','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

@@ -328,6 +328,14 @@ def recv(client):
     if not line or len(line)>=8192:raise ValueError('Core phase response missing')
     return json.loads(line,object_pairs_hook=unique)
 
+BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
+def require_initial(value):
+    if type(value) is dict and set(value)=={'phase','step'} and value['phase']=='initial_failure' and type(value['step']) is str and value['step'] in BOOTSTRAP_STEPS:
+        print(json.dumps({'stage':'native_actor_bootstrap','step':value['step'],'passed':False}),flush=True)
+        raise ValueError('stock actor bootstrap rejected')
+    if not (type(value) is dict and set(value)=={'phase','native_zone_build'} and value['phase']=='initial' and value['native_zone_build'] is True):
+        raise ValueError('stock actor unavailable')
+
 def cas(observation,run_id,operation,generation,expected,revision):
     # Before each explicit test-only CAS the outer caller must prove identical
     # Core birth and current actor phase, exact App identity and public revision.
@@ -363,19 +371,23 @@ def hosted():
     # Core mount is independently verified before writing only disposable data.
     config_mount=docker('inspect','--format','{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}',CORE)
     if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
-    staged=stage_fixture(work,run_id);expected_roster=staged_roster(staged);dest=DATA/'apps/local/ps_pair_fixture'
+    stage('fixture_core_mount_attested')
+    staged=stage_fixture(work,run_id);expected_roster=staged_roster(staged);stage('fixture_app_source_staged');dest=DATA/'apps/local/ps_pair_fixture'
     if dest.exists() or not dest.parent.is_dir():raise ValueError('fixture store path unknown')
-    shutil.copytree(staged,dest);stage_core(run_id)
+    stage('fixture_local_app_store_ready');shutil.copytree(staged,dest);stage('fixture_app_source_copied')
+    stage_core(run_id);stage('fixture_core_source_config_staged')
     before_setup_restart=birth(CORE)
     if cli('core','restart').get('result')!='ok':raise ValueError('initial disposable Core restart failed')
+    stage('fixture_core_restart_accepted')
     wait_until(lambda:ready_core()==CORE_VERSION and birth(CORE)!=before_setup_restart,600);core_birth=birth(CORE)
     if require_pinned_birth(CORE,pins['core'],core_image)!=core_birth:raise ValueError('Core image changed during fixture setup')
+    stage('fixture_core_restarted_pinned_birth')
     # Wait read-only until actual stock onboarding HTTP is reachable (no account create retry).
     wait_until(lambda:docker('exec',CORE,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)')=='200',300)
+    stage('fixture_core_onboarding_ready')
     client=subprocess.Popen(['docker','exec','-i',CORE,'python3','/config/ps_hosted_core_client.py'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
     try:
-        start=recv(client)
-        if start!={'phase':'initial','native_zone_build':True}:raise ValueError('stock actor unavailable')
+        stage('fixture_core_actor_client_started');require_initial(recv(client))
         def core_unchanged():
             if birth(CORE)!=core_birth:raise ValueError('Core process changed')
         core_unchanged();stage('native_authenticated_zone_build')
