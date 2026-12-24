@@ -542,6 +542,29 @@ def classify_supervisor_attempt(raw,since_ns,until_ns):
     header=re.compile(r'(?:'+sgr+r')*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}) (INFO|WARNING|ERROR|CRITICAL|DEBUG) \([A-Za-z0-9_ -]{1,64}\) \[([a-zA-Z0-9_.]+)\] (.*)')
     def metadata(msg):
         return msg.startswith("Can't get image metadata for "+tag+" after build: ") or msg=="Timeout getting image metadata for "+tag+" after build"
+    # Pinned Supervisor docker/app.py:_build and docker/manager.py:run_command.
+    # Only the exact fixture-linked first line can classify a nested failure.
+    # The variable exception suffix remains private and is never searched.
+    categories=set()
+    number=r'(?:0|[1-9][0-9]{0,5})'
+    image=r'docker:'+number+r'\.'+number+r'\.'+number+r'-cli'
+    builder=re.escape('app_builder_'+SLUG)
+    def build_category(msg,parent=False):
+        if msg=="Timeout getting image metadata for "+tag+" after build" or re.fullmatch(r"Can't get image metadata for "+re.escape(tag)+r" after build: .+",msg):return 'build_metadata'
+        if re.fullmatch(r'Docker build failed for '+re.escape(tag)+r' \(exit code (?:[1-9][0-9]{0,2})\)\. Build output:',msg):return 'build_exit_nonzero'
+        if parent and (msg=='Timeout cleaning up existing builder container' or re.fullmatch(r"Can't clean up existing builder container: .+",msg)):return 'builder_cleanup'
+        prefix="Can't build "+tag+": "
+        if not msg.startswith(prefix) or len(msg)==len(prefix):return 'wrapped_unknown' if parent else None
+        cause=msg[len(prefix):]
+        if re.fullmatch(r"Timeout inspecting image "+image,cause) or re.fullmatch(r"Can't inspect image "+image+r": .+",cause):return 'builder_image_inspect'
+        if re.fullmatch(r"Can't pull image "+image+r": .+",cause):return 'builder_image_pull'
+        command="Can't execute command: "
+        if cause.startswith(command) and len(cause)>len(command):
+            detail=cause[len(command):]
+            if any(re.fullmatch(pattern,detail) for pattern in (r"Timeout creating container from "+image,r"Image "+image+r" does not exist",r"Can't create container from "+image+r": .+")):return 'builder_container_create'
+            if re.fullmatch(r"Timeout starting "+builder,detail) or re.fullmatch(r"Can't start "+builder+r": .+",detail):return 'builder_container_start'
+            return 'builder_command_transport_or_unknown'
+        return 'wrapped_unknown'
     for line in lines:
         stamp,space,body=line.partition(' ')
         if not space:raise ValueError('unexpected attempt log row')
@@ -574,11 +597,20 @@ def classify_supervisor_attempt(raw,since_ns,until_ns):
                     if msg.startswith(prefix) and len(msg)>len(prefix):
                         receipt[kind]=True
                         if metadata(msg[len(prefix):]):receipt['metadata_error']=True
+                        if kind=='build_error':
+                            category=build_category(msg[len(prefix):],parent=True)
+                            if category:categories.add(category)
         if logger=='supervisor.docker.app':
             if level=='INFO' and msg=='Starting build for '+tag:receipt['build_entered']=True
             if level=='ERROR':
                 if msg.startswith("Can't build "+tag+": ") or re.fullmatch(r'Docker build failed for '+re.escape(tag)+r' \(exit code [0-9]{1,3}\)\. Build output:',msg):receipt['build_error']=True
                 if metadata(msg):receipt['metadata_error']=True
+                category=build_category(msg)
+                if category:categories.add(category)
+    # Duplicate direct/wrapped records are usual. Conflicting concrete
+    # categories do not authorize a more precise single diagnosis.
+    known=categories-{'wrapped_unknown'}
+    receipt['build_subcategory']=next(iter(known)) if len(known)==1 else 'wrapped_unknown' if categories else 'unobserved'
     return receipt
 
 def supervisor_attempt_receipt(assert_system,since_ns,until_ns):

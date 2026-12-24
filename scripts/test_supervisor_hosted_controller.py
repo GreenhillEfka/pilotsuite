@@ -598,9 +598,9 @@ class Offline(unittest.TestCase):
         out=io.StringIO();seen=[]
         args=['docker','logs','--timestamps','--since',f'{lo//10**9}.{lo%10**9:09d}','--until',f'{hi//10**9}.{hi%10**9:09d}','--tail','128',uid]
         with patch.object(host,'SUP_CREATED_ID',uid),patch.object(host,'bounded_attempt_log',return_value=data) as capture,redirect_stdout(out):host.supervisor_attempt_receipt(lambda:seen.append(True) or uid,lo,hi)
-        capture.assert_called_once_with(args);self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_supervisor_attempt_categories','data_folder_logged':True,'build_entered':True,'build_error':True,'image_pull_error':True,'metadata_error':True,'coverage':'bounded_exact_logger_observation_only'});self.assertNotIn(secret,out.getvalue());self.assertNotIn(uid,out.getvalue());self.assertNotIn(stamp,out.getvalue())
+        capture.assert_called_once_with(args);self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_supervisor_attempt_categories','data_folder_logged':True,'build_entered':True,'build_error':True,'image_pull_error':True,'metadata_error':True,'build_subcategory':'build_metadata','coverage':'bounded_exact_logger_observation_only'});self.assertNotIn(secret,out.getvalue());self.assertNotIn(uid,out.getvalue());self.assertNotIn(stamp,out.getvalue())
         unrelated=[row('supervisor.apps.app','ERROR','Could not build image for app unrelated: '+secret),row('other.logger','ERROR','Could not build image for app '+host.SLUG+': '+secret),row('supervisor.docker.app','INFO','Starting build for '+tag+'-other'),row('supervisor.docker.manager','ERROR','Could not build image for app '+host.SLUG+': '+secret),stamp+' Traceback '+secret]
-        self.assertTrue(all(v is False for v in host.classify_supervisor_attempt('\n'.join(unrelated).encode(),lo,hi).values()))
+        self.assertEqual(host.classify_supervisor_attempt('\n'.join(unrelated).encode(),lo,hi),{'data_folder_logged':False,'build_entered':False,'build_error':False,'image_pull_error':False,'metadata_error':False,'build_subcategory':'unobserved'})
         self.assertTrue(host.classify_supervisor_attempt(row('supervisor.docker.app','ERROR','Docker build failed for '+tag+' (exit code 1). Build output:').encode(),lo,hi)['build_error'])
         for bad in (secret.encode(),b'x'*131073,b'\xff',('\n'.join(matching*26)).encode(),(stamp+' \x1b[999m'+matching[0].split(' ',1)[1]).encode(),(stamp+' 2026-12-24 00:00:00.123+00:00 INVALID (MainThread) [supervisor.apps.app] '+secret).encode(),data.replace(stamp.encode(),b'2026-12-24T00:00:01.123456789Z'),row('supervisor.apps.app','ERROR','Could not build image for app '+host.SLUG+': '+secret+'\x1b[999m').encode(),data.replace(b'00:00:00.123+00:00',b'00:00:02.123+00:00')):
             out=io.StringIO()
@@ -626,6 +626,53 @@ class Offline(unittest.TestCase):
         # nearby queue delay within the fixed bound accepted, not arbitrary.
         self.assertTrue(host.classify_supervisor_attempt(data.replace(b'00:00:00.123+00:00',b'01:00:00.123+01:00'),lo,hi)['build_entered'])
         self.assertTrue(host.classify_supervisor_attempt(data.replace(b'00:00:00.123+00:00',b'00:00:00.999+00:00'),lo,hi)['build_entered'])
+    def test_supervisor_nested_build_classification_is_exact_and_private(self):
+        tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141';secret='MUST-NOT-BE-PRINTED'
+        stamp='2026-12-24T00:00:00.123456789Z';lo=host.docker_log_ns(stamp)-1;hi=lo+2
+        outer="Can't build "+tag+": "
+        parent='Could not build image for app '+host.SLUG+': '
+        command="Can't execute command: "
+        img='docker:28.1.2-cli';builder='app_builder_'+host.SLUG
+        def row(msg,logger='supervisor.docker.app',level='ERROR'):
+            return stamp+f' 2026-12-24 00:00:00.123+00:00 {level} (MainThread) [{logger}] '+msg
+        def check(lines,expected):
+            value=host.classify_supervisor_attempt(('\n'.join(lines)+'\n').encode(),lo,hi)
+            self.assertEqual(value['build_subcategory'],expected)
+            self.assertNotIn(secret,json.dumps(value))
+        cases=[
+            ('builder_image_inspect', 'Timeout inspecting image '+img),
+            ('builder_image_inspect', "Can't inspect image "+img+': '+secret),
+            ('builder_image_pull', "Can't pull image "+img+': '+secret),
+            ('builder_container_create',command+'Timeout creating container from '+img),
+            ('builder_container_create',command+'Image '+img+' does not exist'),
+            ('builder_container_create',command+"Can't create container from "+img+': '+secret),
+            ('builder_container_start',command+'Timeout starting '+builder),
+            ('builder_container_start',command+"Can't start "+builder+': '+secret),
+            ('builder_command_transport_or_unknown',command+secret),
+            ('builder_command_transport_or_unknown',command+"Can't start app_builder_foreign: "+secret),
+            ('wrapped_unknown',"Can't pull image docker:28.1-cli: "+secret),
+            ('wrapped_unknown',"Can't pull image "+img+'-other: '+secret),
+            ('wrapped_unknown',secret+" Can't pull image "+img+': '+secret),
+            ('wrapped_unknown',"Can't pull image "+img+': '),
+            ('wrapped_unknown',command),
+        ]
+        for category,cause in cases:
+            with self.subTest(category=category):
+                check([row(outer+cause)],category)
+                check([row(parent+outer+cause,'supervisor.apps.app')],category)
+                check([row(outer+cause),row(parent+outer+cause,'supervisor.apps.app')],category)
+        for cause in ('Timeout cleaning up existing builder container',"Can't clean up existing builder container: "+secret):
+            check([row(cause)],'unobserved')
+            check([row(parent+cause,'supervisor.apps.app')],'builder_cleanup')
+        for category,msg in (('build_exit_nonzero','Docker build failed for '+tag+' (exit code 1). Build output:'),('build_metadata',"Can't get image metadata for "+tag+' after build: '+secret),('build_metadata','Timeout getting image metadata for '+tag+' after build')):
+            check([row(msg)],category)
+            check([row(parent+msg,'supervisor.apps.app')],category)
+        check([row(outer+"Can't pull image "+img+': '+secret),row(outer+command+"Can't start "+builder+': '+secret)],'wrapped_unknown')
+        check([row(outer+"Can't pull image "+img+': '+secret),row(parent+secret,'supervisor.apps.app')],'builder_image_pull')
+        for msg in ("Can't build "+tag+'-other: '+cases[2][1],outer[:-1], 'Docker build failed for '+tag+' (exit code 0). Build output:'):
+            check([row(msg)],'unobserved')
+        check([row(outer+cases[2][1],'supervisor.docker.manager'),row(outer+cases[2][1],level='INFO'),stamp+' '+outer+cases[2][1]],'unobserved')
+        check([row(parent+outer+cases[2][1],'other.logger'),row(parent.replace(host.SLUG,'foreign')+outer+cases[2][1],'supervisor.apps.app')],'unobserved')
     def test_bounded_attempt_log_pipe_never_exports_or_overreads(self):
         secret=b'MUST-NOT-BE-PRINTED'
         class Pipe:
