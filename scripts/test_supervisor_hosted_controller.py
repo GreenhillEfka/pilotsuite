@@ -144,36 +144,66 @@ class Offline(unittest.TestCase):
                         locked,stock_observer=host.preflight();self.assertEqual(locked,pins);observe.assert_not_called()
                         stock_observer({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='exact-stock-disposable')
                         observe.reset_mock();host.app_snapshot({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='strict')
+    def test_image_store_fixed_marker(self):
+        for raw,mode in (( 'overlay2|[["Backing Filesystem","extfs"]]','classic'),('overlayfs|[["driver-type","io.containerd.snapshotter.v1"]]','containerd')):
+            with patch.object(host,'docker',return_value=raw) as docker:
+                self.assertEqual(host.image_store(),mode);docker.assert_called_once_with('info','--format','{{.Driver}}|{{json .DriverStatus}}')
+        for raw in ('overlayfs|[]','overlay2|[["driver-type","io.containerd.snapshotter.v1"]]','unknown|[]','overlayfs|[["driver-type","io.containerd.snapshotter.v1"],["driver-type","io.containerd.snapshotter.v1"]]','overlayfs|null','overlayfs|[{}]','malformed'):
+            with patch.object(host,'docker',return_value=raw):self.assertRaises(ValueError,host.image_store)
+
     def test_image_pin_fixed_receipts_no_output_or_exception_disclosure(self):
-        value=json.loads(host.LOCK.read_bytes())
-        phases=('pull','inspect_config','inspect_repo_digest','tag')
-        secret='MUST-NOT-BE-PRINTED synthetic private error or output'
+        value=json.loads(host.LOCK.read_bytes());secret='MUST-NOT-BE-PRINTED synthetic private error or output'
         for role,manifest,config in host.APPROVED_STOCK_IMAGES:
-            p=value[role]|{'manifest_digest':manifest,'config_digest':config}
-            ref=p['repository']+'@'+manifest
-            good=[secret,config,json.dumps([ref]),secret]
-            for index in range(5):
-                with self.subTest(role=role,step=index):
-                    side_effect=good.copy()
-                    if index<4:side_effect[index]=ValueError(secret)
-                    output=io.StringIO()
-                    with redirect_stdout(output),patch.object(host,'docker',side_effect=side_effect) as docker:
-                        if index<4:self.assertRaises(ValueError,host.pin,role,p)
-                        else:self.assertEqual(host.pin(role,p),ref)
-                        self.assertEqual(docker.call_count,min(index+1,4))
-                    expected=[{'stage':'immutable_image_step','image':role,'phase':phase,'outcome':'passed' if i<index else 'operation_failed'} for i,phase in enumerate(phases[:index+1])]
-                    self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],expected)
-                    self.assertNotIn(secret,output.getvalue())
-            for index,bad,outcome in ((1,secret,'mismatch'),(2,json.dumps([secret]),'mismatch'),(2,secret,'operation_failed')):
-                output=io.StringIO();side_effect=good.copy();side_effect[index]=bad
-                with redirect_stdout(output),patch.object(host,'docker',side_effect=side_effect) as docker:
-                    self.assertRaises(ValueError,host.pin,role,p);self.assertEqual(docker.call_count,index+1)
-                self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),{'stage':'immutable_image_step','image':role,'phase':phases[index],'outcome':outcome})
-                self.assertNotIn(secret,output.getvalue())
+            p=value[role]|{'manifest_digest':manifest,'config_digest':config};ref=p['repository']+'@'+manifest
+            descriptor={'digest':manifest,'mediaType':'application/vnd.oci.image.manifest.v1+json','size':234}
+            for mode in ('classic','containerd'):
+                expected_id=config if mode=='classic' else manifest
+                phases=['pull','inspect_engine_id','inspect_platform']+(['inspect_manifest_descriptor'] if mode=='containerd' else [])+['inspect_repo_digest','tag']
+                good=[secret,expected_id,'linux|amd64']+([json.dumps(descriptor)] if mode=='containerd' else [])+[json.dumps([ref]),secret]
+                for index in range(len(phases)+1):
+                    with self.subTest(role=role,mode=mode,step=index):
+                        side_effect=good.copy()
+                        if index<len(phases):side_effect[index]=ValueError(secret)
+                        output=io.StringIO()
+                        with redirect_stdout(output),patch.object(host,'image_store',return_value=mode),patch.object(host,'docker',side_effect=side_effect) as docker:
+                            if index<len(phases):self.assertRaises(ValueError,host.pin,role,p)
+                            else:self.assertEqual(host.pin(role,p),(ref,expected_id,mode))
+                            self.assertEqual(docker.call_count,min(index+1,len(phases)))
+                        expected=[{'stage':'immutable_image_step','image':role,'phase':'store','outcome':mode}]+[{'stage':'immutable_image_step','image':role,'phase':phase,'outcome':'passed' if i<index else 'operation_failed'} for i,phase in enumerate(phases[:index+1])]
+                        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],expected);self.assertNotIn(secret,output.getvalue())
+                bads=[(1,secret,'mismatch'),(1,manifest if mode=='classic' else config,'mismatch'),(1,'sha256:'+'1'*64,'mismatch'),(2,'linux|arm64','mismatch'),(len(phases)-2,json.dumps([secret]),'mismatch'),(len(phases)-2,json.dumps(ref),'mismatch'),(len(phases)-2,secret,'operation_failed')]
+                if mode=='containerd':bads.extend((3,json.dumps(bad),'mismatch') for bad in (None,descriptor|{'digest':config},descriptor|{'mediaType':'application/vnd.oci.image.index.v1+json'},descriptor|{'size':True},descriptor|{'platform':{'os':'linux','architecture':'arm64'}},{}))
+                for index,bad,outcome in bads:
+                    output=io.StringIO();side_effect=good.copy();side_effect[index]=bad
+                    with redirect_stdout(output),patch.object(host,'image_store',return_value=mode),patch.object(host,'docker',side_effect=side_effect) as docker:
+                        self.assertRaises(ValueError,host.pin,role,p);self.assertEqual(docker.call_count,index+1)
+                    self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),{'stage':'immutable_image_step','image':role,'phase':phases[index],'outcome':outcome});self.assertNotIn(secret,output.getvalue())
         output=io.StringIO()
-        with redirect_stdout(output),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):
-            self.assertRaises(ValueError,host.pin,secret,{})
+        with redirect_stdout(output),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):self.assertRaises(ValueError,host.pin,secret,{})
         self.assertEqual(output.getvalue(),'')
+        with redirect_stdout(output),patch.object(host,'image_store',side_effect=ValueError(secret)),patch.object(host,'docker') as docker:
+            self.assertRaises(ValueError,host.pin,'core',p);docker.assert_not_called()
+        self.assertNotIn(secret,output.getvalue())
+
+    def test_runtime_pinned_birth_backend_identity(self):
+        value=json.loads(host.LOCK.read_bytes())
+        for name,manifest,config in host.APPROVED_STOCK_IMAGES:
+            p=value[name]|{'manifest_digest':manifest,'config_digest':config};ref=p['repository']+'@'+manifest
+            descriptor={'digest':manifest,'mediaType':'application/vnd.oci.image.manifest.v1+json','size':234,'platform':{'os':'linux','architecture':'amd64'}}
+            for mode in ('classic','containerd'):
+                identity=config if mode=='classic' else manifest;attested=(ref,identity,mode);actual=('a'*64,identity,'5','time','true')
+                with patch.object(host,'image_store',return_value=mode),patch.object(host,'birth',return_value=actual) as birth,patch.object(host,'docker',return_value=json.dumps(descriptor)) as docker:
+                    self.assertEqual(host.require_pinned_birth(name,p,attested),actual)
+                    self.assertEqual(birth.call_count,1 if mode=='classic' else 2)
+                    if mode=='classic':docker.assert_not_called()
+                    else:docker.assert_called_once_with('inspect','--format','{{json .ImageManifestDescriptor}}',actual[0])
+                for bad_store,bad_image,bad_attested in (('unknown',identity,attested),(mode,'sha256:'+'1'*64,attested),(mode,manifest if mode=='classic' else config,attested),(mode,identity,(ref,'sha256:'+'1'*64,mode))):
+                    with patch.object(host,'image_store',return_value=bad_store),patch.object(host,'birth',return_value=(actual[0],bad_image,*actual[2:])),patch.object(host,'docker') as docker:
+                        self.assertRaises(ValueError,host.require_pinned_birth,name,p,bad_attested);docker.assert_not_called()
+                if mode=='containerd':
+                    for bad in (None,descriptor|{'digest':config},descriptor|{'platform':{'os':'linux','architecture':'arm64'}},descriptor|{'mediaType':'application/vnd.oci.image.index.v1+json'}):
+                        with patch.object(host,'image_store',return_value=mode),patch.object(host,'birth',return_value=actual),patch.object(host,'docker',return_value=json.dumps(bad)):self.assertRaises(ValueError,host.require_pinned_birth,name,p,attested)
+                    with patch.object(host,'image_store',return_value=mode),patch.object(host,'birth',side_effect=[actual,(actual[0],actual[1],'6',*actual[3:])]),patch.object(host,'docker',return_value=json.dumps(descriptor)):self.assertRaises(ValueError,host.require_pinned_birth,name,p,attested)
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

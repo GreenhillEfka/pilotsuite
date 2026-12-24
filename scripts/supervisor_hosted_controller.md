@@ -75,3 +75,31 @@ tests cover the strict default, wrong image digest, local/self-hosted
 environment, foreign active Docker context, nonlocal endpoint, existing
 containers/runtime, missing review and insufficient resources. These
 are unit checks with no Docker execution, not hosted evidence.
+
+## Docker image store identity (hosted correction)
+
+The second actual isolated run `51663705063` passed preflight and the
+Supervisor manifest pull, then failed at the classic config-ID comparison,
+before Core pull or Supervisor creation. Docker Engine's documented
+[containerd image store](https://docs.docker.com/engine/storage/containerd/)
+reports `overlayfs` and `driver-type io.containerd.snapshotter.v1`;
+[Moby's containerd inspect](https://github.com/moby/moby/blob/master/daemon/containerd/image_inspect.go)
+uses the target descriptor digest as its engine image ID. The actual failed
+run did not expose the observed ID, so the backend remains unproven until
+the next exact execution. Classic `overlay2` still requires the exact locked
+config digest. Containerd requires the exact locked single-platform manifest
+ID, manifest descriptor (not index), Linux/amd64, and exact immutable
+repository digest. The earlier independent raw GHCR proof cryptographically
+binds that immutable manifest to the pinned config digest; this correction
+adds no registry credential, private containerd socket, daemon
+reconfiguration, mount or fallback. Any unknown store or mismatch stops.
+
+Both actual stock Supervisor/Core births must match the attested engine ID
+and, on containerd, the exact platform manifest descriptor using Docker's
+public [container inspect API](https://github.com/moby/moby/blob/master/api/docs/CHANGELOG.md).
+Core restart retains the newly attested birth, and later same-birth checks
+remain unchanged. The generated fixture App has no independent public config
+pin: its verified 18-file source roster and equal engine ID across ordinary
+restarts remain required; its receipt now precisely calls that field
+`image_engine_id` rather than `image_config_digest`. No index-based ID or
+new image digest is admitted for stock Supervisor/Core.

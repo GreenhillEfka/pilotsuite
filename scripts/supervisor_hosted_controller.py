@@ -100,9 +100,28 @@ def preflight():
         return _app_snapshot(expected_roster,policy='exact-stock-disposable')
     return pins,stock_snapshot
 
+def image_store():
+    # Docker Engine documented store marker, not a heuristic inferred from Id.
+    raw=docker('info','--format','{{.Driver}}|{{json .DriverStatus}}').split('|')
+    if len(raw)!=2:raise ValueError('unknown image store')
+    rows=json.loads(raw[1],object_pairs_hook=unique)
+    if type(rows) is not list or any(type(r) is not list or len(r)!=2 or any(type(v) is not str for v in r) for r in rows):raise ValueError('unknown image store')
+    markers=[v for k,v in rows if k=='driver-type']
+    if raw[0]=='overlay2' and not markers:return 'classic'
+    if raw[0]=='overlayfs' and markers==['io.containerd.snapshotter.v1']:return 'containerd'
+    raise ValueError('unknown image store')
+
+MANIFEST_MEDIA=frozenset({'application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'})
+def exact_manifest_descriptor(value,digest):
+    if (type(value) is not dict or value.get('digest')!=digest or type(value.get('mediaType')) is not str
+            or value['mediaType'] not in MANIFEST_MEDIA or type(value.get('size')) is not int or value['size']<=0):return False
+    platform=value.get('platform')
+    return platform is None or (type(platform) is dict and platform.get('os')=='linux' and platform.get('architecture')=='amd64' and platform.get('variant') in (None,''))
+
 def pin(role,p):
-    # Only fixed receipt enums are emitted; Docker output and exception text
-    # remain private. All original immutable image checks still fail closed.
+    # Fixed receipt enums only. Prior independent raw GHCR verification binds
+    # the exact single-platform manifest digest to the exact config digest.
+    # Containerd's image Id is its target manifest; classic uses config Id.
     if role not in ('supervisor','core'):raise ValueError('unknown image role')
     def receipt(phase,outcome):
         print(json.dumps({'stage':'immutable_image_step','image':role,'phase':phase,'outcome':outcome}),flush=True)
@@ -112,14 +131,41 @@ def pin(role,p):
             receipt(phase,'operation_failed');raise
         return result
     ref=p['repository']+'@'+p['manifest_digest']
+    mode=checked('store',image_store);receipt('store',mode)
     checked('pull',lambda:docker('pull',ref,timeout=600));receipt('pull','passed')
-    if checked('inspect_config',lambda:docker('image','inspect','--format','{{.Id}}',ref))!=p['config_digest']:
-        receipt('inspect_config','mismatch');raise ValueError('verified image mismatch')
-    receipt('inspect_config','passed')
-    if not checked('inspect_repo_digest',lambda:ref in json.loads(docker('image','inspect','--format','{{json .RepoDigests}}',ref))):
+    expected_id=p['config_digest'] if mode=='classic' else p['manifest_digest']
+    if checked('inspect_engine_id',lambda:docker('image','inspect','--format','{{.Id}}',ref))!=expected_id:
+        receipt('inspect_engine_id','mismatch');raise ValueError('verified engine image mismatch')
+    receipt('inspect_engine_id','passed')
+    if checked('inspect_platform',lambda:docker('image','inspect','--format','{{.Os}}|{{.Architecture}}',ref))!='linux|amd64':
+        receipt('inspect_platform','mismatch');raise ValueError('verified image platform mismatch')
+    receipt('inspect_platform','passed')
+    if mode=='containerd':
+        descriptor=checked('inspect_manifest_descriptor',lambda:json.loads(docker('image','inspect','--format','{{json .Descriptor}}',ref),object_pairs_hook=unique))
+        if not exact_manifest_descriptor(descriptor,p['manifest_digest']):
+            receipt('inspect_manifest_descriptor','mismatch');raise ValueError('verified image manifest mismatch')
+        receipt('inspect_manifest_descriptor','passed')
+    def exact_repo():
+        values=json.loads(docker('image','inspect','--format','{{json .RepoDigests}}',ref),object_pairs_hook=unique)
+        return type(values) is list and all(type(v) is str for v in values) and ref in values
+    if not checked('inspect_repo_digest',exact_repo):
         receipt('inspect_repo_digest','mismatch');raise ValueError('unverified immutable reference')
     receipt('inspect_repo_digest','passed')
-    checked('tag',lambda:docker('tag',ref,p['repository']+':'+p['version']));receipt('tag','passed');return ref
+    checked('tag',lambda:docker('tag',ref,p['repository']+':'+p['version']));receipt('tag','passed')
+    return ref,expected_id,mode
+
+def require_pinned_birth(name,p,attested):
+    ref,expected_id,mode=attested
+    if (mode not in ('classic','containerd') or ref!=p['repository']+'@'+p['manifest_digest']
+            or expected_id!=(p['config_digest'] if mode=='classic' else p['manifest_digest']) or image_store()!=mode):
+        raise ValueError('pinned image store changed')
+    actual=birth(name)
+    if actual[1]!=expected_id:raise ValueError('pinned runtime image mismatch')
+    if mode=='containerd':
+        desc=json.loads(docker('inspect','--format','{{json .ImageManifestDescriptor}}',actual[0]),object_pairs_hook=unique)
+        if not exact_manifest_descriptor(desc,p['manifest_digest']):raise ValueError('pinned runtime manifest mismatch')
+        if birth(name)!=actual:raise ValueError('pinned runtime changed during manifest check')
+    return actual
 
 def private_write(path,data):
     with path.open('xb') as f:f.write(data)
@@ -294,23 +340,24 @@ def cas(observation,run_id,operation,generation,expected,revision):
 
 def hosted():
     global SUP_CREATED_ID
-    pins,stock_snapshot=preflight();stage('isolated_preflight');sup_ref=pin('supervisor',pins['supervisor']);pin('core',pins['core']);stage('immutable_images')
+    pins,stock_snapshot=preflight();stage('isolated_preflight');sup_image=pin('supervisor',pins['supervisor']);core_image=pin('core',pins['core']);stage('immutable_images')
     DATA.mkdir(mode=0o700,parents=True,exist_ok=False);Path('/run/supervisor').mkdir(mode=0o700,exist_ok=False)
     # Upstream disposable hosted runner setup, never fixture App privilege.
-    created=docker('create','--name',SUP,'--privileged','--security-opt','seccomp=unconfined','--security-opt','apparmor=unconfined','-v','/run/docker.sock:/run/docker.sock:rw','-v','/run/dbus:/run/dbus:ro','-v','/run/supervisor:/run/os:rw','-v',str(DATA)+':/data:rw,slave','-v','/etc/machine-id:/etc/machine-id:ro','-e','SUPERVISOR_SHARE='+str(DATA),'-e','SUPERVISOR_NAME='+SUP,'-e','SUPERVISOR_DEV=1','-e','SUPERVISOR_MACHINE=qemux86-64',sup_ref)
+    created=docker('create','--name',SUP,'--privileged','--security-opt','seccomp=unconfined','--security-opt','apparmor=unconfined','-v','/run/docker.sock:/run/docker.sock:rw','-v','/run/dbus:/run/dbus:ro','-v','/run/supervisor:/run/os:rw','-v',str(DATA)+':/data:rw,slave','-v','/etc/machine-id:/etc/machine-id:ro','-e','SUPERVISOR_SHARE='+str(DATA),'-e','SUPERVISOR_NAME='+SUP,'-e','SUPERVISOR_DEV=1','-e','SUPERVISOR_MACHINE=qemux86-64',sup_image[0])
     if not re.fullmatch('[0-9a-f]{64}',created):raise ValueError('Supervisor container identity unavailable')
     SUP_CREATED_ID=created;docker('start',created)
     def cli(*args):return json.loads(docker('exec','hassio_cli','ha',*args,'--no-progress','--raw-json',timeout=150),object_pairs_hook=unique)
     def ready_core():
         a=cli('core','info');b=cli('supervisor','info')
-        if a.get('result')=='ok' and b.get('result')=='ok' and a['data'].get('version') not in (None,'landingpage') and b['data'].get('version')==SUP_VERSION and birth(SUP)[1]==pins['supervisor']['config_digest']:
+        if a.get('result')=='ok' and b.get('result')=='ok' and a['data'].get('version') not in (None,'landingpage') and b['data'].get('version')==SUP_VERSION:
+            require_pinned_birth(SUP,pins['supervisor'],sup_image)
             return a['data']['version']
         return None
     boot_version=wait_until(ready_core,600)
     if boot_version!=CORE_VERSION:
         if cli('core','update','--version',CORE_VERSION).get('result')!='ok':raise ValueError('Core pin update unavailable')
         wait_until(lambda:ready_core()==CORE_VERSION,600)
-    if birth(CORE)[1]!=pins['core']['config_digest']:raise ValueError('actual Core digest mismatch')
+    require_pinned_birth(CORE,pins['core'],core_image)
     stage('actual_pinned_supervisor_core')
     run_id=uuid4().hex;work=Path(tempfile.mkdtemp(prefix='ps-hosted-artifact-'))
     # Core mount is independently verified before writing only disposable data.
@@ -322,7 +369,7 @@ def hosted():
     before_setup_restart=birth(CORE)
     if cli('core','restart').get('result')!='ok':raise ValueError('initial disposable Core restart failed')
     wait_until(lambda:ready_core()==CORE_VERSION and birth(CORE)!=before_setup_restart,600);core_birth=birth(CORE)
-    if core_birth[1]!=pins['core']['config_digest']:raise ValueError('Core image changed during fixture setup')
+    if require_pinned_birth(CORE,pins['core'],core_image)!=core_birth:raise ValueError('Core image changed during fixture setup')
     # Wait read-only until actual stock onboarding HTTP is reachable (no account create retry).
     wait_until(lambda:docker('exec',CORE,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)')=='200',300)
     client=subprocess.Popen(['docker','exec','-i',CORE,'python3','/config/ps_hosted_core_client.py'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
@@ -334,7 +381,7 @@ def hosted():
         core_unchanged();stage('native_authenticated_zone_build')
         phase(client,'install');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
         if blank[1]['effective_revision'] is not None or blank[1]['private_candidate_prepared'] is not False or blank[1]['retirement'] is not None:raise ValueError('blank fixture unexpectedly admitted')
-        known={blank[1]['generation']};stage('actual_blank_app_process_dns');print(json.dumps({'stage':'verified_fixture_image','image_config_digest':blank[0][1]}),flush=True)
+        known={blank[1]['generation']};stage('actual_blank_app_process_dns');print(json.dumps({'stage':'verified_fixture_image','image_engine_id':blank[0][1]}),flush=True)
         discovery=json.loads(docker('exec',APP,'python3','/opt/ps-test-fixture/hosted_app_probe.py','discovery'));uuid=discovery['uuid']
         prepared=phase(client,'prepare',uuid=uuid,leaf_sha256=blank[1]['leaf_sha256']);rev=prepared['revision'];core_unchanged();stage('real_discovery_human_prepare')
         saved=phase(client,'save');digest=saved['saved_options_sha256'];stage('supervisor_public_options_readback')
