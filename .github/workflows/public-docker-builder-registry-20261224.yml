@@ -1,0 +1,313 @@
+name: Exact public stock Docker builder manifest (read-only)
+on:
+  push:
+    branches:
+      - pilotsuite-public-ghcr-digests-20261224
+    paths:
+      - .github/workflows/public-docker-builder-registry-20261224.yml
+permissions: {}
+jobs:
+  exact-stock-builder-manifest:
+    if: github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/pilotsuite-public-ghcr-digests-20261224'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    steps:
+      - name: Offline guards then resolve only exact stock CLI manifest link
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          umask 077
+          probe="$(mktemp)"
+          trap 'rm -f -- "$probe"' EXIT
+          cat >"$probe" <<'PYTHON'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import signal
+          import ssl
+          import subprocess
+          import sys
+          import unittest
+          from unittest.mock import patch
+
+          REGISTRY = 'registry-1.docker.io'
+          AUTH = 'auth.docker.io'
+          REPO = 'library/docker'
+          INDEX = {'application/vnd.oci.image.index.v1+json',
+                   'application/vnd.docker.distribution.manifest.list.v2+json'}
+          MANIFEST = {'application/vnd.oci.image.manifest.v1+json',
+                      'application/vnd.docker.distribution.manifest.v2+json'}
+          CONFIG = {'application/vnd.oci.image.config.v1+json',
+                    'application/vnd.docker.container.image.v1+json'}
+          ACCEPT = ', '.join(sorted(INDEX | MANIFEST))
+          SHA = re.compile(r'sha256:[0-9a-f]{64}\Z')
+          SEMVER = re.compile(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\Z')
+          AUTH_QUERY = '/token?service=registry.docker.io&scope=repository%3Alibrary%2Fdocker%3Apull'
+          CHALLENGE = ('Bearer realm="https://auth.docker.io/token",'
+                       'service="registry.docker.io",scope="repository:library/docker:pull"')
+          TOKEN = re.compile(r'[A-Za-z0-9._~+/-]{1,16384}={0,8}\Z')
+          MAX = 2 * 1024 * 1024
+          OUTCOMES = {'present','tag_absent','rate_limited','auth_denied','network_unavailable',
+                      'redirect_rejected','local_identity_unavailable','malformed_receipt',
+                      'registry_unavailable','platform_unavailable'}
+
+
+          class Refusal(Exception):
+              pass
+
+
+          def need(value, reason='malformed_receipt'):
+              if value is not True:
+                  raise Refusal(reason)
+
+
+          def parse_json(raw):
+              def pairs(items):
+                  result = {}
+                  for key, value in items:
+                      need(key not in result)
+                      result[key] = value
+                  return result
+              try:
+                  return json.loads(raw.decode('utf-8','strict'), object_pairs_hook=pairs,
+                                    parse_constant=lambda _: (_ for _ in ()).throw(Refusal('malformed_receipt')))
+              except (UnicodeError, ValueError, RecursionError):
+                  raise Refusal('malformed_receipt') from None
+
+
+          def read_local_version():
+              # No context switch, remote engine, credentials or alternative socket.
+              need(not any(os.environ.get(key) for key in
+                           ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')),
+                   'local_identity_unavailable')
+              def fixed(args):
+                  try:
+                      result = subprocess.run(['docker', *args], capture_output=True,
+                                              timeout=8, check=False)
+                      need(result.returncode == 0 and len(result.stdout)<=128,
+                           'local_identity_unavailable')
+                      return result.stdout.decode('ascii','strict').strip()
+                  except (OSError, UnicodeError, subprocess.SubprocessError):
+                      raise Refusal('local_identity_unavailable') from None
+              need(fixed(['context','show'])=='default','local_identity_unavailable')
+              need(fixed(['context','inspect','default','--format','{{.Endpoints.docker.Host}}'])
+                   =='unix:///var/run/docker.sock','local_identity_unavailable')
+              data=fixed(['version','--format','{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}']).split(' ')
+              need(len(data)==3 and bool(SEMVER.fullmatch(data[0])) and data[1:]==['linux','amd64'],
+                   'local_identity_unavailable')
+              return data[0]
+
+
+          def request(host,path,headers,limit):
+              # Both origins/paths are derived from fixed publics; no redirect machinery.
+              need(type(path) is str and type(headers) is dict)
+              if host==AUTH:
+                  need(path==AUTH_QUERY and headers=={'Accept':'application/json'} and limit==65536)
+              else:
+                  prefix='/v2/'+REPO+'/manifests/'
+                  need(host==REGISTRY and path.startswith(prefix) and limit==MAX)
+                  ref=path[len(prefix):]
+                  need(bool(SHA.fullmatch(ref)) or (ref.endswith('-cli') and bool(SEMVER.fullmatch(ref[:-4]))))
+                  need(set(headers) in ({'Accept'},{'Accept','Authorization'}) and headers['Accept']==ACCEPT)
+                  if 'Authorization' in headers:
+                      credential=headers['Authorization']
+                      need(type(credential) is str and credential.startswith('Bearer ') and bool(TOKEN.fullmatch(credential[7:])))
+              conn=None
+              try:
+                  conn=http.client.HTTPSConnection(host,443,timeout=10,
+                                                   context=ssl.create_default_context())
+                  conn.request('GET',path,headers=headers)
+                  response=conn.getresponse()
+                  need(response.status not in range(300,400),'redirect_rejected')
+                  length=response.getheader('Content-Length')
+                  if length is not None:
+                      need(bool(re.fullmatch(r'[0-9]{1,10}',length)) and int(length)<=limit)
+                  # No compressed bodies, unbounded payloads, or raw output.
+                  need(response.getheader('Content-Encoding') in (None,'identity'))
+                  raw=response.read(limit+1)
+                  need(len(raw)<=limit)
+                  return response.status, response.getheader('Content-Type'), response.getheader('Docker-Content-Digest'), response.getheader('WWW-Authenticate'), raw
+              except (OSError,http.client.HTTPException,ssl.SSLError):
+                  raise Refusal('network_unavailable') from None
+              finally:
+                  if conn is not None:
+                      conn.close()
+
+
+          def status_ok(status,body,*,tag=False):
+              if status==200:return
+              if status==429:raise Refusal('rate_limited')
+              if status in (401,403):raise Refusal('auth_denied')
+              if status==404 and tag:
+                  data=parse_json(body)
+                  errors=data.get('errors') if type(data) is dict else None
+                  if type(errors) is list and len(errors)==1 and type(errors[0]) is dict and errors[0].get('code')=='MANIFEST_UNKNOWN':
+                      raise Refusal('tag_absent')
+              raise Refusal('registry_unavailable')
+
+
+          def digest(value):
+              return type(value) is str and bool(SHA.fullmatch(value))
+
+
+          def descriptor(value,media):
+              need(type(value) is dict and value.get('mediaType') in media and
+                   digest(value.get('digest')) and type(value.get('size')) is int and
+                   0<value['size']<=MAX)
+              return value['digest']
+
+
+          def manifest(response,allowed,*,tag=False,expected=None,size=None):
+              status,media,reported,_,raw=response
+              status_ok(status,raw,tag=tag)
+              need(type(media) is str and media in allowed and digest(reported))
+              need(reported=='sha256:'+hashlib.sha256(raw).hexdigest())
+              if expected is not None:need(reported==expected and len(raw)==size)
+              data=parse_json(raw)
+              need(type(data) is dict and type(data.get('schemaVersion')) is int and
+                   data['schemaVersion']==2 and data.get('mediaType')==media)
+              return data
+
+
+          def resolve(version,fetch=request):
+              need(type(version) is str and bool(SEMVER.fullmatch(version)),'local_identity_unavailable')
+              path='/v2/'+REPO+'/manifests/'
+              tag=version+'-cli'
+              initial=fetch(REGISTRY,path+tag,{'Accept':ACCEPT},MAX)
+              if initial[0]==429:raise Refusal('rate_limited')
+              need(initial[0]==401,'registry_unavailable')
+              need(initial[3]==CHALLENGE,'auth_denied')
+              auth=fetch(AUTH,AUTH_QUERY,{'Accept':'application/json'},65536)
+              status_ok(auth[0],auth[4])
+              need(auth[1] in ('application/json','application/json; charset=utf-8'))
+              data=parse_json(auth[4])
+              need(type(data) is dict and type(data.get('token')) is str and bool(TOKEN.fullmatch(data['token'])))
+              if 'access_token' in data:need(data['access_token']==data['token'])
+              headers={'Accept':ACCEPT,'Authorization':'Bearer '+data['token']}
+              # Index is required: without a platform descriptor a manifest alone
+              # cannot prove linux/amd64 without fetching a blob (not allowed here).
+              index=manifest(fetch(REGISTRY,path+tag,headers,MAX),INDEX,tag=True)
+              rows=index.get('manifests')
+              need(type(rows) is list and 0<len(rows)<=128)
+              need(all(type(row) is dict and type(row.get('platform')) is dict for row in rows))
+              matches=[row for row in rows if row['platform'].get('os')=='linux' and row['platform'].get('architecture')=='amd64']
+              need(len(matches)==1,'platform_unavailable')
+              target=matches[0]
+              need(target['platform'].get('variant') in (None,'v1'),'platform_unavailable')
+              selected=descriptor(target,MANIFEST)
+              data=manifest(fetch(REGISTRY,path+selected,headers,MAX),MANIFEST,
+                            expected=selected,size=target['size'])
+              descriptor(data.get('config'),CONFIG)
+              # Only the selected manifest's config *link* is verified; config blob
+              # and layers are not fetched. This is not a daemon-pull proof.
+              return {'outcome':'present','platform':'linux/amd64','config_link_verified':True}
+
+
+          class Tests(unittest.TestCase):
+              def setUp(self):
+                  self.secret='SECRET_TOKEN_PRIVATE'
+                  def blob(data,kind):
+                      raw=json.dumps(data,separators=(',',':')).encode()
+                      return (200,kind,'sha256:'+hashlib.sha256(raw).hexdigest(),None,raw)
+                  self.blob=blob
+                  media='application/vnd.oci.image.manifest.v1+json'
+                  self.image=blob({'schemaVersion':2,'mediaType':media,'config':{'mediaType':'application/vnd.oci.image.config.v1+json','digest':'sha256:'+'1'*64,'size':42}},media)
+                  self.index_media='application/vnd.oci.image.index.v1+json'
+                  self.target={'mediaType':media,'digest':self.image[2],'size':len(self.image[4]),'platform':{'os':'linux','architecture':'amd64'}}
+              def index(self,rows):
+                  return self.blob({'schemaVersion':2,'mediaType':self.index_media,'manifests':rows},self.index_media)
+              def responses(self,index=None):
+                  return [(401,None,None,CHALLENGE,b''),(200,'application/json',None,None,json.dumps({'token':self.secret}).encode()),index or self.index([self.target]),self.image]
+              def run_probe(self,responses):
+                  with patch(__name__+'.request',side_effect=AssertionError('unexpected network')):
+                      calls=[]
+                      def fake(*args):
+                          calls.append(args)
+                          return responses[len(calls)-1]
+                      return resolve('29.4.2',fake),calls
+              def test_exact_urls_and_only_manifest_config_link(self):
+                  value,calls=self.run_probe(self.responses())
+                  self.assertEqual(value,{'outcome':'present','platform':'linux/amd64','config_link_verified':True})
+                  self.assertNotIn(self.secret,json.dumps(value))
+                  self.assertEqual([(a[0],a[1]) for a in calls],[(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli'),(AUTH,AUTH_QUERY),(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli'),(REGISTRY,'/v2/library/docker/manifests/'+self.image[2])])
+                  self.assertNotIn('Authorization',calls[0][2]);self.assertNotIn('Authorization',calls[1][2])
+              def test_fail_closed(self):
+                  bad=[(0,(401,None,None,'Bearer realm="https://other.invalid/token"',b''),'auth_denied'),
+                       (1,(429,None,None,None,b''),'rate_limited'),
+                       (2,(404,None,None,None,b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'),'tag_absent'),
+                       (2,(403,None,None,None,b''),'auth_denied'),
+                       (2,(500,None,None,None,b''),'registry_unavailable'),
+                       (2,self.index([self.target,self.target]),'platform_unavailable'),
+                       (2,self.index([{**self.target,'platform':{'os':'linux','architecture':'arm64'}}]),'platform_unavailable'),
+                       (2,(200,self.index_media,'sha256:'+'0'*64,None,self.index([self.target])[4]),'malformed_receipt'),
+                       (3,self.blob({'schemaVersion':2,'mediaType':self.image[1],'config':{'digest':self.secret}},self.image[1]),'malformed_receipt'),
+                       (1,(200,'application/json',None,None,b'{"token":"abc","token":"xyz"}'),'malformed_receipt')]
+                  for pos,response,reason in bad:
+                      seq=self.responses();seq[pos]=response
+                      with self.assertRaises(Refusal) as error:self.run_probe(seq)
+                      self.assertEqual(str(error.exception),reason)
+                      self.assertNotIn(self.secret,str(error.exception))
+              def test_local_identity(self):
+                  values=[b'default',b'unix:///var/run/docker.sock',b'29.4.2 linux amd64']
+                  def command(*args,**kw):
+                      return subprocess.CompletedProcess(args,0,values.pop(0),b'SECRET')
+                  with patch.dict(os.environ,{},clear=True),patch.object(subprocess,'run',side_effect=command):
+                      self.assertEqual(read_local_version(),'29.4.2')
+                  with patch.dict(os.environ,{'DOCKER_HOST':'tcp://foreign'},clear=True),patch.object(subprocess,'run') as run:
+                      with self.assertRaises(Refusal):read_local_version()
+                      run.assert_not_called()
+                  for value in (b'evil linux amd64',b'29.4.2 windows amd64',b'29.4.2 linux arm64'):
+                      values=[b'default',b'unix:///var/run/docker.sock',value]
+                      with patch.dict(os.environ,{},clear=True),patch.object(subprocess,'run',side_effect=command),self.assertRaises(Refusal):
+                          read_local_version()
+              def test_redirect_is_never_followed(self):
+                  from unittest.mock import Mock
+                  conn=Mock();response=Mock(status=302);conn.getresponse.return_value=response
+                  with patch.object(http.client,'HTTPSConnection',return_value=conn) as create:
+                      with self.assertRaises(Refusal) as err:request(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX)
+                      self.assertEqual(str(err.exception),'redirect_rejected')
+                      create.assert_called_once();conn.request.assert_called_once();response.read.assert_not_called()
+
+              def test_request_scope_and_byte_limits(self):
+                  from unittest.mock import Mock
+                  for host,path,headers,limit in ((REGISTRY,'/v2/library/other/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX),(REGISTRY,'/v2/library/docker/manifests/latest',{'Accept':ACCEPT},MAX),(AUTH,AUTH_QUERY,{'Authorization':'Bearer '+self.secret},65536),('foreign.invalid',AUTH_QUERY,{'Accept':'application/json'},65536)):
+                      with patch.object(http.client,'HTTPSConnection') as conn,self.assertRaises(Refusal):request(host,path,headers,limit)
+                      conn.assert_not_called()
+                  for header,body in ((str(MAX+1),b''),(None,b'x'*(MAX+1)),('not-a-number',b'')):
+                      conn=Mock();response=Mock(status=200);response.getheader.side_effect=lambda key:header if key=='Content-Length' else None;response.read.return_value=body;conn.getresponse.return_value=response
+                      with patch.object(http.client,'HTTPSConnection',return_value=conn),self.assertRaises(Refusal):
+                          request(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX)
+                      if header is not None:response.read.assert_not_called()
+                      else:response.read.assert_called_once_with(MAX+1)
+
+
+          def main():
+              if len(sys.argv)==2 and sys.argv[1]=='--offline':
+                  suite=unittest.defaultTestLoader.loadTestsFromTestCase(Tests)
+                  # Avoid unittest's traceback/raw exception dump; fixed receipt only.
+                  result=unittest.TestResult();suite.run(result)
+                  print(json.dumps({'stage':'offline_guards','passed':result.wasSuccessful(),'tests':result.testsRun}))
+                  return 0 if result.wasSuccessful() else 1
+              try:
+                  signal.signal(signal.SIGALRM,lambda *_: (_ for _ in ()).throw(Refusal('network_unavailable')))
+                  signal.alarm(60)
+                  version=read_local_version()
+                  print(json.dumps({'stage':'stock_builder_tag','engine_version':version,'tag':'docker.io/library/docker:'+version+'-cli','platform':'linux/amd64'}),flush=True)
+                  result=resolve(version)
+                  print(json.dumps({'stage':'public_registry_manifest',**result}))
+                  return 0
+              except Refusal as err:
+                  reason=str(err)
+                  print(json.dumps({'stage':'public_registry_manifest','outcome':reason if reason in OUTCOMES else 'malformed_receipt'}))
+                  return 1
+              except Exception:
+                  print(json.dumps({'stage':'public_registry_manifest','outcome':'malformed_receipt'}))
+                  return 1
+              finally:signal.alarm(0)
+
+
+          if __name__=='__main__':sys.exit(main())
+          PYTHON
+          python3 -I "$probe" --offline
+          python3 -I "$probe"
