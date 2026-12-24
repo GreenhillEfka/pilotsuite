@@ -9,14 +9,75 @@ BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_o
 BOOTSTRAP_STEP='client_session'
 BOOTSTRAP_HTTP=None
 INSTALL_STEPS=frozenset({'reload','store','supervisor','install','start','witness'})
-INSTALL_REASONS=frozenset({'transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','unknown'})
+INSTALL_REASONS=frozenset({'transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','job_invalid','job_timeout','job_failed','job_observation_unavailable','installed_metadata_mismatch','apparmor','unknown'})
 INSTALL_STEP=None
 INSTALL_REASON='transport_or_malformed'
 INSTALL_SUPPORTED=None
+INSTALL_JOB_STATE=None
+INSTALL_JOB_CHILD=None
+INSTALL_JOB_CHILD_ID=None
+INSTALL_JOB_CHILD_RETAINED=None
+JOB_ERROR_TYPES={'AppFileReadError':'filesystem','AppRepositoryFileUnsafeError':'repository_confinement','HostAppArmorError':'apparmor','HostAppArmorLoadProfileError':'apparmor','AppBuildFailedUnknownError':'build','DockerBuildError':'build','AppBuildDockerfileMissingError':'build','AppUnknownError':'app_unknown','DockerRegistryAuthError':'registry_auth','DockerRegistryRateLimitExceeded':'registry_rate_limit','DockerNoSpaceOnDevice':'job_free_space','AppsJobError':'job_failed','JobException':'job_failed','HassioError':'stock_generic'}
+JOB_ERROR_KEYS={'app_file_read_error':'filesystem','app_repository_file_unsafe_error':'repository_confinement','app_build_failed_unknown_error':'build','app_build_dockerfile_missing_error':'build','app_unknown_error':'app_unknown','docker_registry_auth_error':'registry_auth','container_registry_rate_limit_exceeded':'registry_rate_limit','ghcr_rate_limit_exceeded':'registry_rate_limit','docker_no_space_on_device':'job_free_space'}
+def job_error(errors):
+    if type(errors) is not list or len(errors)>32:install_rejected('job_invalid')
+    categories=[]
+    for err in errors:
+        if type(err) is not dict or set(err)!={'type','message','stage','error_key','extra_fields'} or type(err['type']) is not str or type(err['message']) is not str or (err['stage'] is not None and type(err['stage']) is not str) or (err['error_key'] is not None and type(err['error_key']) is not str) or (err['extra_fields'] is not None and type(err['extra_fields']) is not dict):install_rejected('job_invalid')
+        categories.append(JOB_ERROR_KEYS.get(err['error_key'],JOB_ERROR_TYPES.get(err['type'],'job_failed')))
+    return next((reason for reason in categories if reason not in ('job_failed','stock_generic')),categories[0] if categories else None)
+def job_uuid(value):
+    return type(value) is str and re.fullmatch('[a-f0-9]{32}',value) is not None
+def job_shape(value,uuid,name):
+    if type(value) is not dict or set(value)!={'name','reference','uuid','progress','stage','done','errors','created','extra','child_jobs'} or value['uuid']!=uuid or value['name']!=name or value['reference']!=SLUG or type(value['done']) is not bool or type(value['progress']) not in (int,float) or not 0<=value['progress']<=100 or type(value['created']) is not str or not value['created'] or (value['stage'] is not None and type(value['stage']) is not str) or (value['extra'] is not None and type(value['extra']) is not dict) or type(value['child_jobs']) is not list or len(value['child_jobs'])>32:install_rejected('job_invalid')
+    return job_error(value['errors'])
+def install_job_receipt(value,uuid):
+    global INSTALL_JOB_CHILD,INSTALL_JOB_CHILD_ID,INSTALL_JOB_STATE,INSTALL_JOB_CHILD_RETAINED
+    root_error=job_shape(value,uuid,'app_manager_install')
+    children=[child for child in value['child_jobs'] if type(child) is dict and child.get('name')=='app_install']
+    if any(type(child) is not dict for child in value['child_jobs']) or len(children)>1:install_rejected('job_invalid')
+    child_error=None
+    if children:
+        child=children[0]
+        if not job_uuid(child.get('uuid')) or child['uuid']==uuid:install_rejected('job_invalid')
+        child_error=job_shape(child,child['uuid'],'app_install')
+        if INSTALL_JOB_CHILD_ID is not None and INSTALL_JOB_CHILD_ID!=child['uuid']:install_rejected('job_invalid')
+        INSTALL_JOB_CHILD_ID=child['uuid'];INSTALL_JOB_CHILD=True;INSTALL_JOB_CHILD_RETAINED=True
+        if value['done'] and not (child['done'] and (child['progress']==100 or child_error)):install_rejected('job_invalid')
+    else:
+        # Stock cleanup can remove a completed child. Loss is not a
+        # completion proof; retain the identity but mark observation absent.
+        INSTALL_JOB_CHILD=INSTALL_JOB_CHILD_ID is not None;INSTALL_JOB_CHILD_RETAINED=False
+    if child_error or root_error:
+        INSTALL_JOB_STATE='failed';install_rejected(child_error or root_error)
+    if value['done'] and value['progress']!=100:
+        INSTALL_JOB_STATE='failed';install_rejected('job_failed')
+    if value['done'] and INSTALL_JOB_CHILD_RETAINED is not True:install_rejected('job_observation_unavailable')
+    return value['done']
+async def install_once(actor):
+    global INSTALL_JOB_STATE
+    result=await actor.supervisor('/addons/'+SLUG+'/install','post',{'background':True})
+    if type(result) is dict and not result:
+        INSTALL_JOB_STATE='synchronous';return
+    if type(result) is not dict or set(result)!={'job_id'} or not job_uuid(result['job_id']):install_rejected('job_invalid')
+    actor.install_job_id=result['job_id'];INSTALL_JOB_STATE='pending'
+    try:
+        # Fixed bounded same-socket read-only job status; never repeat POST.
+        async with asyncio.timeout(120):
+            for _ in range(60):
+                if install_job_receipt(await actor.supervisor('/jobs/'+actor.install_job_id),actor.install_job_id):
+                    INSTALL_JOB_STATE='complete';return
+                await asyncio.sleep(2)
+    except TimeoutError:install_rejected('job_timeout')
+    finally:actor.install_job_id=None
+    install_rejected('job_timeout')
 def install_failure():
     if type(INSTALL_STEP) is str and INSTALL_STEP in INSTALL_STEPS:
         receipt={'phase':'install_failure','step':INSTALL_STEP,'reason':INSTALL_REASON if INSTALL_REASON in INSTALL_REASONS else 'unknown'}
         if type(INSTALL_SUPPORTED) is bool:receipt['supervisor_supported']=INSTALL_SUPPORTED
+        if INSTALL_JOB_STATE in ('synchronous','pending','complete','failed'):receipt['job_state']=INSTALL_JOB_STATE
+        if type(INSTALL_JOB_CHILD) is bool:receipt['job_child_seen']=INSTALL_JOB_CHILD
+        if type(INSTALL_JOB_CHILD_RETAINED) is bool:receipt['job_child_retained']=INSTALL_JOB_CHILD_RETAINED
         return receipt
 def install_rejected(reason):
     global INSTALL_REASON
@@ -52,6 +113,16 @@ def check_store(value):
     if any(value[k]!=v for k,v in expected.items() if k not in ('installed','available')):install_rejected('store_mismatch')
     if value['installed']:install_rejected('already_installed')
     if not value['available']:install_rejected('store_unavailable')
+def check_installed_metadata(store,info):
+    # Stock .4 publishes local membership only after App.install image
+    # installation and load; manager pending cleanup follows synchronously
+    # for this exact ingress-disabled fixture. V1 exposes no operation field.
+    # Require both own store/local readbacks; never infer installation from
+    # a vanished or cancelled job, or from mere data/image presence.
+    expected={'slug':SLUG,'name':'PilotSuite Pairing TEST Fixture','repository':'local','version_latest':'0.1.0-alpha.141','arch':['amd64'],'build':True,'available':True,'version':'0.1.0-alpha.141'}
+    for value,fields in ((store,expected|{'installed':True,'ingress':False}),(info,expected|{'ingress':False,'state':'stopped','detached':False,'protected':True})):
+        if type(value) is not dict or any(type(value.get(k)) is not type(v) or value[k]!=v for k,v in fields.items()):install_rejected('installed_metadata_mismatch')
+        if 'operation' in value and value['operation'] is not None:install_rejected('installed_metadata_mismatch')
 def check_supervisor(value):
     global INSTALL_SUPPORTED
     if type(value) is not dict or value.get('version')!='2026.12.4' or any(type(value.get(k)) is not bool for k in ('healthy','supported','update_available')):install_rejected('supervisor_mismatch')
@@ -141,7 +212,7 @@ async def login(s,user,password):
     if end.get('type')!='create_entry' or not isinstance(end.get('result'),str):raise ValueError('stock login denied')
     return await exchange(s,end['result'],v)
 class WS:
-    def __init__(self,s):self.s=s;self.seq=0;self.connection=None
+    def __init__(self,s):self.s=s;self.seq=0;self.connection=None;self.install_job_id=None
     async def open(self,token):
         self.connection=await self.s.ws_connect(ORIGIN+'/api/websocket')
         if (await self.connection.receive_json())['type']!='auth_required':raise ValueError('no stock auth request')
@@ -154,15 +225,20 @@ class WS:
         self.seq+=1
         await self.connection.send_json({'id':self.seq,'type':kind,**fields})
         value=await self.connection.receive_json(timeout=120)
-        if kind=='supervisor/api' and INSTALL_STEP in ('store','supervisor','install') and type(value) is dict and type(value.get('id')) is int and value['id']==self.seq and value.get('type')=='result' and value.get('success') is False:install_rejected(install_error(value.get('error')))
+        if kind=='supervisor/api' and INSTALL_STEP in ('store','supervisor','install') and type(value) is dict and type(value.get('id')) is int and value['id']==self.seq and value.get('type')=='result' and value.get('success') is False:
+            error=value.get('error')
+            if job_uuid(self.install_job_id) and fields.get('endpoint')=='/jobs/'+self.install_job_id and error=={'code':'unknown_error','message':'Job does not exist'}:install_rejected('job_observation_unavailable')
+            install_rejected(install_error(error))
         if value.get('id')!=self.seq or value.get('type')!='result' or (value.get('success') is not (not denied)):raise ValueError('unexpected stock WS result')
         return value.get('result')
     async def supervisor(self,endpoint,method='get',data=None):
         allowed={('/store/addons/'+SLUG,'get'),('/supervisor/info','get'),('/addons/reload','post'),('/addons/'+SLUG+'/install','post'),('/addons/'+SLUG+'/start','post'),('/addons/'+SLUG+'/options','post'),('/addons/'+SLUG+'/restart','post'),('/addons/'+SLUG+'/info','get')}
+        if job_uuid(self.install_job_id):allowed.add(('/jobs/'+self.install_job_id,'get'))
         if (endpoint,method) not in allowed:raise ValueError('unexpected fixture endpoint')
         fields={'endpoint':endpoint,'method':method,'timeout':120}
         if data is not None:
-            if endpoint!='/addons/'+SLUG+'/options' or set(data)!={'options'} or set(data['options'])!={OPTION,CONFIRM}:raise ValueError('only exact public options')
+            if endpoint=='/addons/'+SLUG+'/install' and method=='post' and type(data) is dict and set(data)=={'background'} and data['background'] is True:pass
+            elif endpoint!='/addons/'+SLUG+'/options' or set(data)!={'options'} or set(data['options'])!={OPTION,CONFIRM}:raise ValueError('only exact public options')
             fields['data']=data
         return await self.call('supervisor/api',**fields)
 async def make_user(s,owner,name,group,role):
@@ -207,9 +283,17 @@ async def main():
                     INSTALL_STEP='reload';await actor.supervisor('/addons/reload','post')
                     INSTALL_STEP='store';check_store(await actor.supervisor('/store/addons/'+SLUG))
                     INSTALL_STEP='supervisor';check_supervisor(await actor.supervisor('/supervisor/info'))
-                    INSTALL_STEP='install';await actor.supervisor('/addons/'+SLUG+'/install','post')
+                    INSTALL_STEP='install'
+                    if await witness()!=baseline:raise ValueError('native continuity changed')
+                    await install_once(actor)
+                    # Fresh exact installed metadata is authoritative, not
+                    # job progress, cancellation or disappearance.
+                    check_installed_metadata(await actor.supervisor('/store/addons/'+SLUG),await actor.supervisor('/addons/'+SLUG+'/info'))
+                    if await witness()!=baseline:raise ValueError('native continuity changed')
                     INSTALL_STEP='start';await actor.supervisor('/addons/'+SLUG+'/start','post')
-                    INSTALL_STEP='witness';stage='installed';result['supervisor_supported']=INSTALL_SUPPORTED
+                    INSTALL_STEP='witness';stage='installed';result['supervisor_supported']=INSTALL_SUPPORTED;result['job_state']=INSTALL_JOB_STATE
+                    if type(INSTALL_JOB_CHILD) is bool:result['job_child_seen']=INSTALL_JOB_CHILD
+                    if type(INSTALL_JOB_CHILD_RETAINED) is bool:result['job_child_retained']=INSTALL_JOB_CHILD_RETAINED
                 elif op=='prepare' and stage=='installed' and set(data)=={'op','uuid','leaf_sha256'}:
                     out=await actor.call('ps_hosted_pair/fixture',op='prepare',uuid=data['uuid'],leaf_sha256=data['leaf_sha256']);offer=out['offer'];rev=out['revision'];await reader.call('ps_hosted_pair/fixture',op='read',denied=True);await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='prepared';result['revision']=rev
                 elif op=='save' and stage=='prepared' and set(data)=={'op'}:

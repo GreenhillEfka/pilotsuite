@@ -456,38 +456,44 @@ class Offline(unittest.TestCase):
         controller=(host.ROOT/'scripts/supervisor_hosted_controller.py').read_text();self.assertNotIn('8123',controller)
     def test_exact_stock_supervisor_command_once_and_install_diagnostics(self):
         tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
-        names={'SLUG','OPTION','CONFIRM','INSTALL_STEPS','INSTALL_STEP','INSTALL_REASONS','INSTALL_REASON','INSTALL_SUPPORTED'}
-        funcs={'install_failure','install_rejected','install_error','check_store','check_supervisor'}
-        nodes=[n for n in tree.body if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or (isinstance(n,ast.ClassDef) and n.name=='WS') or (isinstance(n,ast.FunctionDef) and n.name in funcs)]
-        ns={'re':re};exec(compile(ast.Module(body=nodes,type_ignores=[]),'exact_child_install','exec'),ns)
+        names={'SLUG','OPTION','CONFIRM','INSTALL_STEPS','INSTALL_STEP','INSTALL_REASONS','INSTALL_REASON','INSTALL_SUPPORTED','INSTALL_JOB_STATE','INSTALL_JOB_CHILD','INSTALL_JOB_CHILD_ID','INSTALL_JOB_CHILD_RETAINED','JOB_ERROR_TYPES','JOB_ERROR_KEYS'}
+        funcs={'install_failure','install_rejected','install_error','check_store','check_supervisor','check_installed_metadata','job_error','job_uuid','job_shape','install_job_receipt','install_once'}
+        nodes=[n for n in tree.body if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or (isinstance(n,ast.ClassDef) and n.name=='WS') or (isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in funcs)]
+        ns={'re':re,'asyncio':asyncio};exec(compile(ast.Module(body=nodes,type_ignores=[]),'exact_child_install','exec'),ns)
         ws=ns['WS'](None);calls=[];secret='MUST-NOT-BE-PRINTED'
         store={'slug':ns['SLUG'],'name':'PilotSuite Pairing TEST Fixture','repository':'local','version_latest':'0.1.0-alpha.141','arch':['amd64'],'build':True,'installed':False,'available':True,'version':None}
         supervisor={'version':'2026.12.4','healthy':True,'supported':False,'update_available':False}
+        installed_store=store|{'installed':True,'version':'0.1.0-alpha.141','ingress':False}
+        installed_info=installed_store|{'state':'stopped','detached':False,'protected':True}
+        installed_store_reply=installed_store;installed_info_reply=installed_info
         async def call(kind,**fields):
             calls.append((kind,fields))
             if len(calls)==fail_at:raise ValueError(secret)
-            return store_reply if fields['endpoint'].startswith('/store/addons/') else supervisor_reply if fields['endpoint']=='/supervisor/info' else {}
+            return (store_reply if len(calls)==2 else installed_store_reply) if fields['endpoint'].startswith('/store/addons/') else supervisor_reply if fields['endpoint']=='/supervisor/info' else installed_info_reply if fields['endpoint'].endswith('/info') else {}
         ws.call=call
         main=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='main')
         branch=next(n for n in ast.walk(main) if isinstance(n,ast.If) and "op == 'install'" in ast.unparse(n.test))
-        exec('async def install(actor):\n    global INSTALL_STEP\n    result={}\n'+''.join('    '+line+'\n' for line in ast.unparse(ast.Module(body=branch.body,type_ignores=[])).splitlines())+'    return result\n',ns)
-        endpoints=[('/addons/reload','post'),('/store/addons/'+ns['SLUG'],'get'),('/supervisor/info','get'),('/addons/'+ns['SLUG']+'/install','post'),('/addons/'+ns['SLUG']+'/start','post')]
+        exec('async def install(actor):\n    global INSTALL_STEP\n    result={}\n    baseline=True\n    async def witness():return True\n'+''.join('    '+line+'\n' for line in ast.unparse(ast.Module(body=branch.body,type_ignores=[])).splitlines())+'    return result\n',ns)
+        endpoints=[('/addons/reload','post'),('/store/addons/'+ns['SLUG'],'get'),('/supervisor/info','get'),('/addons/'+ns['SLUG']+'/install','post'),('/store/addons/'+ns['SLUG'],'get'),('/addons/'+ns['SLUG']+'/info','get'),('/addons/'+ns['SLUG']+'/start','post')]
         def reset():
-            calls.clear();ns.update(INSTALL_STEP=None,INSTALL_REASON='transport_or_malformed',INSTALL_SUPPORTED=None)
+            calls.clear();ns.update(INSTALL_STEP=None,INSTALL_REASON='transport_or_malformed',INSTALL_SUPPORTED=None,INSTALL_JOB_STATE=None,INSTALL_JOB_CHILD=None,INSTALL_JOB_CHILD_ID=None,INSTALL_JOB_CHILD_RETAINED=None)
         store_reply=store|{'private':secret};supervisor_reply=supervisor|{'private':secret}
         def verify_failure(step,reason,supported=None):
             receipt=ns['install_failure']();expected={'phase':'install_failure','step':step,'reason':reason}
             if supported is not None:expected['supervisor_supported']=supported
+            if ns['INSTALL_JOB_STATE'] is not None:expected['job_state']=ns['INSTALL_JOB_STATE']
+            if ns['INSTALL_JOB_CHILD'] is not None:expected['job_child_seen']=ns['INSTALL_JOB_CHILD']
+            if ns['INSTALL_JOB_CHILD_RETAINED'] is not None:expected['job_child_retained']=ns['INSTALL_JOB_CHILD_RETAINED']
             self.assertEqual(receipt,expected)
             client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
             with patch.object(host,'recv',return_value=receipt),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
             self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n');self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_actor_install','passed':False,**{k:v for k,v in expected.items() if k!='phase'}});self.assertNotIn(secret,out.getvalue())
-        for fail_at in range(1,7):
+        for fail_at in range(1,9):
             reset()
-            if fail_at<6:self.assertRaises(ValueError,asyncio.run,ns['install'](ws))
-            else:self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':False})
-            self.assertEqual(calls,[('supervisor/api',{'endpoint':ep,'method':method,'timeout':120}) for ep,method in endpoints[:fail_at]])
-            verify_failure(('reload','store','supervisor','install','start','witness')[fail_at-1],'transport_or_malformed',False if fail_at>=4 else None)
+            if fail_at<8:self.assertRaises(ValueError,asyncio.run,ns['install'](ws))
+            else:self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':False,'job_state':'synchronous'})
+            self.assertEqual(calls,[('supervisor/api',{'endpoint':ep,'method':method,'timeout':120,**({'data':{'background':True}} if ep.endswith('/install') else {})}) for ep,method in endpoints[:fail_at]])
+            verify_failure(('reload','store','supervisor','install','install','install','start','witness')[fail_at-1],'transport_or_malformed',False if fail_at>=4 else None)
         fail_at=99
         for bad,reason in ((None,'store_mismatch'),(store|{'slug':secret},'store_mismatch'),(store|{'repository':secret},'store_mismatch'),(store|{'version_latest':secret},'store_mismatch'),(store|{'arch':['other']},'store_mismatch'),(store|{'build':1},'store_mismatch'),(store|{'build':False},'store_mismatch'),(store|{'installed':True},'already_installed'),(store|{'available':False},'store_unavailable')):
             reset();store_reply=bad
@@ -498,7 +504,14 @@ class Offline(unittest.TestCase):
             self.assertRaises(ValueError,asyncio.run,ns['install'](ws));self.assertEqual(len(calls),3);verify_failure('supervisor',reason,supported)
         for supported in (True,False):
             reset();supervisor_reply=supervisor|{'supported':supported}
-            self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':supported});self.assertEqual(len(calls),5)
+            self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':supported,'job_state':'synchronous'});self.assertEqual(len(calls),7)
+        supervisor_reply=supervisor
+        # Exact installed metadata is required even if install returned
+        # synchronous success. Missing/wrong/active data must prevent start.
+        for bad_store,bad_info in ((store,installed_info),(installed_store|{'ingress':True},installed_info),(installed_store|{'version':secret},installed_info),(installed_store,installed_info|{'state':'started'}),(installed_store,installed_info|{'detached':True}),(installed_store,installed_info|{'operation':{'pending':True}}),(installed_store,installed_info|{'protected':False}),(installed_store,None)):
+            reset();installed_store_reply=bad_store;installed_info_reply=bad_info
+            self.assertRaises(ValueError,asyncio.run,ns['install'](ws));self.assertEqual(len(calls),6);self.assertFalse(any(f['endpoint'].endswith('/start') for _,f in calls));verify_failure('install','installed_metadata_mismatch',False)
+        installed_store_reply=installed_store;installed_info_reply=installed_info
         for message,reason in ((f"App {ns['SLUG']} does not exist in the store",'store_absent'),("'AppManager.install' blocked from execution, system is not healthy - docker",'job_unhealthy'),("'AppManager.install' blocked from execution, supervisor needs to be updated first",'job_supervisor_update_required'),("'AppManager.install' blocked from execution, no host internet connection",'job_internet'),("'AppManager.install' blocked from execution, not enough free space (1.2GB) left on the device",'job_free_space'),("'AppManager.install' blocked from execution, plugin(s) dns are not up to date and auto-update is disabled",'job_plugins'),(f"An unknown error occurred with app {ns['SLUG']}",'app_unknown'),(f"Could not read metadata for app {ns['SLUG']} due to a filesystem error: {secret}",'filesystem'),(f"Refusing to read repository file of app {ns['SLUG']} from local: {secret}",'repository_confinement'),('Unknown error, see Supervisor logs','stock_generic'),('Docker registry authentication failed for ghcr.io. Check your registry credentials','registry_auth'),('Container registry rate limit exceeded','registry_rate_limit'),('No space left on disk','job_free_space'),(f"Could not read metadata for app foreign due to a filesystem error: {secret}",'unknown'),(f"Docker registry authentication failed for {secret}. Check your registry credentials",'unknown'),(secret,'unknown'),("'different' blocked from execution, no host internet connection",'unknown')):
             error={'code':'unknown_error','message':message}
             self.assertEqual(ns['install_error'](error),reason)
@@ -520,9 +533,45 @@ class Offline(unittest.TestCase):
         with patch.object(host,'recv',return_value=good),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'save')
         self.assertEqual(out.getvalue(),'')
         ns['INSTALL_STEP']=secret;self.assertIsNone(ns['install_failure']())
-        success={'phase':'install','native_zone_build':True,'supervisor_supported':False};client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+        success={'phase':'install','native_zone_build':True,'supervisor_supported':False,'job_state':'synchronous'};client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
         with patch.object(host,'recv',return_value=success),redirect_stdout(out):self.assertEqual(host.phase(client,'install'),success)
-        self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':False})
+        self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':False,'job_state':'synchronous'})
+        for bad in (success|{'job_state':'complete'},success|{'job_state':'complete','job_child_seen':True,'job_child_retained':False},success|{'job_state':'complete','job_child_seen':False,'job_child_retained':True}):
+            client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+            with patch.object(host,'recv',return_value=bad),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
+            self.assertEqual(out.getvalue(),'')
+
+        # Exact scoped returned UUID path only; no listing, guessed/replayed ID,
+        # no raw job fields in any receipt, no second POST.
+        uid='a'*32;cid='b'*32
+        def row(uuid,name,done,progress,errors=None,children=None):
+            return {'uuid':uuid,'name':name,'reference':ns['SLUG'],'done':done,'progress':progress,'errors':errors or [],'child_jobs':children or [],'created':'2026-12-24T00:00:00+00:00','stage':None,'extra':{'private':secret}}
+        child=row(cid,'app_install',True,100)
+        complete=row(uid,'app_manager_install',True,100,children=[child])
+        pending=row(uid,'app_manager_install',False,0)
+        error={'type':'AppBuildFailedUnknownError','message':secret,'stage':None,'error_key':'app_build_failed_unknown_error','extra_fields':{'private':secret}}
+        no_child=row(uid,'app_manager_install',True,100)
+        class JobSocket:
+            def __init__(self,replies):self.replies=iter(replies);self.sent=[]
+            async def send_json(self,value):self.sent.append(value)
+            async def receive_json(self,timeout):
+                data=next(self.replies)
+                if data=='missing':return {'id':self.sent[-1]['id'],'type':'result','success':False,'error':{'code':'unknown_error','message':'Job does not exist'}}
+                return {'id':self.sent[-1]['id'],'type':'result','success':True,'result':data}
+        async def nosleep(_delay):pass
+        for replies,reason,child_seen in (([{'job_id':uid},pending,complete],None,True),([{'job_id':uid},no_child],'job_observation_unavailable',False),([{'job_id':uid},row(uid,'app_manager_install',True,10,children=[row(cid,'app_install',True,10,[error])])],'build',True),([{'job_id':uid},complete|{'reference':secret}],'job_invalid',None),([{'job_id':uid},complete|{'name':'addon_manager_install'}],'job_invalid',None),([{'job_id':uid},complete|{'uuid':cid}],'job_invalid',None),([{'job_id':uid},complete|{'done':1}],'job_invalid',None),([{'job_id':uid},complete|{'progress':float('nan')}],'job_invalid',None),([{'job_id':uid},complete|{'errors':[{}]}],'job_invalid',None),([{'job_id':uid},complete|{'child_jobs':[child|{'reference':secret}]}],'job_invalid',None),([{'job_id':uid},complete|{'child_jobs':[child,child]}],'job_invalid',None),([{'job_id':uid},pending|{'child_jobs':[child]},complete|{'child_jobs':[child|{'uuid':'c'*32}]}],'job_invalid',True),([{'job_id':uid},pending|{'child_jobs':[child]},no_child],'job_observation_unavailable',True),([{'job_id':uid},'missing'],'job_observation_unavailable',None),([{'job_id':secret}],'job_invalid',None),([{'job_id':uid,'extra':secret}],'job_invalid',None),([{'job_id':uid}]+[pending]*60,'job_timeout',False)):
+            reset();actual=ns['WS'](None);actual.connection=JobSocket(replies);ns['INSTALL_STEP']='install'
+            with patch.object(asyncio,'sleep',nosleep):
+                if reason:self.assertRaises(ValueError,asyncio.run,ns['install_once'](actual))
+                else:asyncio.run(ns['install_once'](actual))
+            self.assertIsNone(actual.install_job_id);self.assertEqual(ns['INSTALL_JOB_CHILD'],child_seen)
+            sent=actual.connection.sent;self.assertEqual(sent[0],{'id':1,'type':'supervisor/api','endpoint':endpoints[3][0],'method':'post','timeout':120,'data':{'background':True}})
+            self.assertTrue(all(x['endpoint']=='/jobs/'+uid and x['method']=='get' and x['type']=='supervisor/api' for x in sent[1:]))
+            if reason:
+                verify_failure('install',reason)
+                self.assertNotIn(secret,json.dumps(ns['install_failure']()));self.assertNotIn(uid,json.dumps(ns['install_failure']()))
+            else:self.assertEqual(ns['INSTALL_JOB_STATE'],'complete')
+            self.assertRaises(ValueError,asyncio.run,actual.supervisor('/jobs/'+uid));self.assertRaises(ValueError,asyncio.run,actual.supervisor('/jobs/info'))
     def test_install_failure_presence_exact_local_readonly_and_birth(self):
         tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141'
         expected=[('container','ls','--all','--filter','name=^/'+host.APP+'$','--format','{{.Names}}'),('image','ls','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}')]
@@ -537,6 +586,11 @@ class Offline(unittest.TestCase):
                     with patch.object(host,'docker',side_effect=[host.APP if present else '',tag if present else '']) as docker,redirect_stdout(out):
                         host.install_failure_presence(lambda:seen.append(True))
                     self.assertEqual([x.args for x in docker.call_args_list],expected);self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_after_install_failure','container_present':present,'image_present':present,'data_directory_present':present})
+                    out=io.StringIO()
+                    with patch.object(host,'docker',side_effect=[host.APP if present else '',tag if present else '']),redirect_stdout(out):
+                        if present:self.assertRaises(ValueError,host.install_failure_presence,lambda:None,baseline=True)
+                        else:host.install_failure_presence(lambda:None,baseline=True)
+                    self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_pre_install_presence','container_present':present,'image_present':present,'data_directory_present':present})
                 target.rmdir();target.symlink_to(data/'missing',target_is_directory=True)
                 for responses in ([secret,tag],[host.APP,secret],[host.APP,tag]):
                     out=io.StringIO()
