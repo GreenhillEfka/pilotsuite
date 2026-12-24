@@ -416,6 +416,58 @@ def require_isolated_app(network_mode,profile,namespaces,network_names,*,policy=
     if security is not None and (type(security) is not list or any(type(v) is not str or v not in allowed for v in security) or len(set(security))!=len(security)):raise ValueError('unapproved App security option')
     return True
 
+def isolation_observation(network_mode,profile,namespaces,network_names,*,policy):
+    # Fixed predicate receipts only; deliberately no observed field values.
+    if (type(namespaces) is not list or len(namespaces)!=8
+            or any(type(v) is not str for v in namespaces)
+            or type(network_names) is not list or not network_names
+            or network_names[-1] is not None
+            or any(type(v) is not str for v in network_names[:-1])):
+        raise ValueError('unclear App isolation receipt shape')
+    pid,ipc,uts,*rest=namespaces
+    cap_add,devices,device_requests,device_rules,security=map(lambda v:json.loads(v,object_pairs_hook=unique),rest)
+    # This diagnostic is deliberately only for the already approved isolated
+    # stock policy; the ordinary strict observer remains unchanged.
+    if policy!='exact-stock-disposable':raise ValueError('unexpected diagnostic policy')
+    expected=['seccomp=unconfined']+(['apparmor='+SLUG] if profile==SLUG else [])
+    return {
+        'network_mode_allowed':network_mode in ('default','hassio'),
+        'network_membership_exact':network_names[:-1]==['hassio'],
+        'profile_allowed':profile in ('docker-default',SLUG),
+        'pid_private':pid in ('','private'),
+        'ipc_private':ipc in ('','private','shareable'),
+        'uts_private':uts in ('','private'),
+        'cap_add_empty':cap_add in (None,[]),
+        'devices_empty':devices in (None,[]),
+        'device_requests_empty':device_requests in (None,[]),
+        'cgroup_rules_empty':device_rules in (None,[]),
+        'security_options_exact':type(security) is list and all(type(v) is str for v in security) and sorted(security)==sorted(expected),
+    }
+
+def read_app_isolation(actual,network_mode,profile,*,policy):
+    # Reuse the two existing exact-ID inspections. For the diagnostic only,
+    # attest the same running birth immediately before/after any observation.
+    diagnostic=policy=='exact-stock-disposable'
+    if diagnostic and birth(APP)!=actual:raise ValueError('App birth changed before isolation')
+    def receipt(outcome,**fields):
+        if birth(APP)!=actual:raise ValueError('App birth changed during isolation')
+        print(json.dumps({'stage':'fixture_app_isolation_predicates','outcome':outcome,**fields}),flush=True)
+    try:
+        namespaces=docker('inspect','--format','{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.Devices}}|{{json .HostConfig.DeviceRequests}}|{{json .HostConfig.DeviceCgroupRules}}|{{json .HostConfig.SecurityOpt}}',actual[0]).split('|')
+        network_raw=docker('inspect','--format','[{{range $name, $network := .NetworkSettings.Networks}}{{json $name}},{{end}}null]',actual[0])
+    except (ValueError,OSError,subprocess.SubprocessError):
+        if diagnostic:receipt('read_failed')
+        raise
+    try:
+        network_names=json.loads(network_raw)
+        if type(network_names) is not list or not network_names or network_names[-1] is not None:raise ValueError('unclear App network')
+        observed=isolation_observation(network_mode,profile,namespaces,network_names,policy=policy) if diagnostic else None
+    except (ValueError,TypeError):
+        if diagnostic:receipt('shape_failed')
+        raise
+    if diagnostic:receipt('observed',**observed)
+    return namespaces,network_names[:-1]
+
 def app_snapshot(expected_roster):
     return _app_snapshot(expected_roster,policy='strict')
 
@@ -428,10 +480,8 @@ def _app_snapshot(expected_roster,*,policy):
     fmt='[{{range $i, $m := .Mounts}}{{if $i}},{{end}}[{{json $m.Type}},{{json $m.Source}},{{json $m.Destination}},{{json $m.RW}}]{{end}}]'
     required_mounts(json.loads(docker('inspect','--format',fmt,actual[0])))
     stage('fixture_app_mounts_attested')
-    namespaces=docker('inspect','--format','{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.Devices}}|{{json .HostConfig.DeviceRequests}}|{{json .HostConfig.DeviceCgroupRules}}|{{json .HostConfig.SecurityOpt}}',actual[0]).split('|')
-    network_names=json.loads(docker('inspect','--format','[{{range $name, $network := .NetworkSettings.Networks}}{{json $name}},{{end}}null]',actual[0]))
-    if type(network_names) is not list or not network_names or network_names[-1] is not None:raise ValueError('unclear App network')
-    require_isolated_app(fields[2],fields[3],namespaces,network_names[:-1],policy=policy)
+    namespaces,network_names=read_app_isolation(actual,fields[2],fields[3],policy=policy)
+    require_isolated_app(fields[2],fields[3],namespaces,network_names,policy=policy)
     stage('fixture_app_isolation_attested');verify_running_roster(actual[0],expected_roster);stage('fixture_app_roster_attested')
     ip=docker('inspect','--format','{{.NetworkSettings.Networks.hassio.IPAddress}}',actual[0])
     if not ip.startswith('172.30.'):raise ValueError('wrong fixture network')

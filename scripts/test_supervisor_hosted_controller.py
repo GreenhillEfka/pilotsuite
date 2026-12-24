@@ -93,6 +93,50 @@ class Offline(unittest.TestCase):
         rows=[['bind','/dev','/dev',False],['bind','/tmp/supervisor/data/apps/data/local_ps_pair_fixture','/data',True],['bind','/run/supervisor/supervisor/apps/local_ps_pair_fixture','/run/supervisor/api',False],['bind','/tmp/supervisor/data/cid_files/app_local_ps_pair_fixture.cid','/run/cid',False]]
         self.assertTrue(host.required_mounts(rows));self.assertTrue(host.required_mounts(rows+[['tmpfs','','/dev/shm',True]]))
         for bad in (rows[:-1],rows+[rows[0]],rows+[['bind','/tmp/supervisor/data/homeassistant','/config',False]],rows[:-1]+[['bind','/tmp/supervisor/data/cid_files/app_local_ps_pair_fixture.cid','/run/cid',True]],rows[:-1]+[['bind','/tmp/supervisor/data/cid_files/other.cid','/run/cid',False]]):self.assertRaises(ValueError,host.required_mounts,bad)
+    def test_stock_isolation_receipt_is_fixed_and_does_not_weaken_guard(self):
+        actual=('a'*64,'sha256:'+'b'*64,'1','time','true')
+        secret='MUST-NOT-BE-PRINTED'
+        good=['private','private','private','[]','[]','[]','[]','["seccomp=unconfined"]']
+        keys=('network_mode_allowed','network_membership_exact','profile_allowed','pid_private','ipc_private','uts_private','cap_add_empty','devices_empty','device_requests_empty','cgroup_rules_empty','security_options_exact')
+        def check(mode,profile,names,net):
+            out=io.StringIO()
+            with patch.object(host,'birth',return_value=actual) as birth,patch.object(host,'docker',side_effect=['|'.join(names),json.dumps(net)]) as docker,redirect_stdout(out):
+                seen=host.read_app_isolation(actual,mode,profile,policy='exact-stock-disposable')
+            self.assertEqual(seen,(names,net[:-1]));self.assertEqual(docker.call_count,2);self.assertEqual(birth.call_count,2)
+            self.assertTrue(all(call.args[-1]==actual[0] for call in docker.call_args_list))
+            self.assertNotIn(secret,out.getvalue());self.assertNotIn(actual[0],out.getvalue())
+            receipt=json.loads(out.getvalue());self.assertEqual(set(receipt),set(keys)|{'stage','outcome'});self.assertEqual(receipt['outcome'],'observed')
+            expected=all(receipt[k] is True for k in keys)
+            if expected:self.assertTrue(host.require_isolated_app(mode,profile,*seen,policy='exact-stock-disposable'))
+            else:self.assertRaises(ValueError,host.require_isolated_app,mode,profile,*seen,policy='exact-stock-disposable')
+            return receipt
+        self.assertTrue(all(check('default','docker-default',good,['hassio',None])[k] for k in keys))
+        self.assertFalse(check(secret,'docker-default',good,['hassio',None])['network_mode_allowed'])
+        self.assertFalse(check('default',secret,good,['hassio',None])['profile_allowed'])
+        self.assertFalse(check('default','docker-default',good,['hassio',secret,None])['network_membership_exact'])
+        for idx,key in enumerate(keys[3:]):
+            vals=good.copy();vals[idx]=secret if idx<3 else json.dumps([secret])
+            self.assertFalse(check('default','docker-default',vals,['hassio',None])[key])
+        vals=good.copy();vals[-1]='["seccomp=unconfined","apparmor=unconfined"]'
+        self.assertFalse(check('default','docker-default',vals,['hassio',None])['security_options_exact'])
+        vals[-1]=json.dumps(['seccomp=unconfined','apparmor='+host.SLUG])
+        self.assertTrue(all(check('hassio',host.SLUG,vals,['hassio',None])[k] for k in keys))
+        for values,outcome in (([ValueError(secret)],'read_failed'),(['|'.join(good),'bad'+secret],'shape_failed'),(['bad'+secret,json.dumps(['hassio',None])],'shape_failed'),(['|'.join(good),json.dumps(['hassio',secret])],'shape_failed'),(['|'.join(good[:-1]+['{"x":0,"x":1}']),json.dumps(['hassio',None])],'shape_failed')):
+            out=io.StringIO()
+            with patch.object(host,'birth',return_value=actual),patch.object(host,'docker',side_effect=values),redirect_stdout(out):
+                self.assertRaises(ValueError,host.read_app_isolation,actual,'default','docker-default',policy='exact-stock-disposable')
+            self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_isolation_predicates','outcome':outcome})
+            self.assertNotIn(secret,out.getvalue())
+        other=('c'*64,*actual[1:])
+        for births,calls in (([other],0),([actual,other],2)):
+            out=io.StringIO()
+            with patch.object(host,'birth',side_effect=births),patch.object(host,'docker',side_effect=['|'.join(good),json.dumps(['hassio',None])]) as docker,redirect_stdout(out):
+                self.assertRaises(ValueError,host.read_app_isolation,actual,'default','docker-default',policy='exact-stock-disposable')
+            self.assertEqual(docker.call_count,calls);self.assertEqual(out.getvalue(),'')
+        out=io.StringIO()
+        with patch.object(host,'birth') as birth,patch.object(host,'docker',side_effect=['|'.join(good),json.dumps(['hassio',None])]),redirect_stdout(out):
+            self.assertEqual(host.read_app_isolation(actual,'default','docker-default',policy='strict'),(good,['hassio']))
+        birth.assert_not_called();self.assertEqual(out.getvalue(),'')
     def test_strict_network_namespace_device_security_guards(self):
         base=['','shareable','','null','[]','null','[]','null']
         self.assertTrue(host.require_isolated_app('default','docker-default',base,['hassio']))
