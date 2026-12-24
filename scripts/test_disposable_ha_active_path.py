@@ -854,6 +854,20 @@ async def main():
       for entity in direct_lights:reg.async_update_entity(entity,area_id=area.id,labels={tag})
     await hass.async_block_till_done()
 
+    def expected_timer_identity(entity):
+      # Independently attest the exact current loaded stock timer/registry
+      # identity used by the additive selected-path receipt, not a wildcard.
+      from homeassistant.components.timer import TimerData
+      from homeassistant.components.timer.const import DATA_TIMER
+      from homeassistant.components.timer.entity import Timer
+      anchor=reg.async_get('binary_sensor.anchor');row=reg.async_get(entity)
+      timer_data=hass.data[DATA_TIMER];loaded=timer_data.component.get_entity(entity)
+      assert type(timer_data) is TimerData and type(loaded) is Timer
+      assert loaded.hass is hass and loaded.entity_id==entity and loaded.registry_entry is row
+      assert row.area_id==anchor.area_id==area.id and row.labels=={tag} and anchor.labels=={top,tag}
+      return {'anchor':anchor.entity_id,'entity':entity,'registry_id':row.id,
+              'owner_registry_id':anchor.id,'area_id':area.id,'label_id':tag}
+
     async def query(token, anchor='binary_sensor.anchor'):
       async with ClientSession() as session, session.ws_connect(url+'/api/websocket') as ws:
         assert (await ws.receive_json())['type']=='auth_required'
@@ -1785,6 +1799,7 @@ async def main():
         result=(await query(tokens[0]))['result']
         assert result['runs']==[] and len(result['active_paths'])==1, result
         assert result['active_paths'][0]['waiting'] is True, result
+        assert result['active_paths'][0]['timer_identity']==expected_timer_identity(timer),result
         # The same exact path survives the handoff from the running rule to its timer.
         await hass.async_block_till_done()
         finished=(await query(tokens[0]))['result']['active_paths']
@@ -1797,6 +1812,7 @@ async def main():
       if multi:
         rows=(await query(tokens[0]))['result']['active_paths']
         assert {(r['timer'],r['light']) for r in rows}=={(timer,light),(timer,alt_light)}, rows
+        assert all(r['timer_identity']==expected_timer_identity(r['timer']) for r in rows),rows
         if sequential:
           assert {r['light']:r['step_number'] for r in rows}=={light:2,alt_light:3}, rows
           prefix='action/0/then/' if guarded else 'action/'
@@ -1937,9 +1953,11 @@ async def main():
         print('PASS real isolated Recorder + completed native trace + sanitized timeline receipt',flush=True)
         return
       def proof(allowed=(timer,light)):
+          rule_state=hass.states.get(binding.rule)
+          assert rule_state and rule_state.entity_id==binding.rule and rule_state.state=='on'
           return proof_module['project_active_path'](trace,binding,runs[-1]['run_id'],
               current_config=automation.raw_config, get_state=hass.states.get,
-              can_use=allowed.__contains__,now=utcnow())
+              can_use=allowed.__contains__,now=utcnow(),rule_enabled_since=rule_state.last_changed)
       positive=proof()
       assert positive and positive[domain]==light and positive['timer']==timer, positive
       assert frozenset(positive)==frozenset({'input','rule','timer',domain,'finishes_at','timer_updated',domain+'_updated','timer_context',domain+'_context'})
@@ -1950,14 +1968,15 @@ async def main():
       assert positive[domain+'_updated']==hass.states.get(light).as_dict()['last_updated']
       assert positive['timer_updated']==hass.states.get(timer).as_dict()['last_updated']
       assert proof((timer,)) is None and proof((light,)) is None
+      native_positive={**positive,'timer_identity':expected_timer_identity(timer)}
       live=await query(tokens[0])
-      assert live.get('result',{}).get('active_paths')==[positive], live
+      assert live.get('result',{}).get('active_paths')==[native_positive], live
       # Move the observation clock, not the live fixture device or timer.
       # The recorded run ages out of the recent list but the 22-minute
       # timer still owns the active path when observed 16 minutes later.
       with patch('homeassistant.util.dt.utcnow',return_value=utcnow()+timedelta(minutes=16)):
         later=(await query(tokens[0]))['result']
-      assert later['runs']==[] and later['active_paths']==[positive], later
+      assert later['runs']==[] and later['active_paths']==[native_positive], later
       if choose:
         hass.states.async_set(guard_entity,'off')
         hass.states.async_set(motion,'off',{'device_class':'motion'})
@@ -1966,8 +1985,9 @@ async def main():
         await hass.async_block_till_done()
         paths=(await query(tokens[0]))['result']['active_paths']
         assert {(row['timer'],row['light']) for row in paths}=={(timer,light),(alt_timer,alt_light)},paths
+        assert all(row['timer_identity']==expected_timer_identity(row['timer']) for row in paths),paths
         await service('timer','cancel',alt_timer)
-        assert (await query(tokens[0]))['result']['active_paths']==[positive]
+        assert (await query(tokens[0]))['result']['active_paths']==[native_positive]
         hass.states.async_set(guard_entity,'on')
       assert not (await query(tokens[1])).get('success')
       assert not (await query(tokens[0],motion)).get('success')

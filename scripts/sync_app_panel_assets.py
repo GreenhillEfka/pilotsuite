@@ -81,6 +81,20 @@ def main():
     sync_build_identity(True)
     check_workspace_theme(check)
     check_entity_glyphs()
+    # The classic standalone Brain/Chat script is another exact projection
+    # of the same renderer, with only the final module export removed.
+    # Check before the expensive suites and never accept a divergent copy.
+    native_scene = (source / "shared_brain_scene.js").read_bytes()
+    export = b"\nexport {BrainScene,brainZoneColors};\n"
+    if not native_scene.endswith(export) or native_scene.count(export) != 1:
+        raise SystemExit("Unexpected canonical Brain renderer export")
+    classic_scene = package / "web/brain-scene.js"
+    expected_scene = native_scene[:-len(export)]
+    actual_scene = classic_scene.read_bytes() if classic_scene.exists() else None
+    if actual_scene != expected_scene:
+        if check or actual_scene is not None:
+            raise SystemExit("Missing or stale classic Brain renderer")
+        classic_scene.write_bytes(expected_scene)
     if not check:
         destination.mkdir(parents=True, exist_ok=True)
     metadata = set(path.name for path in destination.iterdir()) if destination.exists() else set()
