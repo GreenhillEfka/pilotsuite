@@ -231,7 +231,7 @@ class Offline(unittest.TestCase):
         hosted=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='hosted')
         stages=sorted((n.lineno,n.col_offset,ast.literal_eval(n.args[0])) for n in ast.walk(hosted) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='stage')
         names=[n[2] for n in stages];start=names.index('actual_pinned_supervisor_core');end=names.index('native_authenticated_zone_build')
-        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_initial_stock_onboarding_ready','fixture_initial_stock_supervisor_running','fixture_initial_stock_config_ready','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
+        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_initial_stock_supervisor_running','fixture_initial_stock_onboarding_ready','fixture_initial_stock_config_ready','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
     def test_actual_core_source_stage_and_fixed_config_receipts(self):
         # Pure local disposable filesystem, no Docker/Core. Prove the exact
         # public source copy, cert AST extraction, and backup path once end-to-end.
@@ -311,20 +311,21 @@ class Offline(unittest.TestCase):
             self.assertEqual(list(cfg.iterdir()),[original]);self.assertEqual(original.read_bytes(),b'stock initial')
     def test_stock_onboarding_wait_checks_same_birth_and_deadline(self):
         identity='a'*64
-        for case in ('success','timeout','birth_before','birth_after','birth_during'):
+        for case in ('success','timeout','birth_before','birth_after','birth_during','redirect'):
             with self.subTest(case=case):
                 clock=[0.0];calls=[]
                 def same_birth():
                     calls.append(True)
                     if (case=='birth_before' and len(calls)==1) or (case in ('birth_after','birth_during') and len(calls)==2):raise ValueError('changed process')
                 def sleep(seconds):clock[0]+=seconds
-                responses={'success':[ValueError('not ready'),'200'],'timeout':['503']*3,'birth_before':[],'birth_after':['200'],'birth_during':['503']}[case]
+                responses={'success':[ValueError('not ready'),'200'],'timeout':['503']*3,'birth_before':[],'birth_after':['200'],'birth_during':['503'],'redirect':['307']}[case]
                 with patch.object(host.time,'monotonic',side_effect=lambda:clock[0]),patch.object(host.time,'sleep',side_effect=sleep),patch.object(host,'docker',side_effect=responses) as docker:
                     if case=='success':host.wait_stock_onboarding(identity,same_birth,seconds=7)
                     else:self.assertRaises(ValueError,host.wait_stock_onboarding,identity,same_birth,seconds=7)
                     self.assertEqual(docker.call_count,len(responses))
-                    for entry in docker.call_args_list:self.assertEqual(entry.args[:4],('exec',identity,'python3','-c'))
-                self.assertEqual(len(calls),{'success':3,'timeout':3,'birth_before':1,'birth_after':2,'birth_during':2}[case])
+                    for entry in docker.call_args_list:
+                        self.assertEqual(entry.args[:4],('exec',identity,'python3','-c'));self.assertIn('HTTPConnection("127.0.0.1",80',entry.args[4]);self.assertNotIn('urlopen',entry.args[4])
+                self.assertEqual(len(calls),{'success':3,'timeout':3,'birth_before':1,'birth_after':2,'birth_during':2,'redirect':1}[case])
     def test_supervisor_state_waits_only_ordinary_startup(self):
         def info(state):return {'result':'ok','data':{'supervisor':host.SUP_VERSION,'homeassistant':host.CORE_VERSION,'state':state,'hostname':'MUST-NOT-BE-PRINTED'}}
         for case in ('success','timeout','freeze','shutdown','unknown','shape','version','birth','operation'):
@@ -423,6 +424,36 @@ class Offline(unittest.TestCase):
             output=io.StringIO()
             with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,bad)
             self.assertEqual(output.getvalue(),'')
+    def test_stock_direct_port_requires_exact_live_birth_and_http80(self):
+        data={'version':host.CORE_VERSION,'port':80,'ssl':False};secret='MUST-NOT-BE-PRINTED'
+        for bad in (None,{'result':'error'}, {'result':'ok','data':data|{'port':8123}}, {'result':'ok','data':data|{'port':'80'}}, {'result':'ok','data':data|{'port':True}}, {'result':'ok','data':data|{'ssl':True}}, {'result':'ok','data':data|{'ssl':0}}, {'result':'ok','data':data|{'version':secret}}):
+            output=io.StringIO();seen=[]
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_direct_core_port,lambda:bad,lambda:seen.append(True))
+            self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(output.getvalue()),{'stage':'stock_core_direct_port','outcome':'mismatch'});self.assertNotIn(secret,output.getvalue())
+        for bad_birth in (1,2,None):
+            output=io.StringIO();seen=[];reads=[]
+            def same():
+                seen.append(True)
+                if len(seen)==bad_birth:raise ValueError('changed actual Core')
+            def read():reads.append(True);return {'result':'ok','data':data}
+            with redirect_stdout(output):
+                if bad_birth:self.assertRaises(ValueError,host.require_direct_core_port,read,same)
+                else:host.require_direct_core_port(read,same)
+            self.assertEqual(len(reads),0 if bad_birth==1 else 1);self.assertEqual(len(seen),bad_birth or 2)
+            self.assertEqual(output.getvalue(),'') if bad_birth else self.assertEqual(json.loads(output.getvalue()),{'stage':'stock_core_direct_port','outcome':'ready'})
+
+    def test_direct_core_client_rejects_all_redirects_before_follow(self):
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+        definitions=[node for node in tree.body if (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('ORIGIN','CLIENT') for t in node.targets)) or (isinstance(node,ast.AsyncFunctionDef) and node.name=='reject_redirect')]
+        namespace={};exec(compile(ast.Module(body=definitions,type_ignores=[]),'exact_child_direct_origin','exec'),namespace)
+        self.assertEqual(namespace['ORIGIN'],'http://127.0.0.1:80');self.assertEqual(namespace['CLIENT'],'http://127.0.0.1:80/')
+        for destination in ('http://127.0.0.1:8123/api/onboarding','http://external.invalid/MUST-NOT-BE-PRINTED','http://127.0.0.1:80/api/onboarding'):
+            with self.assertRaisesRegex(ValueError,'stock client redirect rejected') as err:asyncio.run(namespace['reject_redirect'](None,None,destination))
+            self.assertNotIn(destination,str(err.exception))
+        main=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='main')
+        source=ast.unparse(main);self.assertIn('trace.on_request_redirect.append(reject_redirect)',source);self.assertIn('trace_configs=[trace]',source)
+        client=(host.ROOT/'scripts/supervisor_hosted_core_client.py').read_text();self.assertNotIn('8123',client)
+        controller=(host.ROOT/'scripts/supervisor_hosted_controller.py').read_text();self.assertNotIn('8123',controller)
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

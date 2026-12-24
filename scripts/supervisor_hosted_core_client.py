@@ -2,8 +2,8 @@
 Stdin receives fixed phases only; stdout reports narrow public receipts, never tokens/options.
 """
 import asyncio,base64,hashlib,json,re,secrets,sys
-from aiohttp import ClientSession,ClientTimeout
-ORIGIN='http://127.0.0.1:8123';CLIENT=ORIGIN+'/';DOMAIN='pilotsuite_single_action';SLUG='local_ps_pair_fixture';ANCHOR='binary_sensor.pair_probe_presence'
+from aiohttp import ClientSession,ClientTimeout,TraceConfig
+ORIGIN='http://127.0.0.1:80';CLIENT=ORIGIN+'/';DOMAIN='pilotsuite_single_action';SLUG='local_ps_pair_fixture';ANCHOR='binary_sensor.pair_probe_presence'
 OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirmed_revision';BUILD='4e534ad1ae1dde84a1727c022f5be5351ec5fa16554daebe85a448c535d3b907'
 BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
 BOOTSTRAP_STEP='client_session'
@@ -119,9 +119,15 @@ async def make_user(s,owner,name,group,role):
     bootstep(role+'_user');info=await owner.call('config/auth/create',name=name,group_ids=[group])
     uid=info['user']['id'];bootstep(role+'_credentials');await owner.call('config/auth_provider/homeassistant/create',user_id=uid,username=username,password=password)
     bootstep(role+'_login');token=await login(s,username,password);bootstep(role+'_ws');return await WS(s).open(token)
+async def reject_redirect(_session,_context,_params):
+    # ws_connect internally uses an HTTP request which may otherwise follow
+    # redirects. A session-wide trace also prevents that path from following.
+    raise ValueError('stock client redirect rejected')
+
 async def main():
     global BOOTSTRAP_STEP
-    async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False) as s:
+    trace=TraceConfig();trace.on_request_redirect.append(reject_redirect)
+    async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False,trace_configs=[trace]) as s:
         # Fresh Core only. Already-onboarded instance must fail closed.
         owner_pw=secrets.token_urlsafe(32)
         issued=await create_initial_owner(s,owner_pw);del owner_pw

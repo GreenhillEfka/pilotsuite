@@ -226,13 +226,23 @@ def wait_stock_config(cfg,assert_birth,seconds=300):
         time.sleep(3)
     raise ValueError('stock config readiness timed out')
 
+def require_direct_core_port(read_info,assert_birth):
+    assert_birth();value=read_info();assert_birth()
+    data=value.get('data') if type(value) is dict and value.get('result')=='ok' else None
+    if type(data) is not dict or data.get('version')!=CORE_VERSION or type(data.get('port')) is not int or data['port']!=80 or data.get('ssl') is not False:
+        print(json.dumps({'stage':'stock_core_direct_port','outcome':'mismatch'}),flush=True);raise ValueError('stock supervised direct port unavailable')
+    print(json.dumps({'stage':'stock_core_direct_port','outcome':'ready'}),flush=True)
+
 def wait_stock_onboarding(container_id,assert_birth,seconds=300):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         assert_birth()
-        try:ready=docker('exec',container_id,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)',timeout=10)=='200'
-        except (ValueError,subprocess.SubprocessError,OSError):ready=False
-        if ready:
+        # Direct supervised stock port. HTTPConnection never follows a redirect.
+        try:status=docker('exec',container_id,'python3','-c','import http.client;c=http.client.HTTPConnection("127.0.0.1",80,timeout=3);c.request("GET","/api/onboarding");print(c.getresponse().status);c.close()',timeout=10)
+        except (ValueError,subprocess.SubprocessError,OSError):status=None
+        if type(status) is str and re.fullmatch('3[0-9]{2}',status):
+            print(json.dumps({'stage':'stock_core_direct_http','outcome':'redirect_rejected'}),flush=True);raise ValueError('unexpected stock redirect')
+        if status=='200':
             assert_birth()
             if time.monotonic()>=end:break
             return
@@ -511,8 +521,9 @@ def hosted():
         config_mount=docker('inspect','--format','{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}',initial_core_birth[0])
         if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
     confirm_core_mount();stage('fixture_core_mount_attested')
-    wait_stock_onboarding(initial_core_birth[0],initial_core_unchanged);stage('fixture_initial_stock_onboarding_ready')
     wait_supervisor_running(lambda:cli('info'),initial_system_unchanged);stage('fixture_initial_stock_supervisor_running')
+    require_direct_core_port(lambda:cli('core','info'),initial_core_unchanged)
+    wait_stock_onboarding(initial_core_birth[0],initial_core_unchanged);stage('fixture_initial_stock_onboarding_ready')
     cfg=DATA/'homeassistant';initial_config=wait_stock_config(cfg,initial_core_unchanged)
     def confirm_current_config():
         initial_core_unchanged();confirm_core_mount()
@@ -529,8 +540,10 @@ def hosted():
     if require_pinned_birth(CORE,pins['core'],core_image)!=core_birth:raise ValueError('Core image changed during fixture setup')
     stage('fixture_core_restarted_pinned_birth')
     # Wait read-only until actual stock onboarding HTTP is reachable (no account create retry).
-    wait_until(lambda:docker('exec',CORE,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)')=='200',300)
-    stage('fixture_core_onboarding_ready')
+    def restarted_core_unchanged():
+        if require_pinned_birth(CORE,pins['core'],core_image)!=core_birth:raise ValueError('restarted pinned Core process changed')
+    require_direct_core_port(lambda:cli('core','info'),restarted_core_unchanged)
+    wait_stock_onboarding(core_birth[0],restarted_core_unchanged);stage('fixture_core_onboarding_ready')
     client=subprocess.Popen(['docker','exec','-i',CORE,'python3','/config/ps_hosted_core_client.py'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
     try:
         stage('fixture_core_actor_client_started');require_initial(recv(client))
