@@ -1,5 +1,6 @@
 """Offline exact source/guard tests. Never call Docker, launch Core, or simulate hosted proof."""
-import ast,hashlib,json,shutil,stat,subprocess,tempfile,unittest
+import ast,hashlib,io,json,shutil,stat,subprocess,tempfile,unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -143,6 +144,36 @@ class Offline(unittest.TestCase):
                         locked,stock_observer=host.preflight();self.assertEqual(locked,pins);observe.assert_not_called()
                         stock_observer({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='exact-stock-disposable')
                         observe.reset_mock();host.app_snapshot({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='strict')
+    def test_image_pin_fixed_receipts_no_output_or_exception_disclosure(self):
+        value=json.loads(host.LOCK.read_bytes())
+        phases=('pull','inspect_config','inspect_repo_digest','tag')
+        secret='MUST-NOT-BE-PRINTED synthetic private error or output'
+        for role,manifest,config in host.APPROVED_STOCK_IMAGES:
+            p=value[role]|{'manifest_digest':manifest,'config_digest':config}
+            ref=p['repository']+'@'+manifest
+            good=[secret,config,json.dumps([ref]),secret]
+            for index in range(5):
+                with self.subTest(role=role,step=index):
+                    side_effect=good.copy()
+                    if index<4:side_effect[index]=ValueError(secret)
+                    output=io.StringIO()
+                    with redirect_stdout(output),patch.object(host,'docker',side_effect=side_effect) as docker:
+                        if index<4:self.assertRaises(ValueError,host.pin,role,p)
+                        else:self.assertEqual(host.pin(role,p),ref)
+                        self.assertEqual(docker.call_count,min(index+1,4))
+                    expected=[{'stage':'immutable_image_step','image':role,'phase':phase,'outcome':'passed' if i<index else 'operation_failed'} for i,phase in enumerate(phases[:index+1])]
+                    self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],expected)
+                    self.assertNotIn(secret,output.getvalue())
+            for index,bad,outcome in ((1,secret,'mismatch'),(2,json.dumps([secret]),'mismatch'),(2,secret,'operation_failed')):
+                output=io.StringIO();side_effect=good.copy();side_effect[index]=bad
+                with redirect_stdout(output),patch.object(host,'docker',side_effect=side_effect) as docker:
+                    self.assertRaises(ValueError,host.pin,role,p);self.assertEqual(docker.call_count,index+1)
+                self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),{'stage':'immutable_image_step','image':role,'phase':phases[index],'outcome':outcome})
+                self.assertNotIn(secret,output.getvalue())
+        output=io.StringIO()
+        with redirect_stdout(output),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):
+            self.assertRaises(ValueError,host.pin,secret,{})
+        self.assertEqual(output.getvalue(),'')
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

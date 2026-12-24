@@ -100,12 +100,26 @@ def preflight():
         return _app_snapshot(expected_roster,policy='exact-stock-disposable')
     return pins,stock_snapshot
 
-def pin(p):
+def pin(role,p):
+    # Only fixed receipt enums are emitted; Docker output and exception text
+    # remain private. All original immutable image checks still fail closed.
+    if role not in ('supervisor','core'):raise ValueError('unknown image role')
+    def receipt(phase,outcome):
+        print(json.dumps({'stage':'immutable_image_step','image':role,'phase':phase,'outcome':outcome}),flush=True)
+    def checked(phase,operation):
+        try:result=operation()
+        except Exception:
+            receipt(phase,'operation_failed');raise
+        return result
     ref=p['repository']+'@'+p['manifest_digest']
-    docker('pull',ref,timeout=600)
-    if docker('image','inspect','--format','{{.Id}}',ref)!=p['config_digest']:raise ValueError('verified image mismatch')
-    if ref not in json.loads(docker('image','inspect','--format','{{json .RepoDigests}}',ref)):raise ValueError('unverified immutable reference')
-    docker('tag',ref,p['repository']+':'+p['version']);return ref
+    checked('pull',lambda:docker('pull',ref,timeout=600));receipt('pull','passed')
+    if checked('inspect_config',lambda:docker('image','inspect','--format','{{.Id}}',ref))!=p['config_digest']:
+        receipt('inspect_config','mismatch');raise ValueError('verified image mismatch')
+    receipt('inspect_config','passed')
+    if not checked('inspect_repo_digest',lambda:ref in json.loads(docker('image','inspect','--format','{{json .RepoDigests}}',ref))):
+        receipt('inspect_repo_digest','mismatch');raise ValueError('unverified immutable reference')
+    receipt('inspect_repo_digest','passed')
+    checked('tag',lambda:docker('tag',ref,p['repository']+':'+p['version']));receipt('tag','passed');return ref
 
 def private_write(path,data):
     with path.open('xb') as f:f.write(data)
@@ -280,7 +294,7 @@ def cas(observation,run_id,operation,generation,expected,revision):
 
 def hosted():
     global SUP_CREATED_ID
-    pins,stock_snapshot=preflight();stage('isolated_preflight');sup_ref=pin(pins['supervisor']);pin(pins['core']);stage('immutable_images')
+    pins,stock_snapshot=preflight();stage('isolated_preflight');sup_ref=pin('supervisor',pins['supervisor']);pin('core',pins['core']);stage('immutable_images')
     DATA.mkdir(mode=0o700,parents=True,exist_ok=False);Path('/run/supervisor').mkdir(mode=0o700,exist_ok=False)
     # Upstream disposable hosted runner setup, never fixture App privilege.
     created=docker('create','--name',SUP,'--privileged','--security-opt','seccomp=unconfined','--security-opt','apparmor=unconfined','-v','/run/docker.sock:/run/docker.sock:rw','-v','/run/dbus:/run/dbus:ro','-v','/run/supervisor:/run/os:rw','-v',str(DATA)+':/data:rw,slave','-v','/etc/machine-id:/etc/machine-id:ro','-e','SUPERVISOR_SHARE='+str(DATA),'-e','SUPERVISOR_NAME='+SUP,'-e','SUPERVISOR_DEV=1','-e','SUPERVISOR_MACHINE=qemux86-64',sup_ref)
