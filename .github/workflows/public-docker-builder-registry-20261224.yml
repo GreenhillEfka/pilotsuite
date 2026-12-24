@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   exact-stock-builder-manifest:
     if: github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/pilotsuite-public-ghcr-digests-20261224'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Offline guards then resolve only exact stock CLI manifest link
