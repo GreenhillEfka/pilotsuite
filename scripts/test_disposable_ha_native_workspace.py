@@ -136,10 +136,41 @@ async def main():
                 assert await fixture_command('native_percent_audit')=={'percent_events':percent['baseline']+1}
                 print('ok - percentage helper save and readback immediately fired exactly one native fixture rule event',flush=True)
                 end=info['native_end']
+                # The percent-helper fixture deliberately created a second
+                # area with the same zone label. That must now fail closed for
+                # zone-end, even though its exact script still has both roles.
+                assert await read(prefix+'end_status',anchor=end['anchor'])=={'available':False}
+                assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
+                assert await fixture_command('native_zone_end_audit')=={'end_events':0}
+                script=await read('config/entity_registry/get',entity_id=end['script'])
+                original=await read('config/entity_registry/get',entity_id=end['anchor'])
+                subroom_helper=await read('config/entity_registry/get',entity_id=percent['helper'])
+                areas=await read('config/area_registry/list')
+                original_area,=[row for row in areas if row['area_id']==original['area_id']]
+                duplicate,=[row for row in areas if row['area_id']==subroom_helper['area_id']]
+                assert duplicate['name']=='Native Zone 00 Subroom' and duplicate['area_id']!=original_area['area_id']
+                tag,=(set(original['labels'])&set(original_area['labels']))-{'habitus_zone'}
+                assert {tag,'pilotsuite_control','pilotsuite_zone_end'}<=set(script['labels'])
+                assert script['area_id']==original_area['area_id']
+                assert {row['area_id'] for row in areas if tag in row['labels']}=={original_area['area_id'],duplicate['area_id']}
+                # Retire only the test-created competing area tag after its
+                # percent-helper checks. Preserve script identity and roles;
+                # no permission, grant or script action is created here.
+                remaining=set(duplicate['labels'])-{tag}
+                restored_area=await read('config/area_registry/update',area_id=duplicate['area_id'],labels=sorted(remaining))
+                assert restored_area['area_id']==duplicate['area_id'] and set(restored_area['labels'])==remaining
+                assert {row['area_id'] for row in await read('config/area_registry/list') if tag in row['labels']}=={original_area['area_id']}
+                reloaded=await read('config/entity_registry/get',entity_id=end['script'])
+                assert (reloaded['id'],reloaded['entity_id'],reloaded['unique_id'],set(reloaded['labels']))==(
+                    script['id'],script['entity_id'],script['unique_id'],set(script['labels']))
+                assert await fixture_command('native_zone_end_audit')=={'end_events':0}
+                print('ok - duplicate native area tag denied zone-end without grant or action; only fixture tag retired',flush=True)
                 before=await read(prefix+'end_status',anchor=end['anchor'])
                 assert before['available'] is False and before['entity']==end['script']
                 assert (await read(prefix+'end_preview',success=False,anchor=end['anchor']))['code']=='unavailable'
                 grant=before['grant_binding']
+                assert grant['entity']==end['script'] and grant['registry']==script['id'] and grant['zone']==end['anchor']
+                assert len(grant['revision'])==64
                 decision={'user_id':end['user'],'zone_id':grant['zone'],'registry_id':grant['registry'],
                           'binding_revision':grant['revision'],'member_id':grant['entity'],'action':'end_zone'}
                 await read(prefix+'change',operation='grant',**decision)

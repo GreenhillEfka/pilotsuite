@@ -32,11 +32,31 @@ function start(exe,script,args,prefix){const child=spawn(exe,[script,...args],{c
  // never retain an nth locator whose owner can change during a redraw.
  const card=rootPanel.locator('psentity='+JSON.stringify({anchor,entity:light}));
  const exact=card.getByRole('button',{name:/Entitätsdetails:/});
- await exact.waitFor();await exact.focus();
- const prior=await exact.evaluate((el,{anchor,light,actor})=>{
-   const w=el.ownerDocument.defaultView,panel=el.ownerDocument.querySelector('ps-zone-action');
-   const parent=w.parent,holder=el.getRootNode().host;
-   if(holder?.embedded?.entity!==light||holder?.embedded?.anchor!==anchor)throw Error('wrong scoped device');
+ await exact.waitFor();
+ // Resolve, focus and inspect one live exact owner/opener in the same frame
+ // evaluation. WebKit can detach a previously located button during a Core
+ // state-driven redraw; a detached node has no valid shadow-root owner.
+ const prior=await rootPanel.evaluate(async (panel,{anchor,light,actor})=>{
+   const deadline=Date.now()+10000,delay=()=>new Promise(resolve=>setTimeout(resolve,30));
+   let holder,el;
+   while(Date.now()<deadline){
+     const owners=[...panel.shadowRoot.querySelectorAll('ps-zone-action[data-ps-device-kind="light"]')]
+       .filter(card=>card.isConnected&&card.embedded?.anchor===anchor&&card.embedded?.entity===light);
+     if(owners.length>1)throw Error('duplicate scoped device');
+     [holder]=owners;el=holder?.shadowRoot?.querySelector('button.ps-device-original-detail');
+     if(!holder?.isConnected||!el?.isConnected){await delay();continue;}
+     if(el.getRootNode().host!==holder)throw Error('wrong live opener owner');
+     el.focus();
+     if(!holder.isConnected||!el.isConnected){await delay();continue;}
+     if(el.getRootNode().host!==holder||holder.embedded?.entity!==light||holder.embedded?.anchor!==anchor)
+       throw Error('wrong scoped device');
+     if(holder.shadowRoot.activeElement!==el)throw Error('exact opener did not focus');
+     break;
+   }
+   if(!holder?.isConnected||!el?.isConnected||el.getRootNode().host!==holder||
+      holder.embedded?.entity!==light||holder.embedded?.anchor!==anchor||holder.shadowRoot.activeElement!==el)
+     throw Error('live exact scoped device did not settle');
+   const w=el.ownerDocument.defaultView,parent=w.parent;
    const host=panel.appOwnedEntityHost(w,actor,light);
    if(!host)throw Error('actual App host not recognized '+JSON.stringify({panel: w.frameElement?.getRootNode()?.host?.panel?.url_path,kind:w.frameElement?.getRootNode()?.host?.panel?.component_name,version:parent.document.querySelector('home-assistant')?.hass?.config?.version}));
    if(panel.appOwnedEntityHost(w,'different-fixture-actor',light)!==null)throw Error('mismatched actor accepted');

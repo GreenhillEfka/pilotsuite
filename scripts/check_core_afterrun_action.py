@@ -11,6 +11,7 @@ from importlib.metadata import version
 from pathlib import Path
 import shutil
 import socket
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -43,6 +44,9 @@ async def run(expected_core):
     with tempfile.TemporaryDirectory(prefix='ps-afterrun-action-core-') as directory:
         shutil.copytree(ROOT/'custom_components'/DOMAIN,Path(directory)/'custom_components'/DOMAIN,
                         ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        # CI includes the checkout on PYTHONPATH. Core must load the
+        # disposable package copied above, not the checkout namespace.
+        sys.path.insert(0,directory)
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         hass=HomeAssistant(directory);loader.async_setup(hass)
         start={'action':'timer.start','target':{'entity_id':TIMER},'data':{'duration':{'seconds':'{{ seconds }}'}}}
@@ -309,7 +313,9 @@ async def run(expected_core):
                 assert review['quality']['baseline'] is None and review['quality']['candidate'] is None
             await hass.async_block_till_done();stop()
             assert hass.states.get(TIMER).state=='idle' and not actions
-        finally:await hass.async_stop()
+        finally:
+            try:await hass.async_stop()
+            finally:sys.path.remove(directory)
     print(f'PASS genuine Core {expected_core} native compare_afterrun: exact loaded rule/helper, one Recorder anchor, no score/action, stale helper/scope denied')
 
 if __name__=='__main__':

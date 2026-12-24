@@ -1,7 +1,7 @@
 /* Native Home Assistant panel: only hass.callWS, never app/service credentials. */
 const PILOT_STATIC_STYLES=new Map();
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.12","protocol":3,"backend":"cfbf21439829f4c814593bf538108c197ac1e600300222e6e3ed0a5842ba295c","frontend":"29b615229f764879d8c188d7fb0c0361f6c16fabfffc6ce09c231115b4b8f653"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.12","protocol":3,"backend":"cfbf21439829f4c814593bf538108c197ac1e600300222e6e3ed0a5842ba295c","frontend":"0e57b2b54443fc75eab7893831a4b65a8a232b2be0aa582eb3e0a573cde82318"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -2680,6 +2680,17 @@ class PilotSuiteAction extends HTMLElement {
       feed=null;view?.dispose();view=null;
     };
     const invalidateOriginal=()=>{
+      // Withdraw all stale Brain data immediately, but do not collapse an
+      // already open view above a reader's current sensor/card position.
+      // Keep only neutral block geometry until deliberate close or reread.
+      if(details.open&&body.childNodes.length&&!details.style.minBlockSize){
+        const rect=details.getBoundingClientRect(),style=details.ownerDocument.defaultView.getComputedStyle(details);
+        let height=rect.height;
+        if(style.boxSizing!=='border-box')for(const prop of ['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth'])height-=parseFloat(style[prop])||0;
+        // Only a preceding, offscreen disclosure needs the reserve. An
+        // invalidated Mini-Brain in view collapses to its neutral reread hint.
+        if(rect.bottom<=0&&Number.isFinite(height)&&height>0&&height<=32768)details.style.minBlockSize=height+'px';
+      }
       needsRead=true;renderAuthority=null;++load;initialController?.abort();assigned=null;unmount();body.replaceChildren();
       graph.textContent='Zonenstruktur neu lesen';graph.hidden=!details.open;
       status.textContent=details.open?'Zonenzuordnung nicht mehr aktuell. Bitte erneut lesen.':'';
@@ -2696,6 +2707,7 @@ class PilotSuiteAction extends HTMLElement {
     const render=async(deep)=>{
       const request=++load;
       const hadFocus=body.contains(this.shadowRoot.activeElement);
+      details.style.removeProperty('min-block-size');
       unmount();body.replaceChildren();expand.hidden=!details.open;graph.hidden=true;
       if(!details.open){renderAuthority=null;status.textContent='';if(hadFocus&&samePanel())summary.focus();return;}
       if(!deep&&!baseAuthority()){invalidateOriginal();return;}

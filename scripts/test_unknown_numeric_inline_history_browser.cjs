@@ -71,6 +71,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert(seen.every(req=>req.entity_ids.length<=8));
   if(progressive)assert(seen.length>=2,'progressive reads remain bounded');
   if(scroll){
+   // Exercise the new auto-open Mini renderer, not an earlier empty slot.
+   await page.waitForFunction(()=>{const mini=document.querySelector('ps-zone-action').shadowRoot.querySelector('[data-ps-mini-brain]');return mini?.open&&mini.lastElementChild?.childNodes.length>0;});
    const measured=await host.evaluate(async(el)=>{
     const node=el.shadowRoot.querySelector('[data-ps-sensor-reading="sensor.aux_9"]');const input=el.shadowRoot.querySelector('.ps-sensor-search input');
     const frame=()=>new Promise(r=>requestAnimationFrame(r));node.scrollIntoView({block:'center'});await frame();
@@ -82,6 +84,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     // registry-driven redraw over the user's draft or focus.
     input.value='Messwert';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});
     await frame();const labelBefore=pos(),seq=el.seq,anchor=el.anchor,start=ops.length;
+    const mini=el.shadowRoot.querySelector('[data-ps-mini-brain]'),miniBody=mini.lastElementChild;
+    const miniBefore=mini.getBoundingClientRect().height,miniWasOffscreen=mini.open&&mini.getBoundingClientRect().bottom<=0&&miniBody.childNodes.length>0;
     const charts=[...el.shadowRoot.querySelectorAll('[data-ps-sensor-compact]')].filter(chart=>chart.querySelector('svg'));
     const heights=charts.map(chart=>chart.getBoundingClientRect().height);
     const cards=charts.map(chart=>chart.closest('[data-compact-history]')),dimensions=cards.map(card=>[card.getBoundingClientRect().height,card.getBoundingClientRect().width]);
@@ -89,6 +93,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await new Promise(r=>setTimeout(r,350));await frame();
     return {before,after,value,reads,labelBefore,labelAfter:pos(),labelReads:ops.length-start,sameSeq:el.seq===seq,
       focus:el.shadowRoot.activeElement===input,draft:input.value,old:node.isConnected,
+      miniWasOffscreen,miniNeutral:miniBody.childNodes.length===0&&!!mini.style.minBlockSize&&Math.abs(mini.getBoundingClientRect().height-miniBefore)<=1,
       charts:charts.length,cleared:charts.every(chart=>chart.childNodes.length===1&&chart.textContent==='Verlauf nicht bestätigt'&&!chart.querySelector('svg,[data-ps-history-end-point]')),
       dimensions,afterDimensions:cards.map(card=>[card.getBoundingClientRect().height,card.getBoundingClientRect().width]),geometry:charts.every((chart,i)=>Math.abs(chart.getBoundingClientRect().height-heights[i])<=1)};
    });
@@ -99,6 +104,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert(measured.before.y>0);assert.deepEqual(measured.after,measured.before);assert.equal(measured.value,'71 W');assert.equal(measured.reads,0);
    assert(Math.abs(measured.labelAfter.y-measured.labelBefore.y)<=1);assert(Math.abs(measured.labelAfter.target-measured.labelBefore.target)<=1);
    assert.equal(measured.labelReads,0);assert(measured.sameSeq&&measured.focus&&measured.old&&measured.cleared&&measured.geometry);assert.equal(measured.draft,'Messwert');assert(measured.charts>=2);
+   assert(measured.miniWasOffscreen&&measured.miniNeutral,'offscreen Mini-Brain retained only geometry, not stale nodes');
+   // A deliberate close clears the neutral Mini reserve without a read.
+   const mini=host.locator('[data-ps-mini-brain]');const beforeClose=await page.evaluate(()=>ops.length);
+   await mini.evaluate(el=>{el.open=false;});
+   await page.waitForFunction(()=>!document.querySelector('ps-zone-action').shadowRoot.querySelector('[data-ps-mini-brain]').style.minBlockSize);
+   assert.equal(await page.evaluate(()=>ops.length),beforeClose);
    // A deliberate normal reopen has new charts, not a retained reserve or
    // stale endpoint. The existing scoped history scheduler reads afresh.
    await page.evaluate(()=>window.reopen());await graph(power).scrollIntoViewIfNeeded();await graph(power).locator('svg').waitFor();

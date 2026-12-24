@@ -2968,6 +2968,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});releaseCameraAccess();
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(150);assert.equal(snapshots(),1);assert.equal(await still.count(),0);
+   // The Mini scope is removed when hidden, so the surrounding layout may shift.
+   // Re-enter the actual camera card viewport before an explicit request; the
+   // IntersectionObserver gate must not be bypassed by the fixture.
+   await card.scrollIntoViewIfNeeded();
    await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),2);
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});assert.equal(await still.count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
@@ -3026,8 +3030,18 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await detail.locator('video,img').count(),0);
    const before=cameraRequests.length;
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();assert.equal(cameraRequests.length,before);
-   originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   if(cameraSemantic==='mini'){
+    assert.equal(await detail.count(),0,'hidden Mini must discard its old scoped graph');
+    const priorReads=calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+    await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();
+    await device.waitFor();
+    assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,priorReads+1);
+    assert.equal(cameraRequests.length,before);
+    originalRevoked=true;await device.press('+');
+   }else{
+    await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();assert.equal(cameraRequests.length,before);
+    originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   }
    await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
    await pin.press('+');assert.equal(stream(),4);
    assert.equal(await detail.locator('img,video').count(),0);
@@ -3055,9 +3069,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await detail.locator('video,img').count(),0);
    const beforeVisible=cameraRequests.length;
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();
+   assert.equal(await detail.count(),0,'hidden Mini must discard its old scoped graph');
+   const priorReads=calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+   await mini.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();
+   await devices.waitFor();if(!await devices.evaluate(el=>el.open))await devices.locator('summary').first().click();
+   await card.waitFor();if(!await card.evaluate(el=>el.open))await card.locator('summary').click();
+   assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,priorReads+1);
    assert.equal(await detail.locator('video,img').count(),0);assert.equal(cameraRequests.length,beforeVisible);
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   await card.getByRole('button',{name:'Kamera in PilotSuite ansehen: Testkamera',exact:true}).click();
    await detail.getByRole('img',{name:'Standbild der Kamera',exact:true}).waitFor();
    await detail.getByRole('button',{name:'In Kamera zoomen · Livebild',exact:true}).click();
    await detail.locator('video').waitFor({state:'attached'});assert.equal(calls.filter(row=>row.type.endsWith('/zone_camera_stream')).length,2);
@@ -3438,17 +3457,31 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.ok((await pin(id).evaluate(el=>getComputedStyle(el,':after').content)).includes(icon));
     };
     await glyph(light,'light','💡');await glyph('device:'+socketId,'outlet','🔌');
-    // CI also enables the scene fixture, adding a fourth light. The zone map
-    // intentionally pages the independent entity pins four at a time.
-    const next=panel.getByRole('button',{name:'Weitere Geräte',exact:true});
+    // For this bounded, confirmed zone the whole map is the default. CI
+    // also adds a fourth light; the outlet must still be immediately visible.
+    const map=panel.locator('.brain-figure'),next=panel.getByRole('button',{name:'Weitere Geräte',exact:true});
     const previous=panel.getByRole('button',{name:'Vorige Geräte',exact:true});
-    if(sceneCapture){
-     assert.equal(await pin(socketId).count(),0);
-     await next.click();
-    }
+    assert.equal(await map.getAttribute('data-brain-complete-map'),'');
+    assert.equal(await pin(socketId).count(),1);
     await glyph(socketId,'outlet','🔌');
     assert.equal(await pin(socketId).getAttribute('data-switch-state'),'on');
-    if(sceneCapture){await previous.click();await glyph(light,'light','💡');}
+    assert.equal(await next.count(),0);
+    assert.equal(await previous.count(),0);
+    // The existing compact option remains a real, distinct paged view.
+    if(sceneCapture){
+     await panel.getByRole('button',{name:'Kompakten Ausschnitt anzeigen',exact:true}).click();
+     assert.equal(await map.getAttribute('data-brain-complete-map'),null);
+     assert.equal(await pin(socketId).count(),0);
+     await next.click();
+     await glyph(socketId,'outlet','🔌');
+     assert.equal(await pin(socketId).getAttribute('data-switch-state'),'on');
+     await previous.click();await glyph(light,'light','💡');
+     await panel.getByRole('button',{name:'Alle zugeordneten Kartenpunkte anzeigen',exact:true}).click();
+     assert.equal(await map.getAttribute('data-brain-complete-map'),'');
+     assert.equal(await pin(socketId).count(),1);
+     await glyph(socketId,'outlet','🔌');await glyph(light,'light','💡');
+     assert.equal(await next.count(),0);assert.equal(await previous.count(),0);
+    }
     assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
    }
    if(process.env.PILOTSUITE_TEST_SEMANTIC_WHEEL==='1'){
@@ -3779,7 +3812,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const zoneList=panel.locator('.native-brain-list');
    const name=zoneList.locator('.brain-overview-name').filter({hasText:'Laborbüro'});
    await name.waitFor();
-   assert.equal(await name.textContent(),'1 · Laborbüro');
+   assert.equal(await name.textContent(),'Laborbüro');
    const swatch=name.locator('.brain-overview-swatch');
    const volume=panel.locator('.brain-zone-hull[data-zone-volume="'+anchor+'"]');
    assert.equal(await swatch.locator('circle').getAttribute('fill'),await volume.getAttribute('fill'));
