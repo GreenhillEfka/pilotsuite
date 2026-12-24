@@ -146,9 +146,28 @@ class Ledger:
             db.executemany('DELETE FROM grants WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?',keys)
             return self._epoch(db)
 
-    def change(self, verb, key):
+    def end_adoption_snapshot(self, zone, registry):
+        # Never restore roles when ANY earlier still-stored grant for this
+        # original could become effective again, including another actor.
+        if any(type(part) is not str or not 1<=len(part)<=255 for part in (zone,registry)):
+            raise ValueError('invalid original shutdown scope')
+        with self._connect('ro') as db:
+            epoch=self._epoch(db)
+            exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shutdown_grants'").fetchone()
+            prior=bool(exists and db.execute('SELECT 1 FROM shutdown_grants WHERE zone=? AND registry=? LIMIT 1',(zone,registry)).fetchone())
+            return epoch,prior
+
+    def change(self, verb, key, expected_epoch=None):
+        # Only the explicitly reviewed original-script adoption uses this
+        # conditional grant. Existing change callers retain their contract.
+        if expected_epoch is not None and (type(expected_epoch) is not int or expected_epoch<0
+                or verb!='grant' or type(key) is not tuple or len(key)!=5 or key[3]!='end_zone'):
+            raise ValueError('invalid conditional shutdown grant')
         with self._connect('rw') as db:
             self._epoch(db)
+            if expected_epoch is not None and db.execute(
+                    'UPDATE state SET epoch=epoch+1 WHERE singleton=1 AND epoch=?',(expected_epoch,)).rowcount!=1:
+                return None
             if verb in ('grant','revoke') and key[3]=='set_percent':
                 db.execute("CREATE TABLE IF NOT EXISTS percent_grants (actor TEXT NOT NULL, zone TEXT NOT NULL, registry TEXT NOT NULL, action TEXT NOT NULL CHECK(action='set_percent'),revision TEXT NOT NULL, PRIMARY KEY(actor,zone,registry,action,revision)) STRICT")
                 db.execute(('INSERT OR IGNORE INTO percent_grants VALUES (?,?,?,?,?)' if verb=='grant' else 'DELETE FROM percent_grants WHERE actor=? AND zone=? AND registry=? AND action=? AND revision=?'),key)
@@ -178,5 +197,5 @@ class Ledger:
                     db.execute('DELETE FROM parameters')
             else:
                 raise ValueError('unknown decision operation')
-            db.execute('UPDATE state SET epoch=epoch+1 WHERE singleton=1')
+            if expected_epoch is None:db.execute('UPDATE state SET epoch=epoch+1 WHERE singleton=1')
             return self._epoch(db)

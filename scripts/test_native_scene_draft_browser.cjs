@@ -13,7 +13,18 @@ const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
    return route.fulfill({contentType:'text/html',body:app?'<ps-zone-action data-pilot-app-shell="true"></ps-zone-action>':'<ps-zone-action></ps-zone-action>'});
   });
   await page.route(url=>url.hostname!=='scene-draft.fixture',r=>r.abort());
-  await page.goto('http://scene-draft.fixture/');await page.addScriptTag({path:asset(app?'zone-v27.js':'zone.js')});
+  await page.goto('http://scene-draft.fixture/');
+  await page.evaluate(()=>{
+   const RealObserver=window.MutationObserver;window.mutationObservers=[];
+   window.MutationObserver=class extends RealObserver{
+    constructor(callback){const stats={callback:callback.name,calls:0,records:0,elapsed:0,targets:[],active:true};
+     super((records,observer)=>{stats.calls++;stats.records+=records.length;const start=performance.now();try{return callback(records,observer);}finally{stats.elapsed+=performance.now()-start;}});
+     this.stats=stats;mutationObservers.push(stats);}
+    observe(target,options){this.stats.targets.push([target,{...options}]);this.stats.active=true;return super.observe(target,options);}
+    disconnect(){this.stats.active=false;return super.disconnect();}
+   };
+  });
+  await page.addScriptTag({path:asset(app?'zone-v27.js':'zone.js')});
   const host=page.locator('ps-zone-action');
   await host.evaluate(el=>{
    const anchor='binary_sensor.fixture_zone',light='light.fixture_a',other='light.fixture_b',scene='scene.fixture_saved',revision='fixture-revision';
@@ -36,7 +47,19 @@ const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
      if(window.hold)return new Promise(resolve=>window.release=()=>resolve(result));
      return result;
     }
-    if(req.type.endsWith('/scene_difference'))return {entity:scene,revision,rows:stored};
+    if(req.type.endsWith('/scene_difference')){
+     const result={entity:scene,revision,rows:window.copyChangedOriginal?stored.map((row,i)=>i===0?{...row,target:{state:'off'}}:row):stored};
+     if(req.include_overlap_review)result.overlap_revision='c'.repeat(64);
+     if(req.draft_overlap){
+       if(req.overlap_revision!=='c'.repeat(64)||req.anchor!==anchor||req.entity!==scene||req.revision!==revision)throw Error('wrong copy scope');
+       const selected=req.draft_overlap.find(row=>row.entity===light);
+       result.draft_overlap={desired:req.draft_overlap,status:'observed',scope_revision:window.copyMismatch?'d'.repeat(64):'c'.repeat(64),
+         coverage:'literal_zone_rules_only',truncated:false,rows:selected?.state==='off'?[{rule:'automation.fixture_copy',rule_name:'Testregel Kopie',entity:light,direction:'on'}]:[]};
+       if(window.copyHold)return new Promise(resolve=>window.releaseCopy=()=>resolve(result));
+     }
+     if(window.holdOriginal&&!req.draft_overlap)return new Promise(resolve=>window.releaseOriginal=()=>resolve(result));
+     return result;
+    }
     if(req.type.endsWith('/end_status'))return {available:false};
     if(req.type.endsWith('/inspect'))return {};
     return {};
@@ -101,18 +124,138 @@ const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
   await diff.getByText(/Arbeitslicht: Nicht vergleichbar → Aus · Nicht vergleichbar/).waitFor();
   await overlap.getByText('Regelabgleich nicht bestätigt.',{exact:true}).waitFor();
   const card=scene.locator('section.ps-device-frame').filter({hasText:'Gespeicherte Testszene'});
-  const readsBefore=await calls();
   const comparison=card.getByText('Aktueller Soll-Ist-Abgleich',{exact:true});
+  await page.evaluate(()=>window.holdOriginal=true);
+  await comparison.press('Enter');await page.waitForFunction(()=>!!window.releaseOriginal);
+  await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;
+    for(const node of panel.shadowRoot.querySelectorAll('[data-ps-scope-dry]'))node.syncDryComparison?.();window.holdOriginal=false;window.releaseOriginal();});
+  await page.waitForTimeout(100);
+  assert.equal(await card.locator('details[open]').count(),0,'registry change closes pending ordinary comparison');
+  assert.equal(await card.getByText(/Momentaufnahme: Ist/).count(),0,'old scene rows not displayed');
+  const readsBefore=await calls(),watcherStart=await page.evaluate(()=>mutationObservers.length);
   await comparison.press('Enter');
   await card.getByText('Momentaufnahme: Ist → Szenenziel. Dieser Vergleich startet nichts und belegt nicht, ob die Ziele nach einem Start erreicht wurden.',{exact:true}).waitFor();
   await card.getByText('Arbeitslicht: Aus → Ein · 47 % · Weicht vom Ziel ab',{exact:true}).waitFor();
   assert.deepEqual((await calls()).slice(readsBefore.length),['pilotsuite_single_action/scene_difference']);
+  const profile=await page.evaluate(async start=>{
+   const host=document.querySelector('ps-zone-action'),root=host.shadowRoot;
+   const choices=mutationObservers.slice(start).filter(row=>row.targets.some(([target,opts])=>target===root&&opts.childList));
+   if(choices.length!==1)throw Error('comparison watcher count '+choices.length);
+   const entry=choices[0];window.sceneWatcher=entry;
+   const prior={calls:entry.calls,records:entry.records,elapsed:entry.elapsed};
+   const badge=root.querySelector('[data-ps-presence-anchor]');if(!badge)throw Error('presence badge absent');
+   const anchor=badge.dataset.psPresenceAnchor;let actualChanges=0;
+   for(let i=0;i<40;i++){
+    const before=badge.textContent;
+    host.hass={...host.ha,states:{...host.ha.states,[anchor]:{entity_id:anchor,state:i%2?'off':'on',attributes:{}}}};
+    if(badge.textContent!==before)actualChanges++;
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+   return {actualChanges,calls:entry.calls-prior.calls,records:entry.records-prior.records,elapsed:entry.elapsed-prior.elapsed,
+     subtree:entry.targets.some(([,opts])=>opts.subtree)};
+  },watcherStart);
+  console.log((app?'App ':'Native ')+width+' unrelated actual presence mutations '+JSON.stringify(profile));
+  assert.equal(profile.actualChanges,40);assert.deepEqual((await calls()).slice(readsBefore.length),['pilotsuite_single_action/scene_difference']);
+  assert.equal(profile.calls,0,'unrelated actual card mutations do not wake comparison watcher');assert.equal(profile.records,0);assert.equal(profile.subtree,false);
   const copy=card.locator('[data-ps-scene-draft]');await copy.locator('summary').click();
   assert.equal(await copy.getByRole('combobox',{name:'Sollzustand: Arbeitslicht'}).inputValue(),'on');
-  assert.equal(await copy.getByRole('region',{name:'Statischer Regelabgleich des Entwurfs'}).count(),0,'copy draft has no new-draft overlap capability');
-  await copy.getByRole('combobox',{name:'Sollzustand: Arbeitslicht'}).selectOption('off');
-  await copy.getByRole('button',{name:'Entwurf mit aktuellem Licht vergleichen'}).click();
+  const copyOverlap=copy.getByRole('region',{name:'Statischer Regelabgleich des Entwurfs'});
+  assert.equal(await copyOverlap.count(),app?0:1,'only an original native saved-scene token enables the COPY static review');
+  const copyState=copy.getByRole('combobox',{name:'Sollzustand: Arbeitslicht'});
+  await copyState.selectOption('off');
+  await copy.getByRole('checkbox',{name:'Im Entwurf: Leselicht'}).uncheck();
+  const copyReview=copy.getByRole('button',{name:'Entwurf mit aktuellem Licht vergleichen'});
+  await copyReview.click();
   await copy.getByText('Arbeitslicht: Aus → Aus · Unverändert',{exact:true}).waitFor();
+  if(!app){
+    const matched=copyOverlap.getByText('Testregel Kopie · Arbeitslicht · Regelziel Ein',{exact:true});await matched.waitFor();
+    const sent=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/scene_difference')&&row.draft_overlap));
+    const first=await sent();assert.equal(first.length,1);assert.deepEqual(first[0].draft_overlap,[{entity:'light.fixture_a',state:'off'}]);
+    assert.equal(first[0].overlap_revision,'c'.repeat(64));
+    await page.evaluate(()=>window.copyMismatch=true);await copyReview.click();await copyOverlap.getByText('Regelabgleich nicht bestätigt.',{exact:true}).waitFor();assert.equal(await matched.count(),0);
+    await page.evaluate(()=>{window.copyMismatch=false;window.copyChangedOriginal=true;});await copyReview.click();
+    await copy.getByText('Aktueller Vergleich nicht bestätigt. Nichts geschaltet.',{exact:true}).waitFor();assert.equal(await matched.count(),0);
+    await page.evaluate(()=>{window.copyChangedOriginal=false;window.copyHold=true;window.releaseCopy=null;});
+    await copyReview.click();await page.waitForFunction(()=>!!window.releaseCopy);
+    const pendingCount=(await sent()).length;await copyReview.press('Enter');assert.equal((await sent()).length,pendingCount);
+    await copyState.selectOption('on');await page.evaluate(()=>{window.copyHold=false;window.releaseCopy();});
+    assert.equal(await copyOverlap.locator('li').count(),0,'edited copy discards late matching rule result');
+    await copyState.selectOption('off');await copyReview.click();await matched.waitFor();
+    await page.evaluate(()=>{window.hiddenFixture=true;document.dispatchEvent(new Event('visibilitychange'));});assert.equal(await matched.count(),0);
+    assert.equal(await card.locator('details[open]').count(),0,'completed original and COPY withdrawn together on hide');
+    const hiddenCount=(await sent()).length;await page.evaluate(()=>{window.hiddenFixture=false;document.dispatchEvent(new Event('visibilitychange'));});
+    assert.equal((await sent()).length,hiddenCount);
+    await comparison.press('Enter');await copy.locator('summary').click();
+    await copyState.selectOption('off');await copy.getByRole('checkbox',{name:'Im Entwurf: Leselicht'}).uncheck();
+    await page.evaluate(()=>{window.copyHold=true;window.releaseCopy=null;});
+    const staleButton=await copyReview.elementHandle();
+    await copyReview.click();await page.waitForFunction(()=>!!window.releaseCopy);
+    await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;
+      for(const node of panel.shadowRoot.querySelectorAll('[data-ps-scope-dry]'))node.syncDryComparison?.();window.copyHold=false;window.releaseCopy();});
+    assert.equal(await matched.count(),0,'withdrawn registry invalidates pending COPY static result');
+    assert.equal(await copy.count(),0,'withdrawn original removes entire copy draft');
+    const withdrawnCount=(await sent()).length;await staleButton.evaluate(el=>el.click());
+    assert.equal((await sent()).length,withdrawnCount,'detached copy action must not issue another read');
+  }else assert.equal(await page.evaluate(()=>calls.filter(row=>row.type.endsWith('/scene_difference')&&row.draft_overlap).length),0);
+
+  // Every mode: ordinary scene preview also withdraws on actor/role, hide and disconnect,
+  // and a fresh deliberate comparison reads exactly once rather than replaying.
+  if(await card.locator('details[open]').count())await comparison.press('Enter');
+  for(const revoke of ['actor','role','scope','hidden','disconnect']){
+    const before=(await calls()).length;
+    await page.evaluate(()=>{window.holdOriginal=true;window.releaseOriginal=null;});
+    await comparison.press('Enter');await page.waitForFunction(()=>!!window.releaseOriginal);
+    await page.evaluate(revoke=>{const panel=document.querySelector('ps-zone-action');const original=panel.ha.user;
+      if(revoke==='actor')panel.ha.user={...original,id:'different'};
+      if(revoke==='role')panel.ha.user={...original,is_admin:false};
+      if(revoke==='scope')panel.historyScopeGeneration=(panel.historyScopeGeneration??0)+1;
+      if(revoke==='hidden'){window.hiddenFixture=true;document.dispatchEvent(new Event('visibilitychange'));}
+      if(revoke==='disconnect'){panel.ha.connection.connected=false;panel.ha.connection.dispatchEvent(new Event('disconnected'));}
+      for(const node of panel.shadowRoot.querySelectorAll('[data-ps-scope-dry]'))node.syncDryComparison?.();
+      window.holdOriginal=false;window.releaseOriginal();panel.ha.user=original;window.hiddenFixture=false;panel.ha.connection.connected=true;
+    },revoke);
+    await page.waitForTimeout(50);
+    assert.equal(await card.locator('details[open]').count(),0,revoke+' closes comparison');
+    assert.equal(await copy.count(),0);assert.equal(await card.getByText(/Momentaufnahme: Ist/).count(),0);
+    assert.equal((await calls()).length,before+1);
+    if(revoke==='disconnect'){
+      await host.getByText('Verbindung getrennt',{exact:true}).waitFor();
+      const sceneReads=(await calls()).filter(type=>type.endsWith('/scene_difference')).length;
+      await page.evaluate(()=>document.querySelector('ps-zone-action').ha.connection.dispatchEvent(new Event('ready')));
+      await disclosure.click();
+      await comparison.waitFor();
+      assert.equal((await calls()).filter(type=>type.endsWith('/scene_difference')).length,sceneReads,'reconnect does not repeat original scene comparison');
+    }
+  }
+  const beforeFresh=(await calls()).length;
+  await comparison.press('Enter');await card.getByText(/Momentaufnahme: Ist/).waitFor();
+  assert.equal((await calls()).length,beforeFresh+1);
+  // Completed normal preview is also retired on a real visibility event.
+  await page.evaluate(()=>{window.hiddenFixture=true;document.dispatchEvent(new Event('visibilitychange'));});
+  assert.equal(await card.locator('details[open]').count(),0);assert.equal(await copy.count(),0);
+  await page.evaluate(()=>{window.hiddenFixture=false;document.dispatchEvent(new Event('visibilitychange'));});
+  assert.equal((await calls()).length,beforeFresh+1);
+  await comparison.press('Enter');await card.getByText(/Momentaufnahme: Ist/).waitFor();
+  await copy.waitFor();const beforeDisconnect=(await calls()).filter(type=>type.endsWith('/scene_difference')).length;
+  const completed=await card.locator('details[open]').elementHandle();
+  await page.evaluate(()=>{const connection=document.querySelector('ps-zone-action').ha.connection;connection.connected=false;connection.dispatchEvent(new Event('disconnected'));});
+  assert.equal(await completed.evaluate(el=>el.open),false,'completed disclosure is cleared even when detached by host disconnect');
+  assert.equal(await completed.evaluate(el=>el.textContent.includes('Momentaufnahme')),false);
+  await page.evaluate(()=>{const connection=document.querySelector('ps-zone-action').ha.connection;connection.connected=true;connection.dispatchEvent(new Event('ready'));});
+  await disclosure.click();await comparison.waitFor();
+  assert.equal((await calls()).filter(type=>type.endsWith('/scene_difference')).length,beforeDisconnect,'no automatic comparison after reconnect');
+  assert.equal(await page.evaluate(()=>window.sceneWatcher.active),false,'closed original observer unsubscribed');
+  // Removing/reattaching the card itself, or any of its ancestor containers,
+  // must retire the comparison even if the final DOM is connected again.
+  for(const move of ['card','ancestor']){
+    const before=(await calls()).length;await comparison.press('Enter');await card.getByText(/Momentaufnahme: Ist/).waitFor();await copy.waitFor();
+    const old=await card.locator('details[open]').elementHandle();
+    await card.evaluate((el,move)=>{const container=move==='card'?el:el.parentNode;const parent=container.parentNode;const next=container.nextSibling;container.remove();parent.insertBefore(container,next);},move);
+    await page.waitForTimeout(20);
+    assert.equal(await old.evaluate(el=>el.open),false,move+' movement invalidates original comparison');
+    assert.equal(await old.evaluate(el=>el.textContent.includes('Momentaufnahme')),false);
+    assert.equal(await copy.count(),0);assert.equal((await calls()).length,before+1);
+  }
   assert.equal(await page.evaluate(()=>window.stored[0].target.state),'on','original untouched');
   assert(await page.evaluate(()=>calls.every(row=>!['call_service','pilotsuite_single_action/confirm','pilotsuite_single_action/managed_scene_prepare','pilotsuite_single_action/managed_scene_confirm','pilotsuite_single_action/scene_preview'].includes(row.type))));
   await page.close();console.log((app?'packaged App ':'native ')+width+': local scene draft and exact saved copy, on/off/dim compare, stale/revoked honest, original untouched and zero writes');

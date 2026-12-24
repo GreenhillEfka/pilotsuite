@@ -3,6 +3,7 @@ const {once}=require('node:events');
 const {spawn}=require('node:child_process'), readline=require('node:readline'), fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'), python=process.env.HA_PROTOCOL_PYTHON;
 const menuOnly=process.env.PILOTSUITE_AUTH_MENU_ONLY==='1';
+const sharedHistoryOnly=process.env.PILOTSUITE_TEST_SHARED_DISPLAY_HISTORY==='1';
 function start(script,args,find){
  const isCore=script==='disposable_ha_fixture.py'||script==='menu_return_core_fixture.py';
  const fixturePath=path.join(root,'scripts',script);
@@ -26,7 +27,7 @@ function start(script,args,find){
 }
 (async()=>{
  const coreScript=menuOnly?'menu_return_core_fixture.py':'disposable_ha_fixture.py';
- const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:['--native-browser'];
+ const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:sharedHistoryOnly?['--native-browser','--native-sidebar','--native-zone-history']:['--native-browser'];
  const fixture=start(coreScript,coreArgs,l=>l.startsWith('PILOTSUITE_PROTOCOL:')&&JSON.parse(l.slice('PILOTSUITE_PROTOCOL:'.length)));
  const dataStorage=fs.mkdtempSync('/tmp/ps-popup-fixture-');
  const actualApp=start('stock_entry_browser_fixture.py',[dataStorage,'empty'],l=>l.startsWith('{"workspace"')&&JSON.parse(l));
@@ -108,13 +109,13 @@ function start(script,args,find){
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
   const legacyDisclosure=appFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
-    await appFrame.getByRole('button',{name:'Verbindung prüfen (ohne Ansichtswechsel)',exact:true}).waitFor();
+    await appFrame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true}).waitFor();
     if(await close.count())await close.click();
     await legacyDisclosure.click();
   }
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
-  if(!menuOnly){
+  if(!menuOnly&&!sharedHistoryOnly){
   const fallback=appFrame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true});
   await fallback.waitFor();
   const connectCard=appFrame.locator('.ps-native-connect');
@@ -199,6 +200,29 @@ function start(script,args,find){
   await login.locator('input[name="password"]').press('Enter');
   const zone=appFrame.getByRole('button',{name:/^native presence 0/}).first();
   await zone.waitFor({timeout:20000});
+  if(sharedHistoryOnly){
+   const ids=['sensor.native_zone_00_temperatur','sensor.native_zone_00_luftfeuchtigkeit','sensor.native_zone_00_helligkeit','sensor.native_zone_00_raumausleuchtung'],co2='sensor.native_fixture_co2';
+   for(const width of [320,1280]){
+    await primary.setViewportSize({width,height:900});const begin=historyRequests.length;
+    await zone.click();await appFrame.getByRole('heading',{name:'native presence 0',exact:true}).waitFor();
+    const grid=appFrame.locator('.metric-grid[aria-label="Zusammengefasste Zonenwerte"]');
+    await grid.scrollIntoViewIfNeeded();
+    for(const kind of ['temperature','humidity','illuminance','coverage']){
+     const card=grid.locator(`[data-ps-metric-kind="${kind}"]`);await card.scrollIntoViewIfNeeded();
+     await card.locator('.ps-inline-history-plot svg .brain-native-history-curve').waitFor({state:'attached',timeout:30000});
+     assert.equal((await card.locator('svg .brain-native-history-curve').getAttribute('d')).match(/M/g).length,2);
+    }
+    const reading=appFrame.locator(`.ps-workspace-sensors [data-ps-sensor-reading="${co2}"]`);await reading.scrollIntoViewIfNeeded();
+    const tile=appFrame.locator('.ps-workspace-sensors dl>div').filter({has:appFrame.locator(`[data-ps-sensor-reading="${co2}"]`)});
+    await tile.locator('.ps-sensor-compact-history svg .brain-native-history-curve').waitFor({state:'attached',timeout:30000});
+    assert.equal((await tile.locator('svg .brain-native-history-curve').getAttribute('d')).match(/M/g).length,2);
+    const reads=historyRequests.slice(begin);for(const id of [...ids,co2])assert.equal(reads.flatMap(req=>req.entity_ids).filter(entity=>entity===id).length,1,id+' read once');
+    assert(reads.every(req=>req.entity_ids.length<=8&&Date.parse(req.end_time)-Date.parse(req.start_time)===21600000));assert.deepEqual(deviceWrites,[]);
+    assert.equal(context.pages().length,1);console.log(`App ${width}: genuine shared temperature and common-label CO2 automatic scoped Recorder charts, one read per exact entity and gap preservation`);
+    await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();await zone.waitFor();
+   }
+   return;
+  }
   if(menuOnly){
    const menu=appFrame.getByRole('button',{name:'Menü öffnen',exact:true});
    const appSettings=appFrame.getByText('Einstellungen',{exact:true}).filter({visible:true});
@@ -223,7 +247,7 @@ function start(script,args,find){
     console.log('REPRO Alpha124 full-document Diagnose → return loses the authenticated App workspace');
     return;
    }
-   const inner=appFrame.frameLocator('dialog[open] iframe[title="Diagnose"]');
+   const inner=appFrame.frameLocator('main section.ps-app-utility-in-flow iframe[title="Diagnose"]');
    await inner.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
    await inner.getByRole('link',{name:'Zurück zum System'}).click();
    await appFrame.locator('dialog[open]').waitFor({state:'hidden'});

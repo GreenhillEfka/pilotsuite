@@ -46,9 +46,10 @@ export function createBrowserAnatomyPreferences({storage,locks,actorId,instanceI
    * Mini/partial/unknown projections cannot initialize or replace a record.
    * Never retry an uncertain save automatically.
    */
-  async function reconcileCompleteRoster(visualIds,{source}={}){
+  async function reconcileCompleteRoster(visualIds,{source,signal}={}){
     if(source!=='complete-overview')return result('incomplete');
-    if(!current())return result('stale');
+    const active=()=>!signal?.aborted&&current();
+    if(!active())return result('stale');
     if(!storage||typeof storage.getItem!=='function'||typeof storage.setItem!=='function')return result('unavailable');
     if(!locks||typeof locks.request!=='function'){
       // Existing records still read; don't claim newly computed assignments.
@@ -56,8 +57,8 @@ export function createBrowserAnatomyPreferences({storage,locks,actorId,instanceI
       return existing.status==='ready'?result('read-only',existing.record):existing.status==='missing'?result('read-only'):existing;
     }
     try{
-      return await locks.request(key,{mode:'exclusive'},lock=>{
-        if(!lock||!current())return result('stale');
+      return await locks.request(key,{mode:'exclusive',...(signal?{signal}:{})},lock=>{
+        if(!lock||!active())return result('stale');
         const prior=load();
         if(!['ready','missing'].includes(prior.status))return prior;
         let next;
@@ -66,16 +67,16 @@ export function createBrowserAnatomyPreferences({storage,locks,actorId,instanceI
         // An empty roster provides no assignments and must not allocate a
         // new record. Existing tombstones survive an empty roster.
         if(prior.status==='missing'&&!next.assignments.length)return prior;
-        if(!current())return result('stale');
+        if(!active())return result('stale');
         const serialized=JSON.stringify(next);
         if(serialized.length>MAX_BYTES)return result('invalid-roster');
         try{storage.setItem(key,serialized);}catch{return result('uncertain');}
-        if(!current())return result('stale');
+        if(!active())return result('stale');
         const confirmed=load();
         if(confirmed.status!=='ready'||!equal(confirmed.record,next))return result('uncertain');
         return result('ready',confirmed.record);
       });
-    }catch{return result('unavailable');}
+    }catch{return result(signal?.aborted?'stale':'unavailable');}
   }
   return Object.freeze({load,readSlot,reconcileCompleteRoster});
 }

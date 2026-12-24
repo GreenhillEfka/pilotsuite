@@ -64,8 +64,20 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    await members.getByText('Vorschau: '+candidate+' · direkten Tag '+tag+' hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();
    assert.deepEqual(await labelsFor(candidate),before,'preview leaves original HA registry unchanged');
    await members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).click();
-   await host.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true}).waitFor();
+   const confirmed=host.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true});
+   const interrupted=members.getByText('Speicherung nicht bestätigt. Bitte native Zuordnung erneut prüfen.',{exact:true});
+   await confirmed.or(interrupted).waitFor();
    const after=await labelsFor(candidate);
+   if(await interrupted.isVisible()){
+    // The genuine HA frontend may deliver the registry update before the
+    // save response. No prior proof survives; an explicit fresh inspect
+    // confirms the native tag, then a deliberate selected-zone reload.
+    assert.equal(await members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).count(),0);
+    await members.getByRole('button',{name:'Native Tag-Zuordnung prüfen'}).click();
+    await members.getByText(candidate+' · '+tag+' ist zugeordnet.',{exact:true}).waitFor();
+    await host.getByRole('button',{name:'Andere Zone auswählen',exact:true}).click();
+    await host.locator('[data-ps-section="zone-editor-devices"]').getByRole('button',{name:/^native presence 0(?:\s|$)/}).click();await members.waitFor();
+   }
    assert.deepEqual(after,{labels:[...before.labels,tag].sort(),area:before.area,state:before.state});
    await members.getByRole('combobox',{name:'Zuordnung zur Zone'}).selectOption('existing');
    await members.getByRole('searchbox',{name:'Name oder Entitäts-ID'}).fill(candidate);await pick.waitFor();

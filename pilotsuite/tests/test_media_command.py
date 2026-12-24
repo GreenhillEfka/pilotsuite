@@ -79,3 +79,28 @@ class MediaCommandTest(unittest.TestCase):
         self.assertIsNone(command('turn_on',None,row,TIME.isoformat(),features))
         self.assertEqual(command('turn_on',None,player(mask,'off'),TIME.isoformat(),features),('turn_on',{}))
         self.assertIsNone(command('turn_off',None,player(mask,'off'),TIME.isoformat(),features))
+
+    def test_exact_directional_volume_requires_step_feature_and_current_active_state(self):
+        features=FEATURES|{'volume_up':1024,'volume_down':1024}
+        for kind in ('volume_up','volume_down'):
+            self.assertEqual(command(kind,None,player(1024),TIME.isoformat(),features),(kind,{}))
+            for row in (player(4),player(1024,'off'),player(1024,'standby'),player(1024,'unknown'),player(1024,restored=True),player(1024,assumed_state=True)):
+                self.assertIsNone(command(kind,None,row,TIME.isoformat(),features))
+            self.assertIsNone(command(kind,.2,player(1024),TIME.isoformat(),features))
+            self.assertIsNone(command(kind,None,player(1024),'2026-12-20T00:00:00Z',features))
+
+    def test_directional_volume_requires_direct_integration_and_no_peer_claim(self):
+        check=run_path(str(Path(__file__).resolve().parents[2] /
+                           'custom_components/pilotsuite_single_action/media_command.py'))['direct_volume_step']
+        entity='media_player.tv'
+        def state(id=entity,**attrs):
+            row=player(1024,**attrs);row.entity_id=id;return row
+        def entry(platform):return SimpleNamespace(entity_id=entity,platform=platform)
+        for platform in ('androidtv','androidtv_remote'):
+            self.assertTrue(check(entity,entry(platform),state(),[]))
+            self.assertTrue(check(entity,entry(platform),state(group_members=[entity]),[]))
+        for platform in ('sonos','group','universal','unknown'):
+            self.assertFalse(check(entity,entry(platform),state(),[]))
+        for group in ([],[entity,'media_player.foreign'],['media_player.foreign'],[entity,entity],'invalid'):
+            self.assertFalse(check(entity,entry('androidtv'),state(group_members=group),[]))
+        self.assertFalse(check(entity,entry('androidtv'),state(),[state('media_player.foreign',group_members=[entity])]))

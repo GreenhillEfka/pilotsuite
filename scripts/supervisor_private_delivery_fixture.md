@@ -117,3 +117,27 @@ hook deliberately has no action or network enrollment interface and no
 automatic admission from the delivered public options. Do not mount real App
 data, extract broad options or environment, use Docker socket in App, or
 weaken permission if the isolated harness cannot establish genuine delivery.
+
+## Separate startup receipt and local listener consistency
+
+`supervisor_private_fixture_listener.py` is a test-only loopback controller.
+Its receipt check requires the exact source/run, one new expected generation
+relative to the controller's prior snapshot, owner-private directory and
+0600 regular no-follow receipt, exact JSON fields and false hosted/human
+proofs. The startup receipt can match even when no listener exists.
+
+A separate bounded HTTPS GET of the existing versioned public
+`manifest.json` verifies the fixture hostname and isolated CA, the pinned
+actual TLS server leaf, exact reviewed manifest bytes, App instance, version,
+protocol and expected cards digest. Neither private options nor client
+credentials are read or sent. The result reports `startup_receipt_matches`
+and `listener_matches` separately. Even when both match, the public manifest
+has no boot nonce, so `process_proof`, `supervisor_proof` and
+`human_authority_proof` are all **false**. Actual new container/process and
+socket ownership still require an independently observed hosted lifecycle.
+
+Run `PYTHONPATH=pilotsuite:scripts python scripts/test_supervisor_private_fixture_listener.py`
+for a real locally created synthetic TLS publisher with absent/stopped socket
+negatives, malformed/stale receipt, exact current committed source artifact
+and mismatched digest/instance/leaf negatives. This is not a Supervisor run,
+image build, deployment or human authorization proof.

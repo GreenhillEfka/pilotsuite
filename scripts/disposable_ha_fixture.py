@@ -65,7 +65,8 @@ async def main():
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
         reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
-        browser_test = wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        app_host_test = sys.argv[1:] == ['--native-browser','--native-app-host']
+        browser_test = app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -248,6 +249,13 @@ async def main():
                     await original_start(server)
                 HomeAssistantHTTP.start=start_with_gate
             assert await async_from_config_dict(config,hass) is hass
+            if app_host_test:
+                # Genuine frontend host; test harness mocks only the isolated
+                # Supervisor metadata/ingress transport, never household access.
+                from homeassistant.components import frontend
+                frontend.async_register_built_in_panel(hass,'app',frontend_url_path='fixture_pilot_app',
+                    sidebar_title='Fixture PilotSuite App',sidebar_icon='mdi:brain',require_admin=True,
+                    config={'addon':'fixture_pilot_app'},update=True)
             if native_test:
                 user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
                 refresh=await hass.auth.async_create_refresh_token(user,client_id=f'http://127.0.0.1:{port}/')
@@ -557,13 +565,22 @@ async def main():
                 zone_readings['humidity']=(humidity.entity_id,humidity_attrs)
                 hass.states.async_set(humidity.entity_id,'48',humidity_attrs)
                 if zone_history_test:
+                    # Passive chart proof: one genuinely shared temperature sensor,
+                    # plus an ordinary common label that must not turn a CO2 meter
+                    # into someone else's zone member or a motion-learning source.
+                    other=registry.async_get(native[1]['anchor'])
+                    common=labels.async_create('Fixture shared metadata').label_id
+                    other_tag=next(iter(other.labels-{'habitus_zone'}))
+                    registry.async_update_entity(other.entity_id,labels=set(other.labels)|{common})
+                    shared_temp=zone_readings['zone'][0]
+                    registry.async_update_entity(shared_temp,labels={tag,other_tag})
                     for key,name,klass,unit,values in (
                         ('lux','native_zone_00_helligkeit','illuminance','lx',('30','unavailable','42')),
                         ('coverage','native_zone_00_raumausleuchtung',None,'%',('25','unavailable','55')),
                         ('co2','native_fixture_co2','carbon_dioxide','ppm',('400','unavailable','650')),
                     ):
                         meter=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name)
-                        registry.async_update_entity(meter.entity_id,area_id=zone.area_id,labels={tag})
+                        registry.async_update_entity(meter.entity_id,area_id=zone.area_id,labels={tag,common} if key=='co2' else {tag})
                         attrs={'friendly_name':f'Fixture zone {key}','unit_of_measurement':unit}
                         if klass:attrs['device_class']=klass
                         zone_readings[key]=(meter.entity_id,attrs)

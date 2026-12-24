@@ -26,7 +26,7 @@
  // Native Home Assistant authorization for stock Supervisor Ingress only.
  // Never reuse frontend token storage or expose credentials to the app backend.
  const ingressNative=canonical&&/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(location.pathname);
- const nativeRoutes={ 'native-zones':'zones','native-rules':'rules','native-brain':'brain','native-settings':'settings','native-editor':'editor','native-styx':'styx' };
+ const nativeRoutes={ 'native-zones':'zones','native-rules':'rules','native-scenes':'rules','native-brain':'brain','native-settings':'settings','native-editor':'editor','native-styx':'styx' };
  const nativeAuthKey='pilotsuite.ingress.oauth.v1';
  let nativePanel,nativeConnecting,nativeAuthError,nativeFacade,nativeHost;
  let nativeSession=null,nativeRecovery=null; // Own OAuth grant, current document only. Never persisted or sent to the App server.
@@ -84,7 +84,9 @@
   const clean=new Map();
   for(const row of Array.isArray(rows)?rows.slice(0,128):[]){
    if(typeof row?.anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(row.anchor)&&
-       typeof row.name==='string'&&row.name.trim()&&!clean.has(row.anchor))clean.set(row.anchor,M.zoneNavigationName(row.name).slice(0,120));
+       typeof row.name==='string'&&row.name.trim()&&!clean.has(row.anchor)){
+    const name=M.zoneNavigationName(M.zoneNavigationName(row.name).slice(0,120));if(name)clean.set(row.anchor,name);
+   }
   }
   const changed=zoneNavFacade!==facade||JSON.stringify([...clean])!==JSON.stringify([...zoneNavRows]);
   zoneNavFacade=facade;zoneNavRows=clean;
@@ -142,8 +144,8 @@
   nativeFacade.panelContract.mode==='native'&&
   (nativeFacade.panelContract.legacy===true||nativeFacade.panelContract.nativeEntry===true);
  const nativeLabelAdminAvailable=()=>nativeFacade?.connection?.connected===true&&nativeFacade.user?.is_admin===true;
- let sceneEditorHandoff,sceneEditorLink;
- const sceneEditorHandoffAvailable=()=>view==='native-rules'&&!nativeHost?.hidden&&nativeLabelAdminAvailable()&&
+ let sceneEditorHandoff,sceneEditorLink,nativeRulesSection=null;
+ const sceneEditorHandoffAvailable=()=>((view==='native-rules'&&nativeRulesSection!=='rules')||view==='native-scenes')&&!nativeHost?.hidden&&nativeLabelAdminAvailable()&&
   (nativeFacade.panelContract.mode==='stock'||
    nativeFacade.panelContract.mode==='native'&&nativeFacade.panelContract.legacy===true);
  function updateSceneEditorHandoff(){
@@ -373,7 +375,7 @@
   const historyLocation=picked?(returned==='native-zones'?{psNativeZone:picked}:
    returned==='native-editor'?{psNativeEditor:picked}:
    returned==='native-settings'?{psNativeSettings:picked}:
-   returned==='native-rules'?{psNativeRules:picked}:{psNativeSensor:picked}):null;
+   ['native-rules','native-scenes'].includes(returned)?{psNativeRules:picked}:{psNativeSensor:picked}):null;
   history.replaceState(historyLocation,'',location.pathname+(returned?'#ps-'+returned:''));
   if(!correlated||query.has('error')||typeof code!=='string'||!code||code.length>4096)
    throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
@@ -681,21 +683,24 @@
   next==='native-zones'&&location?{psNativeZone:location}:
   next==='native-editor'&&location?{psNativeEditor:{anchor:exactZone(location.anchor),...(location.section==='labels'?{section:'labels'}:{})}}:
   next==='native-settings'&&location?{psNativeSettings:{anchor:exactZone(location.anchor),...(location.section==='habitus'?{section:'habitus'}:{})}}:
-  next==='native-rules'&&exactZone(location?.anchor)?{psNativeRules:{anchor:location.anchor}}:null;
+  ['native-rules','native-scenes'].includes(next)&&location?{psNativeRules:{anchor:exactZone(location.anchor),
+    ...(['rules','scenes'].includes(location.section)?{section:location.section}:{})}}:null;
  const nativeLocation=next=>next==='native-zones'?history.state?.psNativeZone??null:
   next==='native-brain'?history.state?.psNativeSensor??null:
   next==='native-editor'?history.state?.psNativeEditor??null:
   next==='native-settings'?history.state?.psNativeSettings??null:
+  next==='native-scenes'?{anchor:exactZone(history.state?.psNativeRules?.anchor),section:'scenes'}:
   next==='native-rules'?history.state?.psNativeRules??null:null;
  // Navigation only: restored data still goes through the normal scoped HA reads.
  function authReturnLocation(view,pick){
   const anchor=exactZone(pick?.anchor);
   if(view==='native-editor'&&pick)return {anchor,...(pick.section==='labels'?{section:'labels'}:{})};
   if(view==='native-settings'&&pick)return {anchor,...(pick.section==='habitus'?{section:'habitus'}:{})};
+  if(view==='native-scenes')return {anchor,section:'scenes'};
+  if(view==='native-rules'&&pick)return {anchor,...(pick.section==='rules'?{section:'rules'}:{})};
   if(!anchor)return null;
   const room=typeof pick.room==='string'&&/^[a-z0-9][a-z0-9_-]{0,95}$/.test(pick.room)?pick.room:null;
   if(view==='native-zones')return {anchor,room};
-  if(view==='native-rules')return {anchor};
   if(view!=='native-brain')return null;
   if(typeof pick.rule==='string'&&/^automation\.[a-z0-9_]{1,128}$/.test(pick.rule))return {anchor,rule:pick.rule};
   if(typeof pick.entity==='string'&&/^(sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(pick.entity)&&
@@ -712,7 +717,7 @@
  function mountNativeSessionHandoff(card,active){
   if(!canNativeSessionHandoff())return;
   const status=E('p','','ps-native-connect-hint');status.setAttribute('role','status');
-  const button=B('Verbindung prüfen (ohne Ansichtswechsel)',async()=>{
+  const button=B('Nativen Einstieg prüfen (keine Anmeldung)',async()=>{
    if(!active()||!canNativeSessionHandoff()||button.disabled||document.hidden)return;
    button.disabled=true;status.textContent='Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
@@ -792,6 +797,7 @@
   nativeHost.replaceChildren(notice,A('Zur Zonenübersicht','native-zones'));
  }
  function openAppPanelView(next,locationHint){
+  if(next==='native-scenes')return nativePanel.openView('rules',{...locationHint,section:'scenes'});
   if(next!=='native-editor')return nativePanel.openView(nativeRoutes[next],locationHint);
   if(!appScopedEditor())return openEditorUnavailable();
   const anchor=locationHint&&Object.hasOwn(locationHint,'anchor')?exactZone(locationHint.anchor):
@@ -812,7 +818,7 @@
    const heading=E('h3','Home Assistant nicht verbunden');
    const embedded=canNativeSessionHandoff();
    card.append(heading,E('p',embedded?
-    'Die direkte Übernahme deiner Home-Assistant-Sitzung in diese App ist noch nicht verfügbar. Du kannst den vorhandenen Einstieg prüfen, ohne PilotSuite zu verlassen. Keine zweite Oberfläche wird geöffnet.':secure?
+    'Die direkte Übernahme deiner Home-Assistant-Sitzung in diese App ist noch nicht verfügbar. Die Prüfung zeigt nur, ob der native Einstieg verfügbar ist; sie meldet diese App nicht an. PilotSuite bleibt in dieser Ansicht.':secure?
     'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
     'Öffne PilotSuite über die bestehende native Home-Assistant-Oberfläche. Eine neue App-Anmeldung ist nur über eine sichere Verbindung möglich.',
     'ps-native-connect-hint'));
@@ -870,9 +876,10 @@
    nativePanel=createAppNativePanel();
    nativePanel.addEventListener('ps-native-workspace-view',event=>{
     if(event.currentTarget!==nativePanel||nativeHost.hidden)return;
-    const target='native-'+event.detail;
+    const destination=nativePanel.navigationLocation?.(event.detail)??null;
+    const target=event.detail==='rules'&&destination?.section==='scenes'?'native-scenes':'native-'+event.detail;
     if(target===view||!Object.hasOwn(nativeRoutes,target))return;
-    markNativeRoute(target,nativePanel.navigationLocation?.(event.detail)??null);updateSceneEditorHandoff();
+    markNativeRoute(target,destination);updateSceneEditorHandoff();
     if(location.hash!=='#ps-'+target){
      // A zone-only jump has no sensor/rule detail, but Back/Forward must
      // still restore that same scoped zone rather than the Brain overview.
@@ -894,8 +901,11 @@
     if(event.currentTarget===nativePanel&&!nativeHost.hidden)updateNativeZoneSidebar(facade,event.detail);
    });
    nativePanel.addEventListener('ps-native-rules-location',event=>{
-    if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-rules'||location.hash!=='#ps-native-rules')return;
-    history.replaceState(zoneHistory('native-rules',event.detail),'',location.href);
+    if(event.currentTarget!==nativePanel||nativeHost.hidden||!['native-rules','native-scenes'].includes(view))return;
+    const target=event.detail?.section==='scenes'?'native-scenes':'native-rules';
+    markNativeRoute(target,event.detail);updateSceneEditorHandoff();
+    if(location.hash!=='#ps-'+target)history.pushState(zoneHistory(target,event.detail),'','#ps-'+target);
+    else history.replaceState(zoneHistory(target,event.detail),'',location.href);
    });
    nativePanel.addEventListener('ps-native-editor-location',event=>{
     if(event.currentTarget!==nativePanel||nativeHost.hidden||view!=='native-editor')return;
@@ -1015,7 +1025,13 @@
  function closeAppUtility({switching=false}={}){
   const current=appUtility;if(!current)return;
   closeChatLocalStyx({focus:false});
-  appUtility=null;current.dialog.close();current.dialog.remove();
+  appUtility=null;current.dialog.close?.();current.dialog.remove();
+  if(current.inFlow){
+   main.classList.remove('ps-maintenance-in-flow');
+   for(const [link,currentPage] of current.navigation){
+    if(currentPage===null)link.removeAttribute('aria-current');else link.setAttribute('aria-current',currentPage);
+   }
+  }
   if(switching)return;
   syncNativeRender(nativeFacade);
   if(current.opener?.isConnected)current.opener.focus();
@@ -1027,18 +1043,23 @@
   else closeAppUtility();
  }
  function openAppUtility(route,opener,{push=true,section=''}={}){
-  if(!localUtilities||!Object.hasOwn(appUtilityRoutes,route)||appUtility)return false;
+  if(!localUtilities||!Object.hasOwn(appUtilityRoutes,route)||appUtility&&!appUtility.inFlow)return false;
   const target=new URL(route,nativeBase);
   if(target.origin!==location.origin||target.pathname!==location.pathname+route)return false;
   const maintenanceSection=route==='maintenance'&&[...settingsMaintenanceLinks.values()].includes(section)?section:'';
   const wikiSection=route==='dokumentation'&&section==='#aenderungsverlauf'?section:'';
   const brainChat=route==='chat'&&section==='brain-chat';
   const utilitySection=brainChat?'brain-chat':maintenanceSection||wikiSection;
+  if(appUtility){
+   if(route===appUtility.route&&utilitySection===appUtility.section){appUtility.back.focus();return true;}
+   closeAppUtility({switching:true});
+  }
   if(maintenanceSection||wikiSection)target.hash=maintenanceSection||wikiSection;
   else if(brainChat)target.hash='#styx-brain-draft';
   cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
-  const dialog=E('dialog','','ps-app-utility'),header=E('header','','ps-app-utility-bar');
-  const label=E('strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
+  const inFlow=route==='maintenance';
+  const dialog=E(inFlow?'section':'dialog','',inFlow?'ps-app-utility ps-app-utility-in-flow':'ps-app-utility'),header=E('header','','ps-app-utility-bar');
+  const label=E(inFlow?'h2':'strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
   const frame=E('iframe','','ps-app-utility-frame');
   if(route==='maintenance')frame.dataset.psMaintenancePanel='true';
   dialog.setAttribute('aria-label',appUtilityRoutes[route]);frame.title=appUtilityRoutes[route];
@@ -1052,9 +1073,15 @@
    section.append(note,open);dialog.append(section);swagger={note,open};
   }
   dialog.append(frame);
-  appUtility={route,dialog,opener,frame,label,back,localStyx:null,localStyxOpener:null,swagger};
+  const navigation=inFlow?[...sidebar.querySelectorAll('a')].map(link=>[link,link.getAttribute('aria-current')]):[];
+  appUtility={route,section:utilitySection,dialog,opener,frame,label,back,inFlow,navigation,localStyx:null,localStyxOpener:null,swagger};
+  if(inFlow){
+   for(const [link] of navigation){
+    if(link.getAttribute('href')===route+maintenanceSection)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+   }
+  }
   updateSwaggerHandoff();updateMaintenanceAttestation();
-  if(push)history.pushState({...history.state,psAppUtility:route,...(utilitySection?{psAppUtilitySection:utilitySection}:{})},'',location.href);
+  if(push){const {psAppUtilitySection,psChatLocalStyx,...previous}=history.state??{};history.pushState({...previous,psAppUtility:route,...(utilitySection?{psAppUtilitySection:utilitySection}:{})},'',location.href);}
   dialog.addEventListener('cancel',event=>{event.preventDefault();returnFromAppUtility();});
   frame.addEventListener('load',()=>{
    if(appUtility?.dialog!==dialog)return;
@@ -1112,7 +1139,10 @@
     },true);
    }catch{/* Same-origin boundary and existing navigation behavior remain intact. */}
   });
-  frame.src=target.href;document.body.append(dialog);dialog.showModal();back.focus();
+  frame.src=target.href;
+  if(inFlow){main.classList.add('ps-maintenance-in-flow');main.append(dialog);}
+  else{document.body.append(dialog);dialog.showModal();}
+  back.focus();
   return true;
  }
 
@@ -1155,7 +1185,8 @@
    zoneEditor.append(E('summary','Zonen-Editor'),zoneEditorMenuLink,zoneLabelsMenuLink);
    nav.append(zoneNav,A('3D-Brain','native-brain'),zoneEditor);
   }else nav.append(A('Habituszonen','cockpit'),link('3D-Brain','brain'));
-  nav.append(ingressNative?A('Automationen & Szenen','native-rules'):A('Zonendokumentation','documentation'));
+  if(ingressNative)nav.append(A('Automationen','native-rules'),A('Szenen','native-scenes'));
+  else nav.append(A('Zonendokumentation','documentation'));
   if(ingressNative){
    styxNav=E('details','','ps-sidebar-branch ps-sidebar-styx');
    styx.textContent='Chat';
@@ -2750,12 +2781,14 @@
  }
  function markNativeRoute(next,locationHint=nativeLocation(next)){
   const labels=next==='native-editor'&&locationHint?.section==='labels';
-  view=next;title.textContent=next==='native-rules'?'Automationen & Szenen':next==='native-brain'?'3D-Brain':next==='native-settings'?(locationHint?.section==='habitus'?'Habitus-Engine':'Zoneneinstellungen'):next==='native-editor'?'Zonen-Editor':next==='native-styx'?'Styx · Zonenauskunft':'Habituszonen';
+  nativeRulesSection=next==='native-scenes'?'scenes':next==='native-rules'&&locationHint?.section==='rules'?'rules':null;
+  view=next;title.textContent=next==='native-scenes'?'Szenen':next==='native-rules'?(nativeRulesSection==='rules'?'Automationen':'Automationen & Szenen'):next==='native-brain'?'3D-Brain':next==='native-settings'?(locationHint?.section==='habitus'?'Habitus-Engine':'Zoneneinstellungen'):next==='native-editor'?(labels?'Labelverwaltung':'Geräte verwalten'):next==='native-styx'?'Styx · Zonenauskunft':'Habituszonen';
   subtitle.textContent={
-   'native-rules':'Vorhandene Regeln, Helfer und Szenen pro Zone.',
+   'native-rules':nativeRulesSection==='rules'?'Vorhandene Regeln und Helfer pro Zone.':'Vorhandene Regeln, Helfer und Szenen pro Zone.',
+   'native-scenes':'Vorhandene Szenen und Vorschauen pro Zone.',
    'native-brain':'Zonen erkunden und bestätigte Regelwege nachvollziehen.',
    'native-settings':'Vorhandene Einstellungen pro Zone prüfen und ändern.',
-   'native-editor':'Zonenmitglieder prüfen und ihre Originale in Home Assistant öffnen.',
+   'native-editor':labels?'Vorhandene Home-Assistant-Labels prüfen und bearbeiten.':'Zonenmitglieder prüfen und ihre Originale in Home Assistant öffnen.',
    'native-zones':'Geräte, Messwerte und Aktionen deiner Habituszonen.',
    'native-styx':'Lokale Auskunft über freigegebene Zonen. Kein Modell, keine Schaltung.',
   }[next];
@@ -2772,6 +2805,7 @@
  function navigate(next,{focus=false,hash=true,openZone,restoreNative=false,nativeZone=null}={}){
   if(ingressNative&&Object.hasOwn(nativeRoutes,next)){
    if(next!==view&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
+   if(appUtility?.inFlow)closeAppUtility({switching:true});
    if(next!==view){cancelNativeRecovery();nativeFacade?.cancelLegacyHabitusObservation?.();}
    const restore=nativeZone??(restoreNative?nativeLocation(next):null);
    markNativeRoute(next,restore);
@@ -2782,6 +2816,7 @@
   }
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
   if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
+  if(appUtility?.inFlow)closeAppUtility({switching:true});
   cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
   nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
@@ -2811,12 +2846,21 @@
    if(a===zoneNavOverview&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
    const destination=a===zoneNavOverview?{anchor:null,room:null}:
     next==='native-editor'?{anchor:exactZone(view==='native-editor'?nativePanel?.navigationLocation?.('editor')?.anchor:nativePanel?.workspaceLocation?.()?.anchor),...(a===zoneLabelsMenuLink?{section:'labels'}:{})}:
-    next==='native-settings'?{anchor:null,section:'habitus'}:null;
-   if(navigate(next,{focus:true,hash:false,nativeZone:destination})){
-    history.pushState(zoneHistory(next,destination??undefined),'','#ps-'+next);
-    if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
-    if(opensDocumentation&&!operatorPreview)readBrief();
-   }
+    next==='native-settings'?{anchor:null,section:'habitus'}:
+    ['native-rules','native-scenes'].includes(next)?{
+      anchor:exactZone(['native-rules','native-scenes'].includes(view)?nativePanel?.navigationLocation?.('rules')?.anchor:nativePanel?.workspaceLocation?.()?.anchor),
+      section:next==='native-scenes'?'scenes':'rules'}:null;
+   const enter=()=>{
+    if(navigate(next,{focus:true,hash:false,nativeZone:destination})){
+     history.pushState(zoneHistory(next,destination??undefined),'','#ps-'+next);
+     if(sidebar.contains(a)&&smallScreen.matches)setMenu(false);
+     if(opensDocumentation&&!operatorPreview)readBrief();
+    }
+   };
+   if(view==='native-rules'&&nativePanel?.nativeZoneJumpLeave&&['native-rules','native-scenes'].includes(next)){
+    const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);
+    nativePanel.nativeZoneJumpLeave(narrow?toggle:a,enter);
+   }else enter();
    return;
   }
   const href=a?.getAttribute('href'),sidebarUtility=a&&sidebar.contains(a),maintenanceSection=
@@ -2834,8 +2878,24 @@
   }
   if(dirty()&&event.target.closest('#zone-new,#zone-edit,#zone-tabs button,#refresh,#ps-sidebar a,a[href="maintenance"]')){event.preventDefault();event.stopImmediatePropagation();say('Offene Änderungen zuerst speichern oder abbrechen.');}
  },true);
+ function keepRuleHistoryDraft(){
+  if(view==='native-rules')for(const card of nativePanel?.shadowRoot?.querySelectorAll('[data-rule-draft]')??[])card.keepNativeHistoryDraft?.();
+ }
  window.addEventListener('popstate',event=>{
-  if(appUtility&&event.state?.psAppUtility!==appUtility.route){closeAppUtility();return;}
+  // A utility shares its underlying workspace hash. Restoring it after a
+  // different normal sidebar route must also restore that underlying view.
+  const destination=route(location.hash);
+  if(event.state?.psAppUtility&&view!==destination){
+   if(dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');history.replaceState(null,'','#ps-'+view);return;}
+   keepRuleHistoryDraft();
+   if(appUtility)closeAppUtility({switching:true});
+   if(!navigate(destination,{hash:false,restoreNative:true})){history.replaceState(null,'','#ps-'+view);return;}
+  }
+  if(appUtility&&(event.state?.psAppUtility!==appUtility.route||appUtility.inFlow&&(event.state?.psAppUtilitySection??'')!==appUtility.section)){
+   const returningToUtility=!!event.state?.psAppUtility;closeAppUtility({switching:returningToUtility});
+   if(!returningToUtility)return;
+  }
+  if(appUtility?.inFlow)return;
   if(appUtility?.route==='chat'){
    if(event.state?.psChatLocalStyx===true){openChatLocalStyx(appUtility.localStyxOpener,{push:false});return;}
    if(closeChatLocalStyx())return;
@@ -2848,11 +2908,20 @@
    void openNativeView(view,event.state.psNativeZone);
   else if(ingressNative&&view==='native-brain'&&location.hash==='#ps-native-brain')
    void openNativeView(view,event.state?.psNativeSensor??null);
-  else if(ingressNative&&['native-editor','native-rules','native-settings'].includes(view)&&location.hash==='#ps-'+view){
+  else if(ingressNative&&['native-editor','native-rules','native-scenes','native-settings'].includes(view)&&location.hash==='#ps-'+view){
+   keepRuleHistoryDraft();
    const restored=nativeLocation(view);markNativeRoute(view,restored);void openNativeView(view,restored);
   }
  });
- window.addEventListener('hashchange',()=>{const next=route(location.hash);if(!navigate(next,{hash:false,restoreNative:true}))history.replaceState(null,'','#ps-'+view);else if(location.hash!=='#ps-'+next)history.replaceState(zoneHistory(next),'','#ps-'+next);});
+ window.addEventListener('hashchange',()=>{
+  const next=route(location.hash);
+  // popstate restored the matching utility before this hashchange. Navigating
+  // again would close Diagnose and lose the utility's history entry.
+  if(appUtility&&view===next&&history.state?.psAppUtility===appUtility.route)return;
+  keepRuleHistoryDraft();
+  if(!navigate(next,{hash:false,restoreNative:true}))history.replaceState(null,'','#ps-'+view);
+  else if(location.hash!=='#ps-'+next)history.replaceState(zoneHistory(next),'','#ps-'+next);
+ });
  for(const id of ['zone-new','zone-edit'])$(id).addEventListener('click',event=>{if(!navigate('config')){event.preventDefault();event.stopImmediatePropagation();}},true);
  document.addEventListener('visibilitychange',()=>{
   if(document.hidden){nativeFacade?.cancelLegacyHabitusObservation?.();if(nativeRecovery?.pending){cancelNativeRecovery();if(Object.hasOwn(nativeRoutes,view))void openNativeView(view);}}

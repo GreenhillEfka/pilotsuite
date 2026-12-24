@@ -45,11 +45,12 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
           if(type==='brain_topology')return {rules};
           if(type==='brain_runs')return {runs:[],active_paths:[]};
           if(type==='inspect'&&data.entity===helper)return {entity:helper,name:parameter.name,zone:'Arbeitszimmer',
-            value:'10',unit:'min',parameter:'set_minutes',bounds:[5,30,1],revision:'fixture'};
+            value:panel.ha.states[helper].state,unit:'min',parameter:'set_minutes',bounds:[5,30,1],revision:'fixture'};
           if((type==='afterrun_review'||type==='afterrun_trial')&&['anchor','rule','helper','path'].every(key=>data[key]===ids[key])){
             if(type==='afterrun_review')return {...data,baseline:10,replay:{eligible:0,sufficient_coverage:false,counts:{}}};
-            if(data.operation==='open')return {available:false};
-            if(data.operation==='start')return {available:true,state:'metadata_only',baseline:10,
+            if(data.basis_protocol!==1)throw Error('missing basis protocol');
+            if(data.operation==='open')return {available:false,basis_protocol:1,basis:{digest:'a'.repeat(64),minutes:Number(panel.ha.states[helper].state),grid:[5,30,1],reported:panel.ha.states[helper].last_updated}};
+            if(data.operation==='start')return {available:true,basis_protocol:1,state:'metadata_only',baseline:Number(panel.ha.states[helper].state),
               candidate:data.candidate,starts:'2026-01-01T10:00:00Z',expires:'2026-01-03T10:00:00Z',
               applied:false,observed_count:0};
           }
@@ -57,7 +58,7 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
         };
         panel.ha={user:{id:actor,is_admin:true},connection,panelContract:{legacy:ids.legacyWayfinding},states:{
           [anchor]:{entity_id:anchor,state:'on',attributes:{}},
-          [helper]:{entity_id:helper,state:'10',attributes:{unit_of_measurement:'min'}}
+          [helper]:{entity_id:helper,state:'10',last_updated:'2026-01-01T10:00:00Z',attributes:{unit_of_measurement:'min',min:5,max:30,step:1}}
         },callWS:serve};
         document.body.append(panel);
         void panel.showNativeBrain(anchor,null,ids.legacyWayfinding?null:{rule});
@@ -145,11 +146,26 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       await page.getByRole('spinbutton',{name:'Vergleichswert (Minuten)'}).fill('12');
       await page.getByRole('button',{name:'Nachlauf simulieren'}).click();
       await page.getByText('Zu wenig vergleichbare Fälle. Keine Empfehlung.').waitFor();
+      const trialStart=page.getByRole('button',{name:'Testphase vormerken'});
+      // A real HA state update changes the original helper while the old
+      // editor remains open. Its stale basis cannot authorize metadata.
+      await page.evaluate(ids=>{panel.hass={...panel.ha,states:{...panel.ha.states,[ids.helper]:{
+        ...panel.ha.states[ids.helper],state:'12',last_updated:'2026-01-01T10:01:00Z'}}};},ids);
+      assert.equal(await trialStart.isDisabled(),true,'old 10-minute basis cannot start at current 12');
+      assert.equal(await page.evaluate(()=>calls.filter(([op,data])=>op==='afterrun_trial'&&data.operation==='start').length),0);
+      const group=page.locator('summary').filter({hasText:'Original-Nachlauf'});
+      await group.click();await trialStart.waitFor({state:'detached'});
+      await group.click();await page.getByText('Keine Testphase vorgemerkt.').waitFor();
+      assert.equal(await page.getByRole('spinbutton',{name:'Testwert (Minuten)'}).inputValue(),'11');
+
       await page.getByRole('spinbutton',{name:'Testwert (Minuten)'}).fill('7');
       await page.getByRole('spinbutton',{name:'Dauer (Tage)'}).fill('2');
       await page.getByRole('button',{name:'Testphase vormerken'}).click();
       await page.getByText('Kein Helferwert geändert, keine Beobachtungen erfasst.',{exact:false}).waitFor();
-      assert.equal(await actual.inputValue(),'10');
+      assert.equal(await actual.inputValue(),'12');
+      await page.getByText(/Ausgangswert: 12 Min\./).waitFor();
+      await page.evaluate(ids=>{panel.hass={...panel.ha,states:{...panel.ha.states,[ids.helper]:{
+        ...panel.ha.states[ids.helper],state:'10',last_updated:'2026-01-01T10:02:00Z'}}};},ids);
       await backToBrain.press('Enter');
       await page.getByText('Regelkarte: Nachlauf Arbeitszimmer',{exact:true}).waitFor();
       await page.waitForFunction(()=>panel.shadowRoot.activeElement?.dataset.brainHelper==='input_number.fixture_minutes');
@@ -157,8 +173,8 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       const receipt=await page.evaluate(ids=>({helpers:window.calls.filter(([op])=>op==='afterrun_review'||op==='afterrun_trial'),
         errors:window.errors,state:panel.ha.states[ids.helper].state,actor:panel.ha.user.id}),ids);
       const {legacyWayfinding:_,...scope}=ids;
-      assert.deepEqual(receipt.helpers,[['afterrun_trial',{...scope,operation:'open'}],['afterrun_review',{...scope,candidate:12}],
-        ['afterrun_trial',{...scope,operation:'start',candidate:7,days:2}]]);
+      assert.deepEqual(receipt.helpers,[['afterrun_trial',{...scope,operation:'open',basis_protocol:1}],['afterrun_review',{...scope,candidate:12}],
+        ['afterrun_trial',{...scope,operation:'open',basis_protocol:1}],['afterrun_trial',{...scope,operation:'start',basis_protocol:1,candidate:7,days:2,expected_basis:'a'.repeat(64)}]]);
       assert.deepEqual(receipt.errors,[]);
       assert.equal(receipt.state,'10');
       assert.equal(receipt.actor,'fixture-admin');

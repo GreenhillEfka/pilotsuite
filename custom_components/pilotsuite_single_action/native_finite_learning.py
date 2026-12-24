@@ -7,7 +7,7 @@ import probatio as vol
 from homeassistant.auth.models import TOKEN_TYPE_NORMAL
 from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
 from homeassistant.components import websocket_api as ws
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, __version__ as CORE_VERSION
+from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED, __version__ as CORE_VERSION
 from homeassistant.auth import EVENT_USER_UPDATED, EVENT_USER_REMOVED
 from homeassistant.components.recorder import get_instance
 from homeassistant.core import callback
@@ -244,6 +244,15 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
         if active is not None and event.data.get("user_id")==active.scope.actor:stopped()
     for event_type in (EVENT_USER_UPDATED,EVENT_USER_REMOVED):
         hass.bus.async_listen(event_type,actor_changed)
+    @callback
+    def route_recorder_changed(event):
+        # The motion source already withdraws its witness on Recorder service
+        # events; mirror that same boundary in the manager immediately so an
+        # invalidated route window cannot still look like active observation.
+        active=manager.active
+        if active is not None and type(active.scope) is RouteScope:stopped()
+    hass.bus.async_listen(EVENT_CALL_SERVICE,route_recorder_changed,
+        event_filter=callback(lambda data:data.get("domain")=="recorder"))
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,stopped)
     source.finite_learning_cancel=stopped
 

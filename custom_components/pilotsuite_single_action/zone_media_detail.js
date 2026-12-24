@@ -79,7 +79,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
       view.powerOff&&!['off','standby'].includes(view.playback)||
       view.play&&view.playback!=='playing'||view.pause&&view.playback==='playing'||
-      view.volumeSet&&view.volume!==null||view.sources.length>0||view.remoteKeys.length>0;
+      view.volumeSet&&view.volume!==null||view.volumeUp||view.volumeDown||view.sources.length>0||view.remoteKeys.length>0;
     const enabled=typeof onAction==='function'&&Boolean(view.revision)&&actionable;
     group.setAttribute('aria-label',enabled?'Mediensteuerung':'Medienstatus');
     const mark=(node,key)=>{
@@ -113,6 +113,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       };
       label.append(slider,' ',number);group.append(label);
     }else if(view.volume!==null)group.append(make('p','Lautstärke '+Math.round(view.volume*100)+' %'));
+    if(view.volumeDown)button('Leiser',{kind:'volume_down'});
+    if(view.volumeUp)button('Lauter',{kind:'volume_up'});
     if(view.sources.length){
       const label=make('label','Quelle '),select=make('select'),initial=view.sources.includes(view.currentSource)?view.currentSource:'';
       label.append(select);const placeholder=make('option','Quelle auswählen');placeholder.value='';placeholder.disabled=true;select.append(placeholder);
@@ -168,6 +170,9 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
         const playing=available&&['playing','paused','buffering'].includes(state.state);
         const singleton=capabilities?.sonos_group_singleton!==true||
           Array.isArray(attrs?.group_members)&&attrs.group_members.length===1&&attrs.group_members[0]===entity;
+        const direct=attrs?.group_members==null||Array.isArray(attrs.group_members)&&attrs.group_members.length===1&&attrs.group_members[0]===entity;
+        const volumeStep=available&&singleton&&direct&&!['off','standby'].includes(state.state)&&
+          Number.isSafeInteger(attrs.supported_features)&&attrs.supported_features>=0&&(attrs.supported_features&1024)!==0;
         snapshot={name:safeText(payload.name),available,
           revision:safeText(payload.revision,160)===payload.revision?payload.revision:'',
           status:available?STATUS[state.state]:'',playback:state?.state,
@@ -175,7 +180,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           source:available&&state.state!=='off'?safeText(attrs.source):'',
           cover:playing?mediaArtwork(entity,attrs.entity_picture):null,
           volume:available&&safeVolume(attrs.volume_level)?attrs.volume_level:null,
-          volumeSet:capabilities?.volume===true,play:singleton&&capabilities?.play===true,
+          volumeSet:capabilities?.volume===true,volumeUp:volumeStep&&capabilities?.volume_up===true,
+          volumeDown:volumeStep&&capabilities?.volume_down===true,play:singleton&&capabilities?.play===true,
           pause:singleton&&capabilities?.pause===true,powerOn:singleton&&capabilities?.turn_on===true,powerOff:singleton&&capabilities?.turn_off===true,
           sources:available&&singleton&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys};
       }

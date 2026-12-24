@@ -78,7 +78,7 @@ const source=path.join(__dirname,'../custom_components/pilotsuite_single_action'
         sent.length=0;window.reply=null;
         await panel.showWorkspace();
       });
-      await page.getByRole('button',{name:'Automationen und Szenen',exact:true}).click();
+      await page.getByRole('button',{name:'Szenen',exact:true}).click();
       const choose=page.getByLabel('Habitus-Zone für Statusprüfung');
       await choose.waitFor();
       assert.deepEqual(await choose.locator('option').evaluateAll(rows=>rows.map(row=>row.value)),['','binary_sensor.demo','binary_sensor.other']);

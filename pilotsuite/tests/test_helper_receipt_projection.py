@@ -138,6 +138,60 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(second["ownership_verified"])
         self.assertFalse(second["permissions_verified"])
 
+    def test_prior_unresolved_name_blocks_later_structural_receipt(self):
+        replacement=replace(ACTUAL,registry_id="d"*32)
+        fresh=replace(CURRENT,identity=replacement,observed_at=AT+timedelta(seconds=7))
+        later=[event("prepared",4,tx=OTHER,before=[]),event("acknowledged",5,tx=OTHER,ack=asdict(WANTED)),
+               event("readback_verified",6,tx=OTHER,readback=asdict(replacement))]
+        for prior in (chain()[:1],chain()[:2],
+                      [chain()[0],event("unknown",2,reason="ack_missing")],
+                      [*chain()[:2],event("unknown",3,reason="readback_mismatch")],
+                      [chain()[0],event("conflict",2,reason="preexisting")]):
+            with self.subTest(prior=prior[-1]["event"]):
+                raw=encoded(prior+later);original=bytes(raw)
+                self.assert_unresolved(project(raw,current=fresh,tx=OTHER))
+                self.assert_unresolved(project(raw))
+                self.assertEqual(raw,original)
+        # Distinct internal names do not share an uncertain creation chain.
+        wanted=replace(WANTED,storage_id="pilotsuite_other",name="pilotsuite_other")
+        scope=replace(SCOPE,wanted=wanted)
+        distinct=TimerIdentity(wanted,"timer.pilotsuite_other","d"*32)
+        distinct_later=[event("prepared",4,tx=OTHER,scope=scope,before=[]),
+                        event("acknowledged",5,tx=OTHER,scope=scope,ack=asdict(wanted)),
+                        event("readback_verified",6,tx=OTHER,scope=scope,readback=asdict(distinct))]
+        raw=encoded([chain()[0],event("unknown",2,reason="ack_missing"),*distinct_later])
+        result=project(raw,current=replace(fresh,scope=scope,identity=distinct),expected=scope,tx=OTHER)
+        self.assertTrue(result["historical_receipt_verified"]);self.assertTrue(result["current_identity_matches"])
+        self.assertFalse(result["ownership_verified"]);self.assertFalse(result["permissions_verified"])
+
+    def test_interleaving_and_tied_timestamps_do_not_reconcile_name(self):
+        replacement=replace(ACTUAL,registry_id="d"*32)
+        fresh=replace(CURRENT,identity=replacement,observed_at=AT+timedelta(seconds=7))
+        later=[event("prepared",2,tx=OTHER,before=[]),event("acknowledged",5,tx=OTHER,ack=asdict(WANTED)),
+               event("readback_verified",6,tx=OTHER,readback=asdict(replacement))]
+        self.assert_unresolved(project(encoded([*chain()[:2],later[0],chain()[2],*later[1:]]),current=fresh,tx=OTHER))
+        # Same timestamp, file order is the decisive chronological relation.
+        later[0]=event("prepared",3,tx=OTHER,before=[])
+        self.assert_unresolved(project(encoded([*chain()[:2],later[0],chain()[2],*later[1:]]),current=fresh,tx=OTHER))
+        self.assertTrue(project(encoded([*chain(),*later]),current=fresh,tx=OTHER)["current_identity_matches"])
+
+    def test_overlapping_same_name_claims_withheld_in_both_directions(self):
+        replacement=replace(ACTUAL,registry_id="d"*32)
+        fresh=replace(CURRENT,observed_at=AT+timedelta(seconds=9))
+        later=[event("prepared",2,tx=OTHER,before=[]),event("acknowledged",3,tx=OTHER,ack=asdict(WANTED)),
+               event("readback_verified",6,tx=OTHER,readback=asdict(replacement))]
+        earlier=[event("prepared",1,before=[]),event("acknowledged",4,ack=asdict(WANTED)),
+                 event("readback_verified",5,readback=asdict(ACTUAL))]
+        for overlapping in ([earlier[0],later[0],event("unknown",3,tx=OTHER,reason="ack_missing"),*earlier[1:]],
+                            [earlier[0],*later[:2],*earlier[1:],later[-1]]):
+            raw=encoded(overlapping)
+            self.assert_unresolved(project(raw,current=fresh))
+            self.assert_unresolved(project(raw,current=replace(fresh,identity=replacement),tx=OTHER))
+        # A previously completed chain is still historical structural evidence,
+        # even when another name-reusing chain later becomes unresolved.
+        self.assertTrue(project(encoded([*chain(),event("prepared",4,tx=OTHER,before=[]),
+              event("unknown",5,tx=OTHER,reason="ack_missing")]),current=fresh)["historical_receipt_verified"])
+
     def test_entire_file_legacy_and_parse_limits(self):
         legacy={"type":"helper_transaction","event":"approved","transaction_id":OTHER,
             "release":"0.1.0-alpha.138","at":AT.isoformat(),"details":{"key":"arbitrary","outcome":"pending"}}
@@ -187,6 +241,22 @@ class SameJournalTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["historical_receipt_verified"])
             self.assertTrue(result["current_identity_matches"])
             self.assertFalse(result["ownership_verified"])
+            self.assertEqual(journal.read_bytes(),before)
+            # A lost ACK after the first completed receipt blocks a later
+            # same-name creation even with a distinct coherent UUID. Neither
+            # projection rewrites the existing journal or extends permissions.
+            third="33333333-3333-4333-8333-333333333333"
+            replacement=replace(ACTUAL,registry_id="d"*32)
+            for row in [event("prepared",4,tx=OTHER,before=[]),event("unknown",5,tx=OTHER,reason="ack_missing"),
+                        event("prepared",6,tx=third,before=[]),event("acknowledged",7,tx=third,ack=asdict(WANTED)),
+                        event("readback_verified",8,tx=third,readback=asdict(replacement))]:
+                await store.helper_transaction(row["event"],row["details"],row["transaction_id"])
+                await asyncio.sleep(.001)
+            before=journal.read_bytes();now=datetime.now(UTC)
+            denied=await store._project_helper_receipt(transaction_id=third,expected=SCOPE,
+                current=replace(CURRENT,identity=replacement,observed_at=now),now=now)
+            self.assertFalse(denied["historical_receipt_verified"]);self.assertFalse(denied["current_identity_matches"])
+            self.assertFalse(denied["ownership_verified"]);self.assertFalse(denied["permissions_verified"])
             self.assertEqual(journal.read_bytes(),before)
             journal.write_bytes(before+b"unterminated")
             self.assertFalse((await store._project_helper_receipt(**args()))["historical_receipt_verified"])

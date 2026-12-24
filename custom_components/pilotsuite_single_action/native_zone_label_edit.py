@@ -1,5 +1,6 @@
 """One exact native entity label mutation; no device operations or grants."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
@@ -80,3 +81,47 @@ class LabelPreviews:
 def changed_labels(scope, desired):
     """Preserve all other labels, including shared zone memberships."""
     return set(scope.labels | {scope.label} if desired else scope.labels - {scope.label})
+
+
+# Metadata editing deliberately excludes the label name and ID. PilotSuite and
+# external automations may interpret these names; generic editing must not
+# silently rename canonical labels or alter any area/device/entity membership.
+METADATA_FIELDS = ("description", "icon", "color")
+
+
+def label_metadata_row(row):
+    """Bounded full canonical HA row and exact revision, or no editable row."""
+    if row is None:
+        return None
+    try:
+        values = {key: getattr(row, key) for key in ("label_id", "name", *METADATA_FIELDS)}
+        if (type(values["label_id"]) is not str or not re.fullmatch(r"[a-z0-9_]{1,256}", values["label_id"])
+                or type(values["name"]) is not str or not values["name"].strip() or len(values["name"]) > 256):
+            return None
+        for key in METADATA_FIELDS:
+            value = values[key]
+            if value is not None and (type(value) is not str or len(value) > (512 if key == "description" else 128)):
+                return None
+        for key in ("created_at", "modified_at"):
+            stamp = getattr(row, key)
+            if not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp.utcoffset() is None:
+                return None
+            values[key] = stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+        values["revision"] = sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return values
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def metadata_changes(current, requested):
+    """Only exact changed metadata fields, never an identity/name or no-op."""
+    if (type(requested) is not dict or not requested or not set(requested) <= set(METADATA_FIELDS)
+            or any(current.get(key) == value for key, value in requested.items())):
+        return None
+    # The registered WS schema applies HA's icon/color validators. Reject
+    # bounded control characters and oversized values before making a proof.
+    for key, value in requested.items():
+        if value is not None and (type(value) is not str or len(value) > (512 if key == "description" else 128)
+                or any((ord(char) < 32 and (key != "description" or char not in "\n\t")) or ord(char) == 127 for char in value)):
+            return None
+    return dict(requested)

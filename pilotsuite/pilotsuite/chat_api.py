@@ -297,8 +297,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
         if product and settings.hermes_catalog_configured:
-            text = text.replace('Hermes-Katalogschlüssel noch nicht eingerichtet.',
-                                'Hermes-Katalogschlüssel in der App-Konfiguration vorhanden; nicht geprüft.')
+            text = text.replace('Hermes API-Passwort noch nicht eingerichtet.',
+                                'Hermes API-Passwort in der App-Konfiguration vorhanden; Modellliste noch nicht geprüft.')
         if product:
             text = (text.replace('<body class="house-chat ps-workspace-ready">', '<body class="house-chat ps-workspace-ready" data-chat-product="true">')
                     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')

@@ -130,7 +130,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await narrow.close();
 
     const scene=page.locator('.brain-figure');
-    await scene.locator('.brain-objects g[transform]').first().waitFor();
+    await scene.locator('.brain-objects g[transform]').first().waitFor({state:'attached'});
+    await scene.locator('.native-brain-markers button[data-brain-zone-name]:not([hidden])').first().waitFor();
     const trackpad=await scene.evaluate(stage=>{
       const snapshot=()=>stage.querySelector('.brain-objects').innerHTML;
       const wheel=()=>{const event=new WheelEvent('wheel',{deltaY:-9,ctrlKey:true,cancelable:true,bubbles:true});stage.dispatchEvent(event);return event.defaultPrevented;};

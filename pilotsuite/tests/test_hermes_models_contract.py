@@ -1,10 +1,28 @@
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
+
+import yaml
 from unittest.mock import AsyncMock
-from pilotsuite.core.hermes_models_contract import DEFAULT_HERMES_BASE, probe_models
+from pilotsuite.core.hermes_models_contract import DEFAULT_HERMES_BASE, catalog_options_status, probe_models
 
 
 class HermesModelsTests(IsolatedAsyncioTestCase):
     key = 'fixture-only-not-secret-1234'
+
+    def test_visible_empty_supervisor_option_is_not_a_credential(self):
+        app = Path(__file__).resolve().parents[1]
+        config = yaml.safe_load((app / "config.yaml").read_text(encoding="utf-8"))
+        options = config["options"]
+        self.assertEqual(options["styx_hermes_catalog_url"], DEFAULT_HERMES_BASE)
+        self.assertEqual(options["styx_hermes_catalog_key"], "")
+        self.assertEqual(config["schema"]["styx_hermes_catalog_key"], "password?")
+        self.assertNotIn("styx_assist_hermes_key", options)
+        self.assertEqual(catalog_options_status(options), "not_configured")
+        self.assertIs(options["styx_hermes_manual_enabled"], False)
+        for lang in ("de", "en"):
+            labels = yaml.safe_load((app / "translations" / f"{lang}.yaml").read_text(encoding="utf-8"))["configuration"]
+            self.assertNotEqual(labels["styx_hermes_catalog_key"]["name"], labels["styx_assist_hermes_key"]["name"])
+            self.assertIn("Passwort" if lang == "de" else "password", labels["styx_hermes_catalog_key"]["name"])
 
     async def probe(self, reader, **kwargs):
         return await probe_models(**({'configured_origin':DEFAULT_HERMES_BASE,'requested_origin':DEFAULT_HERMES_BASE,

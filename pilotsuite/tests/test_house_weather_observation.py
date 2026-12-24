@@ -178,3 +178,23 @@ class WeatherTests(unittest.TestCase):
         for value in (choose(claims=[]),choose(claims=[scene,scene]),choose(admitted=[]),choose(admitted=[item,item]),
                       choose(allowed=False),choose(label=None),choose(admitted=[dict(item,from_dashboard=True)])):
             self.assertEqual(value,none)
+
+    def test_explicit_work_intent_never_guesses_or_substitutes_rain(self):
+        marker=module['WORK_SCENE_LABEL']
+        label=SimpleNamespace(label_id=marker,name=module['WORK_SCENE_LABEL_NAME'])
+        scene=row('scene.work','scene',labels={marker},platform='homeassistant')
+        item={'entity':scene.entity_id,'name':'Original scene','revision':'b'*64,'targets':1}
+        def choose(intent='work',claims=None,admitted=None,allowed=True,label=label):
+            return module['project_selected_intent']('binary_sensor.zone',intent,
+                [scene] if claims is None else claims,[item] if admitted is None else admitted,
+                label=label,lookup=lambda _key:scene,can_read=lambda _key:allowed)
+        none={'basis':'explicit_selected_zone_intent','intent':'work','status':'no_suggestion'}
+        self.assertEqual(choose(),{**none,'status':'matched','name':item['name'],
+            'preview':{'type':'pilotsuite_single_action/scene_difference','anchor':'binary_sensor.zone','entity':scene.entity_id,'revision':'b'*64}})
+        for value in (choose(claims=[]),choose(claims=[scene,scene]),choose(admitted=[]),
+                      choose(admitted=[item,item]),choose(allowed=False),choose(label=None),
+                      choose(label=SimpleNamespace(label_id=marker,name='Work')),
+                      choose(admitted=[dict(item,from_dashboard=True)])):
+            self.assertEqual(value,none)
+        self.assertEqual(choose(intent='rain_atmosphere')['status'],'no_suggestion')
+        self.assertIsNone(choose(intent='film'))

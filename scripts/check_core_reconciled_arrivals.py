@@ -27,6 +27,7 @@ from custom_components.pilotsuite_single_action import native_reconciled_arrival
 from custom_components.pilotsuite_single_action.arrival_recorder_reconciliation import (
     reconciled_arrival_window, reconciled_anchor_duration,
 )
+from presence_reconciled_cut import project_reconciled_fixture_cut
 
 
 async def run(expected_core):
@@ -85,10 +86,13 @@ async def run(expected_core):
                 # Test-only capture at the existing source's real, current
                 # independently compared Recorder+bus seam. Preserve the
                 # production boolean and return type; no new query or Store.
-                facts=[]
+                facts=[];civil=[]
                 def checked(*args):
                     covered=reconciled_arrival_window(*args)
                     facts.append(reconciled_anchor_duration(*args,anchor=anchor))
+                    civil.append(project_reconciled_fixture_cut(*args,scope=scope,opted_in=True,
+                        lease=kwargs["still_authorized"],compare_duration=reconciled_anchor_duration,
+                        timezone_name="Europe/Berlin"))
                     return covered
                 with patch.object(source_module,"reconciled_arrival_window",side_effect=checked):
                     result=await finish()
@@ -98,6 +102,13 @@ async def run(expected_core):
                 assert facts[0].start_utc==cohort.start and facts[0].end_utc==cohort.end
                 assert facts[0].known_microseconds==5_000_000 and facts[0].on_microseconds==expected_on,facts
                 assert 0<expected_on<5_000_000
+                assert len(civil)==1 and civil[0] is not None,civil
+                assert sum(row["present_microseconds"] for row in civil[0]["hours"])==expected_on
+                assert sum(row["absent_microseconds"] for row in civil[0]["hours"])==5_000_000-expected_on
+                assert sum(row["unknown_microseconds"] for row in civil[0]["hours"])==0
+                assert all(key not in repr(civil) for key in (anchor,scope.actor,scope.session,scope.revision))
+                print("Private civil-hour projection: same genuine five-second cut, exact present/absent microseconds; no sampled or broader coverage")
+
                 print(f"Private finite anchor duration: known=5s, exact ON={expected_on}us, no weekly/time coverage claim")
                 assert await finish() is None
             finally:

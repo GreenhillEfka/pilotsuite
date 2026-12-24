@@ -256,6 +256,7 @@ async def main():
                        {'id':'ordinary_fixture','name':'Ordinary fixture','entities':{light:'off'}}]
     if overlap:
       config['scene'].append({'id':'saved_overlap_fixture','name':'Saved overlap fixture','entities':{light:'off'}})
+      config['scene'].append({'id':'copy_overlap_fixture','name':'Copy overlap fixture','entities':{light:'off',alt_light:'off'}})
       config['automation'][0]['actions']=[{'action':'light.turn_on','target':{'entity_id':light}}]
       for key,actions in [('same',[{'action':'light.turn_off','target':{'entity_id':light}}]),
                           ('ambiguous',[{'action':'light.turn_on','target':{'entity_id':light}},{'action':'light.turn_off','target':{'entity_id':light}}]),
@@ -268,7 +269,7 @@ async def main():
     await async_from_config_dict(config,hass)
     if domain=='switch':await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
     else:
-      fixtures=[InertLight(),AltInertLight()] if choose or multi or overview or aftercheck else [InertLight()]
+      fixtures=[InertLight(),AltInertLight()] if choose or multi or overview or aftercheck or overlap else [InertLight()]
       if direct_undo:fixtures.extend(UndoFixtureLight(i) for i in range(7))
       await hass.data[DATA_COMPONENT].async_add_entities(fixtures)
     if mixed_dry:await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
@@ -616,6 +617,60 @@ async def main():
           assert not (await ask(overlap_revision=token)).get('success')
           obj.scene_config.states[light]=saved
           assert hass.states.get(light).state=='off'
+          # COPIED draft, independent exact native original with two leaves;
+          # scope the extra fixture only for these assertions. No activation,
+          # and do not alter any of the original NEW/saved checks below.
+          from homeassistant.const import EVENT_CALL_SERVICE
+          copy_scene='scene.copy_overlap_fixture';copy_old={key:reg.async_get(key) for key in (copy_scene,alt_light)}
+          copy_calls=[];remove_copy=hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:copy_calls.append(event.data))
+          try:
+            reg.async_update_entity(copy_scene,area_id=area.id,labels={tag,control,scene_label})
+            reg.async_update_entity(alt_light,area_id=area.id,labels={tag})
+            await hass.async_block_till_done()
+            copied=native_scene(hass,anchor,copy_scene,admin);assert copied and set(copied[2])=={light,alt_light},copied
+            copy_args={'anchor':anchor,'entity':copy_scene,'revision':copied[0].revision}
+            async def ask_copy(socket=sock,**extra):
+              await socket.send_json({'id':next(sequence),'type':comp+'/scene_difference',**copy_args,**extra});return await socket.receive_json()
+            original=await ask_copy(include_overlap_review=True);assert original.get('success'),original
+            copy_token=original['result']['overlap_revision'];selected=[{'entity':light,'state':'on'}]
+            copy_fields={'overlap_revision':copy_token,'draft_overlap':selected}
+            changed=await ask_copy(**copy_fields);assert changed.get('success'),changed
+            assert changed['result']['rows']==original['result']['rows'] and changed['result']['draft_overlap']=={
+              'desired':selected,'status':'observed','scope_revision':copy_token,'coverage':'literal_zone_rules_only',
+              'rows':[{'rule':'automation.same_fixture','rule_name':'Same fixture','entity':light,'direction':'off'}],'truncated':False},changed
+            # Deselect the first leaf. Its existing configured opposite rule
+            # is not advice about this COPY's selected target set.
+            only_other=await ask_copy(overlap_revision=copy_token,draft_overlap=[{'entity':alt_light,'state':'on'}])
+            assert only_other.get('success') and only_other['result']['draft_overlap']['rows']==[],only_other
+            for invalid in ({'draft_overlap':selected},{**copy_fields,'draft_overlap':selected*2},
+                            {**copy_fields,'draft_overlap':[{'entity':'light.nonexistent_fixture','state':'off'}]},
+                            {**copy_fields,'draft_overlap':[{'entity':light,'state':'off','brightness':12}]},
+                            {**copy_fields,'mixed_dry_only':False},{**copy_fields,'include_scene_aftercheck':True},
+                            {**copy_fields,'include_overlap_review':True}):
+              assert not (await ask_copy(**invalid)).get('success'),invalid
+            copied_obj=hass.data[DATA_PLATFORM].entities[copy_scene];copy_saved=copied_obj.scene_config.states[alt_light]
+            try:
+              copied_obj.scene_config.states[alt_light]=State(alt_light,'on',{'color_mode':'onoff'})
+              assert not (await ask_copy(**copy_fields)).get('success'),'unselected original leaf revision must still match'
+            finally:copied_obj.scene_config.states[alt_light]=copy_saved
+            reg.async_update_entity(alt_light,labels=set())
+            assert not (await ask_copy(**copy_fields)).get('success'),'withdrawn unselected original leaf denies copy'
+            reg.async_update_entity(alt_light,labels={tag})
+            async with web.ws_connect(url+'/api/websocket') as denied_copy:
+              await denied_copy.receive_json();await denied_copy.send_json({'type':'auth','access_token':tokens[1]});assert (await denied_copy.receive_json())['type']=='auth_ok'
+              assert not (await ask_copy(denied_copy,**copy_fields)).get('success')
+            other_refresh=await hass.auth.async_create_refresh_token(admin,client_id=url+'/')
+            try:
+              async with web.ws_connect(url+'/api/websocket') as other_copy:
+                await other_copy.receive_json();await other_copy.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(other_refresh)});assert (await other_copy.receive_json())['type']=='auth_ok'
+                assert not (await ask_copy(other_copy,**copy_fields)).get('success')
+            finally:hass.auth.async_remove_refresh_token(other_refresh)
+            assert hass.states.get(light).state==hass.states.get(alt_light).state=='off' and not copy_calls,copy_calls
+            print('PASS genuine COPY static opposition on exact edited subset, original digest/session/withdrawal and no calls',flush=True)
+          finally:
+            remove_copy()
+            for key,entry in copy_old.items():reg.async_update_entity(key,area_id=entry.area_id,labels=entry.labels)
+            await hass.async_block_till_done()
           # Unsaved NEW light draft: same capture read and literal rule projector,
           # no scene IDs, no actuator/receipt and exact desired echo.
           from homeassistant.const import EVENT_CALL_SERVICE
@@ -848,7 +903,16 @@ async def main():
       hass.states.async_set(other_anchor.entity_id,'off',{'device_class':'occupancy'})
       reg.async_update_entity('sensor.fixture_temperature',labels={tag,other_tag})
       assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
-      reg.async_update_entity('sensor.fixture_temperature',labels={tag})
+      generic=labels.async_create('Fixture shared metadata').label_id
+      reg.async_update_entity(zone,labels={top,tag,generic})
+      reg.async_update_entity(other_anchor.entity_id,labels={top,other_tag,generic})
+      reg.async_update_entity('sensor.fixture_temperature',labels={tag,generic})
+      hass.states.async_set(zone,'unknown',{'device_class':'occupancy'})
+      result=await dialog_query('Wie hoch ist die Temperatur im '+area.name+'?')
+      assert result['code']=='measurement' and '21,5 °C' in result['answer'],result
+      reg.async_update_entity(duplicate.entity_id,labels={top,generic})
+      assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
+      reg.async_update_entity(duplicate.entity_id,labels=set())
       hass.states.async_set('sensor.fixture_temperature','unavailable',{'device_class':'temperature','unit_of_measurement':'°C'})
       assert (await dialog_query('Temperatur '+area.name))['code']=='measurement_unavailable'
       reg.async_update_entity(zone,labels={top})

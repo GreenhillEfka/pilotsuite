@@ -81,7 +81,7 @@ async function run(directory, use) {
           await page.evaluate(()=>window.psOperatingOptionsSameDocument=true);
           const result = page.waitForResponse(response => response.url() === api && response.ok());
           await diagnosis.click();
-          const dialog=page.getByRole('dialog',{name:'Diagnose',exact:true});
+          const dialog=page.getByRole('region',{name:'Diagnose',exact:true});
           await dialog.waitFor();
           const child=dialog.frameLocator('iframe[title="Diagnose"]');
           assert.equal(await page.evaluate(()=>window.psOperatingOptionsSameDocument),true);

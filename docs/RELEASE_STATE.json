@@ -15,15 +15,36 @@
     "ci_conclusion": "success"
   },
   "published_source": {
-    "version": "0.1.0-alpha.77",
-    "commit": "1946d5b8941689fce18574c05adf0f4e3b3adaf7",
-    "tree": "b7663ec5006c2683934a50703133f3ac571edd65",
-    "app_tree": "af4932391a58d77bb8b94d75025ec9ecbf040d64",
-    "pull_request": 161,
-    "candidate_commit": "b7f9e66ba2faa273075b2e5bdbafc2f7c985754d",
-    "candidate_ci_run_id": 37173914432,
-    "ci_run_id": 37174021635,
-    "ci_conclusion": "success"
+    "version": "0.1.0-alpha.139",
+    "commit": "ee3abec88413164da64fd1ce1fb6894d7cfa6542",
+    "tree": "106876a6375bd5992a371f607893c07ce00ade59",
+    "app_tree": "eef5a91f2f9a24a2f9c6ed86205ebcec1043dfd2",
+    "pull_request": 202,
+    "candidate_commit": "f5464d17f413511c374f534a1b33567143133729",
+    "candidate_ci_run_id": 51436101429,
+    "ci_run_id": 51440171676,
+    "ci_conclusion": "success",
+    "native_publication": {
+      "version": "0.1.11",
+      "control_protocol": 3,
+      "tree": "2628583a72dc7d6e0e2e0d0a511227a99577daa2",
+      "status": "published_verified",
+      "release_id": 495267734,
+      "ci_delivery_job_id": 158971849463,
+      "published_at_utc": "2026-12-23T21:43:35Z",
+      "assets": {
+        "pilotsuite-native.zip": {
+          "id": 930624582,
+          "sha256": "b4d5df106489a70040e9ab8af8d0c1f92b2b379f9d21fd63b016fbfde237a535"
+        },
+        "pilotsuite-native-receipt.json": {
+          "id": 930624353,
+          "sha256": "16311800392a68a6da0b5d3be1e484356b483431199bbe195a08e69d4a210542"
+        }
+      },
+      "target_installation_or_loaded_build_attested": false
+    },
+    "scope": "Public source, CI and exact native release assets only; no target installation or functional acceptance is attested. Other receipt sections record historical observations, not current live state."
   },
   "backup": {
     "backup_id": "51227e96",

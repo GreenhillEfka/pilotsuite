@@ -35,8 +35,11 @@ test('thermostat mounts inline only after exact fresh membership and supports a 
   };
   a.mountThermostat(a.anchor,row,1,a.shadowRoot);
   const slotAt=index=>a.shadowRoot.children[index].children.find(node=>node.localName==='div');
+  const openControl=slot=>slot.children[0].children.find(node=>node.localName==='button'&&node.textContent==='Solltemperatur ändern');
   const slot=slotAt(0);
-  await slot.children[0].onclick();
+  assert.equal(slot.children[0].children.filter(node=>node.localName==='button'&&node.hidden).length,2,'no inferred direct step when no exact reported scalar target');
+  assert.equal(calls.length,0,'opening availability is not an implicit query');
+  await openControl(slot).onclick();
   const editor=slot.children[0];
   assert.equal(editor.className,'ps-climate-editor');
   assert.equal(editor.children[0].localName,'label');
@@ -45,12 +48,12 @@ test('thermostat mounts inline only after exact fresh membership and supports a 
   haWindow.loadCardHelpers=async()=>({createCardElement:opts=>{configured=opts;return new N('hui-tile-card')}});
   a.ha.states={[row.entity]:{state:'heat_cool',attributes:{supported_features:3,target_temp_low:18,target_temp_high:21}}};
   a.mountThermostat(a.anchor,row,1,a.shadowRoot);
-  await slotAt(1).children[0].onclick();
+  await openControl(slotAt(1)).onclick();
   assert.equal(configured.entity,row.entity);
   assert.equal(configured.features[0].type,'target-temperature');
   admitted=false;
   a.mountThermostat(a.anchor,row,1,a.shadowRoot);
-  await slotAt(2).children[0].onclick();
+  await openControl(slotAt(2)).onclick();
   assert.match(slotAt(2).children[1].textContent,/derzeit nicht verfügbar/);
   assert.equal(calls.filter(c=>c.op==='temperature').length,1);
 });

@@ -56,9 +56,11 @@ async function run(){
     const originRoute=page.url();
     await entry.press('Enter');
     if(target.startsWith('maintenance#')){
-     const modal=page.locator('dialog.ps-app-utility'),frame=page.frameLocator('iframe.ps-app-utility-frame');
+     const modal=page.locator('main section.ps-app-utility-in-flow'),frame=page.frameLocator('iframe.ps-app-utility-frame');
      await modal.waitFor();await frame.locator(id).waitFor({state:'attached'});
      assert.equal(await modal.getAttribute('aria-label'),'Diagnose');
+     assert.equal(await page.locator('dialog.ps-app-utility').count(),0);
+     assert(await modal.evaluate(el=>el.parentElement.localName==='main'&&!el.closest('dialog')));
      assert.equal(await frame.locator('html').evaluate(el=>el.ownerDocument.location.href),new URL(target,url).href);
      assert.equal(page.url(),originRoute,'maintenance section opens in the existing App');
      await modal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).press('Enter');

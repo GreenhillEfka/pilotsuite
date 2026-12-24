@@ -21,12 +21,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const row={entity:'sensor.temp',name:'Temperatur',unit:'°C'},readings=document.createElement('main');
     host.shadowRoot.append(readings);
     const chart=await import('/native_brain.js');
-    window.test={pending:[],live(value){
-      host.ha.states[row.entity]={state:value,attributes:{unit_of_measurement:'°C'},last_updated:new Date().toISOString()};
+    window.test={pending:[],calls:0,live(value,entity=row.entity){
+      host.ha.states[row.entity]={entity_id:entity,state:value,attributes:{unit_of_measurement:'°C'},last_updated:new Date().toISOString()};
       const current=readings.querySelector('[data-ps-sensor-reading]');
       current?.syncReading(host.ha.states);
+      readings.querySelector('[data-ps-history-detail]')?.syncReading(host.ha.states);
+    },reopen(){
+      readings.replaceChildren();void host.showBrainSensorDetail('binary_sensor.demo',row,readings,chart,host.seq);
     }};
-    host.ha={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states:{},callWS:()=>new Promise(resolve=>window.test.pending.push(resolve))};
+    host.ha={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states:{},callWS:()=>new Promise(resolve=>{window.test.calls++;window.test.pending.push(resolve);})};
     host.call=async()=>({history_sources:[row]});
     host.offline=false;
     window.test.live('19');
@@ -65,6 +68,27 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.doesNotMatch(await current.textContent(),/21 °C/);
    console.log(width+': genuine history renderer still draws older fixture measurements when the current sensor is unavailable');
    console.log(width+': current readings stay readable, only requested history is a status, focus stays');
+   const identityCalls=await page.evaluate(()=>window.test.calls);
+   await page.evaluate(()=>window.test.live('21','sensor.foreign_temperature'));
+   assert.equal(await current.locator('[data-ps-sensor-reading]').textContent(),'Nicht bestätigt');
+   assert.equal(await current.locator('time').isVisible(),false);
+   assert.equal(await history.getByRole('img').count(),0);
+   assert.equal(await select.isDisabled(),true);
+   assert.match(await status.textContent(),/nicht mehr bestätigt/);
+   await page.evaluate(()=>{window.test.live('21');document.querySelector('ps-zone-action').shadowRoot.querySelector('select[aria-label="Zeitraum"]').dispatchEvent(new Event('change'));});
+   assert.equal(await current.locator('[data-ps-sensor-reading]').textContent(),'21 °C');
+   assert.equal(await history.getByRole('img').count(),0);
+   assert.equal(await page.evaluate(()=>window.test.calls),identityCalls);
+   await page.evaluate(()=>window.test.reopen());await page.waitForFunction(()=>window.test.pending.length===1);
+   await page.evaluate(()=>window.test.live('21','sensor.foreign_temperature'));
+   await complete();await page.waitForTimeout(100);
+   assert.equal(await history.getByRole('img').count(),0);assert.equal(await select.isDisabled(),true);
+   await page.evaluate(()=>window.test.live('21'));assert.equal(await history.getByRole('img').count(),0);
+   assert.equal(await page.evaluate(()=>window.test.calls),identityCalls+1,'stale pending detail cannot reread after exact state restoration');
+   await page.evaluate(()=>window.test.reopen());await page.waitForFunction(()=>window.test.pending.length===1);await complete();
+   await history.getByRole('img',{name:'Temperatur · Verlauf der letzten 24 Stunden'}).waitFor();
+   assert.equal(await page.evaluate(()=>window.test.calls),identityCalls+2);
+   console.log(width+': foreign current sensor identity withdraws deep history and held response; exact state restoration needs deliberate fresh detail');
    await page.close();
   }
  }finally{await browser.close();}

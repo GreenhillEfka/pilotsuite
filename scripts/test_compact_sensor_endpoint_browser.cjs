@@ -11,7 +11,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const file=new URL(route.request().url()).pathname;
    if(file==='/brain.js')return route.fulfill({contentType:'text/javascript',path:path.join(root,packaged?'brain-v7.js':'native_brain.js')});
    if(file==='/brain-scene-v5.js')return route.fulfill({contentType:'text/javascript',path:path.join(root,packaged?'brain-scene-v5.js':'shared_brain_scene.js')});
-   if(file==='/')return route.fulfill({contentType:'text/html',body:`<style>article{max-width:304px;width:calc(100% - 24px);padding:4px;color:${dark?'#43E7FF':'#17617E'};--card-background-color:${dark?'#111D37':'#fff'};--secondary-background-color:${dark?'#1A2946':'#E9EFF9'};background:var(--secondary-background-color)}svg{width:100%;height:auto;max-height:96px}</style><article></article>`});
+   if(file==='/')return route.fulfill({contentType:'text/html',body:`<style>article{max-width:304px;width:calc(100% - 24px);padding:4px;color:${dark?'#43E7FF':'#17617E'};--ps-brand-violet:${dark?'#D89AFF':'#6747AE'};--ps-accent-ink:${dark?'#0A152C':'#fff'};--card-background-color:${dark?'#111D37':'#fff'};--secondary-background-color:${dark?'#1A2946':'#E9EFF9'};background:var(--secondary-background-color)}svg{width:100%;height:auto;max-height:96px}</style><article></article>`});
    requests++;return route.abort();
   });
   await page.route(url=>url.hostname!=='endpoint.fixture',route=>{requests++;return route.abort();});
@@ -28,7 +28,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       inside: t.x>=b.x&&t.x+t.width<=b.x+b.width+1&&b.x+b.width<=240&&b.y>=0&&b.y+b.height<=65,
       adjacent:b.x>Number(dot.getAttribute('cx'))&&b.x-Number(dot.getAttribute('cx'))<=5,
       exact:dot.dataset.value===String(Number(value))&&dot.dataset.time==='2000'&&last&&Number(last[1])===Number(dot.getAttribute('cx'))&&Number(last[2])===Number(dot.getAttribute('cy')),
-      bg:getComputedStyle(box).fill,fg:getComputedStyle(label).fill});
+      bg:getComputedStyle(box).fill,fg:getComputedStyle(label).fill,point:getComputedStyle(dot).fill,curve:getComputedStyle(svg.querySelector('path')).stroke,other:getComputedStyle(svg.querySelector('circle:not([data-ps-history-end-point])')).fill});
    }
    const row=(s,lu,u='°C')=>({s,lu,a:{unit_of_measurement:u}});
    const trailing=draw(host,[row('21',1500),row('unknown',1900)],{unit:'°C',name:'Fixture'},start,end);
@@ -36,7 +36,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const absent=draw(host,[row('unknown',1500),row('23',1900,'wrong')],{unit:'°C',name:'Fixture'},start,end);
    return {tests,trailing,trailingPoint,absent:absent??null,noPlot:!host.querySelector('svg')};
   });
-  for(const sample of proof.tests){assert.equal(sample.model.value,Number(sample.value));assert.equal(sample.points,2);assert(sample.inside,JSON.stringify(sample));assert(sample.adjacent);assert(sample.exact);assert(sample.label.includes(sample.unit));assert.notEqual(sample.bg,sample.fg);}
+  for(const sample of proof.tests){assert.equal(sample.model.value,Number(sample.value));assert.equal(sample.points,2);assert(sample.inside,JSON.stringify(sample));assert(sample.adjacent);assert(sample.exact);assert(sample.label.includes(sample.unit));assert.equal(sample.bg,dark?'rgb(216, 154, 255)':'rgb(103, 71, 174)');assert.equal(sample.fg,dark?'rgb(10, 21, 44)':'rgb(255, 255, 255)');assert.equal(sample.point,sample.bg);assert.equal(sample.other,sample.curve);assert.notEqual(sample.curve,sample.point);}
   assert.equal(proof.trailing,null,'trailing unknown prevents live dedup');assert.equal(proof.trailingPoint,'1500');assert.equal(proof.absent,null);assert(proof.noPlot);assert.equal(requests,0);
   console.log(`${packaged?'packaged App':'native'} ${width} ${dark?'dark':'light'}: exact final dot/balloon, unit, separated path, unknown gap, no clipping/network`);
   await page.close();

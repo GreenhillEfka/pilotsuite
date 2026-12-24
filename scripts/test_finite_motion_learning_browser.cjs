@@ -25,12 +25,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       [scene]:{entity_id:scene,state:'2026-12-01',attributes:{}},[leaf]:{entity_id:leaf,state:'off',attributes:{}}},panels:{},
      ...(app?{panelContract:{legacy:false,mode:'native'}}:{})};
     host.offline=false;host.workspace=true;
-    window.calls=[];window.enrolled=false;window.observing=false;window.completed=false;
+    window.calls=[];window.enrolled=false;window.observing=false;window.completed=false;window.interrupted=false;
     const review={schema:'pilotsuite-motion-proposals/1',status:'reconciled_observation',observed_minutes:15,max_gap_seconds:45,
       proposals:[[a,b],[b,a]].map(([from,to])=>({from,to,observed_follows:3,counterexamples:2,censored:1,distinct_minute_bins:2,next_analysis:'review_existing_zone_rules'}))};
     const payload=()=>({kind:'route',pair:[a,b],sensors:['binary_sensor.motion_a','binary_sensor.motion_b'],
-      status:observing?'observing':enrolled?'enrolled':'available',revision:'a'.repeat(64),duration_seconds:900,
-      summary:{windows:completed?1:0,review:completed&&enrolled&&!observing?review:null},
+      status:observing?'observing':enrolled?(interrupted?'incomplete':'enrolled'):'available',revision:'a'.repeat(64),duration_seconds:900,
+      summary:{windows:completed?1:0,review:completed&&enrolled&&!observing&&!interrupted?review:null},
       ...(observing?{ends_at:new Date(Date.now()+900000).toISOString()}:{})});
     host.call=async(operation,args)=>{
       calls.push({operation,args});
@@ -48,9 +48,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         finite_route_learning:true,zones:[{a,b,a_to_b:3,b_to_a:3}],places:[]};
       if(operation!=='finite_learning'||args.anchor!==a||args.peer!==b)throw Error('wrong route');
       if(args.operation==='enroll')enrolled=true;
-      if(args.operation==='revoke'){enrolled=false;observing=false;}
-      if(args.operation==='start'){observing=true;return new Promise(resolve=>window.release=()=>resolve(payload()));}
+      if(args.operation==='revoke'){enrolled=false;observing=false;interrupted=false;}
+      if(args.operation==='start'){observing=true;interrupted=false;return new Promise(resolve=>window.release=()=>resolve(payload()));}
       if(args.operation==='stop')observing=false;
+      if(args.operation==='status'&&window.holdStatus)return new Promise(resolve=>window.releaseStatus=()=>resolve(payload()));
       return payload();
     };
     void host.showNativeBrain(null);
@@ -78,15 +79,38 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.getByText('Lernfreigabe vorhanden. Keine automatische Beobachtung.').waitFor();
   await page.getByRole('button',{name:'15 Minuten Lernbeobachtung starten'}).click();
   await page.waitForFunction(()=>!!window.release);await page.evaluate(()=>window.release());
+  await page.getByRole('button',{name:'Beobachtung stoppen'}).waitFor();
+  await page.evaluate(()=>{window.observing=false;window.interrupted=true;window.release=null;});
+  await read.click();await page.getByText('Beobachtung konnte nicht vollständig abgeglichen werden. Keine neue Lernsumme gespeichert.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Beobachtung stoppen'}).isVisible(),false);
+  assert.equal(await page.getByText(/3 passende Folgen · 2 Gegenbeispiele/).count(),0);
+  await page.getByRole('button',{name:'15 Minuten Lernbeobachtung starten'}).click();
+  await page.waitForFunction(()=>!!window.release);await page.evaluate(()=>window.release());
   await page.getByRole('button',{name:'Beobachtung stoppen'}).click();
   await page.getByRole('button',{name:'15 Minuten Lernbeobachtung starten'}).waitFor();
   await page.evaluate(()=>window.completed=true);await read.click();
   await page.getByText(/binary_sensor.demo_a → binary_sensor.demo_b: 3 passende Folgen · 2 Gegenbeispiele/).waitFor();
+  const finiteSection=page.getByRole('heading',{name:'Begrenzte Lernbeobachtung · Wegkarte'}).locator('..');
+  const currentReview=finiteSection.getByRole('button',{name:'Vorhandene Regeln und Nachlauf-Helfer prüfen',exact:true}).first();
+  await currentReview.evaluate(el=>window.oldFiniteReview=el);
+  await page.evaluate(()=>window.holdStatus=true);await read.click();await page.waitForFunction(()=>!!window.releaseStatus);
+  const pendingCount=await page.evaluate(()=>calls.length);
+  await page.evaluate(()=>window.oldFiniteReview.click());
+  assert.equal(await page.evaluate(()=>calls.length),pendingCount,'pending reread link must be inert');
+  await page.evaluate(()=>{window.holdStatus=false;window.releaseStatus();});
+  await currentReview.waitFor();await page.waitForFunction(()=>!window.oldFiniteReview.isConnected);
+  const detachedCount=await page.evaluate(()=>calls.length);
+  await page.evaluate(()=>window.oldFiniteReview.click());
+  assert.equal(await page.evaluate(()=>calls.length),detachedCount,'detached old reread link must be inert');
+  await currentReview.evaluate(el=>window.revokedFiniteReview=el);
   await page.getByRole('button',{name:'Lernfreigabe widerrufen'}).click();
   await page.getByText('Keine Lernfreigabe für diese Zuordnung.').waitFor();
   assert.equal(await page.getByText(/3 passende Folgen · 2 Gegenbeispiele/).count(),0);
+  const revokedCount=await page.evaluate(()=>calls.length);
+  await page.evaluate(()=>window.revokedFiniteReview.click());
+  assert.equal(await page.evaluate(()=>calls.length),revokedCount,'revoked detached link must be inert');
   assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='finite_learning').map(row=>row.args.operation)),
-    ['status','enroll','start','stop','status','revoke']);
+    ['status','enroll','start','status','start','stop','status','status','revoke']);
   await reviewPair.click();
   const beforeInvalidate=await page.evaluate(()=>calls.length);
   await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;panel.brainSensorFeed?.(panel.ha.states);});
@@ -109,8 +133,25 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await draft.waitFor();assert.match(await draft.textContent(),/nicht ausführbar.*binary_sensor.demo_b · Aus → Ein.*binary_sensor.demo_a · Aus.*scene.fixture_arrival.*Nicht gespeichert oder aktiviert/);
   assert.deepEqual(await page.evaluate(before=>calls.slice(before).map(row=>row.operation),beforeCompare),['scene_difference']);
   assert.equal(await draft.locator('textarea').count(),0);
-  await page.getByRole('button',{name:'Zurück zur Wegkarte'}).click();
-  await page.getByRole('combobox',{name:'Habituszone',exact:true}).selectOption('binary_sensor.demo_a');
+  const routeZone=page.getByRole('combobox',{name:'Habituszone',exact:true});
+  const routeReads=()=>page.evaluate(()=>calls.filter(row=>row.operation==='brain_motion_routes').length);
+  const backToRoute=async expected=>{
+    const before=await routeReads();
+    await page.getByRole('button',{name:'Zurück zur Wegkarte'}).click();await routeZone.waitFor();
+    assert.equal(await routeZone.inputValue(),expected,'return preserves the selected waymap zone, not the editor target');
+    assert.equal(await routeReads(),before+1,'normal return reads the fresh route once, no added query');
+    assert.equal(await handover.count(),0,'old review/draft is never reopened automatically');
+  };
+  await backToRoute('binary_sensor.demo_a');
+  // Reverse historical direction has a different original selection.
+  await routeZone.selectOption('binary_sensor.demo_b');
+  await page.getByRole('button',{name:'Übergabe Flur nach Arbeitszimmer prüfen'}).click();
+  await handover.getByText('Manueller Prüfplan · Flur → Arbeitszimmer',{exact:true}).waitFor();
+  await handover.getByRole('button',{name:'Zielzone · Automationen und Szenen prüfen'}).click();
+  await page.getByText(/Keine eindeutig bestätigte native Lichtszene/).waitFor();
+  assert.equal(await draft.count(),0);await backToRoute('binary_sensor.demo_b');
+  await routeZone.selectOption('binary_sensor.demo_a');
+
   await page.evaluate(()=>window.visibleRule=true);choose=await openHandoverScene();await choose.click();
   await draft.waitFor();assert.match(await draft.textContent(),/Vorhandene Regeln zuerst prüfen.*Keine neue Automation vorgeschlagen/);
   assert.equal(await draft.getByRole('button',{name:'Vorhandenes Ankunftslicht'}).count(),1);
@@ -120,8 +161,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;
     for(const node of panel.shadowRoot.querySelectorAll('[data-ps-scope-dry]'))node.syncDryComparison?.();});
   assert.equal(await draft.count(),0);assert.equal(await choose.count(),0);
-  await page.getByRole('button',{name:'Zurück zur Wegkarte'}).click();
-  await page.getByRole('combobox',{name:'Habituszone',exact:true}).selectOption('binary_sensor.demo_a');
+  await backToRoute('binary_sensor.demo_a');
   await page.evaluate(()=>{window.visibleRule=false;window.sceneReadPending=true;});choose=await openHandoverScene();await choose.click();
   await page.waitForFunction(()=>!!window.releaseScene);
   await choose.click();
@@ -129,7 +169,48 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     for(const node of panel.shadowRoot.querySelectorAll('[data-ps-scope-dry]'))node.syncDryComparison?.();window.releaseScene();});
   await page.waitForTimeout(100);
   assert.equal(await draft.count(),0);assert.equal(await choose.count(),0);
-  assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').map(row=>row.args.entity)),['scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival']);
+  await backToRoute('binary_sensor.demo_a');
+  await page.evaluate(()=>{window.visibleRule=false;window.sceneReadPending=false;});
+  await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
+  await page.getByLabel('Zweite Habituszone für den Lernabgleich').selectOption('binary_sensor.demo_b');
+  await read.click();await page.getByText('Keine Lernfreigabe für diese Zuordnung.').waitFor();
+  await page.getByLabel('Lernfreigabe für diese Zuordnung erteilen').check();
+  await page.getByRole('button',{name:'Lernfreigabe speichern'}).click();
+  await currentReview.waitFor();
+  const dryBefore=await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').length);
+  await currentReview.click();
+  await page.getByRole('heading',{name:'Zonenübergabe · manueller Automationsentwurf'}).waitFor();
+  const finiteChoose=page.getByRole('button',{name:'Als Übergabeziel prüfen: Ankunftslicht'});
+  await finiteChoose.waitFor();assert.equal(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').length),dryBefore);
+  await finiteChoose.click();await draft.waitFor();
+  assert.match(await draft.textContent(),/binary_sensor.demo_b · Aus → Ein.*binary_sensor.demo_a · Aus.*scene.fixture_arrival/);
+  assert.equal(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').length),dryBefore+1);
+  await backToRoute('binary_sensor.demo_a');
+  await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
+  await page.getByLabel('Zweite Habituszone für den Lernabgleich').selectOption('binary_sensor.demo_b');
+  await page.evaluate(()=>window.visibleRule=true);await read.click();await currentReview.waitFor();
+  await currentReview.click();await finiteChoose.waitFor();await finiteChoose.click();await draft.waitFor();
+  assert.match(await draft.textContent(),/Vorhandene Regeln zuerst prüfen.*Keine neue Automation vorgeschlagen/);
+  assert.equal(await draft.getByRole('button',{name:'Vorhandenes Ankunftslicht'}).count(),1);
+  assert.equal(await draft.getByText('Manueller Automationsentwurf · nicht ausführbar').count(),0);
+  await backToRoute('binary_sensor.demo_a');
+  await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
+  await page.getByLabel('Zweite Habituszone für den Lernabgleich').selectOption('binary_sensor.demo_b');
+  await read.click();await currentReview.waitFor();
+  // Finite reverse proposal B→A appears in the currently selected A view.
+  // Return must restore that actual A view (not hardcode pair.from=B).
+  await finiteSection.getByRole('button',{name:'Vorhandene Regeln und Nachlauf-Helfer prüfen',exact:true}).nth(1).click();
+  await page.getByText(/Keine eindeutig bestätigte native Lichtszene/).waitFor();
+  await backToRoute('binary_sensor.demo_a');
+  await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
+  await page.getByLabel('Zweite Habituszone für den Lernabgleich').selectOption('binary_sensor.demo_b');
+  await read.click();await currentReview.waitFor();
+  await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;panel.brainSensorFeed?.(panel.ha.states);});
+  await currentReview.click();await page.getByRole('heading',{name:'Vorhandenes Ankunftslicht',exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Zonenübergabe · manueller Automationsentwurf'}).count(),0,'invalidated historical route authority allows plain rule view only');
+  assert.equal(await finiteChoose.count(),0);
+
+  assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').map(row=>row.args.entity)),['scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival']);
   assert.equal(await page.evaluate(()=>calls.some(row=>['scene_preview','scene_existing','confirm','automation_yaml'].includes(row.operation))),false);
   await page.close();console.log((app?'App':'Native')+width+': finite learning and manual scene-based handover, exact dry reads, existing-rule reuse and revocation');
  }}finally{await browser.close();}

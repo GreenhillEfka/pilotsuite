@@ -56,6 +56,73 @@ export async function inspectLegacyHabitusScope({anchor,callWS,getState,isCurren
   }catch{return null;}
 }
 
+// Passive display only, deliberately separate from the finite observation and
+// strict scene capture/compare proof. No permissions or restorable scene follow.
+export async function readLegacyLightDisplay({anchor,callWS,getState,isCurrent}={}){
+  if(!anchorId(anchor)||isCurrent?.()!==true)return null;
+  const read=async()=>{
+    const workspace=await callWS({type:'pilotsuite_single_action/workspace',anchor});
+    if(!isCurrent()||typeof workspace?.zone!=='string'||!workspace.zone.trim()||
+       (workspace.anchor!==undefined&&workspace.anchor!==anchor)||!Array.isArray(workspace.members)||workspace.members.length>128)return null;
+    const all=workspace.members.map(item=>item?.entity).filter(lightId).sort();
+    if(!all.length||new Set(all).size!==all.length)return null;
+    const ids=all.slice(0,TARGETS);
+    const expected=[anchor,...ids];
+    const entries=await callWS({type:'config/entity_registry/get_entries',entity_ids:expected});
+    if(!isCurrent()||!ordinary(entries)||!Object.keys(entries).every(id=>expected.includes(id)))return null;
+    const home=entries[anchor],presence=getState(anchor);
+    if(!row(home,anchor)||!home.labels.includes('habitus_zone')||presence?.entity_id!==anchor||
+       !['presence','occupancy'].includes(presence.attributes?.device_class)||presence.attributes?.restored||presence.attributes?.assumed_state)return null;
+    const areas=await callWS({type:'config/area_registry/list'});
+    if(!isCurrent()||!Array.isArray(areas)||areas.length>1024||areas.some(area=>typeof area?.area_id!=='string'||!area.area_id||
+       !Array.isArray(area.labels)||area.labels.some(tag=>typeof tag!=='string'||!tag)))return null;
+    if(new Set(areas.map(area=>area.area_id)).size!==areas.length)return null;
+    const labels=await callWS({type:'config/label_registry/list'});
+    if(!isCurrent()||!Array.isArray(labels)||labels.length>2048||labels.some(label=>typeof label?.label_id!=='string'||!label.label_id))return null;
+    const known=new Set(labels.map(label=>label.label_id));if(known.size!==labels.length||!home.labels.every(tag=>known.has(tag)))return null;
+    const owners=new Map();
+    for(const area of areas)for(const tag of new Set(area.labels)){
+      if(tag==='habitus_zone')continue;
+      if(!known.has(tag))return null;
+      const matches=owners.get(tag)??[];matches.push(area.area_id);owners.set(tag,matches);
+    }
+    const candidates=home.labels.filter(tag=>tag!=='habitus_zone'&&owners.has(tag));
+    if(candidates.length!==1)return null;
+    const tag=candidates[0],matching=owners.get(tag);
+    if(matching.length!==1||typeof home.area_id!=='string'||home.area_id!==matching[0])return null;
+    const direct=[],identities=[anchor,home.id,tag,home.area_id,...all,':'],seen=new Set([home.id]);
+    for(const id of ids){
+      const entry=entries[id];
+      if(!row(entry,id)||seen.has(entry.id)||entry.labels.includes('habitus_zone')||!entry.labels.every(label=>known.has(label)))return null;
+      seen.add(entry.id);
+      if(!entry.labels.includes(tag))continue; // inherited context, not a direct assignment
+      const other=entry.labels.filter(label=>label!==tag&&owners.has(label));
+      const ambiguous=other.some(label=>owners.get(label).length!==1),shared=other.length>0&&!ambiguous;
+      const aggregate=['group','switch_as_x','template'].includes(entry.platform);
+      direct.push({id,ambiguous,aggregate,shared});identities.push(id,entry.id,entry.platform,...[...entry.labels].sort(),':');
+    }
+    return {direct,identities,truncated:all.length>TARGETS};
+  };
+  try{
+    const first=await read();if(!first||!isCurrent())return null;
+    const before=new Map(first.direct.map(({id})=>[id,getState(id)]));
+    const latest=await read();if(!latest||!isCurrent()||!same(first.identities,latest.identities)||
+       JSON.stringify(first.direct)!==JSON.stringify(latest.direct))return null;
+    const rows=[];
+    for(const {id,ambiguous,aggregate,shared} of latest.direct){
+      const state=getState(id);if(state!==before.get(id))return null;
+      if(ambiguous){rows.push({entity:id,availability:'ambiguous'});continue;}
+      if(!state||state.entity_id!==id){rows.push({entity:id,availability:'unavailable'});continue;}
+      if(state.attributes?.restored||state.attributes?.assumed_state){rows.push({entity:id,availability:'unconfirmed'});continue;}
+      if(!['on','off'].includes(state.state)){rows.push({entity:id,availability:'unavailable'});continue;}
+      const item={entity:id,state:state.state,availability:aggregate||Object.hasOwn(state.attributes??{},'entity_id')?'aggregate':shared?'shared':'current'};
+      if(state.state==='on'&&Number.isInteger(state.attributes?.brightness)&&state.attributes.brightness>=1&&state.attributes.brightness<=255)item.brightness=state.attributes.brightness;
+      rows.push(item);
+    }
+    return rows.length?Object.freeze({rows:Object.freeze(rows.map(Object.freeze)),displayOnly:true,truncated:latest.truncated}):null;
+  }catch{return null;}
+}
+
 function sameScope(a,b){
   return !!a&&!!b&&a.tag===b.tag&&same(a.identities,b.identities)&&same(a.direct,b.direct)&&
     same(a.omitted??[],b.omitted??[]);
@@ -311,7 +378,8 @@ export function createLegacyHabitusSession({callWS,getState,isCurrent,watchRegis
     const passes=()=>isCurrent()&&ui?.()===true;
     const snapshot=current=>captureLegacySceneSnapshot({anchor,callWS,getState,isCurrent:current,includeScope:true});
     const initial=await snapshot(passes);
-    if(!initial||!passes())return null;
+    if(!passes())return null;
+    if(!initial)return readLegacyLightDisplay({anchor,callWS,getState,isCurrent:passes});
     return Object.freeze({rows:initial.rows,compare:async()=>{
       if(!passes())return null;
       const latest=await snapshot(passes);

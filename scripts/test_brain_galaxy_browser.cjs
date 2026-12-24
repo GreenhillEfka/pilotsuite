@@ -77,7 +77,7 @@ async function main() {
           assert.equal(await styx.getByRole('link',{name:'Chat',exact:true}).getAttribute('href'),'chat');
           assert.equal(await styx.getByRole('link',{name:'Zonenauskunft',exact:true}).getAttribute('href'),'#ps-native-styx');
         }else assert.equal(await sidebar.getByRole('link',{name:'Styx',exact:true}).getAttribute('href'),'chat');
-        for (const [label, href] of [[mode==='Ingress'?'Automationen & Szenen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['PilotSuite & Verbindung','#ps-config'],['Diagnose','maintenance']]) {
+        for (const [label, href] of [[mode==='Ingress'?'Automationen':'Zonendokumentation',mode==='Ingress'?'#ps-native-rules':'#ps-documentation'],['PilotSuite & Verbindung','#ps-config'],['Diagnose','maintenance']]) {
           assert.equal(await sidebar.getByRole('link',{name:label,exact:true}).getAttribute('href'),href);
         }
         const brainEntry=sidebar.getByRole('link',{name:'3D-Brain',exact:true});
@@ -427,7 +427,7 @@ async function main() {
           const settingsUrl=page.url();
           await page.evaluate(()=>window.psGalaxyDiagnosisSameDocument=true);
           await menuDiagnosis.click();
-          const diagnostic=page.getByRole('dialog',{name:'Diagnose',exact:true});
+          const diagnostic=page.getByRole('region',{name:'Diagnose',exact:true});
           await diagnostic.waitFor();
           assert.equal(await diagnostic.locator('iframe').evaluate(el=>el.src),new URL('maintenance',base).href);
           await diagnostic.frameLocator('iframe').getByRole('heading',{name:'Versionen & Speicherpunkte',exact:true}).waitFor();

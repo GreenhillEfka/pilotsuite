@@ -50,4 +50,9 @@ test('power and cumulative energy require exact owned device sensor, class, unit
   assert.equal(energy({entities:['switch.generic','sensor.p']},states,members).length,0);
   assert.equal(energy({entities:['switch.outlet']},states,members).length,0);
   assert.deepEqual(Array.from(energy({entities:['light.lamp','sensor.p']},states,[{entity:'light.lamp'}]),r=>[r.id,r.value,r.unit]),[['sensor.p',12.5,'W']]);
+  assert.deepEqual(Array.from(energy({entities:['switch.outlet','switch.outlet','sensor.p','sensor.p']},states,[...members,...members]),r=>[r.id,r.value,r.unit]),[['sensor.p',12.5,'W']]);
+  for(const sample of [metric('switch.foreign','on','outlet',null),metric('switch.outlet','on','switch',null),metric('switch.outlet','on','outlet',null,{restored:true}),metric('switch.outlet','on','outlet',null,{assumed_state:true}),undefined]){
+    assert.equal(energy(device,{...states,'switch.outlet':sample},members).length,0);
+  }
+  assert.equal(energy(device,states,[{entity:'switch.generic'}]).length,0,'fresh roster cannot keep previous membership');
 });

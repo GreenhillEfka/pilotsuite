@@ -24,9 +24,17 @@ scope requests are denied. The shared scene area opens the same existing
 dry comparison without granting start, trial, save, copy or automation
 authority. No background query or automatic execution.
 
-Future explicit work/film/rest intentions may use a bounded, reviewed
+The optional explicit **Arbeit** choice uses the same bounded selector with
+`pilotsuite_absicht_arbeit` / `PilotSuite Absicht Arbeit`. It returns no
+suggestion until an authorized administrator deliberately assigns that exact
+native label to one otherwise admitted original scene in the selected zone.
+No marker is created, assigned or guessed by PilotSuite. It has no automatic
+weather, occupancy or time trigger. The deliberate workspace request is
+`include_intent_preview: "work"`, preserving the existing dry descriptor.
+
+Future explicit film/rest intentions may use a bounded, reviewed
 vocabulary of native direct scene labels, e.g. proposed
-`PilotSuite Absicht Arbeit`, `PilotSuite Absicht Film`,
+`PilotSuite Absicht Film`,
 `PilotSuite Absicht Ruhe` with their exact canonical IDs, only after those
 labels and their intended meaning are explicitly selected/assigned in the
 existing native label manager. These proposed names are **not** presently

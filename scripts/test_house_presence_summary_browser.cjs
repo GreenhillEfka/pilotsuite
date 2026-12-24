@@ -24,6 +24,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    }};
    el.hass=hass;
    window.push=()=>{const id=zones[0].anchor;el.hass={...el.ha,states:{...el.ha.states,[id]:{...states[id],attributes:{restored:true}}}};};
+   window.identityCase=mode=>{
+    const id=zones[0].anchor,next={...states};
+    if(mode==='foreign')next[id]={...states[id],entity_id:zones[1].anchor};
+    else if(mode==='missing-id')next[id]={state:'on',attributes:{}};
+    else if(mode==='missing-row')delete next[id];
+    else if(mode==='bad-attributes')next[id]={...states[id],attributes:[]};
+    else if(mode==='missing-attributes')next[id]={entity_id:id,state:'on'};
+    else if(mode==='inherited-id')next[id]=Object.assign(Object.create({entity_id:id}),{state:'on',attributes:{}});
+    else if(mode==='inherited-key'){delete next[id];Object.setPrototypeOf(next,{[id]:states[id]});}
+    el.hass={...el.ha,states:next};
+   };
    window.allUnknown=()=>{el.hass={...el.ha,states:Object.fromEntries(zones.map(row=>[row.anchor,{...states[row.anchor],attributes:{restored:true}}]))};};
    window.restore=()=>{el.hass={...el.ha,states:{...states}};};
    window.revoke=()=>{el.hass={...el.ha,entities:{}};};
@@ -70,6 +81,20 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>allUnknown());await checkCoverage(0,5);
   assert.deepEqual(await rows.allTextContents(),['0 mit gemeldeter Anwesenheit','0 ohne gemeldete Anwesenheit','5 unbekannt']);
   await page.evaluate(()=>restore());await checkCoverage(4,5);
+  const anchorBadge=host.locator('[data-ps-presence-anchor="binary_sensor.test_zone_0"]');
+  for(const mode of ['foreign','missing-id','missing-row','bad-attributes','missing-attributes','inherited-id','inherited-key']){
+   await page.evaluate(mode=>identityCase(mode),mode);
+   assert.equal(await anchorBadge.getAttribute('data-state'),'unknown',mode);
+   await checkCoverage(3,5);
+   assert.deepEqual(await rows.allTextContents(),['1 mit gemeldeter Anwesenheit','2 ohne gemeldete Anwesenheit','2 unbekannt']);
+   await filter.press('Enter');assert.equal(await anchorBadge.isVisible(),false,mode);
+   await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
+   await filter.press('Enter');await scope.waitFor();await checkCoverage(3,5);
+   await page.evaluate(()=>restore());await checkCoverage(4,5);
+   assert.equal(await anchorBadge.getAttribute('data-state'),'on');
+  }
+  assert.equal(await page.evaluate(()=>count),reads,'identity mismatch and restore must not issue a WS read');
+
   await page.evaluate(()=>push());await checkCoverage(3,5);
   await filter.press('Enter');assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
   await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();

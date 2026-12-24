@@ -418,12 +418,14 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await page.locator('ps-zone-action').first().evaluate(panel=>{
       const original=panel.call.bind(panel);
       panel.call=(name,body)=>{
-        if(name!=='brain_topology')return original(name,body);
+        if(name!=='brain_topology'||panel.nativeView!=='rules')return original(name,body);
         panel.call=original;
         return Promise.reject(Error('Transient topology fixture failure'));
       };
     });
-    await workspace.getByRole('button',{name:'Automationen und Szenen',exact:true}).tap();
+    await workspace.getByRole('button',{name:'Habitus-Zonen',exact:true}).tap();
+    await page.getByRole('button',{name:/^native presence 0/i}).first().tap();
+    await page.getByRole('button',{name:'Automationen und Szenen dieser Zone',exact:true}).tap();
     await page.getByRole('heading',{name:'Automationen und Szenen',exact:true}).waitFor();
     await page.getByText('Regelstruktur derzeit nicht verfügbar. Szenen und vorhandene Helfer bleiben separat sichtbar.',{exact:true}).waitFor();
     assert.equal(await page.getByText('Keine Automationen für die Blockansicht dieser Zone bestätigt.',{exact:true}).count(),0);

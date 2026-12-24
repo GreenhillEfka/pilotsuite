@@ -66,8 +66,30 @@ async function checkFixedDaily(browser){
   before=await fresh();
   await page.evaluate(()=>{panel.ha={...panel.ha,user:{id:'other',is_admin:true}};panel.brainSensorFeed({[state.entity_id]:state});});
   await withdrawn(before);
+  await page.evaluate(()=>{rule.configured_next_time={...rule.configured_next_time,at:new Date(Date.now()+2500).toISOString()};});
+  before=await fresh();
+  await note.waitFor({state:'hidden',timeout:4500});
+  await withdrawn(before);
+  // Repeated same-state updates cannot defer the accepted absolute deadline.
+  await page.evaluate(()=>{rule.configured_next_time={...rule.configured_next_time,at:new Date(Date.now()+2500).toISOString()};});
+  before=await fresh();
+  await page.evaluate(()=>{window.repeated=setInterval(()=>panel.brainSensorFeed({[state.entity_id]:state}),120);});
+  await note.waitFor({state:'hidden',timeout:4500});
+  await page.evaluate(()=>clearInterval(window.repeated));await withdrawn(before);
+  // A return to the zone must retire this timer: newly selected rule note survives the old deadline.
+  await page.evaluate(()=>{rule.configured_next_time={...rule.configured_next_time,at:new Date(Date.now()+2500).toISOString()};});
+  await fresh();
+  await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Testzone',exact:true}).click();
+  await page.getByRole('heading',{name:'Zonenkarte: Testzone',exact:true}).waitFor();
+  await page.evaluate(()=>{rule.configured_next_time={...rule.configured_next_time,at:new Date(Date.now()+3600000).toISOString()};});
+  before=await fresh();
+  await page.waitForTimeout(3000);assert.equal(await note.isVisible(),true,'old selection deadline cannot remove current note');
+  assert.equal(await page.evaluate(()=>calls.length),before);
+  // A namesake state at the right map key is not the selected automation.
+  await page.evaluate(()=>panel.brainSensorFeed({[state.entity_id]:{...state,entity_id:'automation.foreign'}}));
+  await withdrawn(before);
   assert(await page.evaluate(()=>calls.every(row=>['workspace','brain_topology','brain_runs'].includes(row.type.split('/').at(-1)))));
-  console.log('PASS '+(app?'App':'Native')+' '+width+' exact UTC microseconds, disabled/registry/visibility/actor withdrawal and no stale reappearance or new requests');
+  console.log('PASS '+(app?'App':'Native')+' '+width+' exact UTC microseconds, identity/role/visibility withdrawal, quiet and repeated-update deadlines, old selection timer inert, no new requests');
   await page.close();
  }
 }

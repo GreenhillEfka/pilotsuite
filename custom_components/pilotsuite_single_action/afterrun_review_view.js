@@ -194,43 +194,86 @@ export function mountAfterrunEditorComparison(host, options){
 }
 
 /** Explicit local trial metadata form; never changes the native helper. */
-export function mountAfterrunTrial(host,{anchor,rule,helper,path,minutes,isCurrent,readTrial}){
+export function mountAfterrunTrial(host,{anchor,rule,helper,path,isCurrent,readBasis,readTrial}){
   const doc=host.ownerDocument,root=doc.createElement('section'),out=doc.createElement('p');
   const status=doc.createElement('p'),start=doc.createElement('button'),heading=doc.createElement('h3');
   heading.textContent='Nachlauf-Testphase';
   out.setAttribute('role','status');
   status.textContent='Eine Vormerkung ändert den Helfer nicht. Es läuft keine automatische Beobachtung.';
-  const field=(title,value,min,max)=>{
+  const whole=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
+  const validBasis=value=>value?.helper===helper&&whole(value.minutes,5,30)&&
+    Array.isArray(value.grid)&&value.grid.length===3&&value.grid.every(Number.isSafeInteger)&&
+    value.grid[2]>0&&value.minutes>=value.grid[0]&&value.minutes<=value.grid[1]&&
+    (value.minutes-value.grid[0])%value.grid[2]===0&&typeof value.reported==='string'&&
+    Number.isFinite(Date.parse(value.reported));
+  const read=()=>{try{const value=readBasis?.();return validBasis(value)?{
+    helper:value.helper,minutes:value.minutes,grid:[...value.grid],reported:value.reported}:null;}catch{return null;}};
+  const frozen=read(),frozenKey=basisKey(frozen);
+  const grid=frozen?.grid??[5,30,1],lower=Math.max(grid[0],grid[0]+Math.ceil((5-grid[0])/grid[2])*grid[2]),
+    upper=Math.min(grid[1],grid[0]+Math.floor((30-grid[0])/grid[2])*grid[2]);
+  const validCandidate=value=>!!frozen&&whole(value,5,30)&&value!==frozen.minutes&&
+    value>=lower&&value<=upper&&(value-grid[0])%grid[2]===0;
+  const initial=[frozen?.minutes-grid[2],frozen?.minutes+grid[2]].find(validCandidate);
+  const field=(title,value,min,max,step=1)=>{
     const label=doc.createElement('label'),input=doc.createElement('input');
     label.textContent=title+' ';input.type='number';input.min=String(min);input.max=String(max);
-    input.step='1';input.value=String(value);label.append(input);root.append(label);return input;
+    input.step=String(step);input.value=value===undefined?'':String(value);label.append(input);root.append(label);return input;
   };
   root.append(heading,status);
-  const candidate=field('Testwert (Minuten)',minutes<=5?6:minutes-1,5,30);
+  const candidate=field('Testwert (Minuten)',initial,lower,upper,grid[2]);
   const days=field('Dauer (Tage)',7,1,14);
   start.type='button';start.textContent='Testphase vormerken';start.disabled=true;
+  root.dataset.psAfterrunComparison='';
   root.append(start,out);host.append(root);
-  let disposed=false,busy=false;
-  const live=()=>!disposed&&root.isConnected&&isCurrent();
-  const whole=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
+  let disposed=false,busy=false,invalidated=false,generation=0,acceptedBasis=null;
+  const live=()=>!disposed&&root.isConnected&&isCurrent()&&!doc.hidden;
+  const sameBasis=()=>!!frozen&&live()&&basisKey(read())===frozenKey;
+  const invalidMessage='Aktuelle Minutenbasis oder Freigabe nicht mehr bestätigt. Öffne den Regler erneut, um eine eventuell gespeicherte Vormerkung zu prüfen.';
+  const invalidate=()=>{
+    if(invalidated)return;
+    invalidated=true;generation++;busy=false;acceptedBasis=null;start.disabled=true;out.textContent=invalidMessage;
+  };
+  root.syncAfterrun=()=>{if(!sameBasis())invalidate();};
+  const hidden=()=>{if(doc.hidden)invalidate();};
+  doc.addEventListener('visibilitychange',hidden);
+  const observer=new MutationObserver(()=>{if(!root.isConnected)dispose();});
+  observer.observe(host.getRootNode(),{childList:true,subtree:true});
+  function dispose(){if(disposed)return;disposed=true;generation++;observer.disconnect();doc.removeEventListener('visibilitychange',hidden);root.remove();}
   const formatter=new Intl.DateTimeFormat('de',{dateStyle:'short',timeStyle:'short'});
+  // Compare exact UTC timestamp (including microseconds), not Date's rounded
+  // milliseconds. A server-confirmed OPEN must describe the same live basis.
+  const utcStamp=value=>{
+    const m=typeof value==='string'&&value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/);
+    return m&&Number.isFinite(Date.parse(value))?m[1]+'.'+(m[2]??'').padEnd(6,'0')+'Z':null;
+  };
+  const serverBasis=value=>value&&Object.keys(value).sort().join(',')==='digest,grid,minutes,reported'&&
+    /^[a-f0-9]{64}$/.test(value.digest??'')&&value.minutes===frozen?.minutes&&
+    Array.isArray(value.grid)&&value.grid.length===3&&value.grid.every((n,i)=>n===frozen.grid[i])&&
+    utcStamp(value.reported)!==null&&utcStamp(value.reported)===utcStamp(frozen.reported)?value.digest:null;
+  const noBasis=' Keine aktuelle serverseitige Basisbestätigung; neue Vormerkung nicht verfügbar.';
   async function send(operation,fields={}){
-    if(!live()||busy)return;
+    if(invalidated||busy)return;
+    if(!sameBasis()){invalidate();return;}
+    const request=++generation;
     busy=true;start.disabled=true;
     out.textContent=operation==='open'?'Vormerkung wird gelesen …':'Vormerkung wird gespeichert …';
     let reply=null;
-    try{reply=await readTrial({anchor,rule,helper,path,operation,...fields});}catch{/* no retry */}
-    if(!live())return;
+    try{reply=await readTrial({anchor,rule,helper,path,operation,basis_protocol:1,...fields});}catch{/* no retry */}
+    if(request!==generation||disposed)return;
+    if(!sameBasis()){invalidate();return;}
     busy=false;
+    if(operation==='open')acceptedBasis=reply?.basis_protocol===1?serverBasis(reply.basis):null;
     if(operation==='open'&&reply?.available===false){
-      out.textContent='Keine Testphase vorgemerkt.';start.disabled=false;return;
+      out.textContent='Keine Testphase vorgemerkt.'+(acceptedBasis?'':noBasis);
+      start.disabled=!acceptedBasis||initial===undefined;return;
     }
     const a=Date.parse(reply?.starts),b=Date.parse(reply?.expires);
     if(reply?.available!==true||!['metadata_only','expired'].includes(reply.state)||
        reply.applied!==false||reply.observed_count!==0||
        !whole(reply.baseline,5,30)||!whole(reply.candidate,5,30)||
-       !Number.isFinite(a)||!Number.isFinite(b)||b<=a||
-       (operation==='start'&&reply.candidate!==fields.candidate)){
+       !Number.isFinite(a)||!Number.isFinite(b)||b<=a||b-a>14*86400000||
+       (operation==='start'&&(reply.basis_protocol!==1||reply.state!=='metadata_only'||reply.baseline!==frozen.minutes||
+        reply.candidate!==fields.candidate||!validCandidate(reply.candidate)))){
       out.textContent=operation==='start'?
         'Vormerkung nicht bestätigt. Öffne den Regler erneut, um den gespeicherten Stand zu prüfen.':
         'Vormerkung konnte für diesen Regler nicht bestätigt werden.';
@@ -239,20 +282,23 @@ export function mountAfterrunTrial(host,{anchor,rule,helper,path,minutes,isCurre
     const expired=reply.state==='expired';
     out.textContent=(expired?'Vormerkung abgelaufen':'Testphase vorgemerkt')+
       ': '+reply.candidate+' Min. · '+formatter.format(a)+' bis '+formatter.format(b)+
-      '. Kein Helferwert geändert, keine Beobachtungen erfasst.';
-    start.disabled=!expired;
+      '. '+(operation==='open'?'Damals vorgemerkter Ausgangswert: '+reply.baseline+' Min. (kein aktueller Messwert). ':
+        'Ausgangswert: '+reply.baseline+' Min. ')+'Kein Helferwert geändert, keine Beobachtungen erfasst.';
+    if(operation==='open'&&!acceptedBasis)out.textContent+=noBasis;
+    start.disabled=!acceptedBasis||!expired||initial===undefined;
   }
   start.onclick=()=>{
-    if(!live()||busy||start.disabled)return;
+    if(invalidated||busy||start.disabled||!acceptedBasis)return;
+    if(!sameBasis()){invalidate();return;}
     const value=candidate.valueAsNumber, period=days.valueAsNumber;
-    if(!whole(value,5,30)||value===minutes||!whole(period,1,14)){
-      out.textContent='Wähle einen abweichenden ganzzahligen Testwert (5–30 Min.) und 1–14 Tage.';
+    if(!validCandidate(value)||!whole(period,1,14)){
+      out.textContent='Wähle einen abweichenden ganzzahligen Testwert im gültigen Helferraster (5–30 Min.) und 1–14 Tage.';
       return;
     }
-    void send('start',{candidate:value,days:period});
+    void send('start',{candidate:value,days:period,expected_basis:acceptedBasis});
   };
-  void send('open');
-  return {dispose(){disposed=true;root.remove();}};
+  if(sameBasis())void send('open');else invalidate();
+  return {dispose};
 }
 
 

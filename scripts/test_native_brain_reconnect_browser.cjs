@@ -71,5 +71,65 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   console.log(`Brain anchor-only handoff and reconnect restore the same zone with only scoped reads at ${width}px`);
   await page.close();
  }
+  for(const app of [false,true])for(const width of [320,1280]){
+   const page=await browser.newPage({viewport:{width,height:820}});
+   const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
+   const assets={'brain-v7.js':app?'brain-v7.js':'native_brain.js','brain-scene-v5.js':app?'brain-scene-v5.js':'shared_brain_scene.js'};
+   await page.route('http://brain-scope.fixture/**',route=>{const name=assets[new URL(route.request().url()).pathname.slice(1)];
+    return name?route.fulfill({contentType:'application/javascript',path:path.join(root,name)}):route.fulfill({contentType:'text/html',body:app?'<ps-zone-action data-pilot-app-shell="true"></ps-zone-action>':'<ps-zone-action></ps-zone-action>'});});
+   await page.route(url=>url.hostname!=='brain-scope.fixture',r=>r.abort());await page.goto('http://brain-scope.fixture/');
+   await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
+   await page.evaluate(()=>{
+    const host=document.querySelector('ps-zone-action'),anchor='binary_sensor.anchor',light='light.fixture';
+    window.ops=[];window.originals=[];window.verifies=[];window.hold=false;window.release=null;window.panel=host;
+    document.addEventListener('hass-more-info',e=>originals.push(e.detail.entityId));
+    const scope={zone:'Testzone',presence:'off',members:[{entity:light,name:'Fixture light'}],sensors:{items:[],truncated:false},scenes:[],device_scope:{devices:[]}};
+    const verify=async req=>{verifies.push([req.anchor,req.entity]);if(window.holdVerify)return new Promise(resolve=>window.releaseVerify=()=>resolve(true));return req.isCurrent()?true:null;};
+    host.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},entities:{[light]:{entity_id:light}},states:{[light]:{entity_id:light,state:'off',attributes:{friendly_name:'Fixture light'}}},verifyBrainDetails:verify,verifyZoneDetails:verify,
+      async callWS(req){ops.push(req);if(req.type.endsWith('/workspace')){
+       if(!req.anchor)return {zones:[{anchor,name:'Testzone',state:'off'}]};
+       if(window.hold&&req.include_device_scope)return new Promise(resolve=>window.release=()=>resolve(scope));return scope;}
+       if(req.type.endsWith('/brain_topology'))return {rules:[]};return {};}};
+    window.openView=view=>host.openView(view,{anchor});window.registry=()=>host.hass={...host.ha,entities:{...host.ha.entities}};window.role=admin=>host.hass={...host.ha,user:{id:'fixture',is_admin:admin}};window.openView('brain');
+   });
+   const panel=page.locator('ps-zone-action'),pin=()=>panel.locator('[data-brain-key="light.fixture"]'),mini=panel.locator('[data-ps-mini-brain]');
+   const originalCount=()=>page.evaluate(()=>originals.length+verifies.length);
+   const wsCount=()=>page.evaluate(()=>ops.length);
+   const click=async target=>{
+    await target.click();if(app){const dialog=panel.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'});await dialog.waitFor();await dialog.getByRole('button',{name:'Details schließen'}).click();}
+   };
+   await pin().waitFor();await click(pin());const before=await originalCount(),beforeRead=await wsCount();const stale=await pin().elementHandle();
+   await page.evaluate(()=>window.registry());await stale.evaluate(el=>el.click());
+   assert.equal(await originalCount(),before,'connected old zone pin must not expose raw still-readable entity after registry change');assert.equal(await wsCount(),beforeRead);
+   const retry=panel.getByRole('button',{name:'Zone im Brain neu lesen'});await retry.waitFor();
+   await page.evaluate(()=>{window.hold=true;window.release=null;});await retry.click();await page.waitForFunction(()=>!!window.release);
+   await page.evaluate(()=>{window.registry();window.hold=false;window.release();});await page.waitForTimeout(100);
+   await stale.evaluate(el=>el.click());assert.equal(await originalCount(),before,'stale pending drill cannot revive original');
+   await retry.click();await pin().waitFor();await click(pin());assert.equal(await originalCount(),before+1);
+   const stable=await pin().elementHandle(),stableCount=await originalCount(),stableReads=await wsCount();
+   await page.evaluate(()=>{window.role(true);window.role(false);});await stable.evaluate(el=>el.click());
+   assert.equal(await originalCount(),stableCount,'same actor role restore cannot resurrect cached scope');assert.equal(await wsCount(),stableReads);
+   await retry.click();await pin().waitFor();
+   if(app){
+    await pin().click();await panel.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'}).waitFor();await page.evaluate(()=>window.registry());assert.equal(await panel.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'}).count(),0);
+    await retry.click();await pin().waitFor();await page.evaluate(()=>{window.holdVerify=true;window.releaseVerify=null;});await pin().click();await page.waitForFunction(()=>!!window.releaseVerify);
+    const pendingVerify=await originalCount();await page.evaluate(()=>{window.registry();window.holdVerify=false;window.releaseVerify();});await page.waitForTimeout(100);
+    assert.equal(await panel.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'}).count(),0);assert.equal(await originalCount(),pendingVerify);
+   }
+   await page.evaluate(()=>window.openView('zones'));await mini.locator('[data-brain-key="light.fixture"]').waitFor();
+   const miniPin=mini.locator('[data-brain-key="light.fixture"]');await click(miniPin);
+   const miniBefore=await originalCount(),miniReads=await wsCount(),oldMini=await miniPin.elementHandle();
+   await page.evaluate(()=>window.registry());await oldMini.evaluate(el=>el.click());assert.equal(await originalCount(),miniBefore,'old Mini association inert');assert.equal(await wsCount(),miniReads);
+   const miniRetry=mini.getByRole('button',{name:'Zonenstruktur neu lesen'});
+   await page.evaluate(()=>{window.hold=true;window.release=null;});await miniRetry.click();await page.waitForFunction(()=>!!window.release);
+   await page.evaluate(()=>{window.registry();window.hold=false;window.release();});await page.waitForTimeout(100);
+   assert.equal(await miniPin.count(),0,'late Mini projection cannot restore old pins');assert.equal(await originalCount(),miniBefore);
+   await miniRetry.click();await miniPin.waitFor();await click(miniPin);assert.equal(await originalCount(),miniBefore+1);
+   const lastMini=await miniPin.elementHandle(),lastCount=await originalCount(),lastReads=await wsCount();
+   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));});
+   await lastMini.evaluate(el=>el.click());assert.equal(await originalCount(),lastCount);assert.equal(await wsCount(),lastReads);await miniRetry.waitFor();
+   assert.equal(page.context().pages().length,1);assert(await page.evaluate(()=>ops.every(req=>['workspace','brain_topology','brain_runs','zone_activity','zone_buttons','inspect','end_status'].includes(req.type.split('/').pop()))));
+   console.log((app?'App ':'Native ')+width+': scoped originals after zone registry invalidation, deliberate reread, pending drill denial and Mini parity');await page.close();
+  }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

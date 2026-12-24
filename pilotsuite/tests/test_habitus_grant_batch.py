@@ -55,3 +55,23 @@ class TestGrantBatch(unittest.TestCase):
         self.assertEqual(self.ledger.decision(percent),4)
         self.ledger.change('stop',None)
         self.assertIsNone(self.ledger.decision(percent))
+
+    def test_end_adoption_epoch_fences_stop_and_any_actor_prior_grant(self):
+        key=('admin','zone','original','end_zone','revision')
+        other=('other-admin','zone','original','end_zone','old-revision')
+        self.assertEqual(self.ledger.end_adoption_snapshot('zone','original'),(0,False))
+        self.assertEqual(self.ledger.change('grant',other),1)
+        self.assertEqual(self.ledger.end_adoption_snapshot('zone','original'),(1,True))
+        self.assertEqual(self.ledger.change('stop',None),2)
+        self.assertIsNone(self.ledger.change('grant',key,1))
+        self.assertEqual(self.ledger.end_adoption_snapshot('zone','original'),(2,False))
+        self.assertEqual(self.ledger.change('grant',key,2),3)
+        self.assertEqual(self.ledger.decision(key),3)
+        self.assertEqual(self.ledger.change('revoke',key),4)
+        self.assertIsNone(self.ledger.change('grant',key,3))
+        with self.assertRaises(ValueError):self.ledger.change('grant',self.on,4)
+        self.assertIsNone(self.ledger.decision(key))
+        with sqlite3.connect(self.ledger.path) as db:
+            db.execute("CREATE TRIGGER forbid_adoption BEFORE INSERT ON shutdown_grants BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+        with self.assertRaises(sqlite3.IntegrityError):self.ledger.change('grant',key,4)
+        self.assertEqual(self.ledger.end_adoption_snapshot('zone','original'),(4,False))

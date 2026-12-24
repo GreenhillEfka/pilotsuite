@@ -126,8 +126,9 @@ async function run(browser, width, ingress, fixture, canonical) {
       assert.equal(await controlEntry.getAttribute('href'), ingress ? '#ps-native-zones' : '#ps-cockpit');
       assert.equal(await brainEntry.getAttribute('href'), ingress ? '#ps-native-brain' : 'brain');
       if (ingress) {
-        const ruleEntry=workspace.getByRole('link',{name:'Automationen & Szenen',exact:true});
+        const ruleEntry=workspace.getByRole('link',{name:'Automationen',exact:true});
         assert.equal(await ruleEntry.getAttribute('href'),'#ps-native-rules');
+        assert.equal(await workspace.getByRole('link',{name:'Szenen',exact:true}).getAttribute('href'),'#ps-native-scenes');
         assert.equal(await page.locator('#ps-native-workspace').isVisible(), true);
       }
     }

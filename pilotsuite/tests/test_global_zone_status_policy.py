@@ -1,4 +1,5 @@
 """Exact policy lifecycle; real native automation is separately staged."""
+import asyncio
 import copy
 from pathlib import Path
 from runpy import run_path
@@ -90,6 +91,32 @@ class PolicyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.read())
         self.admin.valid=True
         self.assertIsNone(await self.read())
+
+    async def test_direct_caller_replacement_during_owner_lookup(self):
+        await self.enroll()
+        original=self.policy.owner;entered=asyncio.Event();resume=asyncio.Event()
+        reads=[];self.policy.presence=lambda anchor:(reads.append(anchor),self.states.get(anchor))[1]
+        for changed in ('direct','unrelated'):
+            self.users['direct']=N(id='direct',valid=True)
+            entered.clear();resume.clear()
+            async def owner(actor):
+                if actor=='admin':entered.set();await resume.wait()
+                return await original(actor)
+            self.policy.owner=owner
+            pending=asyncio.create_task(self.read(user='direct'))
+            await asyncio.wait_for(entered.wait(),1)
+            if changed=='direct':self.users['direct']=N(id='direct',valid=False)
+            self.policy.invalidate_owner(changed)
+            resume.set();self.assertIsNone(await pending,changed)
+            self.assertEqual(reads,[],'no presence observation on stale generation')
+            self.policy.owner=original
+            # Another user's update is not a revocation of the enrolled owner.
+            self.assertEqual(await self.read(user='admin'),{'scope_valid':True,'presence':'on'})
+            self.assertEqual(reads,[self.anchor]);reads.clear()
+            if changed=='direct':
+                self.assertIsNone(await self.read(user='direct'));self.assertEqual(reads,[])
+            else:
+                self.assertEqual(await self.read(user='direct'),{'scope_valid':True,'presence':'on'});reads.clear()
 
     async def test_store_failure_and_boot_default_deny(self):
         ready=await self.enroll()

@@ -155,6 +155,15 @@ def compare_loaded_light_scene(saved, live, leaves):
     return tuple(known.get(entity, Difference(entity,'unknown',None,{})) for entity in sorted(scope))
 
 
+def valid_draft_overlap_rows(rows, maximum):
+    """Strict shared NEW/COPY draft comparison input; nothing executable."""
+    return (isinstance(rows,list) and 1<=len(rows)<=maximum
+            and all(type(row) is dict and set(row) in ({'entity','state'},{'entity','state','brightness'})
+                    and isinstance(row.get('entity'),str) and re.fullmatch(r'light[.][a-z0-9_]{1,128}',row['entity'])
+                    and row.get('state') in ('on','off') and ('brightness' not in row or
+                        (row['state']=='on' and type(row['brightness']) is int and 1<=row['brightness']<=255)) for row in rows)
+            and len({row['entity'] for row in rows})==len(rows))
+
 def configured_scene_oppositions(config, targets):
     """Only literal direct light actions; never infer timing, execution or effects."""
     if not isinstance(config,Mapping) or config.get('variables') or config.get('trigger_variables') or 'use_blueprint' in config:return ()

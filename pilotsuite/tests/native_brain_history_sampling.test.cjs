@@ -113,3 +113,26 @@ test('binary history requires exact current unitless HA class and scope',()=>{
  p.ha.states[row.entity]={...sample,state:'unavailable'};assert.equal(p.historySource(row),false);
  p.ha.states[row.entity]={...sample,attributes:{device_class:'door'}};assert.equal(p.historySource(row),false);
 });
+
+
+test('passive display history accepts shared exact zone source, never falls back from malformed present scope',()=>{
+ let Panel;const panelSource=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8');
+ vm.runInNewContext(panelSource,{HTMLElement:class{},customElements:{get(){},define(_,value){Panel=value;}}});
+ const p=Object.create(Panel.prototype),anchor='binary_sensor.zone',row={entity:'sensor.shared',unit:'°C',name:'Shared'};
+ const source={entity:row.entity,unit:row.unit},scope={schema:'pilotsuite/display-history-sources/1',anchor,items:[source]};
+ const ok=(data,room=null,a=anchor)=>p.historyInScope(data,row,room,a);
+ assert.equal(ok({history_sources:[],display_history_sources:scope}),true);
+ assert.equal(ok({history_sources:[row]}),true,'old backend retains exclusive permission');
+ assert.equal(ok({history_sources:[]}),false);
+ assert.equal(ok(Object.assign(Object.create({display_history_sources:null}),{history_sources:[row]})),false);
+ assert.equal(ok(Object.create({history_sources:[row]})),false);
+ for(const invalid of [null,[],{...scope,anchor:'binary_sensor.foreign'},{...scope,schema:'other'},{...scope,items:[source,source]},
+   {...scope,items:[{...source,unit:'W'}]},{...scope,items:[{entity:'sensor.foreign',unit:'°C'}]},
+   {...scope,items:[source,{entity:'sensor.other'}]},{...scope,items:[source,{entity:'light.unassigned',unit:null}]},
+   {...scope,items:Array.from({length:513},(_,i)=>({entity:'sensor.s'+i,unit:'°C'}))},Object.create(scope)])
+   assert.equal(ok({history_sources:[row],display_history_sources:invalid}),false,'never fallback from explicit malformed/display denial');
+ assert.equal(ok({display_history_sources:{...scope,items:[]},history_sources:[row]}),false);
+ assert.equal(ok({display_history_sources:scope},null,'binary_sensor.foreign'),false);
+ assert.equal(ok({display_history_sources:scope,subrooms:[{path:'room',entities:[row.entity]}]},'room'),true);
+ assert.equal(ok({display_history_sources:scope,subrooms:[{path:'room',entities:['sensor.other']}]},'room'),false);
+});
