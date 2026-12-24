@@ -1,18 +1,74 @@
 """TEST controller inside disposable actual Core container. One stock synthetic actor WS.
 Stdin receives fixed phases only; stdout reports narrow public receipts, never tokens/options.
 """
-import asyncio,base64,hashlib,json,secrets,sys
+import asyncio,base64,hashlib,json,re,secrets,sys
 from aiohttp import ClientSession,ClientTimeout
 ORIGIN='http://127.0.0.1:8123';CLIENT=ORIGIN+'/';DOMAIN='pilotsuite_single_action';SLUG='local_ps_pair_fixture';ANCHOR='binary_sensor.pair_probe_presence'
 OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirmed_revision';BUILD='4e534ad1ae1dde84a1727c022f5be5351ec5fa16554daebe85a448c535d3b907'
-BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
+BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
 BOOTSTRAP_STEP='client_session'
+BOOTSTRAP_HTTP=None
+OWNER_HTTP_STEPS=frozenset({'owner_onboarding_status','owner_onboarding'})
+OWNER_HTTP_OUTCOMES=frozenset({'operation_failed','http_rejected','oversize','malformed_response','invalid_status','already_done','invalid_auth_code'})
+OWNER_ONBOARD_STEPS=frozenset({'user','core_config','analytics','integration'})
 def bootstep(step):
-    global BOOTSTRAP_STEP
+    global BOOTSTRAP_STEP,BOOTSTRAP_HTTP
     if step not in BOOTSTRAP_STEPS:raise ValueError('unknown bootstrap step')
-    BOOTSTRAP_STEP=step
+    BOOTSTRAP_STEP=step;BOOTSTRAP_HTTP=None
 def initial_failure():
-    return {'phase':'initial_failure','step':BOOTSTRAP_STEP} if BOOTSTRAP_STEP in BOOTSTRAP_STEPS else None
+    if BOOTSTRAP_STEP not in BOOTSTRAP_STEPS:return None
+    result={'phase':'initial_failure','step':BOOTSTRAP_STEP}
+    if BOOTSTRAP_STEP in OWNER_HTTP_STEPS and BOOTSTRAP_HTTP is not None:
+        outcome,status=BOOTSTRAP_HTTP
+        if outcome in OWNER_HTTP_OUTCOMES and (status is None or (type(status) is int and 100<=status<=599)):result.update(outcome=outcome,http_status=status)
+    return result
+def owner_http_failure(outcome,status=None):
+    global BOOTSTRAP_HTTP
+    if BOOTSTRAP_STEP not in OWNER_HTTP_STEPS or outcome not in OWNER_HTTP_OUTCOMES:raise ValueError('unknown owner diagnostic')
+    BOOTSTRAP_HTTP=(outcome,status if type(status) is int and 100<=status<=599 else None)
+    raise ValueError('stock owner onboarding rejected')
+def owner_unique(items):
+    result={}
+    for key,value in items:
+        if key in result:raise ValueError('duplicate stock field')
+        result[key]=value
+    return result
+async def owner_http(s,*,password=None):
+    # The only extra call is one stock unauthenticated freshness GET. The
+    # existing onboarding POST is still exactly once and only after user=false.
+    status=None;is_post=password is not None
+    try:
+        if is_post:
+            request=s.post(ORIGIN+'/api/onboarding/users',json={'name':'Fixture Owner','username':'ps_owner','password':password,'client_id':CLIENT,'language':'en'},allow_redirects=False)
+        else:request=s.get(ORIGIN+'/api/onboarding',allow_redirects=False)
+        async with request as response:
+            status=response.status
+            if type(status) is not int or not 100<=status<=599:owner_http_failure('invalid_status')
+            if status not in ((200,201) if is_post else (200,)):owner_http_failure('http_rejected',status)
+            # StreamReader.read(n) may return less than n before EOF; collect
+            # a bounded complete JSON response rather than parse a partial chunk.
+            raw=bytearray()
+            while chunk:=await response.content.read(min(65536,1_048_577-len(raw))):
+                raw.extend(chunk)
+                if len(raw)>1_048_576:owner_http_failure('oversize',status)
+            try:return json.loads(raw,object_pairs_hook=owner_unique),status
+            except (ValueError,UnicodeError):owner_http_failure('malformed_response',status)
+    except Exception:
+        if BOOTSTRAP_HTTP is not None:raise
+        owner_http_failure('operation_failed',status)
+async def create_initial_owner(s,password):
+    bootstep('owner_onboarding_status');rows,status=await owner_http(s)
+    if type(rows) is not list or len(rows)!=len(OWNER_ONBOARD_STEPS):owner_http_failure('malformed_response',status)
+    steps={}
+    for row in rows:
+        if (type(row) is not dict or set(row)!={'step','done'} or type(row['step']) is not str
+                or row['step'] not in OWNER_ONBOARD_STEPS or row['step'] in steps or type(row['done']) is not bool):owner_http_failure('malformed_response',status)
+        steps[row['step']]=row['done']
+    if set(steps)!=OWNER_ONBOARD_STEPS:owner_http_failure('malformed_response',status)
+    if steps['user'] is not False:owner_http_failure('already_done',status)
+    bootstep('owner_onboarding');result,status=await owner_http(s,password=password)
+    if type(result) is not dict or set(result)!={'auth_code'} or type(result['auth_code']) is not str or not re.fullmatch('[0-9a-f]{32}',result['auth_code']):owner_http_failure('invalid_auth_code',status)
+    return result['auth_code']
 def report(value):print(json.dumps(value,sort_keys=True,separators=(',',':')),flush=True)
 async def request(s,path,body=None,form=False):
     async with s.post(ORIGIN+path,**({'data':body} if form else {'json':body}),allow_redirects=False) as response:
@@ -68,8 +124,8 @@ async def main():
     async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False) as s:
         # Fresh Core only. Already-onboarded instance must fail closed.
         owner_pw=secrets.token_urlsafe(32)
-        bootstep('owner_onboarding');issued=await request(s,'/api/onboarding/users',{'name':'Fixture Owner','username':'ps_owner','password':owner_pw,'client_id':CLIENT,'language':'en'})
-        bootstep('owner_exchange');token=await exchange(s,issued['auth_code']);bootstep('owner_ws');owner=await WS(s).open(token);del token;actor=None;reader=None
+        issued=await create_initial_owner(s,owner_pw);del owner_pw
+        bootstep('owner_exchange');token=await exchange(s,issued);del issued;bootstep('owner_ws');owner=await WS(s).open(token);del token;actor=None;reader=None
         try:
             actor=await make_user(s,owner,'Fixture nonowner admin','system-admin','admin');reader=await make_user(s,owner,'Fixture reader','system-read-only','reader');bootstep('owner_close');await owner.close()
             offer=None;rev=None;baseline=None;stage='initial'

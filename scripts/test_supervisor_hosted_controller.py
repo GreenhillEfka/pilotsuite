@@ -1,5 +1,5 @@
 """Offline exact source/guard tests. Never call Docker, launch Core, or simulate hosted proof."""
-import ast,hashlib,io,json,shutil,stat,subprocess,tempfile,unittest
+import ast,asyncio,hashlib,io,json,re,shutil,stat,subprocess,tempfile,unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -208,7 +208,7 @@ class Offline(unittest.TestCase):
         # Execute exactly the child module's pure diagnostic definitions without
         # importing aiohttp or launching a Core, and verify both host and child.
         tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
-        definitions=[node for node in tree.body if (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('BOOTSTRAP_STEPS','BOOTSTRAP_STEP') for t in node.targets)) or (isinstance(node,ast.FunctionDef) and node.name in ('bootstep','initial_failure'))]
+        definitions=[node for node in tree.body if (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('BOOTSTRAP_STEPS','BOOTSTRAP_STEP','BOOTSTRAP_HTTP','OWNER_HTTP_STEPS','OWNER_HTTP_OUTCOMES') for t in node.targets)) or (isinstance(node,ast.FunctionDef) and node.name in ('bootstep','initial_failure'))]
         namespace={};exec(compile(ast.Module(body=definitions,type_ignores=[]),'exact_child_diagnostic','exec'),namespace)
         self.assertEqual(namespace['BOOTSTRAP_STEPS'],host.BOOTSTRAP_STEPS)
         for step in sorted(host.BOOTSTRAP_STEPS):
@@ -371,6 +371,58 @@ class Offline(unittest.TestCase):
                     if bad=='none':host.perform_initial_restart(lambda:value,same_birth)
                     else:self.assertRaises(ValueError,host.perform_initial_restart,lambda:value,same_birth)
                     self.assertEqual([c.args[0] for c in cli.call_args_list],['check','restart'] if bad=='none' else ['check'])
+    def test_fresh_owner_get_then_one_post_and_safe_failure(self):
+        # Execute exact child helpers with local fake async transport; no Core,
+        # actual onboarding, network, credential injection or response logging.
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+        assign={'BOOTSTRAP_STEPS','BOOTSTRAP_STEP','BOOTSTRAP_HTTP','OWNER_HTTP_STEPS','OWNER_HTTP_OUTCOMES','OWNER_ONBOARD_STEPS','ORIGIN'}
+        funcs={'bootstep','initial_failure','owner_http_failure','owner_unique','owner_http','create_initial_owner'}
+        definitions=[node for node in tree.body if (isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in assign for t in node.targets)) or (isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and node.name in funcs)]
+        # The source puts ORIGIN/CLIENT on one physical line; include exact
+        # CLIENT assignment explicitly, not a fabricated endpoint.
+        definitions.extend(node for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='CLIENT' for t in node.targets))
+        definitions.sort(key=lambda node:node.lineno)
+        n={'json':json,'re':re};exec(compile(ast.Module(body=definitions,type_ignores=[]),'exact_child_owner','exec'),n)
+        self.assertEqual(n['OWNER_HTTP_STEPS'],host.OWNER_HTTP_STEPS);self.assertEqual(n['OWNER_HTTP_OUTCOMES'],host.OWNER_HTTP_OUTCOMES)
+        fresh=[{'step':step,'done':False} for step in ('user','core_config','analytics','integration')];secret='MUST-NOT-BE-PRINTED';code='a'*32
+        class Response:
+            def __init__(self,status,raw):self.status=status;self.raw=raw;self.content=self;self.reads=0
+            async def __aenter__(self):return self
+            async def __aexit__(self,*args):return False
+            async def read(self,n):
+                # Deliberately split valid JSON across chunks; ensure bounded
+                # collection is complete and no parse of a partial token.
+                self.reads+=1;size=min(n,7 if len(self.raw)<1000 else 32768);out,self.raw=self.raw[:size],self.raw[size:];return out
+        class Session:
+            def __init__(self,responses):self.responses=iter(responses);self.calls=[]
+            def _call(self,method,path,**options):
+                self.calls.append((method,path,options));result=next(self.responses)
+                if isinstance(result,Exception):raise result
+                return result
+            def get(self,path,**options):return self._call('get',path,**options)
+            def post(self,path,**options):return self._call('post',path,**options)
+        def resp(status,value):return Response(status,json.dumps(value).encode())
+        for roster in (fresh,[r|{'done':True} if r['step']=='analytics' else r for r in fresh]):
+            s=Session([resp(200,roster),resp(200,{'auth_code':code})]);self.assertEqual(asyncio.run(n['create_initial_owner'](s,secret)),code)
+            self.assertEqual(s.calls,[('get',n['ORIGIN']+'/api/onboarding',{'allow_redirects':False}),('post',n['ORIGIN']+'/api/onboarding/users',{'json':{'name':'Fixture Owner','username':'ps_owner','password':secret,'client_id':n['CLIENT'],'language':'en'},'allow_redirects':False})])
+        bads=[(resp(200,[fresh[0]|{'done':True},*fresh[1:]]),'already_done',200),(resp(200,fresh[:-1]),'malformed_response',200),(resp(200,[fresh[0],fresh[0],*fresh[2:]]),'malformed_response',200),(resp(200,[fresh[0]|{'done':0},*fresh[1:]]),'malformed_response',200),(resp(200,[fresh[0]|{'step':secret},*fresh[1:]]),'malformed_response',200),(resp(200,[fresh[0]|{'extra':secret},*fresh[1:]]),'malformed_response',200),(resp(403,secret),'http_rejected',403),(Response(200,b'not json'),'malformed_response',200),(Response(200,b'x'*1_048_577),'oversize',200),(ValueError(secret),'operation_failed',None)]
+        for failure,outcome,status in bads:
+            s=Session([failure]);self.assertRaises(ValueError,asyncio.run,n['create_initial_owner'](s,secret));self.assertEqual(len(s.calls),1);self.assertEqual(s.calls[0][0],'get')
+            receipt=n['initial_failure']();self.assertEqual(receipt,{'phase':'initial_failure','step':'owner_onboarding_status','outcome':outcome,'http_status':status})
+            output=io.StringIO()
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,receipt)
+            self.assertEqual(json.loads(output.getvalue()),{'stage':'native_actor_bootstrap','step':'owner_onboarding_status','passed':False,'outcome':outcome,'http_status':status});self.assertNotIn(secret,output.getvalue())
+        for failure,outcome,status in ((resp(403,secret),'http_rejected',403),(resp(200,{'auth_code':secret}),'invalid_auth_code',200),(resp(201,{'auth_code':code,'extra':secret}),'invalid_auth_code',201),(Response(200,b'{"auth_code":"a","auth_code":"b"}'),'malformed_response',200),(ValueError(secret),'operation_failed',None)):
+            s=Session([resp(200,fresh),failure]);self.assertRaises(ValueError,asyncio.run,n['create_initial_owner'](s,secret));self.assertEqual([c[0] for c in s.calls],['get','post'])
+            receipt=n['initial_failure']();self.assertEqual(receipt,{'phase':'initial_failure','step':'owner_onboarding','outcome':outcome,'http_status':status})
+            output=io.StringIO()
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,receipt)
+            self.assertNotIn(secret,output.getvalue());self.assertEqual(json.loads(output.getvalue())['http_status'],status)
+        valid={'phase':'initial_failure','step':'owner_onboarding','outcome':'http_rejected','http_status':403}
+        for bad in (valid|{'step':'owner_exchange'},valid|{'outcome':secret},valid|{'http_status':True},valid|{'http_status':200},valid|{'http_status':None},valid|{'extra':secret},valid|{'outcome':'already_done','http_status':200},valid|{'step':'owner_onboarding_status','outcome':'invalid_auth_code','http_status':200}):
+            output=io.StringIO()
+            with redirect_stdout(output):self.assertRaises(ValueError,host.require_initial,bad)
+            self.assertEqual(output.getvalue(),'')
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

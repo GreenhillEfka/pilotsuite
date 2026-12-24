@@ -443,8 +443,25 @@ def recv(client):
     if not line or len(line)>=8192:raise ValueError('Core phase response missing')
     return json.loads(line,object_pairs_hook=unique)
 
-BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
+BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
+OWNER_HTTP_STEPS=frozenset({'owner_onboarding_status','owner_onboarding'})
+OWNER_HTTP_OUTCOMES=frozenset({'operation_failed','http_rejected','oversize','malformed_response','invalid_status','already_done','invalid_auth_code'})
+def valid_owner_http_failure(value):
+    if type(value) is not dict or set(value)!={'phase','step','outcome','http_status'} or value['phase']!='initial_failure' or type(value['step']) is not str or value['step'] not in OWNER_HTTP_STEPS or type(value['outcome']) is not str or value['outcome'] not in OWNER_HTTP_OUTCOMES:return False
+    status=value['http_status'];step=value['step'];outcome=value['outcome']
+    if status is not None and (type(status) is not int or not 100<=status<=599):return False
+    allowed=(200,) if step=='owner_onboarding_status' else (200,201)
+    if outcome=='invalid_status':return status is None
+    if outcome=='operation_failed':return True
+    if outcome=='http_rejected':return status is not None and status not in allowed
+    if status not in allowed:return False
+    if outcome=='already_done':return step=='owner_onboarding_status'
+    if outcome=='invalid_auth_code':return step=='owner_onboarding'
+    return outcome in ('oversize','malformed_response')
 def require_initial(value):
+    if valid_owner_http_failure(value):
+        print(json.dumps({'stage':'native_actor_bootstrap','step':value['step'],'passed':False,'outcome':value['outcome'],'http_status':value['http_status']}),flush=True)
+        raise ValueError('stock actor bootstrap rejected')
     if type(value) is dict and set(value)=={'phase','step'} and value['phase']=='initial_failure' and type(value['step']) is str and value['step'] in BOOTSTRAP_STEPS:
         print(json.dumps({'stage':'native_actor_bootstrap','step':value['step'],'passed':False}),flush=True)
         raise ValueError('stock actor bootstrap rejected')
