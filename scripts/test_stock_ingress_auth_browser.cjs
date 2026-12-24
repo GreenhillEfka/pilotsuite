@@ -1730,7 +1730,10 @@ function start(script,args,find){
   const recorded=historyRegion.locator('.brain-history-last');
   await recorded.getByText('18,75 °C',{exact:true}).waitFor();
   assert.ok(Number.isFinite(Date.parse(await recorded.locator('time').getAttribute('datetime'))));
-  await historyRegion.getByText(/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/).waitFor();
+  const visibleRange=historyRegion.locator('p.brain-history-summary'),description=chart.locator('desc');
+  await visibleRange.waitFor();assert.match(await visibleRange.textContent(),/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/);
+  assert.equal(await visibleRange.count(),1);assert.equal(await description.count(),1);
+  assert.match(await description.textContent(),/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/);assert.equal(await description.isVisible(),false);
   const scaleInfo=await chart.evaluate(el=>{
    const ticks=[...el.querySelectorAll('[data-axis-time]')];
    return {times:ticks.map(mark=>Date.parse(mark.dataset.axisTime)),labels:ticks.map(mark=>mark.textContent),

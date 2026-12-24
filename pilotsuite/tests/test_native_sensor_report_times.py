@@ -159,6 +159,7 @@ class NativeSensorReportTests(unittest.TestCase):
         space={'__package__':package.__name__,'source':N(_principal=principal,_active=lambda:True),'hass':hass,
                'er':N(async_get=lambda _:reg),'lr':N(async_get=lambda _:N(async_get_label=lambda _tag:None)),
                'workspace_listing':listing,'existing_subrooms':rooms,'POLICY_READ':'read','MANUAL_LIGHTING_LABEL':'manual',
+               'CORE_VERSION':'2026.12.3',
                'managed_scenes':N(writable=lambda _:False),'afterrun_cap_source':None,'witness_buffer':None,
                'finite_learning':None,'timeline_run_preview':False,'OVERVIEW_ACTIVE_PATHS_READY':False,
                'global_zone_status':None,'scene_device_setup':None,'visual_instance_metadata':lambda *a:{},
@@ -168,6 +169,9 @@ class NativeSensorReportTests(unittest.TestCase):
             async def invoke(msg):await space['workspace'](hass,conn,{'id':1,'type':'fixture/workspace',**msg})
             asyncio.run(invoke({'anchor':ANCHOR}));self.assertEqual(results[-1][0],'result')
             response=results[-1][1][1];report=response.pop('sensor_report_times')
+            # Plain native workspace now also reports its supported passive
+            # departure review; special modes must not expose that capability.
+            self.assertIs(response.pop('departure_review_supported'),True)
             self.assertEqual(calls,['principal','ordinary','subrooms','principal','fresh_capture'])
             self.assertEqual(next(row for row in report['items'] if row['entity']==SENSOR)['last_reported'],
                              self.states[SENSOR].last_reported.isoformat(timespec='microseconds'))

@@ -2185,7 +2185,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert(history.every(row=>row.entity_ids.length<=8));assert.equal(inlineProofReads,before*2);
    await sensors.getByRole('button',{name:'Verlauf: CO2 Test',exact:true}).click();
    await panel.getByRole('heading',{name:'Sensorverlauf',exact:true}).waitFor();
-   await panel.getByText(/Aufgezeichnete Spanne: 0 ppm bis 1,5 ppm/).waitFor();
+   const historyRegion=panel.getByRole('region',{name:'Aufgezeichneter Verlauf',exact:true});
+   const visibleRange=historyRegion.locator('p.brain-history-summary'),description=historyRegion.locator('svg desc');
+   await visibleRange.waitFor();assert.match(await visibleRange.textContent(),/Aufgezeichnete Spanne: 0 ppm bis 1,5 ppm/);
+   assert.equal(await visibleRange.count(),1);assert.equal(await description.count(),1);
+   assert.match(await description.textContent(),/Aufgezeichnete Spanne: 0 ppm bis 1,5 ppm/);assert.equal(await description.isVisible(),false);
    assert.equal(count(),before+1);assert.equal(inlineProofReads,(before+1)*2);
    assert(!calls.some(row=>realCommands.has(row.type)));
    console.log(width+': actual App automatic visible W/kWh/ppm compact batches and Brain detail, no duplicate/commands');return;

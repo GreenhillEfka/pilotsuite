@@ -51,7 +51,7 @@ class BrainRegistryEndpoint(unittest.IsolatedAsyncioTestCase):
         node.decorator_list=[]
         seen=[];replies=[]
         async def principal(conn):
-            return N(id='actor',permissions=N(check_entity=lambda entity,policy:policy=='read'))
+            return N(id='actor',is_admin=False,permissions=N(check_entity=lambda entity,policy:policy=='read'))
         source=N(_principal=principal,_active=lambda:True)
         adapt=lambda api:N(async_get=lambda h:api)
         registry=N(entities={'x':row('binary_sensor.work',{'habitus_zone','work'},'work')})

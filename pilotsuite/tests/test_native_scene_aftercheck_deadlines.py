@@ -203,6 +203,7 @@ class SceneCapabilityTests(unittest.TestCase):
         ns={'__package__':pkg.__name__,'source':observer.source,'hass':hass,'scene_aftercheck':observer,'executor':N(scene_aftercheck=observer),
             'er':N(async_get=lambda _:reg),'lr':N(async_get=lambda _:N(async_get_label=lambda _:None)),
             'workspace_listing':listing,'existing_subrooms':rooms,'POLICY_READ':'read','MANUAL_LIGHTING_LABEL':'manual',
+            'CORE_VERSION':'2026.12.3',
             'workspace_rule_parameters':lambda *a:[],'managed_scenes':N(writable=lambda _:False),
             'afterrun_cap_source':None,'witness_buffer':None,'finite_learning':None,'timeline_run_preview':False,
             'global_zone_status':None,'scene_device_setup':None,'visual_instance_metadata':lambda *a:{},
@@ -216,6 +217,7 @@ class SceneCapabilityTests(unittest.TestCase):
             asyncio.run(invoke({}));assert results[-1][0]=='result'
             ordinary=results[-1][1][1]
             self.assertNotIn('aftercheck_preview_supported',str(ordinary))
+            self.assertIs(ordinary['departure_review_supported'],True)
             with patch.object(M,'SCENE_AFTERCHECK_READY',True):
                 calls.clear();asyncio.run(invoke({}));self.assertEqual(results[-1][0],'result')
                 marked=results[-1][1][1]
@@ -224,6 +226,7 @@ class SceneCapabilityTests(unittest.TestCase):
                 self.assertEqual(marked,ordinary,'all original fields unchanged')
                 calls.clear();asyncio.run(invoke({'include_habitus_availability':True}))
                 self.assertNotIn('aftercheck_preview_supported',str(results[-1][1][1]));self.assertNotIn('fresh_claims',calls)
+                self.assertNotIn('departure_review_supported',results[-1][1][1])
                 # Same observer object but disconnected from the actual executor.
                 ns['executor'].scene_aftercheck=None;asyncio.run(invoke({}))
                 self.assertNotIn('aftercheck_preview_supported',str(results[-1][1][1]))

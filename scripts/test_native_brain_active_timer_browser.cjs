@@ -37,7 +37,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
         if(!options?.quick||anchor!==zones[0].anchor||row.entity!=='sensor.fixture_lux')throw Error('wrong preview');
         host.textContent='Verlauf der letzten sechs Stunden';
       },memberName:id=>id==='timer.after_hours'?'Nachlaufzeit':id,
-      onDrill:anchor=>brain.showZone(anchor,inventories[zones.findIndex(row=>row.anchor===anchor)],anchor===zones[0].anchor?[{entity:'sensor.fixture_lux',name:'Helligkeit',unit:'lx'}]:[],true,false,anchor===zones[0].anchor?[{entity:'light.unlinked',name:'Manuell schaltbare Testleuchte'},{entity:'switch.manual_only',name:'Manuelle Steckdose'}]:[])
+      onDrill:anchor=>{window.fixtureDrillCount=(window.fixtureDrillCount??0)+1;return brain.showZone(anchor,inventories[zones.findIndex(row=>row.anchor===anchor)],anchor===zones[0].anchor?[{entity:'sensor.fixture_lux',name:'Helligkeit',unit:'lx'}]:[],true,false,anchor===zones[0].anchor?[{entity:'light.unlinked',name:'Manuell schaltbare Testleuchte'},{entity:'switch.manual_only',name:'Manuelle Steckdose'}]:[]);}
     });
     window.openLongSensorHistory=()=>{
       const sensor={entity:'sensor.long_history',name:'TemperaturSensorMitEinemSehrLangenZusammengelegtenRaumnamen',unit:'°C'};
@@ -219,11 +219,48 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     });
     assert.notEqual(await geometry(),ruleGeometry,'held pinch remains active in the selected rule');
     // Rule maps are leaves: outward zoom changes the camera, not the
-    // selected rule. The explicit zone crumb is the authorized return path.
-    const beforeRuleZoomOut=await geometry();
+    // selected rule. The held gesture above can already be at the camera
+    // limit, so establish the deliberate existing reset's distance-5 pose
+    // before independently testing the next gesture. No timing-only wait.
+    await page.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
+    const ruleLevel=()=>page.locator('.brain-panel').getAttribute('data-brain-level');
+    const ruleGeometryAll=()=>scene.locator('.brain-objects g[transform]').evaluateAll(nodes=>
+      nodes.map(node=>[node.getAttribute('transform'),node.querySelector('circle')?.getAttribute('r')]));
+    assert.equal(await ruleLevel(),'rule');
+    assert.equal(await scene.evaluate(node=>node===window.fixtureContinuityStage&&node.isConnected),true);
+    const beforeRuleZoomOut=await geometry(),beforeRuleProjection=await ruleGeometryAll();
+    const originalBefore=await page.evaluate(()=>({entity:window.originalEntity??null,drills:window.fixtureDrillCount??0}));
     await pinch(await scene.boundingBox(),false);
-    assert.equal(await page.locator('.brain-panel').getAttribute('data-brain-level'),'rule');
+    assert.equal(await ruleLevel(),'rule');
     assert.notEqual(await geometry(),beforeRuleZoomOut,'outward rule pinch still moves the camera');
+    const maxRuleProjection=await ruleGeometryAll();
+    assert.notDeepEqual(maxRuleProjection,beforeRuleProjection,'actual projected positions and radii change');
+    // This 62→28 span from the reset distance reaches the upper clamp (8).
+    // Repeating outward there must neither move the camera nor drill.
+    await pinch(await scene.boundingBox(),false);
+    assert.equal(await ruleLevel(),'rule');
+    assert.deepEqual(await ruleGeometryAll(),maxRuleProjection,'outward at upper clamp is stable');
+    // Move back inside the range with a real inward pinch away from any
+    // visible marker, not a click or an implicit scope transition.
+    const emptyRule=await scene.evaluate(stage=>{
+      const stageBox=stage.getBoundingClientRect();
+      const markers=[...stage.querySelectorAll('.native-brain-markers button:not([hidden])')].map(el=>el.getBoundingClientRect());
+      return [36,stageBox.width-36].flatMap(dx=>[36,stageBox.height-36].map(dy=>({x:stageBox.x+dx,y:stageBox.y+dy,width:0,height:0})))
+        .find(({x,y})=>markers.every(box=>x<box.left-38||x>box.right+38||y<box.top-38||y>box.bottom+38));
+    });
+    assert.ok(emptyRule,'there is empty rule-map space away from all visible markers');
+    await pinch(emptyRule);
+    assert.equal(await ruleLevel(),'rule');
+    const inwardRuleProjection=await ruleGeometryAll();
+    assert.notDeepEqual(inwardRuleProjection,maxRuleProjection,'inward rule pinch leaves upper clamp');
+    await pinch(await scene.boundingBox(),false);
+    assert.equal(await ruleLevel(),'rule');
+    assert.notDeepEqual(await ruleGeometryAll(),inwardRuleProjection,'outward again moves inside rule leaf');
+    assert.deepEqual(await ruleGeometryAll(),maxRuleProjection,'outward returns exactly to upper clamp');
+    assert.deepEqual(await page.evaluate(()=>({entity:window.originalEntity??null,drills:window.fixtureDrillCount??0})),originalBefore,'no scope read or original entity opened by rule pinch');
+    assert.equal(await scene.evaluate(node=>node===window.fixtureContinuityStage&&node.isConnected),true);
+    console.log('PASS actual rule-camera projection: deliberate reset, outward motion, stable clamp, inward motion, exact outward return; same stage/rule, no scope read/original action');
+    // The explicit zone crumb is still the authorized return path.
     await page.getByRole('navigation',{name:'Brain-Zoomstufe'}).getByRole('button',{name:'Testzone 1',exact:true}).click();
     await page.locator('.brain-panel[data-brain-level="zone"]').waitFor();
     await scene.scrollIntoViewIfNeeded();
