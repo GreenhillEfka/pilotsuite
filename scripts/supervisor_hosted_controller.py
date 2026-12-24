@@ -177,6 +177,23 @@ def exported_source(path):
     # distinct from deliberately added fixture-only hooks.
     return subprocess.check_output(['git','-C',str(ROOT),'show',SOURCE+':'+path],stderr=subprocess.DEVNULL)
 
+def stage_fixture_openssl(raw,production):
+    # The fixture requires an OpenSSL CLI but the base does not declare it.
+    # Reuse the exact already published dependency instruction from SOURCE,
+    # never alter the source generator or substitute a package/version.
+    base=b'FROM ghcr.io/home-assistant/base-python:3.14-alpine3.24-2026.06.1@sha256:f5a3334bf992c36fbf2d1a0fbd7138cc5689967c1f98e3982111195be273eb76'
+    install=b'RUN apk add --no-cache openssl=3.5.10-r0 && openssl version'
+    guard=b'RUN test "${BUILD_ARCH}" = amd64 && command -v openssl && pip --isolated install --no-index --no-cache-dir --only-binary=:all: --require-hashes --requirement requirements-amd64.lock'
+    if (type(raw) is not bytes or type(production) is not bytes
+            or hashlib.sha256(production).hexdigest()!='1aba84fae0ffca905e13a76dd624c9b3f44100430cb71141dd68b2f5cb6df61a'
+            or production.splitlines().count(base+b' AS base')!=1
+            or production.splitlines().count(install)!=1
+            or raw.splitlines().count(base)!=1 or not raw.startswith(base+b'\n')
+            or raw.splitlines().count(guard)!=1 or raw.count(guard+b'\n')!=1
+            or install in raw or b'apk add' in raw):
+        raise ValueError('unexpected public OpenSSL fixture dependency source')
+    return raw.replace(guard+b'\n',install+b'\n'+guard+b'\n',1)
+
 def stage_fixture(work,run_id):
     original=generate_fixture(SOURCE,run_id,work/'ps_pair_fixture')
     staged=work/'hosted';staged.mkdir(mode=0o700)
@@ -188,6 +205,7 @@ def stage_fixture(work,run_id):
                 needle=b'    async def started(_app):\n';assert raw.count(needle)==1
                 raw=raw.replace(needle,needle+b'        from hosted_app_probe import record_startup\n        record_startup(descriptor,delivered,admitted,generation)\n')
             elif name.as_posix()=='Dockerfile':
+                raw=stage_fixture_openssl(raw,exported_source('pilotsuite/Dockerfile'))
                 needle=b'COPY fixture_start.py fixture.json ./\n';assert raw.count(needle)==1
                 raw=raw.replace(needle,b'COPY fixture_start.py fixture.json hosted_app_probe.py ./\nCOPY config.yaml Dockerfile fixture-receipt.json hosted-source-receipt.json ./source-meta/\n')
             private_write(target,raw)

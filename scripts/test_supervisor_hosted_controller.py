@@ -57,8 +57,28 @@ class Offline(unittest.TestCase):
             manifest=json.loads(unchanged)
             for k in ('hassio_api','homeassistant_api','auth_api','ingress','host_network'):self.assertIs(manifest[k],False)
             self.assertIs(manifest['apparmor'],True)
+            install=b'RUN apk add --no-cache openssl=3.5.10-r0 && openssl version\n'
+            before=(original/'Dockerfile').read_bytes();after=(staged/'Dockerfile').read_bytes()
+            production=host.exported_source('pilotsuite/Dockerfile')
+            self.assertNotIn(install,before);self.assertEqual(after.count(install),1)
+            self.assertEqual(after,host.stage_fixture_openssl(before,production).replace(b'COPY fixture_start.py fixture.json ./\n',b'COPY fixture_start.py fixture.json hosted_app_probe.py ./\nCOPY config.yaml Dockerfile fixture-receipt.json hosted-source-receipt.json ./source-meta/\n'))
+            self.assertLess(after.index(install),after.index(b'command -v openssl && pip --isolated'))
+            self.assertEqual((staged/'requirements-amd64.lock').read_bytes(),host.exported_source('pilotsuite/requirements-amd64.lock'))
+            self.assertEqual(receipt['members']['Dockerfile'],hashlib.sha256(after).hexdigest())
+            self.assertEqual(original_receipt['members']['Dockerfile'],hashlib.sha256(before).hexdigest())
             roster=host.staged_roster(staged);self.assertEqual(len(roster),18);self.assertIn('source-meta/hosted-source-receipt.json',roster);self.assertIn('source-meta/Dockerfile',roster)
             for f in ('fixture_start.py','hosted_app_probe.py'):ast.parse((staged/f).read_bytes())
+    def test_exact_public_openssl_dependency_rejects_mismatches(self):
+        with tempfile.TemporaryDirectory() as t:
+            path=Path(t);host.stage_fixture(path,'a'*32)
+            raw=(path/'ps_pair_fixture'/'Dockerfile').read_bytes();production=host.exported_source('pilotsuite/Dockerfile')
+            install=b'RUN apk add --no-cache openssl=3.5.10-r0 && openssl version\n'
+            for bad in (production.replace(install,b''),production+install,production.replace(b'openssl=3.5.10-r0',b'openssl'),production.replace(b'3.14-alpine3.24-2026.06.1',b'unknown'),production+b'\n'):
+                self.assertRaises(ValueError,host.stage_fixture_openssl,raw,bad)
+            guard=next(line for line in raw.splitlines() if b'command -v openssl' in line)
+            for bad in (raw.replace(guard,b''),raw+guard+b'\n',raw+install,raw.replace(b'3.14-alpine3.24-2026.06.1',b'unknown'),raw.replace(b'--require-hashes',b'')):
+                self.assertRaises(ValueError,host.stage_fixture_openssl,bad,production)
+            self.assertRaises(ValueError,host.stage_fixture_openssl,raw.decode(),production)
     def test_birth_and_retained_identity(self):
         previous={'generation':'1','instance':'i','ca':'c','leaf_sha256':'l'};current=previous|{'generation':'2'}
         old=('old','image','1','time1','true');new=('new','image','2','time2','true');known={'1'};host.assert_restarted((old,previous),(new,current),known);self.assertEqual(known,{'1','2'})
