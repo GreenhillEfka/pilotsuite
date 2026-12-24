@@ -586,6 +586,65 @@ class Offline(unittest.TestCase):
                 if len(seen)==bad:raise ValueError(secret)
             with patch.object(host,'docker',return_value='') as docker,redirect_stdout(out):self.assertRaises(ValueError,host.builder_events,birth,1_000_000_001,2_000_000_002)
             self.assertEqual(docker.call_count,0 if bad==1 else 1);self.assertEqual(out.getvalue(),'')
+    def test_supervisor_attempt_log_exact_categories_and_no_raw(self):
+        uid='a'*64;secret='MUST-NOT-BE-PRINTED';tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141'
+        stamp='2026-12-24T00:00:00.123456789Z';lo=host.docker_log_ns(stamp)-1;hi=lo+2
+        def row(logger,level,message,colour=False):
+            body=f'2026-12-24 00:00:00.123+00:00 {level} (MainThread) [{logger}] {message}'
+            if colour:body='\x1b[31m'+body+'\x1b[0m'
+            return stamp+' '+body
+        matching=[row('supervisor.apps.app','INFO','Creating Home Assistant app data folder /data/apps/data/'+host.SLUG),row('supervisor.docker.app','INFO','Starting build for '+tag,True),row('supervisor.apps.app','ERROR','Could not build image for app '+host.SLUG+": Can't get image metadata for "+tag+" after build: "+secret),row('supervisor.apps.app','ERROR','Could not pull image to update app '+host.SLUG+': '+secret),stamp+' raw continuation '+secret]
+        data=('\n'.join(matching)+'\n').encode()
+        out=io.StringIO();seen=[]
+        args=['docker','logs','--timestamps','--since',f'{lo//10**9}.{lo%10**9:09d}','--until',f'{hi//10**9}.{hi%10**9:09d}','--tail','128',uid]
+        with patch.object(host,'SUP_CREATED_ID',uid),patch.object(host,'bounded_attempt_log',return_value=data) as capture,redirect_stdout(out):host.supervisor_attempt_receipt(lambda:seen.append(True) or uid,lo,hi)
+        capture.assert_called_once_with(args);self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_supervisor_attempt_categories','data_folder_logged':True,'build_entered':True,'build_error':True,'image_pull_error':True,'metadata_error':True,'coverage':'bounded_exact_logger_observation_only'});self.assertNotIn(secret,out.getvalue());self.assertNotIn(uid,out.getvalue());self.assertNotIn(stamp,out.getvalue())
+        unrelated=[row('supervisor.apps.app','ERROR','Could not build image for app unrelated: '+secret),row('other.logger','ERROR','Could not build image for app '+host.SLUG+': '+secret),row('supervisor.docker.app','INFO','Starting build for '+tag+'-other'),row('supervisor.docker.manager','ERROR','Could not build image for app '+host.SLUG+': '+secret),stamp+' Traceback '+secret]
+        self.assertTrue(all(v is False for v in host.classify_supervisor_attempt('\n'.join(unrelated).encode(),lo,hi).values()))
+        self.assertTrue(host.classify_supervisor_attempt(row('supervisor.docker.app','ERROR','Docker build failed for '+tag+' (exit code 1). Build output:').encode(),lo,hi)['build_error'])
+        for bad in (secret.encode(),b'x'*131073,b'\xff',('\n'.join(matching*26)).encode(),(stamp+' \x1b[999m'+matching[0].split(' ',1)[1]).encode(),(stamp+' 2026-12-24 00:00:00.123+00:00 INVALID (MainThread) [supervisor.apps.app] '+secret).encode(),data.replace(stamp.encode(),b'2026-12-24T00:00:01.123456789Z'),row('supervisor.apps.app','ERROR','Could not build image for app '+host.SLUG+': '+secret+'\x1b[999m').encode(),data.replace(b'00:00:00.123+00:00',b'00:00:02.123+00:00')):
+            out=io.StringIO()
+            with patch.object(host,'SUP_CREATED_ID',uid),patch.object(host,'bounded_attempt_log',return_value=bad),redirect_stdout(out):self.assertRaises(ValueError,host.supervisor_attempt_receipt,lambda:uid,lo,hi)
+            self.assertEqual(out.getvalue(),'')
+        for bad_id,bad_window in ((secret,(lo,hi)),(uid,(hi,lo)),(uid,(1,600_000_000_002))):
+            with patch.object(host,'SUP_CREATED_ID',bad_id),patch.object(host,'bounded_attempt_log') as capture:self.assertRaises(ValueError,host.supervisor_attempt_receipt,lambda:None,*bad_window)
+            capture.assert_not_called()
+        for bad in (1,2):
+            seen=[];out=io.StringIO()
+            def same():
+                seen.append(True)
+                if len(seen)==bad:raise ValueError(secret)
+                return uid
+            with patch.object(host,'SUP_CREATED_ID',uid),patch.object(host,'bounded_attempt_log',return_value=data) as capture,redirect_stdout(out):self.assertRaises(ValueError,host.supervisor_attempt_receipt,same,lo,hi)
+            self.assertEqual(capture.call_count,0 if bad==1 else 1);self.assertEqual(out.getvalue(),'')
+        # Both captured identities must be exactly the created Supervisor.
+        for identities in (['b'*64],[uid,'b'*64]):
+            out=io.StringIO();values=iter(identities)
+            with patch.object(host,'SUP_CREATED_ID',uid),patch.object(host,'bounded_attempt_log',return_value=data) as capture,redirect_stdout(out):self.assertRaises(ValueError,host.supervisor_attempt_receipt,lambda:next(values),lo,hi)
+            self.assertEqual(capture.call_count,0 if len(identities)==1 else 1);self.assertEqual(out.getvalue(),'')
+        # Offset-normalized stock time in the same actual instant accepted;
+        # nearby queue delay within the fixed bound accepted, not arbitrary.
+        self.assertTrue(host.classify_supervisor_attempt(data.replace(b'00:00:00.123+00:00',b'01:00:00.123+01:00'),lo,hi)['build_entered'])
+        self.assertTrue(host.classify_supervisor_attempt(data.replace(b'00:00:00.123+00:00',b'00:00:00.999+00:00'),lo,hi)['build_entered'])
+    def test_bounded_attempt_log_pipe_never_exports_or_overreads(self):
+        secret=b'MUST-NOT-BE-PRINTED'
+        class Pipe:
+            def fileno(self):return 42
+            def close(self):self.closed=True
+        class Proc:
+            def __init__(self,status):
+                self.stdout=Pipe();self.status=status;self.finished=False;self.killed=False
+            def wait(self,timeout):self.finished=True;return self.status
+            def poll(self):return self.status if self.finished else None
+            def kill(self):self.killed=True
+        for chunks,ready,status,limit,expected in (([secret,b''],True,0,128,secret),([secret],True,0,4,None),([secret,b''],True,1,128,None),([],False,0,128,None)):
+            proc=Proc(status);out=io.StringIO();args=['fixed','local-only']
+            with patch.object(host.subprocess,'Popen',return_value=proc) as popen,patch.object(host.select,'select',return_value=([proc.stdout] if ready else [],[],[])),patch.object(host.os,'read',side_effect=chunks) as read,redirect_stdout(out):
+                if expected is not None:self.assertEqual(host.bounded_attempt_log(args,limit=limit),expected)
+                else:self.assertRaises(ValueError,host.bounded_attempt_log,args,limit=limit)
+            popen.assert_called_once_with(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT);self.assertEqual(out.getvalue(),'');self.assertTrue(proc.stdout.closed)
+            self.assertTrue(all(c.args[1]<=min(4096,limit+1) for c in read.call_args_list))
+            if not ready or limit==4:self.assertTrue(proc.killed)
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

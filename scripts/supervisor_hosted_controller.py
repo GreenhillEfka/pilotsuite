@@ -4,6 +4,7 @@ Current image lock is unresolved and intentionally prevents launch.
 """
 import ast,hashlib,json,os,platform,re,select,shutil,stat,subprocess,sys,tempfile,time
 from pathlib import Path
+from datetime import datetime,timezone
 from uuid import uuid4
 from build_supervisor_private_test_artifact import generate as generate_fixture,FILES as PUBLIC_FIXTURE_FILES
 
@@ -504,6 +505,92 @@ def builder_events(assert_system,since_ns,until_ns):
     assert_system()
     print(json.dumps({'stage':'fixture_builder_historical_events','create_observed':'create' in seen,'start_observed':'start' in seen,'die_observed':'die' in seen,'destroy_observed':'destroy' in seen,'exit_observed':exit_status,'coverage':'bounded_cache_observation_only'}),flush=True)
 
+def bounded_attempt_log(args,*,limit=131072,seconds=10):
+    # Read only this local Docker CLI's bounded pipe. Never stream raw
+    # bytes to stdout/stderr, disk, artifacts or exception text.
+    proc=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    end=time.monotonic()+seconds;data=bytearray()
+    try:
+        while True:
+            remaining=end-time.monotonic()
+            if remaining<=0 or not select.select([proc.stdout],[],[],remaining)[0]:raise ValueError('attempt log unavailable')
+            chunk=os.read(proc.stdout.fileno(),min(4096,limit+1-len(data)))
+            if not chunk:break
+            data.extend(chunk)
+            if len(data)>limit:raise ValueError('attempt log too large')
+        if proc.wait(timeout=max(0.001,end-time.monotonic()))!=0:raise ValueError('attempt log rejected')
+        return bytes(data)
+    finally:
+        if proc.poll() is None:proc.kill();proc.wait(timeout=2)
+        proc.stdout.close()
+
+def docker_log_ns(value):
+    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z',value)
+    if not match:raise ValueError('unexpected attempt log timestamp')
+    second=datetime.fromisoformat(match[1]).replace(tzinfo=timezone.utc)
+    epoch=datetime(1970,1,1,tzinfo=timezone.utc);delta=second-epoch
+    return (delta.days*86400+delta.seconds)*1_000_000_000+int((match[2] or '').ljust(9,'0'))
+
+def classify_supervisor_attempt(raw,since_ns,until_ns):
+    if type(raw) is not bytes or len(raw)>131072:raise ValueError('attempt log unavailable')
+    lines=raw.decode('utf-8','strict').splitlines()
+    if len(lines)>128:raise ValueError('attempt log rows exceeded')
+    receipt={name:False for name in ('data_folder_logged','build_entered','build_error','image_pull_error','metadata_error')}
+    tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141'
+    # Stock bootstrap.py SupervisorLogFormatter, optional known SGR at edges.
+    sgr=r'\x1b\[(?:0|3[1-7]|9[0-7])m'
+    header=re.compile(r'(?:'+sgr+r')*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}) (INFO|WARNING|ERROR|CRITICAL|DEBUG) \([A-Za-z0-9_ -]{1,64}\) \[([a-zA-Z0-9_.]+)\] (.*)')
+    def metadata(msg):
+        return msg.startswith("Can't get image metadata for "+tag+" after build: ") or msg=="Timeout getting image metadata for "+tag+" after build"
+    for line in lines:
+        stamp,space,body=line.partition(' ')
+        if not space:raise ValueError('unexpected attempt log row')
+        when=docker_log_ns(stamp)
+        if not since_ns<=when<=until_ns:raise ValueError('attempt log outside interval')
+        # Tracebacks and multiline docker output lack a complete pinned
+        # header and are ignored, never used to assign a category.
+        body=re.sub(r'(?:'+sgr+r')+$','',body)
+        match=header.fullmatch(body)
+        if not match:
+            # Header-shaped malformed or unsupported colour is ambiguous
+            # (ordinary continuation without a header is merely ignored).
+            if re.match(r'^(?:\x1b|\d{4}-\d{2}-\d{2} )',body):raise ValueError('unexpected stock logger header')
+            continue
+        try:
+            logger_time=datetime.fromisoformat(match[1]).astimezone(timezone.utc)
+            delta=logger_time-datetime(1970,1,1,tzinfo=timezone.utc)
+            logger_ns=(delta.days*86400+delta.seconds)*1_000_000_000+delta.microseconds*1000
+        except ValueError:raise ValueError('unexpected stock logger time') from None
+        # The stock formatter rounds to milliseconds; Docker's outer UTC
+        # timestamp is primary. A tight tolerance accommodates queue delay
+        # but never associates a distant/stale internal logger timestamp.
+        if abs(when-logger_ns)>1_000_000_000 or not since_ns-1_000_000_000<=logger_ns<=until_ns+1_000_000_000:raise ValueError('stock logger timestamp mismatch')
+        level,logger,msg=match[2],match[3],match[4]
+        if '\x1b' in msg or any(ord(c)<32 and c!='\t' for c in msg):raise ValueError('unexpected stock logger control')
+        if logger=='supervisor.apps.app':
+            if level=='INFO' and msg=='Creating Home Assistant app data folder /data/apps/data/'+SLUG:receipt['data_folder_logged']=True
+            if level=='ERROR':
+                for prefix,kind in (('Could not build image for app '+SLUG+': ','build_error'),('Could not pull image to update app '+SLUG+': ','image_pull_error')):
+                    if msg.startswith(prefix) and len(msg)>len(prefix):
+                        receipt[kind]=True
+                        if metadata(msg[len(prefix):]):receipt['metadata_error']=True
+        if logger=='supervisor.docker.app':
+            if level=='INFO' and msg=='Starting build for '+tag:receipt['build_entered']=True
+            if level=='ERROR':
+                if msg.startswith("Can't build "+tag+": ") or re.fullmatch(r'Docker build failed for '+re.escape(tag)+r' \(exit code [0-9]{1,3}\)\. Build output:',msg):receipt['build_error']=True
+                if metadata(msg):receipt['metadata_error']=True
+    return receipt
+
+def supervisor_attempt_receipt(assert_system,since_ns,until_ns):
+    if type(since_ns) is not int or type(until_ns) is not int or since_ns<=0 or not 0<until_ns-since_ns<=600_000_000_000 or type(SUP_CREATED_ID) is not str or not re.fullmatch('[a-f0-9]{64}',SUP_CREATED_ID):raise ValueError('invalid fixture attempt window or identity')
+    def stamp(ns):return f'{ns//1_000_000_000}.{ns%1_000_000_000:09d}'
+    created=SUP_CREATED_ID
+    if assert_system()!=created or SUP_CREATED_ID!=created:raise ValueError('Supervisor created identity mismatch')
+    raw=bounded_attempt_log(['docker','logs','--timestamps','--since',stamp(since_ns),'--until',stamp(until_ns),'--tail','128',created])
+    receipt=classify_supervisor_attempt(raw,since_ns,until_ns)
+    if assert_system()!=created or SUP_CREATED_ID!=created:raise ValueError('Supervisor created identity changed')
+    print(json.dumps({'stage':'fixture_supervisor_attempt_categories',**receipt,'coverage':'bounded_exact_logger_observation_only'}),flush=True)
+
 def phase(client,op,**fields):
     client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
     value=recv(client)
@@ -625,6 +712,7 @@ def hosted():
         def assert_diagnostic_system():
             restarted_core_unchanged()
             if require_pinned_birth(SUP,pins['supervisor'],sup_image)!=initial_supervisor_birth:raise ValueError('pinned Supervisor changed')
+            return initial_supervisor_birth[0]
         install_failure_presence(assert_diagnostic_system,baseline=True)
         attempt_start=time.time_ns()
         try:phase(client,'install')
@@ -634,6 +722,8 @@ def hosted():
                 try:install_failure_presence(assert_diagnostic_system)
                 except (ValueError,OSError,subprocess.SubprocessError):pass
                 try:builder_events(assert_diagnostic_system,attempt_start,attempt_end)
+                except (ValueError,OSError,subprocess.SubprocessError):pass
+                try:supervisor_attempt_receipt(assert_diagnostic_system,attempt_start,attempt_end)
                 except (ValueError,OSError,subprocess.SubprocessError):pass
             raise
         assert_diagnostic_system()
