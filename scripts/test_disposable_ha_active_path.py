@@ -44,6 +44,16 @@ class InertSwitch(SwitchEntity):
         self._attr_is_on=False
         self.async_write_ha_state()
 
+class DepartureOutlet(InertSwitch):
+    """Actual loaded inert original outlet, no service invocation in review."""
+    def __init__(self,name,on=False):
+        from homeassistant.components.switch import SwitchDeviceClass
+        self._attr_name=name
+        self._attr_unique_id=name.lower().replace(" ","_")+"_only"
+        self._attr_device_class=SwitchDeviceClass.OUTLET
+        self._attr_is_on=on
+
+
 class AltInertLight(InertLight):
     _attr_name='Alternate fixture'
     _attr_unique_id='alternate_fixture_only'
@@ -154,6 +164,521 @@ async def run_mixed_scene_dry(hass,temp,comp,light,admin,token,url,labels,tag,ar
     print('PASS genuine mixed dry-only scene comparison, static exact revision, denied/unknown/group/scope and light path, zero services; own fixture restored',flush=True)
 
 
+async def run_departure_coverage(hass,temp,comp,light,admin,token,url,labels,tag,area,reg):
+    """Genuine pinned HA static scene/selected exact originals, no services."""
+    from homeassistant.auth.const import GROUP_ID_READ_ONLY
+    from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
+    from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
+    from homeassistant.core import State
+    from homeassistant.helpers.entity_registry import RegistryEntryHider
+    from custom_components.pilotsuite_single_action.scene_scope import native_scene, mixed_scene_dry
+    from custom_components.pilotsuite_single_action.parameters import native_component
+    from custom_components.pilotsuite_single_action import native_departure_coverage as coverage_adapter
+    from test_native_workspace_install_core import assert_disposable_modules
+    assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.scene_scope','.native_departure_coverage')
+    anchor='binary_sensor.anchor'
+    normal='scene.departure_normal_fixture';mixed='scene.departure_mixed_fixture'
+    target='switch.departure_target';active='switch.departure_charger';exempt='switch.departure_exempt'
+    unknown='switch.departure_unknown';foreign='switch.departure_foreign';outside_off='light.alternate_fixture'
+    assert 'recorder' not in hass.config.components, 'no Recorder setup for departure choice/coverage'
+    control=labels.async_create('PilotSuite Control').label_id;scene_label=labels.async_create('PilotSuite Zone Scene').label_id
+    foreign_tag=labels.async_create('Fixture foreign zone').label_id
+    foreign_area=area_registry.async_get(hass).async_create('Fixture foreign area',labels={foreign_tag})
+    foreign_anchor=reg.async_get_or_create('binary_sensor','proof_test','departure_foreign_anchor',
+                                          suggested_object_id='departure_foreign_anchor')
+    top=labels.async_get_label('habitus_zone').label_id
+    reg.async_update_entity(foreign_anchor.entity_id,area_id=foreign_area.id,labels={top,foreign_tag})
+    hass.states.async_set(foreign_anchor.entity_id,'off',{'device_class':'occupancy'})
+    for entity in (normal,mixed):reg.async_update_entity(entity,area_id=area.id,labels={tag,control,scene_label})
+    for entity in (target,active,exempt,unknown,outside_off):reg.async_update_entity(entity,area_id=area.id,labels={tag})
+    reg.async_update_entity(foreign,area_id=foreign_area.id,labels={foreign_tag})
+    await hass.async_block_till_done()
+    for scene,expected in ((normal,{light}),(mixed,{light,target})):
+      obj=hass.data[DATA_PLATFORM].entities[scene];row=reg.async_get(scene);sample=hass.states.get(scene)
+      assert type(obj) is HomeAssistantScene and obj.hass is hass and obj.entity_id==scene
+      assert obj.from_service is False and row.unique_id==obj.unique_id==sample.attributes['id']
+      assert set(obj.scene_config.states)==set(sample.attributes['entity_id'])==expected
+      assert all(s.state=='off' and s.entity_id==key for key,s in obj.scene_config.states.items())
+    originals={}
+    for entity in (light,target,active,exempt,unknown,foreign,outside_off):
+      row=reg.async_get(entity);obj=native_component(hass,row.domain).get_entity(entity);sample=hass.states.get(entity)
+      assert obj.hass is hass and obj.entity_id==entity and obj.unique_id==row.unique_id and obj.registry_entry is row
+      assert sample.entity_id==entity and row.area_id==(foreign_area.id if entity==foreign else area.id)
+      if entity.startswith('switch.'):assert sample.attributes.get('device_class')=='outlet',sample
+      originals[entity]=(row,obj,sample)
+    assert hass.states.get(light).state==hass.states.get(target).state==hass.states.get(outside_off).state=='off'
+    assert hass.states.get(active).state==hass.states.get(exempt).state=='on'
+    events=[];unsubscribe=hass.bus.async_listen('call_service',lambda event:events.append(event.data))
+    reader=None
+    if '--departure-coverage-browser' in sys.argv:
+      try:
+        from secrets import token_urlsafe
+        from homeassistant.components.http.config import async_get_and_load_store
+        http_store=await async_get_and_load_store(hass)
+        if http_store.pending is not None:await http_store.async_promote_pending()
+        provider=next(item for item in hass.auth.auth_providers if item.type=='homeassistant')
+        username='fixture-native-admin';password=token_urlsafe(24)
+        await provider.async_add_auth(username,password)
+        credential=await provider.async_get_or_create_credentials({'username':username})
+        await hass.auth.async_link_user(admin,credential)
+        if (onboarding:=hass.data.get('onboarding')) is not None:onboarding.onboarded=True
+        print('PILOTSUITE_PROTOCOL:'+json.dumps({'port':int(url.rsplit(':',1)[1]),'username':username,'password':password,
+            'version':__version__,'anchor':anchor,'foreign_anchor':foreign_anchor.entity_id,'normal':normal,'mixed':mixed,
+            'normal_revision':native_scene(hass,anchor,normal,admin)[0].revision,
+            'mixed_revision':mixed_scene_dry(hass,anchor,mixed,admin)[0]['revision'],
+            'light':light,'target':target,'active':active,'exempt':exempt,'unknown':unknown,'outside_off':outside_off,
+            'tag':tag,'owner_registry_id':reg.async_get(anchor).id,
+            'registry_ids':{entity:row.id for entity,(row,obj,sample) in originals.items()}}),flush=True)
+        while line:=await hass.async_add_executor_job(sys.stdin.readline):
+          op=json.loads(line).get('op')
+          if op=='unknown':
+            obj=originals[unknown][1];obj._attr_available=False;obj.async_write_ha_state()
+          elif op in ('state_off','restore'):
+            obj=originals[active][1];obj._attr_is_on=op=='restore';obj.async_write_ha_state()
+            if op=='restore':reg.async_update_entity(active,area_id=area.id,labels={tag})
+          elif op=='registry_revoke':reg.async_update_entity(active,labels=set())
+          elif op=='session_revoke':
+            for refresh in list(admin.refresh_tokens.values()):hass.auth.async_remove_refresh_token(refresh)
+          elif op!='audit':raise ValueError('unsupported departure UI fixture operation')
+          await hass.async_block_till_done()
+          print('PILOTSUITE_ACK:'+json.dumps({'op':op,'service_calls':len(events),'recorder':'recorder' in hass.config.components,
+              'active_state':hass.states.get(active).state,'unknown_state':hass.states.get(unknown).state,
+              'active_labels':sorted(reg.async_get(active).labels)}),flush=True)
+      finally:
+        unsubscribe()
+      return
+    async def authenticated(web,auth):
+      sock=await web.ws_connect(url+'/api/websocket')
+      await sock.receive_json();await sock.send_json({'type':'auth','access_token':auth})
+      assert (await sock.receive_json())['type']=='auth_ok'
+      return sock
+    sequence=count(1)
+    async def ask(sock,scene,revision,ok=True,anchor_id=anchor,mixed_mode=False,**extra):
+      request={'id':next(sequence),'type':comp+'/scene_difference','anchor':anchor_id,
+          'entity':scene,'revision':revision,**({'mixed_dry_only':True} if mixed_mode else {}),**extra}
+      await sock.send_json(request);reply=await sock.receive_json()
+      assert reply.get('success') is ok,{'request_type':request['type'],'scene':scene,'reply':reply}
+      if not ok:
+        assert 'result' not in reply
+        return None
+      return reply['result']
+    def selection(choices,roles):
+      sidecar=choices['departure_choices'];proofs={row['entity']:row['proof'] for row in sidecar['choices']}
+      return {'scene_proof':sidecar['scene_proof'],'selected':[
+          {'entity':entity,'proof':proofs[entity],'role':role} for entity,role in roles.items()]}
+    try:
+      normal_revision=native_scene(hass,anchor,normal,admin)[0].revision
+      mixed_revision=mixed_scene_dry(hass,anchor,mixed,admin)[0]['revision']
+      assert normal_revision!=mixed_revision
+      async with ClientSession() as web:
+        sock=await authenticated(web,token)
+        async with sock:
+          # Ordinary routes remain unchanged. Candidate discovery is a
+          # deliberate explicit read, not an extension of these normal reads.
+          baseline=await ask(sock,normal,normal_revision)
+          assert set(baseline)=={'entity','revision','rows'}
+          baseline=await ask(sock,mixed,mixed_revision,mixed_mode=True)
+          assert set(baseline)=={'entity','revision','dry_only','rows'}
+          assert all(row['status']=='unchanged' for row in baseline['rows'])
+          candidates=[light,target,active,exempt,unknown,foreign,outside_off]
+          choices=await ask(sock,normal,normal_revision,departure_choices={'candidates':candidates})
+          assert set(choices)=={'entity','revision','departure_choices'}
+          sidecar=choices['departure_choices'];assert set(sidecar)=={'schema','scene_proof','expires_in_seconds','choices'}
+          assert sidecar['schema']=='pilotsuite/departure-choices/1' and sidecar['expires_in_seconds']==120
+          assert {row['entity'] for row in sidecar['choices']}==set(candidates)-{foreign}
+          assert all(set(row)=={'entity','proof'} and len(row['proof'])==64 for row in sidecar['choices'])
+          assert foreign not in json.dumps(choices) and all(originals[e][0].unique_id not in json.dumps(choices) for e in candidates)
+          assert all('current_state' not in row and 'name' not in row for row in sidecar['choices'])
+          roles={light:'check',active:'check',exempt:'exempt',unknown:'check',outside_off:'check'}
+          selected=selection(choices,roles)
+          # A genuinely loaded original changes its State after discovery.
+          # Its registry/instance identity remains exact, so UNKNOWN is
+          # distinct from an off command or a vanished unrelated entity.
+          unknown_obj=originals[unknown][1];unknown_obj._attr_available=False;unknown_obj.async_write_ha_state()
+          await hass.async_block_till_done()
+          assert hass.states.get(unknown).state=='unavailable' and reg.async_get(unknown) is originals[unknown][0]
+          answer=await ask(sock,normal,normal_revision,departure_coverage=selected)
+          assert set(answer)=={'entity','revision','departure_coverage'}
+          rows=answer['departure_coverage']
+          assert set(rows)=={'schema','basis','rows'} and rows['schema']=='pilotsuite/departure-coverage/1'
+          assert rows['basis']=='explicit_selected_zone_leaves_only'
+          assert {r['entity']:(r['status'],r['current_state'],r['scene_target']) for r in rows['rows']}=={
+              light:('covered','off','off'),active:('outside-on','on',None),exempt:('exempt','on',None),
+              unknown:('unknown',None,None),outside_off:('outside-off','off',None)},rows
+          assert target not in json.dumps(answer) and foreign not in json.dumps(answer)
+          assert all(set(row)=={'entity','status','current_state','scene_target'} for row in rows['rows'])
+          # Session-local proof may support another explicit read before
+          # expiry; it is not an actuator grant or one-use action receipt.
+          # The live selected original must be recomputed, not replayed.
+          active_obj=originals[active][1];active_obj._attr_is_on=False;active_obj.async_write_ha_state()
+          await hass.async_block_till_done()
+          current=await ask(sock,normal,normal_revision,departure_coverage=selected)
+          assert next(row for row in current['departure_coverage']['rows'] if row['entity']==active)['status']=='outside-off'
+          active_obj._attr_is_on=True;active_obj.async_write_ha_state();await hass.async_block_till_done()
+          # Separate deliberate mixed proof: a static mixed scene may be
+          # covered without granting scene execution or implicit device rights.
+          mixed_choices=await ask(sock,mixed,mixed_revision,mixed_mode=True,
+                departure_choices={'candidates':[active,target,foreign]})
+          assert {r['entity'] for r in mixed_choices['departure_choices']['choices']}=={active,target}
+          mixed_selected=selection(mixed_choices,{active:'check'})
+          mixed_answer=await ask(sock,mixed,mixed_revision,mixed_mode=True,departure_coverage=mixed_selected)
+          assert mixed_answer['departure_coverage']['rows']==[
+              {'entity':active,'status':'outside-on','current_state':'on','scene_target':None}]
+          await ask(sock,mixed,mixed_revision,False,mixed_mode=True,departure_coverage=selected)
+          await ask(sock,normal,normal_revision,False,anchor_id=foreign_anchor.entity_id,departure_coverage=selected)
+          forged={**selected,'scene_proof':selected['scene_proof'][:-64]+'0'*64}
+          await ask(sock,normal,normal_revision,False,departure_coverage=forged)
+          forged={**selected,'selected':[dict(selected['selected'][0],proof='0'*64),*selected['selected'][1:]]}
+          await ask(sock,normal,normal_revision,False,departure_coverage=forged)
+          forged={**selected,'selected':[dict(selected['selected'][0],entity=foreign),*selected['selected'][1:]]}
+          await ask(sock,normal,normal_revision,False,departure_coverage=forged)
+          await ask(sock,normal,normal_revision,False,departure_coverage=selection(choices,{light:'exempt'}))
+          await ask(sock,normal,normal_revision,False,departure_choices={'candidates':[active,active]})
+          await ask(sock,normal,normal_revision,False,departure_choices={'candidates':[active]},include_overlap_review=True)
+          await ask(sock,normal,normal_revision,False,departure_coverage=selected,include_scene_aftercheck=True)
+          # Real current native static content revision, not the ordinary
+          # scene membership proof. Mutate only this isolated loaded object.
+          obj=hass.data[DATA_PLATFORM].entities[normal];original=obj.scene_config.states[light]
+          try:
+            obj.scene_config.states[light]=State(light,'off',{'fixture_revision':'changed'})
+            assert native_scene(hass,anchor,normal,admin)[0].revision==normal_revision
+            await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+            obj.scene_config.states[light]=State(light,'on',{})
+            assert native_scene(hass,anchor,normal,admin)[0].revision==normal_revision
+            await ask(sock,normal,normal_revision,False,departure_choices={'candidates':[active]})
+          finally:obj.scene_config.states[light]=original
+          assert obj.scene_config.states[light] is original
+          obj.from_service=True
+          try:await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+          finally:obj.from_service=False
+          # The deadline check uses the actual adapter monotonic clock;
+          # advance only that test clock to its signed expiry, not HA time.
+          deadline=int(selected['scene_proof'].split('.')[1])
+          with patch.object(coverage_adapter,'monotonic',return_value=deadline):
+            await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+          # Fresh separate refresh session for the same actual actor must
+          # not use the prior short-lived proof.
+          other_refresh=await hass.auth.async_create_refresh_token(admin,client_id=url+'/')
+          other=await authenticated(web,hass.auth.async_create_access_token(other_refresh))
+          async with other:await ask(other,normal,normal_revision,False,departure_coverage=selected)
+          reader=await hass.auth.async_create_user('Scoped departure reader',group_ids=[GROUP_ID_READ_ONLY])
+          assert reader.permissions.check_entity(active,POLICY_READ) and not reader.permissions.check_entity(active,POLICY_CONTROL)
+          refresh=await hass.auth.async_create_refresh_token(reader,client_id=url+'/')
+          read_sock=await authenticated(web,hass.auth.async_create_access_token(refresh))
+          async with read_sock:
+            await ask(read_sock,mixed,mixed_revision,False,mixed_mode=True,departure_coverage=mixed_selected)
+            read_choices=await ask(read_sock,mixed,mixed_revision,mixed_mode=True,departure_choices={'candidates':[active]})
+            assert (await ask(read_sock,mixed,mixed_revision,mixed_mode=True,
+                departure_coverage=selection(read_choices,{active:'check'})))['departure_coverage']['rows'][0]['status']=='outside-on'
+            await ask(read_sock,normal,normal_revision,False,departure_choices={'candidates':[active]})
+          # Revoke the exact selected leaf's current ACL, physical area and
+          # direct native membership; every replay now fails closed.
+          original_check=type(admin.permissions).check_entity
+          with patch.object(type(admin.permissions),'check_entity',
+              lambda self,entity,access:False if entity==active else original_check(self,entity,access)):
+            await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+            denied=await ask(sock,normal,normal_revision,departure_choices={'candidates':[active]})
+            assert denied['departure_choices']['choices']==[]
+          reg.async_update_entity(active,area_id=foreign_area.id);await hass.async_block_till_done()
+          await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+          reg.async_update_entity(active,area_id=area.id,labels={tag,foreign_tag});await hass.async_block_till_done()
+          await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+          reg.async_update_entity(active,labels={tag},hidden_by=RegistryEntryHider.USER);await hass.async_block_till_done()
+          await ask(sock,normal,normal_revision,False,departure_coverage=selected)
+          reg.async_update_entity(active,hidden_by=None);await hass.async_block_till_done()
+          # Group-like state isn't admitted as one original even when the
+          # domain and local tag are otherwise valid.
+          old=hass.states.get(outside_off)
+          hass.states.async_set(outside_off,'off',{**old.attributes,'entity_id':[light]})
+          denied=await ask(sock,normal,normal_revision,departure_choices={'candidates':[outside_off]})
+          assert denied['departure_choices']['choices']==[]
+          hass.states.async_set(outside_off,old.state,old.attributes,context=old.context)
+          assert not events,events
+          print(f'PASS genuine Core {__version__}: selected static all-off normal/mixed scene departure review; exact loaded native originals, explicit chosen/exempt/unknown outside, dedicated current content revision, signed expiry/actor/session/scope/ACL, no unselected disclosure, no service/Recorder',flush=True)
+    finally:
+      unsubscribe()
+      if reader is not None:await hass.auth.async_remove_user(reader)
+
+
+async def run_passive_timer_projection(hass,temp,comp,admin,token,url,labels,tag,area,reg):
+    """Genuine stock Core selected-zone passive Timer reports, no control."""
+    from homeassistant.auth.const import GROUP_ID_READ_ONLY
+    from homeassistant.auth.models import Group
+    from homeassistant.auth.permissions.const import POLICY_READ, POLICY_CONTROL
+    from homeassistant.components.timer import TimerData
+    from homeassistant.components.timer.const import DATA_TIMER
+    from homeassistant.components.timer.entity import Timer
+    from homeassistant.helpers.entity_registry import RegistryEntryHider, RegistryEntryDisabler
+    from custom_components.pilotsuite_single_action.parameters import native_component
+    from test_native_workspace_install_core import assert_disposable_modules
+    assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.brain_device_scope')
+    anchor='binary_sensor.anchor';timer='timer.chain_fixture'
+    component=native_component(hass,'timer');data=hass.data[DATA_TIMER]
+    assert type(data) is TimerData and data.component is component
+    async def exact(entity):
+        await hass.async_block_till_done()
+        row=reg.async_get(entity);obj=component.get_entity(entity);state=hass.states.get(entity)
+        assert type(obj) is Timer and obj.registry_entry is row and obj.hass is hass and obj.available is True
+        assert obj.entity_id==row.entity_id==state.entity_id and obj.unique_id==row.unique_id and obj.state==state.state
+        return obj
+    live=await exact(timer)
+    assert live.state=='idle'
+    events=[];unsubscribe=hass.bus.async_listen('call_service',lambda event:events.append(event.data))
+    reader=None
+    async def auth(sock,access):
+        assert (await sock.receive_json())['type']=='auth_required'
+        await sock.send_json({'type':'auth','access_token':access})
+        assert (await sock.receive_json())['type']=='auth_ok'
+    try:
+      async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+        await auth(sock,token);sequence=count(1)
+        async def ask(peer,kind,ok=True,**extra):
+            req={'id':next(sequence),'type':kind,**extra}
+            await peer.send_json(req);response=await peer.receive_json(timeout=20)
+            assert response['id']==req['id'] and response['success'] is ok,(kind,response)
+            return response.get('result')
+        async def scope(peer=sock):
+            body=await ask(peer,comp+'/workspace',anchor=anchor,include_device_scope=True)
+            projection=body['device_scope']['passive_original_timers']
+            assert projection['schema']=='pilotsuite/passive-original-timers/1' and projection['anchor']==anchor
+            assert not any(row['entity'].startswith('timer.') for row in body['members'])
+            assert not any(entity.startswith('timer.') for group in body['device_scope']['devices'] for entity in group['entities'])
+            assert not any(entity.startswith('timer.') for entity in body['device_scope']['standalone'])
+            assert all(set(row)=={'entity','name','state'} for row in projection['items'])
+            return projection
+        def ids(result):return {row['entity'] for row in result['items']}
+        initial=await scope();assert ids(initial)=={timer} and initial['truncated'] is False,initial
+        assert initial['items'][0]['state']=='idle'
+        plain=await ask(sock,comp+'/workspace',anchor=anchor)
+        assert 'passive_original_timers' not in plain.get('device_scope',{})
+        overview=await ask(sock,comp+'/workspace',include_device_scope=True)
+        assert 'passive_original_timers' not in overview.get('device_scope',{})
+        await ask(sock,comp+'/inspect',False,anchor=anchor,entity=timer)
+        print('PASS genuine selected stock YAML Timer, exact loaded identity, no generic member/device/standalone or inspect/control',flush=True)
+        # Supported HA storage timer creation/deletion, isolated fixture only.
+        created=await ask(sock,'timer/create',name='Passive storage fixture',duration='00:02:00')
+        storage_id=created['id']
+        await hass.async_block_till_done()
+        storage_row=next(row for row in reg.entities.values() if row.domain=='timer' and row.platform=='timer' and row.unique_id==storage_id)
+        storage_entity=storage_row.entity_id
+        reg.async_update_entity(storage_entity,area_id=area.id,labels={tag})
+        await exact(storage_entity)
+        assert ids(await scope())=={timer,storage_entity}
+        await ask(sock,'timer/delete',timer_id=storage_id)
+        await hass.async_block_till_done()
+        assert reg.async_get(storage_entity) is None and component.get_entity(storage_entity) is None
+        assert ids(await scope())=={timer}
+        print('PASS genuine public storage Timer create, current exact identity, delete and passive withdrawal',flush=True)
+        # Restrictive real read-only HA actor. No client-supplied scope.
+        reader=await hass.auth.async_create_user('Scoped passive timer reader',group_ids=[GROUP_ID_READ_ONLY])
+        refresh=await hass.auth.async_create_refresh_token(reader,client_id=url+'/')
+        read_token=hass.auth.async_create_access_token(refresh)
+        assert reader.permissions.check_entity(timer,POLICY_READ) and not reader.permissions.check_entity(timer,POLICY_CONTROL)
+        async with web.ws_connect(url+'/api/websocket') as rs:
+            await auth(rs,read_token);assert ids(await scope(rs))=={timer}
+            groups=reader.groups
+            try:
+                reader.groups=[Group(name='Fixture anchor only',policy={'entities':{'entity_ids':{anchor:{POLICY_READ:True}}}})]
+                assert reader.permissions.check_entity(anchor,POLICY_READ) and not reader.permissions.check_entity(timer,POLICY_READ)
+                assert ids(await scope(rs))==set()
+            finally:
+                reader.groups=groups
+            assert ids(await scope(rs))=={timer}
+        print('PASS actual scoped read-only actor and revoked exact read ACL, restored reader role',flush=True)
+        # Existing timer state reports must agree with the exact loaded entity.
+        for value,attrs in [('unavailable',{}),('unknown',{}),('idle',{'restored':True}),('idle',{'assumed_state':True}),('active',{})]:
+            hass.states.async_set(timer,value,attrs)
+            assert ids(await scope())==set(),(value,attrs)
+            live.async_write_ha_state();await exact(timer)
+            assert ids(await scope())=={timer}
+        # Existing registry scope mutations, all within this inert fixture.
+        foreign_tag=labels.async_create('Passive foreign label').label_id
+        generic=labels.async_create('Passive generic metadata').label_id
+        orphan=labels.async_create('Passive orphan tag').label_id
+        areas=area_registry.async_get(hass)
+        foreign_area=areas.async_create('Passive foreign area',labels={foreign_tag})
+        reg.async_update_entity(timer,area_id=area.id,labels={tag,generic});await exact(timer)
+        assert ids(await scope())=={timer}
+        for change in (dict(labels={tag,foreign_tag}),dict(area_id=foreign_area.id,labels={tag}),dict(area_id=None,labels={tag}),dict(area_id=area.id,labels=set())):
+            reg.async_update_entity(timer,**change);await hass.async_block_till_done()
+            assert ids(await scope())==set(),change
+            reg.async_update_entity(timer,area_id=area.id,labels={tag});await exact(timer)
+            assert ids(await scope())=={timer}
+        competing=reg.async_get_or_create('binary_sensor','proof_test','passive_orphan',suggested_object_id='passive_orphan')
+        reg.async_update_entity(competing.entity_id,labels={'habitus_zone',orphan})
+        reg.async_update_entity(timer,labels={tag,orphan});await hass.async_block_till_done();assert ids(await scope())==set()
+        reg.async_update_entity(timer,labels={tag});reg.async_remove(competing.entity_id);await exact(timer)
+        assert ids(await scope())=={timer}
+        reg.async_update_entity(timer,hidden_by=RegistryEntryHider.USER);await hass.async_block_till_done()
+        assert ids(await scope())==set()
+        reg.async_update_entity(timer,hidden_by=None);await exact(timer)
+        assert ids(await scope())=={timer}
+        # Disabled separate stock timer: no service or loaded-state assumption.
+        disabled='timer.passive_fixture_00'
+        reg.async_update_entity(disabled,area_id=area.id,labels={tag});await exact(disabled)
+        assert disabled in ids(await scope())
+        reg.async_update_entity(disabled,disabled_by=RegistryEntryDisabler.USER);await hass.async_block_till_done()
+        assert disabled not in ids(await scope())
+        print('PASS genuine unavailable/restored/assumed/wrong live state, registry foreign/shared/unassigned/orphan/hidden/disabled denied',flush=True)
+        for i in range(1,35):
+            entity=f'timer.passive_fixture_{i:02}'
+            reg.async_update_entity(entity,area_id=area.id,labels={tag})
+        await hass.async_block_till_done()
+        bounded=await scope()
+        assert bounded['truncated'] is True and len(bounded['items'])==32
+        assert ids(bounded)=={timer,*(f'timer.passive_fixture_{i:02}' for i in range(1,32))}
+        assert disabled not in ids(bounded)
+        assert not events,events
+        print('PASS genuine 32 authorized reports with explicit truncation, no control or any service call, Core '+__version__,flush=True)
+    finally:
+      unsubscribe()
+      if reader is not None:await hass.auth.async_remove_user(reader)
+
+
+async def run_timer_identity_sidecar(hass,temp,comp,admin,token,url,labels,tag,area,reg,motion,timer,light):
+    """Actual stock timer and native selected paths; optional identity only."""
+    from homeassistant.components.timer import TimerData
+    from homeassistant.components.timer.const import DATA_TIMER
+    from homeassistant.components.timer.entity import Timer
+    from homeassistant.helpers.entity_registry import RegistryEntryHider
+    from custom_components.pilotsuite_single_action import native
+    from custom_components.pilotsuite_single_action.parameters import native_component
+    from test_native_workspace_install_core import assert_disposable_modules
+    assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.brain_device_scope','.brain_provenance')
+    anchor='binary_sensor.anchor'
+    component=native_component(hass,'timer');data=hass.data[DATA_TIMER];loaded=component.get_entity(timer)
+    assert type(data) is TimerData and data.component is component and type(loaded) is Timer
+    assert loaded.hass is hass and loaded.registry_entry is reg.async_get(timer)
+    assert native.OVERVIEW_ACTIVE_PATHS_READY is False
+    def identity():
+        return {'anchor':anchor,'entity':timer,'registry_id':reg.async_get(timer).id,
+                'owner_registry_id':reg.async_get(anchor).id,'area_id':area.id,'label_id':tag}
+    async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
+      assert (await sock.receive_json())['type']=='auth_required'
+      await sock.send_json({'type':'auth','access_token':token});assert (await sock.receive_json())['type']=='auth_ok'
+      sequence=count(1)
+      async def ask(op,ok=True,**extra):
+        ident=next(sequence);await sock.send_json({'id':ident,'type':comp+'/'+op,**extra})
+        response=await sock.receive_json(timeout=20)
+        assert response['id']==ident and response['success'] is ok,(op,response)
+        return response.get('result')
+      async def scope():
+        response=await ask('workspace',anchor=anchor,include_device_scope=True)
+        scope=response['device_scope']
+        assert not any(row['entity'].startswith('timer.') for row in response['members'])
+        assert not any(entity.startswith('timer.') for group in scope['devices'] for entity in group['entities'])
+        assert not any(entity.startswith('timer.') for entity in scope['standalone'])
+        return scope
+      def check(scope,state=None,witness=True):
+        passive=scope.get('passive_original_timers')
+        if passive is not None:
+          assert set(passive)=={'schema','anchor','items','truncated'} and passive['schema']=='pilotsuite/passive-original-timers/1'
+          assert passive['anchor']==anchor and passive['truncated'] is False
+          if state is None:assert passive['items']==[],passive
+          else:
+            assert len(passive['items'])==1 and set(passive['items'][0])=={'entity','name','state'}
+            assert passive['items'][0]['entity']==timer and passive['items'][0]['state']==state,passive
+        else:assert state is None,scope
+        sidecar=scope.get('passive_timer_identities')
+        if witness:
+          assert sidecar=={'schema':'pilotsuite/passive-timer-identities/1','anchor':anchor,'items':[identity()],'truncated':False},sidecar
+        elif sidecar is not None:assert sidecar['items']==[],sidecar
+      def check_historical(result):
+        assert set(result)=={'runs','active_paths'}
+        assert 'timer_identity' not in json.dumps(result['runs'])
+      check(await scope(),'idle')
+      for request in ({'anchor':anchor},{'include_device_scope':True}):
+        body=await ask('workspace',**request)
+        assert 'passive_timer_identities' not in body.get('device_scope',{}) and 'passive_original_timers' not in body.get('device_scope',{})
+      await ask('inspect',False,anchor=anchor,entity=timer)
+      initial=await ask('brain_runs',anchor=anchor);check_historical(initial);assert initial['active_paths']==[]
+      await ask('brain_overview_active_paths',False,anchors=[anchor])
+      print('PASS genuine idle stock TimerData/Timer, exact passive identity, unchanged V1 report and no implicit overview/ordinary-scope sidecar',flush=True)
+
+      # Only the existing local inert automation produces the current proof.
+      hass.states.async_set(motion,'off',{'device_class':'motion'});await hass.async_block_till_done()
+      hass.states.async_set(motion,'on',{'device_class':'motion'},context=Context());await hass.async_block_till_done()
+      sample=hass.states.get(timer);assert sample.state=='active' and hass.states.get(light).state=='on'
+      original_helper=native.native_passive_timer_helpers
+      original_get=type(hass.states).get
+      captured_calls=[]
+      def observed_helper(*args,**kwargs):
+        captured=kwargs.get('captured_states')
+        if captured is None:return original_helper(*args,**kwargs)
+        assert captured=={timer:sample} and captured[timer] is sample
+        extra=[]
+        def record(self,entity):
+          extra.append(entity);return original_get(self,entity)
+        with patch.object(type(hass.states),'get',record):
+          result=original_helper(*args,**kwargs)
+        assert extra==[],extra
+        captured_calls.append(captured[timer])
+        return result
+
+      events=[];unsubscribe=hass.bus.async_listen('call_service',lambda event:events.append(event.data))
+      try:
+        with patch.object(native,'native_passive_timer_helpers',observed_helper):
+          positive=await ask('brain_runs',anchor=anchor)
+        assert len(captured_calls)==1 and captured_calls[0] is sample
+        check_historical(positive);assert positive['runs'] and len(positive['active_paths'])==1,positive
+        path=positive['active_paths'][0]
+        assert path['timer']==timer and path['light']==light and path['timer_identity']==identity(),path
+        old_path={key:value for key,value in path.items() if key!='timer_identity'}
+        check(await scope(),'active')
+        native.OVERVIEW_ACTIVE_PATHS_READY=True
+        aggregate=await ask('brain_overview_active_paths',anchors=[anchor])
+        assert aggregate['schema']=='pilotsuite/overview-active-paths/1'
+        assert aggregate['zones']==[{'anchor':anchor,'status':'observed','paths':[{
+          'timer':timer,'output':light,'finishes_at':path['finishes_at'],'timer_updated':path['timer_updated'],
+          'output_updated':path['light_updated'],'timer_context':path['timer_context'],'output_context':path['light_context']}]}],aggregate
+        assert 'timer_identity' not in json.dumps(aggregate)
+        native.OVERVIEW_ACTIVE_PATHS_READY=False
+        print('PASS genuine selected active receipt matches exact passive identity and captured same State, zero extra State.get, historical and staged overview unchanged',flush=True)
+
+        async def verify_missing(*,lane=True):
+          check(await scope(),None,witness=False)
+          result=await ask('brain_runs',anchor=anchor);check_historical(result)
+          assert result['runs'],result
+          assert all('timer_identity' not in row for row in result['active_paths']),result
+          if lane:
+            # Stock registry updates can refresh last_updated even when the
+            # same admitted automation context and timer countdown persist.
+            current=hass.states.get(timer);expected={**old_path,'timer_updated':current.last_updated.isoformat()}
+            assert result['active_paths']==[expected],result
+        foreign=labels.async_create('Identity foreign label').label_id
+        generic=labels.async_create('Identity generic label').label_id
+        foreign_area=area_registry.async_get(hass).async_create('Identity foreign area',labels={foreign})
+        reg.async_update_entity(timer,labels={tag,generic});await hass.async_block_till_done()
+        check(await scope(),'active');assert (await ask('brain_runs',anchor=anchor))['active_paths'][0]['timer_identity']==identity()
+        for change in (dict(labels={tag,foreign}),dict(area_id=foreign_area.id,labels={tag}),dict(area_id=None,labels={tag})):
+          reg.async_update_entity(timer,**change);await hass.async_block_till_done()
+          await verify_missing()
+          reg.async_update_entity(timer,area_id=area.id,labels={tag});await hass.async_block_till_done()
+          check(await scope(),'active')
+        # A real registry update replaces the RegistryEntry object. Simulate
+        # only a loaded-entity stale reference to that former actual row.
+        before=reg.async_get(timer)
+        reg.async_update_entity(timer,name='Identity renamed timer');await hass.async_block_till_done()
+        after=reg.async_get(timer);assert before is not after and before.id==after.id and loaded.registry_entry is after
+        loaded.registry_entry=before
+        try:await verify_missing()
+        finally:loaded.registry_entry=after
+        check(await scope(),'active')
+        reg.async_update_entity(timer,hidden_by=RegistryEntryHider.USER);await hass.async_block_till_done()
+        await verify_missing(lane=False)
+        reg.async_update_entity(timer,hidden_by=None);await hass.async_block_till_done()
+        check(await scope(),'active')
+        # Malformed/restored active state must not gain identity.
+        live=hass.states.get(timer)
+        hass.states.async_set(timer,'active',{**live.attributes,'restored':True},context=live.context)
+        await verify_missing(lane=False)
+        assert not events,events
+        print(f'PASS genuine missing sidecar for shared/foreign/unassigned timer, stale loaded registry replacement, hidden and restored State. Original lane retained only while existing proof valid; no service calls · Core {__version__}',flush=True)
+      finally:
+        native.OVERVIEW_ACTIVE_PATHS_READY=False
+        unsubscribe()
+
+
 async def main():
   with tempfile.TemporaryDirectory() as temp:
     comp='pilotsuite_single_action'
@@ -162,7 +687,7 @@ async def main():
     # The mixed/saved-scene fixture attests the actual disposable copy.
     # CI intentionally inherits the checkout on PYTHONPATH for other tests;
     # place this fixture's copied integration first before Core imports it.
-    if '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv:
+    if '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv or '--departure-coverage' in sys.argv or '--departure-coverage-browser' in sys.argv or '--passive-timer-projection' in sys.argv or '--overview-reenable-proof' in sys.argv or '--timer-identity-sidecar' in sys.argv or '--overview-live-browser' in sys.argv or '--scene-aftercheck-browser' in sys.argv:
       sys.path.insert(0,temp)
     staged_undo='--direct-undo-timeline' in sys.argv
     direct_undo=staged_undo or '--direct-undo-timeline-default' in sys.argv
@@ -195,7 +720,12 @@ async def main():
       comp:{'native_zones':True}, domain:{},'timer':{'chain_fixture':{'duration':'00:22:00'}},
       'automation':[{'id':'chain_fixture','alias':'Chain Fixture','triggers':[{'trigger':'state','entity_id':motion,'to':'on'}],
       'actions':[{'action':'timer.start','target':{'entity_id':timer}},{'action':f'{domain}.turn_on','target':{'entity_id':light}}]}]}
-    overview='--overview-current-paths' in sys.argv
+    passive_timer='--passive-timer-projection' in sys.argv
+    if passive_timer:
+      config['timer'].update({f'passive_fixture_{i:02}':{'duration':'00:03:00'} for i in range(35)})
+    reenable_proof='--overview-reenable-proof' in sys.argv
+    overview_browser='--overview-live-browser' in sys.argv
+    overview='--overview-current-paths' in sys.argv or reenable_proof or overview_browser
     if overview:
       assert domain=='light'
       config['timer']['overview_fixture']={'duration':'00:12:00'}
@@ -248,12 +778,19 @@ async def main():
       config['scene']=[{'id':'aftercheck_fixture','name':'Aftercheck fixture',
         'entities':{light:{'state':'on','color_mode':'onoff'},alt_light:'off'}}]
     overlap='--scene-overlap' in sys.argv
+    departure='--departure-coverage' in sys.argv or '--departure-coverage-browser' in sys.argv
     mixed_dry='--mixed-scene-dry' in sys.argv or overlap
     if mixed_dry:
       assert domain=='light'
       config['switch']={}
       config['scene']=[{'id':'mixed_fixture','name':'Mixed fixture','entities':{light:'off','switch.chain_fixture':'on'}},
                        {'id':'ordinary_fixture','name':'Ordinary fixture','entities':{light:'off'}}]
+    if departure:
+      assert domain=='light' and not mixed_dry and not aftercheck and not overview
+      config['switch']={}
+      config['scene']=[{'id':'departure_mixed_fixture','name':'Departure mixed fixture','entities':{
+          light:'off','switch.departure_target':'off'}},
+          {'id':'departure_normal_fixture','name':'Departure normal fixture','entities':{light:'off'}}]
     if overlap:
       config['scene'].append({'id':'saved_overlap_fixture','name':'Saved overlap fixture','entities':{light:'off'}})
       config['scene'].append({'id':'copy_overlap_fixture','name':'Copy overlap fixture','entities':{light:'off',alt_light:'off'}})
@@ -269,14 +806,19 @@ async def main():
     await async_from_config_dict(config,hass)
     if domain=='switch':await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
     else:
-      fixtures=[InertLight(),AltInertLight()] if choose or multi or overview or aftercheck or overlap else [InertLight()]
+      fixtures=[InertLight(),AltInertLight()] if choose or multi or overview or aftercheck or overlap or departure else [InertLight()]
       if direct_undo:fixtures.extend(UndoFixtureLight(i) for i in range(7))
       await hass.data[DATA_COMPONENT].async_add_entities(fixtures)
     if mixed_dry:await hass.data[SWITCH_COMPONENT].async_add_entities([InertSwitch()])
+    if departure:
+      await hass.data[SWITCH_COMPONENT].async_add_entities([DepartureOutlet(name,on) for name,on in (
+          ('Departure target',False),('Departure charger',True),('Departure exempt',True),
+          ('Departure unknown',False),('Departure foreign',True))])
+
     await hass.async_start()
-    if aftercheck or direct_undo or (mixed_dry and not overlap):await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
+    if aftercheck or direct_undo or (mixed_dry and not overlap) or overview_browser or departure:await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
     admin=await hass.auth.async_create_user('Scoped test admin',group_ids=[GROUP_ID_ADMIN])
-    if aftercheck or direct_undo or (mixed_dry and not overlap):assert not admin.is_owner
+    if aftercheck or direct_undo or (mixed_dry and not overlap) or overview_browser or departure:assert not admin.is_owner
     viewer=await hass.auth.async_create_user('Scoped test viewer',group_ids=[GROUP_ID_USER])
     url=f'http://127.0.0.1:{port}'
     tokens=[]
@@ -312,6 +854,20 @@ async def main():
       for entity in direct_lights:reg.async_update_entity(entity,area_id=area.id,labels={tag})
     await hass.async_block_till_done()
 
+    def expected_timer_identity(entity):
+      # Independently attest the exact current loaded stock timer/registry
+      # identity used by the additive selected-path receipt, not a wildcard.
+      from homeassistant.components.timer import TimerData
+      from homeassistant.components.timer.const import DATA_TIMER
+      from homeassistant.components.timer.entity import Timer
+      anchor=reg.async_get('binary_sensor.anchor');row=reg.async_get(entity)
+      timer_data=hass.data[DATA_TIMER];loaded=timer_data.component.get_entity(entity)
+      assert type(timer_data) is TimerData and type(loaded) is Timer
+      assert loaded.hass is hass and loaded.entity_id==entity and loaded.registry_entry is row
+      assert row.area_id==anchor.area_id==area.id and row.labels=={tag} and anchor.labels=={top,tag}
+      return {'anchor':anchor.entity_id,'entity':entity,'registry_id':row.id,
+              'owner_registry_id':anchor.id,'area_id':area.id,'label_id':tag}
+
     async def query(token, anchor='binary_sensor.anchor'):
       async with ClientSession() as session, session.ws_connect(url+'/api/websocket') as ws:
         assert (await ws.receive_json())['type']=='auth_required'
@@ -319,6 +875,16 @@ async def main():
         assert (await ws.receive_json())['type']=='auth_ok'
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
+
+    if '--timer-identity-sidecar' in sys.argv:
+      try:await run_timer_identity_sidecar(hass,temp,comp,admin,tokens[0],url,labels,tag,area,reg,motion,timer,light)
+      finally:await hass.async_stop()
+      return
+
+    if passive_timer:
+      try:await run_passive_timer_projection(hass,temp,comp,admin,tokens[0],url,labels,tag,area,reg)
+      finally:await hass.async_stop()
+      return
 
     if direct_undo:
       from custom_components.pilotsuite_single_action import native_scene_live_test,native_direct_undo_timeline
@@ -431,6 +997,84 @@ async def main():
       watched_scope=('scene_reloaded','entity_registry_updated','area_registry_updated','label_registry_updated','device_registry_updated','user_updated','user_removed')
       def scope_counts():return {event:hass.bus.async_listeners().get(event,0) for event in watched_scope}
       baseline_scope=scope_counts()
+      if '--scene-aftercheck-browser' in sys.argv:
+        # Stock login and actual normal current scene grant; only the browser
+        # can explicitly preview/confirm. No test provider or simulated outcome.
+        from secrets import token_urlsafe
+        from homeassistant.components.http.config import async_get_and_load_store
+        from custom_components.pilotsuite_single_action import native_scene_aftercheck
+        assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.executor','.scene_scope','.native_scene_aftercheck')
+        assert native_scene_aftercheck.SCENE_AFTERCHECK_READY is staged_aftercheck
+        args={'anchor':anchor,'entity':scene,'revision':binding.revision}
+        async def auth(socket):
+          assert (await socket.receive_json())['type']=='auth_required'
+          await socket.send_json({'type':'auth','access_token':tokens[0]})
+          assert (await socket.receive_json())['type']=='auth_ok'
+        async def read_other(observation_id):
+          async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as socket:
+            await auth(socket)
+            await socket.send_json({'id':1,'type':comp+'/scene_difference',**args,
+                                    'include_scene_aftercheck':True,'aftercheck_id':observation_id})
+            reply=await socket.receive_json(timeout=8)
+            assert reply.get('success') and reply['result']['aftercheck']=={'status':'unknown'},reply
+          return True
+        async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as grant_sock:
+          await auth(grant_sock)
+          await grant_sock.send_json({'id':1,'type':comp+'/change','operation':'grant',
+              'user_id':admin.id,'zone_id':anchor,'registry_id':binding.registry_id,
+              'binding_revision':binding.revision,'member_id':scene,'action':'turn_on'})
+          granted=await grant_sock.receive_json(timeout=8);assert granted.get('success'),granted
+        http_store=await async_get_and_load_store(hass)
+        if http_store.pending is not None:await http_store.async_promote_pending()
+        provider=next(item for item in hass.auth.auth_providers if item.type=='homeassistant')
+        username='fixture-native-admin';password=token_urlsafe(24)
+        await provider.async_add_auth(username,password)
+        credential=await provider.async_get_or_create_credentials({'username':username})
+        await hass.auth.async_link_user(admin,credential)
+        if (onboarding:=hass.data.get('onboarding')) is not None:onboarding.onboarded=True
+        native_services=[]
+        service_unsub=hass.bus.async_listen('call_service',lambda event:native_services.append((event.data.get('domain'),event.data.get('service'))))
+        targets={light:'on',alt_light:'off'}
+        start_states={key:hass.states.get(key) for key in targets}
+        try:
+          print('PILOTSUITE_PROTOCOL:'+json.dumps({'port':port,'username':username,'password':password,
+                 'version':__version__,'staged':staged_aftercheck,'scope':args,'targets':targets}),flush=True)
+          while line:=await hass.async_add_executor_job(sys.stdin.readline):
+            command=json.loads(line);op=command.get('op');foreign=False
+            if op=='reset':
+              if not admin.is_admin:await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN])
+              reg.async_update_entity(alt_light,area_id=area.id,labels={tag})
+              await hass.services.async_call('light','turn_off',{'entity_id':light},blocking=True)
+              await hass.services.async_call('light','turn_on',{'entity_id':alt_light},blocking=True)
+              await hass.async_block_till_done()
+              assert hass.states.get(light).state=='off' and hass.states.get(alt_light).state=='on'
+              # Record exact start State objects before a deliberate browser confirmation.
+              start_states={key:hass.states.get(key) for key in targets}
+              events.clear();native_services.clear()
+            elif op=='foreign':
+              ident=command.get('id');assert isinstance(ident,str) and re.fullmatch(r'[a-f0-9]{32}',ident)
+              foreign=await read_other(ident)
+            elif op=='registry_revoke':reg.async_update_entity(alt_light,labels=set())
+            elif op=='revoke':await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_USER])
+            elif op!='audit':raise ValueError('unsupported scene browser fixture operation')
+            await hass.async_block_till_done()
+            context=command.get('context')
+            reached=set()
+            if isinstance(context,str):
+              for old,new,event_ctx in events:
+                if (old is start_states.get(new.entity_id) and old.state!=targets[new.entity_id]
+                    and new.state==targets[new.entity_id] and new.context.id==event_ctx==context
+                    and new.last_changed>old.last_changed):reached.add(new.entity_id)
+            print('PILOTSUITE_ACK:'+json.dumps({'op':op,'foreign_denied':foreign,'admin':admin.is_admin,
+                'scene_calls':native_services.count(('scene','turn_on')),'event_count':len(events),
+                'exact_reached':len(reached),'targets_current':all(hass.states.get(key).state==value for key,value in targets.items()),
+                'state_listener_delta':hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)-baseline_listeners,
+                'scope_baseline':scope_counts()==baseline_scope}),flush=True)
+        finally:
+          service_unsub();unsubscribe()
+          await hass.async_stop()
+          native_scene_aftercheck.SCENE_AFTERCHECK_READY=False
+        return
       try:
         async with ClientSession() as web,web.ws_connect(url+'/api/websocket') as sock:
           assert (await sock.receive_json())['type']=='auth_required';await sock.send_json({'type':'auth','access_token':tokens[0]});assert (await sock.receive_json())['type']=='auth_ok'
@@ -446,13 +1090,19 @@ async def main():
           await ask('scene_preview',ok=False,**args)
           await ask('change',operation='grant',user_id=admin.id,zone_id=anchor,registry_id=binding.registry_id,
                     binding_revision=binding.revision,member_id=scene,action='turn_on')
+          last_aftercheck_id=None
           async def activate():
+            nonlocal last_aftercheck_id
             # Keep exact loaded target-state digest and authorization fresh
             # before and after each explicit actual native submission.
             before=await ask('scene_difference',**args,include_overlap_review=True)
             assert before['overlap_revision']==digest
             positions={key:hass.states.get(key) for key in targets};start=len(events)
             preview=await ask('scene_preview',**args,observe_aftercheck=True);assert preview['targets']==2 and preview['aftercheck_available'] is staged_aftercheck,preview
+            last_aftercheck_id=preview.get('aftercheck_id')
+            if staged_aftercheck:
+              assert isinstance(last_aftercheck_id,str) and re.fullmatch(r'[a-f0-9]{32}',last_aftercheck_id) and last_aftercheck_id!=preview['proof']
+            else:assert 'aftercheck_id' not in preview
             receipt=await ask('confirm',proof=preview['proof']);assert receipt['status']=='submitted' and receipt['context'],receipt
             await hass.async_block_till_done()
             for _ in range(120 if staged_aftercheck else 40):
@@ -471,21 +1121,29 @@ async def main():
             return receipt,reached
           first,reached=await activate();assert set(reached)==set(targets),(first,[(o.entity_id,n.context.id,c) for o,n,c in events])
           assert all(hass.states.get(id) is state for id,state in reached.items())
-          async def review():return (await ask('scene_difference',**args,include_scene_aftercheck=True))['aftercheck']
+          async def review():
+            reference={'aftercheck_id':last_aftercheck_id} if last_aftercheck_id else {}
+            return (await ask('scene_difference',**args,include_scene_aftercheck=True,**reference))['aftercheck']
           async def complete_review():
             if staged_aftercheck:
               await asyncio.sleep(2.05)
               assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners
             result=await review()
             if not staged_aftercheck:assert result=={'status':'unknown'},result
+            else:assert result.get('aftercheck_id')==last_aftercheck_id,result
             return result
           def statuses(result):return {row['entity']:row['status'] for row in result['rows']}
           inspected=await complete_review()
+          first_aftercheck_id=last_aftercheck_id
           if staged_aftercheck:
             assert inspected['status']=='observed' and statuses(inspected)=={light:'reached_currently_target',alt_light:'reached_currently_target'},inspected
+            assert (await ask('scene_difference',**args,include_scene_aftercheck=True))['aftercheck']=={'status':'unknown'}
+            assert (await ask('scene_difference',**args,include_scene_aftercheck=True,aftercheck_id='0'*32))['aftercheck']=={'status':'unknown'}
+            await ask('scene_difference',ok=False,**args,aftercheck_id=first_aftercheck_id)
+            await ask('scene_difference',ok=False,**args,include_scene_aftercheck=True,aftercheck_id=first['context'])
             async with web.ws_connect(url+'/api/websocket') as other:
               await other.receive_json();await other.send_json({'type':'auth','access_token':tokens[0]});assert (await other.receive_json())['type']=='auth_ok'
-              await other.send_json({'id':1,'type':comp+'/scene_difference',**args,'include_scene_aftercheck':True})
+              await other.send_json({'id':1,'type':comp+'/scene_difference',**args,'include_scene_aftercheck':True,'aftercheck_id':first_aftercheck_id})
               foreign=await other.receive_json();assert foreign['success'] and foreign['result']['aftercheck']=={'status':'unknown'},foreign
           # A later distinct native light action cannot be attributed to the
           # submitted scene, even though its current target digest is identical.
@@ -498,7 +1156,12 @@ async def main():
             inspected=await review();assert inspected['status']=='observed' and statuses(inspected)=={light:'reached_then_changed',alt_light:'reached_currently_target'},inspected
           second,partial=await activate();assert set(partial)=={light},(second,partial)
           inspected=await complete_review()
-          if staged_aftercheck:assert inspected['status']=='unknown' and statuses(inspected)=={light:'reached_currently_target',alt_light:'unknown'},inspected
+          if staged_aftercheck:
+            assert last_aftercheck_id!=first_aftercheck_id
+            assert inspected['status']=='unknown' and statuses(inspected)=={light:'reached_currently_target',alt_light:'unknown'},inspected
+            assert (await ask('scene_difference',**args,include_scene_aftercheck=True,aftercheck_id=first_aftercheck_id))['aftercheck']=={'status':'unknown'}
+            await ask('scene_difference',ok=False,**{**args,'revision':'bad'},include_scene_aftercheck=True,aftercheck_id=first_aftercheck_id)
+            assert (await review())['aftercheck_id']==last_aftercheck_id
           third,noop=await activate();assert not noop and len({first['context'],second['context'],third['context']})==3
           inspected=await complete_review()
           if staged_aftercheck:assert inspected['status']=='unknown' and statuses(inspected)=={light:'unknown',alt_light:'unknown'},inspected
@@ -519,12 +1182,13 @@ async def main():
             # not only a finished retained receipt, and cannot revive after restore.
             await reset_fixture()
             preview=await ask('scene_preview',**args,observe_aftercheck=True);assert preview['aftercheck_available']
+            last_aftercheck_id=preview['aftercheck_id']
             assert (await ask('confirm',proof=preview['proof']))['status']=='submitted'
             assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners+1
             await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_USER]);await hass.async_block_till_done()
             assert not admin.is_admin
             assert hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)==baseline_listeners and scope_counts()==baseline_scope
-            await ask('scene_difference',ok=False,**args,include_scene_aftercheck=True)
+            await ask('scene_difference',ok=False,**args,include_scene_aftercheck=True,aftercheck_id=last_aftercheck_id)
             await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN]);await hass.async_block_till_done()
             assert admin.is_admin
             assert await review()=={'status':'unknown'}
@@ -560,6 +1224,10 @@ async def main():
         print(f'PASS genuine Core {__version__}: existing native scene exact two changed leaves same submitted event/state context; later distinct context; partial one no-op and full no-op unproven; saved target digest and ACL/membership withdrawal stay closed; staged aftercheck={staged_aftercheck}',flush=True)
       finally:
         unsubscribe();await hass.async_stop()
+      return
+    if departure:
+      try:await run_departure_coverage(hass,temp,comp,light,admin,tokens[0],url,labels,tag,area,reg)
+      finally:await hass.async_stop()
       return
     if mixed_dry:
       # Preserve the ordinary overlap actor exactly. Only the mixed helper
@@ -816,6 +1484,70 @@ async def main():
         assert native.OVERVIEW_ACTIVE_PATHS_READY is False
         assert not (await overview_query(tokens[0]))['success']
         native.OVERVIEW_ACTIVE_PATHS_READY=True # disposable proof only
+        if overview_browser:
+          from secrets import token_urlsafe
+          from homeassistant.components.http.config import async_get_and_load_store
+          from test_native_workspace_install_core import assert_disposable_modules
+          assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.brain_provenance')
+          http_store=await async_get_and_load_store(hass)
+          if http_store.pending is not None:await http_store.async_promote_pending()
+          provider=next(item for item in hass.auth.auth_providers if item.type=='homeassistant')
+          username='fixture-native-admin';password=token_urlsafe(24)
+          await provider.async_add_auth(username,password)
+          credential=await provider.async_get_or_create_credentials({'username':username})
+          await hass.auth.async_link_user(admin,credential)
+          if (onboarding:=hass.data.get('onboarding')) is not None:onboarding.onboarded=True
+          if '--overview-live-app-browser' in sys.argv:
+            from homeassistant.components import frontend
+            frontend.async_register_built_in_panel(hass,'app',frontend_url_path='fixture_pilot_app',
+                sidebar_title='Fixture PilotSuite App',sidebar_icon='mdi:brain',require_admin=True,
+                config={'addon':'fixture_pilot_app'},update=True)
+          alt_motion='binary_sensor.overview_motion';alt_rule='automation.overview_fixture'
+          alt_timer='timer.overview_fixture';alt_light='light.alternate_fixture'
+          fixture_zones={anchor:(motion,'automation.chain_fixture',timer,light),
+                         alt_anchor:(alt_motion,alt_rule,alt_timer,alt_light)}
+          for sensor,_,_,_ in fixture_zones.values():
+            hass.states.async_set(sensor,'off',{'device_class':'motion'})
+          await hass.async_block_till_done()
+          async def call_fixture(domain,action,entity):
+            await hass.services.async_call(domain,action,{'entity_id':entity},blocking=True,context=Context())
+            await hass.async_block_till_done()
+          async def run_zone(key):
+            sensor,rule,zone_timer,zone_light=fixture_zones[key]
+            assert hass.states.get(rule).state=='on'
+            await call_fixture('light','turn_off',zone_light)
+            await call_fixture('timer','cancel',zone_timer)
+            hass.states.async_set(sensor,'off',{'device_class':'motion'})
+            await hass.async_block_till_done()
+            hass.states.async_set(sensor,'on',{'device_class':'motion'},context=Context())
+            await hass.async_block_till_done()
+          def report_states():
+            return {entity:{'state':hass.states.get(entity).state,'context':hass.states.get(entity).context.id}
+                    for row in fixture_zones.values() for entity in row}
+          print('PILOTSUITE_PROTOCOL:'+json.dumps({'port':port,'username':username,'password':password,
+                 'version':__version__,'anchors':[anchor,alt_anchor],'gate_default_denied':True}),flush=True)
+          while line:=await hass.async_add_executor_job(sys.stdin.readline):
+            op=line.strip()
+            if op=='run_a':await run_zone(anchor)
+            elif op=='run_b':await run_zone(alt_anchor)
+            elif op=='disable_b':await call_fixture('automation','turn_off',alt_rule)
+            elif op=='enable_b':await call_fixture('automation','turn_on',alt_rule)
+            elif op=='manual_b_off':await call_fixture('light','turn_off',alt_light)
+            elif op=='manual_b_on':await call_fixture('light','turn_on',alt_light)
+            elif op=='reassign_b':reg.async_update_entity(alt_light,area_id=area.id,labels={tag})
+            elif op=='restore_b':reg.async_update_entity(alt_light,area_id=alt_area.id,labels={alt_tag})
+            elif op=='revoke':await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_USER])
+            elif op=='restore_admin':await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN])
+            elif op!='audit':raise ValueError('unsupported live overview fixture operation')
+            await hass.async_block_till_done()
+            selected={}
+            if admin.is_admin:
+              for key in fixture_zones:
+                result=await query(tokens[0],key)
+                assert result['success'],result
+                selected[key]=result['result']
+            print('PILOTSUITE_ACK:'+json.dumps({'op':op,'admin':admin.is_admin,'states':report_states(),'selected':selected}),flush=True)
+          return
         for sensor in (motion,'binary_sensor.overview_motion'):
           # The production resolver requires the current binary sensor to
           # actually identify motion/occupancy/presence. Preserve the same
@@ -842,6 +1574,48 @@ async def main():
               'output_context':path['light_context']}],(single,positive)
         assert not (await overview_query(tokens[1]))['success']
         assert not (await overview_query(tokens[0],(anchor,)))['success']
+        if reenable_proof:
+          from test_native_workspace_install_core import assert_disposable_modules
+          assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.brain_provenance')
+          alt_rule='automation.overview_fixture';alt_timer='timer.overview_fixture';alt_light='light.alternate_fixture'
+          old_context=hass.states.get(alt_timer).context.id
+          assert old_context and hass.states.get(alt_light).context.id==old_context
+          async def call(domain,action,entity):
+            await hass.services.async_call(domain,action,{'entity_id':entity},blocking=True,context=Context())
+            await hass.async_block_till_done()
+          async def verify_empty():
+            assert hass.states.get(alt_timer).state=='active' and hass.states.get(alt_light).state=='on'
+            assert hass.states.get(alt_timer).context.id==hass.states.get(alt_light).context.id==old_context
+            selected=await query(tokens[0],alt_anchor)
+            assert selected['success'] and selected['result']['active_paths']==[] and selected['result']['runs'],selected
+            current=await overview_query(tokens[0]);assert current['success'],current
+            rows={row['anchor']:row for row in current['result']['zones']}
+            assert len(rows[anchor]['paths'])==1 and rows[alt_anchor]['paths']==[],current
+          await call('automation','turn_off',alt_rule)
+          assert hass.states.get(alt_rule).state=='off';await verify_empty()
+          await call('automation','turn_on',alt_rule)
+          assert hass.states.get(alt_rule).state=='on';await verify_empty()
+          current_enabled_since=hass.states.get(alt_rule).last_changed
+          print('PASS genuine off then re-enable without fresh event: old timer/light contexts unchanged, selected and overview no current path, historical retained',flush=True)
+          await call('light','turn_off',alt_light)
+          await call('timer','cancel',alt_timer)
+          hass.states.async_set('binary_sensor.overview_motion','off',{'device_class':'motion'})
+          await hass.async_block_till_done()
+          hass.states.async_set('binary_sensor.overview_motion','on',{'device_class':'motion'},context=Context())
+          await hass.async_block_till_done()
+          assert hass.states.get(alt_rule).last_changed==current_enabled_since
+          assert hass.states.get('binary_sensor.overview_motion').last_changed>current_enabled_since
+          selected=await query(tokens[0],alt_anchor)
+          assert selected['success'] and len(selected['result']['active_paths'])==1,selected
+          new_path=selected['result']['active_paths'][0]
+          assert new_path['timer_context']!=old_context and new_path['timer_context']==new_path['light_context']
+          current=await overview_query(tokens[0]);assert current['success'],current
+          rows={row['anchor']:row for row in current['result']['zones']}
+          assert len(rows[anchor]['paths'])==1 and rows[alt_anchor]['paths']==[
+            {'timer':new_path['timer'],'output':new_path['light'],'finishes_at':new_path['finishes_at'],
+             'timer_updated':new_path['timer_updated'],'output_updated':new_path['light_updated'],
+             'timer_context':new_path['timer_context'],'output_context':new_path['light_context']}],current
+          print(f'PASS genuine Core {__version__} fresh trigger strictly after enable, exact new timer/output context and separate historical receipts; unchanged other zone',flush=True)
         # A binary state without its verified class is not a motion
         # witness, even though its timer and output still share a context.
         hass.states.async_set('binary_sensor.overview_motion','on',{})
@@ -1025,6 +1799,7 @@ async def main():
         result=(await query(tokens[0]))['result']
         assert result['runs']==[] and len(result['active_paths'])==1, result
         assert result['active_paths'][0]['waiting'] is True, result
+        assert result['active_paths'][0]['timer_identity']==expected_timer_identity(timer),result
         # The same exact path survives the handoff from the running rule to its timer.
         await hass.async_block_till_done()
         finished=(await query(tokens[0]))['result']['active_paths']
@@ -1037,6 +1812,7 @@ async def main():
       if multi:
         rows=(await query(tokens[0]))['result']['active_paths']
         assert {(r['timer'],r['light']) for r in rows}=={(timer,light),(timer,alt_light)}, rows
+        assert all(r['timer_identity']==expected_timer_identity(r['timer']) for r in rows),rows
         if sequential:
           assert {r['light']:r['step_number'] for r in rows}=={light:2,alt_light:3}, rows
           prefix='action/0/then/' if guarded else 'action/'
@@ -1177,9 +1953,11 @@ async def main():
         print('PASS real isolated Recorder + completed native trace + sanitized timeline receipt',flush=True)
         return
       def proof(allowed=(timer,light)):
+          rule_state=hass.states.get(binding.rule)
+          assert rule_state and rule_state.entity_id==binding.rule and rule_state.state=='on'
           return proof_module['project_active_path'](trace,binding,runs[-1]['run_id'],
               current_config=automation.raw_config, get_state=hass.states.get,
-              can_use=allowed.__contains__,now=utcnow())
+              can_use=allowed.__contains__,now=utcnow(),rule_enabled_since=rule_state.last_changed)
       positive=proof()
       assert positive and positive[domain]==light and positive['timer']==timer, positive
       assert frozenset(positive)==frozenset({'input','rule','timer',domain,'finishes_at','timer_updated',domain+'_updated','timer_context',domain+'_context'})
@@ -1190,14 +1968,15 @@ async def main():
       assert positive[domain+'_updated']==hass.states.get(light).as_dict()['last_updated']
       assert positive['timer_updated']==hass.states.get(timer).as_dict()['last_updated']
       assert proof((timer,)) is None and proof((light,)) is None
+      native_positive={**positive,'timer_identity':expected_timer_identity(timer)}
       live=await query(tokens[0])
-      assert live.get('result',{}).get('active_paths')==[positive], live
+      assert live.get('result',{}).get('active_paths')==[native_positive], live
       # Move the observation clock, not the live fixture device or timer.
       # The recorded run ages out of the recent list but the 22-minute
       # timer still owns the active path when observed 16 minutes later.
       with patch('homeassistant.util.dt.utcnow',return_value=utcnow()+timedelta(minutes=16)):
         later=(await query(tokens[0]))['result']
-      assert later['runs']==[] and later['active_paths']==[positive], later
+      assert later['runs']==[] and later['active_paths']==[native_positive], later
       if choose:
         hass.states.async_set(guard_entity,'off')
         hass.states.async_set(motion,'off',{'device_class':'motion'})
@@ -1206,8 +1985,9 @@ async def main():
         await hass.async_block_till_done()
         paths=(await query(tokens[0]))['result']['active_paths']
         assert {(row['timer'],row['light']) for row in paths}=={(timer,light),(alt_timer,alt_light)},paths
+        assert all(row['timer_identity']==expected_timer_identity(row['timer']) for row in paths),paths
         await service('timer','cancel',alt_timer)
-        assert (await query(tokens[0]))['result']['active_paths']==[positive]
+        assert (await query(tokens[0]))['result']['active_paths']==[native_positive]
         hass.states.async_set(guard_entity,'on')
       assert not (await query(tokens[1])).get('success')
       assert not (await query(tokens[0],motion)).get('success')

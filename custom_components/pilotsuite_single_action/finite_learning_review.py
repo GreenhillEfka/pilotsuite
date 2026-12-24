@@ -110,6 +110,31 @@ def qualified_review(profile,scope):
             "awaiting_complete_holdout" if stats["blocked"] or latest is None else "evaluated")
     return {"status":status,"day_basis":"UTC","lights":evaluated}
 
+def native_readiness_reason(profile,scope,row):
+    """Report one bounded evidence gap; never certify an operational proposal."""
+    stats=profile["review"];latest=stats["latest_day"]
+    candidates=scope.review_lights
+    resolved=(profile["enrolled"] is True and type(scope.lights) is tuple
+              and all(type(key) is str for key in scope.lights)
+              and len(set(scope.lights))==len(scope.lights)
+              and set(profile["lights"])==set(scope.lights)
+              and type(candidates) is tuple and all(type(key) is str for key in candidates)
+              and len(set(candidates))==len(candidates) and set(candidates)<=set(scope.lights))
+    if not resolved:return "unresolved_rule_scope"
+    if row["entity"] not in candidates:return "not_candidate"
+    if stats["blocked"] or latest is None:return "incomplete_holdout"
+    try:
+        complete=(valid_stats(profile) and
+                  sum(day["episodes"] for day in stats["days"].values())==profile["episodes"])
+    except (TypeError,ValueError,KeyError,OverflowError):
+        complete=False
+    if not complete:return "incomplete_day_evidence"
+    if row["training_hit_days"]<2:return "insufficient_prior_hit_days"
+    if not row["positive_holdout"]:return "negative_holdout"
+    if 4*row["manual"]<3*row["qualified_observations"]:return "insufficient_manual_share"
+    return "verification_pending"
+
+
 def native_observed_review(profile,scope):
     """Runtime observation only; genuine multi-day holdout remains unverified.
 
@@ -128,6 +153,7 @@ def native_observed_review(profile,scope):
     result["training_hit_days_basis"]="distinct_prior_utc_days"
     for row in result["lights"]:
         row["training_hit_days"]=sum(stats["days"][day]["manual"][row["entity"]]>0 for day in prior)
+        row["readiness_reason"]=native_readiness_reason(profile,scope,row)
         row["recommend"]=False
         quality=row["pattern_quality"]
         quality["training_days"]=len(prior)

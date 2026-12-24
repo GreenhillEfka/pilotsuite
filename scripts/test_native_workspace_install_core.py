@@ -27,7 +27,7 @@ async def no_adapters():
     return []
 
 
-async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scripts=None, port=None, media_dirs=None, fixture_automations=None):
+async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scripts=None, port=None, media_dirs=None, fixture_automations=None, fixture_media_players=None):
     hass = HomeAssistant(directory)
     loader.async_setup(hass)
     if port is None:
@@ -46,6 +46,8 @@ async def boot(directory, *, yaml_owned=False, fixture_scene=False, fixture_scri
         config["script"] = fixture_scripts
     if fixture_automations is not None:
         config["automation"] = fixture_automations
+    if fixture_media_players is not None:
+        config["media_player"] = fixture_media_players
     if fixture_scene:
         config["scene"] = [{"id": "legacy_pilotsuite_scene", "name": "Legacy PilotSuite Scene",
                             "entities": {"light.existing": "off"}}]

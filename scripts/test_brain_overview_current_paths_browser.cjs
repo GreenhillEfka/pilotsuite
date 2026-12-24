@@ -1,5 +1,12 @@
 'use strict';
-const assert=require('node:assert/strict'),path=require('node:path');
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+// Exercise the exact packaged socket request/result/close seam, not a second timeout model.
+const ws=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/pilotsuite/web/workspace.js'),'utf8');
+const transport={call:ws.slice(ws.indexOf('  function call(message,registryHook=null){'),ws.indexOf('  function watchHabitusRegistry(invalidate){')),
+ result:ws.split('\n').find(line=>line.includes("m.type==='result'&&pending.has(m.id)")),
+ close:ws.split('\n').find(line=>line.includes('for(const slot of pending.values())')),
+ timing:ws.match(/const nativeBootstrapTimeout=\d+,nativeRequestTimeout=\d+;/)?.[0]};
+assert.ok(transport.call.includes('function call(')&&transport.result&&transport.close&&transport.timing);
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 (async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});try{
  for(const app of [false,true])for(const width of [320,1280]){
@@ -9,9 +16,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.route('http://overview-path.fixture/**',route=>{const file=assets[new URL(route.request().url()).pathname.split('/').pop()];return file?route.fulfill({contentType:'text/javascript',path:path.join(root,file)}):route.fulfill({contentType:'text/html',body:'<script src="/zone.js"></script>'});});
   await page.route(url=>url.hostname!=='overview-path.fixture',route=>route.abort());await page.goto('http://overview-path.fixture/');
   await page.clock.install();
-  await page.evaluate(app=>{
+  await page.evaluate(({app,transport})=>{
     const anchors=['binary_sensor.one','binary_sensor.two','binary_sensor.unknown'];
-    const stamp=new Date().toISOString(),expires=new Date(Date.now()+120000).toISOString();
+    const stamp=new Date().toISOString(),expires=new Date(Date.now()+3600000).toISOString();
     const states=Object.fromEntries(anchors.map(entity=>[entity,{entity_id:entity,state:'on',attributes:{}}]));
     const paths=['one','two'].map(key=>{
       const timer='timer.'+key,output='light.'+key,context='ctx-'+key;
@@ -25,18 +32,43 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       {anchor:anchors[2],status:'unverified',paths:[]}]};
     window.good=good;window.anchors=anchors;window.commands=[];window.pending=[];window.gate=false;
     const panel=document.createElement('ps-zone-action');window.fixture=panel;panel.start=()=>{};panel.offline=false;if(app)panel.dataset.pilotAppShell='true';
-    const connection=Object.assign(new EventTarget(),{connected:true});
-    panel.ha={user:{id:'fixture-actor',is_admin:true},connection,states,panelContract:{legacy:false}};
-    panel.call=(op,args)=>{
+    window.watches=new Map();window.watchBlocked=false;window.subscribeCount=0;window.unsubscribeCount=0;
+    const subscribe=(callback,type)=>{
+      if(watchBlocked)return Promise.reject(Error('denied'));
+      const key=++subscribeCount;watches.set(key,{callback,type});
+      return Promise.resolve(()=>{if(watches.delete(key))unsubscribeCount++;});
+    };
+    const connection=Object.assign(new EventTarget(),{connected:true,subscribeEvents:subscribe});
+    panel.ha={watchCameraRegistry:callback=>{
+      const stops=[];let stopped=false;const ready=Promise.all(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'].map(type=>subscribe(event=>callback(type,event.data),type).then(stop=>{if(stopped)stop();else stops.push(stop);}))).then(()=>true,()=>false);
+      return {ready,stop(){stopped=true;stops.splice(0).forEach(stop=>stop());}};
+    },user:{id:'fixture-actor',is_admin:true},connection,states,panelContract:{legacy:false}};
+    const raw=(message,resolve,reject)=>{
+      const {type,id,...args}=message,op=type.replace('pilotsuite_single_action/','');
       commands.push([op,args]);
-      if(op==='workspace')return Promise.resolve(args.anchor?{zone:'One',presence:'on',members:[],sensors:{items:[]}}:
+      if(op==='workspace')return resolve(args.anchor?{zone:'One',presence:'on',members:[],sensors:{items:[]}}:
         {zones:anchors.map((anchor,index)=>({anchor,name:['One','Two','Unknown'][index],state:'on'})),overview_active_paths_ready:gate});
-      if(op==='brain_topology')return Promise.resolve({rules:[]});
-      if(op==='brain_overview_active_paths')return new Promise((resolve,reject)=>pending.push({resolve,reject}));
+      if(op==='brain_topology')return resolve({rules:[]});
+      if(op==='brain_overview_active_paths')return pending.push({resolve,reject});
+      if(op==='fixture_generic_timeout')return;
       throw Error('unexpected operation '+op);
     };
+    if(app){
+      // Actual production socket call and result/close branches in an inert transport harness.
+      const build=new Function('conn','raw',`let serial=0,subscribeId=null;const pending=new Map(),registryHooks=new Map();
+        const nativeBootstrapTypes=new Set();${transport.timing}
+        const socket={send(payload){const m=JSON.parse(payload);raw(m,
+          result=>receive({type:'result',id:m.id,success:true,result}),
+          error=>receive({type:'result',id:m.id,success:false,error:{message:error.message}}));}};
+        ${transport.call}
+        function receive(m){${transport.result}}
+        function close(){${transport.close};pending.clear();registryHooks.clear();}
+        return {call,close,size:()=>pending.size};`);
+      const actual=build(connection,raw);window.transportPending=actual.size;
+      panel.ha.callWS=actual.call;connection.addEventListener('disconnected',actual.close);
+    }else panel.ha.callWS=message=>new Promise((resolve,reject)=>raw(message,resolve,reject));
     document.body.append(panel);window.open=()=>panel.showNativeBrain();void window.open();
-  },app);
+  },{app,transport});
   const statuses=page.locator('.brain-overview-current-path:visible');
   const markers=page.locator('[data-overview-current-path]');
   const reads=()=>page.evaluate(()=>commands.filter(([op])=>op==='brain_overview_active_paths'));
@@ -50,7 +82,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     if(kind==='zero')report.zones[1].paths=[];
     p.resolve(report);
   },kind);
-  async function reopen(){await page.evaluate(()=>void window.open());await ready();}
+  async function reopen(){
+    await page.evaluate(()=>void window.open());await page.clock.runFor(100);
+    if(!await page.evaluate(()=>pending.length))await page.clock.runFor(15000);
+    await ready();
+  }
   await page.getByText('Karte aller Habituszonen',{exact:true}).waitFor();await page.clock.runFor(100);
   assert.equal((await reads()).length,0);assert.equal(await statuses.count(),0);
   await page.evaluate(()=>{gate=true;});await reopen();
@@ -82,7 +118,19 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   }
   await page.evaluate(()=>{fixture.hass={...fixture.ha,states:{...fixture.ha.states,'light.two':{...fixture.ha.states['light.two'],context:{id:'manual'}}}};});
   assert.equal(await markers.count(),1);
-  await page.clock.runFor(16000);assert.equal(await markers.count(),0);assert.equal((await reads()).length,1);
+  // Wall clock rollback cannot extend physical proof lease or renew cadence.
+  const wall=await page.evaluate(()=>Date.now());await page.clock.setSystemTime(new Date(wall-60000));
+  await page.clock.runFor(16000);assert.equal(await markers.count(),0);assert.equal((await reads()).length,2);
+  await resolve('zero');await page.getByText('Kein belegter aktueller Pfad',{exact:true}).waitFor();
+  await page.clock.setSystemTime(new Date(wall+16000));
+  // The next aggregate replaces the proof, and a pending request remains single-flight.
+  await page.clock.runFor(15000);await ready();const pendingCount=(await reads()).length;
+  await page.evaluate(()=>{window.genericTimeout=false;void fixture.call('fixture_generic_timeout',{}).catch(()=>{genericTimeout=true;});});
+  await page.clock.runFor(14000);assert.equal(await page.evaluate(()=>genericTimeout),true,'generic UI timeout still active');
+  await page.clock.runFor(46000);assert.equal((await reads()).length,pendingCount);assert.equal(await markers.count(),0);
+  assert.equal(await page.evaluate(()=>pending.length),1,'raw aggregate still pending after generic timeout');
+  if(app)assert.equal(await page.evaluate(()=>transportPending()),1,'production App socket slot still present');
+  await resolve();await page.clock.runFor(100);assert.equal(await markers.count(),0,'expired response cannot revive proof');
   assert.equal(await outline.isVisible(),false);assert.equal(await noEdges.isVisible(),true);
   await reopen();await resolve('zero');await page.getByText('Kein belegter aktueller Pfad',{exact:true}).waitFor();assert.equal(await markers.count(),1);
   for(const kind of ['deny','partial','overflow','foreign']){await reopen();await resolve(kind);await page.clock.runFor(100);assert.equal(await markers.count(),0);assert.equal(await statuses.count(),3);}
@@ -91,9 +139,40 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await reopen();await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));});await resolve();await page.clock.runFor(100);assert.equal(await markers.count(),0);
   await reopen();await page.evaluate(()=>{fixture.ha.connection.dispatchEvent(new Event('disconnected'));});await resolve();await page.clock.runFor(100);assert.equal(await markers.count(),0);
   await reopen();await page.getByRole('button',{name:'In One zoomen',exact:true}).click();await resolve();await page.clock.runFor(100);assert.equal(await markers.count(),0);
-  assert.equal((await reads()).length,10);assert.equal(await page.evaluate(()=>commands.filter(([op])=>op==='brain_runs').length),0);
-  assert.deepEqual(await page.evaluate(()=>[...new Set(commands.map(([op])=>op))].sort()),['brain_overview_active_paths','brain_topology','workspace']);
-  console.log((app?'packaged App':'native')+' '+width+': gate defaults to no request; one aggregate per explicit entry; two observed paths, unknown vs zero, expiry, context drift, denial, partial/overflow/foreign, revoked/hidden/disconnected/drill late discarded, no history fanout');
+  assert.equal(await page.evaluate(()=>watches.size),0,'drill must release registry watches');
+  await page.clock.runFor(30000);assert.equal(await page.evaluate(()=>pending.length),0);
+  // Real registry changes terminally withdraw proof and stop renewals until an explicit fresh overview.
+  await reopen();await resolve();await page.getByText('1 belegter aktueller Pfad',{exact:true}).first().waitFor();
+  await page.evaluate(()=>{for(const entry of [...watches.values()])if(entry.type==='area_registry_updated')entry.callback({data:{action:'update'}});});
+  assert.equal(await markers.count(),0);assert.equal(await page.evaluate(()=>watches.size),0);
+  const afterRegistry=(await reads()).length;await page.clock.runFor(30000);assert.equal((await reads()).length,afterRegistry);
+  // Cannot read if registry subscriptions are not confirmed.
+  await page.evaluate(()=>{watchBlocked=true;void window.open();});await page.clock.runFor(1000);
+  assert.equal((await reads()).length,afterRegistry);assert.equal(await markers.count(),0);
+  // Across a replacement overview on the same connection, no overlapping physical request.
+  await page.evaluate(()=>{
+    watchBlocked=false;const due=new Date(Date.now()+240000).toISOString();
+    good.zones[0].paths[0].finishes_at=due;fixture.ha.states['timer.one'].attributes.finishes_at=due;
+  });await reopen();
+  const beforeReplacement=(await reads()).length;await page.evaluate(()=>void window.open());
+  await page.clock.runFor(60000);assert.equal((await reads()).length,beforeReplacement);assert.equal(await page.evaluate(()=>pending.length),1);
+  if(app)assert.equal(await page.evaluate(()=>transportPending()),1,'raw App slot survives remount and transport timeout horizon');
+  await resolve();await page.clock.runFor(15000);await ready();assert.equal((await reads()).length,beforeReplacement+1);
+  await resolve('zero');await page.getByText('Kein belegter aktueller Pfad',{exact:true}).waitFor();
+  // Forward wall jump invalidates expired HA path, without advancing elapsed request cadence.
+  assert.equal(await markers.count(),1);
+  const due=await page.evaluate(()=>Date.parse(good.zones[0].paths[0].finishes_at));
+  await page.clock.setSystemTime(new Date(due+1000));
+  await page.evaluate(()=>fixture.brainSensorFeed(fixture.ha.states));assert.equal(await markers.count(),0);
+  assert.equal((await reads()).length,beforeReplacement+1);
+  // Even a quick successful physical response cannot bypass the per-connection cadence by remounting.
+  await page.evaluate(()=>void window.open());await page.clock.runFor(1000);
+  assert.equal((await reads()).length,beforeReplacement+1);assert.equal(await markers.count(),0);
+  await page.clock.runFor(15000);await ready();assert.equal((await reads()).length,beforeReplacement+2);
+  await resolve('zero');
+  assert.equal(await page.evaluate(()=>commands.filter(([op])=>op==='brain_runs').length),0);
+  assert.deepEqual(await page.evaluate(()=>[...new Set(commands.map(([op])=>op))].sort()),['brain_overview_active_paths','brain_topology','fixture_generic_timeout','workspace']);
+  console.log((app?'packaged App':'native')+' '+width+': gate defaults to no request; one physical aggregate per global 15-second window; 60s raw pending across replacement, production App slot survives its real 45s transport timeout horizon, generic timeout retained; two observed paths, unknown vs zero, expiry, context drift, denial, partial/overflow/foreign, revoked/hidden/disconnected/drill late discarded, no history fanout');
   await page.close();
  }
 }finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});

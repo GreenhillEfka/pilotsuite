@@ -47,6 +47,50 @@ function brainPerspective({yaw, pitch, distance}, width, height, focal = .96 * M
   };
 }
 
+// The named overview renderer and deliberate camera reveal use the same
+// clipping and front-to-back collision rule. Hidden labels never occlude.
+function brainNamedMarkerHidden(item,width,height,visibleFront) {
+  const {x,y,hitWidth}=item;
+  return x-hitWidth/2<0||x+hitWidth/2>width||y-22<0||y+22>height||
+    visibleFront.some(other=>Math.abs(x-other.x)<(hitWidth+(other.hitWidth??44))/2&&Math.abs(y-other.y)<44);
+}
+
+// Presentation-only search over bounded camera orientations, not per draw.
+// Exact already-projected named nodes are the entire candidate roster.
+function brainNamedRevealCamera(start,projection,match) {
+  const {width,height,focal,nodes}=projection;
+  if(nodes.length>100||!nodes.every(node=>node.button?.hasAttribute('data-brain-zone-name')&&
+    Number.isFinite(node.hitWidth)&&Array.isArray(node.world)&&node.world.length===3&&node.world.every(Number.isFinite)))return null;
+  const yawOffsets=[0,...Array.from({length:11},(_,i)=>[15*(i+1),-15*(i+1)]).flat(),180];
+  const pitches=[...new Set([start.pitch,...Array.from({length:11},(_,i)=>-75+i*15)])];
+  const candidates=[],seen=new Set();
+  for(const yaw of yawOffsets)for(const pitch of pitches){
+    const id=yaw+':'+pitch;
+    if(!seen.has(id)){seen.add(id);candidates.push({yaw,pitch,cost:Math.hypot(yaw,pitch-start.pitch)});}
+  }
+  candidates.sort((a,b)=>a.cost-b.cost);
+  const distances=[...new Set([Math.max(4.15,Math.min(start.distance,5)),4.15])];
+  for(const candidate of candidates)for(const distance of distances){
+    const target={...start,yaw:start.yaw+candidate.yaw,pitch:candidate.pitch,distance,panX:0,panY:0};
+    const lens=brainPerspective(target,width,height,focal),point=lens(match.world);
+    if(!(point.depth>0)||!Number.isFinite(point.x)||!Number.isFinite(point.y))continue;
+    target.panX=(width/2-point.x)/width;target.panY=(height/2-point.y)/height;
+    if(Math.abs(target.panX)>.85||Math.abs(target.panY)>.85)continue;
+    const stack=nodes.map(node=>{
+      const p=lens(node.world);
+      return {...p,node,hitWidth:node.hitWidth,x:p.x+target.panX*width,y:p.y+target.panY*height,r:p.scale*node.radius};
+    }).sort((a,b)=>b.depth-a.depth).reverse();
+    const visibleFront=[];
+    for(const item of stack){
+      if(!(item.r>0))continue;
+      const hidden=brainNamedMarkerHidden(item,width,height,visibleFront);
+      if(item.node===match){if(!hidden)return target;break;}
+      if(!hidden)visibleFront.push(item);
+    }
+  }
+  return null;
+}
+
 // Two sagittal hemispheres and a shallow rear underside, drawn as solid SVG
 // surfaces. Coordinates are schematic, not anatomical or a floor plan.
 const BRAIN_PROFILE = [[-1.6,.02],[-1.53,.39],[-1.28,.70],[-.89,.87],[-.47,1.02],
@@ -570,6 +614,7 @@ class BrainScene {
       const drawn=this.render();
       const {width,height}=this.stage.getBoundingClientRect();this.lastDrawnSize={width,height};
       this.lastSemanticDraw=drawn?{scope:this.scope,key:this.semanticRenderKey(),width,height}:null;
+      this.onHitGeometryChanged?.();
     } catch {
       const focused = this.view.getRootNode().activeElement ?? this.view.ownerDocument.activeElement;
       const lostFocus = this.view.contains(focused) ? focused : null;
@@ -714,7 +759,7 @@ class BrainScene {
     }else route?.group.remove();
     // Painter's order, with the same front-to-back order for HTML hit targets.
     stack.sort((a,b) => b.depth - a.depth);
-    const front = [];
+    const front = [], visibleFront = [];
     for (const [index, item] of stack.entries()) {
       const next = this.layer.children[index] || null;
       if (next !== item.element) {
@@ -733,13 +778,13 @@ class BrainScene {
       const hadFocus = button === this.stage.getRootNode().activeElement;
       const namedZone=!!this.scope?.spatialOverview&&button.hasAttribute('data-brain-zone-name');
       button.hidden = namedZone?
-        x-item.hitWidth/2<0||x+item.hitWidth/2>width||y-22<0||y+22>height||
-          front.some(other=>other.button&&!other.button.hidden&&Math.abs(x-other.x)<(item.hitWidth+(other.hitWidth??44))/2&&Math.abs(y-other.y)<44):
+        brainNamedMarkerHidden(item,width,height,visibleFront):
         x < 0 || x >= width || y < 0 || y >= height ||
         front.some(other => other.hitWidth && !other.button.hidden ?
           Math.abs(x-other.x) < other.hitWidth/2 && Math.abs(y-other.y) < 22 :
           Math.hypot(x-other.x, y-other.y) < other.hit);
       if (button.hidden && hadFocus) this.stage.focus({preventScroll:true});
+      if(!button.hidden)visibleFront.push(item);
       front.push({...item, hit:button.hidden ? r : d/2});
     }
     return true;
@@ -760,7 +805,7 @@ class BrainScene {
 
   // Presentation only; no click, semantic zoom, network, or selection event.
   // Position must come from the already projected exact current scene.
-  flyTo(key=null) {
+  flyTo(key=null,{revealNamed=false,onComplete=null}={}) {
     this.cancelFlight();
     if(!this.stage.hasAttribute('data-brain-primary-viewport')||this.view.hidden||!this.stage.isConnected||
       this.stage.ownerDocument.hidden||this.stage.hidden||!this.scope)return false;
@@ -773,8 +818,12 @@ class BrainScene {
     if(key!==null&&(matches.length!==1||!Array.isArray(matches[0].world)||matches[0].world.length!==3||
       !matches[0].world.every(Number.isFinite)))return false;
     const start={...this.camera,panX:this.camera.panX??0,panY:this.camera.panY??0};
-    const target={...start,distance:Math.min(start.distance,key===null?4.6:4.15),panX:0,panY:0};
-    if(key!==null){
+    let target={...start,distance:Math.min(start.distance,key===null?4.6:4.15),panX:0,panY:0};
+    if(revealNamed){
+      if(!this.scope.spatialOverview||matches.length!==1)return false;
+      target=brainNamedRevealCamera(start,projection,matches[0]);
+      if(!target)return false;
+    }else if(key!==null){
       const point=brainPerspective(target,width,height,focal)(matches[0].world);
       if(!Number.isFinite(point.x)||!Number.isFinite(point.y)||!(point.depth>0))return false;
       target.panX=(width/2-point.x)/width;target.panY=(height/2-point.y)/height;
@@ -784,7 +833,7 @@ class BrainScene {
     const win=this.stage.ownerDocument.defaultView;
     if(!win)return false;
     if(win.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true){
-      this.camera=target;this.draw();return true;
+      this.camera=target;this.draw();onComplete?.();return true;
     }
     const scope=this.scope,started=win.performance.now(),duration=420;
     const flight={win,frame:null};this.flight=flight;this.stage.dataset.brainFlight='active';
@@ -795,11 +844,12 @@ class BrainScene {
         this.cancelFlight();return;
       }
       const progress=brainClamp((stamp-started)/duration,0,1),eased=progress*progress*(3-2*progress);
-      this.camera={...start,distance:start.distance+(target.distance-start.distance)*eased,
+      this.camera={...start,yaw:start.yaw+(target.yaw-start.yaw)*eased,pitch:start.pitch+(target.pitch-start.pitch)*eased,
+        distance:start.distance+(target.distance-start.distance)*eased,
         panX:start.panX+(target.panX-start.panX)*eased,panY:start.panY+(target.panY-start.panY)*eased};
       this.draw();
       if(this.flight!==flight)return;
-      if(progress>=1){this.cancelFlight();return;}
+      if(progress>=1){this.cancelFlight();onComplete?.();return;}
       flight.frame=win.requestAnimationFrame(interpolate);
     };
     flight.frame=win.requestAnimationFrame(interpolate);return true;
@@ -863,6 +913,15 @@ class BrainScene {
     const hoveredZone=(event,marker)=>{
       if(!this.scope?.spatialOverview||stage.ownerDocument.hidden){hoverWheel=null;return null;}
       const x=event.clientX,y=event.clientY,now=stage.ownerDocument.defaultView.performance.now();
+      // Camera projection can place a different named zone under the same
+      // physical pointer between wheel ticks. Continue the already deliberate
+      // target first, even if a neighbouring marker now occupies that pixel.
+      // Moving away, leaving the stage/focus, changing scope or a pause
+      // starts a new selection; no inferred target on arbitrary blank space.
+      if(hoverWheel?.scope===this.scope&&stageFocused()&&namedOverviewMarker(hoverWheel.marker,true)&&
+        now<=hoverWheel.until&&Math.hypot(x-hoverWheel.x,y-hoverWheel.y)<=12){
+        hoverWheel.until=now+350;return hoverWheel.marker;
+      }
       if(namedOverviewMarker(marker)){
         const box=marker.getBoundingClientRect();
         if(x>=box.left&&x<=box.right&&y>=box.top&&y<=box.bottom){
@@ -871,19 +930,15 @@ class BrainScene {
           return marker;
         }
       }
-      // A sequence can move the anchored label away from the unchanged
-      // pointer as the camera zooms. Retain only the exact, still-reachable
-      // marker under that deliberate inward wheel's short continuation.
-      if(!marker&&hoverWheel?.scope===this.scope&&stageFocused()&&namedOverviewMarker(hoverWheel.marker,true)&&
-        now<=hoverWheel.until&&Math.hypot(x-hoverWheel.x,y-hoverWheel.y)<=12){
-        hoverWheel.until=now+350;return hoverWheel.marker;
-      }
       hoverWheel=null;return null;
     };
+    stage.addEventListener('pointermove',event=>{
+      if(hoverWheel&&Math.hypot(event.clientX-hoverWheel.x,event.clientY-hoverWheel.y)>12)hoverWheel=null;
+    },{signal:this.lifetime.signal});
     stage.addEventListener('pointerleave',()=>{hoverWheel=null;},{signal:this.lifetime.signal});
     stage.addEventListener('pointerdown',()=>{hoverWheel=null;},{signal:this.lifetime.signal});
     const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
-      !event.target.closest('.brain-quick-history[data-pinned]');
+      !event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]');
     let safariScale=null,safariMarker=null;
     // Safari can finish a gesture outside the map after focus moved to a
     // nearby control. Do not retain its scale and swallow the next pinch.
@@ -945,7 +1000,7 @@ class BrainScene {
       safariScale=safariMarker=null;
     },{passive:false});
     stage.addEventListener('wheel', event => {
-      if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned]')) return;
+      if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]')) return;
       this.cancelFlight(true);
       if(event.ctrlKey){
         if(!acceptsPinch(event))return;
@@ -1018,7 +1073,7 @@ class BrainScene {
     };
     const capture = id => stage.setPointerCapture(id);
     stage.addEventListener('pointerdown', event => {
-      if (event.target.closest('.brain-quick-history[data-pinned]') || event.button !== 0 || pointers.size >= 2 ||
+      if (event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]') || event.button !== 0 || pointers.size >= 2 ||
         (pointers.size && (event.pointerType !== 'touch' || [...pointers.values()][0].type !== 'touch'))) return;
       this.cancelFlight(true);
       if (!pointers.size) {
@@ -1097,7 +1152,14 @@ class BrainScene {
     stage.addEventListener('click', event => {
       if (suppressClick && event.detail !== 0) {
         event.preventDefault();
-        event.stopImmediatePropagation();
+        event.stopImmediatePropagation();return;
+      }
+      // Only a deliberate, trusted primary pointer click after normal
+      // gesture suppression may offer an actual visible hit choice. The
+      // named overview and keyboard/programmatic actions stay unchanged.
+      if(event.isTrusted&&event.detail>0&&event.button===0&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&
+        !this.scope?.spatialOverview&&this.onAmbiguousPointerHit?.(event)===true){
+        event.preventDefault();event.stopImmediatePropagation();
       }
     }, true);
   }

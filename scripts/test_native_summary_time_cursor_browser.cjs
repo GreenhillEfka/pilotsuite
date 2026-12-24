@@ -65,6 +65,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.deepEqual(await toolbarGeometry(),initialToolbar,'ready state does not insert or move the toolbar/chart grid');
   const start=await page.evaluate(()=>historyStarts['sensor.temp']);const before=await points(),calls=await page.evaluate(()=>fixtureCalls.slice());
   assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0,'no automatic comparison');
+  const temperatureLink=card('temperature').getByRole('button',{name:'Verlauf: Temperatur',exact:true});
+  const summary=await temperatureLink.evaluate(el=>{
+   const note=el.querySelector('[data-ps-history-summary-note]');window.initialSummaryNote=note;
+   return {id:note?.id,text:note?.textContent,hidden:note?.hidden,display:note&&getComputedStyle(note).display,tokens:(el.getAttribute('aria-describedby')??'').split(/\s+/).filter(Boolean)};
+  });
+  assert.match(summary.id,/^ps-history-summary-note-[1-9][0-9]*$/);
+  assert.match(summary.text,/2 passende Messwert-Aufzeichnungen.*20 °C bis 21 °C/);assert.match(summary.text,/Durchgängige Abdeckung nicht belegt/);
+  assert.equal(summary.hidden,true);assert.equal(summary.display,'none');assert.deepEqual(summary.tokens,[summary.id]);
   if(width===320)await toggle.tap();else await toggle.press('Enter');
   assert.equal(await range.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
@@ -74,7 +82,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.deepEqual(Object.values(first).map(p=>p.value),[20,null,41,null],'conflicting and absent exact samples are never guessed');
   assert(first.humidity.note.includes('Kein eindeutiger Messwert')&&first.coverage.note.includes('Kein eindeutiger Messwert'));
   assert.equal(first.temperature.note,'Gewählter Messzeitpunkt: 20 °C');
-  assert.equal(await card('temperature').getByRole('button',{name:'Verlauf: Temperatur',exact:true}).getAttribute('aria-describedby'),'ps-summary-cursor-note-1');
+  const combined=await temperatureLink.evaluate(el=>{
+   const note=el.querySelector('[data-ps-history-summary-note]'),cursor=el.querySelector('[data-ps-history-cursor-note]');
+   return {tokens:(el.getAttribute('aria-describedby')??'').split(/\s+/).filter(Boolean),same:note===window.initialSummaryNote,text:note?.textContent,cursor:cursor?.id,linked:!!note&&el.getRootNode().getElementById(note.id)===note&&!!cursor&&el.getRootNode().getElementById(cursor.id)===cursor};
+  });
+  assert.deepEqual(combined,{tokens:[summary.id,'ps-summary-cursor-note-1'],same:true,text:summary.text,cursor:'ps-summary-cursor-note-1',linked:true});
   await range.press('ArrowRight');const mid=await points();
   assert(Object.values(mid).every(p=>p.line===start.mid));assert.deepEqual(Object.values(mid).map(p=>p.value),[null,null,null,0],'in-between and unavailable samples are not interpolated');
   assert(Object.values(mid).every((p,i)=>JSON.stringify(p.end)===JSON.stringify(Object.values(before)[i].end)&&p.live===Object.values(before)[i].live),'current value/endpoint untouched');
@@ -84,7 +96,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(width===320){const bounds=await range.boundingBox();await range.tap({position:{x:bounds.width-3,y:bounds.height/2}});assert.deepEqual(Object.values(await points()).map(p=>p.value),[21,57,42,62],'touch chooses actual endpoint timestamp');}
   await range.press('Escape');assert.equal(await range.isVisible(),false);assert.equal(await toggle.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await host.locator('[data-ps-history-cursor-note]').count(),0);assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);
-  assert.equal(await card('temperature').getByRole('button',{name:'Verlauf: Temperatur',exact:true}).getAttribute('aria-describedby'),null);
+  assert.deepEqual(await temperatureLink.evaluate(el=>{
+   const note=el.querySelector('[data-ps-history-summary-note]');return {id:note?.id,text:note?.textContent,same:note===window.initialSummaryNote,tokens:(el.getAttribute('aria-describedby')??'').split(/\s+/).filter(Boolean)};
+  }),{id:summary.id,text:summary.text,same:true,tokens:[summary.id]});
   await toggle.press('Enter');await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));});
   assert.equal(await toggle.isDisabled(),true);assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);
   await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});await cursor.locator(':scope > button:not([disabled])').waitFor();assert.equal(await range.isVisible(),false);
@@ -102,7 +116,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   },{time:endpoint[0],value:endpoint[1]});
   const reading=card('temperature').locator('[data-ps-sensor-reading]');
   assert.equal(await reading.textContent(),'Nicht bestätigt');assert.equal(await reading.isVisible(),true);
-  assert.equal(await card('temperature').locator('.ps-inline-history-plot svg,[data-ps-history-end-point],[data-ps-history-cursor-line],[data-ps-history-cursor-note]').count(),0);
+  assert.equal(await card('temperature').locator('.ps-inline-history-plot svg,[data-ps-history-end-point],[data-ps-history-cursor-line],[data-ps-history-cursor-note],[data-ps-history-summary-note]').count(),0);
+  assert.equal(await temperatureLink.getAttribute('aria-describedby'),null);
   assert.deepEqual(await page.evaluate(()=>fixtureCalls),identityCalls);
   await page.evaluate(()=>{const {entity_id,...missing}=exactTemp;panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.temp':missing}};});
   assert.equal(await reading.textContent(),'Nicht bestätigt');

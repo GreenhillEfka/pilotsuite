@@ -34,10 +34,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const trailing=draw(host,[row('21',1500),row('unknown',1900)],{unit:'°C',name:'Fixture'},start,end);
    const trailingPoint=host.querySelector('[data-ps-history-end-point]').dataset.time;
    const absent=draw(host,[row('unknown',1500),row('23',1900,'wrong')],{unit:'°C',name:'Fixture'},start,end);
-   return {tests,trailing,trailingPoint,absent:absent??null,noPlot:!host.querySelector('svg')};
+   const noPlot=!host.querySelector('svg');
+   const button=document.createElement('button'),plot=document.createElement('span'),external=document.createElement('span');external.hidden=true;external.id='outside-note';external.textContent='Externer Hinweis';button.setAttribute('aria-label','Verlauf: Fixture');button.setAttribute('aria-describedby',external.id);button.append(plot,external);host.replaceChildren(button);
+   draw(plot,[row('21',1500),row('unknown',1900)],{unit:'°C',name:'Fixture'},start,end);
+   const summary=button.querySelector('[data-ps-history-summary-note]'),summaryId=summary.id,linked=button.getAttribute('aria-describedby').split(' ').includes(summaryId),hidden=summary.hidden,summaryText=summary.textContent;
+   draw(plot,[row('unknown',1500)],{unit:'°C',name:'Fixture'},start,end);
+   return {tests,trailing,trailingPoint,absent:absent??null,noPlot,linked,hidden,summaryText,cleared:!button.querySelector('[data-ps-history-summary-note]')&&button.getAttribute('aria-describedby')===external.id};
   });
   for(const sample of proof.tests){assert.equal(sample.model.value,Number(sample.value));assert.equal(sample.points,2);assert(sample.inside,JSON.stringify(sample));assert(sample.adjacent);assert(sample.exact);assert(sample.label.includes(sample.unit));assert.equal(sample.bg,dark?'rgb(216, 154, 255)':'rgb(103, 71, 174)');assert.equal(sample.fg,dark?'rgb(10, 21, 44)':'rgb(255, 255, 255)');assert.equal(sample.point,sample.bg);assert.equal(sample.other,sample.curve);assert.notEqual(sample.curve,sample.point);}
-  assert.equal(proof.trailing,null,'trailing unknown prevents live dedup');assert.equal(proof.trailingPoint,'1500');assert.equal(proof.absent,null);assert(proof.noPlot);assert.equal(requests,0);
+  assert.equal(proof.trailing,null,'trailing unknown prevents live dedup');assert.equal(proof.trailingPoint,'1500');assert.equal(proof.absent,null);assert(proof.noPlot);assert(proof.linked&&proof.hidden&&proof.cleared);assert.match(proof.summaryText,/Eine passende Messwert-Aufzeichnung.*21 °C.*Weitere Aufzeichnungen im Zeitraum wurden nicht als passende Messwerte übernommen/);assert.equal(requests,0);
   console.log(`${packaged?'packaged App':'native'} ${width} ${dark?'dark':'light'}: exact final dot/balloon, unit, separated path, unknown gap, no clipping/network`);
   await page.close();
  }}finally{await browser.close();}

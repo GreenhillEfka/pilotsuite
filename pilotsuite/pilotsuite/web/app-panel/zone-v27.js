@@ -1,7 +1,300 @@
 /* Native Home Assistant panel: only hass.callWS, never app/service credentials. */
 const PILOT_STATIC_STYLES=new Map();
+// Closed presentation enum only; never display raw transport text or infer a score.
+const NATIVE_HABITUS_REASON_LABELS=new Map([
+  ['unresolved_rule_scope','Regelumfang oder Lernfreigabe nicht bestätigt.'],
+  ['not_candidate','Keine zusätzliche Leuchte zur geprüften Regel.'],
+  ['incomplete_holdout','Aktueller vollständiger Prüffall fehlt.'],
+  ['incomplete_day_evidence','Nicht alle Beobachtungen sind einem UTC-Tag zugeordnet.'],
+  ['insufficient_prior_hit_days','Weniger als zwei getrennte frühere UTC-Tage mit Einschaltung.'],
+  ['negative_holdout','Letzter vollständiger Prüffall ohne bestätigte Einschaltung.'],
+  ['insufficient_manual_share','Anteil bestätigter manueller Einschaltungen unter 75 %.'],
+  ['verification_pending','Unabhängige Mehrtagesprüfung steht noch aus.']
+]);
+function nativeHabitusReadinessReason(status,reason){
+  if(status==='evaluated')return null; // retain the established legacy score/proposal rendering.
+  return 'Grund ohne Lernhinweis: '+(NATIVE_HABITUS_REASON_LABELS.get(reason)??'Nicht verfügbar.');
+}
+// Closed current-reading comparison contract. No automatic pairing or
+// measurement/diagnosis inference; the server authenticates every choice.
+const PS_COMPARE_UNITS=Object.freeze({temperature:['°C','°F'],humidity:['%'],illuminance:['lx','lux']});
+function psSensorComparisonRoster(sensors,membership){
+  if(sensors?.truncated!==false||membership?.truncated!==false||!Array.isArray(sensors.items)||sensors.items.length>512||
+     !Array.isArray(membership.items)||membership.items.length>512)return null;
+  const roster=new Map(),seen=new Set(),counts=new Map(),byEntity=new Map();
+  for(const row of membership.items){
+    if(typeof row?.entity!=='string')return null;
+    counts.set(row.entity,(counts.get(row.entity)??0)+1);byEntity.set(row.entity,row);
+  }
+  for(const row of sensors.items){
+    if(!/^(sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(row?.entity??'')||seen.has(row.entity))return null;
+    seen.add(row.entity);
+    const kind=Object.keys(PS_COMPARE_UNITS).find(key=>PS_COMPARE_UNITS[key].includes(row.unit));
+    const membershipRow=byEntity.get(row.entity);
+    if(row.entity.startsWith('sensor.')&&kind&&counts.get(row.entity)===1&&
+       ['assignment','shared_assignment'].includes(membershipRow?.relation)&&Array.isArray(membershipRow.label_ids)&&membershipRow.label_ids.length===1&&
+       /^[a-z0-9_]{1,128}$/.test(membershipRow.label_ids[0]??'')&&typeof row.name==='string'&&row.name.trim()&&row.name.length<=120&&!/[\x00-\x1f\x7f]/.test(row.name))
+      roster.set(row.entity,{entity:row.entity,name:row.name,unit:row.unit,kind});
+  }
+  return roster;
+}
+function psSensorComparisonChoices(value,roster){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1||
+     !Object.hasOwn(value,'choices')||!Array.isArray(value.choices)||value.choices.length>512)return null;
+  const choices=new Map();
+  for(const row of value.choices){
+    const original=roster.get(row?.entity);
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==4||!original||
+       choices.has(row.entity)||row.kind!==original.kind||row.unit!==original.unit||
+       typeof row.proof!=='string'||!/^[a-f0-9]{64}$/.test(row.proof))return null;
+    choices.set(row.entity,{...original,proof:row.proof});
+  }
+  return choices;
+}
+function psSensorReportInstant(stamp){
+    const match=typeof stamp==='string'&&stamp.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):(\d{2}))$/);
+    if(!match)return null;
+    const [,year,month,day,h,m,sec,,sign,offsetH,offsetM]=match;
+    const local=new Date(Date.UTC(+year,+month-1,+day,+h,+m,+sec));
+    if(local.toISOString().slice(0,19)!==year+'-'+month+'-'+day+'T'+h+':'+m+':'+sec||sign&&(+offsetH>23||+offsetM>59))return null;
+    const parsed=Date.parse(stamp);
+    if(!Number.isFinite(parsed))return null;
+    return {millis:parsed,submillis:(match[7]??'').padEnd(6,'0').slice(3)};
+}
+// Departure coverage is a deliberate read-only scene comparison, not a
+// device inventory, permission or execution recommendation. Only the
+// existing selected-zone roster supplies names and candidate IDs.
+function psDepartureRegistryRow(registry,entity,tag,ownerId=null){
+  if(!registry||typeof registry!=='object'||Array.isArray(registry)||!Object.hasOwn(registry,entity))return null;
+  const row=registry[entity];
+  if(!row||typeof row!=='object'||row.entity_id!==entity||row.disabled_by||row.hidden_by||row.disabled===true||row.hidden===true||
+     !Array.isArray(row.labels)||!row.labels.includes(tag)||ownerId&&(!row.labels.includes('habitus_zone')||
+       ['id','registry_id'].some(key=>Object.hasOwn(row,key)&&row[key]!==ownerId)))return null;
+  const marker=JSON.stringify([row.entity_id,row.id,row.registry_id,row.device_id,row.area_id,row.platform,row.disabled_by,row.hidden_by,
+    row.disabled,row.hidden,[...row.labels].sort()]);
+  return {row,marker};
+}
+function psDeparturePool(data,anchor,registry){
+  const membership=data?.label_membership,ownerId=typeof data?.visual_id==='string'&&data.visual_id.match(/^registry:([a-f0-9]{32})$/)?.[1];
+  if(data?.departure_review_supported!==true||!ownerId||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||
+     !registry||typeof registry!=='object'||Array.isArray(registry)||!Array.isArray(data.members)||data.members.length>128||
+     membership?.truncated!==false||!Array.isArray(membership.items)||membership.items.length>512)return null;
+  const byMember=new Map(),seen=new Set(),pool=new Map();
+  for(const item of membership.items){
+    if(!item||typeof item.entity!=='string'||byMember.has(item.entity))return null;
+    byMember.set(item.entity,item);
+  }
+  for(const item of data.members){
+    if(!item||typeof item.entity!=='string'||seen.has(item.entity))return null;
+    seen.add(item.entity);
+    if(!/^(light|switch)\.[a-z0-9_]{1,128}$/.test(item.entity))continue;
+    const match=byMember.get(item.entity),tag=match?.label_ids?.[0];
+    if(match?.relation!=='assignment'||!Array.isArray(match.label_ids)||match.label_ids.length!==1||
+       typeof tag!=='string'||!tag||!psDepartureRegistryRow(registry,anchor,tag,ownerId))continue;
+    const registryRow=psDepartureRegistryRow(registry,item.entity,tag);
+    if(!registryRow)continue;
+    pool.set(item.entity,{entity:item.entity,name:typeof item.name==='string'&&item.name.trim()?item.name.slice(0,160):item.entity,tag,registryRow});
+  }
+  if(!pool.size||new Set([...pool.values()].map(item=>item.tag)).size!==1)return null;
+  const tag=pool.values().next().value.tag,owner=psDepartureRegistryRow(registry,anchor,tag,ownerId);
+  const names=new Map();for(const item of pool.values())names.set(item.name,(names.get(item.name)??0)+1);
+  for(const item of pool.values())if(names.get(item.name)>1)item.name+=' ('+item.entity+')';
+  return {pool,tag,ownerId,owner,registry};
+}
+function psDepartureSceneTargets(row,values){
+  if(!Array.isArray(values?.rows)||!Number.isInteger(row?.targets)||row.targets<1||row.targets>32||values.rows.length!==row.targets)return null;
+  const targets=new Set();
+  for(const item of values.rows){
+    if(!item||!/^(light|switch)\.[a-z0-9_]{1,128}$/.test(item.entity??'')||targets.has(item.entity)||item.target?.state!=='off')return null;
+    targets.add(item.entity);
+  }
+  return targets;
+}
+function psDepartureChoices(result,scope,candidates){
+  const value=result?.departure_choices;
+  if(!result||Object.keys(result).length!==3||result.entity!==scope.entity||result.revision!==scope.revision||
+     !value||Object.keys(value).length!==4||value.schema!=='pilotsuite/departure-choices/1'||
+     typeof value.scene_proof!=='string'||!/^([a-f0-9]{32})\.([0-9]{1,16})\.([a-f0-9]{64})$/.test(value.scene_proof)||
+     !Number.isInteger(value.expires_in_seconds)||value.expires_in_seconds<1||value.expires_in_seconds>120||
+     !Array.isArray(value.choices)||value.choices.length>candidates.size)return null;
+  const choices=new Map(),proofSet=new Set();
+  for(const row of value.choices){
+    if(!row||Object.keys(row).length!==2||!candidates.has(row.entity)||choices.has(row.entity)||
+       typeof row.proof!=='string'||!/^[a-f0-9]{64}$/.test(row.proof)||proofSet.has(row.proof))return null;
+    choices.set(row.entity,row.proof);proofSet.add(row.proof);
+  }
+  return {choices,sceneProof:value.scene_proof,ttl:value.expires_in_seconds};
+}
+function psDepartureCoverage(result,scope,selected,targets){
+  const value=result?.departure_coverage;
+  if(!result||Object.keys(result).length!==3||result.entity!==scope.entity||result.revision!==scope.revision||
+     !value||Object.keys(value).length!==3||value.schema!=='pilotsuite/departure-coverage/1'||value.basis!=='explicit_selected_zone_leaves_only'||
+     !Array.isArray(value.rows)||value.rows.length!==selected.size)return null;
+  const items=new Map();
+  for(const row of value.rows){
+    if(!row||Object.keys(row).length!==4||!selected.has(row.entity)||items.has(row.entity)||
+       !['on','off',null].includes(row.current_state)||row.scene_target!==(targets.has(row.entity)?'off':null))return null;
+    const role=selected.get(row.entity),expected=role==='exempt'?'exempt':targets.has(row.entity)?'covered':
+      row.current_state==='on'?'outside-on':row.current_state==='off'?'outside-off':'unknown';
+    if(row.status!==expected||role==='exempt'&&targets.has(row.entity))return null;
+    items.set(row.entity,row);
+  }
+  return items;
+}
+
+function psZoneSensorReportTimes(data,anchor,registry){
+  const report=data?.sensor_report_times,roster=data?.sensors,membership=data?.label_membership;
+  const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
+  const hex=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+  const sensor=value=>typeof value==='string'&&/^(?:sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(value);
+  const canonical=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(value)?psSensorReportInstant(value):null;
+  if(!object(report)||Object.keys(report).length!==8||report.schema!=='pilotsuite/zone-sensor-report-times/1'||
+     report.basis!=='ha_state_machine_timestamps_only'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||report.anchor!==anchor||
+     !hex(report.owner_registry_id)||data.visual_id!=='registry:'+report.owner_registry_id||report.truncated!==false||
+     !['complete_authorized_roster','partial_authorized_roster'].includes(report.coverage)||
+     !object(roster)||roster.truncated!==false||!Array.isArray(roster.items)||roster.items.length>512||
+     !object(membership)||membership.truncated!==false||!Array.isArray(membership.items)||membership.items.length>512||
+     !Array.isArray(report.items)||report.items.length>roster.items.length)return null;
+  const evaluated=canonical(report.evaluated_at);if(!evaluated)return null;
+  const rows=new Map(),members=new Map(),ids=new Set([report.owner_registry_id]),items=new Map();
+  for(const row of roster.items){if(!object(row)||!sensor(row.entity)||row.entity===anchor||rows.has(row.entity))return null;rows.set(row.entity,row);}
+  for(const row of membership.items){
+    if(!object(row)||typeof row.entity!=='string')return null;
+    if(members.has(row.entity)){members.set(row.entity,null);continue;}members.set(row.entity,row);
+  }
+  // Existing HA frontend registry display rows may omit the registry ID.
+  // Never infer it: only the exact authorized server-side sidecar establishes
+  // identity; an exposed current contradictory ID or label invalidates it.
+  function registryRow(entity,id,tag,owner=false){
+    if(registry==null)return false;
+    if(!object(registry)||!Object.hasOwn(registry,entity))return false;
+    const row=registry[entity];if(!object(row)||row.entity_id!==entity)return false;
+    for(const key of ['id','registry_id'])if(Object.hasOwn(row,key)&&row[key]!==id)return false;
+    if(row.disabled_by||row.hidden_by||row.disabled===true||row.hidden===true)return false;
+    if(Array.isArray(row.labels)&&(!row.labels.includes(tag)||owner&&!row.labels.includes('habitus_zone')))return false;
+    return true;
+  }
+  for(const row of report.items){
+    if(!object(row)||Object.keys(row).length!==7||!rows.has(row.entity)||items.has(row.entity)||
+       !hex(row.registry_id)||ids.has(row.registry_id)||
+       !['reported','unknown','unavailable'].includes(row.state_status)||!['observed','partial','unknown'].includes(row.time_status))return null;
+    const member=members.get(row.entity),source=rows.get(row.entity);
+    if(!member||!['assignment','shared_assignment'].includes(member.relation)||!Array.isArray(member.label_ids)||member.label_ids.length!==1||
+       typeof member.label_ids[0]!=='string'||!member.label_ids[0]||
+       !registryRow(anchor,report.owner_registry_id,member.label_ids[0],true)||!registryRow(row.entity,row.registry_id,member.label_ids[0]))return null;
+    const state=source.state,expected=state==='unknown'?'unknown':state==='unavailable'?'unavailable':typeof state==='string'&&state.trim()?'reported':'unknown';
+    if(row.state_status!==expected)return null;
+    const fields=['last_changed','last_updated','last_reported'],kept=[];
+    for(const field of fields){
+      if(row[field]===null)continue;
+      const at=canonical(row[field]);if(!at||psSensorInstantOrder(at,evaluated)>0||kept.length&&psSensorInstantOrder(kept.at(-1),at)>0)return null;
+      kept.push(at);
+    }
+    const status=kept.length===3?'observed':kept.length?'partial':'unknown';
+    if(row.time_status!==status||row.state_status==='unknown'&&kept.length)return null;
+    ids.add(row.registry_id);items.set(row.entity,{source,...row,tag:member.label_ids[0]});
+  }
+  if((report.coverage==='complete_authorized_roster')!==(items.size===rows.size))return null;
+  return {evaluated_at:report.evaluated_at,coverage:report.coverage,owner:report.owner_registry_id,items,registryRow};
+}
+function psSensorComparisonReport(value,reference,peer){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==9||
+     value.schema!=='pilotsuite/sensor-comparison/1'||value.basis!=='ha_state_machine_reports_only'||
+     value.location_basis!=='same_effective_registered_area'||!reference||!peer||reference.entity===peer.entity||
+     value.kind!==reference.kind||peer.kind!==reference.kind||value.comparison_unit!==reference.unit||
+     !Number.isFinite(value.difference_peer_minus_reference)||!Number.isFinite(value.report_skew_seconds)||
+     value.report_skew_seconds<0||value.report_skew_seconds>60)return null;
+  const reading=(row,choice)=>{
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==4||row.entity!==choice.entity||
+       row.unit!==choice.unit||!Number.isFinite(row.value)||value.kind==='humidity'&&(row.value<0||row.value>100)||
+       value.kind==='illuminance'&&row.value<0)return null;
+    return psSensorReportInstant(row.last_reported);
+  };
+  const first=reading(value.reference,reference),second=reading(value.peer,peer);
+  if(first===null||second===null||Math.abs(Math.abs(first.millis-second.millis+Number(first.submillis)/1000-Number(second.submillis)/1000)/1000-value.report_skew_seconds)>.002)return null;
+  let converted=value.peer.value;
+  if(reference.unit==='°C'&&peer.unit==='°F')converted=(converted-32)*(5/9);
+  else if(reference.unit==='°F'&&peer.unit==='°C')converted=converted*(9/5)+32;
+  const difference=converted-value.reference.value;
+  if(!Number.isFinite(difference)||Math.abs(difference-value.difference_peer_minus_reference)>Math.max(1e-9,Math.abs(difference)*1e-12))return null;
+  return {kind:value.kind,reference:{...value.reference},peer:{...value.peer},comparison_unit:value.comparison_unit,
+    difference_peer_minus_reference:value.difference_peer_minus_reference,report_skew_seconds:value.report_skew_seconds};
+}
+function psSensorInstantOrder(first,second){
+  return first.millis-second.millis||Number(first.submillis)-Number(second.submillis);
+}
+function psSensorComparisonWitness(value,report){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||!report||
+     value.schema!=='pilotsuite/sensor-comparison-witness/1'||value.basis!=='ha_state_machine_change_timestamps_only')return null;
+  const rows={};
+  for(const role of ['reference','peer']){
+    const row=value[role],reading=report[role];
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||!reading||row.entity!==reading.entity)return null;
+    const canonical=stamp=>typeof stamp==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(stamp)?psSensorReportInstant(stamp):null;
+    const changed=canonical(row.last_changed),updated=canonical(row.last_updated),reported=psSensorReportInstant(reading.last_reported);
+    if(!changed||!updated||!reported||psSensorInstantOrder(changed,updated)>0||psSensorInstantOrder(updated,reported)>0)return null;
+    rows[role]={entity:row.entity,last_changed:row.last_changed,last_updated:row.last_updated};
+  }
+  return rows;
+}
+function psSensorComparisonChoiceLease(value,choices){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==6||
+     value.schema!=='pilotsuite/sensor-comparison-choices-witness/1'||value.basis!=='ha_state_machine_change_timestamps_only'||
+     typeof value.lease!=='string'||!(/^[0-9a-f]{64}$/).test(value.lease)||value.expires_in_seconds!==60||
+     typeof value.truncated!=='boolean'||!Array.isArray(value.items)||!choices?.size||value.items.length!==choices.size||value.items.length>128)return null;
+  const rows=new Map(),canonical=stamp=>typeof stamp==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(stamp)?psSensorReportInstant(stamp):null;
+  for(const row of value.items){
+    if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==3||
+       !choices.has(row.entity)||rows.has(row.entity))return null;
+    const changed=canonical(row.last_changed),updated=canonical(row.last_updated);
+    if(!changed||!updated||psSensorInstantOrder(changed,updated)>0)return null;
+    rows.set(row.entity,{entity:row.entity,last_changed:row.last_changed,last_updated:row.last_updated});
+  }
+  return {lease:value.lease,truncated:value.truncated,rows};
+}
+function psSensorComparisonWitnessMatches(first,second){
+  return !!first&&!!second&&first.entity===second.entity&&first.last_changed===second.last_changed&&first.last_updated===second.last_updated;
+}
+function psSensorComparisonCorroborates(sample,witness,coarse=false){
+  if(!sample||witness?.entity!==sample.entity_id)return false;
+  const matches=(cached,exact)=>{
+    const a=psSensorReportInstant(cached),b=psSensorReportInstant(exact);
+    if(!a||!b)return false;
+    if(psSensorInstantOrder(a,b)===0)return true;
+    // Stock HA Native's compressed state projection converts the timestamps
+    // to three-digit UTC ISO strings. This is corroboration only: the exact
+    // canonical server choice/pair witnesses must independently match.
+    return coarse&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(cached)&&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(exact)&&
+      cached===exact.replace(/(\.\d{3})\d{3}\+00:00$/,'$1Z');
+  };
+  return matches(sample.last_changed,witness.last_changed)&&matches(sample.last_updated,witness.last_updated);
+}
+function psSensorComparisonStateMarker(states,reading,kind,confirmed=true,witness=null,coarse=false){
+  const sample=Object.hasOwn(states??{},reading.entity)?states[reading.entity]:null,a=sample?.attributes;
+  if(sample?.entity_id!==reading.entity||!a||typeof a!=='object'||Array.isArray(a)||a.device_class!==kind||
+     a.unit_of_measurement!==reading.unit||['restored','assumed_state'].some(key=>Object.hasOwn(a,key)&&a[key]!==false)||
+     typeof sample.state!=='string'||!(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i).test(sample.state)||!Number.isFinite(Number(sample.state))||confirmed&&Number(sample.state)!==reading.value)return null;
+  const changed=psSensorReportInstant(sample.last_changed),updated=psSensorReportInstant(sample.last_updated),
+    hasReported=Object.hasOwn(sample,'last_reported'),cachedReported=hasReported?psSensorReportInstant(sample.last_reported):null;
+  if(!changed||!updated||psSensorInstantOrder(changed,updated)>0||
+     hasReported&&(!cachedReported||psSensorInstantOrder(updated,cachedReported)>0))return null;
+  if(confirmed){
+    const reported=psSensorReportInstant(reading.last_reported),
+      serverChanged=psSensorReportInstant(witness?.last_changed),serverUpdated=psSensorReportInstant(witness?.last_updated);
+    if(witness?.entity!==reading.entity||!reported||!serverChanged||!serverUpdated||
+       !psSensorComparisonCorroborates(sample,witness,coarse)||
+       psSensorInstantOrder(serverUpdated,reported)>0||cachedReported&&psSensorInstantOrder(cachedReported,reported)>0)return null;
+  }
+  // Browser state markers only correlate/withdraw a server snapshot. Exact
+  // HA state-change timestamps are mandatory; an omitted last_reported is not
+  // inferred. The cached report may lag a same-value server report only with
+  // matching change witness and no observed change since the explicit click.
+  return JSON.stringify([sample.entity_id,sample.state,a.device_class,a.unit_of_measurement,
+    sample.last_changed,sample.last_updated,sample.last_reported??null,sample.context?.id??null]);
+}
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.12","protocol":3,"backend":"cfbf21439829f4c814593bf538108c197ac1e600300222e6e3ed0a5842ba295c","frontend":"0e57b2b54443fc75eab7893831a4b65a8a232b2be0aa582eb3e0a573cde82318"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.13","protocol":3,"backend":"4e534ad1ae1dde84a1727c022f5be5351ec5fa16554daebe85a448c535d3b907","frontend":"59751e53fa3f45cdefe86f768371d43d05e8040848239d9d260a107c366434e2"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -133,6 +426,8 @@ function nativeOriginalEntities(scope){
 // visible inline batch and deliberate Brain detail share one connection lease;
 // waiters never inherit a prior view's scope, result or authority.
 const psRecorderHistoryLeases=new WeakMap();
+// Shared physical aggregate lease and cadence across overview replacements.
+const psBrainOverviewFlights=new WeakMap();
 const PS_RECORDER_HISTORY_DEADLINE=45000,PS_RECORDER_SAMPLE_LIMIT=20000;
 function psHistoryWithin(promise,deadline){
   let timer;
@@ -275,7 +570,7 @@ class PilotSuiteAction extends HTMLElement {
       this.invalidateGlobalZoneStatus?.();
       this.disposeInlineHistory?.();this.disposeInlineHistory=null;
       this.disposePresentationLayout?.();this.disposePresentationLayout=null;
-      this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeSceneRecoveryStatus?.();this.disposeSceneRecoveryStatus=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeWorkspaceMedia?.();this.disposeWorkspaceMedia=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.brainRegistryInvalidate?.();
+      this.disposeSensorComparison?.();this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeSceneRecoveryStatus?.();this.disposeSceneRecoveryStatus=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeWorkspaceMedia?.();this.disposeWorkspaceMedia=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.brainRegistryInvalidate?.();
     }
     if(this.ha&&(this.ha.user?.id!==hass.user?.id||this.ha.connection!==hass.connection)){
       this.disposePresentationLayout?.();this.disposePresentationLayout=null;
@@ -297,7 +592,7 @@ class PilotSuiteAction extends HTMLElement {
     this.ha=hass;
     // In-flight House observations cannot capture a new registry after their
     // old request. See the exact reference even across absent→restored maps.
-    this.pendingHouseObservation?.();
+    this.pendingHouseObservation?.();this.pendingSensorReportTimes?.();
     this.pendingAnatomyOverview?.sync();
     if(old&&old.entities&&hass.entities&&old.entities!==hass.entities){
       this.nativeZoneMenuRegistry=(this.nativeZoneMenuRegistry??0)+1;
@@ -316,9 +611,9 @@ class PilotSuiteAction extends HTMLElement {
     }
     for(const evidence of this.shadowRoot.querySelectorAll('.ps-run-evidence,.ps-rule-runs'))evidence.syncScope?.();
     this.ruleStopReviewActive?.sync();
-    this.sceneOverlapActive?.sync();
+    this.sceneOverlapActive?.sync();this.sceneAftercheckFlow?.sync();
     this.pendingHabitusPreview?.sync();this.syncHabitusPreview?.();
-    this.syncMiniOriginalScope?.();this.brainSensorFeed?.(hass.states);
+    this.syncMiniOriginalScope?.();this.brainSensorFeed?.(hass.states);this.syncSensorComparison?.();this.syncSensorReportTimes?.();
     if(this.appEntityDialog&&!this.appEntityDialog.current?.())this.closeAppEntityDetails();
     else this.appEntityDialog?.update?.(hass.states);
     this.syncDeviceTile();
@@ -467,7 +762,7 @@ class PilotSuiteAction extends HTMLElement {
   }
   set route(route){this.start();this.syncNativeAppearance()}
   connectedCallback(){this.start();this.syncNativeAppearance()}
-  disconnectedCallback(){this.pendingAnatomyOverview?.cancel();this.disposeLabelMetadata?.();this.disposeLabelMetadata=null;this.disposeAtmospherePreview?.();this.disposeAtmospherePreview=null;this.pendingHabitusPreview?.invalidate();this.disposeHabitusPreview?.();for(const comparison of this.shadowRoot.querySelectorAll('details[data-ps-scope-dry]'))comparison.syncDryComparison?.();this.disposeHandoverDraft?.();this.disposeHandoverDraft=null;this.ruleStopReviewActive?.clear();this.sceneOverlapActive?.clear();this.disposeRuleRunOverview?.();this.disposeRuleRunOverview=null;this.disposePresentationLayout?.();this.disposePresentationLayout=null;this.resetNativeAppearance();this.closeNativeUtility(false);this.closeAppEntityDetails();this.disposeHouseWeatherChoices?.();this.disposeAiTaskCatalogue?.();this.disposeAiTaskCatalogue=null;this.disposeNativeZoneActivity?.();this.disposeNativeZoneActivity=null;this.disposeSettingsHabitus?.();this.disposeSettingsHabitus=null;this.disposeInlineHistory?.();this.disposeInlineHistory=null;this.disposeWorkspaceMedia?.();this.disposeWorkspaceMedia=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeSceneRecoveryStatus?.();this.disposeSceneRecoveryStatus=null;this.disposeLegacyZoneActivity?.();this.disposeLegacyZoneActivity=null;this.disposeLegacyScenePreview?.();this.disposeLegacyScenePreview=null;this.disposeLegacyHabitusPreparation?.();this.disposeLegacyHabitusPreparation=null;clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.disposeBrain?.();this.disposeBrain=null;this.disposeStyxText?.();this.disposeStyxText=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
+  disconnectedCallback(){this.sceneAftercheckFlow?.clear();this.disposeSensorComparison?.();this.disposeSensorReportTimes?.();this.pendingAnatomyOverview?.cancel();this.disposeLabelMetadata?.();this.disposeLabelMetadata=null;this.disposeAtmospherePreview?.();this.disposeAtmospherePreview=null;this.pendingHabitusPreview?.invalidate();this.disposeHabitusPreview?.();for(const comparison of this.shadowRoot.querySelectorAll('details[data-ps-scope-dry]'))comparison.syncDryComparison?.();this.disposeHandoverDraft?.();this.disposeHandoverDraft=null;this.ruleStopReviewActive?.clear();this.sceneOverlapActive?.clear();this.disposeRuleRunOverview?.();this.disposeRuleRunOverview=null;this.disposePresentationLayout?.();this.disposePresentationLayout=null;this.resetNativeAppearance();this.closeNativeUtility(false);this.closeAppEntityDetails();this.disposeHouseWeatherChoices?.();this.disposeAiTaskCatalogue?.();this.disposeAiTaskCatalogue=null;this.disposeNativeZoneActivity?.();this.disposeNativeZoneActivity=null;this.disposeSettingsHabitus?.();this.disposeSettingsHabitus=null;this.disposeInlineHistory?.();this.disposeInlineHistory=null;this.disposeWorkspaceMedia?.();this.disposeWorkspaceMedia=null;this.disposeWorkspaceCameras?.();this.disposeWorkspaceCameras=null;this.disposeManualObservationStatus?.();this.disposeManualObservationStatus=null;this.disposeNativeStoreStatus?.();this.disposeNativeStoreStatus=null;this.disposeSceneRecoveryStatus?.();this.disposeSceneRecoveryStatus=null;this.disposeLegacyZoneActivity?.();this.disposeLegacyZoneActivity=null;this.disposeLegacyScenePreview?.();this.disposeLegacyScenePreview=null;this.disposeLegacyHabitusPreparation?.();this.disposeLegacyHabitusPreparation=null;clearTimeout(this.deviceRefresh);clearTimeout(this.workspaceLabelTimer);this.workspaceLabelPending=null;this.nativeHistoryCleanup?.();this.nativeHistoryCleanup=null;this.yamlReturnCleanup?.();this.disposeZoneBrainReads?.();this.disposeZoneBrainReads=null;this.disposeBrain?.();this.disposeBrain=null;this.disposeStyxText?.();this.disposeStyxText=null;this.stopDialog();this.seq++;this.key=null;this.last=null;this.unwatch()}
   unwatch(){
     if(!this.connection)return;
     this.connection.removeEventListener('disconnected',this.lost);
@@ -618,6 +913,70 @@ class PilotSuiteAction extends HTMLElement {
     status.className='ps-zone-presence';status.dataset.psPresenceAnchor=anchor;
     return status;
   }
+  brainDirectHelperIdentity(scope,anchor,entity){
+    if(typeof entity!=='string'||!/^(input_boolean|input_number)\.[a-z0-9_]{1,128}$/.test(entity)||
+       typeof scope?.zone!=='string'||!scope.zone.trim()||!Array.isArray(scope?.members)||scope.members.length>128||
+       scope.members.filter(row=>row?.entity===entity).length!==1||
+       scope.label_membership?.truncated!==false||!Array.isArray(scope.label_membership.items)||
+       scope.label_membership.items.length>512||!scope.device_scope||typeof scope.device_scope!=='object'||Array.isArray(scope.device_scope)||
+       scope.device_scope.manual_lighting?.helper===entity)return null;
+    const matches=scope.label_membership.items.filter(row=>row?.entity===entity);
+    const row=matches.length===1?matches[0]:null;
+    if(row?.relation!=='assignment'||!Array.isArray(row.label_ids)||row.label_ids.length!==1||
+       typeof row.label_ids[0]!=='string'||!/^[a-z0-9_]{1,128}$/.test(row.label_ids[0]))return null;
+    const identities=scope.device_scope.helper_original_identities;
+    if(identities?.schema!=='pilotsuite/helper-original-identities/1'||identities.anchor!==anchor||
+       !/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||typeof identities.owner_registry_id!=='string'||
+       !/^[a-f0-9]{32}$/.test(identities.owner_registry_id)||!Array.isArray(identities.items)||identities.items.length>128)return null;
+    const entries=identities.items.filter(item=>item?.entity===entity);
+    const entry=entries.length===1?entries[0]:null;
+    if(entry?.label_id!==row.label_ids[0]||typeof entry.registry_id!=='string'||!/^[a-f0-9]{32}$/.test(entry.registry_id)||
+       entry.registry_id===identities.owner_registry_id||identities.items.filter(item=>item?.registry_id===entry.registry_id).length!==1)return null;
+    return {registry_id:entry.registry_id,label_id:entry.label_id,owner_registry_id:identities.owner_registry_id};
+  }
+  brainDeviceOriginalIdentity(scope,anchor,deviceId,entity){
+    const hex=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+    if(!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||!hex(deviceId)||
+       !/^(light|switch|fan|sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(entity??'')||
+       typeof scope?.zone!=='string'||!scope.zone.trim()||!Array.isArray(scope.members)||scope.members.length>128||
+       scope.sensors?.truncated!==false||!Array.isArray(scope.sensors.items)||scope.sensors.items.length>512||
+       scope.label_membership?.truncated!==false||!Array.isArray(scope.label_membership.items)||scope.label_membership.items.length>512)
+      return null;
+    const memberCount=scope.members.filter(row=>row?.entity===entity).length,
+      sensorCount=scope.sensors.items.filter(row=>row?.entity===entity).length;
+    if(memberCount+sensorCount!==1||(/^(sensor|binary_sensor)\./.test(entity)?sensorCount:memberCount)!==1)return null;
+    const direct=scope.label_membership.items.filter(row=>row?.entity===entity),labels=direct[0]?.label_ids;
+    if(direct.length!==1||direct[0]?.relation!=='assignment'||!Array.isArray(labels)||labels.length!==1||
+       typeof labels[0]!=='string'||!/^[a-z0-9_]{1,128}$/.test(labels[0]))return null;
+    const grouping=scope.device_scope,devices=grouping?.devices,standalone=grouping?.standalone,proof=grouping?.device_original_identities;
+    if(!Array.isArray(devices)||devices.length>768||!Array.isArray(standalone)||standalone.length>768||
+       standalone.some(id=>typeof id!=='string')||devices.some(row=>typeof row?.id!=='string'||!Array.isArray(row.entities)||
+         row.entities.length>768||row.entities.some(id=>typeof id!=='string'))||
+       devices.reduce((count,row)=>count+row.entities.length,standalone.length)>768)return null;
+    const matching=devices.filter(row=>row.id===deviceId),group=matching[0];
+    if(matching.length!==1||!devices.slice(0,128).includes(group)||!group.entities.slice(0,128).includes(entity)||
+       standalone.includes(entity)||devices.reduce((count,row)=>count+row.entities.filter(id=>id===entity).length,0)!==1)return null;
+    if(proof?.schema!=='pilotsuite/device-original-identities/1'||proof.anchor!==anchor||!hex(proof.owner_registry_id)||
+       scope.visual_id!=='registry:'+proof.owner_registry_id||!Array.isArray(proof.items)||proof.items.length>640)return null;
+    const matches=proof.items.filter(row=>row?.entity===entity),identity=matches[0];
+    if(matches.length!==1||!hex(identity?.registry_id)||identity.registry_id===proof.owner_registry_id||identity.device_id!==deviceId||
+       identity.label_id!==labels[0]||proof.items.filter(row=>row?.registry_id===identity.registry_id).length!==1)return null;
+    return {registry_id:identity.registry_id,device_id:deviceId,label_id:identity.label_id,owner_registry_id:proof.owner_registry_id};
+  }
+  brainDeviceOriginalStateCurrent(entity){
+    const sample=Object.hasOwn(this.ha?.states??{},entity)?this.ha.states[entity]:null;
+    if(sample?.entity_id!==entity||typeof sample.state!=='string'||!sample.state.trim()||
+       ['unknown','unavailable'].includes(sample.state)||!sample.attributes||typeof sample.attributes!=='object'||Array.isArray(sample.attributes)||
+       ['restored','assumed_state'].some(key=>Object.hasOwn(sample.attributes,key)&&sample.attributes[key]!==false))return false;
+    return /^sensor\./.test(entity)||/^(light|switch|fan|binary_sensor)\./.test(entity)&&['on','off'].includes(sample.state);
+  }
+  brainHelperStateCurrent(entity){
+    const sample=Object.hasOwn(this.ha?.states??{},entity)?this.ha.states[entity]:null;
+    if(sample?.entity_id!==entity||typeof sample.state!=='string'||!sample.attributes||typeof sample.attributes!=='object'||
+       Array.isArray(sample.attributes)||['restored','assumed_state'].some(key=>Object.hasOwn(sample.attributes,key)&&sample.attributes[key]!==false))return false;
+    return entity.startsWith('input_boolean.')?['on','off'].includes(sample.state):
+      /^input_number\.[a-z0-9_]{1,128}$/.test(entity)&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(sample.state.trim())&&Number.isFinite(Number(sample.state));
+  }
   openNativeEntity(entity,origin=this){
     if(this.dataset?.pilotAppShell==='true'||this.offline||!origin?.isConnected||typeof entity!=='string'||
        !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entity)||!Object.hasOwn(this.ha?.states??{},entity))return false;
@@ -726,15 +1085,21 @@ class PilotSuiteAction extends HTMLElement {
       if(target?.isConnected)target.focus({preventScroll:true});
     }
   }
-  openAppEntityDetails({anchor,entity,origin,owner=origin,restoreFocus=null,status=null,current:scopeCurrent,verify}){
+  openAppEntityDetails({anchor,entity,origin,owner=origin,restoreFocus=null,status=null,current:scopeCurrent,verify,originalHelper=false,originalOnly=false}){
+    const helper=originalHelper===true&&/^(input_boolean|input_number)\.[a-z0-9_]{1,128}$/.test(entity??'');
+    const deviceOnly=originalOnly===true&&/^(light|switch|fan|sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(entity??'');
+    const stockOnly=helper||deviceOnly;
+    if(originalOnly===true&&!deviceOnly)return;
     if(this.dataset?.pilotAppShell!=='true'||this.offline||!origin?.isConnected||!owner?.isConnected||!scopeCurrent?.()||
        typeof verify!=='function'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||
-       !/^(light|switch|sensor|binary_sensor|media_player|climate|vacuum|fan)\.[a-z0-9_]{1,128}$/.test(entity??''))return;
+       (!helper&&!/^(light|switch|sensor|binary_sensor|media_player|climate|vacuum|fan)\.[a-z0-9_]{1,128}$/.test(entity??''))||
+       (stockOnly&&(this.ha.panelContract?.legacy===true||this.appEntityDialog?.helperPending||this.appEntityDialog?.helperOriginalOpened||
+         this.appEntityDialog?.originalOnlyPending||this.appEntityDialog?.originalOnlyOpened)))return;
     this.closeAppEntityDetails();
     if(!status){status=owner.psLocalDetailStatus;if(!status?.isConnected){status=document.createElement('p');status.setAttribute('role','status');status.hidden=true;owner.after(status);owner.psLocalDetailStatus=status;}}
     const actor=this.ha.user?.id,connection=this.ha.connection,seq=this.seq,admin=this.ha.user?.is_admin,legacy=this.ha.panelContract?.legacy;
     if(!actor||connection?.connected!==true)return;
-    const operation={origin,restoreFocus,status,dialog:null,mediaView:null,update:null};this.appEntityDialog=operation;
+    const operation={origin,restoreFocus,status,dialog:null,mediaView:null,update:null,helperPending:helper,helperOriginalOpened:false,originalOnlyPending:deviceOnly,originalOnlyOpened:false};this.appEntityDialog=operation;
     const current=()=>this.appEntityDialog===operation&&this.seq===seq&&this.isConnected&&owner.isConnected&&
       !this.offline&&!document.hidden&&this.ha.user?.id===actor&&this.ha.user?.is_admin===admin&&this.ha.panelContract?.legacy===legacy&&
       this.ha.connection===connection&&connection.connected===true&&scopeCurrent()===true;
@@ -750,8 +1115,9 @@ class PilotSuiteAction extends HTMLElement {
         const sample=this.ha.states?.[entity];if(sample?.entity_id!==entity){report('Die Entität ist nicht lesbar.');return;}
         const original=await this.openAppOwnedOriginal({entity,actor,operation,current});
         if(!current())return;
-        if(original==='opened'){report('');return;}
-        if(original==='uncertain'){report('Home-Assistant-Originaldialog nicht bestätigt. Kein zweiter Dialog geöffnet.');return;}
+        if(original==='opened'){operation.helperOriginalOpened=helper;operation.originalOnlyOpened=deviceOnly;report('');return;}
+        if(original==='uncertain'){operation.helperOriginalOpened=helper;operation.originalOnlyOpened=deviceOnly;report('Home-Assistant-Originaldialog nicht bestätigt. Kein zweiter Dialog geöffnet.');return;}
+        if(stockOnly){report('Home-Assistant-Originaldialog hier nicht verfügbar.');return;}
         const dialog=document.createElement('dialog');dialog.className='ps-entity-detail-dialog';
         const title=document.createElement('h2'),description=document.createElement('p'),id=document.createElement('p'),
           value=document.createElement('p'),notice=document.createElement('p'),close=document.createElement('button');
@@ -789,7 +1155,7 @@ class PilotSuiteAction extends HTMLElement {
           const slot=document.createElement('div'),loading=document.createElement('p');dialog.append(loading,slot);
           loading.textContent='Mediengerät wird geprüft …';
           const module=await import('./zone-media-detail-v1.js');if(!current())return;
-          const cap=access.capabilities,writable=this.ha.panelContract?.legacy!==true&&!!cap&&
+          const cap=access.capabilities,writable=this.ha.panelContract?.legacy!==true&&!!cap&&cap.universal_read_only!==true&&
             (['play','pause','volume','volume_up','volume_down','source','turn_on','turn_off'].some(key=>cap[key]===true)||cap.remote?.authorized===true);
           const card=module.mountZoneMediaDetail(slot,{anchor,entity,onAction:writable?request=>{
             const row=this.ha.states?.[entity];
@@ -799,13 +1165,14 @@ class PilotSuiteAction extends HTMLElement {
                 Number.isSafeInteger(row.attributes?.supported_features)&&row.attributes.supported_features>=0&&
                 (row.attributes.supported_features&1024)!==0&&!['off','standby'].includes(row.state)&&
                 (row.attributes.group_members==null||Array.isArray(row.attributes.group_members)&&row.attributes.group_members.length===1&&row.attributes.group_members[0]===entity))&&
+              (request.kind!=='remote'||this.remoteBindingMatches(cap.remote,anchor,entity,request))&&
               (cap.sonos_group_singleton!==true||request.kind==='volume'||this.sonosGroupMembers(this.ha.states,entity)?.length===1)?this.call('zone_media_command',request):null;
           }:undefined});
           let prior;operation.mediaView=card;
           operation.update=states=>{updateValue(states);const row=states?.[entity];if(row===prior&&prior!==undefined)return;prior=row;
             card.update({anchor,entity,readable:row?.entity_id===entity,name:row?.attributes?.friendly_name??name,state:row,revision:row?.last_updated,
-              capabilities:writable?{play:cap.play===true,pause:cap.pause===true,volume:cap.volume===true,volume_up:cap.volume_up===true,volume_down:cap.volume_down===true,source:cap.source===true,turn_on:cap.turn_on===true,turn_off:cap.turn_off===true,remote:cap.remote,sonos_group_singleton:cap.sonos_group_singleton===true}:{}});};
-          operation.update(this.ha.states);loading.textContent=writable?'':'Nur lesen: Mediensteuerung nicht bestätigt.';
+              capabilities:writable?{play:cap.play===true,pause:cap.pause===true,volume:cap.volume===true,volume_up:cap.volume_up===true,volume_down:cap.volume_down===true,source:cap.source===true,turn_on:cap.turn_on===true,turn_off:cap.turn_off===true,remote:cap.remote,remote_unavailable:cap.remote_unavailable===true,sonos_group_singleton:cap.sonos_group_singleton===true} :{remote_unavailable:cap?.remote_unavailable===true,universal_read_only:cap?.universal_read_only===true}});};
+          operation.update(this.ha.states);loading.textContent=writable||cap?.universal_read_only===true?'':'Nur lesen: Mediensteuerung nicht bestätigt.';
         }else dialog.append(document.createTextNode('Nur lesen: Direkte Steuerung ist für diese Ansicht nicht bestätigt.'));
         if(!current())return;
         operation.dialog=dialog;dialog.append(close);dialog.addEventListener('cancel',event=>{event.preventDefault();this.closeAppEntityDetails(true);});
@@ -814,6 +1181,7 @@ class PilotSuiteAction extends HTMLElement {
         dialog.querySelector('[data-ps-climate-card]')?.syncState?.(this.ha.states);
         title.focus({preventScroll:true});report('');
       }catch{if(current())report('Diese Entität ist in der aktuellen Zone nicht bestätigt.');}
+      finally{operation.helperPending=false;operation.originalOnlyPending=false;}
     })();
     operation.current=current;
     const hidden=()=>{if(document.hidden)this.closeAppEntityDetails();};
@@ -2119,7 +2487,7 @@ class PilotSuiteAction extends HTMLElement {
         if(distinct)item.reading.dataset.psHistoryDistinct='';else delete item.reading.dataset.psHistoryDistinct;
       }
     };
-    const message=(item,text)=>{zoneCursor?.forget(item);item.endpoint=null;item.chart.replaceChildren(document.createTextNode(text));updateCurrent(item,this.ha?.states);};
+    const message=(item,text)=>{zoneCursor?.forget(item);item.chart.clearHistorySummary?.();item.endpoint=null;item.chart.replaceChildren(document.createTextNode(text));updateCurrent(item,this.ha?.states);};
     const schedule=()=>{if(!frame&&!busy&&current())frame=requestAnimationFrame(()=>{frame=0;void pump();});};
     const observer=new IntersectionObserver(entries=>{
       for(const entry of entries){if(entry.isIntersecting)visible.add(entry.target);else visible.delete(entry.target);}
@@ -2215,7 +2583,246 @@ class PilotSuiteAction extends HTMLElement {
     hydrator?.attachZoneCursor(values);
     for(const item of items)hydrator?.register({...item,target:values,cursorEligible:true});
   }
-  mountWorkspaceSensors(rows,{anchor,room,additional,truncated}){
+  mountWorkspaceSensorComparison(anchor,data,seq){
+    const roster=psSensorComparisonRoster(data.sensors,data.label_membership);
+    if(!roster||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||this.ha.panelContract?.legacy===true)return;
+    const counts=new Map();
+    for(const row of roster.values())counts.set(row.kind,(counts.get(row.kind)??0)+1);
+    if(![...counts.values()].some(total=>total>=2))return;
+    const doc=this.ownerDocument,authority=this.brainOriginalAuthority(seq),connection=this.ha.connection,
+      details=doc.createElement('details'),summary=doc.createElement('summary'),note=doc.createElement('p'),
+      read=doc.createElement('button'),form=doc.createElement('div'),referenceLabel=doc.createElement('label'),
+      reference=doc.createElement('select'),peerLabel=doc.createElement('label'),peer=doc.createElement('select'),
+      compare=doc.createElement('button'),status=doc.createElement('p'),result=doc.createElement('div');
+    details.className='ps-zone-context ps-sensor-comparison';details.dataset.psSensorComparison='';
+    summary.textContent='Sensorwerte vergleichen';
+    note.textContent='Wähle zwei Messfühler derselben Messgröße bewusst aus. Home Assistant prüft die gemeinsame registrierte Bereichszuordnung. Kein Kalibrierungs- oder Fehlernachweis.';
+    read.type=compare.type='button';read.textContent='Sensoren auswählen';compare.textContent='Vergleichen';
+    compare.dataset.psActionPrimary='';form.className='ps-settings-fields';form.hidden=true;
+    referenceLabel.textContent='Referenz';peerLabel.textContent='Vergleichssensor';reference.setAttribute('aria-label','Referenz');peer.setAttribute('aria-label','Vergleichssensor');referenceLabel.append(reference);peerLabel.append(peer);
+    form.append(referenceLabel,peerLabel,compare);status.setAttribute('role','status');result.hidden=true;
+    details.append(summary,note,read,form,status,result);this.shadowRoot.append(details);
+    let disposed=false,withdrawn=false,generation=0,selectionVersion=0,choices=new Map(),watch=null,inFlight=null,pendingPair=null,shown=null,expiry=null,choiceLease=null,choiceExpiry=null;
+    const coarse=this.dataset.pilotAppShell!=='true';
+    const localChoiceMarker=(row,witness)=>{
+      const sample=this.ha.states?.[row.entity];
+      return psSensorComparisonCorroborates(sample,witness,coarse)?psSensorComparisonStateMarker(this.ha.states,row,row.kind,false):null;
+    };
+    const scopeCurrent=()=>!disposed&&!withdrawn&&authority()&&details.isConnected&&this.anchor===anchor&&!this.room&&!this.nativeView&&this.ha.panelContract?.legacy!==true;
+    const current=()=>scopeCurrent()&&details.open;
+    const clearResult=()=>{clearTimeout(expiry);expiry=null;shown=null;result.hidden=true;result.replaceChildren();};
+    const stopWatch=()=>{const prior=watch;watch=null;prior?.stop?.();};
+    const consumeChoices=()=>{clearTimeout(choiceExpiry);choiceExpiry=null;choiceLease=null;choices.clear();reference.replaceChildren();peer.replaceChildren();form.hidden=true;};
+    const clearChoices=()=>{generation++;selectionVersion++;consumeChoices();clearResult();stopWatch();};
+    const controls=()=>{
+      const active=current(),ref=choices.get(reference.value),other=choices.get(peer.value);
+      read.disabled=!active;
+      read.setAttribute('aria-disabled',String(!active||inFlight!==null));
+      reference.disabled=!active||choices.size===0;
+      peer.disabled=!active||!ref;
+      const cannotCompare=!active||!choiceLease||!ref||!other||ref.entity===other.entity||ref.kind!==other.kind;
+      compare.disabled=cannotCompare;compare.setAttribute('aria-disabled',String(cannotCompare||inFlight!==null));
+    };
+    const withdraw=()=>{
+      if(disposed||withdrawn)return;withdrawn=true;clearChoices();
+      status.textContent='Zuordnung nicht mehr bestätigt. Öffne die Zone bei Bedarf erneut.';controls();
+    };
+    const hidden=()=>{if(doc.hidden||doc.visibilityState==='hidden')withdraw();};
+    const sync=()=>{
+      if(disposed||withdrawn)return;
+      if(!scopeCurrent()){withdraw();return;}
+      if(choiceLease){
+        if(performance.now()>=choiceLease.until){clearChoices();status.textContent='Sensorauswahl abgelaufen. Sensoren bei Bedarf erneut auswählen.';controls();return;}
+        for(const [entity,marker] of choiceLease.markers){
+          if(localChoiceMarker(choices.get(entity),choiceLease.rows.get(entity))!==marker)choiceLease.changed.add(entity);
+        }
+      }
+      if(pendingPair){
+        const {ref,other,markers}=pendingPair;
+        if(psSensorComparisonStateMarker(this.ha.states,ref,ref.kind,false)!==markers[0]||
+           psSensorComparisonStateMarker(this.ha.states,other,other.kind,false)!==markers[1])pendingPair.changed=true;
+      }
+      if(shown){
+        const {report,witness,markers,until}=shown;
+        if(!details.open||performance.now()>=until||
+           psSensorComparisonStateMarker(this.ha.states,report.reference,report.kind,true,witness.reference,coarse)!==markers[0]||
+           psSensorComparisonStateMarker(this.ha.states,report.peer,report.kind,true,witness.peer,coarse)!==markers[1]){
+          clearResult();stopWatch();status.textContent='Die Zustandsmeldung ist nicht mehr aktuell. Sensoren bei Bedarf erneut auswählen.';
+        }
+      }
+    };
+    const dispose=()=>{
+      if(disposed)return;disposed=true;clearChoices();controls();status.textContent='';doc.removeEventListener('visibilitychange',hidden);
+      connection?.removeEventListener?.('disconnected',withdraw);
+      if(this.disposeSensorComparison===dispose){this.disposeSensorComparison=null;this.syncSensorComparison=null;}
+    };
+    this.disposeSensorComparison=dispose;this.syncSensorComparison=sync;
+    doc.addEventListener('visibilitychange',hidden);connection?.addEventListener?.('disconnected',withdraw);
+    details.addEventListener('toggle',()=>{
+      if(!details.open){clearChoices();status.textContent='';}
+      if(!scopeCurrent())withdraw();controls();
+    });
+    const addOptions=(select,placeholder,items)=>{
+      select.replaceChildren();const blank=doc.createElement('option');blank.value='';blank.textContent=placeholder;select.append(blank);
+      const rows=[...items],names=new Map();
+      for(const row of rows)names.set(row.name,(names.get(row.name)??0)+1);
+      for(const row of rows){const option=doc.createElement('option');option.value=row.entity;option.textContent=row.name+' ('+row.unit+')'+(names.get(row.name)>1?' · '+row.entity:'');select.append(option);}
+    };
+    const populate=()=>{
+      addOptions(reference,'Referenz auswählen',choices.values());
+      addOptions(peer,'Vergleichssensor auswählen',[]);form.hidden=choices.size===0;controls();
+    };
+    reference.addEventListener('change',()=>{
+      selectionVersion++;clearResult();const ref=choices.get(reference.value);
+      addOptions(peer,'Vergleichssensor auswählen',[...choices.values()].filter(row=>ref&&row.kind===ref.kind&&row.entity!==ref.entity));
+      status.textContent='';controls();
+    });
+    peer.addEventListener('change',()=>{selectionVersion++;clearResult();status.textContent='';controls();});
+    read.onclick=async()=>{
+      if(!current()||inFlight!==null)return;
+      const focus=details.getRootNode()?.activeElement===read;
+      clearChoices();const ticket=++generation;inFlight=ticket;controls();status.textContent='Lesbare Sensorzuordnung wird geprüft …';
+      try{
+        watch=this.scopedCameraAdapter(()=>false,()=>ticket).watch(withdraw);
+        if(await watch.ready!==true||!current()||generation!==ticket)throw Error('scope');
+        const started=performance.now(),raw=await this.call('workspace',{anchor,sensor_comparison_choices:true,sensor_comparison_choices_witness:true});
+        if(!current()||generation!==ticket)return;
+        const checked=raw&&Object.hasOwn(raw,'sensor_comparison_choices')?psSensorComparisonChoices(raw.sensor_comparison_choices,roster):null;
+        if(!checked)throw Error('response');
+        if(!checked.size&&Object.keys(raw).length===1){clearChoices();status.textContent='Keine Vergleichspaare im bestätigten Umfang.';return;}
+        const lease=Object.keys(raw).length===2?psSensorComparisonChoiceLease(raw.sensor_comparison_choices_witness,checked):null;
+        if(!lease||performance.now()>=started+60000)throw Error('lease');
+        choices=checked;const markers=new Map();
+        for(const [entity,row] of choices)markers.set(entity,localChoiceMarker(row,lease.rows.get(entity)));
+        choiceLease={...lease,markers,changed:new Set(),until:started+60000};
+        const activeLease=choiceLease,expire=()=>{
+          if(choiceLease!==activeLease)return;
+          const remaining=activeLease.until-performance.now();
+          if(remaining>0){choiceExpiry=setTimeout(expire,Math.ceil(remaining));return;}
+          sync();
+        };choiceExpiry=setTimeout(expire,Math.ceil(activeLease.until-performance.now()));
+        populate();status.textContent='Wähle beide Sensoren selbst aus.'+(lease.truncated?' Nur '+choices.size+' Sensoren bestätigt, weitere nicht geladen.':'');
+        if(focus&&choices.size&&details.getRootNode()?.activeElement===read)reference.focus({preventScroll:true});
+      }catch{
+        if(current()&&generation===ticket){clearChoices();status.textContent='Sensorzuordnung nicht bestätigt. Keine automatische Wiederholung.';}
+      }finally{if(inFlight===ticket)inFlight=null;controls();}
+    };
+    const formatter=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:6}),signed=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:6,signDisplay:'exceptZero'});
+    function drawReport(report,ref,other){
+      const values=doc.createElement('dl'),heading=doc.createElement('h3'),basis=doc.createElement('p');
+      values.className='metric-grid';heading.textContent='Bestätigte Momentaufnahme der HA-Meldungen';heading.tabIndex=-1;
+      for(const [label,reading,choice] of [['Referenz',report.reference,ref],['Vergleichssensor',report.peer,other]]){
+        const card=doc.createElement('div'),dt=doc.createElement('dt'),dd=doc.createElement('dd'),time=doc.createElement('time'),stamp=doc.createElement('dd');
+        dt.textContent=label+': '+choice.name;dd.textContent=formatter.format(reading.value)+' '+reading.unit;
+        time.dateTime=reading.last_reported;time.textContent=new Date(reading.last_reported).toLocaleString('de-DE');stamp.append('HA-Meldung: ',time);
+        card.append(dt,dd,stamp);values.append(card);
+      }
+      const delta=doc.createElement('div'),dt=doc.createElement('dt'),dd=doc.createElement('dd');
+      dt.textContent='Differenz Vergleich − Referenz';dd.textContent=signed.format(report.difference_peer_minus_reference)+' '+(report.comparison_unit==='%'?'Prozentpunkte':report.comparison_unit);
+      delta.append(dt,dd);values.append(delta);
+      basis.textContent='Gleicher registrierter Bereich · Abstand der HA-Meldungen: '+formatter.format(report.report_skew_seconds)+' s. Zustandsmeldungen bei diesem Abruf, keine physikalische Gleichort- oder Genauigkeitsbestätigung. Keine Qualitätsbewertung.';
+      result.replaceChildren(heading,values,basis);result.hidden=false;return heading;
+    }
+    compare.onclick=async()=>{
+      const ref=choices.get(reference.value),other=choices.get(peer.value),lease=choiceLease;
+      if(!current()||inFlight!==null||!lease||!ref||!other||ref.entity===other.entity||ref.kind!==other.kind)return;
+      const focus=details.getRootNode()?.activeElement===compare;
+      clearResult();
+      const choiceWitnesses=[lease.rows.get(ref.entity),lease.rows.get(other.entity)];
+      const markers=[localChoiceMarker(ref,choiceWitnesses[0]),localChoiceMarker(other,choiceWitnesses[1])];
+      // The form is one-use even for a rejected or expired selected pair.
+      consumeChoices();
+      if(focus)read.focus({preventScroll:true});
+      if(performance.now()>=lease.until||markers.some((marker,index)=>marker===null||marker!==lease.markers.get(index?other.entity:ref.entity))||
+         lease.changed.has(ref.entity)||lease.changed.has(other.entity)){
+        stopWatch();controls();status.textContent='Aktuelle Sensorzustände nicht bestätigt. Sensoren bei Bedarf erneut auswählen.';return;
+      }
+      const ticket=++generation,selection=selectionVersion,pair={ref,other,markers,changed:false};pendingPair=pair;inFlight=ticket;controls();
+      status.textContent='Die zwei aktuellen HA-Meldungen werden verglichen …';
+      try{
+        const raw=await this.call('workspace',{anchor,sensor_comparison:{reference:{entity:ref.entity,proof:ref.proof},peer:{entity:other.entity,proof:other.proof}},sensor_comparison_witness:true,sensor_comparison_lease:lease.lease});
+        if(!current()||generation!==ticket||selectionVersion!==selection)return;
+        const report=raw&&Object.keys(raw).length===2&&Object.hasOwn(raw,'sensor_comparison')&&Object.hasOwn(raw,'sensor_comparison_witness')?
+          psSensorComparisonReport(raw.sensor_comparison,ref,other):null;
+        const witness=psSensorComparisonWitness(raw?.sensor_comparison_witness,report);
+        if(!report||!witness||!psSensorComparisonWitnessMatches(choiceWitnesses[0],witness.reference)||
+           !psSensorComparisonWitnessMatches(choiceWitnesses[1],witness.peer))throw Error('unavailable');
+        const received=[psSensorComparisonStateMarker(this.ha.states,report.reference,report.kind,true,witness.reference,coarse),psSensorComparisonStateMarker(this.ha.states,report.peer,report.kind,true,witness.peer,coarse)];
+        if(performance.now()>=lease.until||pair.changed||received.some((marker,index)=>marker===null||marker!==markers[index])){
+          stopWatch();status.textContent='Die Zustandsmeldung hat sich während des Abrufs geändert oder ist nicht bestätigt. Sensoren bei Bedarf erneut auswählen.';return;
+        }
+        shown={report,witness,markers,until:performance.now()+30000};
+        const heading=drawReport(report,ref,other);
+        status.textContent='Server-Momentaufnahme geprüft, keine dauerhaft aktuelle Anzeige. Bei beobachteter Änderung oder nach 30 Sekunden wird sie zurückgezogen.';
+        const renderedLease=shown,expire=()=>{
+          if(shown!==renderedLease)return;
+          const remaining=renderedLease.until-performance.now();
+          if(remaining>0){expiry=setTimeout(expire,Math.ceil(remaining));return;}
+          sync();
+        };expiry=setTimeout(expire,30000);
+        if(focus&&details.getRootNode()?.activeElement===read)heading.focus({preventScroll:true});
+      }catch{
+        if(current()&&generation===ticket&&selectionVersion===selection){
+          clearChoices();status.textContent='Keine eindeutig bestätigte Vergleichsmeldung. Sensoren bei Bedarf erneut auswählen.';
+        }
+      }finally{if(pendingPair===pair)pendingPair=null;if(inFlight===ticket)inFlight=null;controls();}
+    };
+    controls();
+  }
+  mountWorkspaceReportTimes(anchor,data,seq,requestScope,removeVisibility){
+    const checked=psZoneSensorReportTimes(data,anchor,requestScope.entities),doc=this.ownerDocument;
+    if(!checked?.items.size||!requestScope.current())return null;
+    const nodes=new Set();let disposed=false,withdrawOrder=null;
+    const current=()=>!disposed&&requestScope.current()&&this.anchor===anchor&&!this.room&&!this.nativeView&&!doc.hidden&&doc.visibilityState!=='hidden';
+    const sampleMarker=(row)=>{
+      const sample=this.workspaceSensorSample(this.ha.states,row.entity),attrs=sample?.attributes;
+      if(!sample)return row.state_status==='unknown'?{sample:null,marker:'unknown'}:null;
+      const unknown=!attrs||attrs.restored||attrs.assumed_state||typeof sample.state!=='string'||!sample.state.trim()||sample.state==='unknown';
+      const status=unknown?'unknown':sample.state==='unavailable'?'unavailable':'reported';
+      if(status!==row.state_status||status!=='unknown'&&(sample.state.slice(0,96)!==row.source.state||(attrs.unit_of_measurement??'')!==(row.source.unit??'')))return null;
+      return {sample,marker:JSON.stringify([sample.entity_id,sample.state,attrs?.unit_of_measurement,attrs?.device_class,attrs?.restored,attrs?.assumed_state,
+        sample.last_changed,sample.last_updated,sample.last_reported,sample.context?.id])};
+    };
+    const exactRegistry=(row)=>checked.registryRow(anchor,checked.owner,row.tag,true)&&checked.registryRow(row.entity,row.registry_id,row.tag);
+    const dispose=()=>{
+      if(disposed)return;disposed=true;withdrawOrder?.();withdrawOrder=null;for(const entry of nodes)entry.node.remove();nodes.clear();checked.items.clear();removeVisibility();
+      if(this.disposeSensorReportTimes===dispose){this.disposeSensorReportTimes=null;this.syncSensorReportTimes=null;}
+    };
+    const sync=()=>{
+      if(!current()){dispose();return;}
+      for(const entry of nodes){
+        const next=sampleMarker(entry.row);
+        if(!next||next.sample!==entry.initial.sample||next.marker!==entry.initial.marker||!exactRegistry(entry.row)){
+          entry.node.remove();nodes.delete(entry);withdrawOrder?.();withdrawOrder=null;
+        }
+      }
+      if(!nodes.size)dispose();
+    };
+    this.disposeSensorReportTimes=dispose;this.syncSensorReportTimes=sync;
+    const append=(card,row,{reference=false}={})=>{
+      const proof=checked.items.get(row.entity);
+      if(!proof||!current()||!exactRegistry(proof)||row.unit!==proof.source.unit)return;
+      if(reference&&(!Number.isFinite(row.value)||Number(proof.source.state)!==row.value||proof.state_status!=='reported'))return;
+      if(!reference&&row.state!==proof.source.state)return;
+      const initial=sampleMarker(proof);if(!initial)return;
+      const node=doc.createElement('dd'),details=doc.createElement('details'),summary=doc.createElement('summary'),status=doc.createElement('p'),list=doc.createElement('dl'),note=doc.createElement('p');
+      node.dataset.psSensorReportTimes='';node.className='ps-sensor-report-times';summary.textContent='HA-Meldestand beim Abruf';
+      status.textContent=({observed:'Zeitpunkte belegt',partial:'Teilweise belegt',unknown:'Nicht bestätigt'})[proof.time_status]+
+        (proof.state_status==='unavailable'?' · Zustand nicht verfügbar beim Abruf':proof.state_status==='unknown'?' · Zustand unbekannt':'');
+      const add=(label,value)=>{
+        const dt=doc.createElement('dt'),dd=doc.createElement('dd');dt.textContent=label;
+        if(value){const time=doc.createElement('time');time.dateTime=value;time.textContent=value.replace('T',' ').replace('+00:00',' UTC');dd.append(time);}
+        else dd.textContent='Nicht bestätigt';
+        list.append(dt,dd);
+      };
+      add('Abruf',checked.evaluated_at);add('Letzte HA-Meldung',proof.last_reported);add('Letzte Datenaktualisierung',proof.last_updated);add('Letzter Zustandswechsel',proof.last_changed);
+      note.textContent='Zeitpunkte aus Home Assistant, kein Nachweis einer physischen Messung.'+(checked.coverage==='partial_authorized_roster'?' Nur ein bestätigter Teil der zugeordneten Sensoren ist enthalten.':'');
+      details.append(summary,status,list,note);node.append(details);card.append(node);nodes.add({node,row:proof,initial});
+    };
+    return {append,dispose,finish(){if(!nodes.size)dispose();},current,
+      onOrderWithdraw(callback){if(current())withdrawOrder=callback;else callback();}};
+  }
+  mountWorkspaceSensors(rows,{anchor,room,additional,truncated,reportTimes=null}){
     const detail=document.createElement('details'), summary=document.createElement('summary'),
       list=document.createElement('dl');
     detail.className='ps-workspace-sensors';
@@ -2266,6 +2873,7 @@ class PilotSuiteAction extends HTMLElement {
         plot.append(link);item.append(plot);
         charts.push({row:descriptor,chart,reading:value,target:item,detail});
       }
+      reportTimes?.append(item,row);
       list.append(item);
       items.push({item,name:this.workspaceSearchKey(row.name)});
     }
@@ -2407,9 +3015,15 @@ class PilotSuiteAction extends HTMLElement {
     const caps=scope.device_scope.media_capabilities[entity];
     return caps&&typeof caps==='object'&&!Array.isArray(caps)?caps:null;
   }
+  remoteBindingMatches(remote,anchor,entity,request){
+    return remote?.authorized===true&&remote.anchor===anchor&&remote.player===entity&&
+      /^remote\.[a-z0-9_]{1,128}$/.test(remote.entity??'')&&/^[a-f0-9]{32}$/.test(remote.registry_id??'')&&
+      request.remote_entity===remote.entity&&request.remote_registry_id===remote.registry_id&&
+      Array.isArray(remote.keys)&&remote.keys.includes(request.key);
+  }
   scopedMediaCommand(anchor,scope,current,request){
     const entity=request?.entity,caps=this.scopedMediaCapabilities(scope,entity),sample=this.ha.states?.[entity];
-    if(!current()||this.offline||document.hidden||request?.anchor!==anchor||!caps||sample?.entity_id!==entity||
+    if(!current()||this.offline||document.hidden||request?.anchor!==anchor||!caps||caps.universal_read_only===true||sample?.entity_id!==entity||
       typeof sample.state!=='string'||['unknown','unavailable'].includes(sample.state)||
       typeof request.revision!=='string'||!request.revision||sample.last_updated!==request.revision||
       sample.attributes?.restored||sample.attributes?.assumed_state)return null;
@@ -2419,8 +3033,7 @@ class PilotSuiteAction extends HTMLElement {
       !(sample.attributes.group_members==null||Array.isArray(sample.attributes.group_members)&&sample.attributes.group_members.length===1&&sample.attributes.group_members[0]===entity)))return null;
     if(kind==='remote'){
       const remote=caps.remote;
-      if(remote?.authorized!==true||remote.anchor!==anchor||remote.player!==entity||
-        !Array.isArray(remote.keys)||!remote.keys.includes(request.key))return null;
+      if(!this.remoteBindingMatches(remote,anchor,entity,request))return null;
     }else if(!['play','pause','volume','volume_up','volume_down','source','turn_on','turn_off'].includes(kind)||caps[kind]!==true||
       caps.sonos_group_singleton===true&&kind!=='volume'&&this.sonosGroupMembers(this.ha.states,entity)?.length!==1)return null;
     return this.call('zone_media_command',request);
@@ -2503,11 +3116,11 @@ class PilotSuiteAction extends HTMLElement {
         if(!allowed(anchor,entity)||signal.aborted||record?.revision!==revision||verifyAccess&&verifyAccess(record)!==true)return null;
         const response=await this.ha.fetchWithAuth('/api/camera_proxy/'+entity,{signal,cache:'no-store',redirect:'error'});
         if(!response?.ok||signal.aborted||!allowed(anchor,entity))return null;
-        const blob=await response.blob();
+        const blob=await response.blob(),receivedAt=Date.now();
         if(verifyAccess&&!signal.aborted&&allowed(anchor,entity)){
           const fresh=await access(anchor,entity);if(fresh?.revision!==revision||verifyAccess(fresh)!==true)return null;
         }
-        return signal.aborted||!allowed(anchor,entity)?null:{anchor,entity,revision,authorized:true,blob};
+        return signal.aborted||!allowed(anchor,entity)?null:{anchor,entity,revision,authorized:true,blob,receivedAt};
       },
       stream:async({anchor,entity,revision,signal})=>{
         if(signal.aborted||!allowed(anchor,entity))return null;
@@ -2743,9 +3356,12 @@ class PilotSuiteAction extends HTMLElement {
           Array.isArray(topology?.rules)&&topology.rules.length>0;
         view=ui.mountNativeBrain(body,[{anchor,name:this.workspaceZoneMenuName(scope.zone)}],{
           embedded:true,observePaths:canReadPaths,
+          passiveTimerScopeCurrent:id=>id===anchor&&current(),
+          selectionScopeCurrent:id=>id===anchor&&current(),
           inlineEntityDetailsMode:this.dataset?.pilotAppShell==='true'?'app':'native',
           onInlineDetailClosed:origin=>{if(this.appEntityDialog?.origin===origin)this.closeAppEntityDetails();},
           canMediaAction:(id,entity)=>id===anchor&&mediaCurrent()&&!!this.scopedMediaCapabilities(scope,entity),
+          mediaSiblingScope:id=>id===anchor&&mediaCurrent()&&this.ha.panelContract?.legacy!==true?{scope,entities:this.ha.entities}:null,
           onMediaAction:request=>this.scopedMediaCommand(anchor,scope,mediaCurrent,request),
           cameraAdapter:this.scopedCameraAdapter((id,entity)=>current()&&id===anchor&&Array.isArray(scope.device_scope?.cameras)&&
             scope.device_scope.cameras.filter(key=>key===entity).length===1,()=>scope),
@@ -2759,7 +3375,7 @@ class PilotSuiteAction extends HTMLElement {
           onOriginalEntity:(id,origin)=>{
             if(!current())return;
             if(this.dataset?.pilotAppShell==='true'){status.textContent='Originaldialog im App-Zugang nicht verfügbar.';return;}
-            if(id===scope.device_scope?.manual_lighting?.helper)return;
+            if(/^(input_boolean|input_number)\./.test(id)||id===scope.device_scope?.manual_lighting?.helper)return;
             if(id.startsWith('cover.')){
               const rows=psCoverRows(scope.covers).filter(row=>row.entity===id);
               if(rows.length===1)this.openCoverOriginal(anchor,rows[0],origin??summary,current,status);return;
@@ -2771,7 +3387,7 @@ class PilotSuiteAction extends HTMLElement {
             (this.ha.panelContract?.legacy!==true||/^(light|switch|media_player)\./.test(id)),
           onEntityDetails:(id,origin)=>this.openAppEntityDetails({anchor,entity:id,origin,status,current:()=>current()&&nativeOriginalEntities(scope).has(id),
             verify:req=>this.ha.verifyZoneDetails(req)}),
-          canOpenOriginalEntity:key=>current()&&nativeOriginalEntities(scope).has(key)&&key!==scope.device_scope?.manual_lighting?.helper&&this.dataset?.pilotAppShell!=='true'&&(!key.startsWith('cover.')||psCoverRows(scope.covers).some(row=>row.entity===key&&row.original===true)),
+          canOpenOriginalEntity:key=>current()&&!/^(input_boolean|input_number)\./.test(key)&&nativeOriginalEntities(scope).has(key)&&key!==scope.device_scope?.manual_lighting?.helper&&this.dataset?.pilotAppShell!=='true'&&(!key.startsWith('cover.')||psCoverRows(scope.covers).some(row=>row.entity===key&&row.original===true)),
           onSensorDetail:(id,row,host,options)=>current()&&id===anchor?
             this.showBrainSensorDetail(anchor,row,host,ui,seq,options):undefined,
         });
@@ -3510,12 +4126,12 @@ class PilotSuiteAction extends HTMLElement {
       const glyph=psZoneGlyph();psSetEntityGlyph(glyph,psEntityGlyph(row.entity,this.ha.states?.[row.entity]));
       const details=this.nativeCardEntityDetails(row.entity,row.name,()=>current()&&slot.isConnected);
       if(details){details.prepend(glyph);slot.append(details);}else slot.append(glyph);slot.append(status);parent.append(slot);
-      return {row,slot,status,details,glyph,view:null};
+      return {row,slot,status,details,glyph,view:null,siblings:null};
     });
     const withdraw=()=>{
       withdrawn=true;
-      for(const {row,slot,status,details,view} of cards){
-        details?.syncDetail(this.ha.states,row.name);view?.destroy();
+      for(const {row,slot,status,details,view,siblings} of cards){
+        siblings?.destroy();details?.syncDetail(this.ha.states,row.name);view?.destroy();
         status.textContent='Medienzuordnung nicht mehr bestätigt. Zone bei Bedarf erneut öffnen.';
         slot.syncState=undefined;
       }
@@ -3542,20 +4158,38 @@ class PilotSuiteAction extends HTMLElement {
             Array.isArray(scope.members)&&scope.members.filter(item=>item?.entity===entity).length===1&&
             Array.isArray(scope.device_scope?.players)&&scope.device_scope.players.filter(id=>id===entity).length===1;
           const caps=confirmed?this.scopedMediaCapabilities(scope,entity):null;
-          const writable=!!caps&&(['play','pause','volume','volume_up','volume_down','source','turn_on','turn_off'].some(key=>caps[key]===true)||caps.remote?.authorized===true);
+          const writable=!!caps&&caps.universal_read_only!==true&&(['play','pause','volume','volume_up','volume_down','source','turn_on','turn_off'].some(key=>caps[key]===true)||caps.remote?.authorized===true);
           const valid=()=>current()&&slot.isConnected;
-          status.textContent=writable?'':'Nur lesen: Mediensteuerung für diese Zuordnung nicht bestätigt.';
+          status.textContent=writable||caps?.universal_read_only===true?'':'Nur lesen: Mediensteuerung für diese Zuordnung nicht bestätigt.';
           const view=card.view=module.mountZoneMediaDetail(slot,{anchor,entity,onAction:writable?request=>
             request.entity===entity?this.scopedMediaCommand(anchor,scope,valid,request):null:undefined});
           let prior;
           slot.syncState=states=>{
             if(!valid()){withdraw();return;}
+            card.siblings?.update(states);
             const sample=states?.[entity];details?.syncDetail(states,row.name);psSetEntityGlyph(glyph,psEntityGlyph(entity,sample));
             if(sample===prior&&prior!==undefined)return;prior=sample;
             view.update({anchor,entity,name:row.name,readable:sample?.entity_id===entity,state:sample,
-              revision:sample?.last_updated,capabilities:writable?caps:{}});
+              revision:sample?.last_updated,capabilities:caps??{}});
           };
           slot.syncState(this.ha.states);
+        }
+        // Display-only grouping: the request's exact current physical registry
+        // group AND the authenticated display registry must agree. The App
+        // facade currently may lack this map; ordinary originals stay intact.
+        const entities=this.ha.entities;
+        for(const group of module.scopedMediaSiblingGroups(scope,cards.map(card=>card.row.entity),entities)){
+          const owner=cards.find(card=>card.row.entity===group.rows[0].entity);
+          if(!owner||!current())continue;
+          owner.siblings=module.mountMediaSiblingSummary(owner.slot,{group,entities,
+            current:()=>current()&&this.ha.entities===entities&&owner.slot.isConnected,
+            focusOriginal:entity=>{
+              const card=cards.find(item=>item.row.entity===entity);
+              if(!current()||this.ha.entities!==entities||!card?.slot.isConnected)return;
+              const heading=card.slot.querySelector('.ps-media-detail h3');if(!heading?.isConnected)return;
+              heading.scrollIntoView({block:'nearest'});heading.focus({preventScroll:true});
+            }});
+          owner.siblings?.update(this.ha.states);
         }
       }catch{if(current())for(const {status} of cards)status.textContent='Medienstatus nicht verfügbar.';else withdraw();}
     })();
@@ -3607,7 +4241,7 @@ class PilotSuiteAction extends HTMLElement {
         });
         entry.stopWatch=watch.stop;
         if(!await watch.ready||!valid())throw Error('camera watch');
-        entry.view=module.mountZoneCameraDetail(entry.picture,{anchor,entity:entry.entity,name:entry.name,showHeading:false,
+        entry.view=module.mountZoneCameraDetail(entry.picture,{anchor,entity:entry.entity,name:entry.name,showHeading:false,scopeCurrent:valid,
           loadSnapshot:request=>valid()?adapter.snapshot({...request,verifyAccess:record=>JSON.stringify(module.cameraWatchScope(record?.scope_watch,anchor,entry.entity))===JSON.stringify(watchScope)}):null});
         await entry.view.show({depth:'camera-preview',authorized:true,revision:access.revision});
         if(!valid())return;
@@ -3661,6 +4295,70 @@ class PilotSuiteAction extends HTMLElement {
       }catch{/* No confirmed selected-zone camera inventory. */}
     })();
   }
+  mountWorkspaceMetricOrder(values,readings,reportTimes){
+    // Session-local presentation of the existing concrete metric nodes only.
+    // The existing report lifecycle is the authority and withdrawal signal;
+    // no separate registry read, listener, timer or persisted profile.
+    if(!reportTimes?.current()||readings.length<2||readings.length>4)return;
+    const original=[...values.children],doc=this.ownerDocument,kinds=new Set(),ids=new Set();
+    if(original.length!==readings.length||original.some((card,i)=>{
+      const row=readings[i];
+      if(!['temperature','humidity','illuminance','coverage'].includes(row.kind)||kinds.has(row.kind)||ids.has(row.entity)||
+         !/^sensor\.[a-z0-9_]{1,128}$/.test(row.entity??'')||card.dataset.psMetricKind!==row.kind||
+         card.querySelector('[data-ps-sensor-reading]')?.dataset.psSensorReading!==row.entity||
+         card.querySelectorAll('[data-ps-sensor-report-times]').length!==1||
+         [...card.querySelectorAll('*')].some(node=>node.localName.includes('-')))return true;
+      kinds.add(row.kind);ids.add(row.entity);return false;
+    }))return;
+    const note=doc.createElement('p'),reset=doc.createElement('button'),controls=new Map();
+    note.className='ps-metric-order-note';note.dataset.psMetricOrder='';
+    note.textContent='Messwertreihenfolge für diese Ansicht. Nicht gespeichert. ';
+    reset.type='button';reset.textContent='Messwertansicht zurücksetzen';note.append(reset);
+    let pins=[],closed=false;
+    const current=()=>!closed&&values.isConnected&&reportTimes.current()&&original.every(card=>
+      card.parentElement===values&&card.querySelector('[data-ps-sensor-report-times]'));
+    const arrange=()=>{
+      const active=this.shadowRoot.activeElement,desired=[...pins,...original.filter(card=>!pins.includes(card))];
+      if(desired.some((card,i)=>values.children[i]!==card))for(const card of desired)if(card.parentElement===values)values.append(card);
+      if(active?.isConnected&&values.contains(active))active.focus({preventScroll:true});
+      for(const [card,{pin,up,down}] of controls){
+        const index=pins.indexOf(card),selected=index>=0;
+        pin.setAttribute('aria-pressed',String(selected));pin.textContent=selected?'Lösen':'Anheften';
+        up.hidden=down.hidden=!selected;
+        up.setAttribute('aria-disabled',String(index<=0));down.setAttribute('aria-disabled',String(index<0||index>=pins.length-1));
+      }
+      reset.setAttribute('aria-disabled',String(!pins.length));
+    };
+    const dispose=()=>{
+      if(closed)return;closed=true;pins=[];
+      const active=this.shadowRoot.activeElement,activeCard=original.find(card=>controls.get(card)?.row.contains(active));
+      if(values.isConnected)arrange();
+      for(const {row} of controls.values())row.remove();note.remove();
+      if(activeCard?.isConnected)activeCard.querySelector('.ps-inline-history')?.focus({preventScroll:true});
+    };
+    const move=(card,step)=>{
+      if(!current()){dispose();return;}
+      const index=pins.indexOf(card),next=index+step;
+      if(index<0||next<0||next>=pins.length)return;
+      [pins[index],pins[next]]=[pins[next],pins[index]];arrange();
+    };
+    for(const card of original){
+      const row=doc.createElement('dd'),pin=doc.createElement('button'),up=doc.createElement('button'),down=doc.createElement('button');
+      row.className='ps-metric-order-actions';pin.type=up.type=down.type='button';
+      const name=card.querySelector('dt')?.textContent?.trim()||card.dataset.psMetricKind;
+      pin.dataset.psMetricPin=card.dataset.psMetricKind;
+      pin.setAttribute('aria-label',name+' für diese Ansicht anheften oder lösen');
+      up.setAttribute('aria-label',name+' nach oben');down.setAttribute('aria-label',name+' nach unten');up.textContent='↑';down.textContent='↓';
+      pin.onclick=()=>{
+        if(!current()){dispose();return;}
+        pins=pins.includes(card)?pins.filter(item=>item!==card):[...pins,card];arrange();
+      };
+      up.onclick=()=>move(card,-1);down.onclick=()=>move(card,1);
+      row.append(pin,up,down);card.append(row);controls.set(card,{row,pin,up,down});
+    }
+    reset.onclick=()=>{if(!current()){dispose();return;}pins=[];arrange();};
+    values.before(note);arrange();reportTimes.onOrderWithdraw(dispose);
+  }
   mountPresentationLayout(values,{anchor,seq,offered}){
     // The App cannot supply an entity, label, action, selector or URL. It may
     // only reorder the already rendered native metric cards and select one
@@ -3710,8 +4408,16 @@ class PilotSuiteAction extends HTMLElement {
     this.workspaceLabelPending=null;this.workspaceLabelInteracted=false;this.workspaceLabelScope=null;
     this.draw('Habitus-Zonen','Zonen und Geräte werden geprüft …');
     const habitusPreviewScope=this.beginHabitusPreviewScope(anchor,seq),miniReadAuthority=this.brainOriginalAuthority(seq),doc=this.ownerDocument;
-    let miniReadHidden=false;
-    const hideMiniRead=()=>{if(doc.hidden||doc.visibilityState==='hidden'){miniReadHidden=true;this.pendingAnatomyOverview?.sync();}};
+    let miniReadHidden=false,reportTimes=null;
+    const reportAuthority=this.workspaceHistoryAuthority(seq),reportEntities=this.ha?.entities,reportRegistry=this.nativeZoneMenuRegistry??0;
+    let reportWithdrawn=false;
+    const reportCurrent=()=>{
+      if(miniReadHidden||!reportAuthority.current()||this.ha?.entities!==reportEntities||(this.nativeZoneMenuRegistry??0)!==reportRegistry)reportWithdrawn=true;
+      return !reportWithdrawn;
+    };
+    const reportScope={entities:reportEntities,current:reportCurrent};
+    if(anchor)this.pendingSensorReportTimes=reportCurrent;
+    const hideMiniRead=()=>{if(doc.hidden||doc.visibilityState==='hidden'){miniReadHidden=true;this.pendingAnatomyOverview?.sync();reportTimes?.dispose();}};
     const miniOriginalAuthority=()=>!miniReadHidden&&miniReadAuthority();
     if(anchor)doc.addEventListener('visibilitychange',hideMiniRead);
     // The House roster/observation projection belongs to the source used
@@ -3811,6 +4517,7 @@ class PilotSuiteAction extends HTMLElement {
       focusLocation();
       if(!room&&this.ha.user?.is_admin)this.mountWorkspaceRuns(anchor,seq,shared);
       const syncJumps=data.presence==='unknown'?null:this.mountWorkspaceJumps(seq,room);
+      if(!room)reportTimes=this.mountWorkspaceReportTimes(anchor,data,seq,reportScope,()=>doc.removeEventListener('visibilitychange',hideMiniRead));
       const readouts={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',coverage:'Ausleuchtungsgrad · Ist'};
       const readings=(room?[]:data.readings??[]).filter(row=>Object.hasOwn(readouts,row.kind)&&Number.isFinite(row.value));
       if(readings.length){
@@ -3843,11 +4550,13 @@ class PilotSuiteAction extends HTMLElement {
             reference.textContent='Referenz: '+row.name+(row.kind==='coverage'?' · Messwert, kein Sollwert':'');
             card.append(reference);
           }
+          reportTimes?.append(card,row,{reference:true});
           values.append(card);
         }
         overview.context.insertBefore(values,overview.evidence);
         this.mountWorkspaceInlineHistory(anchor,values,inline,seq);
         this.mountPresentationLayout(values,{anchor,seq,offered:data.presentation_zone_layout});
+        if(data.presentation_zone_layout!==true)this.mountWorkspaceMetricOrder(values,readings,reportTimes);
       }
       if(!room)this.mountZoneSensorHealth(anchor,data.sensors,seq,overview.context,overview.evidence);
       if(!room)this.mountWorkspaceRooms(anchor,data.subrooms);
@@ -3860,7 +4569,9 @@ class PilotSuiteAction extends HTMLElement {
       const visibleSensors=assignedSensors.filter(row=>!summaryIds.has(row.entity));
       if(visibleSensors.length||data.sensors?.truncated)
         this.mountWorkspaceSensors(visibleSensors,{anchor,room:room?.path??null,
-          additional:assignedSensors.length>visibleSensors.length,truncated:!!data.sensors?.truncated});
+          additional:assignedSensors.length>visibleSensors.length,truncated:!!data.sensors?.truncated,reportTimes});
+      reportTimes?.finish();
+      if(!room)this.mountWorkspaceSensorComparison(anchor,data,seq);
       if(!room)this.mountWorkspaceSharedServices(anchor,data,seq,scopeActor,scopeConnection);
       if(data.presence==='unknown'){
         button('Bedienung erneut prüfen',()=>this.showWorkspace());
@@ -3873,6 +4584,7 @@ class PilotSuiteAction extends HTMLElement {
       this.mountZoneDashboardButtons(anchor,quick.body,seq,room?.path,media.body).then(syncJumps);
       const scenes=(data.scenes??[]).filter(inRoom);
       const dryScenes=!room?(data.dry_scenes??[]).filter(row=>row?.dry_only===true):[];
+      const departureContext=!room?this.departureWorkspaceContext(anchor,data,reportEntities,reportCurrent):null;
       const favorites=scenes.some(row=>row.from_dashboard===true)
         ?this.workspaceSection('Szenenfavoriten','scene-favorite',{grid:true,hidden:true}):null;
       let openedDevice=false;
@@ -4013,11 +4725,11 @@ class PilotSuiteAction extends HTMLElement {
         if(room)scenes.sort((a,b)=>Number(b.view===room.path)-Number(a.view===room.path));
         for(const row of scenes)if(!sceneIds.has(row.entity)){
           sceneIds.add(row.entity);
-          const card=this.mountScene(anchor,row,seq,body,{onPinChange:moveFavorites,draftSave:data.managed_scene_edited_save===true});
+          const card=this.mountScene(anchor,row,seq,body,{onPinChange:moveFavorites,draftSave:data.managed_scene_edited_save===true,departureContext:row.from_dashboard===true?null:departureContext});
           sceneCards.set(row.entity,card);
           if(row.entity===device)sceneTarget=card;
         }
-        for(const row of dryScenes)this.mountScene(anchor,row,seq,body);
+        for(const row of dryScenes)this.mountScene(anchor,row,seq,body,{departureContext});
         moveFavorites();
         if(!room)this.mountAtmosphereScenePreview(anchor,seq,section,body,scenes,sceneCards,miniOriginalAuthority);
         if(sceneTarget?.isConnected){
@@ -4042,7 +4754,7 @@ class PilotSuiteAction extends HTMLElement {
       button('Erneut versuchen',()=>this.showWorkspace());
       if(anchor)button('Alle Zonen',()=>this.selectWorkspaceLocation(null));
       focusLocation();
-    }finally{habitusPreviewScope?.finish();if(anchor||anatomyOverview)doc.removeEventListener('visibilitychange',hideMiniRead);
+    }finally{habitusPreviewScope?.finish();if(this.pendingSensorReportTimes===reportCurrent)this.pendingSensorReportTimes=null;if((anchor||anatomyOverview)&&!reportTimes?.current())doc.removeEventListener('visibilitychange',hideMiniRead);
       anatomyOverview?.cancel();if(this.pendingAnatomyOverview===anatomyOverview)this.pendingAnatomyOverview=null;
       if(this.pendingHouseObservation===houseRead)this.pendingHouseObservation=null;}
   }
@@ -4319,7 +5031,299 @@ class PilotSuiteAction extends HTMLElement {
     intent.onclick=()=>void choose('rain_atmosphere');
     work.onclick=()=>void choose('work');
   }
-  mountScene(anchor,row,seq,parent=this.shadowRoot,{replace=null,notice='',focusNotice=false,onPinChange=null,draftSave=false,scopeCurrent=null}={}){
+  beginSceneAftercheckFlow({anchor,row,seq,box,button,status,active,scope,scopeCurrent}){
+    // A single client-side review receipt. The server owns the finite observer
+    // and all current scope/arm/confirmation checks.
+    const authority=this.workspaceHistoryAuthority(seq),connection=authority.connection,actor=this.ha?.user?.id,
+      registry=this.nativeZoneMenuRegistry??0,entities=this.ha?.entities,view=this.nativeView,zone=this.anchor,
+      room=this.room,rulesAnchor=this.rulesAnchor,doc=box.ownerDocument,root=box.getRootNode();
+    const context=()=>active()&&authority.current()&&this.ha?.user?.id===actor&&this.ha?.user?.is_admin===true&&
+      this.ha.panelContract?.legacy!==true&&(this.nativeZoneMenuRegistry??0)===registry&&this.ha?.entities===entities&&
+      this.nativeView===view&&this.anchor===zone&&this.room===room&&this.rulesAnchor===rulesAnchor&&
+      (scopeCurrent?scopeCurrent()===true:view==='rules'?rulesAnchor===anchor:zone===anchor)&&!doc.hidden&&doc.visibilityState!=='hidden';
+    if(!context()||row.aftercheck_preview_supported!==true||row.dry_only===true||row.from_dashboard===true||row.copy===true||
+      !/^scene\.[a-z0-9_]{1,128}$/.test(scope.entity??'')||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||
+      !/^[a-f0-9]{64}$/.test(scope.revision??'')||!Number.isInteger(row.targets)||row.targets<1||row.targets>32)return null;
+    this.sceneAftercheckFlow?.clear();
+    let phase='preview',deadline=performance.now()+10000,readyAt=0,timer=0,id=null,group=null,panel=null,review=null,output=null,stopped=false;
+    const current=()=>!stopped&&this.sceneAftercheckFlow===flow&&context();
+    const clear=(message)=>{
+      if(stopped)return;
+      const focused=context()&&(group?.contains(root.activeElement)||panel?.contains(root.activeElement));
+      stopped=true;clearTimeout(timer);timer=0;id=null;
+      group?.remove();panel?.remove();group=panel=review=output=null;
+      doc.removeEventListener('visibilitychange',sync);connection?.removeEventListener?.('disconnected',disconnect);
+      if(this.sceneAftercheckFlow===flow)this.sceneAftercheckFlow=null;
+      if(active()){
+        // An unresolved confirm is not a new preview opportunity. Existing
+        // recovery may explicitly re-read it; an invalidated card must not
+        // invite another start while the initial call is still uncertain.
+        button.disabled=phase==='submitting';
+        if(message!==undefined){if(message)status.textContent=message;}
+        else status.textContent=['preview','confirm'].includes(phase)?
+          'Szenenvorschau nicht mehr aktuell. Es wurde nichts gestartet.':phase==='submitting'?
+          'Voriger Szenenaufruf bleibt unbestätigt. Kein automatischer Neuversuch.':'Nachkontrolle nicht mehr aktuell. Gerätewirkung nicht bestätigt.';
+        if(focused)button.focus({preventScroll:true});
+      }
+    };
+    const disconnect=()=>clear();
+    const sync=()=>{
+      if(!current()){clear();return;}
+      clearTimeout(timer);timer=0;
+      const now=performance.now();
+      if(now>=deadline){
+        clear(['preview','confirm'].includes(phase)?'Vorschau abgelaufen. Es wurde nichts gestartet.':phase==='submitting'?
+          'Voriger Szenenaufruf bleibt unbestätigt. Kein automatischer Neuversuch.':
+          'Zeitfenster für die Nachkontrolle abgelaufen. Gerätewirkung nicht bestätigt.');return;
+      }
+      if(phase==='waiting'&&now>=readyAt){phase='ready';review.disabled=false;}
+      timer=setTimeout(sync,Math.ceil((phase==='waiting'?Math.min(deadline,readyAt):deadline)-now));
+    };
+    const showResult=value=>{
+      const after=value?.aftercheck,names=new Map();
+      if(value?.entity!==scope.entity||value?.revision!==scope.revision||!Array.isArray(value.rows)||
+          value.rows.length!==row.targets||!after||after.aftercheck_id!==id||
+          after.coverage!=='original_onoff_leaves_only'||!['observed','unknown'].includes(after.status)||
+          !Array.isArray(after.rows)||after.rows.length!==row.targets)return false;
+      for(const actual of value.rows){
+        if(!/^light\.[a-z0-9_]{1,128}$/.test(actual?.entity??'')||names.has(actual.entity)||
+           typeof actual.name!=='string'||!actual.name.trim()||actual.name.length>160)return false;
+        names.set(actual.entity,actual.name);
+      }
+      const labels={reached_currently_target:'Ziel im kurzen HA-Beobachtungsfenster erreicht, beim Abruf entsprechend',
+        reached_then_changed:'Ziel beobachtet, danach geändert',unknown:'Nicht belegt'};
+      const seen=new Set(),list=doc.createElement('ul');
+      for(const item of after.rows){
+        if(!item||Object.keys(item).length!==2||!names.has(item.entity)||seen.has(item.entity)||!Object.hasOwn(labels,item.status))return false;
+        seen.add(item.entity);const line=doc.createElement('li');line.textContent=names.get(item.entity)+': '+labels[item.status];list.append(line);
+      }
+      if(after.status==='observed'&&after.rows.some(item=>item.status==='unknown'))return false;
+      const note=doc.createElement('p');note.textContent='Kurzes beobachtetes HA-Zustandsfenster, kein Nachweis der physischen Gerätewirkung.';
+      output.replaceChildren(note,list);return true;
+    };
+    const flow={clear,sync,current,
+      preview:response=>{
+        if(!current()||performance.now()>=deadline){sync();return false;}
+        id=response.aftercheck_available===true&&typeof response.aftercheck_id==='string'&&
+          /^[a-f0-9]{32}$/.test(response.aftercheck_id)&&response.targets===row.targets?response.aftercheck_id:null;
+        phase='confirm';sync();return true;
+      },
+      setGroup:node=>{group=node;},
+      idAvailable:()=>!!id,
+      beginConfirm:()=>{
+        if(!current()||phase!=='confirm'||performance.now()>=deadline){sync();return false;}
+        group=null;phase='submitting';deadline=performance.now()+60000;sync();return true;
+      },
+      submitted:()=>{
+        if(!current()||phase!=='submitting'){sync();return;}
+        // Core starts its finite observer during confirm, not at the browser
+        // click. Wait a full window from the actual submitted receipt, without
+        // extending the conservative original click-based maximum deadline.
+        readyAt=performance.now()+2000;
+        if(readyAt>=deadline){phase='unobserved';clear('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt. Nachkontrolle nicht mehr im Zeitfenster möglich.');return;}
+        if(!id){phase='unobserved';clear('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt. Nachkontrolle nicht verfügbar.');return;}
+        panel=doc.createElement('div');panel.className='ps-scene-aftercheck';panel.dataset.psSceneAftercheck='';
+        review=doc.createElement('button');review.type='button';review.textContent='Ergebnis prüfen';review.disabled=true;
+        output=doc.createElement('div');output.setAttribute('role','status');
+        output.textContent='Kurzes HA-Beobachtungsfenster. Nur auf deinen Klick wird einmal nachgesehen.';
+        panel.append(review,output);box.append(panel);phase='waiting';
+        review.onclick=async()=>{
+          if(!current()||phase!=='ready'||performance.now()<readyAt||performance.now()>=deadline){sync();return;}
+          phase='reviewing';review.disabled=true;output.textContent='Nachkontrolle wird einmal gelesen …';sync();
+          try{
+            const value=await this.call('scene_difference',{...scope,include_scene_aftercheck:true,aftercheck_id:id});
+            if(!current()||phase!=='reviewing'||performance.now()>=deadline){sync();return;}
+            if(!showResult(value))output.textContent='Nachkontrolle nicht bestätigt. Keine automatische Wiederholung.';
+          }catch{if(current()&&performance.now()<deadline)output.textContent='Nachkontrolle nicht bestätigt. Keine automatische Wiederholung.';}
+          finally{if(current()&&phase==='reviewing'){id=null;phase='reviewed';sync();}}
+        };
+        sync();
+      }
+    };
+    this.sceneAftercheckFlow=flow;doc.addEventListener('visibilitychange',sync);connection?.addEventListener?.('disconnected',disconnect);
+    sync();return flow;
+  }
+  departureWorkspaceContext(anchor,data,registry,authority){
+    const checked=psDeparturePool(data,anchor,registry);
+    if(!checked||!authority()||this.ha.panelContract?.legacy===true)return null;
+    return {...checked,anchor,current:()=>authority()&&this.ha?.entities===registry&&
+      this.ha.panelContract?.legacy!==true&&((this.nativeView==='rules'&&this.rulesAnchor===anchor)||
+        (!this.nativeView&&this.anchor===anchor&&!this.room))};
+  }
+  mountSceneDepartureReview(parent,{row,scope,values,context,current,mixedDry}){
+    if(!context||context.anchor!==scope.anchor||!context.current()||!current())return null;
+    const targets=psDepartureSceneTargets(row,values),registry=context.registry,tag=context.tag;
+    const sceneRegistry=psDepartureRegistryRow(registry,scope.entity,tag);
+    if(!targets||!sceneRegistry)return null;
+    const ownerRegistry=context.owner, targetRegistry=new Map([...targets].map(entity=>[entity,psDepartureRegistryRow(registry,entity,tag)]));
+    if([...targetRegistry.values()].some(value=>!value))return null;
+    const sampleMarker=entity=>{
+      const sample=this.ha.states?.[entity],attrs=sample?.attributes;
+      if(!sample||sample.entity_id!==entity||typeof sample.state!=='string'||!attrs||typeof attrs!=='object'||Array.isArray(attrs))return null;
+      return {sample,marker:JSON.stringify([sample.entity_id,sample.state,attrs.device_class,attrs.restored,attrs.assumed_state,
+        attrs.entity_id,attrs.group,attrs.is_hue_group,sample.last_changed,sample.last_updated,sample.last_reported,sample.context?.id])};
+    };
+    const sceneSample=sampleMarker(scope.entity),anchorSample=sampleMarker(scope.anchor);
+    if(!sceneSample||!anchorSample)return null;
+    const same=(left,right)=>!!left&&!!right&&left.row===right.row&&left.marker===right.marker;
+    const sameState=(entity,before)=>{
+      const next=sampleMarker(entity);
+      return !!next&&!!before&&next.sample===before.sample&&next.marker===before.marker;
+    };
+    const poolCurrent=ids=>[...ids].every(entity=>same(context.pool.get(entity)?.registryRow,psDepartureRegistryRow(registry,entity,tag)));
+    const section=document.createElement('section'),title=document.createElement('h4'),note=document.createElement('p'),
+      open=document.createElement('button'),status=document.createElement('p'),slot=document.createElement('div');
+    section.className='ps-departure-review';section.dataset.psDepartureReview='';
+    title.textContent='Abschaltabdeckung der Szene';
+    note.textContent='Nur bewusst ausgewählte Originalgeräte dieser Zone vergleichen. Kein Abschaltvorschlag und kein Nachweis für das ganze Haus.';
+    open.type='button';open.textContent='Abschaltabdeckung prüfen';
+    status.setAttribute('role','status');status.className='ps-device-note';
+    section.append(title,note,open,status,slot);parent.append(section);
+    let disposed=false,generation=0,pending=false,deadline=0,expiry=null,sceneProof=null,proofs=new Map(),roles=new Map(),
+      watched=new Set(),pendingStates=null,resultStates=null;
+    const base=()=>!disposed&&section.isConnected&&current()&&context.current()&&
+      same(ownerRegistry,psDepartureRegistryRow(registry,scope.anchor,tag,context.ownerId))&&
+      same(sceneRegistry,psDepartureRegistryRow(registry,scope.entity,tag))&&
+      [...targetRegistry].every(([entity,prior])=>same(prior,psDepartureRegistryRow(registry,entity,tag)))&&
+      sameState(scope.entity,sceneSample)&&sameState(scope.anchor,anchorSample);
+    const clear=(message='')=>{
+      generation++;pending=false;deadline=0;clearTimeout(expiry);expiry=null;sceneProof=null;proofs.clear();roles.clear();
+      watched.clear();pendingStates=resultStates=null;slot.replaceChildren();status.textContent=message;
+      open.disabled=!base();
+    };
+    const dispose=()=>{if(disposed)return;disposed=true;clear();section.remove();};
+    const statesEqual=map=>!map||[...map].every(([entity,state])=>sameState(entity,state));
+    const sync=()=>{
+      if(disposed)return;
+      if(!current()||!context.current()){dispose();return;}
+      if(!base()){
+        clear('Szenenstand oder Zuordnung geändert. Soll-Ist-Abgleich erneut öffnen.');
+        return;
+      }
+      if(watched.size&&!poolCurrent(watched)||!statesEqual(pendingStates)||!statesEqual(resultStates)){
+        clear('Zustand oder Zuordnung geändert. Bei Bedarf erneut prüfen.');
+      }
+    };
+    const localPower=entity=>{
+      const sample=this.ha.states?.[entity],attrs=sample?.attributes;
+      if(!sample||sample.entity_id!==entity||!attrs||['restored','assumed_state'].some(key=>Object.hasOwn(attrs,key)&&attrs[key]!==false))return null;
+      return ['on','off'].includes(sample.state)?sample.state:null;
+    };
+    const requestScope={...scope,...(mixedDry?{mixed_dry_only:true}:{})};
+    const element=(tagName,text,container=slot)=>{const node=document.createElement(tagName);node.textContent=text;container.append(node);return node;};
+    const buttonFor=(text,container=slot)=>{const node=element('button',text,container);node.type='button';return node;};
+    const exact=()=>base()&&watched.size>0&&poolCurrent(watched)&&deadline>0&&performance.now()<deadline;
+    const showResults=items=>{
+      slot.replaceChildren();
+      element('p','Momentaufnahme beim Abruf. Szenenziel und HA-Zustand sind getrennt. Nicht beobachtbare Inhaltsänderungen werden erst bei erneuter bewusster Prüfung erkannt.');
+      const list=element('ul','');list.className='ps-departure-results';
+      const labels={covered:'In der Szene enthalten',exempt:'Bewusst ausgenommen','outside-on':'Außerhalb der Szene · noch an',
+        'outside-off':'Außerhalb der Szene · aus',unknown:'Außerhalb der Szene · Zustand unbekannt'};
+      for(const [entity,item] of items){
+        const li=element('li','',list),name=context.pool.get(entity).name;
+        element('strong',name,li);
+        element('p',labels[item.status]+' · HA-Zustand: '+(item.current_state==='on'?'Ein':item.current_state==='off'?'Aus':'Nicht bestätigt'),li);
+        if(item.scene_target==='off')element('p','Szenenziel: Aus',li);
+        const app=this.dataset?.pilotAppShell==='true';
+        if(!app||typeof this.ha.verifyZoneDetails==='function'){
+          const original=buttonFor('Original in Home Assistant',li);original.setAttribute('aria-label','Home-Assistant-Original: '+name);
+          const valid=()=>exact()&&li.isConnected&&resultStates?.has(entity)&&statesEqual(resultStates)&&this.ha.states?.[entity]?.entity_id===entity;
+          original.onclick=()=>{
+            if(!valid())return;
+            if(app)this.openAppEntityDetails({anchor:scope.anchor,entity,origin:original,current:valid,originalOnly:true,
+              verify:req=>this.ha.verifyZoneDetails(req)});
+            else if(!this.openNativeEntity(entity,original))status.textContent='Originaldialog nicht verfügbar.';
+          };
+        }
+      }
+      status.textContent='Vergleich für die ausgewählten Geräte bestätigt. Keine Schaltung ausgeführt.';
+      open.disabled=false;
+    };
+    const submit=async()=>{
+      if(pending||!exact()||!sceneProof||!roles.size)return;
+      const selection=new Map(roles),ticket=++generation;
+      // Record current selected HA state objects before the deliberate read.
+      // Any observed replacement while awaiting the response withdraws it.
+      pendingStates=new Map([...selection.keys()].map(entity=>[entity,sampleMarker(entity)]));
+      if([...pendingStates.values()].some(value=>!value)){clear('Gerätezustand nicht mehr bestätigt.');return;}
+      pending=true;open.disabled=true;for(const control of slot.querySelectorAll('input,button'))control.disabled=true;
+      status.textContent='Ausgewählte Geräte werden verglichen …';
+      try{
+        const result=await this.call('scene_difference',{...requestScope,departure_coverage:{scene_proof:sceneProof,
+          selected:[...selection].map(([entity,role])=>({entity,role,proof:proofs.get(entity)}))}});
+        if(ticket!==generation)return;
+        if(!exact()||!statesEqual(pendingStates)){clear('Gerätezustand oder Zuordnung geändert. Bei Bedarf erneut prüfen.');return;}
+        const items=psDepartureCoverage(result,scope,selection,targets);
+        if(!items||[...items].some(([entity,item])=>localPower(entity)!==item.current_state))throw Error('coverage');
+        resultStates=pendingStates;pendingStates=null;proofs.clear();roles.clear();sceneProof=null;
+        showResults(items);
+      }catch{if(ticket===generation)clear('Abschaltabdeckung nicht aktuell bestätigt. Bei Bedarf erneut prüfen.');}
+      finally{if(ticket===generation)pending=false;}
+    };
+    const showChoices=()=>{
+      slot.replaceChildren();
+      element('p','Wähle Geräte zum Vergleich oder ausdrücklich als Ausnahmen. Nichts ist vorausgewählt.');
+      const list=element('div','');list.className='ps-departure-choices';
+      const compare=buttonFor('Auswahl vergleichen');compare.disabled=true;
+      for(const [entity] of proofs){
+        const item=context.pool.get(entity),field=element('fieldset','',list);element('legend',item.name,field);
+        const check=document.createElement('input'),exclude=document.createElement('input');
+        check.type=exclude.type='checkbox';check.checked=exclude.checked=false;
+        const label=element('label','',field);label.append(check,document.createTextNode(' Prüfen'));
+        const exception=element('label','',field);exception.append(exclude,document.createTextNode(' Bewusst ausgenommen'));
+        if(targets.has(entity)){exclude.disabled=true;exception.append(document.createTextNode(' · Bereits Szenenziel'));}
+        const selection=(role,control,other)=>{
+          if(!exact()||pending)return;
+          if(control.checked){other.checked=false;roles.set(entity,role);}
+          else roles.delete(entity);
+          compare.disabled=!roles.size;
+        };
+        check.onchange=()=>selection('check',check,exclude);exclude.onchange=()=>selection('exempt',exclude,check);
+      }
+      compare.onclick=()=>void submit();
+    };
+    const discover=async(ids)=>{
+      if(pending||!base()||!ids.length||ids.length>32)return;
+      if(!poolCurrent(ids)){clear('Gerätezuordnung geändert. Soll-Ist-Abgleich erneut öffnen.');open.disabled=true;return;}
+      clear();watched=new Set(ids);const ticket=++generation,started=performance.now();pending=true;
+      open.disabled=true;slot.replaceChildren();status.textContent='Zugeordnete Originalgeräte werden geprüft …';
+      try{
+        const result=await this.call('scene_difference',{...requestScope,departure_choices:{candidates:ids}});
+        if(ticket!==generation)return;
+        if(!base()||!poolCurrent(watched)){clear('Zuordnung geändert. Soll-Ist-Abgleich erneut öffnen.');return;}
+        const admission=psDepartureChoices(result,scope,watched);
+        if(!admission||!admission.choices.size)throw Error('choices');
+        deadline=started+admission.ttl*1000;
+        if(performance.now()>=deadline)throw Error('expired');
+        sceneProof=admission.sceneProof;proofs=admission.choices;
+        watched=new Set(proofs.keys());
+        expiry=setTimeout(()=>{if(!disposed)clear('Prüfstand abgelaufen. Bei Bedarf erneut prüfen.');},Math.max(0,deadline-performance.now()));
+        status.textContent='Bestätigte Originalgeräte zur Auswahl.'+(proofs.size<ids.length?' Nicht alle sichtbaren Geräte wurden bestätigt.':'');
+        showChoices();
+      }catch{if(ticket===generation)clear('Keine eindeutig bestätigte Abschaltabdeckung verfügbar.');}
+      finally{if(ticket===generation){pending=false;open.disabled=false;}}
+    };
+    open.onclick=()=>{
+      if(pending||!base())return;
+      const ids=[...context.pool.keys()];
+      if(ids.length<=32){void discover(ids);return;}
+      // Larger local rosters require a deliberate bounded shortlist, not a
+      // silent first-32 sample or arbitrary ID input.
+      clear();element('p','Wähle bis zu 32 der sichtbaren Geräte für diese Prüfung.');
+      const picked=new Set(),list=element('div','');list.className='ps-departure-choices';
+      const load=buttonFor('Auswahl laden');load.disabled=true;
+      for(const entity of ids){
+        const label=element('label','',list),input=document.createElement('input');input.type='checkbox';
+        label.append(input,document.createTextNode(' '+context.pool.get(entity).name));
+        input.onchange=()=>{if(input.checked){if(picked.size>=32){input.checked=false;return;}picked.add(entity);}else picked.delete(entity);
+          load.disabled=!picked.size;};
+      }
+      load.onclick=()=>void discover([...picked]);
+    };
+    return {dispose,sync};
+  }
+
+  mountScene(anchor,row,seq,parent=this.shadowRoot,{replace=null,notice='',focusNotice=false,onPinChange=null,draftSave=false,scopeCurrent=null,departureContext=null}={}){
     const box=document.createElement('section'),button=document.createElement('button'),status=document.createElement('p');
     const title=document.createElement('h3');
     box.className='ps-device-frame';title.textContent=row.name;
@@ -4350,7 +5354,7 @@ class PilotSuiteAction extends HTMLElement {
             status.textContent='Diese Szene ist hier nicht mehr eindeutig verfügbar. '+outcome;
             return;
           }
-          if(matches[0].revision!==row.revision){
+          if(matches[0].revision!==row.revision||(matches[0].aftercheck_preview_supported===true)!==(row.aftercheck_preview_supported===true)){
             this.mountScene(anchor,matches[0],seq,parent,{replace:box,
               notice:'Aktuelle Szene geladen. '+recovery,
               focusNotice:this.shadowRoot.activeElement===review,onPinChange,draftSave:data.managed_scene_edited_save===true,scopeCurrent});
@@ -4365,20 +5369,22 @@ class PilotSuiteAction extends HTMLElement {
       box.append(review);
       if(this.shadowRoot.activeElement===status)review.focus({preventScroll:true});
     };
-    const submit=async(operation,payload)=>{
+    const submit=async(operation,payload,flow=null)=>{
       try{
         const receipt=await this.call(operation,payload);
-        if(!active())return;
+        if(!active()||(flow&&!flow.current()))return;
         if(receipt?.status!=='submitted'){
-          recover('Auftrag nicht bestätigt. Kein automatischer Neuversuch.');return;
+          flow?.clear('');recover('Auftrag nicht bestätigt. Kein automatischer Neuversuch.');return;
         }
         status.textContent='Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.';
         button.disabled=false;
         if(this.shadowRoot.activeElement===status)button.focus({preventScroll:true});
-      }catch{recover('Auftrag nicht bestätigt. Kein automatischer Neuversuch.');}
+        flow?.submitted();
+      }catch{if(!flow||flow.current()){flow?.clear('');recover('Auftrag nicht bestätigt. Kein automatischer Neuversuch.');}}
     };
     button.onclick=async()=>{
       if(mixedDry||!active()||button.disabled)return;
+      this.sceneAftercheckFlow?.clear();
       const focused=this.shadowRoot.activeElement===button;
       if(existing){
         button.disabled=true;status.textContent='Auftrag wird übergeben …';
@@ -4386,43 +5392,49 @@ class PilotSuiteAction extends HTMLElement {
         await submit('scene_existing',{...scope,view:row.view,execute:true});
         return;
       }
+      const offered=row.aftercheck_preview_supported===true&&row.copy!==true;
+      const flow=offered?this.beginSceneAftercheckFlow({anchor,row,seq,box,button,status,active,scope,scopeCurrent}):null;
+      if(offered&&!flow){status.textContent='Szenenvorschau nicht bestätigt. Es wurde nichts gestartet.';return;}
       status.textContent='Szene und Freigabe werden geprüft …';
       if(focused)status.focus({preventScroll:true});
       button.disabled=true;
       try{
-        const preview=await this.call('scene_preview',scope);
-        if(!active())return;
+        const preview=await this.call('scene_preview',flow?{...scope,observe_aftercheck:true}:scope);
+        if(!active()||(flow&&!flow.current()))return;
         if(typeof preview?.name!=='string'||typeof preview.proof!=='string'||!Number.isInteger(preview.targets)||preview.targets<1)throw Error('preview');
-        status.textContent=`${preview.name}: ${preview.targets} Leuchten. Noch nicht gestartet.`;
+        if(flow&&!flow.preview(preview))return;
+        status.textContent=`${preview.name}: ${preview.targets} Leuchten. Noch nicht gestartet.`+
+          (flow?(flow.idAvailable()?' Nachkontrolle für diese Vorschau vorbereitet.':' Nachkontrolle nicht verfügbar.'):'');
         const group=document.createElement('div'),yes=document.createElement('button'),no=document.createElement('button');
         group.className='ps-scene-confirm';group.setAttribute('role','group');group.setAttribute('aria-label','Szenenvorschau');
         yes.type=no.type='button';yes.textContent='Jetzt starten';no.textContent='Abbrechen';
         yes.className='ps-scene-submit';no.className='ps-scene-cancel';
-        group.append(no,yes);box.append(group);
+        group.append(no,yes);box.append(group);flow?.setGroup(group);
         const expires=Date.now()+10000;
         const close=()=>{clearTimeout(timer);group.remove();};
         const finish=text=>{
           if(!active()||!group.isConnected)return;
+          if(flow){flow.clear(text);return;}
           const restore=group.contains(this.shadowRoot.activeElement);
           close();button.disabled=false;status.textContent=text;
           if(restore)button.focus({preventScroll:true});
         };
         const expire=()=>finish('Vorschau abgelaufen.');
-        const timer=setTimeout(expire,10000);
+        const timer=flow?null:setTimeout(expire,10000);
         no.onclick=()=>finish('Nicht ausgeführt.');
         group.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();finish('Nicht ausgeführt.');}};
         if(this.shadowRoot.activeElement===status)no.focus({preventScroll:true});
         yes.onclick=async()=>{
           if(!active()||!yes.isConnected)return;
-          if(Date.now()>=expires){expire();return;}
+          if(flow?!flow.beginConfirm():Date.now()>=expires){if(!flow)expire();return;}
           const announce=group.contains(this.shadowRoot.activeElement);
           status.textContent='Auftrag wird übergeben …';
           if(announce)status.focus({preventScroll:true});
           close();
-          await submit('confirm',{proof:preview.proof});
+          await submit('confirm',{proof:preview.proof},flow);
         };
       }catch{
-        recover('Szenenvorschau nicht bestätigt. Es wurde nichts gestartet.',{previewOnly:true});
+        if(!flow||flow.current()){flow?.clear('');recover('Szenenvorschau nicht bestätigt. Es wurde nichts gestartet.',{previewOnly:true});}
       }
     };
     status.textContent=notice;
@@ -4460,10 +5472,10 @@ class PilotSuiteAction extends HTMLElement {
       const diff=document.createElement('details'),summary=document.createElement('summary'),out=document.createElement('div'),copySlot=document.createElement('div');
       summary.textContent='Aktueller Soll-Ist-Abgleich';
       out.setAttribute('role','status');diff.append(summary,out,copySlot);box.append(diff);
-      let request=0,copyDraft=null,overlapClear=null,dryGate=null,dryResult=null,comparisonCurrent=null,stopWatch=null;
+      let request=0,copyDraft=null,overlapClear=null,dryGate=null,dryResult=null,comparisonCurrent=null,stopWatch=null,departureReview=null;
       const clearComparison=()=>{
         ++request;comparisonCurrent=null;stopWatch?.();stopWatch=null;
-        overlapClear?.();overlapClear=null;copyDraft?.destroy();copyDraft=null;
+        overlapClear?.();overlapClear=null;copyDraft?.destroy();copyDraft=null;departureReview?.dispose();departureReview=null;
         out.replaceChildren();copySlot.replaceChildren();dryGate=null;dryResult=null;
         delete diff.dataset.psScopeDry;diff.open=false;
       };
@@ -4475,6 +5487,7 @@ class PilotSuiteAction extends HTMLElement {
       };
       diff.syncDryComparison=()=>{
         if((comparisonCurrent&&!comparisonCurrent())||(dryGate&&!dryGate()))clearComparison();
+        else departureReview?.sync();
       };
       const describe=value=>{
         if(!value||!['on','off'].includes(value.state))return 'Nicht vergleichbar';
@@ -4483,7 +5496,7 @@ class PilotSuiteAction extends HTMLElement {
       };
       diff.addEventListener('toggle',async()=>{
         stopWatch?.();stopWatch=null;comparisonCurrent=null;
-        overlapClear?.();overlapClear=null;
+        overlapClear?.();overlapClear=null;departureReview?.dispose();departureReview=null;
         const id=++request;copyDraft?.destroy();copyDraft=null;copySlot.replaceChildren();out.replaceChildren();
         if(!diff.open){clearComparison();return;}
         if(mixedDry){
@@ -4530,6 +5543,7 @@ class PilotSuiteAction extends HTMLElement {
             list.append(item);
           }
           out.replaceChildren(description,list);
+          if(!received&&departureContext&&!scopeCurrent&&!row.copy)departureReview=this.mountSceneDepartureReview(out,{row,scope,values,context:departureContext,current,mixedDry});
           if(dryOnly){received?.(values,out,current);return;}
           overlapClear=this.mountSceneOverlapReview(out,scope,values,draftCurrent);
           if(draftCurrent()&&this.ha.panelContract?.legacy!==true){
@@ -6314,7 +7328,10 @@ class PilotSuiteAction extends HTMLElement {
             const explanation={unresolved_scope:'Regelumfang oder Einwilligung nicht bestätigt.',incomplete_holdout:'Aktueller vollständiger Prüftag fehlt.',incomplete_day_evidence:'Nicht alle Beobachtungen haben bestätigte UTC-Tage.',insufficient_evidence:'Mindestens zwei Trainings-Tage und ein separater Prüftag nötig.',verification_pending:'Die mehrtägige unabhängige Prüfung und Darstellung sind noch nicht vollständig abgenommen.'};
             quality.textContent=q?.status==='evaluated'?'Musterhäufigkeit: '+q.score+'/10 · '+row.manual+' von '+row.qualified_observations+' vollständig abgeglichenen Anwesenheitsbeobachtungen mit bestätigter manueller Einschaltung; '+q.training_days+' getrennte Trainings-Tage. Skala: 1 = nie, 10 = immer. Kein Automationstrefferindex und keine Konfidenzaussage.':
               'Musterhäufigkeit: nicht bewertbar. '+(explanation[q?.status]??'Die Anbindung liefert keine bewertbare Evidenz.');
-            li.append(quality);list.append(li);
+            li.append(quality);
+            const reason=nativeHabitusReadinessReason(review.status,row.readiness_reason);
+            if(reason!==null){const note=document.createElement('p');note.textContent=reason;li.append(note);}
+            list.append(li);
           }
           result.append(list);
         }
@@ -6646,7 +7663,7 @@ class PilotSuiteAction extends HTMLElement {
           const {body}=this.workspaceSection('Version und Sicherungen','native-diagnostics');
           const note=document.createElement('p'),open=document.createElement('button'),
             feedback=document.createElement('p'),result=document.createElement('div');
-          note.textContent='Native Laufzeit, App und Store-Eintrag sind getrennte Nachweise. Ein App-Update bestätigt keinen neuen nativen Integrationsstand. Die Paketkennung beschreibt den vorgesehenen Quellstand. Sie prüft nicht, welche weiteren Dateien der Browser geladen hat. Es wird keine Sicherung erstellt oder wiederhergestellt.';
+          note.textContent='Native Laufzeit, App und Store-Eintrag sind getrennte Nachweise. App und native Integration haben getrennte Updatewege. Die App-Verwaltung aktualisiert nur die App. Prüfe das native Paket im bestehenden PilotSuite-Marketplace-Eintrag; ein Core-Neustart kommt erst nach einer bestätigten Änderung des nativen Pakets infrage. Status lesen und App-Update allein erfordern keinen Core-Neustart. Die Paketkennung beschreibt den vorgesehenen Quellstand. Sie prüft nicht, welche weiteren Dateien der Browser geladen hat. Es wird keine Sicherung erstellt oder wiederhergestellt.';
           open.type='button';open.textContent='PilotSuite-Status prüfen';feedback.setAttribute('role','status');
           const actor=this.ha.user.id,connection=this.ha.connection,doc=body.ownerDocument;
           let disposed=false,lost=false,generation=0,pending=false;
@@ -6710,8 +7727,8 @@ class PilotSuiteAction extends HTMLElement {
               const proof=originalProof(status);
               if(proof){
                 const card=document.createElement('button'),cardStatus=document.createElement('p');
-                card.type='button';card.textContent='Original-Updatekarte öffnen';cardStatus.setAttribute('role','status');
-                cardStatus.textContent='Öffnet nur die originale Home-Assistant-Karte. Ob du installierst, entscheidest du dort.';
+                card.type='button';card.textContent='Original-App-Updatekarte öffnen';cardStatus.setAttribute('role','status');
+                cardStatus.textContent='Öffnet nur die originale Home-Assistant-Karte der App. Die Installation entscheidest du dort.';
                 let checking=false;
                 card.onclick=async()=>{
                   if(!valid()||!card.isConnected||checking)return;
@@ -6722,7 +7739,7 @@ class PilotSuiteAction extends HTMLElement {
                     if(JSON.stringify(originalProof(fresh))!==JSON.stringify(proof))throw Error('changed');
                     card.removeAttribute('aria-disabled');
                     if(!this.openNativeEntity(proof[0],card))throw Error('original');
-                    cardStatus.textContent='Originalkarte geöffnet. Kein Update durch PilotSuite ausgelöst.';
+                    cardStatus.textContent='Original-App-Updatekarte geöffnet. Kein Update durch PilotSuite ausgelöst.';
                   }catch{if(stillCurrent()){card.disabled=true;cardStatus.textContent='Update-Zuordnung nicht mehr bestätigt. Status neu lesen oder App-Verwaltung öffnen.';}}
                   finally{checking=false;if(stillCurrent())card.removeAttribute('aria-disabled');}
                 };
@@ -6753,7 +7770,7 @@ class PilotSuiteAction extends HTMLElement {
               result.append(details);feedback.textContent='Status gelesen.';
             }catch{if(valid())feedback.textContent='PilotSuite-Status ist nicht verfügbar. Native Anbindung nicht bestätigt.';}
             finally{if(request===generation){pending=false;if(open.isConnected)open.removeAttribute('aria-disabled');}}
-          };body.append(note,open,feedback,result);
+          };body.append(note,list([['Native Integration · Marketplace','Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.']]),open,feedback,result);
           if(destinationSection==='diagnostics')void open.onclick();
         }
         if(!diagnosticOnly){
@@ -7100,6 +8117,7 @@ class PilotSuiteAction extends HTMLElement {
     section=habitusReview||handover||requestedHelper||returnRule?null:this.nativeHistorySection('rules',section);
     const actor=this.ha.user?.id,connection=this.ha.connection;
     this.rulesAnchor=anchor;this.setNativeWorkspaceView('rules',anchor,{section});const seq=++this.seq;
+    const departureRegistry=this.ha?.entities,departureAuthority=this.brainOriginalAuthority(seq);
     const title=section==='scenes'?'Szenen':section==='rules'?'Automationen':'Automationen und Szenen';
     this.draw(title,'Vorhandene Zuordnungen werden gelesen …');
     const habitusPreviewScope=this.beginHabitusPreviewScope(anchor,seq,true);
@@ -7186,6 +8204,7 @@ class PilotSuiteAction extends HTMLElement {
         }else delete notice.dataset.psScopeDry;
         if(handoverCurrent()&&!data.scenes?.some(handoverScene))status.textContent='Keine eindeutig bestätigte native Lichtszene mit sichtbarer Regelstruktur verfügbar. Kein Entwurf.';
       }
+      const departureContext=!handover&&!habitusReview&&!requestedHelper&&!returnRule?this.departureWorkspaceContext(anchor,data,departureRegistry,departureAuthority):null;
       const sceneGroups=new Map();
       const rooms=Array.isArray(data.subrooms)?data.subrooms:[];
       for(const row of data.scenes??[]){
@@ -7206,7 +8225,7 @@ class PilotSuiteAction extends HTMLElement {
         const heading=mountHeading('p',label,group);heading.className='ps-editor-scene-scope';
         group.insertBefore(heading,grid);
         for(const row of rows){
-          const card=this.mountScene(anchor,row,seq,grid,{draftSave:data.managed_scene_edited_save===true});
+          const card=this.mountScene(anchor,row,seq,grid,{draftSave:data.managed_scene_edited_save===true,departureContext:row.from_dashboard===true||key!==null?null:departureContext});
           if(!handoverScene(row))continue;
           const choose=mountHeading('button','Als Übergabeziel prüfen',card);choose.type='button';choose.setAttribute('aria-label','Als Übergabeziel prüfen: '+row.name);
           const chooseStatus=mountHeading('p','',card);chooseStatus.hidden=true;chooseStatus.setAttribute('role','status');
@@ -7260,7 +8279,7 @@ class PilotSuiteAction extends HTMLElement {
       if(dryRows.length){
         const group=mountHeading('section','');group.className='ps-editor-scene-group';group.setAttribute('aria-label','Reine Szenenvergleiche');
         const grid=mountHeading('div','',group);grid.className='device-grid';
-        for(const row of dryRows)this.mountScene(anchor,row,seq,grid);
+        for(const row of dryRows)this.mountScene(anchor,row,seq,grid,{departureContext});
       }
       for(const room of rooms)showSceneGroup(room.path,'Teilraum: '+room.name);
       if(!sceneIds.size&&!dryRows.length)editorNotice('empty','Keine bestätigten Szenen','Keine bestätigte Szene für diese Zone.');
@@ -7982,15 +9001,24 @@ class PilotSuiteAction extends HTMLElement {
       const overviewCapable=data.overview_active_paths_ready===true&&!preselect&&!requestedDetail&&!requestedRun&&
         !routeSelection&&overviewAnchors.length<=13&&new Set(overviewAnchors).size===overviewAnchors.length&&
         overviewAnchors.every(key=>typeof key==='string'&&/^binary_sensor\.[a-z0-9_]+$/.test(key));
-      let overviewGeneration=0,overviewLease=0,overviewSnapshot=null,overviewExpiry=null;
-      const clearOverviewPaths=()=>{
-        overviewGeneration++;clearTimeout(overviewExpiry);overviewExpiry=null;overviewSnapshot=null;
+      const overviewWindow=15000;
+      let overviewGeneration=0,overviewLease=0,overviewSnapshot=null,overviewExpiry=null,
+        overviewRenewal=null,overviewWatch=null,overviewReady=false,overviewInvalidated=false;
+      const clearOverviewProof=()=>{
+        clearTimeout(overviewExpiry);overviewExpiry=null;overviewSnapshot=null;
         if(overviewCapable)brain.showOverviewActivePaths(null);
       };
-      const overviewCurrent=()=>overviewCapable&&pathAuthority()&&this.brainResume===null;
+      const clearOverviewPaths=(terminal=false)=>{
+        if(terminal)overviewInvalidated=true;
+        overviewGeneration++;clearTimeout(overviewRenewal);overviewRenewal=null;clearOverviewProof();
+        overviewReady=false;const old=overviewWatch;overviewWatch=null;old?.stop();
+      };
+      const overviewCurrent=()=>overviewCapable&&!overviewInvalidated&&pathAuthority()&&
+        nativeConnection?.connected===true&&this.brainResume===null;
       const refreshOverviewPaths=states=>{
         if(!overviewSnapshot)return;
-        if(!overviewCurrent()||Date.now()>=overviewLease){clearOverviewPaths();return;}
+        const elapsed=performance.now(),wall=Date.now();
+        if(!overviewCurrent()||!overviewReady||elapsed>=overviewLease){clearOverviewProof();return;}
         const counts=new Map();
         let expiry=overviewLease;
         for(const row of overviewSnapshot){
@@ -8002,22 +9030,44 @@ class PilotSuiteAction extends HTMLElement {
             const proof={...path,[domain]:path.output,[domain+'_updated']:path.output_updated,[domain+'_context']:path.output_context};
             if(timer?.state!=='active'||output?.state!=='on'||timer.attributes?.restored||timer.attributes?.assumed_state||
                 output.attributes?.restored||output.attributes?.assumed_state||Date.parse(timer.attributes?.finishes_at)!==due||
-                due<=Date.now()||this.currentBrainActivePaths([proof],states).length!==1){path.invalid=true;return false;}
-            expiry=Math.min(expiry,due);return true;
+                due<=wall||elapsed>=path.localDeadline||this.currentBrainActivePaths([proof],states).length!==1){path.invalid=true;return false;}
+            path.localDeadline=Math.min(path.localDeadline,elapsed+Math.max(0,due-wall));
+            expiry=Math.min(expiry,path.localDeadline);return true;
           });
           counts.set(row.anchor,active.length||(!row.paths.length?0:null));
         }
         brain.showOverviewActivePaths(counts);
         clearTimeout(overviewExpiry);
-        overviewExpiry=setTimeout(()=>refreshOverviewPaths(this.ha.states),Math.max(0,expiry-Date.now()));
+        overviewExpiry=setTimeout(()=>refreshOverviewPaths(this.ha.states),Math.max(0,expiry-performance.now()));
+      };
+      const scheduleOverview=delay=>{
+        clearTimeout(overviewRenewal);
+        if(overviewCurrent()&&overviewReady)overviewRenewal=setTimeout(()=>{
+          overviewRenewal=null;void hydrateOverviewPaths();
+        },Math.max(0,delay));
       };
       const hydrateOverviewPaths=async()=>{
-        if(!overviewCurrent())return;
-        brain.showOverviewActivePaths(null);
-        const generation=++overviewGeneration,started=Date.now();
+        if(!overviewCurrent()||!overviewReady)return;
+        clearOverviewProof();
+        const elapsed=performance.now();
+        let lane=psBrainOverviewFlights.get(nativeConnection);
+        if(!lane){lane={pending:null,nextAllowed:0};psBrainOverviewFlights.set(nativeConnection,lane);}
+        if(lane.pending||elapsed<lane.nextAllowed){
+          scheduleOverview(lane.pending?overviewWindow:lane.nextAllowed-elapsed);return;
+        }
+        const generation=overviewGeneration,started=performance.now(),wallStarted=Date.now();
+        const flight={};lane.pending=flight;lane.nextAllowed=started+overviewWindow;
+        const release=()=>{
+          nativeConnection.removeEventListener?.('disconnected',release);
+          if(lane.pending===flight)lane.pending=null;
+        };
+        nativeConnection.addEventListener?.('disconnected',release,{once:true});
+        scheduleOverview(overviewWindow);
         try{
-          const report=await this.call('brain_overview_active_paths',{anchors:overviewAnchors});
-          if(generation!==overviewGeneration||!overviewCurrent()||Date.now()>=started+15000)return;
+          // Do not race the generic 13-second UI timeout: the physical HA request
+          // retains this connection's single-flight slot until settlement/disconnect.
+          const report=await this.ha.callWS({type:'pilotsuite_single_action/brain_overview_active_paths',anchors:overviewAnchors});
+          if(generation!==overviewGeneration||!overviewCurrent()||!overviewReady||performance.now()>=started+overviewWindow)return;
           if(report?.schema!=='pilotsuite/overview-active-paths/1'||!Array.isArray(report.zones)||
               report.zones.length!==overviewAnchors.length)return;
           const seen=new Set(),pairs=new Set();
@@ -8034,12 +9084,28 @@ class PilotSuiteAction extends HTMLElement {
                   typeof path.timer_context!=='string'||!path.timer_context||path.timer_context!==path.output_context||
                   ![path.timer_updated,path.output_updated,path.finishes_at].every(value=>typeof value==='string'&&Number.isFinite(Date.parse(value))))return;
               const key=path.timer+'|'+path.output;if(pairs.has(key))return;pairs.add(key);
-              paths.push({...path,invalid:false});
+              const due=Date.parse(path.finishes_at);
+              paths.push({...path,invalid:false,localDeadline:Math.min(started+overviewWindow,
+                started+Math.max(0,due-wallStarted),performance.now()+Math.max(0,due-Date.now()))});
             }
             rows.push({anchor:row.anchor,status:row.status,paths});
           }
-          overviewLease=started+15000;overviewSnapshot=rows;refreshOverviewPaths(this.ha.states);
+          overviewLease=started+overviewWindow;overviewSnapshot=rows;refreshOverviewPaths(this.ha.states);
         }catch{/* Unknown is distinct from a verified empty response. */}
+        finally{release();}
+      };
+      const startOverviewPaths=()=>{
+        if(!overviewCurrent()||overviewWatch)return;
+        clearOverviewProof();
+        const generation=overviewGeneration;
+        // Reuse the existing authenticated registry-event transport, never an entity query.
+        const adapter=this.scopedCameraAdapter(()=>false,()=>overviewCurrent()?generation:null);
+        const watch=adapter.watch(()=>clearOverviewPaths(true));overviewWatch=watch;
+        void watch.ready.then(ok=>{
+          if(watch!==overviewWatch||generation!==overviewGeneration||!overviewCurrent())return;
+          if(ok!==true){clearOverviewPaths(true);return;}
+          overviewReady=true;void hydrateOverviewPaths();
+        },()=>{if(watch===overviewWatch)clearOverviewPaths(true);});
       };
       const snapshots=new Map();
       const readSnapshot=anchor=>{
@@ -8068,14 +9134,66 @@ class PilotSuiteAction extends HTMLElement {
       let originalScope=null,originalPending=false,originalDrill=null;
       const closeEntityDetails=(restore=false)=>this.closeAppEntityDetails(restore);
       const validOriginal=scope=>!!scope&&scope=== (inAppShell?originalScope:nativeOriginalScope)&&scope.current();
+      const helperEntity=entity=>/^(input_boolean|input_number)\.[a-z0-9_]{1,128}$/.test(entity??'');
+      const helperAvailable=(scope,entity)=>!nativeLegacy&&this.ha.panelContract?.legacy!==true&&validOriginal(scope)&&
+        !!scope.helpers?.get(entity)&&this.brainHelperStateCurrent(entity);
+      const helperOriginCurrent=origin=>!!origin?.isConnected&&!origin.closest('[hidden]')&&
+        origin.getAttribute('aria-hidden')!=='true'&&origin.getClientRects().length>0;
       const canEntityDetails=entity=>inAppShell&&typeof this.ha.verifyBrainDetails==='function'&&
-        validOriginal(originalScope)&&originalScope.entities.has(entity)&&!/^camera\./.test(entity);
+        validOriginal(originalScope)&&(helperEntity(entity)?helperAvailable(originalScope,entity):
+          originalScope.entities.has(entity)&&!/^camera\./.test(entity));
       const openEntityDetails=(entity,origin)=>{
         const scope=originalScope;
         if(!canEntityDetails(entity)||!scope)return;
-        this.openAppEntityDetails({anchor:scope.anchor,entity,origin,status:originalStatus,
-          current:()=>scope===originalScope&&seq===this.seq&&host.isConnected&&canEntityDetails(entity),
-          verify:req=>this.ha.verifyBrainDetails(req)});
+        const helper=helperEntity(entity),identity=helper?scope.helpers.get(entity):null;
+        if(helper&&!helperOriginCurrent(origin))return;
+        this.openAppEntityDetails({anchor:scope.anchor,entity,origin,status:originalStatus,originalHelper:helper,
+          current:()=>scope===originalScope&&seq===this.seq&&host.isConnected&&canEntityDetails(entity)&&(!helper||helperOriginCurrent(origin)),
+          verify:req=>this.ha.verifyBrainDetails({...req,...(helper?{helperIdentity:identity}:{})})});
+      };
+      const openDirectNativeHelper=(entity,origin)=>{
+        const scope=nativeOriginalScope,identity=scope?.helpers?.get(entity),button=origin;
+        const current=()=>helperAvailable(scope,entity)&&!!identity&&host.isConnected&&helperOriginCurrent(button)&&this.seq===seq;
+        if(originalPending||!current())return;
+        originalPending=true;originalStatus.hidden=false;originalStatus.textContent='Original wird geprüft …';
+        void (async()=>{
+          try{
+            const fresh=await this.call('workspace',{anchor:scope.anchor,include_device_scope:true});
+            if(!current())return;
+            const admitted=this.brainDirectHelperIdentity(fresh,scope.anchor,entity);
+            originalStatus.textContent=admitted?.registry_id===identity.registry_id&&admitted.label_id===identity.label_id&&admitted.owner_registry_id===identity.owner_registry_id&&this.openNativeEntity(entity,button)?
+              'Original-Helfer geöffnet.':'Dieses Original ist in der aktuellen Zone nicht bestätigt.';
+          }catch{if(current())originalStatus.textContent='Dieses Original ist in der aktuellen Zone nicht bestätigt.';}
+          finally{originalPending=false;}
+        })();
+      };
+      const offMapScope=()=>inAppShell?originalScope:nativeOriginalScope;
+      const availableOffMapOriginal=(deviceId,entity)=>{
+        const scope=offMapScope();
+        if(nativeLegacy||this.ha.panelContract?.legacy===true||!validOriginal(scope)||nativeConnection?.connected!==true||
+           inAppShell&&typeof this.ha.verifyBrainDetails!=='function'||!this.brainDeviceOriginalStateCurrent(entity))return null;
+        return this.brainDeviceOriginalIdentity(scope.projection,scope.anchor,deviceId,entity);
+      };
+      const openOffMapOriginal=(deviceId,entity,origin,rowCurrent)=>{
+        const scope=offMapScope(),identity=availableOffMapOriginal(deviceId,entity);
+        const current=()=>scope===offMapScope()&&!!identity&&validOriginal(scope)&&nativeConnection?.connected===true&&
+          this.ha.panelContract?.legacy!==true&&helperOriginCurrent(origin)&&rowCurrent?.()===true&&this.brainDeviceOriginalStateCurrent(entity);
+        if(originalPending||!current())return;
+        if(inAppShell){
+          this.openAppEntityDetails({anchor:scope.anchor,entity,origin,status:originalStatus,current,originalOnly:true,
+            verify:req=>this.ha.verifyBrainDetails({...req,deviceIdentity:identity})});return;
+        }
+        originalPending=true;originalStatus.hidden=false;originalStatus.textContent='Original wird geprüft …';
+        void (async()=>{
+          try{
+            const fresh=await this.call('workspace',{anchor:scope.anchor,include_device_scope:true});
+            if(!current())return;
+            const admitted=this.brainDeviceOriginalIdentity(fresh,scope.anchor,deviceId,entity);
+            originalStatus.textContent=admitted&&['registry_id','owner_registry_id','device_id','label_id'].every(key=>admitted[key]===identity[key])&&this.openNativeEntity(entity,origin)?
+              'Home-Assistant-Original geöffnet.':'Dieses Original ist in der aktuellen Zone nicht bestätigt.';
+          }catch{if(current())originalStatus.textContent='Dieses Original ist in der aktuellen Zone nicht bestätigt.';}
+          finally{originalPending=false;}
+        })();
       };
       const originalStatus=document.createElement('p');
       originalStatus.hidden=true;originalStatus.setAttribute('role','status');
@@ -8103,7 +9221,7 @@ class PilotSuiteAction extends HTMLElement {
       };
       const drill=async (anchor,wanted=null,observing=null,detail=null)=>{
         clearOverviewPaths();
-          closeEntityDetails();originalScope=null;nativeOriginalScope=null;ruleComparisonScope=null;cameraScope=null;mediaScope=null;sceneSearchScope=null;originalStatus.hidden=true;originalStatus.textContent='';
+          closeEntityDetails();this.sceneAftercheckFlow?.clear();originalScope=null;nativeOriginalScope=null;ruleComparisonScope=null;cameraScope=null;mediaScope=null;sceneSearchScope=null;originalStatus.hidden=true;originalStatus.textContent='';
           sensorImpactScope=null;motionZoneAuthority=null;
           if(timerScope?.anchor!==anchor)timerScope=null;
           const request=++drillRequest,sceneEpoch=sceneSearchEpoch,authority=this.brainOriginalAuthority(seq);
@@ -8143,7 +9261,10 @@ class PilotSuiteAction extends HTMLElement {
             // Only native scoped topology, never target names or arbitrary state churn.
             timerScope=timers.length<=64?{anchor,timers}:null;
             const legacyMemberCards=inAppShell&&this.ha.panelContract?.legacy===true;
-            if(!inAppShell)nativeOriginalScope={anchor,entities:nativeOriginalEntities(zone),covers:psCoverRows(zone.covers),manual:zone.device_scope?.manual_lighting?.helper,current:originalCurrent};
+            const helpers=new Map();
+            if(!legacyMemberCards&&this.ha.panelContract?.legacy!==true&&Array.isArray(zone.members))
+              for(const row of zone.members){const id=row?.entity,identity=this.brainDirectHelperIdentity(zone,anchor,id);if(identity)helpers.set(id,identity);}
+            if(!inAppShell)nativeOriginalScope={anchor,entities:nativeOriginalEntities(zone),covers:psCoverRows(zone.covers),manual:zone.device_scope?.manual_lighting?.helper,helpers,projection:zone,current:originalCurrent};
             cameraScope={anchor,entities:Array.isArray(zone.device_scope?.cameras)?zone.device_scope.cameras:[]};
             mediaScope={anchor,scope:zone,current:originalCurrent};
             if(sceneEpoch===sceneSearchEpoch)sceneSearchScope={anchor,rows:ui.brainScopedSceneRows(zone.scenes),draftSave:zone.managed_scene_edited_save===true};
@@ -8166,7 +9287,7 @@ class PilotSuiteAction extends HTMLElement {
                   typeof id==='string'&&/^vacuum\.[a-z0-9_]{1,128}$/.test(id)));
               if(!legacyMemberCards&&Array.isArray(zone.device_scope?.cameras))
                 rows.push(...zone.device_scope.cameras.filter(id=>typeof id==='string'&&/^camera\.[a-z0-9_]{1,128}$/.test(id)));
-              originalScope={anchor,entities:new Set(rows.filter(id=>rows.indexOf(id)===rows.lastIndexOf(id))),current:originalCurrent};
+              originalScope={anchor,entities:new Set(rows.filter(id=>rows.indexOf(id)===rows.lastIndexOf(id))),helpers,projection:zone,current:originalCurrent};
             }
             brain.showZone(anchor,available?graph.rules:[],zone.sensors?.items??[],true,false,zone.members??[],
               {...zone.device_scope,parameters:zone.rule_parameters??[],covers:zone.covers??[],legacyMemberCards,scenes:sceneSearchScope?.rows??[],searchRuleParameters:sceneEpoch===sceneSearchEpoch,inventoryCoverage:{sensorsIncomplete:zone.sensors?.truncated===true||!Array.isArray(zone.sensors?.items),topologyUnavailable:!available}});
@@ -8218,6 +9339,8 @@ class PilotSuiteAction extends HTMLElement {
         this.ha.user?.id===nativeActor&&this.ha.connection===nativeConnection&&nativeConnection?.connected!==false&&!document.hidden;
       let activityControls=null,openSelectedMotionRoutes=null,invalidateSelectedMotionContext=()=>{};
       const brain=ui.mountNativeBrain(host,data.zones.map(row=>({...row,name:this.workspaceZoneMenuName(row.name)})),{
+        passiveTimerScopeCurrent:anchor=>originalDrill?.anchor===anchor&&originalDrill.current(),
+        selectionScopeCurrent:anchor=>originalDrill?.anchor===anchor&&originalDrill.current(),
         onOpenMotionRoutes:nativeLegacy?null:(anchor,origin,current)=>{
           const authority=motionZoneAuthority,active=()=>current()&&authority===motionZoneAuthority&&authority?.anchor===anchor&&authority.current();
           if(active())openSelectedMotionRoutes?.(anchor,origin,active);
@@ -8235,9 +9358,9 @@ class PilotSuiteAction extends HTMLElement {
           return searchCurrent()?response?.brain_search:null;
         },
         watchRegistrySearch:clear=>{
-          const invalidate=()=>{invalidateOriginal();sceneSearchEpoch++;sceneSearchScope=null;clear();clearOverviewPaths();invalidateHistoricalSelection();motionZoneAuthority=null;invalidateSelectedMotionContext(true);brain.updateSensors(this.ha.states);};
+          const invalidate=(event)=>{invalidateOriginal();sceneSearchEpoch++;sceneSearchScope=null;clear();clearOverviewPaths(event!=='hidden');invalidateHistoricalSelection();motionZoneAuthority=null;invalidateSelectedMotionContext(true);brain.updateSensors(this.ha.states);};
           this.brainRegistryInvalidate=invalidate;
-          const hidden=()=>{if(document.hidden||document.visibilityState==='hidden')invalidate();};
+          const hidden=()=>{if(document.hidden||document.visibilityState==='hidden')invalidate('hidden');};
           nativeConnection?.addEventListener?.('disconnected',invalidate);document.addEventListener('visibilitychange',hidden);
           return ()=>{if(this.brainRegistryInvalidate===invalidate)this.brainRegistryInvalidate=null;nativeConnection?.removeEventListener?.('disconnected',invalidate);document.removeEventListener('visibilitychange',hidden);};
         },
@@ -8251,14 +9374,17 @@ class PilotSuiteAction extends HTMLElement {
         },
         createDeviceControl:(anchor,row)=>this.createWorkspaceDeviceControl(anchor,row,()=>this.seq===seq&&!this.offline),
         canEntityDetails,onEntityDetails:openEntityDetails,
+        canOpenOffMapOriginal:(deviceId,entity)=>!!availableOffMapOriginal(deviceId,entity),onOffMapOriginal:openOffMapOriginal,
         inlineEntityDetailsMode:inAppShell?(this.ha.panelContract?.legacy===true?null:'app'):'native',
-        onInlineDetailClosed:origin=>{if(this.appEntityDialog?.origin===origin)this.closeAppEntityDetails();},
-        canOpenOriginalEntity:entity=>entity===nativeOriginalScope?.manual?false:!inAppShell?validOriginal(nativeOriginalScope)&&
+        onInlineDetailClosed:origin=>{if(this.appEntityDialog?.origin===origin)this.closeAppEntityDetails();queueMicrotask(()=>this.sceneAftercheckFlow?.sync());},
+        canOpenOriginalEntity:entity=>helperEntity(entity)?!inAppShell&&helperAvailable(nativeOriginalScope,entity):
+          entity===nativeOriginalScope?.manual?false:!inAppShell?validOriginal(nativeOriginalScope)&&
           (entity.startsWith('cover.')?nativeOriginalScope.covers.some(row=>row.entity===entity&&row.original===true):nativeOriginalScope.entities.has(entity)):
           validOriginal(originalScope)&&!/^camera\./.test(entity)&&originalScope.entities.has(entity)&&
           (this.ha.panelContract?.legacy!==true||/^(light|switch)\./.test(entity)),
         onOriginalEntity:(entity,origin)=>{
           if(this.seq!==seq)return;
+          if(helperEntity(entity)){if(inAppShell)openEntityDetails(entity,origin);else openDirectNativeHelper(entity,origin);return;}
           const supported=/^(light|switch)\.[a-z0-9_]{1,128}$/.test(entity)||
             (this.ha.panelContract?.legacy!==true&&/^(sensor|binary_sensor|media_player|climate|vacuum)\.[a-z0-9_]{1,128}$/.test(entity));
           if(!inAppShell){
@@ -8290,6 +9416,7 @@ class PilotSuiteAction extends HTMLElement {
           })();
         },
         canMediaAction:(anchor,entity)=>mediaScope?.anchor===anchor&&mediaScope.current()&&mediaCurrent()&&!!this.scopedMediaCapabilities(mediaScope.scope,entity),
+        mediaSiblingScope:anchor=>mediaScope?.anchor===anchor&&mediaScope.current()&&mediaCurrent()&&this.ha.panelContract?.legacy!==true?{scope:mediaScope.scope,entities:this.ha.entities}:null,
         onMediaAction:request=>{
           const binding=mediaScope;
           return binding?this.scopedMediaCommand(binding.anchor,binding.scope,()=>mediaScope===binding&&binding.current()&&mediaCurrent(),request):null;
@@ -8357,7 +9484,7 @@ class PilotSuiteAction extends HTMLElement {
         onOverview:()=>{
           clearOverviewPaths();closeEntityDetails();this.brainResume=null;motionZoneAuthority=null;
           originalDrill=null;originalScope=null;nativeOriginalScope=null;ruleComparisonScope=null;cameraScope=null;mediaScope=null;sceneSearchScope=null;originalStatus.hidden=true;originalStatus.textContent='';
-          historicalSelection=false;historicalGeneration++;drillRequest++;timerScope=null;retryDrill.hidden=true;retryDrill.onclick=null;setHistoricalStatus('');pauseObservation?.();
+          historicalSelection=false;historicalGeneration++;drillRequest++;timerScope=null;retryDrill.hidden=true;retryDrill.onclick=null;setHistoricalStatus('');pauseObservation?.();startOverviewPaths();
         },
       });
       host.prepend(historicalStatus,originalStatus,retryDrill);
@@ -8370,10 +9497,10 @@ class PilotSuiteAction extends HTMLElement {
       let timer=null, capture=0, timerFeed=null, pendingRefresh=null, readingRuns=false;
       const cancel=()=>{capture++;clearTimeout(timer);timer=null;timerFeed=null;pendingRefresh=null;};
       let pathSuspended=false, invalidateRouteReview=()=>{};
-      const clearPathActivity=()=>{invalidateSelectedMotionContext(true);invalidateRouteReview();startupGeneration++;snapshots.clear();pathSuspended=true;invalidateHistoricalSelection();pauseObservation?.();brain.clearConfiguredNextTime();brain.clearActivePaths();clearOverviewPaths();};
+      const clearPathActivity=(terminal=true)=>{invalidateSelectedMotionContext(true);invalidateRouteReview();startupGeneration++;snapshots.clear();pathSuspended=true;invalidateHistoricalSelection();pauseObservation?.();brain.clearConfiguredNextTime();brain.clearActivePaths();clearOverviewPaths(terminal!==false);};
       this.brainSensorFeed=states=>{
         if(originalDrill&&!originalDrill.current())invalidateOriginal();
-        if(nativeAdmin===true&&!runAuthority()){if(!pathSuspended)clearPathActivity();}else pathSuspended=false;
+        if(nativeAdmin===true&&!runAuthority()){if(!pathSuspended)clearPathActivity(!document.hidden);}else pathSuspended=false;
         invalidateSelectedMotionContext();invalidateRouteReview(false);brain.updateSensors(states);refreshOverviewPaths(states);timerFeed?.(states);
       };
       this.brainSensorFeed(this.ha.states);
@@ -8502,7 +9629,7 @@ class PilotSuiteAction extends HTMLElement {
           if(current()){routesPending=false;routesRead.removeAttribute('aria-disabled');}
         }
       };
-      const hidden=()=>{if(document.hidden){clearPathActivity();this.pauseBrainActivity?.();}};
+      const hidden=()=>{if(document.hidden){clearPathActivity(false);this.pauseBrainActivity?.();}else startOverviewPaths();};
       document.addEventListener('visibilitychange',hidden);nativeConnection?.addEventListener?.('disconnected',clearPathActivity);
       if(inAppShell){
         this.pauseBrainActivity=()=>{this.closeAppEntityDetails();brain.pauseCameras?.();pauseObservation?.();clearLegacyMotion?.();view?.stopObservation?.();};
@@ -8647,7 +9774,7 @@ class PilotSuiteAction extends HTMLElement {
         host.before(activity);region.append(title,result);this.shadowRoot.append(region);
       }
       this.setNativeZoneMenuRows(data.zones,basis);
-      if(overviewCapable)void hydrateOverviewPaths();
+      if(overviewCapable)startOverviewPaths();
       if(preselect&&data.zones.some(row=>row.anchor===preselect))drill(preselect,requestedRun,null,requestedDetail);
       else if(preselect||requestedDetail||requestedRun){
         setHistoricalStatus('Die verlinkte Zone ist nicht verfügbar. Du kannst unten eine andere Habituszone öffnen.');
@@ -8922,7 +10049,7 @@ class PilotSuiteAction extends HTMLElement {
     this.mountNativeStyxLocal(this.shadowRoot,{draft,focus,isCurrent:current,
       exampleAnchor:!appLocal&&actor&&connection?this.anchor:null,allowSettings:!appLocal});
     const hermes=document.createElement('p');hermes.dataset.psHermesManualBoundary='';
-    hermes.textContent='Hermes Agent: nur separater manueller Anschluss geplant; keine native Textfreigabe. Hermes kann eigene Werkzeuge verwenden. Die einzelne Home-Assistant-Sitzung muss Ende-zu-Ende bestätigt werden.';
+    hermes.textContent='Hermes Agent (lokal): Unter Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration findest du „Hermes (lokal) · API-Passwort“. Falls das Feld fehlt, blende die optionalen Einstellungen ein. Das eigene Hermes Access Password nur dort eingeben (nicht den separaten Assist-Schlüssel); die HTTPS-Adresse https://homeassistant.local:8443 ist voreingestellt. Speichern und nur die PilotSuite-App neu starten. Der ausdrückliche Modelllistentest in der App prüft HTTPS und Modellkatalog, nicht den Chat. Manuelle Hermes-Nachrichten bleiben bis zum durchgängigen Nachweis der Home-Assistant-Sitzung und des PilotSuite-Hintergrunddienstes gesperrt; keine native Textfreigabe. Hermes kann eigene Werkzeuge verwenden.';
     this.shadowRoot.append(hermes);
     const textCapability=()=>!appLocal&&current()&&!!actor&&connection?.connected===true&&!this.ownerDocument.hidden&&
       this.nativeZoneEditorAvailable()&&this.ha?.user?.is_admin===true&&
@@ -9035,12 +10162,13 @@ class PilotSuiteAction extends HTMLElement {
     }catch{if(current())loading.textContent='Ansicht ist gerade nicht verfügbar.';}
   }
   draw(title,text,{shellHeading=false}={}){
+    this.disposeSensorComparison?.();this.disposeSensorReportTimes?.();
     this.pendingAnatomyOverview?.cancel();this.pendingAnatomyOverview=null;
     this.disposeLabelMetadata?.();this.disposeLabelMetadata=null;
     this.disposeAtmospherePreview?.();this.disposeAtmospherePreview=null;
     this.pendingHabitusPreview?.sync();this.disposeHabitusPreview?.();
     this.disposeHandoverDraft?.();this.disposeHandoverDraft=null;
-    this.ruleStopReviewActive?.clear();this.sceneOverlapActive?.clear();
+    this.ruleStopReviewActive?.clear();this.sceneOverlapActive?.clear();this.sceneAftercheckFlow?.clear();
     this.syncNativeZoneJumps=null;this.nativeZoneJumpLeave=null;
     this.disposeRuleRunOverview?.();this.disposeRuleRunOverview=null;
     this.disposePresentationLayout?.();this.disposePresentationLayout=null;
@@ -9088,8 +10216,10 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`.ps-weather-choices ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.3rem .6rem;list-style:none;padding:0}.ps-weather-choices li{padding:.35rem .5rem;min-width:0;overflow-wrap:anywhere;border-radius:var(--ps-radius-inset,.65rem);background:var(--secondary-background-color,#eef4f7)}.ps-weather-choices li span{color:var(--secondary-text-color,#436168);font-size:.875rem}.ps-weather-edit{display:grid;gap:.45rem;min-width:0}.ps-weather-edit select{display:block;min-height:44px;max-width:100%;width:min(100%,26rem);font-size:max(16px,1em)}.ps-weather-edit button{justify-self:start;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}.ps-weather-edit p{overflow-wrap:anywhere}`);
     add('style',`[data-ps-house-weather]{display:flex;flex-wrap:wrap;align-items:baseline;gap:.22rem .45rem;margin:.5rem 0;color:var(--secondary-text-color,#436168);font-size:.875rem;overflow-wrap:anywhere}[data-ps-house-weather] strong{color:var(--primary-text-color,#153135);font-weight:650}.ps-house-weather-condition{display:flex;flex-wrap:wrap;align-items:baseline;gap:.22rem .45rem;min-width:0;max-width:100%}.ps-house-weather-time{font-size:.78rem;line-height:1.35;max-width:100%;overflow-wrap:anywhere}[data-ps-house-weather] [aria-hidden=true]:not([hidden]){font-size:1.04em}`);
     add('style',`[data-ps-presence-summary]:not([hidden]){display:flex;flex-wrap:wrap;gap:.22rem .7rem;align-items:center;font-size:.86rem}[data-presence-summary-state]{display:inline-flex;align-items:baseline;gap:.3rem;max-width:100%;overflow-wrap:anywhere}[data-presence-summary-state]::before{content:'';flex:none;width:.55rem;height:.55rem;margin:auto 0;border-radius:50%;background:#697783}[data-presence-summary-state=on]::before{background:#198576}[data-presence-summary-state=unknown]::before{background:#ad6d1c}.ps-presence-coverage{display:flex;flex-wrap:wrap;align-items:center;gap:.22rem .5rem;flex-basis:100%;min-width:0;color:var(--secondary-text-color,#436168);font-size:.82rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.ps-presence-coverage-track{display:block;flex:0 1 4.5rem;min-width:2.5rem;height:.45rem;border:1px solid var(--ps-line,var(--divider-color,#a9bbbd));background:var(--ps-soft,var(--secondary-background-color,#eef4f7));border-radius:1rem;overflow:hidden}.ps-presence-coverage-fill{display:block;height:100%;background:var(--ps-accent,var(--primary-color,#17617e));border-radius:1rem}`);
+    add('style',`.ps-metric-order-note{font-size:.78rem;color:var(--secondary-text-color,#436168);margin:.4rem 0}.ps-metric-order-note button,.metric-grid .ps-metric-order-actions button{font-size:.78rem;min-height:44px;margin:0;padding:.3rem .5rem}.metric-grid .ps-metric-order-actions{display:flex;flex-wrap:wrap;gap:.25rem;font-size:.78rem}.ps-metric-order-actions button[hidden]{display:none!important}.ps-metric-order-actions button[aria-disabled=true],.ps-metric-order-note button[aria-disabled=true]{opacity:.55}.ps-metric-order-actions button[aria-pressed=true]{border-color:var(--primary-color,#006c61)}`);
     add('style',`.metric-grid[data-ps-summary-density=compact]{gap:.35rem}.metric-grid[data-ps-summary-density=compact]>div{padding:.35rem .5rem}.metric-grid[data-ps-summary-density=compact] .ps-inline-history{min-height:44px}`);
     add('style',`.ps-summary-history-cursor{margin:.35rem 0;min-width:0}.ps-summary-history-cursor[hidden],.ps-summary-history-cursor>div[hidden]{display:none!important}.ps-summary-history-cursor button{margin:.15rem 0;min-height:44px}.ps-summary-history-cursor>div{border:1px solid var(--divider-color,#9baeb9);border-radius:var(--ps-radius-inset,.9rem);padding:.55rem .65rem;display:grid;gap:.22rem;max-width:38rem}.ps-summary-history-cursor p{font-size:.82rem;margin:0;color:var(--secondary-text-color,#436168)}.ps-summary-history-cursor label{display:grid;font-size:.88rem;min-width:0;gap:.15rem}.ps-summary-history-cursor input{box-sizing:border-box;width:100%;min-width:0;min-height:44px;accent-color:var(--primary-color,#006c61)}.ps-summary-history-cursor time,.ps-inline-history-cursor-note{font-size:.82rem;font-weight:650;line-height:1.35;overflow-wrap:anywhere;white-space:normal}.ps-summary-history-cursor button{justify-self:start}.ps-inline-history-cursor-note{display:block;color:var(--primary-text-color,#153135)}`);
+    add('style',`.ps-sensor-comparison,.ps-sensor-comparison .ps-settings-fields{min-width:0;max-width:100%;overflow-wrap:anywhere}.ps-sensor-comparison .ps-settings-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));align-items:end;gap:.45rem .8rem}.ps-sensor-comparison .ps-settings-fields[hidden]{display:none}.ps-sensor-comparison .ps-settings-fields label{min-width:0;max-width:100%;grid-template-columns:minmax(0,1fr)}.ps-sensor-comparison .ps-settings-fields select{box-sizing:border-box;min-width:0;width:100%;max-width:100%;overflow:hidden;text-overflow:ellipsis}.ps-sensor-comparison .ps-settings-fields button{grid-column:1/-1;justify-self:start;max-width:100%;margin:0}.ps-sensor-comparison button[aria-disabled=true]{opacity:.6;cursor:default}.ps-sensor-comparison time{overflow-wrap:anywhere}`);
     add('style',`.ps-history-cursor-gallery-context{display:flex;flex-wrap:wrap;align-items:center;gap:.22rem .45rem;margin:.35rem 0 .55rem;font-size:.82rem;color:var(--primary-text-color,#153135)}.ps-history-cursor-gallery-context[hidden]{display:none!important}.ps-history-cursor-gallery-context time{font-weight:650;overflow-wrap:anywhere;min-width:0}.ps-history-cursor-gallery-context button{margin:0;min-height:44px;padding:.3rem .6rem}`);
     add('style',`.metric-grid .ps-light-reference{font-size:.8125rem;font-weight:500;line-height:1.35;color:var(--secondary-text-color,#436168);overflow-wrap:anywhere;white-space:normal}.metric-grid .ps-inline-history{display:grid;gap:.22rem;width:100%;margin:0;padding:.28rem .3rem;box-sizing:border-box;text-align:start;min-width:0;color:var(--primary-color,#006c61);background:transparent;border-color:transparent}.ps-inline-history-plot{display:grid;gap:.15rem;min-height:44px;align-content:center;font-size:.72rem;color:var(--secondary-text-color,#436168)}.ps-inline-history-plot svg{display:block;width:100%;height:40px;color:var(--primary-color,#006c61)}.ps-inline-history-caption,.ps-inline-history-stamp{font-size:.68rem;line-height:1.3;font-weight:500;overflow-wrap:anywhere}[data-ps-sensor-reading][hidden]{display:none!important}[data-ps-sensor-reading][data-ps-history-distinct]::before{content:'Aktuell: ';font-size:.72em;font-weight:500}`);
     add('style',`[data-ps-location-heading]{scroll-margin-block-start:1rem}[data-ps-location-heading]:focus-visible{outline:2px solid var(--primary-color,#006c61);outline-offset:.25rem;border-radius:.2rem}`);
@@ -9124,6 +10254,7 @@ class PilotSuiteAction extends HTMLElement {
     add('style',`.ps-zone-search-devices[data-search-device-kind="climate"]>.ps-zone-search-rooms-label:before{flex-basis:.74rem;width:.74rem;height:.85rem;border:0;border-radius:0;box-shadow:none;background:radial-gradient(circle at 50% 73%,transparent 0 .1rem,currentColor .11rem .16rem,transparent .17rem),linear-gradient(to right,currentColor 0 1px,transparent 1px calc(100% - 1px),currentColor calc(100% - 1px)) center .05rem/.26rem .46rem no-repeat,linear-gradient(currentColor,currentColor) center .05rem/.25rem 1px no-repeat;transform:none}`);
     add('style',`.ps-zone-search-devices[data-search-device-kind="vacuum"]>.ps-zone-search-rooms-label:before{flex-basis:.78rem;width:.78rem;height:.61rem;border-radius:50%;box-shadow:none;background:radial-gradient(circle at 50% 34%,currentColor 0 .065rem,transparent .08rem),linear-gradient(currentColor,currentColor) center 72%/61% 1px no-repeat;transform:none}`);
     add('style',`.ps-zone-climate-summary{grid-column:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:.25rem .4rem;min-width:0;line-height:1.2}.ps-zone-climate-item{display:flex;flex-direction:column;gap:.12rem;min-width:0;overflow-wrap:anywhere}.ps-zone-climate-summary:not(:has(>.ps-zone-climate-item:not([hidden])+.ps-zone-climate-item:not([hidden])))>.ps-zone-climate-item:not([hidden]){grid-column:1/-1}.ps-zone-climate-item:not([hidden])+.ps-zone-climate-item:not([hidden]){padding-inline-start:.4rem;border-inline-start:1px solid var(--divider-color,#9baeb9)}.ps-zone-climate-label{color:var(--secondary-text-color,#436168);font-size:.77rem;font-weight:550}.ps-zone-climate-value{color:var(--primary-text-color,#182c32);font-size:.96rem;font-weight:750;font-variant-numeric:tabular-nums}.ps-zone-climate-summary:has(>.ps-zone-climate-item):not(:has(>.ps-zone-climate-item:not([hidden]))),.ps-zone-climate-item[hidden]{display:none!important}`);
+    add('style',`.ps-sensor-report-times{grid-column:1/-1;min-width:0;margin:0;font-size:.78rem;line-height:1.35;overflow-wrap:anywhere}.ps-sensor-report-times>details{min-width:0;border-block-start:1px solid var(--ps-line,var(--divider-color,#a9bbbd));padding-block-start:.25rem}.ps-sensor-report-times summary{cursor:pointer;font-weight:600}.ps-sensor-report-times p{margin:.25rem 0}.ps-sensor-report-times dl{display:block!important;min-width:0;margin:.25rem 0}.ps-sensor-report-times dl dt,.ps-sensor-report-times dl dd{display:block!important;margin:0;text-align:start;min-width:0;font-size:inherit;white-space:normal;overflow-wrap:anywhere}.ps-sensor-report-times dl dd{margin-block-end:.25rem}.ps-sensor-report-times time{white-space:normal;overflow-wrap:anywhere}`);
     add('style',`.ps-zone-list>.ps-zone-favorite-entry{display:grid;grid-template-columns:minmax(0,1fr) 44px;align-items:center;gap:.32rem;padding:.3rem;min-width:0;background:var(--card-background-color,#fff);border:1px solid var(--divider-color,#a9bbbd);border-radius:var(--ps-radius-panel,1rem)}.ps-zone-favorite-entry>.ps-zone-open{min-height:44px;min-width:0;padding:.6rem .5rem .6rem .65rem;background:transparent;border:0;border-radius:.65rem;overflow-wrap:anywhere}.ps-zone-favorite-entry>.ps-zone-favorite-toggle{display:grid;place-items:center;grid-template-columns:1fr;gap:0;box-sizing:border-box;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border-radius:.6rem;border:1px solid transparent;background:transparent;color:var(--primary-text-color,#182c32);font-size:1.35rem;line-height:1;text-align:center}.ps-zone-favorite-entry>.ps-zone-favorite-toggle[aria-pressed=true]{background:var(--ps-accent-soft,var(--secondary-background-color,#eef4f7));color:var(--primary-text-color,#182c32);border:1px solid currentColor}.ps-zone-favorite-entry>button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.ps-zone-favorite-note{color:var(--secondary-text-color,#436168);font-size:.875rem;line-height:1.35;margin:.3rem 0 .6rem}`);
     add('style',`.ps-zone-open .ps-zone-window-status{grid-column:1;justify-self:start;display:inline-flex;align-items:center;gap:.38rem;max-width:100%;min-width:0;color:var(--secondary-text-color,#436168);font-size:.82rem;font-weight:650;line-height:1.35;overflow-wrap:anywhere;white-space:normal}.ps-zone-open .ps-zone-window-status:before{content:'';flex:0 0 .75rem;box-sizing:border-box;width:.75rem;height:.78rem;border:1px solid currentColor;border-radius:.1rem;background:linear-gradient(currentColor,currentColor) center/1px 100% no-repeat,linear-gradient(currentColor,currentColor) center/100% 1px no-repeat}.ps-zone-open .ps-zone-window-status[hidden]{display:none!important}`);
     add('style',`.ps-zone-open .ps-zone-media-status{grid-column:1;justify-self:start;max-width:100%;min-width:0;color:var(--secondary-text-color,#436168);font-size:.82rem;font-weight:650;line-height:1.35;overflow-wrap:anywhere;white-space:normal}.ps-zone-open .ps-zone-media-status[hidden]{display:none!important}`);
@@ -9146,6 +10277,7 @@ class PilotSuiteAction extends HTMLElement {
 .stock-motion-map-lanes b{justify-self:center;padding:0 .45rem;border:1px solid currentColor;border-radius:.75rem;background:var(--card-background-color,var(--ps-bg,#fff));font-variant-numeric:tabular-nums}
 `);
     add('style',`.ps-legacy-motion .stock-motion-directions{margin:.65rem 0}.ps-legacy-motion .stock-motion-directions label{display:block;margin:.35rem 0}.ps-legacy-motion .stock-motion-directions select{max-inline-size:100%}.ps-legacy-motion .stock-motion-direction-pairs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem;padding:0;list-style:none}.ps-legacy-motion .stock-motion-direction-pairs li{display:grid;min-inline-size:0;gap:.45rem;padding:.65rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.6rem;overflow-wrap:anywhere}.ps-legacy-motion .stock-motion-direction-pairs[hidden]{display:none}.ps-legacy-motion .stock-motion-direction-pairs li>span{display:flex;flex-wrap:wrap;gap:.4rem}`);
+    add('style',`.ps-departure-review{border-block-start:1px solid var(--divider-color,#9baeb9);margin:.65rem 0 0;padding:.6rem 0 0;min-width:0;overflow-wrap:anywhere}.ps-departure-review h4{margin:.15rem 0}.ps-departure-review p{margin:.35rem 0;overflow-wrap:anywhere}.ps-departure-review button{max-width:100%;white-space:normal;overflow-wrap:anywhere}.ps-departure-choices{display:grid;gap:.45rem;min-width:0}.ps-departure-choices fieldset{min-inline-size:0;max-inline-size:100%;box-sizing:border-box;border:1px solid var(--divider-color,#9baeb9);border-radius:.5rem;padding:.2rem .5rem;margin:0}.ps-departure-choices legend{max-inline-size:100%;overflow-wrap:anywhere;font-weight:650}.ps-departure-choices label{display:flex;align-items:center;gap:.35rem;min-height:44px;min-width:0;overflow-wrap:anywhere}.ps-departure-choices input[type=checkbox]{flex:0 0 20px;width:20px;height:20px;min-height:20px;margin:0;padding:0;accent-color:var(--primary-color,#006c61)}.ps-departure-results{padding-inline-start:1rem;margin:.5rem 0}.ps-departure-results li{padding:.35rem 0;overflow-wrap:anywhere}`);
     add('style',`[data-ps-scene-draft]{margin:.6rem 0;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;padding:.35rem .55rem;min-width:0}[data-ps-scene-draft] summary{min-height:44px;cursor:pointer;align-content:center;font-weight:650}[data-ps-scene-draft] fieldset{min-width:0;border:0;padding:0;margin:.35rem 0}[data-scene-draft-entity]{display:grid;gap:.35rem;border-top:1px solid var(--divider-color,#9baeb9);padding:.5rem .15rem;overflow-wrap:anywhere}[data-scene-draft-entity] label{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}[data-scene-draft-entity] select{min-height:44px;font:inherit;max-width:100%}[data-scene-draft-entity] input[type=range]{width:100%;min-height:44px;accent-color:var(--primary-color,#006c61)}[data-ps-scene-draft] p{overflow-wrap:anywhere}`);
     add('style',`.ps-scene-confirm{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.55rem;padding:.45rem 0 0;border-top:1px solid var(--divider-color,#9baeb9)}.ps-scene-confirm button{min-height:44px;margin:0;padding:.4rem .65rem}.ps-scene-preview,.ps-scene-confirm .ps-scene-cancel{border:1px solid var(--divider-color,#9baeb9);background:var(--card-background-color,#fff);color:var(--primary-text-color,#153135);box-shadow:none}.ps-scene-confirm .ps-scene-submit{font-weight:750}`);
     add('style',`.ps-native-label-list [hidden]{display:none!important}.ps-native-label-list input{font-size:max(16px,1em)}.ps-native-label-list ul{overflow-wrap:anywhere;max-width:100%;padding-inline-start:1.2rem}.ps-native-label-list button[aria-disabled=true]{opacity:.62;cursor:progress}`);

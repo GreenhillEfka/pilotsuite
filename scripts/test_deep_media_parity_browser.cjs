@@ -16,25 +16,27 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.goto('http://deep-media.fixture/');await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
   const host=page.locator('ps-zone-action');
   await host.evaluate(el=>{
-   const anchor='binary_sensor.demo_zone',id='media_player.fixture_tv',sonos='media_player.fixture_sonos';
-   const members=[{entity:id,name:'Test Fire TV'},{entity:sonos,name:'Test Sonos'}];
+   const anchor='binary_sensor.demo_zone',id='media_player.fixture_tv',sonos='media_player.fixture_sonos',universal='media_player.fixture_universal';
+   const members=[{entity:id,name:'Test Fire TV'},{entity:sonos,name:'Test Sonos'},{entity:universal,name:'Konfigurierter Player'}];
    const state=(entity_id,name,revision,title)=>({entity_id,state:'playing',last_updated:revision,attributes:{friendly_name:name,
     media_title:title,supported_features:entity_id===id?1024:4,source:'Radio',source_list:['Radio','Streaming','HDMI 3 · '+('Langer bestätigter Quellenname '.repeat(3)).trim()],volume_level:.25}});
-   const states={[id]:state(id,'Test Fire TV','2026-01-03T10:00:00+00:00','Titel'),[sonos]:state(sonos,'Test Sonos','2026-01-03T10:00:00+00:00','Sonos Titel')};
-   window.calls=[];window.accepted=0;window.revoked=false;window.denied=false;window.hold=false;window.release=null;
-   const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,entities:{[id]:{entity_id:id},[sonos]:{entity_id:sonos}},
+   const states={[id]:state(id,'Test Fire TV','2026-01-03T10:00:00+00:00','Titel'),[sonos]:state(sonos,'Test Sonos','2026-01-03T10:00:00+00:00','Sonos Titel'),[universal]:state(universal,'Konfigurierter Player','2026-01-03T10:00:00+00:00','Universal Titel')};
+   window.calls=[];window.accepted=0;window.revoked=false;window.denied=false;window.hold=false;window.release=null;window.remoteMode='valid';window.remoteCurrent='a'.repeat(32);window.remoteAccepted=0;window.originals=[];document.addEventListener('hass-more-info',event=>originals.push(event.detail.entityId));
+   const universalCaps={universal_read_only:true,play:true,pause:true,volume:true,volume_up:true,volume_down:true,source:true,turn_on:true,turn_off:true,remote:{authorized:true,anchor,player:universal,entity:'remote.universal',registry_id:'a'.repeat(32),keys:['home']}};
+   const hass={verifyZoneDetails:async request=>request.entity===universal?{anchor,entity:universal,capabilities:universalCaps}:false,verifyBrainDetails:async request=>request.entity===universal?{anchor,entity:universal,capabilities:universalCaps}:false,connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,entities:{[id]:{entity_id:id},[sonos]:{entity_id:sonos}},
     callWS:async req=>{
      calls.push(req);
      if(req.type.endsWith('/workspace')){
       if(!req.anchor)return {zones:[{anchor,name:'Testzone',state:'on'}]};
       const result={zone:'Testzone',presence:'on',members,sensors:{items:[],truncated:false},
-       ...(req.include_device_scope?{device_scope:{players:[id,sonos],devices:[{id:'tv',name:'Test Fire TV',entities:[id]},{id:'sonos',name:'Test Sonos',entities:[sonos]}],
-        media_capabilities:window.denied?{}:{[id]:{pause:true,play:true,volume_up:true,volume_down:true,source:true,remote:{authorized:true,anchor,player:id,entity:'remote.fixture_tv',keys:['home','back']}},[sonos]:{play:true,pause:true,volume:true}}}}:{})};
+       ...(req.include_device_scope?{device_scope:{players:[id,sonos,universal],devices:[{id:'tv',name:'Test Fire TV',entities:[id]},{id:'sonos',name:'Test Sonos',entities:[sonos]},{id:'universal',name:'Konfigurierter Player',entities:[universal]}],
+        media_capabilities:window.denied?{}:{[id]:{pause:true,play:true,volume_up:true,volume_down:true,source:true,...(window.remoteMode==='valid'?{remote:{authorized:true,anchor,player:id,entity:'remote.fixture_tv',registry_id:window.remoteCurrent,keys:['home','back']}}:window.remoteMode==='old'?{remote:{authorized:true,anchor,player:id,entity:'remote.fixture_tv',keys:['home','back']}}:{remote_unavailable:true})},[sonos]:{play:true,pause:true,volume:true},[universal]:universalCaps}}}:{})};
       if(req.include_device_scope&&window.hold)return new Promise(resolve=>window.release=()=>resolve(result));
       return result;
      }
      if(req.type.endsWith('/brain_topology'))return {rules:[]};
      if(req.type.endsWith('/zone_media_command')){
+      if(req.kind==='remote'){if(req.anchor!==anchor||req.entity!==id||req.revision!==hass.states[id].last_updated||req.remote_entity!=='remote.fixture_tv'||req.remote_registry_id!==window.remoteCurrent||window.remoteMode!=='valid')throw Error('refused remote binding');window.remoteAccepted++;return {submitted:true};}
       if(req.anchor!==anchor||req.entity!==id||req.revision!==hass.states[id].last_updated||!['pause','volume_up','volume_down'].includes(req.kind)||window.revoked)throw Error('refused fixture');
       accepted++;return {submitted:true};
      }
@@ -52,6 +54,27 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   });
   const commands=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/zone_media_command')));
   const scopeReads=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length);
+  const reason='Konfigurierter Universal-Medienplayer: Steuerung im Home-Assistant-Originaldialog.';
+  const universalCard=host.locator('[data-ps-zone-media-card="media_player.fixture_universal"]');
+  async function checkUniversal(card){
+    await card.getByText('Wiedergabe · Universal Titel · Quelle: Radio',{exact:true}).waitFor();
+    await card.getByText('Lautstärke 25 %',{exact:true}).waitFor();await card.getByText(reason,{exact:true}).waitFor();
+    assert.equal(await card.locator('[data-media-control]').count(),0);
+    assert.equal(await card.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);
+    assert.equal(await card.getByRole('group',{name:'Fernbedienung',exact:true}).count(),0);
+  }
+  await checkUniversal(universalCard);
+  const original=universalCard.locator('.ps-device-original-detail');assert(await original.isEnabled());
+  assert.equal(await host.locator('.ps-entity-detail-dialog[open]').count(),0);
+  if(!app){await original.click();assert.deepEqual(await page.evaluate(()=>originals),['media_player.fixture_universal']);}
+  assert.deepEqual(await commands(),[]);
+  const miniUniversal=host.locator('[data-ps-mini-brain]');if(!await miniUniversal.evaluate(el=>el.open))await miniUniversal.locator('summary').first().click();
+  let beforeUniversal=await scopeReads();
+  await miniUniversal.locator('.native-brain-markers button[data-brain-key="device:universal"]').press('+');
+  await checkUniversal(miniUniversal.locator('.brain-deep-media'));
+  assert.equal(await scopeReads(),beforeUniversal);assert.deepEqual(await commands(),[]);
+  await miniUniversal.locator('.native-brain-crumbs').getByRole('button',{name:'Testzone',exact:true}).click();
+  // Full view tested at the end so existing direct command/count cases remain unchanged.
   let title='Titel';
   for(const [index,mode] of ['zone','mini','full'].entries()){
    let scope=host,card;
@@ -166,6 +189,34 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await oldStep.evaluate(el=>el.click());assert.equal((await commands()).length,7);assert.equal(await full.getByRole('button',{name:'Lauter',exact:true}).count(),0);
   await page.evaluate(()=>{const el=document.querySelector('ps-zone-action'),h=el.ha,id='media_player.fixture_tv',row=h.states[id];el.hass={...h,states:{...h.states,[id]:{...row,attributes:{...row.attributes,group_members:null,supported_features:0}}}};});
   await oldStep.evaluate(el=>el.click());assert.equal((await commands()).length,7);assert.equal(await full.getByRole('button',{name:'Lauter',exact:true}).count(),0);
+  // Rendered identity must be submitted, never a silently rematched remote.
+  await page.evaluate(()=>{window.openZone();});
+  const exact=tv.getByRole('group',{name:'Fernbedienung'}).getByRole('button',{name:'Home',exact:true});
+  await exact.waitFor();const beforeRemoteReads=await scopeReads();
+  await exact.click();await tv.getByText('Befehl gesendet.',{exact:true}).waitFor();
+  const sentRemote=(await commands()).at(-1);
+  assert.equal(sentRemote.remote_entity,'remote.fixture_tv');assert.equal(sentRemote.remote_registry_id,'a'.repeat(32));
+  assert.equal(await page.evaluate(()=>remoteAccepted),1);
+  const retained=await exact.elementHandle();await page.evaluate(()=>window.remoteCurrent='b'.repeat(32));
+  await retained.evaluate(el=>el.click());await tv.getByText('Befehl ohne Bestätigung. Zustand bitte prüfen.',{exact:true}).waitFor();
+  assert.equal((await commands()).at(-1).remote_registry_id,'a'.repeat(32));assert.equal(await page.evaluate(()=>remoteAccepted),1);
+  assert.equal(await scopeReads(),beforeRemoteReads);
+  for(const reason of ['old','foreign','shared','denied','ambiguous']){
+   await page.evaluate(reason=>{window.remoteMode=reason;window.openZone();},reason);
+   await tv.getByText('Fernbedienung nicht verfügbar. Originalgerät in Home Assistant öffnen.',{exact:true}).waitFor();
+   assert.equal(await exact.count(),0);await tv.getByRole('button',{name:'Pause'}).waitFor();
+   assert.equal(await page.evaluate(()=>remoteAccepted),1);
+  }
+  await page.evaluate(()=>{window.remoteMode='valid';window.openZone();});await exact.click();
+  await tv.getByText('Befehl gesendet.',{exact:true}).waitFor();assert.equal((await commands()).at(-1).remote_registry_id,'b'.repeat(32));
+  assert.equal(await page.evaluate(()=>remoteAccepted),2);
+  const beforeUniversalCommands=(await commands()).length;
+  await page.evaluate(()=>window.openFull());
+  const universalPin=host.locator('.native-brain-markers button[data-brain-key="device:universal"]');await universalPin.waitFor();
+  beforeUniversal=await scopeReads();await universalPin.press('+');
+  await checkUniversal(host.locator('.brain-deep-media'));
+  assert.equal(await scopeReads(),beforeUniversal);assert.equal((await commands()).length,beforeUniversalCommands);
+  console.log((app?'App ':'Native ')+width+': Universal exact original status and reason across Zone/Mini/Full, no direct controls even conflicting caps, original opener retained, no extra query/command');
   assert.equal(page.context().pages().length,1);assert.equal(await page.evaluate(()=>calls.filter(row=>row.type==='call_service').length),0);
   console.log((app?'App ':'Native ')+width+': revoked zone/full media controls, stale held projection and deliberate reopen verified');
   await page.close();

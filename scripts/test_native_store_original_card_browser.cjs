@@ -20,14 +20,26 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   window.resetActor=()=>{panel.hass={...panel.ha,user:{id:'fixture',is_admin:true},states:{...panel.ha.states,[entity]:state}};};
   document.body.append(panel);void panel.showNativeSettings(null);
  },app);
- const section=page.getByRole('region',{name:'Version und Sicherungen'}),read=section.getByRole('button',{name:'PilotSuite-Status prüfen'}),original=section.getByRole('button',{name:'Original-Updatekarte öffnen'});
+ const section=page.getByRole('region',{name:'Version und Sicherungen'}),read=section.getByRole('button',{name:'PilotSuite-Status prüfen'}),original=section.getByRole('button',{name:'Original-App-Updatekarte öffnen'});
  const respond=async(mode='ready')=>{await page.waitForFunction(()=>pending.length===1);await page.evaluate(mode=>respond(mode),mode);};
- const refresh=async(mode='ready')=>{await read.click();await respond(mode);await section.getByText('Status gelesen.',{exact:true}).waitFor();};
- await section.waitFor();assert.deepEqual(await page.evaluate(()=>calls),['workspace']);await refresh();
+ const refresh=async(mode='ready')=>{await read.click();await respond(mode);await section.getByText('Status gelesen.',{exact:true}).waitFor();
+  assert.equal(await section.getByText('Native Integration · Marketplace',{exact:true}).count(),1);
+  assert.equal(await section.getByText('Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.',{exact:true}).count(),1);
+  assert.equal(await section.getByText('App-Store-Eintrag · installiert laut Home Assistant',{exact:true}).count(),1);
+  assert.equal(await section.getByText('App-Store-Eintrag · angeboten laut Home Assistant',{exact:true}).count(),1);
+  assert.equal(await section.getByText('0.1.0-alpha.136',{exact:true}).count(),1);
+  assert.equal(await section.getByText('0.1.0-alpha.999',{exact:true}).count(),1);
+  assert.equal(await section.getByText('0.1.10',{exact:true}).count(),1);
+  assert.equal(await section.getByText(/Status lesen und App-Update allein erfordern keinen Core-Neustart/).count(),1);
+  assert.equal(await section.getByRole('button',{name:'Original-Updatekarte öffnen',exact:true}).count(),0);
+ };
+ await section.waitFor();assert.equal(await section.getByText('Native Integration · Marketplace',{exact:true}).count(),1);
+ assert.equal(await section.getByText('Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.',{exact:true}).count(),1);
+ assert.deepEqual(await page.evaluate(()=>calls),['workspace']);await refresh();
  if(app){assert.equal(await original.count(),0);assert.deepEqual(await page.evaluate(()=>originals),[]);console.log(width+': packaged App has no native original update affordance');await page.close();continue;}
  const fallback=section.getByRole('link',{name:'Installierte Apps in Home Assistant öffnen'});assert.equal(await fallback.getAttribute('href'),'/config/apps/installed');assert.equal(await fallback.getAttribute('target'),null);
  await original.waitFor();assert.deepEqual(await page.evaluate(()=>originals),[]);await original.click();await respond();
- await section.getByText('Originalkarte geöffnet. Kein Update durch PilotSuite ausgelöst.',{exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>originals.map(row=>row.entity)),['update.renamed_fixture']);assert.equal(await page.evaluate(()=>calls.filter(op=>op==='workspace_diagnostics').length),2);
+ await section.getByText('Original-App-Updatekarte geöffnet. Kein Update durch PilotSuite ausgelöst.',{exact:true}).waitFor();assert.deepEqual(await page.evaluate(()=>originals.map(row=>row.entity)),['update.renamed_fixture']);assert.equal(await page.evaluate(()=>calls.filter(op=>op==='workspace_diagnostics').length),2);
  for(const mode of ['foreign','changed','denied','unsupported']){
   await refresh();await original.click();await respond(mode);await section.getByText(/Update-Zuordnung nicht mehr bestätigt/).waitFor();assert(await original.isDisabled());assert.equal(await page.evaluate(()=>originals.length),1);
  }

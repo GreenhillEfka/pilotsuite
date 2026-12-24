@@ -27,7 +27,7 @@ def scene_targets(configured, reported, resolve_leaf):
     return tuple(targets)
 
 
-def native_scene(hass, anchor, entity, user=None):
+def native_scene(hass, anchor, entity, user=None, *, _departure=None):
     """Return exact binding, scene state and leaf entities; never discover or call a scene.
 
     `entity` is an explicit, reviewed native choice. The native role label and
@@ -72,7 +72,8 @@ def native_scene(hass, anchor, entity, user=None):
     if len(tags)!=1:
         return None
     tag,=tags
-    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    anchors=(_departure['anchors'] if _departure is not None else
+             [r for r in registry.entities.values() if 'habitus_zone' in r.labels])
     if (tag not in e.labels or 'habitus_zone' in e.labels
             or any(r.id!=a.id and tag in r.labels for r in anchors)
             or any((r.labels & e.labels)-{'habitus_zone',tag} for r in anchors)):
@@ -84,7 +85,9 @@ def native_scene(hass, anchor, entity, user=None):
         row=registry.async_get(member)
         if not row or row.platform=='group':
             return None
-        result=current(hass,anchor,member)
+        result=(current(hass,anchor,member,_anchor_index=_departure['index']) if _departure is not None
+                else current(hass,anchor,member))
+        if _departure is not None and result:_departure['samples'][member]=(row,result[1])
         return (result[0].registry_id,result[0].revision) if result else None
 
     members=scene_targets(entities_in_scene(hass,entity),state.attributes.get('entity_id'),leaf)
@@ -97,7 +100,7 @@ def native_scene(hass, anchor, entity, user=None):
     return Binding(anchor,e.id,revision,entity),state,tuple(row[0] for row in members)
 
 
-def mixed_scene_dry(hass, anchor, entity, user):
+def mixed_scene_dry(hass, anchor, entity, user, *, _departure=None):
     """Independent static light/switch comparison; never an execution Binding."""
     from homeassistant.auth.permissions.const import POLICY_READ
     from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
@@ -128,7 +131,8 @@ def mixed_scene_dry(hass, anchor, entity, user):
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)}
     if len(tags)!=1:return None
     tag,=tags
-    anchors=[r for r in registry.entities.values() if 'habitus_zone' in r.labels]
+    anchors=(_departure['anchors'] if _departure is not None else
+             [r for r in registry.entities.values() if 'habitus_zone' in r.labels])
     if any(r.id!=a.id and tag in r.labels for r in anchors):return None
     foreign=set().union(*(r.labels for r in anchors if r.id!=a.id))-{'habitus_zone',tag}
     def direct(row):
@@ -165,6 +169,7 @@ def mixed_scene_dry(hass, anchor, entity, user):
             return None
         proof.append([identity(row),target.state,dict(target.attributes)])
         live[key]=sample
+        if _departure is not None:_departure['samples'][key]=(row,sample)
         if row.domain=='switch':
             value=sample.state if sample.state in ('on','off') and not sample.attributes.get('restored') and not sample.attributes.get('assumed_state') else None
             rows.append({'entity':key,'name':sample.name[:160],'status':'unknown' if value is None else 'unchanged' if value==target.state else 'changed',

@@ -35,6 +35,13 @@ nor installs the native integration ZIP. In a paired release, verify the native
 offer and installation separately against the same tested commit using the
 [canonical procedure](RELEASE_RUNBOOK.md#paired-app-and-native-home-assistant-component).
 A successful App update does not establish which native build is running.
+The diagnostics do not read Marketplace repository ownership, native
+installed/offered package versions, pending native restart, or publication.
+Use the existing canonical Marketplace repository's information to establish
+these separately; the original App update card does not provide them. A missing
+native update entity does not mean that Marketplace owns the native package,
+that the package is current, or that a native restart is required. An App-only
+update never substitutes for a confirmed native package update.
 
 Local validation uses synthetic registry/state and actual native renderer/App
 browser fixtures. The additional pinned disposable-Core frontend test seeds

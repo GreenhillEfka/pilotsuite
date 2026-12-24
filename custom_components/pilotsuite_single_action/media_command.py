@@ -1,6 +1,8 @@
 """Allow only scoped, capability-backed simple media command payloads."""
 from datetime import datetime
+from enum import IntFlag
 from math import isfinite
+import re
 
 COMMANDS={'play':'media_play','pause':'media_pause','volume':'volume_set',
           'volume_up':'volume_up','volume_down':'volume_down','source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
@@ -14,8 +16,13 @@ def media_sources(attrs):
     return tuple(sources)
 
 
-def allowed_media(attrs,kind,features):
+def allowed_media(attrs,kind,features,*,trusted_feature_type=None):
     mask=attrs.get('supported_features')
+    # Native HA State retains its stock MediaPlayerEntityFeature IntFlag.
+    # Only the trusted native adapter may select that exact enum class;
+    # arbitrary IntFlag/int subclasses, bools and wire coercions stay denied.
+    if type(mask) is trusted_feature_type and isinstance(mask,IntFlag):
+        mask=int(mask)
     return (kind in COMMANDS and type(mask) is int and mask>=0 and not attrs.get('restored')
             and not attrs.get('assumed_state') and bool(mask & features.get(kind,0))
             and (kind!='source' or bool(media_sources(attrs))))
@@ -57,8 +64,9 @@ def direct_volume_step(entity, entry, state, other_states):
         isinstance(other.attributes.get('group_members'),(list,tuple)) and
         entity in other.attributes['group_members'] for other in other_states)
 
-def media_command(kind,value,state,reported,features):
-    if not state or state.state in ('unavailable','unknown') or not allowed_media(state.attributes,kind,features):
+def media_command(kind,value,state,reported,features,*,trusted_feature_type=None):
+    if not state or state.state in ('unavailable','unknown') or not allowed_media(
+            state.attributes,kind,features,trusted_feature_type=trusted_feature_type):
         return None
     try:
         if not isinstance(reported,str) or len(reported)>50:
@@ -85,16 +93,53 @@ ANDROIDTV_KEYS={'up':'UP','down':'DOWN','left':'LEFT','right':'RIGHT',
                 'select':'CENTER','back':'BACK','home':'HOME','menu':'MENU'}
 
 
-def matching_androidtv_remote(player, rows, permitted, available):
-    """Match one exact existing HA Android TV remote, never by display name."""
+def matching_androidtv_remote(player, rows, permitted, available, *, scoped, device):
+    """One exact current ADB player/remote pair, never a name-based fallback.
+
+    Count peers before ACL filtering: hidden/denied/foreign peers cannot make
+    an otherwise ambiguous device appear uniquely authorized. Return only
+    the expected opaque registry identity of the independently scoped remote.
+    """
     if (not player or player.platform!='androidtv' or not player.device_id or
-            not player.config_entry_id):
+            not player.config_entry_id or player.disabled or player.hidden_by or
+            not device or device.id!=player.device_id or device.disabled_by or
+            player.config_entry_id not in device.config_entries):
         return None
-    matches=[row for row in rows if row.domain=='remote' and row.platform==player.platform
-             and row.device_id==player.device_id and row.config_entry_id==player.config_entry_id
-             and (not row.area_id or row.area_id==player.area_id)]
-    if len(matches)!=1:
+    peers=[row for row in rows if row.platform==player.platform and row.device_id==player.device_id
+           and row.domain in ('media_player','remote')]
+    players=[row for row in peers if row.domain=='media_player']
+    matches=[row for row in peers if row.domain=='remote']
+    if len(players)!=1 or players[0] is not player or len(matches)!=1:
         return None
     remote=matches[0]
-    return (remote.entity_id if not remote.disabled and not remote.hidden_by and
-            permitted(remote.entity_id) and available(remote.entity_id) else None)
+    if remote.config_entry_id!=player.config_entry_id:return None
+    registry_id=getattr(remote,'id',None)
+    if (not isinstance(registry_id,str) or not re.fullmatch(r'[a-f0-9]{32}',registry_id) or
+            sum(getattr(row,'id',None)==registry_id for row in rows)!=1 or
+            sum(row.entity_id==remote.entity_id for row in rows)!=1 or
+            not re.fullmatch(r'remote\.[a-z0-9_]{1,128}',remote.entity_id) or
+            (remote.area_id or device.area_id)!=(player.area_id or device.area_id) or
+            remote.entity_id not in scoped or remote.disabled or remote.hidden_by or
+            not permitted(remote.entity_id) or not available(remote.entity_id)):
+        return None
+    return {'entity':remote.entity_id,'registry_id':registry_id}
+
+
+def expected_androidtv_remote(binding, entity, registry_id):
+    """No rematching an old rendered control to a new registry identity."""
+    return bool(binding and binding['entity']==entity and binding['registry_id']==registry_id)
+
+
+def androidtv_remote_command(binding, request, player_state):
+    """Use exactly the rendered remote and existing fresh player state."""
+    if (not expected_androidtv_remote(binding,request.get('remote_entity'),request.get('remote_registry_id')) or
+            not player_state or player_state.entity_id!=request.get('entity') or
+            player_state.state in ('unknown','unavailable') or player_state.attributes.get('restored') or
+            player_state.attributes.get('assumed_state') or 'value' in request or 'source' in request):
+        return None
+    reported=request.get('revision');key=ANDROIDTV_KEYS.get(request.get('key'))
+    try:
+        if not key or not isinstance(reported,str) or len(reported)>50 or datetime.fromisoformat(reported)!=player_state.last_updated:
+            return None
+    except (ValueError,TypeError):return None
+    return {'entity_id':binding['entity'],'command':[key]}

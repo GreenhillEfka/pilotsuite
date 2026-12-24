@@ -290,7 +290,38 @@ backend ID, and the frontend's advertised package stamp, to the expected exact
 ZIP source and receipt. The entry stamp is not proof of every cached/imported
 browser file. The diagnostics' installed/offered Store state concerns only the
 Supervisor App; verify actual Marketplace native offer and installation
-separately. Rollback means the old build and same identities are verified again,
+separately. The status screen cannot establish Marketplace ownership, the native version on
+disk, the native version offered, a pending native restart, or publication.
+A YAML/config-entry label describes the configuration owner, not the package
+manager. The absence of a native update entity is not evidence that the native
+package is current or absent: stock Marketplace creates update entities for
+repositories it records as installed.
+
+For the existing canonical repository in Home Assistant Marketplace, inspect
+its installed version and offered version separately. If needed, use its
+existing menu **Informationen aktualisieren** once; this refreshes repository
+metadata, not the package, and does not restart Core. Do not retry a denied
+metadata read through an undocumented route.
+
+| Observed native package state | Next supported step |
+| --- | --- |
+| Marketplace ownership established; offered version is the exact verified newer release | Verify the existing configuration backup and rollback package; use the original Marketplace update action. |
+| Exact new package already installed; restart pending and loaded backend still older | Verify staged identity and backup; perform one planned Core restart, not another installation. |
+| Installed and offered versions both older | Refresh the existing repository metadata once, then inspect again. |
+| Repository absent/uninstalled, ownership unclear, or reported versions contradictory | Stop. Preserve the current YAML/config-entry owner and plan a backed-up adoption or repair separately. |
+| Loaded backend and expected native package match, but UI looks older | Reload the existing browser view and inspect its package stamp before considering a restart. |
+
+The supported App Store and Marketplace are two package-manager operations,
+not a single atomic installation. App-only updates do not require a Core restart;
+loaded native Python code generally requires one after a confirmed package
+change. Do not create another integration entry or use an App background file
+writer to imitate Marketplace. Stock Core sources for this distinction:
+[2026.12.2 installed update entities](https://github.com/home-assistant/core/blob/2026.12.2/homeassistant/components/marketplace/update.py),
+[2026.12.3 installed update entities](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/marketplace/update.py),
+[2026.12.3 repository metadata refresh](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/marketplace/websocket/repository.py)
+and [2026.12.3 integration installer](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/marketplace/repositories/integration.py).
+
+Rollback means the old build and same identities are verified again,
 not just restoring a ZIP. The already documented ordinary-panel/browser/phone/chart
 checks remain separate.
 

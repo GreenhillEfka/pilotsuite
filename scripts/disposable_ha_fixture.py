@@ -65,8 +65,13 @@ async def main():
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
         reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
-        app_host_test = sys.argv[1:] == ['--native-browser','--native-app-host']
-        browser_test = app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        metric_order_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-metric-order']
+        sensor_report_times_test = metric_order_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-sensor-report-times']
+        sensor_comparison_test = sensor_report_times_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-sensor-comparison']
+        offmap_original_test = sys.argv[1:] in (['--native-browser','--native-offmap-original'],['--native-browser','--native-app-host','--native-offmap-original'])
+        handoff_app_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app']
+        app_host_test = handoff_app_test or sensor_comparison_test or sys.argv[1:] == ['--native-browser','--native-app-host'] or offmap_original_test and '--native-app-host' in sys.argv
+        browser_test = offmap_original_test or app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
@@ -253,9 +258,15 @@ async def main():
                 # Genuine frontend host; test harness mocks only the isolated
                 # Supervisor metadata/ingress transport, never household access.
                 from homeassistant.components import frontend
-                frontend.async_register_built_in_panel(hass,'app',frontend_url_path='fixture_pilot_app',
+                fixture_app_slug='0d79c5e8_pilotsuite' if handoff_app_test else 'fixture_pilot_app'
+                frontend.async_register_built_in_panel(hass,'app',frontend_url_path=fixture_app_slug,
                     sidebar_title='Fixture PilotSuite App',sidebar_icon='mdi:brain',require_admin=True,
-                    config={'addon':'fixture_pilot_app'},update=True)
+                    config={'addon':fixture_app_slug},update=True)
+                if handoff_app_test:
+                    assert frontend.async_panel_exists(hass,'pilotsuite-zone')
+                    handoff_panel=hass.data[frontend.DATA_PANELS]['pilotsuite-zone']
+                    assert handoff_panel.show_in_sidebar and handoff_panel.require_admin
+                    handoff_panel_config=dict(handoff_panel.config)
             if native_test:
                 user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
                 refresh=await hass.auth.async_create_refresh_token(user,client_id=f'http://127.0.0.1:{port}/')
@@ -630,6 +641,92 @@ async def main():
                 lux_bound,_=current(hass,anchor,native_lux['helper'])
                 for bound,action in ((scene_bound,'turn_on'),(lux_bound,'set_lux')):
                     await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,bound,action))
+            offmap={}
+            if offmap_original_test:
+                from types import MappingProxyType
+                from homeassistant import config_entries
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from homeassistant.helpers import device_registry
+                from custom_components.pilotsuite_single_action import native as native_module, brain_device_scope
+                copied=Path(temp,'custom_components',component).resolve()
+                assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (native_module,brain_device_scope))
+                owner=registry.async_get(native[2]['anchor'])
+                owner_tag,=owner.labels-{'habitus_zone'}
+                # Genuine HA registry object, deliberately inert test-only config entry.
+                fixture_entry=config_entries.ConfigEntry(data={'kind':'offmap-browser-fixture'},domain=component,
+                    source=config_entries.SOURCE_IGNORE,version=1,minor_version=1,options={},subentries_data=None,
+                    discovery_keys=MappingProxyType({}),title='Off-map browser fixture',unique_id='offmap-browser-fixture',
+                    state=config_entries.ConfigEntryState.LOADED)
+                await hass.config_entries.async_add(fixture_entry)
+                devices=device_registry.async_get(hass)
+                def fixture_device(name):
+                    item=devices.async_get_or_create(config_entry_id=fixture_entry.entry_id,identifiers={('protocol_test',name)},name=name)
+                    return devices.async_update_device(item.id,area_id=owner.area_id)
+                hardware=fixture_device('Fixture Off-map Device');spare=fixture_device('Fixture Spare Device')
+                def fixture_member(domain,name,value,attrs):
+                    row=registry.async_get_or_create(domain,'protocol_test',name,suggested_object_id=name,
+                        original_name=attrs['friendly_name'],device_id=hardware.id,config_entry=fixture_entry)
+                    registry.async_update_entity(row.entity_id,labels={owner_tag})
+                    hass.states.async_set(row.entity_id,value,attrs)
+                    return row.entity_id
+                sensors=[fixture_member('sensor',f'fixture_offmap_sensor_{i:02}',str(i),{
+                    'friendly_name':f'Fixture Offmap Sensor {i:02}','device_class':'temperature','unit_of_measurement':'°C'}) for i in range(40)]
+                switches=[fixture_member('switch',f'fixture_offmap_switch_{i:02}','off',{
+                    'friendly_name':f'Fixture Offmap Switch {i:02}','device_class':'outlet','supported_features':0}) for i in range(5)]
+                offmap={'anchor':owner.entity_id,'device_id':hardware.id,'sensor':sensors[-1],'switch':switches[-1]}
+                offmap_calls=[];hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:offmap_calls.append(event.data.get('domain','?')))
+                offmap_armed=False;offmap_changed=False
+                original_subrooms=native_module.existing_subrooms
+                async def offmap_subrooms(hass_,registry_,anchor_,listing,user_,**kwargs):
+                    nonlocal offmap_armed,offmap_changed
+                    value=await original_subrooms(hass_,registry_,anchor_,listing,user_,**kwargs)
+                    if (offmap_armed and anchor_==owner.entity_id and 'device_original_identities' in listing
+                            and not kwargs.get('settings')):
+                        offmap_armed=False;offmap_changed=True
+                        registry.async_update_entity(sensors[-1],device_id=spare.id)
+                    return value
+                native_module.existing_subrooms=offmap_subrooms
+                await hass.async_block_till_done()
+            comparison_fixture={}
+            if sensor_comparison_test:
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from custom_components.pilotsuite_single_action import native as comparison_native, native_sensor_comparison, sensor_comparison
+                copied=Path(temp,'custom_components',component).resolve()
+                assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (comparison_native,native_sensor_comparison,sensor_comparison))
+                comparison_owner=registry.async_get(native[2]['anchor'])
+                comparison_tag,=comparison_owner.labels-{'habitus_zone'}
+                comparison_attrs={}
+                def comparison_sensor(name,display,unit,value,kind='temperature'):
+                    row=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name,
+                        original_name=display,original_device_class=kind,unit_of_measurement=unit)
+                    registry.async_update_entity(row.entity_id,area_id=comparison_owner.area_id,labels={comparison_tag})
+                    attrs={'friendly_name':display,'device_class':kind,'unit_of_measurement':unit}
+                    comparison_attrs[row.entity_id]=(value,attrs)
+                    hass.states.async_set(row.entity_id,value,attrs)
+                    return row.entity_id
+                comparison_ref=comparison_sensor('fixture_compare_reference','Fixture Compare Reference','°C','20')
+                comparison_peer=comparison_sensor('fixture_compare_peer','Fixture Compare Peer','°F','73.4')
+                comparison_fixture={'anchor':comparison_owner.entity_id,'ref':comparison_ref,'peer':comparison_peer}
+                if sensor_report_times_test:
+                    comparison_humidity=comparison_sensor('fixture_report_humidity','Fixture Report Humidity','%','48','humidity')
+                    comparison_fixture.update(humidity=comparison_humidity,owner_id=comparison_owner.id)
+                    if metric_order_test:
+                        comparison_lux=comparison_sensor('fixture_metric_lux','Fixture Metric Lux','lx','150','illuminance')
+                        comparison_fixture.update(lux=comparison_lux)
+
+                comparison_calls=[];hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:comparison_calls.append(event.data.get('domain','?')))
+                comparison_armed=False;comparison_changed=False
+                comparison_generation=0
+                original_comparison_subrooms=comparison_native.existing_subrooms
+                async def comparison_subrooms(hass_,registry_,anchor_,listing,user_,**kwargs):
+                    nonlocal comparison_armed,comparison_changed
+                    value=await original_comparison_subrooms(hass_,registry_,anchor_,listing,user_,**kwargs)
+                    if comparison_armed and anchor_==comparison_owner.entity_id:
+                        comparison_armed=False;comparison_changed=True
+                        registry.async_update_entity(comparison_peer,labels=set())
+                    return value
+                comparison_native.existing_subrooms=comparison_subrooms
+                await hass.async_block_till_done()
             received=[]
             if trace_test:
                 @callback
@@ -649,11 +746,81 @@ async def main():
                     await get_instance(hass).async_block_till_done()
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
+                   **({'offmap':offmap} if offmap_original_test else {}),
+                   **({'sensor_comparison':comparison_fixture} if sensor_comparison_test else {}),
                    **({'temperature':temperature.entity_id} if history_test else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if handoff_app_test and data.get('operation')=='handoff_panel':
+                    mode=data['value'];assert mode in ('visible','hidden','wrong_protocol','audit')
+                    if mode!='audit':
+                        config=dict(handoff_panel_config)
+                        if mode=='wrong_protocol':config['pilotsuite_control_protocol']=999
+                        frontend.async_register_built_in_panel(hass,'custom',frontend_url_path='pilotsuite-zone',
+                            sidebar_title='PilotSuite' if mode!='hidden' else None,sidebar_icon='mdi:home-automation',
+                            sidebar_default_visible=mode!='hidden',require_admin=mode!='hidden',
+                            config=config,show_in_sidebar=mode!='hidden',update=True)
+                        await hass.async_block_till_done()
+                    current_panel=hass.data[frontend.DATA_PANELS]['pilotsuite-zone']
+                    reply({'handoff_panel':mode,'visible':current_panel.show_in_sidebar,'protocol':current_panel.config['pilotsuite_control_protocol'],
+                           'native_light_calls':len(native_light_calls)});continue
+                if sensor_comparison_test and data.get('operation')=='native_sensor_comparison':
+                    mode=data['value'];assert mode in ('arm','restore','audit','state_change','repeat_report','restore_value') or sensor_report_times_test and mode in ('attribute_change','registry_revoke','session_revoke') or metric_order_test and mode in ('metric_unknown','metric_registry_revoke')
+                    if mode=='arm':
+                        assert comparison_tag in registry.async_get(comparison_peer).labels
+                        comparison_armed=True;comparison_changed=False
+                    elif mode=='restore':
+                        comparison_armed=False;comparison_changed=False
+                        registry.async_update_entity(comparison_peer,labels={comparison_tag})
+                        if metric_order_test:registry.async_update_entity(comparison_lux,labels={comparison_tag})
+                        # Each fresh context receives a changed test report.
+                        # Identical attrs only advance State.last_reported, not state_changed.
+                        comparison_generation+=1
+                        for entity,(raw,attrs) in comparison_attrs.items():hass.states.async_set(entity,raw,{**attrs,'fixture_generation':comparison_generation})
+                    elif mode=='repeat_report':
+                        # Real identical HA report: last_reported advances, last_changed
+                        # and last_updated do not. No frontend or wire payload is mocked.
+                        for entity in comparison_attrs:
+                            old=hass.states.get(entity)
+                            hass.states.async_set(entity,old.state,dict(old.attributes))
+                    elif mode=='attribute_change':
+                        old=hass.states.get(comparison_ref)
+                        hass.states.async_set(comparison_ref,old.state,{**old.attributes,'fixture_extra_attribute':'changed'})
+                    elif mode=='registry_revoke':
+                        registry.async_update_entity(comparison_peer,labels=set())
+                    elif metric_order_test and mode=='metric_unknown':
+                        _,attrs=comparison_attrs[comparison_humidity];hass.states.async_set(comparison_humidity,'unknown',attrs)
+                    elif metric_order_test and mode=='metric_registry_revoke':
+                        registry.async_update_entity(comparison_lux,labels=set())
+                    elif mode=='session_revoke':
+                        # Revoke the real browser principal's existing refresh
+                        # session, no fabricated UI authority or credential.
+                        for refresh_token in list(user.refresh_tokens.values()):
+                            hass.auth.async_remove_refresh_token(refresh_token)
+                    elif mode=='state_change':
+                        _,attrs=comparison_attrs[comparison_peer];hass.states.async_set(comparison_peer,'75.2',attrs)
+                    elif mode=='restore_value':
+                        raw,attrs=comparison_attrs[comparison_peer]
+                        hass.states.async_set(comparison_peer,raw,{**attrs,'fixture_generation':comparison_generation})
+                    await hass.async_block_till_done()
+                    reply({'native_sensor_comparison':mode,'armed':comparison_armed,'changed':comparison_changed,
+                           'admitted':comparison_tag in registry.async_get(comparison_peer).labels,'service_calls':len(comparison_calls),
+                           'reports':{entity:hass.states.get(entity).last_reported.isoformat() for entity in comparison_attrs},
+                           'changes':{entity:{field:getattr(hass.states.get(entity),field).isoformat() for field in ('last_changed','last_updated')} for entity in comparison_attrs},
+                           **({'registry_ids':{entity:registry.async_get(entity).id for entity in comparison_attrs}} if sensor_report_times_test else {})});continue
+                if offmap_original_test and data.get('operation')=='native_offmap_original':
+                    mode=data['value'];assert mode in ('arm','restore','audit')
+                    if mode=='arm':
+                        assert registry.async_get(sensors[-1]).device_id==hardware.id
+                        offmap_armed=True;offmap_changed=False
+                    elif mode=='restore':
+                        offmap_armed=False;offmap_changed=False
+                        registry.async_update_entity(sensors[-1],device_id=hardware.id)
+                    await hass.async_block_till_done()
+                    reply({'native_offmap_original':mode,'armed':offmap_armed,'changed':offmap_changed,
+                           'same_device':registry.async_get(sensors[-1]).device_id==hardware.id,'service_calls':len(offmap_calls)});continue
                 if reconnect_test and data.get('operation')=='native_reconnect_gate':
                     value=data['value'];assert value in ('block','allow','await_blocked')
                     if value=='block':

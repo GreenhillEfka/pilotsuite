@@ -1,9 +1,9 @@
 {
   "schema": "pilotsuite-release-intent/1",
-  "mode": "daily",
-  "app_version": "0.1.0-alpha.140",
-  "native_version": "0.1.12",
+  "mode": "manual",
+  "app_version": "0.1.0-alpha.141",
+  "native_version": "0.1.13",
   "control_protocol": 3,
-  "previous_app_source": "ee3abec88413164da64fd1ce1fb6894d7cfa6542",
-  "previous_native_source": "ee3abec88413164da64fd1ce1fb6894d7cfa6542"
+  "previous_app_source": "504689ee10822aed73aff8973d77067fdcf83e3c",
+  "previous_native_source": "504689ee10822aed73aff8973d77067fdcf83e3c"
 }

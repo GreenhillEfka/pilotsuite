@@ -182,3 +182,211 @@ def configured_scene_oppositions(config, targets):
         directions.setdefault(entity,set()).add('on' if kind=='light.turn_on' else 'off')
     return tuple((entity,next(iter(values))) for entity,values in sorted(directions.items())
                  if entity in targets and len(values)==1 and next(iter(values))!=targets[entity])
+
+
+# Deliberate, session-local departure coverage. None of these facts may come
+# from a guessed zone name, a CONTROL_LABEL, a generic outlet class or a
+# client-supplied authority assertion. The future authenticated native adapter
+# must resolve exact registry, physical scope, live leaf and static scene
+# identities together. This pure projector neither discovers nor calls HA.
+_DEPARTURE_LIMIT = 32
+_DEPARTURE_SCOPE = re.compile(r"binary_sensor\.[a-z0-9_]{1,128}\Z")
+_DEPARTURE_LEAF = re.compile(r"(?:light|switch)\.[a-z0-9_]{1,128}\Z")
+_DEPARTURE_SCENE = re.compile(r"scene\.[a-z0-9_]{1,128}\Z")
+_DEPARTURE_REGISTRY = re.compile(r"[0-9a-f]{32}\Z")
+_DEPARTURE_REVISION = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _departure_matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+@dataclass(frozen=True)
+class DepartureScope:
+    anchor: str
+    registry_id: str
+    revision: str  # exact authenticated owner/zone scope, not an action proof
+
+    def valid(self):
+        return (_departure_matches(_DEPARTURE_SCOPE, self.anchor)
+                and _departure_matches(_DEPARTURE_REGISTRY, self.registry_id)
+                and _departure_matches(_DEPARTURE_REVISION, self.revision))
+
+
+@dataclass(frozen=True)
+class DepartureIdentity:
+    scope: DepartureScope
+    entity: str
+    registry_id: str
+    revision: str  # exact current native leaf identity, independent of power
+
+    def valid_for(self, scope):
+        return (type(self.scope) is DepartureScope and self.scope == scope
+                and _departure_matches(_DEPARTURE_LEAF, self.entity)
+                and _departure_matches(_DEPARTURE_REGISTRY, self.registry_id)
+                and self.registry_id != scope.registry_id
+                and _departure_matches(_DEPARTURE_REVISION, self.revision))
+
+
+@dataclass(frozen=True)
+class DepartureCurrentLeaf:
+    identity: DepartureIdentity
+    # True only after trusted, current native admission. Facts are separate
+    # so e.g. a readable group or foreign physical area cannot qualify.
+    readable: bool
+    enabled: bool
+    visible: bool
+    direct: bool
+    single_leaf: bool
+    state_entity: str | None
+    state: str | None
+    restored: bool
+    assumed: bool
+
+    def valid_for(self, scope):
+        return (type(self.identity) is DepartureIdentity and self.identity.valid_for(scope)
+                and all(getattr(self, flag) is True for flag in (
+                    "readable", "enabled", "visible", "direct", "single_leaf"))
+                and (self.state_entity == self.identity.entity
+                     or self.state_entity is None and self.state is None))
+
+    def current_power(self):
+        if (self.state_entity == self.identity.entity and self.restored is False
+                and self.assumed is False and type(self.state) is str and self.state in ("on", "off")):
+            return self.state
+        return None
+
+
+@dataclass(frozen=True)
+class DepartureTarget:
+    identity: DepartureIdentity
+    state: str
+
+
+@dataclass(frozen=True)
+class DepartureSceneIdentity:
+    scope: DepartureScope
+    entity: str
+    registry_id: str
+    revision: str  # exact selected loaded target-content proof
+
+    def valid_for(self, scope):
+        return (type(self.scope) is DepartureScope and self.scope == scope
+                and _departure_matches(_DEPARTURE_SCENE, self.entity)
+                and _departure_matches(_DEPARTURE_REGISTRY, self.registry_id)
+                and self.registry_id != scope.registry_id
+                and _departure_matches(_DEPARTURE_REVISION, self.revision))
+
+
+@dataclass(frozen=True)
+class DepartureStaticScene:
+    scope: DepartureScope
+    entity: str
+    registry_id: str
+    # Dedicated loaded static target-content revision, NOT the existing
+    # ordinary native scene binding revision (which covers membership only).
+    revision: str
+    readable: bool
+    verified_static: bool
+    targets: tuple[DepartureTarget, ...]
+
+    def identity(self):
+        return DepartureSceneIdentity(self.scope, self.entity, self.registry_id, self.revision)
+
+    def valid_for(self, scope):
+        return (self.identity().valid_for(scope)
+                and self.readable is True and self.verified_static is True
+                and type(self.targets) is tuple and 1 <= len(self.targets) <= _DEPARTURE_LIMIT
+                and all(type(target) is DepartureTarget and type(target.identity) is DepartureIdentity
+                        and target.identity.valid_for(scope) and type(target.state) is str and target.state == "off"
+                        for target in self.targets))
+
+
+@dataclass(frozen=True)
+class DepartureCoverageRow:
+    entity: str
+    status: str
+    # Separate actual known HA state from the configuration. Being covered
+    # does not mean currently off, or that a scene was ever successfully run.
+    current_state: str | None
+    scene_target: str | None
+
+
+@dataclass(frozen=True)
+class DepartureCoverage:
+    scope: DepartureScope
+    scene_entity: str
+    scene_revision: str
+    rows: tuple[DepartureCoverageRow, ...]
+    basis: str = "explicit_selected_zone_leaves_only"
+
+
+def project_departure_coverage(*, scope, selected_scene, scene, checked, exempt, current_leaves):
+    """Compare only consciously selected, exactly admitted original leaves.
+
+    selected_scene is the exact previously presented scene identity/revision.
+    checked/exempt are distinct explicit session-local selections, not action
+    grants or persistent safety classifications. The trusted adapter must
+    supply the exact current identity closure of those selections and the
+    already verified static all-off scene targets, no extra inventory rows.
+    Unknown power is not off. Ambiguous/stale identity, foreign/hidden/
+    unreadable/group/dynamic input and conflicting choices return None, with
+    no partial rows, missing IDs or fallback. A script is not a static scene.
+    The returned basis is deliberately not a whole-zone or whole-house
+    denominator, safety judgement, execution receipt or recommendation.
+    """
+    if (type(scope) is not DepartureScope or not scope.valid()
+            or type(selected_scene) is not DepartureSceneIdentity or not selected_scene.valid_for(scope)
+            or type(scene) is not DepartureStaticScene or not scene.valid_for(scope) or scene.identity() != selected_scene
+            or type(checked) is not tuple or type(exempt) is not tuple
+            or not 1 <= len(checked) + len(exempt) <= _DEPARTURE_LIMIT
+            or type(current_leaves) is not tuple or not 1 <= len(current_leaves) <= 2 * _DEPARTURE_LIMIT):
+        return None
+    selections = checked + exempt
+    if not all(type(identity) is DepartureIdentity and identity.valid_for(scope) for identity in selections):
+        return None
+    targets = tuple(target.identity for target in scene.targets)
+    # Duplicate original IDs (even when display/entity IDs differ), repeated
+    # selections, and a selected exemption that the scene itself turns off
+    # cannot be presented as coverage. Do not select one conflicting winner.
+    def unique(identities):
+        return (len({item.entity for item in identities}) == len(identities)
+                and len({item.registry_id for item in identities}) == len(identities))
+
+    if not unique(selections) or not unique(targets):
+        return None
+    target_by_entity = {item.entity: item for item in targets}
+    target_ids = {item.registry_id for item in targets}
+    if any(item.entity in target_by_entity or item.registry_id in target_ids for item in exempt):
+        return None
+    expected = {}
+    registry_entities = {}
+    for identity in (*selections, *targets):
+        if (identity.registry_id == scene.registry_id
+                or identity.entity in expected and expected[identity.entity] != identity
+                or identity.registry_id in registry_entities and registry_entities[identity.registry_id] != identity.entity):
+            return None
+        expected[identity.entity] = identity
+        registry_entities[identity.registry_id] = identity.entity
+    if len(current_leaves) != len(expected):
+        return None
+    by_entity = {}
+    for leaf in current_leaves:
+        if type(leaf) is not DepartureCurrentLeaf or not leaf.valid_for(scope):
+            return None
+        identity = leaf.identity
+        if identity.entity in by_entity or expected.get(identity.entity) != identity:
+            return None
+        by_entity[identity.entity] = leaf
+    if set(by_entity) != set(expected):
+        return None
+    rows = []
+    for identity, consciously_exempt in [*((item, False) for item in checked),
+                                          *((item, True) for item in exempt)]:
+        current = by_entity[identity.entity].current_power()
+        scene_target = "off" if identity.entity in target_by_entity else None
+        status = ("exempt" if consciously_exempt else "covered" if scene_target is not None
+                  else "outside-on" if current == "on" else "outside-off" if current == "off" else "unknown")
+        rows.append(DepartureCoverageRow(identity.entity, status, current, scene_target))
+    return DepartureCoverage(scope, scene.entity, scene.revision,
+                             tuple(sorted(rows, key=lambda row: row.entity)))

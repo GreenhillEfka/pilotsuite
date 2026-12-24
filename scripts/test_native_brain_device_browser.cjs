@@ -42,7 +42,7 @@ const brain=mountNativeBrain(document.querySelector('main'),zones,{
      anchor,entity,authorized:window.allowCamera===true,revision:'camera-fixture',canStream:true
    };},
    snapshot:async ({anchor,entity,revision})=>{window.cameraCalls.push(['still',anchor,entity]);return {
-     anchor,entity,revision,authorized:true,blob:new Blob([new Uint8Array([0x89,0x50,0x4e,0x47])],{type:'image/png'})
+     anchor,entity,revision,authorized:true,blob:new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGMQ2bKTpohh1IJRC0YtGLVg1IJRC0YtGLVgaFgAAPG2gz2WlWA3AAAAAElFTkSuQmCC'),c=>c.charCodeAt(0))],{type:'image/png'})
    };},
    stream:({anchor,entity})=>{window.cameraCalls.push(['stream',anchor,entity]);return null;},
  },
@@ -160,7 +160,10 @@ show();brain.updateSensors(states);window.fixtureReady=true;
 `;
 const server=http.createServer(async(req,res)=>{
   try{
-    res.setHeader('content-security-policy',"default-src 'self'; style-src 'self'");
+    // Camera snapshots are scoped blob URLs, not external network images.
+    // Keep the original strict script/style/default policy and permit this
+    // exact browser-native image transport in the isolated test document.
+    res.setHeader('content-security-policy',"default-src 'self'; style-src 'self'; img-src 'self' blob:");
     if(req.url==='/'||req.url==='/?mini'){res.setHeader('content-type','text/html');return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module" src="/fixture.js"></script>');}
     if(req.url==='/fixture.js'){res.setHeader('content-type','text/javascript');return res.end(fixture);}
     if(!Object.hasOwn(routes,req.url)){res.statusCode=404;return res.end();}
@@ -591,7 +594,11 @@ const server=http.createServer(async(req,res)=>{
       await page.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
       assert.deepEqual(await page.evaluate(()=>window.cameraCalls),[['auth','binary_sensor.work','camera.office']]);
       await cameraOpen(true);
-      await page.getByText('Standbild.',{exact:true}).waitFor();
+      // The fixture provides a real decodable PNG, but no browser receipt;
+      // neither the camera capture time nor the receive time is inferred.
+      await page.getByText('Standbild (kein Livebild) · Abrufzeit im Browser unbekannt · Aufnahmezeit unbekannt.',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ps-camera-detail img').count(),1);
+      assert(await page.locator('.ps-camera-detail img').evaluate(image=>image.complete&&image.naturalWidth===32&&image.naturalHeight===24));
       const cameraLive=page.getByRole('button',{name:'In Kamera zoomen · Livebild',exact:true});
       await cameraLive.waitFor();
       assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(1),[
@@ -599,12 +606,18 @@ const server=http.createServer(async(req,res)=>{
       ]);
       await cameraLive.click();
       await page.getByRole('button',{name:'Zurück zum Standbild',exact:true}).waitFor();
-      await page.getByText('Standbild. Livebild nicht verfügbar.',{exact:true}).waitFor();
+      await page.getByText('Standbild (kein Livebild) · Abrufzeit im Browser unbekannt · Aufnahmezeit unbekannt. Livebild nicht verfügbar.',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ps-camera-detail video').count(),0);
+      assert(await page.locator('.ps-camera-detail img').evaluate(image=>image.complete&&image.naturalWidth===32&&image.naturalHeight===24));
       assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(3),[
         ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office'],['stream','binary_sensor.work','camera.office']
       ]);
       await page.getByRole('button',{name:'Zurück zum Standbild',exact:true}).click();
-      await page.getByText('Standbild.',{exact:true}).waitFor();
+      // The fixture provides a real decodable PNG, but no browser receipt;
+      // neither the camera capture time nor the receive time is inferred.
+      await page.getByText('Standbild (kein Livebild) · Abrufzeit im Browser unbekannt · Aufnahmezeit unbekannt.',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ps-camera-detail img').count(),1);
+      assert(await page.locator('.ps-camera-detail img').evaluate(image=>image.complete&&image.naturalWidth===32&&image.naturalHeight===24));
       assert.deepEqual((await page.evaluate(()=>window.cameraCalls)).slice(6),[
         ['auth','binary_sensor.work','camera.office'],['still','binary_sensor.work','camera.office']
       ]);

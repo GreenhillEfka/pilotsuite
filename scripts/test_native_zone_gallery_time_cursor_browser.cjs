@@ -64,6 +64,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const mirror=gallery.getByRole('group',{name:'Messzeitpunkt für weitere Sensorwerte'}),genericLink=id=>gallery.locator('.ps-sensor-inline-link').filter({has:page.locator(`[data-ps-sensor-compact="${id}"]`)});
   const ref=kind=>host.locator(`[data-ps-metric-kind="${kind}"] .ps-inline-history-plot`),plot=id=>host.locator(`[data-ps-sensor-compact="${id}"]`);
   const inspect=chart=>chart.evaluate(el=>{const line=el.querySelector('[data-ps-history-cursor-line]'),point=el.querySelector('[data-ps-history-cursor-point]'),end=el.querySelector('[data-ps-history-end-point]'),note=el.closest('button')?.querySelector('[data-ps-history-cursor-note]');return {line:line?Number(line.dataset.time):null,value:point?Number(point.dataset.value):null,end:end?[end.dataset.time,end.dataset.value]:null,note:note?.textContent??''};});
+  const summaryDescription=chart=>chart.evaluate(el=>{
+   const button=el.closest('button'),note=button?.querySelector('[data-ps-history-summary-note]'),tokens=(button?.getAttribute('aria-describedby')??'').split(/\s+/).filter(Boolean);
+   return {note:note?.textContent??null,hidden:note?.hidden??null,display:note?getComputedStyle(note).display:null,linked:!!note&&tokens.includes(note.id)&&button.getRootNode().getElementById(note.id)===note,
+     stale:tokens.some(id=>id.startsWith('ps-history-summary-note-')&&!button.getRootNode().getElementById(id)),tokens,name:button?.getAttribute('aria-label')};
+  });
   const ready=()=>cursor.locator(':scope > button:not([disabled])').waitFor();
   const activate=()=>width===320?toggle.tap():toggle.press('Enter');
   const select=async t=>{await range.press('Home');for(let i=0;i<32;i++){
@@ -73,7 +78,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await host.getByRole('heading',{name:'Arbeitsbereich',level:1,exact:true}).waitFor();await host.locator('.metric-grid').scrollIntoViewIfNeeded();
   await ref('humidity').locator('[data-ps-history-end-point]').waitFor();await ready();
   assert.equal(await cursor.count(),1);assert.equal(await gallery.locator('.ps-summary-history-cursor').count(),0,'one controller before reference cards');
+  const before=await summaryDescription(ref('temperature'));
+  assert.match(before.note,/2 passende Messwert-Aufzeichnungen.*20 °C bis 21 °C/);assert(before.linked&&before.hidden&&!before.stale);assert.equal(before.display,'none');assert.match(before.note,/Durchgängige Abdeckung nicht belegt/);
+  assert.equal(before.name,'Verlauf: Temperatur');
   const target=await page.evaluate(()=>window.target);await activate();await select(target);
+  const after=await summaryDescription(ref('temperature'));assert.equal(after.note,before.note);assert(after.linked&&after.hidden&&!after.stale);assert(after.tokens.some(id=>id.startsWith('ps-summary-cursor-note-')));
+  await ref('temperature').evaluate(el=>{
+   const button=el.closest('button'),external=document.createElement('span');external.hidden=true;external.id='fixture-extra-description';external.textContent='Externer Hinweis';button.append(external);button.setAttribute('aria-describedby',button.getAttribute('aria-describedby')+' '+external.id);
+  });
   assert.equal((await inspect(ref('temperature'))).value,20);
   // Ordinary visibility still owns loading. A selected timestamp can already
   // exist while the user scrolls the remaining numeric cards into view.
@@ -109,8 +121,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(process.env.PILOTSUITE_VISUAL_SCREENSHOTS)await gallery.screenshot({path:path.join(process.env.PILOTSUITE_VISUAL_SCREENSHOTS,`gallery-cursor-${packaged?'app':'native'}-${width}.png`)});
   const earliest=await page.evaluate(()=>base+1);await select(earliest);
   assert.equal((await inspect(plot('sensor.co2'))).line,earliest);assert.equal((await inspect(ref('temperature'))).value,null);
+  const changed=await summaryDescription(ref('temperature'));assert(changed.tokens.includes('fixture-extra-description')&&changed.linked);
   await summary.press('Enter');await range.waitFor({state:'hidden'});
   assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0,'removing the sole source of this exact timestamp clears comparison');
+  const closed=await summaryDescription(ref('temperature'));assert(closed.linked&&closed.tokens.includes('fixture-extra-description'));assert(!closed.tokens.some(id=>id.startsWith('ps-summary-cursor-note-')));
   await summary.press('Enter');assert.equal(await range.isVisible(),false);assert.deepEqual(await calls(),stable,'comparison and visible gallery filter/collapse/reopen send no reads');
   await toggle.press('Enter');await select(target);
   await page.evaluate(()=>panel.openView('zones',{anchor:'binary_sensor.office',room:'room-one'}));
@@ -133,6 +147,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const powerReading=host.locator('[data-ps-sensor-reading="sensor.bath_power"]');
   assert.equal(await powerReading.textContent(),'Nicht bestätigt');assert.equal(await powerReading.isVisible(),true);
   assert.equal(await plot('sensor.bath_power').locator('svg,[data-ps-history-end-point]').count(),0);
+  const invalid=await summaryDescription(plot('sensor.bath_power'));assert.equal(invalid.note,null);assert(!invalid.stale);assert(!invalid.tokens.some(id=>id.startsWith('ps-history-summary-note-')));
   assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);assert.equal(await range.isVisible(),false);
   assert.deepEqual(await calls(),identityCalls);
   await page.evaluate(()=>{panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.bath_power':exactPower}};});
@@ -141,8 +156,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>panel.openView('zones',{anchor:'binary_sensor.bath',room:null}));
   for(const id of ['sensor.bath_power','sensor.bath_co2']){await plot(id).scrollIntoViewIfNeeded();await plot(id).locator('svg').waitFor();}
   await ready();assert.equal(await range.isVisible(),false);
+  const renewed=await summaryDescription(plot('sensor.bath_power'));assert(renewed.linked&&renewed.hidden);
   await activate();const revocationCalls=await calls();await page.evaluate(()=>{const sample=panel.ha.states['sensor.bath_power'];panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.bath_power':{...sample,attributes:{...sample.attributes,unit_of_measurement:'wrong'}}}};});
   assert.equal(await range.isVisible(),false);assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);assert.equal(await plot('sensor.bath_power').locator('[data-ps-history-end-point]').count(),0);
+  const revoked=await summaryDescription(plot('sensor.bath_power'));assert.equal(revoked.note,null);assert(!revoked.stale);assert(!revoked.tokens.some(id=>id.startsWith('ps-history-summary-note-')));
   assert.deepEqual(await calls(),revocationCalls);assert.equal(await toggle.isDisabled(),true);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);assert.equal(page.context().pages().length,1);
   const finalCalls=await calls();assert(finalCalls.every(req=>req.type==='history/history_during_period'||req.type==='pilotsuite_single_action/workspace'||req.type.endsWith('/zone_activity')||req.type.endsWith('/zone_buttons')||req.type.endsWith('/end_status')));

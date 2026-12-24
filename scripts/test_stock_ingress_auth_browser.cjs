@@ -107,11 +107,9 @@ function start(script,args,find){
   const primary=await context.newPage();await primary.goto(origin+'/pilot-release-test');
   const appFrame=primary.frameLocator('iframe[title="PilotSuite"]');
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
-  const legacyDisclosure=appFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
     await appFrame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true}).waitFor();
     if(await close.count())await close.click();
-    await legacyDisclosure.click();
   }
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
@@ -1732,7 +1730,10 @@ function start(script,args,find){
   const recorded=historyRegion.locator('.brain-history-last');
   await recorded.getByText('18,75 °C',{exact:true}).waitFor();
   assert.ok(Number.isFinite(Date.parse(await recorded.locator('time').getAttribute('datetime'))));
-  await historyRegion.getByText(/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/).waitFor();
+  const visibleRange=historyRegion.locator('p.brain-history-summary'),description=chart.locator('desc');
+  await visibleRange.waitFor();assert.match(await visibleRange.textContent(),/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/);
+  assert.equal(await visibleRange.count(),1);assert.equal(await description.count(),1);
+  assert.match(await description.textContent(),/Aufgezeichnete Spanne: 17,25 °C bis 18,75 °C/);assert.equal(await description.isVisible(),false);
   const scaleInfo=await chart.evaluate(el=>{
    const ticks=[...el.querySelectorAll('[data-axis-time]')];
    return {times:ticks.map(mark=>Date.parse(mark.dataset.axisTime)),labels:ticks.map(mark=>mark.textContent),
@@ -2260,11 +2261,9 @@ function start(script,args,find){
   await failurePage.goto(origin+'/pilot-release-test');
   const failureFrame=failurePage.frameLocator('iframe[title="PilotSuite"]');
   const failureConnect=failureFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  const failureDisclosure=failureFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
-  await failureDisclosure.waitFor();
   const failureNotice=failureFrame.locator('#app-release-notice[open] #app-release-close');
   if(await failureNotice.count())await failureNotice.click();
-  await failureDisclosure.click();await failureConnect.waitFor();
+  await failureConnect.waitFor();
   const [failureLogin]=await Promise.all([failurePage.waitForEvent('popup'),failureConnect.click()]);
   await failureLogin.waitForURL(u=>u.pathname==='/auth/authorize');
   await failureLogin.locator('input[name="username"]').fill(data.browser.username);
