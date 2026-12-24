@@ -16,6 +16,9 @@ class ActivePathTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 20, tzinfo=timezone.utc)
         self.when = self.now - timedelta(seconds=2)
+        self.triggered = self.when-timedelta(milliseconds=2)
+        self.started = self.when-timedelta(milliseconds=1)
+        self.enabled_since = self.triggered-timedelta(seconds=1)
         self.expiry = self.now + timedelta(seconds=30)
         self.motion = 'binary_sensor.motion'
         self.timer = 'timer.zone'
@@ -25,10 +28,10 @@ class ActivePathTests(unittest.TestCase):
                                {'action':'light.turn_on','target':{'entity_id':self.light}}]
         motion_step = {'platform':'state','entity_id':self.motion,
              'from_state':{'entity_id':self.motion,'state':'off'},
-             'to_state':{'entity_id':self.motion,'state':'on','context':{'id':'trigger'}}}
+             'to_state':{'entity_id':self.motion,'state':'on','last_changed':self.triggered,'context':{'id':'trigger'}}}
         self.config = {'actions':self.native_actions}
         self.trace = {'domain':'automation','item_id':'unique','run_id':'a'*32,
-            'state':'stopped','script_execution':'finished','last_step':'action/1',
+            'state':'stopped','script_execution':'finished','last_step':'action/1','timestamp':{'start':self.started},
             'context':{'id':'run-context','parent_id':'trigger'},'config':copy.deepcopy(self.config),
             'trace': {'trigger/0':[{'changed_variables':{'trigger':motion_step}}]}}
         for index,(entity,service) in enumerate(((self.timer,'start'),(self.light,'turn_on'))):
@@ -47,7 +50,7 @@ class ActivePathTests(unittest.TestCase):
 
     def proof(self):
         return project_active_path(self.trace,self.binding,'a'*32,current_config=self.config,
-            get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now)
+            get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now,rule_enabled_since=self.enabled_since)
 
     def test_exact_native_receipt_without_ids(self):
         self.assertEqual(self.proof(),{'input':self.motion,'rule':'automation.rule','timer':self.timer,
@@ -55,6 +58,23 @@ class ActivePathTests(unittest.TestCase):
                                      'timer_updated':self.states[self.timer]['last_updated'].isoformat(),
                                      'light_updated':self.states[self.light]['last_updated'].isoformat(),
                                      'timer_context':'run-context','light_context':'run-context'})
+
+    def test_current_enabled_interval_must_precede_attested_trigger(self):
+        self.assertIsNotNone(self.proof())
+        for value in (None,'invalid',self.triggered.replace(tzinfo=None),self.triggered,
+                      self.started,self.now,self.now+timedelta(seconds=1)):
+            with self.subTest(enabled_since=value):
+                self.enabled_since=value
+                self.assertIsNone(self.proof())
+        self.enabled_since=self.triggered-timedelta(seconds=1)
+        self.trace['timestamp']['start']=self.triggered-timedelta(microseconds=1)
+        self.assertIsNone(self.proof())
+        self.trace['timestamp']['start']=self.started
+        trigger=self.trace['trace']['trigger/0'][0]['changed_variables']['trigger']['to_state']
+        trigger.pop('last_changed')
+        self.assertIsNone(self.proof())
+        trigger['last_changed']=self.triggered
+        self.assertIsNotNone(self.proof())
 
     def test_trailing_delay_keeps_live_proof_separate_from_history(self):
         delay={'delay':'00:00:20'}
@@ -86,7 +106,7 @@ class ActivePathTests(unittest.TestCase):
         self.allowed.add(other)
         def paths():
             return module['project_active_paths'](self.trace,self.binding,'a'*32,current_config=self.config,
-                get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now)
+                get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now,rule_enabled_since=self.enabled_since)
         self.assertEqual({row['light'] for row in paths()},set(targets))
         self.assertEqual(set(module['configured_active_pairs'](self.config)),{(self.timer,key) for key in targets})
         self.states[other]['context']={'id':'manual'}
@@ -111,7 +131,7 @@ class ActivePathTests(unittest.TestCase):
         self.allowed.add(switch)
         def paths():
             return module['project_active_paths'](self.trace,self.binding,'a'*32,current_config=self.config,
-                get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now)
+                get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now,rule_enabled_since=self.enabled_since)
         self.assertEqual([(row.get('light') or row.get('switch'),row['step_number']) for row in paths()],
                          [(self.light,2),(switch,3)])
         self.states[switch]['context']={'id':'manual'}

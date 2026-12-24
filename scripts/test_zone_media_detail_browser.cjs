@@ -26,7 +26,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
           media_title:'Testtitel',entity_picture:'/api/media_player_proxy/media_player.test?token=sample',
           volume_level:0}},
         capabilities:{play:true,pause:true,volume:true,remote:{authorized:true,anchor:'work',
-          player:'media_player.test',entity:'remote.test',keys:['left','select','shell','select']}}};
+          player:'media_player.test',entity:'remote.test',registry_id:'a'.repeat(32),keys:['left','select','shell','select']}}};
       window.detail.update(window.data);
     },text.toString('base64'));
     await page.getByText('Wiedergabe · Testtitel · Quelle: HDMI 1').waitFor();
@@ -44,6 +44,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.getByRole('status').getByText('Befehl gesendet.').waitFor();
     assert.equal(await page.getByRole('slider').evaluate(el=>document.activeElement===el),true);
 
+    assert.deepEqual((await page.evaluate(()=>window.sent))[1],{anchor:'work',entity:'media_player.test',revision:'r1',kind:'remote',key:'select',remote_entity:'remote.test',remote_registry_id:'a'.repeat(32)});
     assert.deepEqual((await page.evaluate(()=>window.sent)).map(({kind,key,value})=>[kind,key??value??null]),
       [['pause',null],['remote','select'],['volume',0.01]]);
     await page.evaluate(()=>{

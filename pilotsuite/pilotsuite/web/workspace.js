@@ -435,7 +435,11 @@
    if(message.type==='subscribe_events'&&message.event_type==='state_changed')subscribeId=id;
    if(registryHook)registryHooks.set(id,registryHook);
    return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{
+    // Only the overview aggregate owns a bounded physical single-flight lease
+    // in the panel. Its 15s presentation expiry is not a transport cancellation.
+    // Retain this exact pending socket ID until actual result or disconnect.
+    const aggregate=message.type==='pilotsuite_single_action/brain_overview_active_paths'&&!registryHook;
+    const timer=aggregate?null:setTimeout(()=>{
      pending.delete(id);
      if(registryHooks.delete(id)&&conn.connected)void call({type:'unsubscribe_events',subscription:id}).catch(()=>{});
      reject(Object.assign(Error('Keine rechtzeitige Antwort von Home Assistant. Kein automatischer Neuversuch.'),{code:'timeout'}));
@@ -502,7 +506,17 @@
     if(!session)habitusFactory=null;
     return validHabitus()?session:null;
    };
-   const brainEntityScope=({anchor,entity,isCurrent}={},expectedView='native-brain')=>{
+   const brainEntityScope=({anchor,entity,isCurrent,helperIdentity,deviceIdentity}={},expectedView='native-brain')=>{
+     const deviceOriginal=deviceIdentity!==undefined;
+     if(deviceOriginal&&(expectedView!=='native-brain'||panelContract.legacy===true||!deviceIdentity||helperIdentity!==undefined||
+       !/^(light|switch|fan|sensor|binary_sensor)[.][a-z0-9_]{1,128}$/.test(entity??'')||
+       !['registry_id','owner_registry_id','device_id'].every(key=>typeof deviceIdentity[key]==='string'&&/^[a-f0-9]{32}$/.test(deviceIdentity[key]))||
+       typeof deviceIdentity.label_id!=='string'||!/^[a-z0-9_]{1,128}$/.test(deviceIdentity.label_id)))return null;
+     const helper=/^(input_boolean|input_number)[.][a-z0-9_]{1,128}$/.test(entity??'');
+     if(helper&&(expectedView!=='native-brain'||panelContract.legacy===true||!helperIdentity||
+       typeof helperIdentity.registry_id!=='string'||!/^[a-f0-9]{32}$/.test(helperIdentity.registry_id)||
+       typeof helperIdentity.owner_registry_id!=='string'||!/^[a-f0-9]{32}$/.test(helperIdentity.owner_registry_id)||
+       typeof helperIdentity.label_id!=='string'||!/^[a-z0-9_]{1,128}$/.test(helperIdentity.label_id)))return null;
      const sensor=/^(sensor|binary_sensor)[.][a-z0-9_]{1,128}$/.test(entity??'');
      const media=/^media_player[.][a-z0-9_]{1,128}$/.test(entity??'');
      const climate=/^climate[.][a-z0-9_]{1,128}$/.test(entity??'');
@@ -510,13 +524,26 @@
      const camera=/^camera[.][a-z0-9_]{1,128}$/.test(entity??'');
      const fan=/^fan[.][a-z0-9_]{1,128}$/.test(entity??'');
      if(!exactZone(anchor)||typeof entity!=='string'||(!/^(light|switch)[.][a-z0-9_]{1,128}$/.test(entity)&&
-      (!(sensor||media||climate||vacuum||camera||fan)||(panelContract.legacy===true&&!media))))
+      (!(sensor||media||climate||vacuum||camera||fan||helper)||(panelContract.legacy===true&&!media))))
       return null;
      const current=()=>facade===nativeFacade&&conn.connected&&panelContract.mode==='native'&&
-      historyStreamComplete&&view===expectedView&&!appUtility&&!document.hidden&&isCurrent?.()===true&&facade.states?.[entity]?.entity_id===entity;
+      historyStreamComplete&&view===expectedView&&!appUtility&&!document.hidden&&isCurrent?.()===true&&facade.states?.[entity]?.entity_id===entity&&
+      (!helper||nativePanel?.isConnected&&nativePanel.ha===facade&&nativePanel.brainHelperStateCurrent(entity))&&
+      (!deviceOriginal||panelContract.legacy!==true&&nativePanel?.isConnected&&nativePanel.ha===facade&&nativePanel.brainDeviceOriginalStateCurrent(entity));
      const verify=async(withCard=false)=>{
-      const data=await callWS({type:'pilotsuite_single_action/workspace',anchor,...((media||camera)&&panelContract.legacy!==true?{include_device_scope:true}:{})});
+      const request={type:'pilotsuite_single_action/workspace',anchor,...((media||camera||helper||deviceOriginal)&&panelContract.legacy!==true?{include_device_scope:true}:{})};
+      // A deliberately requested exact device Original must never fall back to
+      // the legacy reduced workspace schema or to a second verification read.
+      const data=await (deviceOriginal?call(request):callWS(request));
       if(!current()||typeof data?.zone!=='string'||!data.zone.trim())return false;
+      if(deviceOriginal){
+       const admitted=nativePanel.brainDeviceOriginalIdentity(data,anchor,deviceIdentity.device_id,entity);
+       return !withCard&&!!admitted&&['registry_id','owner_registry_id','device_id','label_id'].every(key=>admitted[key]===deviceIdentity[key]);
+      }
+      if(helper){
+       const admitted=nativePanel.brainDirectHelperIdentity(data,anchor,entity);
+       return !withCard&&admitted?.registry_id===helperIdentity.registry_id&&admitted.label_id===helperIdentity.label_id&&admitted.owner_registry_id===helperIdentity.owner_registry_id;
+      }
       if(media){
        if(panelContract.legacy===true){
         const matched=Array.isArray(data.members)&&data.members.filter(row=>row?.entity===entity).length===1;
@@ -590,8 +617,9 @@
       if(!current()||controller.signal.aborted||!(part.value instanceof Uint8Array)||((total+=part.value.byteLength)>limit))return null;
       chunks.push(part.value);
      }
+     const receivedAt=Date.now();
      if(!total||controller.signal.aborted||!await attest()||!current())return null;
-     return {anchor,entity,revision,authorized:true,blob:new Blob(chunks,{type})};
+     return {anchor,entity,revision,authorized:true,blob:new Blob(chunks,{type}),receivedAt};
     }catch{return null;}
     finally{cancel();try{await reader?.cancel();}catch{}clearTimeout(timer);signal.removeEventListener('abort',cancel);conn.removeEventListener('disconnected',cancel);}
    };
@@ -630,7 +658,7 @@
      });
     },
     openBrainOriginal:request=>{
-     if(/^camera[.]/.test(request?.entity??''))return Promise.resolve('unavailable');
+     if(/^(camera|input_boolean|input_number)[.]/.test(request?.entity??''))return Promise.resolve('unavailable');
      const scope=brainEntityScope(request);
      return scope?openVerifiedOriginal(request.entity,scope.current,scope.verify):Promise.resolve('unavailable');
     },
@@ -708,33 +736,78 @@
       /^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(pick.unit)))return {anchor,room,entity:pick.entity,unit:pick.unit};
   return pick.rule==null&&pick.entity==null?{anchor}:null;
  }
- // The native availability probe does not authenticate the App.
- // Never navigate the enclosing Home Assistant surface from Connect.
+ // The native availability probe does not authenticate the App. An explicit
+ // user-click may instead open the canonical visible native HA main panel
+ // through the actual owning stock App iframe's existing navigation contract.
  function canNativeSessionHandoff(){
   try{return ingressNative&&window.parent!==window&&window.parent===window.top&&window.parent.location.origin===location.origin;}
   catch{return false;}
  }
+ function nativeOpenHost(){
+  if(!canNativeSessionHandoff())return null;
+  try{
+   const parent=window.parent,source=window.frameElement,panel=source?.getRootNode()?.host;
+   const root=parent.document.querySelector('home-assistant'),hass=root?.hass,path=parent.location.pathname;
+   const entry=hass?.panels?.['pilotsuite-zone'],c=entry?.config,custom=c?._panel_custom;
+   const actor=hass?.user?.id,connection=hass?.connection;
+   // Read only exact identity, connection and public panel metadata. Never
+   // access the host's authentication object, credentials or token storage.
+   if(source?.localName!=='iframe'||!source.isConnected||source.contentWindow!==window||source.ownerDocument!==parent.document||
+      panel?.localName!=='ha-panel-app'||!panel.isConnected||panel.shadowRoot?.querySelector('iframe')!==source||
+      !root?.isConnected||!root.shadowRoot||connection?.connected!==true||hass.user?.is_admin!==true||
+      typeof actor!=='string'||!/^[a-f0-9]{32}$/.test(actor)||hass.kioskMode===true||
+      !['2026.12.2','2026.12.3'].includes(hass.config?.version)||
+      path!=='/0d79c5e8_pilotsuite'||panel.panel?.url_path!==path.slice(1)||panel.panel?.component_name!=='app'||
+      panel.panel?.config?.addon!=='0d79c5e8_pilotsuite'||new URL(source.src,parent.location.href).origin!==location.origin||
+      new URL(source.src,parent.location.href).pathname!==location.pathname||
+      entry?.url_path!=='pilotsuite-zone'||entry.component_name!=='custom'||entry.title!=='PilotSuite'||
+      entry.require_admin!==true||entry.default_visible!==true||entry.show_in_sidebar!==true||
+      c?.pilotsuite_control_protocol!==3||custom?.name!=='ps-zone-action'||custom.module_url!=='/pilotsuite-single-action/zone-v27.js'||
+      custom.embed_iframe!==false||custom.trust_external!==false)return null;
+   return {parent,source,panel,root,connection,actor,url:parent.location.href};
+  }catch{return null;}
+ }
+ function sameNativeOpenHost(expected){
+  const fresh=nativeOpenHost();return !!fresh&&Object.keys(expected).every(key=>fresh[key]===expected[key]);
+ }
+ async function nativeAvailability(signal,host=null){
+  const headers={'X-PilotSuite-Session-Handoff':'1',...(host?{'X-PilotSuite-Open-Native':'1','X-PilotSuite-Host-Actor':host.actor}:{})};
+  const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,signal});
+  const result=response.ok?await response.json():null;
+  return result?.status==='available';
+ }
  function mountNativeSessionHandoff(card,active){
-  if(!canNativeSessionHandoff())return;
+  if(!canNativeSessionHandoff())return false;
   const status=E('p','','ps-native-connect-hint');status.setAttribute('role','status');
-  const button=B('Nativen Einstieg prüfen (keine Anmeldung)',async()=>{
-   if(!active()||!canNativeSessionHandoff()||button.disabled||document.hidden)return;
-   button.disabled=true;status.textContent='Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
+  const initialHost=nativeOpenHost(),open=initialHost?B('Nativen PilotSuite-Einstieg öffnen',()=>void check(true)):null;
+  const diagnostic=B('Nativen Einstieg prüfen (keine Anmeldung)',()=>void check(false));
+  let pending=false,dispatched=false;
+  async function check(opening){
+   if(pending||dispatched||!active()||!canNativeSessionHandoff()||document.hidden)return;
+   const host=opening?nativeOpenHost():null,button=opening?open:diagnostic;
+   if(opening&&(!host||!sameNativeOpenHost(initialHost)||dirty()||nativeAuthInFlight||nativeFacade)){
+    status.textContent='Der ursprüngliche native Einstieg ist nicht mehr bestätigt. Öffne PilotSuite direkt im Home-Assistant-Menü oder nutze die angebotene Anmeldung.';return;
+   }
+   pending=true;diagnostic.disabled=true;if(open)open.disabled=true;
+   const current=()=>active()&&button.isConnected&&!document.hidden&&canNativeSessionHandoff();
+   status.textContent=opening?'Die zugehörige Home-Assistant-Sitzung und der native Einstieg werden geprüft …':'Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
    try{
-    const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
-     headers:{'X-PilotSuite-Session-Handoff':'1'},signal:controller.signal});
-    const result=response.ok?await response.json():null;
-    if(!active()||!button.isConnected||document.hidden||!canNativeSessionHandoff())return;
-    if(result?.status!=='available')throw Error('unavailable');
-    // A native panel descriptor is not an authenticated App connection.
-    // Do not unload the current iframe or send any host navigation message.
-    status.textContent='Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden. Die bestehende Home-Assistant-Sitzung kann hier noch nicht direkt übernommen werden. Du bleibst in dieser Ansicht.';
+    if(!await nativeAvailability(controller.signal,host))throw Error('unavailable');
+    if(!current()||controller.signal.aborted)return;
+    if(!opening){status.textContent='Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden. Die Prüfung meldet dich nicht an.';return;}
+    if(!sameNativeOpenHost(host)||dirty()||nativeAuthInFlight||nativeFacade)throw Error('changed');
+    // Fixed stock HA navigation, never a URL from the availability response.
+    // Native HA authenticates and authorizes its own panel independently.
+    status.textContent='Der native PilotSuite-Einstieg wird in Home Assistant geöffnet. Die App selbst bleibt nicht angemeldet. Falls die Ansicht nicht wechselt, öffne PilotSuite direkt im Home-Assistant-Menü.';
+    host.parent.postMessage({type:'home-assistant/navigate',path:'/pilotsuite-zone'},location.origin);
+    dispatched=true;card.dataset.psNativeOpening='true';
    }catch{
-    if(active()&&button.isConnected)status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Du bleibst in dieser PilotSuite-App. Prüfe in Home Assistant unter Einstellungen → Geräte & Dienste die PilotSuite-Integration und ob der native PilotSuite-Seitenpanel-Einstieg bewusst aktiviert ist. Die App-Aktualisierung allein installiert oder aktualisiert ihn nicht. Keine neue Anmeldung gestartet.';
-   }finally{clearTimeout(timer);if(button.isConnected)button.disabled=false;}
-  });
-  button.className='ps-native-connect-action';card.append(button,status);
+    if(current())status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Du bleibst in dieser PilotSuite-App. Öffne in Home Assistant Einstellungen → Geräte & Dienste die PilotSuite-Integration und prüfe den aktivierten nativen PilotSuite-Seitenpanel-Einstieg. Die App-Aktualisierung allein installiert oder aktualisiert ihn nicht. Keine neue Anmeldung gestartet.';
+   }finally{clearTimeout(timer);pending=false;if(diagnostic.isConnected)diagnostic.disabled=dispatched;if(open?.isConnected)open.disabled=dispatched;}
+  }
+  if(open){open.className='ps-native-connect-action';card.append(open);}
+  diagnostic.className='ps-native-connect-diagnostic';card.append(diagnostic,status);return !!open;
  }
  function sameAppBrowserLink(next){
   if(window.top===window||!ingressNative||!globalThis.isSecureContext||!Object.hasOwn(nativeRoutes,next))return null;
@@ -818,7 +891,7 @@
    const heading=E('h3','Home Assistant nicht verbunden');
    const embedded=canNativeSessionHandoff();
    card.append(heading,E('p',embedded?
-    'Die direkte Übernahme deiner Home-Assistant-Sitzung in diese App ist noch nicht verfügbar. Die Prüfung zeigt nur, ob der native Einstieg verfügbar ist; sie meldet diese App nicht an. PilotSuite bleibt in dieser Ansicht.':secure?
+    'Öffne den nativen PilotSuite-Haupteinstieg mit deiner bestehenden Home-Assistant-Sitzung, wenn er hier bestätigt werden kann. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.':secure?
     'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
     'Öffne PilotSuite über die bestehende native Home-Assistant-Oberfläche. Eine neue App-Anmeldung ist nur über eine sichere Verbindung möglich.',
     'ps-native-connect-hint'));
@@ -830,18 +903,17 @@
     const details=E('details');details.append(E('summary','Verbindungsdetails'),E('p',nativeCloseDetail));
     card.append(details);
    }
-   if(embedded)mountNativeSessionHandoff(card,active);
+   const nativeOpen=embedded&&mountNativeSessionHandoff(card,active);
+   if(embedded&&!nativeOpen)card.append(E('p','Der native PilotSuite-Haupteinstieg ist in diesem Fenster nicht sicher bestätigt. Öffne den sichtbaren PilotSuite-Eintrag direkt im Home-Assistant-Menü. Falls dieser fehlt, prüfe die PilotSuite-Integration unter Einstellungen → Geräte & Dienste.','ps-native-connect-hint'));
    if(secure){
-    // Existing standalone HTTPS login stays same-tab. The older embedded
-    // workaround remains explicit and collapsed, never the default action.
-    const legacy=window.parent===window?card:E('details');
-    if(legacy!==card){legacy.className='ps-native-connect-legacy';legacy.append(E('summary','Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)'));
-      legacy.append(E('p','Technischer Altweg zur Diagnose, nicht die normale Verbindung und nicht für den fensterlosen Mobilbetrieb geeignet. Er öffnet auf ausdrücklichen Klick ein separates Fenster und kann in der HA-App gesperrt sein.','ps-native-connect-hint'));card.append(legacy);}
-    const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
-    connect.className='ps-native-connect-action';legacy.append(connect);
+    // Keep the existing PKCE login immediately actionable, not hidden under
+    // a diagnostic disclosure. It is the fallback to the native HA main view.
+    if(window.parent!==window)card.append(E('p','Alternativ kannst du diese App separat bei Home Assistant anmelden. Das öffnet ein Anmeldefenster, das in der HA-App gesperrt sein kann.','ps-native-connect-hint'));
+    const connect=B('Mit Home Assistant verbinden',()=>{if(card.dataset.psNativeOpening!=='true')void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);});});
+    connect.className=nativeOpen?'ps-native-connect-diagnostic':'ps-native-connect-action';card.append(connect);
     const fallback=sameAppBrowserLink(next);
-    if(fallback){fallback.classList.add('ps-native-connect-fallback');legacy.append(fallback);}
-   }
+    if(fallback){fallback.classList.add('ps-native-connect-fallback');card.append(fallback);}
+   }else if(embedded)card.append(E('p','Eine separate App-Anmeldung benötigt HTTPS. Verwende den nativen Einstieg oder öffne Home Assistant mit einer vertrauenswürdigen HTTPS-Adresse.','ps-native-connect-hint'));
    nativeHost.append(card);
    return;
   }

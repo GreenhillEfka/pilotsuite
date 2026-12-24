@@ -490,7 +490,9 @@ if (productChat) {
         const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store'});
         const data=await reply.json();
         if(data.status==='connected'&&Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
-          hermesStatus.textContent='Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
+          hermesStatus.textContent=data.model_count===0
+            ?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.'
+            :'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
         else hermesStatus.textContent=({not_configured:'Kein gültiger separater Schlüssel in der App-Konfiguration.',
           authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',
           denied:'Verbindungstest nur für bestätigte Administratoren im Ingress.',

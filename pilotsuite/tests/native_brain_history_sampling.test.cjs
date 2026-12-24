@@ -7,8 +7,8 @@ const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/native_brain.js'),'utf8');
 const sandbox={module:{exports:{}}};
 vm.runInNewContext(source.replace(/^import .*\n/,'').replaceAll('export function','function')+
- '\nmodule.exports={summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory};',sandbox);
-const {summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory}=sandbox.module.exports;
+ '\nmodule.exports={summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory,describeNativeHistory};',sandbox);
+const {summarizeNativeHistory,drawNativeSensorHistory,summarizeNativeBinaryHistory,describeNativeHistory}=sandbox.module.exports;
 const reading=(lu,s,unit='°C',attrs={})=>({lu,s:String(s),a:{unit_of_measurement:unit,...attrs}});
 
 test('dense Recorder history preserves real extrema and run boundaries within a display budget',()=>{
@@ -66,6 +66,7 @@ test('readable summary uses the last recorded measurement, not a trailing unavai
  assert.equal(last.children[1].textContent,'10,75 °C');
  assert.equal(last.children[3].props.datetime,new Date(55000).toISOString());
  assert.match(caption.textContent,/10,25 °C bis 10,75 °C/);
+ assert.match(svg.children.find(item=>item.tag==='desc').textContent,/2 passende Messwert-Aufzeichnungen.*10,25 °C bis 10,75 °C.*Weitere Aufzeichnungen im Zeitraum wurden nicht als passende Messwerte übernommen/);
  const dots=svg.children.filter(item=>item.tag==='circle');
  assert.match(dots.at(-1).children[0].textContent,/10,75 °C$/);
 });
@@ -136,3 +137,22 @@ test('passive display history accepts shared exact zone source, never falls back
  assert.equal(ok({display_history_sources:scope,subrooms:[{path:'room',entities:[row.entity]}]},'room'),true);
  assert.equal(ok({display_history_sources:scope,subrooms:[{path:'room',entities:['sensor.other']}]},'room'),false);
 });
+
+ test('summary counts only admitted reports; rejected marker only for finite in-window timestamps',()=>{
+  const valid=[reading(1,21),reading(2,23)];
+  let history=summarizeNativeHistory([...valid,reading(-1,'bad'),reading(11,'bad'),reading(NaN,'bad'),null], '°C',0,10);
+  assert.equal(history.hasRejectedReports,false);
+  assert.equal(describeNativeHistory(history,'°C'),'2 passende Messwert-Aufzeichnungen. Aufgezeichnete Spanne: 21 °C bis 23 °C. Durchgängige Abdeckung nicht belegt.');
+  for(const row of [reading(5,'unknown'),reading(5,''),reading(5,99,'°F'),reading(5,9,'°C',{restored:true}),reading(5,9,'°C',{assumed_state:true}),reading(5,'1e400')]){
+    history=summarizeNativeHistory([...valid,row],'°C',0,10);
+    assert.equal(history.hasRejectedReports,true);assert.equal(history.count,2);
+    assert.match(describeNativeHistory(history,'°C'),/2 passende Messwert-Aufzeichnungen.*Weitere Aufzeichnungen im Zeitraum wurden nicht als passende Messwerte übernommen/);
+  }
+  history=summarizeNativeHistory([reading(1,1e-8,'W'),reading(2,1e9,'W')],'W',0,10);
+  assert.match(describeNativeHistory(history,'W'),/1e-8 W bis 1e\+9 W/);
+  history=summarizeNativeHistory([reading(1,0,'ppm')],'ppm',0,10);
+  assert.equal(describeNativeHistory(history,'ppm'),'Eine passende Messwert-Aufzeichnung. Aufgezeichneter Wert: 0 ppm. Durchgängige Abdeckung nicht belegt.');
+  assert.equal(describeNativeHistory(summarizeNativeHistory([reading(5,'bad')],'°C',0,10),'°C'),'');
+  history=summarizeNativeHistory(Array.from({length:1000},(_,i)=>reading(i,i)), '°C',0,1000);
+  assert.equal(history.count,1000);assert(history.samples.length<=256);assert.match(describeNativeHistory(history,'°C'),/^1000 passende/);
+ });

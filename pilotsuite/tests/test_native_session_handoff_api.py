@@ -65,3 +65,26 @@ class Handoff(IsolatedAsyncioTestCase):
             response=await client.post(api.PATH,headers=headers);self.assertEqual(await response.json(),{'status':'available'})
             verify.assert_awaited_with(TOKEN,ACTOR,native_panel=True)
             self.assertEqual(response.headers['Cache-Control'],'no-store')
+    async def test_native_open_binds_exact_current_ingress_actor(self):
+        settings=SimpleNamespace(canonical_build=True,supervisor_token=TOKEN)
+        app=web.Application();api.register_native_session_handoff(app,settings)
+        client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
+        base={'X-PilotSuite-Session-Handoff':'1','Sec-Fetch-Site':'same-origin'}
+        opening={'X-PilotSuite-Open-Native':'1','X-PilotSuite-Host-Actor':ACTOR}
+        with patch.object(authority,'ingress_actor',return_value=ACTOR),patch.object(authority,'verify_admin',new_callable=AsyncMock) as verify:
+            verify.return_value=True
+            for extra in ({'X-PilotSuite-Open-Native':'1'},{'X-PilotSuite-Host-Actor':ACTOR},
+                          opening|{'X-PilotSuite-Host-Actor':'b'*32},opening|{'X-PilotSuite-Host-Actor':'invalid'},
+                          opening|{'X-PilotSuite-Open-Native':'false'},
+                          [*opening.items(),('X-PilotSuite-Host-Actor',ACTOR)],
+                          [*opening.items(),('X-PilotSuite-Open-Native','1')]):
+                response=await client.post(api.PATH,headers=[*base.items(),*(extra.items() if isinstance(extra,dict) else extra)])
+                self.assertEqual(response.status,403);self.assertEqual(await response.json(),{'status':'unavailable'})
+            verify.assert_not_awaited()
+            response=await client.post(api.PATH,headers=base|opening)
+            self.assertEqual(response.status,200);self.assertEqual(await response.json(),{'status':'available'})
+            verify.assert_awaited_once_with(TOKEN,ACTOR,native_panel=True)
+            verify.return_value=False
+            self.assertEqual((await client.post(api.PATH,headers=base|opening)).status,403)
+        with patch.object(authority,'ingress_actor',side_effect=[ACTOR,'b'*32]),patch.object(authority,'verify_admin',new_callable=AsyncMock,return_value=True):
+            self.assertEqual((await client.post(api.PATH,headers=base|opening)).status,403)

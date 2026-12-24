@@ -127,6 +127,56 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>seed(1000));assert.equal(await active.count(),3);
   await active.first().waitFor({state:'detached',timeout:3500});
   assert.equal(await active.count(),0,'expiry clears without state event');
+  // The same actual renderer, embedded and full, with real DOM/CSS and a
+  // browser clock: changing OS preference must not replace or extend evidence.
+  await page.evaluate(()=>brain.dispose());
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(()=>Date.now())+100);
+  for(const embedded of [false,true]){
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await page.evaluate(async embedded=>{
+    const {mountNativeBrain}=await import('/brain.js');
+    const anchor='binary_sensor.demo',entity='sensor.motion_fixture';
+    const calls=[];window.motionCalls=calls;
+    window.brain=mountNativeBrain(document.querySelector('#mount'),[{anchor,name:'Testzone'}],{
+      embedded,onSelect:()=>calls.push('select'),onDrill:()=>calls.push('drill'),memberName:id=>id,
+      onOriginalEntity:()=>calls.push('original'),onSensorDetail:()=>calls.push('history')});
+    brain.showZone(anchor,[],[{entity,name:'Messsensor',unit:'lx'}],false,false,[],{devices:[]});
+    const report=(value,attributes={})=>brain.updateSensors({[entity]:{entity_id:entity,state:value,
+      attributes:{device_class:'illuminance',unit_of_measurement:'lx',...attributes}}});
+    window.motionReport=report;report('10');
+   },embedded);
+   const pin=page.locator('[data-brain-key="sensor.motion_fixture"]'),pulse=page.locator('.brain-live-input-pulse');
+   const pulseLegend=page.getByRole('region',{name:'Legende der Karte'}).getByText('Sensorwert geändert',{exact:true});
+   await pin.waitFor({state:'attached'});assert.equal(await pulse.count(),0);
+   await page.evaluate(()=>motionReport('11'));assert.equal(await pulse.count(),1);
+   await pulseLegend.waitFor();
+   const appearance=()=>pulse.evaluate(el=>{
+    const pin=document.querySelector('[data-brain-key="sensor.motion_fixture"]');
+    const svg=getComputedStyle(el),html=getComputedStyle(pin,'::after');
+    const legend=getComputedStyle(document.querySelector('.brain-legend-pulse .brain-legend-sample'),'::before');
+    return {fill:svg.fill,filter:svg.filter,dash:svg.strokeDasharray,animation:svg.animationName,shadow:html.boxShadow,border:html.borderStyle,
+      pinAnimation:html.animationName,legendBorder:legend.borderStyle,legendColor:legend.backgroundColor};
+   });
+   const reduced=await appearance();assert.equal(reduced.fill,'none');assert.equal(reduced.filter,'none');assert.equal(reduced.shadow,'none');
+   assert.equal(reduced.animation,'none');assert.equal(reduced.pinAnimation,'none');assert.notEqual(reduced.dash,'none');assert.equal(reduced.border,'dashed');assert.equal(reduced.legendBorder,'dashed');
+   await page.evaluate(()=>{window.motionNode=document.querySelector('.brain-live-input-pulse');});
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   const normal=await appearance();assert.notEqual(normal.fill,'none');assert.notEqual(normal.filter,'none');assert.notEqual(normal.shadow,'none');
+   assert.equal(normal.dash,'none');assert.notEqual(normal.border,'dashed');assert.notEqual(normal.legendBorder,'dashed');
+   assert.notEqual(normal.legendColor,reduced.legendColor);
+   assert.equal(await page.evaluate(()=>motionNode===document.querySelector('.brain-live-input-pulse')),true);
+   assert.equal(await pulseLegend.isVisible(),true);
+   await page.clock.runFor(750);
+   await page.emulateMedia({reducedMotion:'reduce'});assert.deepEqual(await appearance(),reduced);
+   assert.equal(await page.evaluate(()=>motionNode===document.querySelector('.brain-live-input-pulse')),true);
+   await page.clock.runFor(750);assert.equal(await pulse.count(),0);assert.equal(await pulseLegend.isVisible(),false);
+   await page.evaluate(()=>motionReport('11'));assert.equal(await pulse.count(),0,'same state is not new activity');
+   await page.evaluate(()=>motionReport('12',{restored:true}));assert.equal(await pulse.count(),0,'restored state cannot create activity');
+   assert.deepEqual(await page.evaluate(()=>motionCalls),[]);
+   await page.evaluate(()=>brain.dispose());
+   console.log(`${app?'App':'Native'} ${width} ${embedded?'Mini':'full'}: quiet dashed current sensor cue responds to dynamic OS preference, same evidence/legend/lifetime, no command or read`);
+  }
   assert.deepEqual(errors,[]);
   await page.close();
   console.log(`${app?'App':'Native'} ${width}: 100 unrelated state maps -> zero semantic edge replacements; camera redraw, target/timer revocation and expiry passed`);

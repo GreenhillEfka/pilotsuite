@@ -1,7 +1,8 @@
 """Normalize scoped Home Assistant state_changed records without inferring causes."""
+from collections import Counter
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 
 from .zone_undo import Action, Snapshot
@@ -39,6 +40,166 @@ def _state(row, entity):
         return None
     return value
 
+
+_SENSOR_REPORT_ID = re.compile(r"(?:sensor|binary_sensor)\.[a-z0-9_]{1,128}")
+_SENSOR_REPORT_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                                  r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+_SENSOR_REPORT_FIELDS = ("last_changed", "last_updated", "last_reported")
+
+
+def project_sensor_report_times(entity, row, readable_entities, *, evaluated_at):
+    """Pure projection of exact scoped *HA state-machine* timestamps.
+
+    A read-scope caller supplies the current serialized State (no history).
+    State changes, attribute updates and repeated reports are independent;
+    none proves a fresh physical measurement, sensor health or coverage.
+    Missing/invalid/conflicting fields stay null and are never substituted.
+    """
+    if (not isinstance(entity, str) or not _SENSOR_REPORT_ID.fullmatch(entity)
+            or not isinstance(readable_entities, Set) or entity not in readable_entities
+            or not isinstance(evaluated_at, datetime)):
+        return None
+    try:
+        if evaluated_at.utcoffset() is None:
+            return None
+        evaluation = evaluated_at.isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return None
+    result = {"schema": "pilotsuite/sensor-report-times/1",
+              "basis": "ha_state_machine_timestamps_only",
+              "entity": entity, "evaluated_at": evaluation,
+              "state_status": "unknown", "time_status": "unknown",
+              **dict.fromkeys(_SENSOR_REPORT_FIELDS)}
+    value = _state(row, entity)
+    if (not value or not value.strip() or value != value.strip() or value == "unknown"
+            or (entity.startswith("binary_sensor.") and value not in ("on", "off", "unavailable"))):
+        return result
+    # Malformed restore/assumption flags are not affirmative stock evidence.
+    attrs = row["attributes"]
+    if any(key in attrs and attrs[key] is not False for key in ("restored", "assumed_state")):
+        return result
+    result["state_status"] = "unavailable" if value == "unavailable" else "reported"
+    times = {}
+    for key in _SENSOR_REPORT_FIELDS:
+        raw = row.get(key)
+        if not isinstance(raw, str) or len(raw) > 64 or not _SENSOR_REPORT_STAMP.fullmatch(raw):
+            continue
+        try:
+            stamp = _time(raw)
+            if stamp is not None and stamp <= evaluated_at:
+                times[key] = stamp
+        except (ValueError, TypeError, OverflowError):
+            continue
+    # Check every ordered pair against the original parsed set, even if the
+    # intermediate field is missing. Both sides of any conflict are withheld.
+    conflicts = set()
+    for i, left in enumerate(_SENSOR_REPORT_FIELDS):
+        for right in _SENSOR_REPORT_FIELDS[i + 1:]:
+            if left in times and right in times and times[left] > times[right]:
+                conflicts.update((left, right))
+    kept = {key: stamp.isoformat() for key, stamp in times.items() if key not in conflicts}
+    result.update(kept)
+    result["time_status"] = "observed" if len(kept) == 3 else ("partial" if kept else "unknown")
+    return result
+
+
+
+def project_zone_sensor_report_times(anchor, listing, sources, *, registry_lookup, can_read, evaluated_at):
+    """Snapshot exact assigned sensor reports already captured by the final workspace read.
+
+    The caller supplies the existing registry counts and State objects; this
+    function performs no HA State lookup, history read or service. Coverage
+    describes only the admitted roster, never the number of healthy sensors.
+    """
+    if (not isinstance(anchor,str) or not re.fullmatch(r"binary_sensor\.[a-z0-9_]{1,128}",anchor)
+            or not isinstance(listing,Mapping) or not isinstance(sources,Mapping)
+            or not isinstance(evaluated_at,datetime) or not can_read(anchor)):
+        return None
+    try:
+        if evaluated_at.utcoffset() is None:return None
+        evaluation=evaluated_at.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except (ValueError,TypeError,OverflowError):
+        return None
+    ids,entities=sources.get("ids"),sources.get("entities")
+    owner=registry_lookup(anchor)
+    def exact_row(row,entity):
+        identity=getattr(row,"id",None)
+        return (isinstance(identity,str) and re.fullmatch(r"[a-f0-9]{32}",identity)
+                and isinstance(ids,Mapping) and ids.get(identity)==1
+                and isinstance(entities,Mapping) and entities.get(entity)==1
+                and getattr(row,"entity_id",None)==entity and registry_lookup(entity) is row
+                and not getattr(row,"disabled",True) and not getattr(row,"hidden_by",True))
+    if (not exact_row(owner,anchor) or getattr(owner,"domain",None)!="binary_sensor"
+            or "habitus_zone" not in getattr(owner,"labels",())
+            or listing.get("visual_id")!="registry:"+owner.id):
+        return None
+    sensors,membership=listing.get("sensors"),listing.get("label_membership")
+    if not isinstance(sensors,Mapping) or not isinstance(membership,Mapping):
+        return None
+    rows,members,captured=sensors.get("items"),membership.get("items"),sources.get("rows")
+    result={"schema":"pilotsuite/zone-sensor-report-times/1","basis":"ha_state_machine_timestamps_only",
+            "anchor":anchor,"owner_registry_id":owner.id,"evaluated_at":evaluation,
+            "coverage":"partial_authorized_roster","truncated":False,"items":[]}
+    result["truncated"]=(sensors.get("truncated") is True or membership.get("truncated") is True
+                         or any(isinstance(value,list) and len(value)>512 for value in (rows,members,captured)))
+    if (result["truncated"] or sensors.get("truncated") is not False or membership.get("truncated") is not False
+            or not isinstance(rows,list) or not isinstance(members,list) or not isinstance(captured,list)):
+        return result
+    if any(not isinstance(row,Mapping) or not isinstance(row.get("entity"),str) for row in rows+members):
+        return result
+    if any(not isinstance(item,tuple) or len(item)!=2 for item in captured):return result
+    roster=Counter(row["entity"] for row in rows)
+    roster_by_id={row["entity"]:row for row in rows}
+    member_counts=Counter(row["entity"] for row in members)
+    member_by_id={row["entity"]:row for row in members}
+    captured_counts=Counter(entity for row,_ in captured
+                            if isinstance((entity:=getattr(row,"entity_id",None)),str))
+    scope=set(roster)
+    for row,state in captured:
+        entity=getattr(row,"entity_id",None)
+        if (not isinstance(entity,str) or not _SENSOR_REPORT_ID.fullmatch(entity) or entity==anchor
+                or roster[entity]!=1 or member_counts[entity]!=1 or captured_counts[entity]!=1
+                or not exact_row(row,entity) or getattr(row,"domain",None)!=entity.split(".",1)[0]
+                or not can_read(entity)):
+            continue
+        member=member_by_id[entity];tags=member.get("label_ids")
+        if (member.get("relation") not in ("assignment","shared_assignment")
+                or not isinstance(tags,list) or len(tags)!=1 or not isinstance(tags[0],str)
+                or tags[0] not in getattr(owner,"labels",()) or tags[0] not in getattr(row,"labels",())):
+            continue
+        payload=None
+        if state is None and roster_by_id[entity].get("state")!="unknown":continue
+        if state is not None:
+            if getattr(state,"entity_id",None)!=entity:continue
+            attrs=getattr(state,"attributes",None)
+            if isinstance(attrs,Mapping):
+                value=getattr(state,"state",None) if not attrs.get("restored") and not attrs.get("assumed_state") else "unknown"
+                if roster_by_id[entity].get("state")!=(value[:96] if isinstance(value,str) else "unknown"):continue
+                # The projector consumes only the existing state validity
+                # markers and times. Never emit state value or attributes.
+                payload={"entity_id":entity,"state":getattr(state,"state",None),
+                         "attributes":{key:attrs[key] for key in ("restored","assumed_state") if key in attrs}}
+                for field in _SENSOR_REPORT_FIELDS:
+                    value=getattr(state,field,None)
+                    if isinstance(value,datetime):
+                        try:payload[field]=value.isoformat()
+                        except (TypeError,ValueError,OverflowError):pass
+        projection=project_sensor_report_times(entity,payload,scope,evaluated_at=evaluated_at)
+        if projection is None:continue
+        item={"entity":entity,"registry_id":row.id,"state_status":projection["state_status"],
+              "time_status":projection["time_status"],**dict.fromkeys(_SENSOR_REPORT_FIELDS)}
+        count=0
+        for field in _SENSOR_REPORT_FIELDS:
+            if projection[field] is not None:
+                try:
+                    item[field]=datetime.fromisoformat(projection[field]).astimezone(timezone.utc).isoformat(timespec="microseconds")
+                    count+=1
+                except (TypeError,ValueError,OverflowError):pass
+        item["time_status"]="observed" if count==3 else "partial" if count else "unknown"
+        result["items"].append(item)
+    result["items"].sort(key=lambda row:row["entity"])
+    if len(result["items"])==len(rows):result["coverage"]="complete_authorized_roster"
+    return result
 
 def _snapshot(row, entity, trusted_revisions):
     value = _state(row, entity)

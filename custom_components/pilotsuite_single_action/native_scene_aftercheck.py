@@ -6,6 +6,7 @@ scene configuration write, automatic reapplication or UI capability claim.
 """
 from dataclasses import dataclass, field
 from time import monotonic,time
+from secrets import token_hex
 
 from homeassistant.auth import EVENT_USER_UPDATED, EVENT_USER_REMOVED
 from homeassistant.auth.models import TOKEN_TYPE_NORMAL
@@ -63,6 +64,7 @@ def _same_scope(before,after):
 class _Record:
     scope: _Scope
     proof: str
+    observation_id: str
     subscription: object
     disconnect: object = None
     timer: object = None
@@ -105,6 +107,51 @@ class NativeSceneAftercheck:
             lr.EVENT_LABEL_REGISTRY_UPDATED,dr.EVENT_DEVICE_REGISTRY_UPDATED)]
         self.invalidators.extend(self.hass.bus.async_listen(event,self._changed_actor) for event in (EVENT_USER_UPDATED,EVENT_USER_REMOVED))
 
+    def preview_supported(self,connection,principal,session,anchor,claim):
+        """Contract hint from a *fresh, already admitted* native scene row.
+
+        This does not arm, capture, or evaluate eligible live targets. The
+        preview still requires the ordinary executor and its independent fresh
+        scope. The workspace caller has already reauthenticated the same
+        normal human session; no additional State or auth read here.
+        """
+        from collections.abc import Mapping
+        from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+        from homeassistant.components.homeassistant.scene import DATA_PLATFORM, HomeAssistantScene
+        if SCENE_AFTERCHECK_READY is not True or not self.source._active():
+            return False
+        try:
+            attached=connection.user
+            if (not isinstance(session,str) or not session or connection.refresh_token_id!=session or not attached or not principal
+                    or attached.id!=principal.id or not all(
+                        user.is_active is True and user.system_generated is False and user.is_admin is True
+                        for user in (attached,principal))):
+                return False
+            row,binding,state,leaves=claim
+            entity=row.entity_id
+            if (row.domain!='scene' or row.platform!='homeassistant' or row.disabled or row.hidden_by
+                    or binding.zone_id!=anchor or binding.member_id!=entity or binding.registry_id!=row.id
+                    or not row.unique_id or state.entity_id!=entity or state.state=='unavailable'
+                    or not isinstance(state.attributes,Mapping) or state.attributes.get('id')!=row.unique_id
+                    or any(key in state.attributes and state.attributes[key] is not False for key in ('restored','assumed_state'))
+                    or not isinstance(leaves,tuple) or not 1<=len(leaves)<=32
+                    or not all(isinstance(leaf,str) and leaf.startswith('light.') for leaf in leaves)
+                    or len(set(leaves))!=len(leaves)):
+                return False
+            if (not principal.permissions.check_entity(anchor,POLICY_READ)
+                    or not all(principal.permissions.check_entity(member,policy)
+                        for member in (entity,*leaves) for policy in (POLICY_READ,POLICY_CONTROL))):
+                return False
+            platform=self.hass.data.get(DATA_PLATFORM)
+            loaded=platform.entities.get(entity) if platform else None
+            return (type(loaded) is HomeAssistantScene and loaded.from_service is False
+                    and loaded.hass is self.hass and loaded.entity_id==entity and loaded.available is True
+                    and loaded.registry_entry is row and loaded.unique_id==row.unique_id
+                    and isinstance(loaded.scene_config.states,Mapping)
+                    and set(loaded.scene_config.states)==set(leaves))
+        except (ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+            return False
+
     def _scope(self,connection,binding):
         try:return self._read_scope(connection,binding)
         except (ValueError,TypeError,KeyError,AttributeError,RuntimeError):return None
@@ -145,24 +192,28 @@ class NativeSceneAftercheck:
             for unsubscribe in self.invalidators:unsubscribe()
             self.invalidators.clear()
 
-    def discard(self,connection):
-        self._drop(connection)
+    def discard_review(self,connection,observation_id):
+        # A stale review cannot discard another, newer run on this socket.
+        # Existing actor/scope invalidators continue to clear their records.
+        record=self.records.get(connection)
+        if record and isinstance(observation_id,str) and record.observation_id==observation_id:
+            self._drop(connection)
 
     def arm(self,connection,binding,proof):
         self._drop(connection)
-        if len(self.records)>=_MAX_OPEN:return False
+        if len(self.records)>=_MAX_OPEN:return None
         scope=self._scope(connection,binding)
-        if scope is None:return False
+        if scope is None:return None
         key=('pilotsuite-scene-aftercheck',id(self))
-        if key in connection.subscriptions:return False
-        record=_Record(scope,proof,key,arm_until=self.clock()+_ARM_SECONDS)
+        if key in connection.subscriptions:return None
+        record=_Record(scope,proof,token_hex(16),key,arm_until=self.clock()+_ARM_SECONDS)
         def disconnected():self._drop(connection,closing=True)
         record.disconnect=disconnected
         connection.subscriptions[key]=disconnected
         self.records[connection]=record
         self._watch_scope()
         record.timer=self.hass.loop.call_later(_ARM_SECONDS,lambda:self._expire(connection,record))
-        return True
+        return record.observation_id
 
     def _expire(self,connection,record):
         if self.records.get(connection) is record:self._drop(connection)
@@ -220,15 +271,18 @@ class NativeSceneAftercheck:
                             tuple(_Leaf(leaf.binding,leaf.target,None) for leaf in scope.leaves))
         record.timer=self.hass.loop.call_later(record.review_until-now,lambda:self._expire(connection,record))
 
-    def review(self,connection,binding):
+    def review(self,connection,binding,observation_id):
         record=self.records.get(connection)
-        if not record:return {'status':'unknown'}
+        # Exact observation handle is separate from the action proof/context;
+        # it never grants authority or clears a newer observation on mismatch.
+        if (not record or not isinstance(observation_id,str)
+                or observation_id!=record.observation_id):return {'status':'unknown'}
         deadline=record.review_until if record.context is not None else record.arm_until
         if self.clock()>=deadline:self._drop(connection);return {'status':'unknown'}
         if record.scope.binding!=binding or not record.submitted:return {'status':'unknown'}
         fresh=self._scope(connection,binding)
         if self.clock()>=deadline or not _same_scope(record.scope,fresh):self._drop(connection);return {'status':'unknown'}
-        if not record.complete:return {'status':'collecting'}
+        if not record.complete:return {'status':'collecting','aftercheck_id':record.observation_id}
         rows=[]
         for leaf in fresh.leaves:
             entity=leaf.binding.member_id;reached=record.reached.get(entity);state=leaf.state
@@ -238,4 +292,4 @@ class NativeSceneAftercheck:
                 elif state.last_changed>reached and state.context.id!=record.context:status='reached_then_changed'
             rows.append({'entity':entity,'status':status})
         return {'status':'observed' if all(row['status']!='unknown' for row in rows) else 'unknown',
-                'coverage':'original_onoff_leaves_only','rows':rows}
+                'coverage':'original_onoff_leaves_only','rows':rows,'aftercheck_id':record.observation_id}

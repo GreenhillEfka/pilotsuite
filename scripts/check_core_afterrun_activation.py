@@ -31,7 +31,7 @@ RULE_KEY='pilot_fixture_afterrun'
 PATH='action/0/choose/0/sequence/0'
 
 
-async def run(expected_core,*,multi=False,start_only=False):
+async def run(expected_core,*,multi=False,start_only=False,short_minus_two=False):
     assert version('homeassistant')==expected_core
     network.async_load_adapters=no_adapters
     with tempfile.TemporaryDirectory(prefix='ps-afterrun-action-core-') as directory:
@@ -50,8 +50,8 @@ async def run(expected_core,*,multi=False,start_only=False):
             'actions':[{'choose':[{'conditions':when('away'),'sequence':[start]},
                                   {'conditions':when('done'),'sequence':[{'stop':'Fixture completed'}]}]},
                        {'if':when('pulse'),'then':[start]}]}
-        baseline=5 if multi else 10
-        window_seconds=1095 if multi else 3
+        baseline=5 if multi else 7 if short_minus_two else 10
+        window_seconds=1095 if multi else 20 if short_minus_two else 3
         config={'homeassistant':{'name':'Disposable R2 action','latitude':0,'longitude':0,'elevation':0,'time_zone':'UTC','unit_system':'metric'},
             'http':{'server_host':'127.0.0.1','server_port':port},'api':{},'websocket_api':{},'frontend':{},'config':{},
             DOMAIN:{'native_zones':True,'native_sidebar':False},
@@ -66,8 +66,20 @@ async def run(expected_core,*,multi=False,start_only=False):
         try:
             from custom_components.pilotsuite_single_action import native_afterrun_activation as activation
             assert activation.DEPARTURE_OBSERVATION_READY is False
-            with patch.object(activation,'DEPARTURE_OBSERVATION_READY',True):
-                assert await async_from_config_dict(config,hass) is hass
+            observed=[]
+            if short_minus_two:
+                from custom_components.pilotsuite_single_action import native_afterrun_departures as departures
+                original_start=departures.start_departure_observation
+                async def capture_actual(*args,**kwargs):
+                    result=await original_start(*args,**kwargs)
+                    observed.append(result);return result
+                # Registration captures the actual function in a closure.
+                # Test-only capture returns it unchanged, never synthesizes evidence.
+                with patch.object(activation,'DEPARTURE_OBSERVATION_READY',True),patch.object(departures,'start_departure_observation',side_effect=capture_actual):
+                    assert await async_from_config_dict(config,hass) is hass
+            else:
+                with patch.object(activation,'DEPARTURE_OBSERVATION_READY',True):
+                    assert await async_from_config_dict(config,hass) is hass
             await hass.async_start();await hass.async_block_till_done()
             await hass.auth.async_create_user('Synthetic fixture owner',group_ids=[GROUP_ID_ADMIN])
             admin=await hass.auth.async_create_user('Synthetic admin',group_ids=[GROUP_ID_ADMIN])
@@ -222,8 +234,88 @@ async def run(expected_core,*,multi=False,start_only=False):
                         print(f'PASS genuine wall-clock two distinct all-variant opportunities in {monotonic()-started:.1f}s, completed common denominator, exact Recorder, no score or recommendation',flush=True)
                     finally:
                         remove_run();remove_end()
+                async def run_short_minus_two(owner):
+                    # Only actual disposable original rule/timer are driven.
+                    # The 20s observer is a deliberately incomplete short
+                    # probe; never claim a calibrated seven-minute cohort.
+                    from datetime import datetime,timezone
+                    from time import monotonic
+                    from homeassistant.components.automation.const import EVENT_AUTOMATION_TRIGGERED
+                    from homeassistant.components.trace.util import async_get_trace
+                    from custom_components.pilotsuite_single_action.afterrun_evidence import exact_timer_start
+                    from custom_components.pilotsuite_single_action.afterrun_quality import QUALITY_EVIDENCE_READY
+                    assert QUALITY_EVIDENCE_READY is False and activation.DEPARTURE_OBSERVATION_READY is False
+                    assert proof['baseline']==7 and proof['grid']==(5,30,1)
+                    original_helper=hass.states.get(HELPER)
+                    original_rule=registry.async_get(rule);original_timer=registry.async_get(TIMER)
+                    starts=[];finishes=[]
+                    @callback
+                    def rule_started(event):
+                        if event.data.get('entity_id')==rule:starts.append(event)
+                    @callback
+                    def timer_finished(event):
+                        if event.data.get('entity_id')==TIMER:finishes.append(event)
+                    remove_run=hass.bus.async_listen(EVENT_AUTOMATION_TRIGGERED,rule_started)
+                    remove_end=hass.bus.async_listen('timer.finished',timer_finished)
+                    try:
+                        await review(owner)
+                        prepared=await call(owner,'prepare',candidate=5)
+                        assert prepared and prepared['status']=='confirmation_required' and not prepared['active'],prepared
+                        assert prepared['baseline']==7 and prepared['candidate']==5 and prepared['variants']==[5,6,8,9] and prepared['window_seconds']==20
+                        assert prepared['quality_available'] is False
+                        assert not actions and hass.states.get(TIMER).state=='idle'
+                        active=await start(owner,prepared['proof'])
+                        observer,=observed;assert observer and observer.is_current()
+                        assert not actions and hass.states.get(HELPER) is original_helper
+                        started=monotonic()
+                        # A real departure executes the existing HA rule, not
+                        # the chosen minus-two comparison value.
+                        hass.states.async_set(ANCHOR,'off',{'device_class':'occupancy'})
+                        cause=hass.states.get(ANCHOR).context.id
+                        async def wait_run(parent,count):
+                            for _ in range(50):
+                                await asyncio.sleep(.075)
+                                matched=[event for event in starts if event.context.parent_id==parent]
+                                if len(matched)==1 and len(actions)>=count:break
+                            assert len(matched)==1 and len(actions)>=count, (starts,actions)
+                            await hass.async_block_till_done()
+                            raw=await async_get_trace(hass,'automation.'+proof['native_rule_id'],matched[0].data['run_id'])
+                            return matched[0],raw
+                        first,raw=await wait_run(cause,1)
+                        timing=exact_timer_start(raw,timer=TIMER,baseline=7,expected_path=proof['path'])
+                        assert timing and timing[1]==420,timing
+                        first_deadline=datetime.fromisoformat(hass.states.get(TIMER).attributes['finishes_at']).timestamp()
+                        assert 418<=first_deadline-timing[0]<=422 and hass.states.get(TIMER).state=='active'
+                        assert observer.is_current() and not finishes
+                        print('START genuine baseline 7 min / candidate 5 min, original HA trace 420s; no candidate apply',flush=True)
+                        # The new ledger correctly retains a real return. It
+                        # must not silently transform a retrigger into a fresh
+                        # independent full-horizon departure or make a score.
+                        hass.states.async_set(ANCHOR,'on',{'device_class':'occupancy'})
+                        await hass.async_block_till_done();assert observer.is_current() and not finishes
+                        assert datetime.now(timezone.utc).timestamp()<first_deadline
+                        hass.states.async_set(MOTION,'on',{'device_class':'motion'})
+                        pulse=hass.states.get(MOTION).context.id
+                        second,raw=await wait_run(pulse,2)
+                        retrigger=exact_timer_start(raw,timer=TIMER,baseline=7,expected_path='action/1/then/0')
+                        assert retrigger and retrigger[1]==450 and second.context.id!=first.context.id,retrigger
+                        assert datetime.now(timezone.utc).timestamp()<first_deadline and monotonic()-started<10
+                        assert not observer.is_current(),'real original timer retrigger failed to invalidate observer'
+                        assert await call(owner,'finish',proof=active) is None
+                        assert await call(owner,'finish',proof=active) is None
+                        assert not finishes and hass.states.get(TIMER).state=='active'
+                        assert hass.states.get(HELPER) is original_helper and float(original_helper.state)==7
+                        assert registry.async_get(rule) is original_rule and registry.async_get(TIMER) is original_timer
+                        assert current_afterrun(hass,admin,ANCHOR,rule,HELPER,PATH)==proof
+                        assert [(action['domain'],action['service']) for action in actions]==[('timer','start'),('timer','start')],actions
+                        print(f'PASS genuine Core {expected_core}: baseline7 grid[5,30,1] / ±1·2, selected−2, exact original timer/helper unchanged, real early return retained, retrigger before natural deadline invalidated, no cohort/score/candidate apply',flush=True)
+                    finally:
+                        remove_run();remove_end()
                 try:
                     owner,owner_token=await connect(admin);other,_=await connect(admin);read_only,_=await connect(reader)
+                    if short_minus_two:
+                        await run_short_minus_two(owner)
+                        return
                     if multi:
                         await run_multi(owner)
                         return
@@ -310,6 +402,7 @@ if __name__=='__main__':
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--multi-opportunity',action='store_true',help='optional genuine 1095s server window; never ordinary CI')
     group.add_argument('--multi-start-only',action='store_true',help='actual first 300s timer start only; no completed cohort claim')
+    group.add_argument('--short-minus-two',action='store_true',help='optional genuine baseline7 candidate5 early return/retrigger; no full timer horizon or production activation')
     args=parser.parse_args()
     asyncio.run(asyncio.wait_for(run(args.expected_core,multi=args.multi_opportunity or args.multi_start_only,
-                                    start_only=args.multi_start_only),1200 if args.multi_opportunity else 60))
+                                    start_only=args.multi_start_only,short_minus_two=args.short_minus_two),1200 if args.multi_opportunity else 60))

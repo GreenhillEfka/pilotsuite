@@ -31,7 +31,7 @@ from homeassistant.helpers.storage import Store
 from test_native_workspace_install_core import DOMAIN, ROOT, choose_workspace, no_adapters, assert_disposable_modules
 
 
-async def run(expected_core, complete, extra_boundaries=False, browser_probe=False):
+async def run(expected_core, complete, extra_boundaries=False, browser_probe=False, full_browser=False):
     assert version('homeassistant') == expected_core
     original=ROOT/'custom_components'/DOMAIN/'native_motion_proposal_source.py'
     data=original.read_bytes();marker=b'MOTION_PROPOSALS_READY=False'
@@ -51,6 +51,13 @@ async def run(expected_core, complete, extra_boundaries=False, browser_probe=Fal
             'time_zone':'UTC','unit_system':'metric'},'http':{'server_host':'127.0.0.1','server_port':port},
             'api':{},'websocket_api':{},'frontend':{},'config':{},
             'recorder':{'commit_interval':0,'auto_purge':False,'auto_repack':False}}
+        if full_browser:
+            config['light']={}
+            config['scene']=[{'id':'route_arrival','name':'Route arrival fixture',
+                              'entities':{'light.chain_fixture':{'state':'on','color_mode':'onoff'}}}]
+            config['automation']=[{'id':'route_existing','alias':'Route existing fixture',
+                'triggers':[{'trigger':'event','event_type':'isolated_route_never_fired'}],
+                'actions':[{'action':'scene.turn_on','target':{'entity_id':'scene.route_arrival_fixture'}}]}]
         try:
             assert await async_from_config_dict(config,hass) is hass
             await hass.async_start();await hass.async_block_till_done()
@@ -75,16 +82,45 @@ async def run(expected_core, complete, extra_boundaries=False, browser_probe=Fal
             registry,areas,labels=er.async_get(hass),ar.async_get(hass),lr.async_get(hass)
             marker_id=labels.async_create(name='Habitus Zone').label_id
             assert marker_id=='habitus_zone'
-            tags=[]
+            tags=[];zone_areas=[]
             for i,(anchor,motion) in enumerate(zip(pair,sensors,strict=True)):
                 tag=labels.async_create(name=f'Synthetic route zone {i}').label_id;tags.append(tag)
-                area=areas.async_create(f'Synthetic route zone {i}',labels={tag}).id
+                area=areas.async_create(f'Synthetic route zone {i}',labels={tag}).id;zone_areas.append(area)
                 for key,kind in ((anchor,'occupancy'),(motion,'motion')):
                     entry=registry.async_get_or_create('binary_sensor','route_fixture',key,
                         suggested_object_id=key.split('.',1)[1],original_device_class=kind)
                     assert entry.entity_id==key
                     registry.async_update_entity(key,area_id=area,labels={marker_id,tag} if key==anchor else {tag})
                     hass.states.async_set(key,'off',{'device_class':kind})
+            if full_browser:
+                from homeassistant.components.light import LightEntity,ColorMode,DATA_COMPONENT
+                from custom_components.pilotsuite_single_action.scene_scope import native_scene
+                from custom_components.pilotsuite_single_action.native import CONTROL_LABEL
+                class ChainFixtureLight(LightEntity):
+                    _attr_name='Chain fixture'
+                    _attr_unique_id='chain_fixture'
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    async def async_turn_on(self,**kwargs):raise AssertionError('No fixture light action permitted')
+                    async def async_turn_off(self,**kwargs):raise AssertionError('No fixture light action permitted')
+                inert=ChainFixtureLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([inert])
+                await hass.async_block_till_done()
+                leaf=inert.entity_id;assert leaf=='light.chain_fixture' and registry.async_get(leaf)
+                fixture_scene='scene.route_arrival_fixture';fixture_rule='automation.route_existing_fixture'
+                assert registry.async_get(fixture_scene) and registry.async_get(fixture_rule)
+                control=labels.async_create(name='PilotSuite Control').label_id
+                scene_label=labels.async_create(name='PilotSuite Zone Scene').label_id
+                assert control==CONTROL_LABEL and scene_label=='pilotsuite_zone_scene'
+                registry.async_update_entity(leaf,area_id=zone_areas[1],labels={tags[1],control})
+                registry.async_update_entity(fixture_scene,area_id=zone_areas[1],labels={tags[1],control,scene_label})
+                registry.async_update_entity(fixture_rule,area_id=zone_areas[1],labels={tags[1]})
+                await hass.async_block_till_done()
+                scene_binding=native_scene(hass,pair[1],fixture_scene,admin)
+                assert scene_binding and scene_binding[2]==(leaf,),scene_binding
+                assert hass.states.get(fixture_rule).attributes.get('id')=='route_existing'
             await hass.async_block_till_done();await recorder.async_block_till_done()
             calls=[];remove=hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:calls.append({'data':event.data,'time':monotonic(),'context':event.context.id,'actor':event.context.user_id,'parent':event.context.parent_id}))
             origin=f'http://127.0.0.1:{port}'
@@ -136,19 +172,43 @@ async def run(expected_core, complete, extra_boundaries=False, browser_probe=Fal
                         if (onboarding:=hass.data.get('onboarding')) is not None:onboarding.onboarded=True
                         def reply(payload):print('PILOTSUITE_PROTOCOL:'+json.dumps(payload),flush=True)
                         reply({'port':port,'version':expected_core,'browser':{'username':username,'password':password},
-                               'pair':pair,'sensors':sensors})
-                        contexts=[]
+                               'pair':pair,'sensors':sensors,**({'scene':fixture_scene,'rule':fixture_rule,'leaf':leaf} if full_browser else {})})
+                        contexts=[];observed=False
                         while line:=await asyncio.to_thread(sys.stdin.readline):
                             operation=json.loads(line)
                             if operation=={'operation':'stop'}:break
-                            if operation=={'operation':'interrupt'}:
+                            if full_browser and operation=={'operation':'observe'}:
+                                assert not observed
+                                observed=True;opened=monotonic()
+                                async def pulse(key):
+                                    await asyncio.sleep(.075);hass.states.async_set(key,'on',{'device_class':'motion'});await hass.async_block_till_done()
+                                    await asyncio.sleep(.075);hass.states.async_set(key,'off',{'device_class':'motion'});await hass.async_block_till_done()
+                                for key in (sensors[0],sensors[1],sensors[0],sensors[1],sensors[0]):await pulse(key)
+                                await asyncio.sleep(62)
+                                for key in (sensors[1],sensors[0],sensors[1],sensors[0],sensors[1],sensors[0],sensors[0]):await pulse(key)
+                                while (remaining:=905-(monotonic()-opened))>0:await asyncio.sleep(min(30,remaining))
+                                await recorder.async_block_till_done();await hass.async_block_till_done()
+                                reply({'observed':True,'seconds':int(monotonic()-opened)})
+                            elif full_browser and operation=={'operation':'audit-complete'}:
+                                raw=await Store(hass,1,DOMAIN+'.finite_learning',private=True,read_only=True).async_load()
+                                [row]=raw['profiles'].values();review=row['review']
+                                assert row['windows']==1 and row['enrolled'] is True and review['status']=='reconciled_observation',row
+                                assert all(p['observed_follows']>=3 and p['distinct_minute_bins']>=2 for p in review['proposals']),review
+                                assert any(p['counterexamples'] for p in review['proposals']),review
+                                assert set((p['from'],p['to']) for p in review['proposals'])=={(pair[0],pair[1]),(pair[1],pair[0])},review
+                                assert not calls,calls
+                                assert hass.states.get(leaf).state=='off' and hass.states.get(pair[1]).state=='off'
+                                assert original.read_bytes()==data
+                                assert native_scene(hass,pair[1],fixture_scene,admin)[0]==scene_binding[0]
+                                reply({'audit_complete':True,'windows':row['windows'],'proposals':len(review['proposals']),'services':len(calls)})
+                            elif not full_browser and operation=={'operation':'interrupt'}:
                                 for service in ('disable','enable'):
                                     context=Context();contexts.append(('recorder',service,context.id))
                                     await hass.services.async_call('recorder',service,blocking=True,context=context)
                                     await hass.async_block_till_done()
                                     assert recorder.enabled is (service=='enable')
                                 reply({'interrupted':True,'recorder_enabled':recorder.enabled})
-                            elif operation=={'operation':'audit'}:
+                            elif not full_browser and operation=={'operation':'audit'}:
                                 raw=await Store(hass,1,DOMAIN+'.finite_learning',private=True,read_only=True).async_load()
                                 [row]=raw['profiles'].values()
                                 assert row['windows']==0 and row['enrolled'] is False and row['review'] is None,row
@@ -273,6 +333,7 @@ async def run(expected_core, complete, extra_boundaries=False, browser_probe=Fal
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--expected-core',required=True,choices=('2026.12.2','2026.12.3'));parser.add_argument('--complete-window',action='store_true')
-    parser.add_argument('--extra-boundaries',action='store_true');parser.add_argument('--browser-probe',action='store_true');args=parser.parse_args()
+    parser.add_argument('--extra-boundaries',action='store_true');parser.add_argument('--browser-probe',action='store_true');parser.add_argument('--browser-complete-handover',action='store_true');args=parser.parse_args()
     assert sum((args.complete_window,args.extra_boundaries,args.browser_probe))<=1,'separate full zero-service witness from short Recorder control tests'
-    asyncio.run(asyncio.wait_for(run(args.expected_core,args.complete_window,args.extra_boundaries,args.browser_probe),990 if args.complete_window else 180 if args.browser_probe else 90))
+    assert not args.browser_complete_handover or args.browser_probe
+    asyncio.run(asyncio.wait_for(run(args.expected_core,args.complete_window,args.extra_boundaries,args.browser_probe,args.browser_complete_handover),1080 if args.browser_complete_handover else 990 if args.complete_window else 180 if args.browser_probe else 90))

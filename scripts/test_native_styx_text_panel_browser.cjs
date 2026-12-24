@@ -53,8 +53,15 @@ const modules=new Set(['styx_native_text_panel.js','styx_native_text_client.js',
    });
    const check=page.getByRole('button',{name:'Verfügbare Textanbieter prüfen',exact:true});
    await check.waitFor();
-   await page.getByText(/Hermes Agent: nur separater manueller Anschluss geplant/).waitFor();
+   await page.getByText(/Hermes Agent \(lokal\): Unter Home Assistant/).waitFor();
    assert.equal(await page.locator("[data-ps-hermes-manual-boundary]").count(),1);
+   const hermes=page.locator("[data-ps-hermes-manual-boundary]");
+   assert.match(await hermes.innerText(),/Einstellungen → Apps → PilotSuite → Konfiguration.*Hermes \(lokal\) · API-Passwort/);
+   assert.match(await hermes.innerText(),/https:\/\/homeassistant.local:8443/);
+   assert.match(await hermes.innerText(),/optionalen Einstellungen.*nicht den separaten Assist-Schlüssel/);
+   assert.match(await hermes.innerText(),/nur die PilotSuite-App neu starten.*Modellkatalog, nicht den Chat.*gesperrt/);
+   assert.equal(await hermes.locator('a,button,input').count(),0);
+   assert.equal(await page.getByRole('textbox',{name:/Hermes.*Passwort/}).count(),0);
    assert.deepEqual(await page.evaluate(()=>window.calls),[]);
    await page.evaluate(()=>window.holdCatalogue=true);await check.click();await page.waitForFunction(()=>!!window.catalogueReply);
    await page.evaluate(()=>{window.hideStyx(true);window.hideStyx(false);window.holdCatalogue=false;window.catalogueReply();});

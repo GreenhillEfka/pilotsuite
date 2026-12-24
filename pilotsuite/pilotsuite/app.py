@@ -124,9 +124,17 @@ async def request_context(
     response.headers["X-Request-ID"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    # Only the actual workspace's scoped camera component creates local
+    # object URLs from already-authorized image bytes. Permit the existing
+    # in-memory still to decode there; no network, script or other route
+    # allowance, and no camera capability on the rescue document.
+    workspace_image = (request.match_info.route.name == "pilot-workspace" and
+                       response.status == 200 and response.content_type == "text/html" and
+                       request.app[SERVICE_KEY]._rescue_error is None)
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self'; script-src 'self'; "
-        "img-src 'self' data:; connect-src 'self'"
+        + ("img-src 'self' data: blob:; " if workspace_image else "img-src 'self' data:; ")
+        + "connect-src 'self'"
     )
     return response
 

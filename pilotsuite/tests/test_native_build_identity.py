@@ -48,12 +48,13 @@ class NativeBuildIdentityTests(unittest.TestCase):
 
     def test_historical_inventory_remains_exact_with_new_current_member(self):
         prior = "af1d0e2ec67f8cabd668e11175ad3e2a0d51ed65"
-        # All nine currently approved additions postdate this exact frozen 199-member
+        # All twelve currently approved additions postdate this exact frozen 199-member
         # ref. Preserve its independently frozen name fingerprint, not a generic
         # current-minus-one-member allowance.
         later = {"native_ai_data_authority.py", "stable_private_maintenance.py", "stable_private_enrollment.py",
                  "zone_light_observation.py", "zone_energy_observation.py", "house_presence_observation.py", "house_weather_observation.py",
-                 "native_scene_aftercheck.py", "native_direct_undo_timeline.py"}
+                 "native_scene_aftercheck.py", "native_direct_undo_timeline.py", "sensor_comparison.py", "native_sensor_comparison.py",
+                 "native_departure_coverage.py"}
         self.assertTrue(later <= self.records.keys())
         old = {name: content for name, content in self.records.items() if name not in later}
         self.assertEqual(MEMBERS["validate_records"](old, historical_commit=prior), old)

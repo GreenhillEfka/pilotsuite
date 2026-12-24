@@ -78,6 +78,10 @@ test('App native form starts empty, no scope reads, model or submission until ex
  methods.showNativeStyx.call(local);
  const form=root.children[0].children[0],input=form.children[1];
  assert.equal(input.value,'');assert.deepEqual(calls,[]);
+ const help=root.children.find(row=>Object.hasOwn(row.dataset,'psHermesManualBoundary'));
+ assert.match(help.textContent,/Hermes \(lokal\) · API-Passwort/);
+ assert.match(help.textContent,/Modellkatalog, nicht den Chat.*gesperrt/);
+ assert.equal(help.children.length,0);
  input.value='Ist die Präsenz im Labor aktiv?';form.onsubmit({preventDefault(){}});
  await Promise.resolve();
  assert.deepEqual(calls,[{type:'dialog',payload:{question:'Ist die Präsenz im Labor aktiv?'}}]);

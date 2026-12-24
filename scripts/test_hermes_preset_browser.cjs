@@ -43,6 +43,8 @@ async function run(){
    assert(await manual.isDisabled());
    await preset.getByText(/Passwort ausschließlich unter Home Assistant.*Hermes \(lokal\) · API-Passwort/).waitFor();
    await preset.getByText(/Manuelle Hermes-Nachrichten sind noch nicht freigegeben/).waitFor();
+   await preset.getByText(/Kein gültiger separater Hermes-Anschluss in der App-Konfiguration bestätigt/).waitFor();
+   await preset.getByText(/Auch eine erfolgreiche Modellliste ist kein Chat-Test/).waitFor();
    assert.equal(await origin.getAttribute('readonly'),'');
    assert.equal(await origin.inputValue(),'https://homeassistant.local:8443');
    assert(!requests.some(([method])=>method==='POST'));
@@ -50,18 +52,21 @@ async function run(){
    await button.click();await page.getByText('Verbindungstest nur für bestätigte Administratoren im Ingress.',{exact:true}).waitFor();
    simulated={status:'connected',model_count:2};
    await button.click();await page.getByText('Modellliste bestätigt: 2 Modelle. Kein Chat getestet.',{exact:true}).waitFor();
+   simulated={status:'connected',model_count:0};
+   await button.click();await page.getByText('Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.',{exact:true}).waitFor();
+   assert(await manual.isDisabled());
    simulated={status:'tls_untrusted'};
    await button.click();await page.getByText('HTTPS-Zertifikat oder Hostname nicht bestätigt. Vertrauenswürdige Hermes-CA in der App-Konfiguration eintragen oder Zertifikat korrigieren.',{exact:true}).waitFor();
    simulated={status:'invalid_ca'};
    await button.click();await page.getByText('CA-Eintrag ungültig. Nur ein öffentliches CA-Zertifikat im PEM-Format eintragen.',{exact:true}).waitFor();
    assert.equal(await key.inputValue(),'');
-   assert.equal(requests.filter(([method])=>method==='POST').length,4);
+   assert.equal(requests.filter(([method])=>method==='POST').length,5);
    assert.equal(await page.locator('#styx-primary-provider option[value="hermes"]').count(),0);
    assert.equal(await page.locator('#styx-fallback-provider option[value="hermes"]').count(),0);
    assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
    await page.reload();await preset.waitFor();assert.equal(await origin.inputValue(),'https://homeassistant.local:8443');
    assert(requests.every(([method,r])=>new URL(r).origin===local&&(method==='GET'||(method==='POST'&&new URL(r).pathname.endsWith('/api/v1/chat/hermes-models')))));
-   assert.equal(requests.filter(([method])=>method==='POST').length,4);
+   assert.equal(requests.filter(([method])=>method==='POST').length,5);
    assert(!requests.some(([,r])=>r.includes('/v1/models')||r.includes('fixture.invalid')));
    await page.close();console.log(`${width}: fixed TLS preset, explicit check, denied actor/connected/untrusted outcomes; no automatic or external calls`);
   }

@@ -92,6 +92,57 @@ class NativeTopology(unittest.TestCase):
         self.assertIsNone(resolve({'hall'},{'unmapped'},known,owners))
 
 
+class RuleOperation(unittest.TestCase):
+    def setUp(self):
+        self.normalize=topology['project_rule_operation']
+
+    def test_exact_counts_are_reported_without_execution_claims(self):
+        samples=(
+            ('on',{'mode':'single','current':0},{'mode':'single','reported_runs':0}),
+            ('off',{'mode':'single','current':1},{'mode':'single','reported_runs':1}),
+            ('on',{'mode':'restart','current':2},{'mode':'restart','reported_runs':2}),
+            ('off',{'mode':'restart','current':1},{'mode':'restart','reported_runs':1}),
+            ('on',{'mode':'parallel','current':3,'max':5},{'mode':'parallel','reported_runs':3,'configured_max':5}),
+            ('off',{'mode':'queued','current':3,'max':3},{'mode':'queued','reported_runs':3,'configured_max':3}),
+            ('on',{'mode':'queued','current':0,'max':1},{'mode':'queued','reported_runs':0,'configured_max':1}),
+        )
+        for state,attrs,expected in samples:
+            with self.subTest(state=state,attrs=attrs):
+                self.assertEqual(self.normalize(state,attrs),expected)
+        sample={'mode':'queued','current':2,'max':10,'restored':False,'assumed_state':False,
+                'last_triggered':'private','id':'private-id','friendly_name':'private-name'}
+        original=dict(sample)
+        self.assertEqual(self.normalize('on',sample),{'mode':'queued','reported_runs':2,'configured_max':10})
+        self.assertEqual(sample,original)
+
+    def test_unknown_stale_or_non_stock_forms_are_not_zero(self):
+        normal={'mode':'single','current':0}
+        for state in ('unknown','unavailable','ON','',None,False,1):
+            with self.subTest(state=state):self.assertIsNone(self.normalize(state,normal))
+        for attrs in (None,[],(),{},dict(mode='queued'),dict(current=0),dict(mode='other',current=0)):
+            with self.subTest(attrs=attrs):self.assertIsNone(self.normalize('on',attrs))
+        for key in ('restored','assumed_state'):
+            for value in (True,None,0,1,'false',[]):
+                with self.subTest(key=key,value=value):
+                    self.assertIsNone(self.normalize('on',{**normal,key:value}))
+        for invalid in (False,True,'0','1',0.0,1.5,-1,None,2**53):
+            with self.subTest(current=invalid):
+                self.assertIsNone(self.normalize('on',{'mode':'restart','current':invalid}))
+        self.assertIsNone(self.normalize('on',{'mode':'single','current':2}))
+        for mode in ('single','restart'):
+            for maximum in (None,1,7):
+                self.assertIsNone(self.normalize('on',{'mode':mode,'current':0,'max':maximum}))
+
+    def test_capacity_is_exact_and_safe_for_json_number_transport(self):
+        for mode in ('queued','parallel'):
+            for maximum in (False,True,'5',5.0,None,0,-1,2**53):
+                self.assertIsNone(self.normalize('on',{'mode':mode,'current':0,'max':maximum}))
+            self.assertIsNone(self.normalize('on',{'mode':mode,'current':0}))
+            self.assertIsNone(self.normalize('off',{'mode':mode,'current':6,'max':5}))
+            self.assertEqual(self.normalize('on',{'mode':mode,'current':2**53-1,'max':2**53-1}),
+                             {'mode':mode,'reported_runs':2**53-1,'configured_max':2**53-1})
+
+
 class FixedDaily(unittest.TestCase):
     def projected(self,at,now,zone='Europe/Berlin',**row):
         return topology['project_fixed_daily']({'triggers':[{'trigger':'time','at':at,**row}]},

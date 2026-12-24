@@ -46,7 +46,7 @@ const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         await page.getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Einstellungen',exact:true}).press('Enter');
         const section=page.getByRole('region',{name:'Version und Sicherungen',exact:true});
         await section.getByRole('button',{name:'PilotSuite-Status prüfen',exact:true}).press('Enter');
-        const original=section.getByRole('button',{name:'Original-Updatekarte öffnen',exact:true});await original.waitFor();
+        const original=section.getByRole('button',{name:'Original-App-Updatekarte öffnen',exact:true});await original.waitFor();
         const before=await page.evaluate(()=>document.querySelector('home-assistant').hass.states['update.pilotsuite_fixture_renamed'].attributes.installed_version);
         await original.press('Enter');const modal=page.locator('ha-more-info-dialog');
         await modal.getByText('PilotSuite inert update',{exact:true}).first().waitFor();await modal.getByRole('button',{name:'Update',exact:true}).waitFor();

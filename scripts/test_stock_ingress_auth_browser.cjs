@@ -107,11 +107,9 @@ function start(script,args,find){
   const primary=await context.newPage();await primary.goto(origin+'/pilot-release-test');
   const appFrame=primary.frameLocator('iframe[title="PilotSuite"]');
   const close=appFrame.locator('#app-release-notice[open] #app-release-close');
-  const legacyDisclosure=appFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
   if(!process.env.PILOTSUITE_AUTH_MENU_EXPECT_BASELINE){
     await appFrame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true}).waitFor();
     if(await close.count())await close.click();
-    await legacyDisclosure.click();
   }
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
@@ -2260,11 +2258,9 @@ function start(script,args,find){
   await failurePage.goto(origin+'/pilot-release-test');
   const failureFrame=failurePage.frameLocator('iframe[title="PilotSuite"]');
   const failureConnect=failureFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  const failureDisclosure=failureFrame.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true});
-  await failureDisclosure.waitFor();
   const failureNotice=failureFrame.locator('#app-release-notice[open] #app-release-close');
   if(await failureNotice.count())await failureNotice.click();
-  await failureDisclosure.click();await failureConnect.waitFor();
+  await failureConnect.waitFor();
   const [failureLogin]=await Promise.all([failurePage.waitForEvent('popup'),failureConnect.click()]);
   await failureLogin.waitForURL(u=>u.pathname==='/auth/authorize');
   await failureLogin.locator('input[name="username"]').fill(data.browser.username);

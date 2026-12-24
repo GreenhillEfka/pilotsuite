@@ -33,6 +33,39 @@ def verified_target_zone(entity_labels, location_labels, known_zone_tags, owners
 
 
 
+def project_rule_operation(state, attributes):
+    """Normalize an admitted current stock automation State, never run proof.
+
+    The caller first validates current exact entity/loaded stock identity and
+    read scope. Home Assistant reports Script.runs, including waits in queued
+    mode; this cannot distinguish executing, queued, or physical effects.
+    Disabled triggers can coexist with runs when stop_actions=False.
+    This pure projection returns None for unknown, never an invented zero.
+    """
+    if type(state) is not str or state not in ('on','off') or type(attributes) is not dict:
+        return None
+    if any(key in attributes and attributes[key] is not False for key in ('restored','assumed_state')):
+        return None
+    mode=attributes.get('mode')
+    current=attributes.get('current')
+    max_safe_integer=2**53-1
+    if type(mode) is not str or mode not in ('single','restart','parallel','queued'):
+        return None
+    if type(current) is not int or not 0<=current<=max_safe_integer:
+        return None
+    result={'mode':mode,'reported_runs':current}
+    if mode in ('parallel','queued'):
+        maximum=attributes.get('max')
+        if type(maximum) is not int or not 1<=maximum<=max_safe_integer or current>maximum:
+            return None
+        result['configured_max']=maximum
+    elif 'max' in attributes or (mode=='single' and current>1):
+        # Stock exposes MAX only for parallel/queued. Restart appends a new
+        # run before stopping others; transient counts are not parallel proof.
+        return None
+    return result
+
+
 def project_fixed_daily(config, now, zone):
     """One literal daily wall-clock trigger, never an execution forecast."""
     if type(config) is not dict or type(now) is not datetime or now.tzinfo is None:

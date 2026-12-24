@@ -117,3 +117,109 @@ class EvidenceTest(unittest.TestCase):
         empty=observed(anchor,{}, {anchor,LIGHT},start,end)
         self.assertEqual(empty['series_with_known_gaps'],2)
         self.assertEqual(empty['light_ons'],0)
+
+class SensorReportTimesTest(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime
+        self.project = importlib.import_module(package.__name__ + ".zone_activity_evidence").project_sensor_report_times
+        self.entity = "sensor.tem"
+        self.now = datetime.fromisoformat("2026-12-24T05:10:00+00:00")
+        self.base = dict(entity_id=self.entity, state="23.4", attributes={"unit_of_measurement":"°C","secret":"private"},
+                         last_changed="2026-12-24T01:00:00+00:00",
+                         last_updated="2026-12-24T05:00:00+00:00",
+                         last_reported="2026-12-24T05:09:00+00:00")
+        self.fields = ("last_changed", "last_updated", "last_reported")
+
+    def get(self, row=None, *, entity=None, scope=None, now=None):
+        entity = self.entity if entity is None else entity
+        return self.project(entity, self.base if row is None else row,
+                            {entity} if scope is None else scope,
+                            evaluated_at=self.now if now is None else now)
+
+    def test_constant_reports_and_attribute_updates_are_separate(self):
+        expected = {"schema":"pilotsuite/sensor-report-times/1", "basis":"ha_state_machine_timestamps_only",
+                    "entity":self.entity, "evaluated_at":self.now.isoformat(),
+                    "state_status":"reported", "time_status":"observed",
+                    **{key:self.base[key] for key in self.fields}}
+        got = self.get()
+        self.assertEqual(got, expected)
+        self.assertNotIn("23.4", str(got))
+        self.assertNotIn("private", str(got))
+        equal = dict(self.base, last_changed=self.base["last_updated"])
+        self.assertEqual(self.get(equal)["last_changed"], self.get(equal)["last_updated"])
+        repeated = dict(self.base, last_reported=self.now.isoformat())
+        self.assertEqual(self.get(repeated)["last_reported"], self.now.isoformat())
+        self.assertEqual(self.get(repeated)["last_changed"], self.base["last_changed"])
+        binary = dict(self.base, entity_id="binary_sensor.motion",state="off")
+        self.assertEqual(self.get(binary,entity="binary_sensor.motion")["time_status"],"observed")
+
+    def test_unavailable_is_distinct_but_reports_no_physical_measurement(self):
+        row = dict(self.base,state="unavailable")
+        result = self.get(row)
+        self.assertEqual(result["state_status"],"unavailable")
+        self.assertEqual(result["time_status"],"observed")
+        self.assertEqual(result["last_reported"],self.base["last_reported"])
+        for value in ("unknown","", "   "):
+            self.assertUnknown(self.get(dict(self.base,state=value)))
+        for attrs in ({"restored":True},{"assumed_state":True},{"restored":None},{"assumed_state":"false"},[],None):
+            self.assertUnknown(self.get(dict(self.base,attributes=attrs)))
+        self.assertEqual(self.get(dict(self.base,attributes={"restored":False,"assumed_state":False}))["time_status"],"observed")
+
+    def assertUnknown(self, result):
+        self.assertEqual(result["state_status"],"unknown")
+        self.assertEqual(result["time_status"],"unknown")
+        self.assertTrue(all(result[k] is None for k in self.fields))
+
+    def test_scope_and_exact_serialized_identity(self):
+        self.assertIsNone(self.get(scope={"sensor.foreign"}))
+        for scope in ([],[self.entity],self.entity,{},42):
+            self.assertIsNone(self.get(scope=scope))
+        for entity in ("light.desk","sensor.","sensor.BAD","sensor."+"a"*129,"sensor.a.b"):
+            self.assertIsNone(self.get(entity=entity))
+        for row in ({},[],42,dict(self.base,entity_id="sensor.foreign"),dict(self.base,entity_id=None)):
+            self.assertUnknown(self.get(row))
+        self.assertUnknown(self.project(self.entity,None,{self.entity},evaluated_at=self.now))
+        self.assertIsNone(self.get(now=self.now.replace(tzinfo=None)))
+        self.assertIsNone(self.get(now=self.now.isoformat()))
+
+    def test_missing_and_malformed_timestamps_never_fallback(self):
+        for missing in self.fields:
+            row = dict(self.base);row.pop(missing)
+            result = self.get(row)
+            self.assertIsNone(result[missing]);self.assertEqual(result["time_status"],"partial")
+            self.assertTrue(all(result[k] == self.base[k] for k in self.fields if k!=missing))
+        for raw in (None,123,self.now,"2026-12-24T01:00:00","2026-12-24 01:00:00+00:00",
+                    "2026-12-24T01:00:00+00:70","2026-12-24T01:00:00+24:00",
+                    "2026-12-24T01:00:00."+"1"*65+"Z","2026-12-24T05:10:01Z",
+                    "2026-02-31T01:00:00Z","2026-12-24T01:00:00.1234567Z"):
+            result = self.get(dict(self.base,last_changed=raw))
+            self.assertIsNone(result["last_changed"]);self.assertEqual(result["time_status"],"partial")
+        result=self.get(dict(self.base,**dict.fromkeys(self.fields)))
+        self.assertEqual(result["state_status"],"reported")
+        self.assertEqual(result["time_status"],"unknown")
+
+    def test_pairwise_inconsistent_fields_both_withheld(self):
+        result=self.get(dict(self.base,last_changed="2026-12-24T05:01:00Z"))
+        self.assertIsNone(result["last_changed"]);self.assertIsNone(result["last_updated"])
+        self.assertEqual(result["last_reported"],self.base["last_reported"])
+        self.assertEqual(result["time_status"],"partial")
+        result=self.get(dict(self.base,last_reported="2026-12-24T04:50:00Z"))
+        self.assertEqual(result["last_changed"],self.base["last_changed"])
+        self.assertIsNone(result["last_updated"]);self.assertIsNone(result["last_reported"])
+        result=self.get(dict(self.base,last_updated=None,last_reported="2026-12-24T00:50:00Z"))
+        self.assertTrue(all(result[k] is None for k in self.fields))
+        result=self.get(dict(self.base,last_changed="2026-12-24T05:09:00Z",
+                             last_updated="2026-12-24T05:01:00Z",last_reported="2026-12-24T05:00:00Z"))
+        self.assertEqual(result["time_status"],"unknown")
+        self.assertTrue(all(result[k] is None for k in self.fields))
+
+    def test_timezone_order_by_instant_not_wall_clock(self):
+        result=self.get(dict(self.base,last_changed="2026-12-24T03:00:00+02:00",
+                             last_updated="2026-12-24T04:00:00-01:00",
+                             last_reported="2026-12-24T05:09:00Z"))
+        self.assertEqual(result["time_status"],"observed")
+        self.assertEqual(result["last_changed"],"2026-12-24T03:00:00+02:00")
+        self.assertEqual(result["last_updated"],"2026-12-24T04:00:00-01:00")
+        self.assertEqual(result["last_reported"],"2026-12-24T05:09:00+00:00")
+        future=self.get(dict(self.base,last_reported="2026-12-24T04:10:01-01:00"))
+        self.assertIsNone(future["last_reported"])

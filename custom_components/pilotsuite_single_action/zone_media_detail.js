@@ -10,6 +10,120 @@ const safeText=(x,max=120)=>typeof x==='string'?x.trim().slice(0,max):'';
 const safeSources=rows=>Array.isArray(rows)&&rows.length>0&&rows.length<=64&&rows.every(value=>typeof value==='string'&&value.trim()&&value.length<=120&&!/[\x00-\x1f]/.test(value))&&new Set(rows).size===rows.length?rows:[];
 const safeVolume=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1;
 
+// Display-only relation from an already admitted physical-device projection
+// and the current authenticated HA display registry. No opaque registry ID
+// exists in this frontend map; never persist or use this relation as a grant.
+const physicalDevice=id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id);
+function mediaGroupRegistrySnapshot(entity,device,label,entities){
+  if(!entities||typeof entities!=='object'||Array.isArray(entities)||!Object.hasOwn(entities,entity))return null;
+  const entry=entities[entity],labels=entry?.labels;
+  if(!entry||typeof entry!=='object'||Array.isArray(entry)||entry.entity_id!==entity||entry.device_id!==device||
+    entry.hidden||entry.hidden_by||entry.disabled||entry.disabled_by||
+    !Array.isArray(labels)||labels.length>32||labels.some(id=>typeof id!=='string'||!/^[a-z0-9_]{1,128}$/.test(id))||
+    new Set(labels).size!==labels.length||!labels.includes(label)||labels.includes('habitus_zone'))return null;
+  // The actual stock display row has no opaque registry ID. Retain the
+  // exact observed row object and marker only for this short presentation;
+  // optional identity fields are corroboration, never a durable binding.
+  const optional=['area_id','platform','id','registry_id'];
+  if(optional.some(key=>Object.hasOwn(entry,key)&&entry[key]!=null&&
+    (typeof entry[key]!=='string'||!entry[key].trim()||entry[key].length>128||/[\x00-\x1f\x7f]/.test(entry[key]))))return null;
+  const fields=['entity_id','device_id',...optional,'hidden','hidden_by','disabled','disabled_by'];
+  const marker=fields.map(key=>[Object.hasOwn(entry,key),entry[key]]);
+  return {entry,labels:[...labels].sort(),marker};
+}
+function currentMediaGroupRow(row,device,entities){
+  const current=row&&mediaGroupRegistrySnapshot(row.entity,device,row.label,entities),prior=row?.registry;
+  return !!current&&!!prior&&current.entry===prior.entry&&Array.isArray(prior.labels)&&
+    current.labels.length===prior.labels.length&&current.labels.every((id,index)=>id===prior.labels[index])&&
+    Array.isArray(prior.marker)&&current.marker.length===prior.marker.length&&
+    current.marker.every(([present,value],index)=>present===prior.marker[index]?.[0]&&Object.is(value,prior.marker[index]?.[1]));
+}
+export function mediaSiblingGroupCurrent(group,entities){
+  return !!group&&physicalDevice(group.device)&&Array.isArray(group.rows)&&group.rows.length>=2&&group.rows.length<=16&&
+    new Set(group.rows.map(row=>row?.entity)).size===group.rows.length&&
+    group.rows.every(row=>currentMediaGroupRow(row,group.device,entities));
+}
+export function scopedMediaSiblingGroups(scope,visible,entities){
+  const ds=scope?.device_scope,players=ds?.players,devices=ds?.devices,standalone=ds?.standalone,labels=scope?.label_membership;
+  if(!entities||typeof entities!=='object'||Array.isArray(entities)||!Array.isArray(visible)||visible.length>16||
+    !Array.isArray(players)||players.length>16||players.some(id=>typeof id!=='string'||!PLAYER.test(id))||new Set(players).size!==players.length||
+    !Array.isArray(devices)||devices.length>768||!Array.isArray(standalone)||standalone.length>768||
+    !Array.isArray(scope?.members)||scope.members.length>128||labels?.truncated!==false||!Array.isArray(labels.items)||labels.items.length>512||
+    devices.some(group=>typeof group?.id!=='string'||!Array.isArray(group.entities)||group.entities.length>768||
+      group.entities.some(id=>typeof id!=='string'))||standalone.some(id=>typeof id!=='string')||
+    devices.reduce((n,group)=>n+group.entities.length,standalone.length)>768)return [];
+  const counts=new Map(),groups=new Map();
+  for(const id of standalone)counts.set(id,(counts.get(id)??0)+1);
+  for(const group of devices){
+    groups.set(group.id,(groups.get(group.id)??0)+1);
+    for(const id of group.entities)counts.set(id,(counts.get(id)??0)+1);
+  }
+  const admitted=new Set(players),visibleSet=new Set(visible);
+  if(visibleSet.size!==visible.length)return [];
+  const result=[];
+  for(const group of devices){
+    if(!physicalDevice(group.id)||groups.get(group.id)!==1)continue;
+    const siblings=group.entities.filter(id=>admitted.has(id)&&visibleSet.has(id));
+    if(siblings.length<2||new Set(siblings).size!==siblings.length)continue;
+    const rows=[];
+    for(const entity of siblings){
+      const members=scope.members.filter(row=>row?.entity===entity),membership=labels.items.filter(row=>row?.entity===entity);
+      const item=membership[0],tag=item?.label_ids;
+      if(counts.get(entity)!==1||members.length!==1||membership.length!==1||item.relation!=='service_zone'||
+        !Array.isArray(tag)||tag.length!==1||typeof tag[0]!=='string'||!/^[a-z0-9_]{1,128}$/.test(tag[0]))break;
+      const registry=mediaGroupRegistrySnapshot(entity,group.id,tag[0],entities);
+      if(!registry)break;
+      rows.push({entity,name:safeText(members[0].name,160)||entity,label:tag[0],registry});
+    }
+    if(rows.length===siblings.length)result.push({device:group.id,rows});
+  }
+  return result;
+}
+function mediaSiblingStatus(row,states){
+  const sample=Object.hasOwn(states??{},row.entity)?states[row.entity]:null,attrs=sample?.attributes;
+  if(sample?.entity_id!==row.entity||!attrs||typeof attrs!=='object'||Array.isArray(attrs))return 'Zustand nicht bestätigt.';
+  if(attrs.assumed_state===true)return 'Zustand nur angenommen.';
+  if(attrs.restored===true)return 'Zustand wiederhergestellt – nicht aktuell bestätigt.';
+  if(['assumed_state','restored'].some(key=>Object.hasOwn(attrs,key)&&attrs[key]!==false))return 'Zustand nicht bestätigt.';
+  if(!owns(STATUS,sample.state))return 'Zustand nicht verfügbar.';
+  const title=['playing','paused','buffering'].includes(sample.state)?safeText(attrs.media_title):'';
+  const mask=attrs.supported_features,features=[];
+  if(Number.isSafeInteger(mask)&&mask>=0){
+    if(mask&16384)features.push(mask&1?'Wiedergabe/Pause':'Wiedergabe');else if(mask&1)features.push('Pause');
+    if(mask&4)features.push(mask&1024?'Lautstärke (Wert/Schritte)':'Lautstärke-Wert');else if(mask&1024)features.push('Lautstärke-Schritte');
+    if(mask&2048)features.push('Quelle');
+    if(mask&128)features.push(mask&256?'Ein/Aus':'Einschalten');else if(mask&256)features.push('Ausschalten');
+  }
+  return STATUS[sample.state]+(title?' · '+title:'')+' · '+(features.length?'Gemeldet: '+features.join(', '):'Keine dieser Funktionen bestätigt');
+}
+export function mountMediaSiblingSummary(host,{group,entities,current,focusOriginal}={}){
+  if(!mediaSiblingGroupCurrent(group,entities)||current?.()!==true)return null;
+  const doc=host.ownerDocument,root=doc.createElement('section'),title=doc.createElement('h4'),list=doc.createElement('ul');
+  root.className='ps-media-siblings';root.setAttribute('aria-label','Originalentitäten dieses Geräts');
+  root.style.cssText='min-width:0;overflow-wrap:anywhere;border-block-start:1px solid var(--divider-color,#9baeb9);padding-block-start:.4rem;margin-block:.4rem;';
+  title.textContent='Originalentitäten dieses Geräts';title.style.margin='.2rem 0';
+  const note=doc.createElement('p');note.textContent='Angezeigte Originale · getrennte Steuerung.';
+  note.style.margin='.2rem 0';list.style.cssText='list-style:none;padding:0;margin:0;display:grid;gap:.45rem;min-width:0;';
+  root.append(title,note,list);
+  let closed=false;
+  const valid=()=>!closed&&root.isConnected&&current?.()===true&&mediaSiblingGroupCurrent(group,entities);
+  const destroy=()=>{closed=true;root.remove();};
+  const slots=group.rows.map(row=>{
+    const item=doc.createElement('li'),name=doc.createElement('strong'),id=doc.createElement('code'),
+      status=doc.createElement('span'),button=doc.createElement('button');
+    item.dataset.mediaSibling=row.entity;item.style.cssText='display:grid;gap:.15rem;min-width:0;overflow-wrap:anywhere;';
+    name.textContent=row.name;id.textContent=row.entity;status.setAttribute('data-media-sibling-status','');
+    button.type='button';button.textContent='Zur Originalkarte';button.style.cssText='min-height:44px;min-width:0;white-space:normal;';
+    button.setAttribute('aria-label','Zur Originalkarte: '+row.entity);
+    button.onclick=()=>{if(!valid()){destroy();return;}focusOriginal?.(row.entity);};
+    item.append(name,id,status,button);list.append(item);return {row,status};
+  });
+  host.append(root);
+  return {update(states){if(!valid()){destroy();return;}
+    for(const {row,status} of slots){const text=mediaSiblingStatus(row,states);if(status.textContent!==text)status.textContent=text;}
+  },destroy};
+}
+
 export function mediaArtwork(entity,picture){
   if(typeof entity!=='string'||!PLAYER.test(entity)||typeof picture!=='string'||
     picture.length>1800||!/^[^#\\\s]+$/.test(picture))return null;
@@ -37,7 +151,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   const clearArtwork=()=>{if(artwork){artwork.onerror=null;artwork.remove();}artwork=null;artworkKey=null;};
 
   async function send(view,action){
-    if(closed||pending||view!==snapshot||typeof onAction!=='function')return;
+    if(closed||pending||view!==snapshot||view.universalReadOnly||typeof onAction!=='function')return;
     pending=true;render();notice.textContent='Befehl wird geprüft …';
     const version=scopeVersion;
     const current=()=>!closed&&version===scopeVersion&&snapshot?.available;
@@ -65,7 +179,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       const matching=[...root.querySelectorAll('[data-media-control]')].find(el=>el.dataset.mediaControl===keep);
       (matching&&!matching.disabled?matching:heading).focus({preventScroll:true});
     };
-    if(!view||!view.available){root.append(make('p','Medienstatus nicht verfügbar.'));restore();return;}
+    const universalNote=()=>{if(view?.universalReadOnly)root.append(make('p','Konfigurierter Universal-Medienplayer: Steuerung im Home-Assistant-Originaldialog.'));};
+    if(!view||!view.available){root.append(make('p','Medienstatus nicht verfügbar.'));universalNote();restore();return;}
     const description=make('p',view.status+(view.title?' · '+view.title:'')
       +(view.source?' · Quelle: '+view.source:''));
     root.insertBefore(description,artwork);
@@ -74,6 +189,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       cover.referrerPolicy='no-referrer';cover.loading='lazy';cover.width=108;cover.height=108;
       artwork=cover;artworkKey=nextArtwork;
       cover.onerror=()=>{if(artwork===cover)clearArtwork();};root.append(cover);
+    }
+    if(view.universalReadOnly){
+      if(view.volume!==null)root.append(make('p','Lautstärke '+Math.round(view.volume*100)+' %'));
+      universalNote();restore();return;
     }
     const group=make('div');group.setAttribute('role','group');
     const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
@@ -142,10 +261,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       const remote=make('div');remote.setAttribute('role','group');remote.setAttribute('aria-label','Fernbedienung');
       for(const key of view.remoteKeys){
         const node=make('button',KEY_LABELS[key]);node.type='button';mark(node,'remote:'+key);
-        node.onclick=()=>void send(view,{kind:'remote',key});remote.append(node);
+        node.onclick=()=>void send(view,{kind:'remote',key,remote_entity:view.remoteEntity,remote_registry_id:view.remoteRegistryId});remote.append(node);
       }
       root.append(remote);
-    }
+    }else if(view.remoteUnavailable)root.append(make('p','Fernbedienung nicht verfügbar. Originalgerät in Home Assistant öffnen.'));
     restore();
   }
 
@@ -163,9 +282,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
         const attrs=state?.attributes;
         const available=state?.entity_id===entity&&typeof state.state==='string'&&
           owns(STATUS,state.state)&&attrs&&!attrs.restored&&!attrs.assumed_state;
+        const universalReadOnly=capabilities?.universal_read_only===true;
         const remote=capabilities?.remote;
         const remoteKeys=remote?.authorized===true&&remote.anchor===anchor&&remote.player===entity&&
-          typeof remote.entity==='string'&&(REMOTE.test(remote.entity)||remote.entity===entity)&&
+          typeof remote.entity==='string'&&REMOTE.test(remote.entity)&&/^[a-f0-9]{32}$/.test(remote.registry_id??'')&&
           Array.isArray(remote.keys)?[...new Set(remote.keys.filter(key=>typeof key==='string'&&owns(KEY_LABELS,key)))]:[];
         const playing=available&&['playing','paused','buffering'].includes(state.state);
         const singleton=capabilities?.sonos_group_singleton!==true||
@@ -173,7 +293,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
         const direct=attrs?.group_members==null||Array.isArray(attrs.group_members)&&attrs.group_members.length===1&&attrs.group_members[0]===entity;
         const volumeStep=available&&singleton&&direct&&!['off','standby'].includes(state.state)&&
           Number.isSafeInteger(attrs.supported_features)&&attrs.supported_features>=0&&(attrs.supported_features&1024)!==0;
-        snapshot={name:safeText(payload.name),available,
+        snapshot={name:safeText(payload.name),available,universalReadOnly,
           revision:safeText(payload.revision,160)===payload.revision?payload.revision:'',
           status:available?STATUS[state.state]:'',playback:state?.state,
           title:playing?safeText(attrs.media_title):'',
@@ -183,9 +303,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           volumeSet:capabilities?.volume===true,volumeUp:volumeStep&&capabilities?.volume_up===true,
           volumeDown:volumeStep&&capabilities?.volume_down===true,play:singleton&&capabilities?.play===true,
           pause:singleton&&capabilities?.pause===true,powerOn:singleton&&capabilities?.turn_on===true,powerOff:singleton&&capabilities?.turn_off===true,
-          sources:available&&singleton&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys};
+          sources:available&&singleton&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys,remoteEntity:remote?.entity,remoteRegistryId:remote?.registry_id,
+          remoteUnavailable:capabilities?.remote_unavailable===true||remote?.authorized===true&&!remoteKeys.length};
       }
-      if(sourceDraft&&(!snapshot?.available||!snapshot.revision||snapshot.currentSource!==sourceDraft.base||
+      if(sourceDraft&&(!snapshot?.available||snapshot.universalReadOnly||!snapshot.revision||snapshot.currentSource!==sourceDraft.base||
         !snapshot.sources.includes(sourceDraft.choice)))sourceDraft=null;
       if(!snapshot?.available){scopeVersion++;notice.textContent='';}
       render();

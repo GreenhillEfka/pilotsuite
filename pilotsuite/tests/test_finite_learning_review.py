@@ -215,6 +215,53 @@ class FiniteReviewTests(TestCase):
         p["enrolled"]=True;p["episodes"]=-1
         self.assertIsNone(get(p,SCOPE,stored_key=key))
 
+    def assert_native_reason(self,p,expected,scope=SCOPE,entity=LIGHT):
+        row=next(row for row in review.native_observed_review(p,scope)["lights"] if row["entity"]==entity)
+        self.assertEqual(row["readiness_reason"],expected)
+        self.assertFalse(row["recommend"]);self.assertIsNone(row["pattern_quality"]["score"])
+
+    def test_native_readiness_reason_scope_and_holdout(self):
+        p=manager.empty_profile(SCOPE)
+        self.assert_native_reason(p,"incomplete_holdout")
+        self.assert_native_reason(p,"not_candidate",entity=COVERED)
+        for day in (1,2,3):p=add(p,day)
+        for candidates in (None,(LIGHT,LIGHT),(LIGHT,"light.foreign")):
+            scope=arrival.Scope("actor","session",SCOPE.revision,ANCHOR,SCOPE.lights,candidates)
+            self.assert_native_reason(p,"unresolved_rule_scope",scope)
+        narrower=arrival.Scope("actor","session",SCOPE.revision,ANCHOR,(LIGHT,),(LIGHT,))
+        self.assert_native_reason(p,"unresolved_rule_scope",narrower)
+        p["review"]["blocked"]=True
+        self.assert_native_reason(p,"incomplete_holdout")
+        p["enrolled"]=False
+        self.assert_native_reason(p,"unresolved_rule_scope")
+
+    def test_native_readiness_reason_independent_positive_and_share(self):
+        p=manager.empty_profile(SCOPE)
+        for day,hour,hit in [(1,12,True),(2,12,True),(2,13,True)]:
+            p=add(p,day,hit,hour=hour)
+        self.assert_native_reason(p,"insufficient_prior_hit_days")
+        p=add(p,3,True)
+        p=add(p,3,False,hour=13)
+        self.assert_native_reason(p,"negative_holdout")
+        for history,reason in (
+            ([(1,True),(2,True),(3,False),(4,True)],"verification_pending"),
+            ([(1,True),(2,True),(3,False),(4,False),(5,True)],"insufficient_manual_share"),
+        ):
+            p=manager.empty_profile(SCOPE)
+            for day,hit in history:p=add(p,day,hit)
+            self.assert_native_reason(p,reason)
+
+    def test_native_readiness_reason_rejects_unallocated_days(self):
+        p=manager.empty_profile(SCOPE)
+        start=when(1,23)+timedelta(minutes=55)
+        p=manager.add_window(p,SCOPE,(arrival.Episode((LIGHT,)),),start,start+timedelta(minutes=15))
+        self.assert_native_reason(p,"incomplete_holdout")
+        for day in (2,3,4):p=add(p,day)
+        self.assert_native_reason(p,"incomplete_day_evidence")
+        # A legacy aggregate with no allocated days cannot become a holdout.
+        p["review"]=review.review_stats()
+        self.assert_native_reason(p,"incomplete_holdout")
+
     def test_strict_direct_group_and_indirect_targets(self):
         group="light.group"
         config={"actions":[{"choose":[{"conditions":[],"sequence":[{"action":"light.turn_on","target":{"entity_id":group}}]}]},

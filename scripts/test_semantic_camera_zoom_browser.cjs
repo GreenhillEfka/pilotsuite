@@ -13,7 +13,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    if(request.pathname.startsWith('/api/hls/')){await new Promise(r=>setTimeout(r,2000));return route.abort().catch(()=>{});}
    return name?route.fulfill({contentType:'text/javascript',path:path.join(root,name)}):route.fulfill({contentType:'text/html',body:'<ps-zone-action></ps-zone-action>'});
   });
-  await page.route(url=>url.hostname!=='camera-semantic.fixture',route=>route.abort());
+  await page.route(url=>url.hostname!=='camera-semantic.fixture'&&!(url.protocol==='blob:'&&url.origin==='http://camera-semantic.fixture'),route=>route.abort());
   await page.goto('http://camera-semantic.fixture/');await page.addScriptTag({path:path.join(root,'zone.js')});
   const host=page.locator('ps-zone-action');
   await host.evaluate(el=>{
@@ -34,7 +34,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     fetchWithAuth:async url=>{
      cameraCalls.push(['snapshot',url]);
      if(url!=='/api/camera_proxy/'+id)throw Error('wrong camera');
-     const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+     const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGMQ2bKTpohh1IJRC0YtGLVg1IJRC0YtGLVgaFgAAPG2gz2WlWA3AAAAAElFTkSuQmCC'),c=>c.charCodeAt(0));
      return {ok:true,blob:async()=>new Blob([bytes],{type:'image/png'})};
     },
     callWS:async req=>{
@@ -69,7 +69,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    else await page.evaluate(()=>window.openFull());
    const device=scope.locator('.native-brain-markers button[data-brain-key="device:cam"]');await device.waitFor();
    const before=await streams();await device.hover();assert.equal(await streams(),before);await device.press('+');
-   const detail=scope.locator('.brain-deep-camera');try{await detail.getByRole('img',{name:'Standbild der Kamera',exact:true}).waitFor();}catch(e){console.error(await page.evaluate(()=>cameraCalls),await scope.textContent());throw e;}assert.equal(await streams(),before);
+   const detail=scope.locator('.brain-deep-camera');try{await detail.getByRole('img',{name:'Standbild der Kamera',exact:true}).waitFor();}catch(e){console.error(await page.evaluate(()=>cameraCalls),await scope.textContent());throw e;}assert.equal(await streams(),before);assert.deepEqual(await detail.locator('img').evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);assert.match(await detail.locator('.ps-camera-detail [role=status]').textContent(),/Abruf im Browser: .*Aufnahmezeit unbekannt/);
    const pin=scope.locator('.native-brain-markers button[data-brain-key="camera.fixture"]');
    await pin.press('+');const video=detail.locator('video');await video.waitFor({state:'attached'});
    assert.equal(await streams(),before+1);assert.equal(await video.getAttribute('src'),'/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8');

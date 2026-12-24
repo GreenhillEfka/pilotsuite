@@ -221,7 +221,7 @@ def project_active_path(raw, binding, run_id, **kwargs):
     return rows[0] if len(rows)==1 else None
 
 
-def project_active_paths(raw, binding, run_id, *, current_config, get_state, can_use, now):
+def project_active_paths(raw, binding, run_id, *, current_config, get_state, can_use, now, rule_enabled_since):
     """Prove current states from one native run, even during a final delay."""
     running=field(raw,'state')=='running'
     delay=raw.get('last_step')=='action/2' and _trailing_delay(current_config) if isinstance(raw,Mapping) else None
@@ -239,6 +239,14 @@ def project_active_paths(raw, binding, run_id, *, current_config, get_state, can
     old, new = (field(trigger, key) for key in ('from_state','to_state'))
     if (field(trigger, 'platform') != 'state' or field(old,'entity_id') != receipt['input']
             or field(old,'state') != 'off' or field(new,'state') != 'on'):
+        return ()
+    # The current enabled interval must already have begun before this
+    # actual off->on trigger. Turning the rule back on cannot revive the
+    # earlier timer/output context. Equal timestamps do not prove ordering.
+    trigger_time=_timestamp(field(new,'last_changed'))
+    started=_timestamp(field(raw.get('timestamp'),'start'))
+    if (not isinstance(rule_enabled_since,datetime) or rule_enabled_since.utcoffset() is None
+            or not trigger_time or not started or not rule_enabled_since < trigger_time <= started <= now):
         return ()
     sensor_state = get_state(receipt['input'])
     if field(field(sensor_state, 'attributes'), 'device_class') not in ('motion','occupancy','presence'):

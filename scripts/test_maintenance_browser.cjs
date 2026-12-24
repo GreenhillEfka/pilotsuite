@@ -65,7 +65,9 @@ async function confirmRestoreWithKeyboard(page){
     await page.locator('#maintenance-density').selectOption('compact');
     assert.equal(await page.locator('html').getAttribute('data-ps-theme'),'dark');
     assert.equal(await page.locator('html').getAttribute('data-ps-density'),'compact');
-    assert.match(await page.locator('#native-install').innerText(),/in Home Assistant installieren/);
+    assert.equal(await page.locator('#native-install').innerText(),'App-Update in Home Assistant öffnen');
+    assert.equal(await page.locator('#maintenance-native-marketplace').innerText(),'Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.');
+    assert.equal(await page.locator('#native-install').getAttribute('target'),'_top');
     assert.deepEqual((await f.command({action:'snapshot'})).helper_reads,[]);
     console.log('ok 1 - version history, native install handoff, and unsaved-edit navigation guard');
 

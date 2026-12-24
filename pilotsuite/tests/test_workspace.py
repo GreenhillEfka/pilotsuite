@@ -32,6 +32,23 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1,html.count('id="'+identity+'"'))
         self.assertIn("script-src 'self'",response.headers['Content-Security-Policy'])
         self.assertEqual(404,(await self.client.get('/assets/workspace-unlisted.js')).status)
+    async def test_local_camera_blob_is_image_only_on_successful_workspace_html(self):
+        baseline="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'"
+        workspace=baseline.replace("img-src 'self' data:;", "img-src 'self' data: blob:;")
+        for path in ('/', '/?habitus_zone=binary_sensor.fixture'):
+            response=await self.client.get(path)
+            self.assertEqual(200,response.status);self.assertEqual('text/html',response.content_type)
+            self.assertEqual(workspace,response.headers['Content-Security-Policy'])
+            self.assertEqual('nosniff',response.headers['X-Content-Type-Options'])
+            self.assertEqual('no-referrer',response.headers['Referrer-Policy'])
+        for path in ('/assets/workspace.js','/api/v1/status','/dokumentation','/maintenance','/health'):
+            response=await self.client.get(path)
+            self.assertEqual(200,response.status,path)
+            self.assertEqual(baseline,response.headers['Content-Security-Policy'],path)
+        self.app[SERVICE_KEY]._rescue_error='synthetic_database_failure'
+        response=await self.client.get('/')
+        self.assertEqual(200,response.status);self.assertEqual(baseline,response.headers['Content-Security-Policy'])
+
     async def test_store_bundle_companion_assets_are_exact_and_read_only(self):
         from pilotsuite.panel_assets import PANEL_ASSETS
         ingress='/assets/app-panel/'  # Supervisor removes its prefix before forwarding.

@@ -25,6 +25,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
  const examples=page.getByRole('group',{name:'Beispielfragen einsetzen'});
  const read=()=>page.evaluate(()=>calls);
  await field.waitFor();
+ const hermes=page.locator('[data-ps-hermes-manual-boundary]');
+ assert.equal(await hermes.count(),1);
+ assert.match(await hermes.innerText(),/Einstellungen → Apps → PilotSuite → Konfiguration.*Hermes \(lokal\) · API-Passwort/);
+ assert.match(await hermes.innerText(),/optionalen Einstellungen.*https:\/\/homeassistant.local:8443/);
+ assert.match(await hermes.innerText(),/Modellkatalog, nicht den Chat.*gesperrt/);
+ assert.equal(await hermes.locator('a,button,input').count(),0);
+ assert.deepEqual(await read(),[]);assert.equal(page.context().pages().length,1);
  for(const [caption,question,answer] of [
   ['Temperatur','Wie ist die Temperatur in Laborbüro?','Temperatur 21,5 °C'],
   ['Luftfeuchtigkeit','Wie ist die Luftfeuchtigkeit in Laborbüro?','Luftfeuchtigkeit 45 %'],

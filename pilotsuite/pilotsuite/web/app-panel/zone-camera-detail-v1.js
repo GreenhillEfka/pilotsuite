@@ -43,8 +43,16 @@ export function nativeCameraStreamPath(value) {
   return typeof value==='string'&&NATIVE_HLS.test(value)?value:null;
 }
 
+// Browser receive time only: HA's camera proxy and entity revision do not
+// identify the camera's actual capture time (including cached camera frames).
+function stillReceipt(value){
+  if(!Number.isSafeInteger(value)||value<946684800000||value>Date.now())return 'Abrufzeit im Browser unbekannt';
+  try{return 'Abruf im Browser: '+new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'medium'}).format(new Date(value));}
+  catch{return 'Abrufzeit im Browser unbekannt';}
+}
+
 export function mountZoneCameraDetail(host,{
-  anchor,entity,name='Kamera',loadSnapshot,loadStream,attachHls,showHeading=true,
+  anchor,entity,name='Kamera',loadSnapshot,loadStream,attachHls,showHeading=true,scopeCurrent,
 }={}) {
   if(typeof anchor!=='string'||!anchor||typeof entity!=='string'||!CAMERA.test(entity))
     throw new TypeError('Invalid camera target');
@@ -57,21 +65,28 @@ export function mountZoneCameraDetail(host,{
   if(showHeading)region.append(make('h3',typeof name==='string'?name.slice(0,120):'Kamera'));
   region.append(status,media);
   host.append(region);
-  let current=null,closed=false,objectUrl=null,video=null,stopTransport=null;
+  let current=null,closed=false,objectUrl=null,decodingImage=null,video=null,stopTransport=null;
   const clean=()=>{
     current?.controller.abort();current=null;
     try{stopTransport?.();}catch{}stopTransport=null;
     if(video){video.onerror=null;video.pause();video.removeAttribute('src');video.load();video=null;}
+    if(decodingImage){decodingImage.removeAttribute('src');decodingImage=null;}
     media.replaceChildren();
     if(objectUrl){URLApi.revokeObjectURL(objectUrl);objectUrl=null;}
   };
-  const still=(blob)=>{
+  const still=async(blob,active)=>{
     if(!blob||!MIME.has(blob.type)||!Number.isSafeInteger(blob.size)||blob.size<1||blob.size>8_000_000)
       return false;
-    objectUrl=URLApi.createObjectURL(blob);
-    const img=make('img');img.src=objectUrl;img.alt='Standbild der Kamera';
-    img.referrerPolicy='no-referrer';media.append(img);
-    return true;
+    const url=URLApi.createObjectURL(blob);objectUrl=url;
+    const img=make('img');img.alt='Standbild der Kamera';
+    img.referrerPolicy='no-referrer';decodingImage=img;img.src=url;
+    let decoded=false;
+    try{
+      await img.decode();
+      if(!active()||objectUrl!==url||!img.naturalWidth||!img.naturalHeight)return false;
+      media.append(img);decoded=true;return true;
+    }catch{return false;}
+    finally{if(decodingImage===img)decodingImage=null;if(!decoded&&objectUrl===url){img.removeAttribute('src');URLApi.revokeObjectURL(url);objectUrl=null;}}
   };
   region.hidden=true;
 
@@ -89,16 +104,29 @@ export function mountZoneCameraDetail(host,{
     const cycle={key,controller:new AbortController()};
     current=cycle;
     const args={anchor,entity,revision,signal:cycle.controller.signal};
-    const active=()=>current===cycle&&!cycle.controller.signal.aborted&&!closed;
+    const active=()=>{
+      if(current!==cycle||cycle.controller.signal.aborted||closed||!region.isConnected)return false;
+      try{return typeof scopeCurrent!=='function'||scopeCurrent()===true;}catch{return false;}
+    };
+    if(!active()){clean();status.textContent='';return;}
     status.textContent='Kameradetail wird geladen …';
-    let hasImage=false,allowed=false;
+    let hasImage=false,allowed=false,receipt=null;
     try{
       const answer=typeof loadSnapshot==='function'?await loadSnapshot(args):null;
       if(!active())return;
       allowed=answer?.anchor===anchor&&answer.entity===entity&&answer.revision===revision&&answer.authorized===true;
-      if(allowed)hasImage=still(answer.blob);
+      if(allowed){
+        hasImage=await still(answer.blob,active);
+        if(!active())return;
+        if(hasImage)receipt=stillReceipt(answer.receivedAt);
+      }
     }catch{if(!active())return;}
-    status.textContent=hasImage?(live?'Standbild. Livebild nicht verfügbar.':'Standbild.'):'Kein Kamerabild verfügbar.';
+    // Neither a successful fetch nor the HA state revision proves capture
+    // freshness or a currently connected physical camera.
+    const stillText=hasImage?'Standbild (kein Livebild) · '+receipt+' · Aufnahmezeit unbekannt.':'Kein Kamerabild verfügbar.';
+    const withStill=message=>hasImage?stillText+' '+message:message;
+    const fallback=()=>{status.textContent=hasImage?withStill('Livebild nicht verfügbar.'):stillText;};
+    if(live)fallback();else status.textContent=stillText;
     if(!live||!allowed||canStream!==true||typeof loadStream!=='function')return;
     const candidate=make('video');
     const native=Boolean(candidate.canPlayType('application/vnd.apple.mpegurl'));
@@ -117,7 +145,7 @@ export function mountZoneCameraDetail(host,{
         if(!active()||video!==candidate)return;
         try{stopTransport?.();}catch{}stopTransport=null;
         candidate.onerror=null;candidate.pause();candidate.removeAttribute('src');candidate.load();candidate.remove();
-        video=null;status.textContent=hasImage?'Standbild. Livebild nicht verfügbar.':'Kein Kamerabild verfügbar.';
+        video=null;fallback();
       };
       if(native)candidate.src=path;
       else{
@@ -128,10 +156,14 @@ export function mountZoneCameraDetail(host,{
       }
       stopTransport=disposer;
       video=candidate;
-      media.append(candidate);status.textContent='Live-Wiedergabe geöffnet. Keine Aufzeichnung.';
-      void candidate.play().catch(()=>{});
+      media.append(candidate);status.textContent=withStill('Live-Wiedergabe angefordert. Keine Aufzeichnung durch PilotSuite.');
+      void candidate.play().then(()=>{
+        if(active()&&video===candidate)status.textContent=withStill('Live-Wiedergabe gestartet. Keine Aufzeichnung durch PilotSuite.');
+      },()=>{
+        if(active()&&video===candidate)status.textContent=withStill('Live-Wiedergabe nicht bestätigt. Keine Aufzeichnung durch PilotSuite.');
+      });
     }catch{
-      if(active())status.textContent=hasImage?'Standbild. Livebild nicht verfügbar.':'Kein Kamerabild verfügbar.';
+      if(active())fallback();
     }
   }
 

@@ -41,7 +41,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const sensorBinary=process.env.PILOTSUITE_TEST_BINARY_TIMELINE;
   const sensorSemantic=process.env.PILOTSUITE_TEST_BRAIN_SEMANTIC_SENSOR;
   const sensorPinned=!!sensorBinary||!!sensorSemantic||process.env.PILOTSUITE_TEST_BRAIN_PINNED_CLOSE==='1';
-  const sensorOriginal=sensorPinned||process.env.PILOTSUITE_TEST_MODERN_BRAIN_SENSOR_ORIGINAL==='1';
+  const reportClockApp=process.env.PILOTSUITE_TEST_SENSOR_REPORT_TIMES_APP==='1';
+  const sensorOriginal=reportClockApp||sensorPinned||process.env.PILOTSUITE_TEST_MODERN_BRAIN_SENSOR_ORIGINAL==='1';
   const mediaOriginal=process.env.PILOTSUITE_TEST_MODERN_BRAIN_MEDIA_ORIGINAL==='1';
   const multiDevice=mediaOriginal&&process.env.PILOTSUITE_TEST_MODERN_BRAIN_MULTI_DEVICE==='1';
   const mediaDialog=mediaOriginal&&process.env.PILOTSUITE_TEST_BRAIN_MEDIA_DIALOG==='1';
@@ -274,14 +275,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     row.include_start_time_state===false&&row.significant_changes_only===false&&Date.parse(row.end_time)-Date.parse(row.start_time)===7200000;
   const otherHistoryRead=row=>row.type==='history/history_during_period'&&!zoneTimelineRead(row);
   const calls=[],subscriptions=new Map(),nativeSwaggerVisits=[],brainOriginalVisits=[];
-  const cameraRequests=[];let cameraRevokeAfterSnapshot=false,holdCameraAccess=false,releaseCameraAccess=null;
+  const cameraRequests=[];let cameraRevokeAfterSnapshot=false,holdCameraAccess=false,releaseCameraAccess=null,cameraInvalidNext=false;
   if(cameraOriginal){
    context.on('request',request=>{if(/camera_proxy|\/api\/hls\//.test(new URL(request.url()).pathname))cameraRequests.push(request.url());});
    await context.route(app.origin+'/api/camera_proxy/'+originalEntity,route=>{
     assert.equal(route.request().method(),'GET');assert.equal(route.request().headers().authorization,'Bearer isolated-fixture-access');
     assert.equal(new URL(route.request().url()).search,'');
     if(cameraRevokeAfterSnapshot){cameraRevokeAfterSnapshot=false;originalRevoked=true;}
-    return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=','base64')});
+    const broken=cameraInvalidNext;cameraInvalidNext=false;return route.fulfill({contentType:'image/png',headers:{date:'Sat, 01 Jan 2000 00:00:00 GMT',age:'86400'},body:broken?Buffer.from([1,2,3]):Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGMQ2bKTpohh1IJRC0YtGLVg1IJRC0YtGLVgaFgAAPG2gz2WlWA3AAAAAElFTkSuQmCC','base64')});
    });
    // A native HLS-capable browser may fetch its playlist. Hold the synthetic
    // route instead of decoding real video; the test proves stream setup and
@@ -453,7 +454,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      ...(zoneMedia==='modern'&&row.include_device_scope===true?{device_scope:mediaCommon?{
       players:[zoneTv,zoneReceiver],devices:[{id:'fixture-tv',name:'Fixture TV',entities:[zoneTv]},{id:'fixture-sonos',name:'Test Sonos',entities:[zoneReceiver]}],
       media_capabilities:mediaCommonDenied?{}:{[zoneTv]:{pause:true,play:true,volume:true,source:true,turn_off:true,
-        remote:{authorized:true,anchor,player:zoneTv,entity:'remote.fixture_tv',keys:['home','back']}},[zoneReceiver]:{pause:true,play:true,volume:true}}
+        remote:{authorized:true,anchor,player:zoneTv,entity:'remote.fixture_tv',registry_id:'a'.repeat(32),keys:['home','back']}},[zoneReceiver]:{pause:true,play:true,volume:true}}
      }:{players:[zoneTv],media_capabilities:{[zoneTv]:{pause:true,play:true,volume_up:true,volume_down:true,source:true,turn_off:true}}}}:{}),
      ...(mediaOriginal&&row.include_device_scope===true?{device_scope:{players:originalRevoked?[]:[originalEntity],
       devices:[{id:'fixture-speaker',name:'Testlautsprecher',entities:multiDevice?[originalEntity,light]:[originalEntity]}],
@@ -477,6 +478,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       devices:[{id:'fixture-camera',name:'Testkamera',entities:[originalEntity]}]}}:{}),
      ...(inlineHistory&&!genericInline?{readings:inlineRows,readings_origin:'existing_zone_summary'}:{}),
      sensors:{items:inlineHistory?inlineRows.map(item=>({...item,state:String(item.value)})):sensorOriginal&&!originalRevoked?sensorRows():[],truncated:false},
+     ...(reportClockApp?{visual_id:'registry:'+'a'.repeat(32),label_membership:{truncated:false,items:[{entity:originalEntity,relation:'assignment',label_ids:['office']}]},
+       sensor_report_times:{schema:'pilotsuite/zone-sensor-report-times/1',basis:'ha_state_machine_timestamps_only',anchor,owner_registry_id:'a'.repeat(32),evaluated_at:'2026-12-24T05:10:04.123456+00:00',
+       coverage:'complete_authorized_roster',truncated:false,items:[{entity:originalEntity,registry_id:'b'.repeat(32),state_status:'reported',time_status:'observed',
+       last_changed:'2026-12-24T05:10:01.123456+00:00',last_updated:'2026-12-24T05:10:02.123456+00:00',last_reported:'2026-12-24T05:10:03.123456+00:00'}]}}:{}),
      rule_parameters:percentTrigger?[{entity:percentHelper,rule:percentRule,name:'Zielwert Arbeitszimmer',rule_name:'Zielwert geändert',kind:'percent_trigger',percent:Number(stored[percentHelper].state),unit:'%',config_revision:percentRevision,binding_revision:'b'.repeat(64)}]:luxCondition?[{entity:luxHelper,rule:luxRule,name:'Original-Lux-Grenze',rule_name:'Licht bei Dunkelheit',kind:'lux_condition',lx:Number(stored[luxHelper].state),unit:'lx',condition_scope:'global',condition_index:0,condition_sensor:luxSensor,condition_bound:'below',config_revision:luxRevision,binding_revision:'b'.repeat(64)}]:afterrun?[{entity:helper,rule,name:'Nachlauf Basis',rule_name:'Nachlaufregel'}]:[],
      ...(modernCap?{afterrun_cap_locations:true}:{}),
      ...(editorMode?.startsWith('native')&&row.include_zone_membership_review===true?{
@@ -810,7 +815,6 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await host.goto(app.origin+framePath);
    const child=await host.locator('iframe[title="PilotSuite Test"]').elementHandle();
    page=await child.contentFrame();assert(page);
-   await page.getByText('Erweiterte Technikdiagnose: bisherige Anmeldung (öffnet ein Fenster)',{exact:true}).click();
   }else await page.goto(app.href);
   const close=page.locator('#app-release-notice[open] #app-release-close');
   const connect=page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
@@ -841,15 +845,25 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    return;
   }
   const panel=page.locator('ps-zone-action').first();
+  if(reportClockApp){
+   await panel.getByRole('button',{name:/Laborbüro/}).first().click();
+   await panel.locator('[data-ps-sensor-reading="sensor.fixture_temperature"]').waitFor();
+   assert.equal(await panel.evaluate(el=>Object.hasOwn(el.ha,'entities')),false,'fixture must retain the actual App facade shape');
+   assert.equal(await panel.locator('[data-ps-sensor-report-times]').count(),0);
+   assert(calls.some(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor));
+   assert(!calls.some(row=>row.type.includes('sensor_report_times')||realCommands.has(row.type)));
+   console.log(width+': actual App server/facade with valid sensor sidecar but absent registry map safely hides Meldeuhr; no extra read or action');return;
+  }
   if(appStoreOriginal){
    await panel.waitFor();await panel.evaluate(el=>el.showNativeSettings(null,{section:'diagnostics'}));
    const section=panel.getByRole('region',{name:'Version und Sicherungen'});await section.getByText('Status gelesen.',{exact:true}).waitFor();
-   await section.getByText('0.1.0-alpha.135',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Original-Updatekarte öffnen'}).count(),0);
+   await section.getByText('0.1.0-alpha.135',{exact:true}).waitFor();assert.equal(await section.getByText('Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.',{exact:true}).count(),1);assert.equal(await section.getByRole('button',{name:'Original-App-Updatekarte öffnen'}).count(),0);
    const menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();
    await sidebar.getByRole('link',{name:'Diagnose',exact:true}).press('Enter');
    const dialog=page.getByRole('region',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe'),link=child.locator('#native-install');await link.waitFor();
    await link.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();assert.equal(await link.getAttribute('href'),'/config/apps/installed');assert.equal(await link.getAttribute('target'),'_top');
-   assert.equal(await child.getByRole('button',{name:'Original-Updatekarte öffnen'}).count(),0);assert.equal(context.pages().length,1);assert(!calls.some(row=>realCommands.has(row.type)));
+   assert.equal(await child.locator('#maintenance-native-marketplace').innerText(),'Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.');
+   assert.equal(await child.getByRole('button',{name:'Original-App-Updatekarte öffnen'}).count(),0);assert.equal(context.pages().length,1);assert(!calls.some(row=>realCommands.has(row.type)));
    console.log(width+': actual App positively supplied diagnostic marker still never exposes native update card; official same-tab path, no writes');return;
   }
   if(versionMode){
@@ -863,6 +877,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const dialog=page.getByRole('region',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
    await child.locator('#maintenance-version').getByText(/0\.1\.0-alpha\./).waitFor();
    const status=child.locator('#maintenance-native-version'),protocol=child.locator('#maintenance-native-protocol');
+   const marketplace=child.locator('#maintenance-native-marketplace'),unknownMarketplace='Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.';
+   assert.equal(await marketplace.innerText(),unknownMarketplace);
+   assert.match(await child.locator('#maintenance-version-note').innerText(),/Status lesen und App-Update allein erfordern keinen Core-Neustart/);
    const updateLink=child.locator('#native-install');await updateLink.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();
    assert.equal(await updateLink.getAttribute('href'),'/config/apps/installed');assert.equal(await updateLink.getAttribute('target'),'_top');
    if(modernVersion){
@@ -893,6 +910,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     assert.equal(await protocol.innerText(),'Nicht bestätigt');
     assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
     assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
+    assert.equal(await marketplace.innerText(),unknownMarketplace);
     assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
    }else{
     const next=child.getByRole('link',{name:'PilotSuite & Verbindung öffnen',exact:true});
@@ -2954,12 +2972,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   if(cameraZone){
    const card=panel.locator('[data-ps-zone-camera-card="'+originalEntity+'"]'),still=card.locator('img');
    await card.waitFor();await card.scrollIntoViewIfNeeded();await still.waitFor();
+   assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);
+   const receipt=card.locator('.ps-camera-detail [role=status]');assert.match(await receipt.textContent(),/Abruf im Browser: .*Aufnahmezeit unbekannt/);assert(!/2000/.test(await receipt.textContent()));const shown=await receipt.textContent();
    const snapshots=()=>cameraRequests.filter(url=>url.includes('/camera_proxy/')).length;
    const accesses=()=>calls.filter(row=>row.type.endsWith('/zone_camera_access')).length;
    assert.equal(snapshots(),1);assert.equal(accesses(),3);
    assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,1);
    const src=await still.getAttribute('src');await card.getByRole('button',{name:'Standbild vergrößern'}).click();assert.equal(await still.getAttribute('src'),src);
-   await card.getByRole('button',{name:'Standbild verkleinern'}).click();assert.equal(snapshots(),1);assert.equal(accesses(),3);
+   await card.getByRole('button',{name:'Standbild verkleinern'}).click();assert.equal(snapshots(),1);assert.equal(accesses(),3);assert.equal(await receipt.textContent(),shown);
    const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id);active.send(JSON.stringify({id,type:'event',event:{data}}));};
    emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});await page.waitForTimeout(100);assert.equal(await still.count(),1);
    originalRevoked=true;emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});await still.waitFor({state:'detached'});
@@ -2972,7 +2992,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    // Re-enter the actual camera card viewport before an explicit request; the
    // IntersectionObserver gate must not be bypassed by the fixture.
    await card.scrollIntoViewIfNeeded();
-   await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),2);
+   cameraInvalidNext=true;await card.getByRole('button',{name:'Standbild anzeigen'}).click();
+   await card.getByText('Standbild nicht verfügbar.',{exact:true}).waitFor();assert.equal(snapshots(),2);
+   assert.equal(await still.count(),0);assert.equal(await card.locator('.ps-camera-detail').count(),0);
+   await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),3);
+   assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});assert.equal(await still.count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
    assert(!calls.some(row=>realCommands.has(row.type)||row.type.endsWith('/zone_camera_stream')));assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);
@@ -2990,7 +3014,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const stream=()=>calls.filter(row=>row.type.endsWith('/zone_camera_stream')).length;
    await device.press('+');
    const detail=scope.locator('.brain-deep-camera'),still=detail.getByRole('img',{name:'Standbild der Kamera',exact:true}),video=detail.locator('video');
-   await still.waitFor();assert.equal(stream(),0);
+   await still.waitFor();assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);assert.equal(stream(),0);assert.match(await detail.locator('.ps-camera-detail [role=status]').textContent(),/Abruf im Browser: .*Aufnahmezeit unbekannt/);
    const pin=scope.locator('.native-brain-markers button[data-brain-key="'+originalEntity+'"]');
    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),1);
    await pin.press('+');assert.equal(stream(),1);

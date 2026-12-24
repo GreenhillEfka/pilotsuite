@@ -187,7 +187,7 @@
       (store.installed_version!==value.version?' Laufzeit und Store-Meldung weichen voneinander ab.':''):
       (updateLabels[value.update.state] || updateLabels.unknown)+(value.update.latest_version?' Angebot: '+value.update.latest_version:'');
     byId('native-install').textContent = value.update.source==='home_assistant_apps'?'Installierte Apps in Home Assistant öffnen':
-      value.update.install_available ? 'Neue Version in Home Assistant installieren' : 'PilotSuite in Home Assistant öffnen';
+      value.update.install_available ? 'App-Update in Home Assistant öffnen' : 'PilotSuite in Home Assistant öffnen';
     const history = byId('release-history'); history.replaceChildren();
     for (const row of value.release_history || []) {
       const details = document.createElement('details');
