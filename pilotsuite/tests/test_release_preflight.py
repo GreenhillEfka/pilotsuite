@@ -106,6 +106,59 @@ class ReleasePreflightTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             release.check_source(self.root, self.commit_version(14, {"NOTE.md": "unrelated root"}), self.old)
 
+    def test_ci_gate_rejects_reused_native_version_before_merge(self):
+        path = "custom_components/pilotsuite_single_action"
+        def native(version, content="original",domain="pilotsuite_single_action"):
+            return {f"{path}/manifest.json":json.dumps({"domain":domain,"version":version}),
+                    f"{path}/native.py":content}
+        previous = self.commit_version(14, native("0.1.10"))
+        docs = self.commit_version(14, {"NOTE.md":"root only"})
+        self.assertEqual(release.check_source(self.root,docs,previous)["source_check"],"unchanged_published_application")
+        for app_version,native_version,content in ((14,"0.1.10","changed runtime"),(14,"0.1.11","changed runtime"),
+                                                  (15,"0.1.10","changed runtime"),(15,"0.1.9","rollback")):
+            with self.subTest(app_version=app_version,native_version=native_version),self.assertRaisesRegex(ValueError,"native.*version|native.*tree"):
+                release.check_source(self.root,self.commit_version(app_version,native(native_version,content)),previous)
+        retained=self.commit_version(15,native("0.1.10"))
+        self.assertEqual(release.check_source(self.root,retained,previous)["source_check"],"passed")
+        bumped=self.commit_version(15,native("0.1.11","changed runtime"))
+        receipt=release.check_source(self.root,bumped,previous)
+        self.assertEqual(receipt["source_check"],"passed")
+        self.assertEqual(receipt["native_source_check"],"newer_version")
+        self.assertEqual(receipt["candidate_native_source"],{"commit":bumped,"version":"0.1.11","tree":self.git("rev-parse",f"{bumped}:{path}")})
+        self.assertEqual(receipt["previous_native_source"]["version"],"0.1.10")
+        for version in ("0.1.010","0.1.11-alpha","1.2",True):
+            with self.subTest(version=version),self.assertRaisesRegex(ValueError,"native manifest"):
+                release.check_source(self.root,self.commit_version(15,native(version)),previous)
+        with self.assertRaisesRegex(ValueError,"native manifest"):
+            release.check_source(self.root,self.commit_version(15,native("0.1.11",domain="foreign")),previous)
+        duplicate=self.commit_version(15,{f"{path}/manifest.json":'{"domain":"pilotsuite_single_action","version":"0.1.9","version":"0.1.11"}'})
+        with self.assertRaisesRegex(ValueError,"native manifest"):
+            release.check_source(self.root,duplicate,previous)
+        recovered=self.commit_version(16,native("0.1.12"))
+        with self.assertRaisesRegex(ValueError,"native manifest"):
+            release.check_source(self.root,recovered,duplicate)
+        self.git("rm","-r",path);self.git("commit","-qm","remove native")
+        with self.assertRaisesRegex(ValueError,"native.*removal|native.*removed"):
+            release.check_source(self.root,"HEAD",previous)
+
+    def test_ci_first_native_adoption_requires_new_app_and_legacy_absence(self):
+        path="custom_components/pilotsuite_single_action"
+        files={f"{path}/manifest.json":json.dumps({"domain":"pilotsuite_single_action","version":"0.1.0"}),
+               f"{path}/native.py":"first implementation"}
+        first=self.commit_version(15,files)
+        receipt=release.check_source(self.root,first,self.old)
+        self.assertEqual(receipt["source_check"],"passed")
+        self.assertEqual(receipt["native_source_check"],"first_adoption")
+        self.assertIsNone(receipt["previous_native_source"])
+        with self.assertRaisesRegex(ValueError,"native.*version|native.*tree"):
+            release.check_source(self.root,self.commit_version(14,files),self.old)
+        self.git("rm","-r",path);self.git("commit","-qm","native removed before new adoption")
+        removed=self.git("rev-parse","HEAD")
+        with self.assertRaisesRegex(ValueError,"native.*adoption|native.*history"):
+            release.check_source(self.root,self.commit_version(14,{"NOTE.md":"still absent"}),removed)
+        with self.assertRaisesRegex(ValueError,"native.*adoption|native.*history"):
+            release.check_source(self.root,self.commit_version(15,files),removed)
+
     def test_paired_release_requires_newer_app_and_new_version_for_changed_native_tree(self):
         path = "custom_components/pilotsuite_single_action"
         def native(version, number=16):

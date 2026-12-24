@@ -54,7 +54,7 @@ class NativeStyxMeasurements(unittest.TestCase):
     def add_sensor(self,key,kind,unit,value,labels=None):
         self.rows[key]=N(id=key,entity_id=key,domain='sensor',platform='fixture',unique_id=key,
             area_id='Laborbüro',labels=set(labels or {'office'}),disabled=False,hidden_by=None,device_id=None)
-        self.states[key]=N(state=value,attributes={'device_class':kind,'unit_of_measurement':unit},name='Private sensor')
+        self.states[key]=N(entity_id=key,state=value,attributes={'device_class':kind,'unit_of_measurement':unit},name='Private sensor')
 
     def answer(self,question,selection=None):
         return self.dialog.answer(self.hass,self.user,question,selection)
@@ -98,6 +98,25 @@ class NativeStyxMeasurements(unittest.TestCase):
         self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
         self.states['sensor.temperature'].attributes.pop('restored')
         self.states[self.anchor].state='unknown'
-        self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        self.assertEqual(self.answer(query)['code'],'measurement')
         self.states[self.anchor].state='on';self.denied.add(self.anchor)
         self.assertNotEqual(self.answer(query)['code'],'measurement')
+
+    def test_generic_label_and_unknown_presence_allow_exact_measurement(self):
+        generic='habitus_status'
+        for key in (self.anchor,self.other,'sensor.temperature'):
+            self.rows[key].labels.add(generic)
+        question='Wie hoch ist die Temperatur im Laborbüro?'
+        self.assertIn('21,5 °C',self.answer(question)['answer'])
+        self.states[self.anchor].state='unknown'
+        self.assertEqual(self.answer(question)['code'],'measurement')
+        self.rows[self.other].area_id='missing'
+        self.assertEqual(self.answer(question)['code'],'measurement_unavailable')
+        self.rows[self.other].area_id='Küche'
+        self.states['sensor.temperature'].entity_id='sensor.wrong'
+        self.assertEqual(self.answer(question)['code'],'measurement_unavailable')
+
+    def test_malformed_nonbinary_zone_marker_with_overlap_fails_closed(self):
+        self.rows['sensor.temperature'].labels.add('habitus_status')
+        self.add_sensor('sensor.invalid_marker','humidity','%','40',{'habitus_zone','habitus_status'})
+        self.assertEqual(self.answer('Temperatur im Laborbüro')['code'],'measurement_unavailable')

@@ -203,6 +203,26 @@ async def run(expected_core):
                         assert limited['illuminance']=={'status':'unknown'} and limited['coverage']==result['coverage']
                         denied=await rpc(limited_ws,2,anchor=foreign)
                         assert denied['success'] is False and 'result' not in denied
+                        # Display-only projected history uses the already
+                        # revalidated readable sensor listing, not exclusive
+                        # motion-learning scope and not an additional scan.
+                        history_admin,history_reader=await login(actor),await login(reader)
+                        try:
+                            for ws,expected_shared,expected_calls in (
+                                (history_admin,{watts,energy},4),(history_reader,{energy},3)):
+                                before_history=len(sensor_reads)
+                                answer=await rpc(ws,1,anchor=anchor,include_history_sources=True)
+                                assert answer['success'],answer
+                                scope=answer['result'];display=scope['display_history_sources']
+                                assert display['schema']=='pilotsuite/display-history-sources/1' and display['anchor']==anchor
+                                allowed={row['entity'] for row in display['items']}
+                                assert allowed & {watts,energy}==expected_shared and other not in allowed
+                                assert not {watts,energy}&{row['entity'] for row in scope['history_sources']}
+                                assert display['items']==[{'entity':item['entity'],'unit':item['unit']} for item in scope['sensors']['items']]
+                                assert len(sensor_reads[before_history:])==expected_calls and sum(caller=='workspace' for caller,_ in sensor_reads[before_history:])==1,sensor_reads[before_history:]
+                            assert not (await rpc(history_reader,2,anchor=foreign,include_history_sources=True))['success']
+                        finally:
+                            await history_admin.close();await history_reader.close()
                         async def overview(ws,ident,expected_weather=None,weather_lookup=False,**fields):
                             before=len(listing_reads);before_sensor=len(sensor_reads);before_ref=len(observed);before_weather=len(weather_reads)
                             answer=await rpc(ws,ident,**fields)
@@ -625,7 +645,7 @@ async def run_atmosphere(expected_core):
         origin=f'http://127.0.0.1:{port}'
         hass=await boot(tmp,fixture_scene=True,port=port)
         try:
-            from custom_components.pilotsuite_single_action.house_weather_observation import WEATHER_LABEL,WEATHER_LABEL_NAME,RAIN_SCENE_LABEL,RAIN_SCENE_LABEL_NAME
+            from custom_components.pilotsuite_single_action.house_weather_observation import WEATHER_LABEL,WEATHER_LABEL_NAME,RAIN_SCENE_LABEL,RAIN_SCENE_LABEL_NAME,WORK_SCENE_LABEL,WORK_SCENE_LABEL_NAME
             from custom_components.pilotsuite_single_action import native
             await enroll(hass,'native_workspace')
             assert_disposable_modules(Path(tmp)/'custom_components'/DOMAIN, '', '.native', '.house_weather_observation')
@@ -695,16 +715,16 @@ async def run_atmosphere(expected_core):
                         assert result['preview']['type']==DOMAIN+'/scene_difference' and result['preview']['entity']==scene
                         assert set(result['preview'])=={'type','anchor','entity','revision'} and 'proof' not in result
                     return result
-                async def intent(ws,ident,matched=False):
+                async def intent(ws,ident,matched=False,choice='rain_atmosphere'):
                     before=len(weather_reads);before_listing=len(listing_reads)
-                    answer=await rpc(ws,ident,include_intent_preview='rain_atmosphere')
+                    answer=await rpc(ws,ident,include_intent_preview=choice)
                     assert answer['success'] and set(answer['result'])=={'intent_preview'},answer
                     result=answer['result']['intent_preview']
                     assert weather_reads[before:]==[] and listing_reads[before_listing:]==[anchor,anchor],listing_reads
-                    none={'basis':'explicit_selected_zone_intent','intent':'rain_atmosphere','status':'no_suggestion'}
+                    none={'basis':'explicit_selected_zone_intent','intent':choice,'status':'no_suggestion'}
                     if not matched:assert result==none,result
                     else:
-                        assert set(result)=={'basis','intent','status','name','preview'} and result['status']=='matched'
+                        assert set(result)=={'basis','intent','status','name','preview'} and result['status']=='matched' and result['intent']==choice
                         assert result['preview']['entity']==scene and set(result['preview'])=={'type','anchor','entity','revision'},result
                     return result
                 ws=await login(admin);limited=await login(reader)
@@ -754,14 +774,32 @@ async def run_atmosphere(expected_core):
                         await intent(ws,15,True)
                         registry.async_update_entity(scene,labels={tag,control,scene_label})
                         await intent(ws,16)
+                        # Work is a distinct, explicitly assigned exact native label.
+                        await intent(ws,19,choice='work') # missing label and assignment
+                        work_label=labels.async_create(WORK_SCENE_LABEL_NAME)
+                        assert work_label.label_id==WORK_SCENE_LABEL
+                        await intent(ws,20,choice='work') # label alone not enough
+                        registry.async_update_entity(scene,labels={tag,control,scene_label,WORK_SCENE_LABEL})
+                        chosen=await intent(ws,21,True,choice='work')
+                        answer=await rpc(ws,22,'scene_difference',entity=scene,revision=chosen['preview']['revision'])
+                        assert answer['success'] and answer['result']['rows'][0]['status']=='changed'
+                        await intent(ws,23) # work never substitutes for rain
+                        await intent(limited,3,choice='work')
+                        registry.async_update_entity(duplicate.entity_id,labels={tag,WORK_SCENE_LABEL})
+                        await intent(ws,24,choice='work')
+                        registry.async_update_entity(duplicate.entity_id,labels={other_tag,WORK_SCENE_LABEL})
+                        await intent(ws,25,True,choice='work')
+                        registry.async_update_entity(scene,labels={tag,control,scene_label})
+                        await intent(ws,26,choice='work')
                         before=len(listing_reads)
                         assert not (await rpc(ws,17,include_intent_preview='rain_atmosphere',include_atmosphere_preview=True))['success']
                         assert not (await rpc(ws,18,include_intent_preview='unknown'))['success']
+                        assert not (await rpc(ws,27,include_intent_preview='work',include_atmosphere_preview=True))['success']
                         assert len(listing_reads)==before and not calls,calls
                         assert hass.states.get(leaf.entity_id).state=='on'
                 finally:await ws.close();await limited.close();remove()
         finally:await hass.async_stop()
-    print(f'PASS genuine Core {expected_core}: explicit rain marker + exact current weather + existing static scene dry difference; no scene/music/light execution')
+    print(f'PASS genuine Core {expected_core}: explicit rain/work markers + exact current weather + existing static scene dry difference; no scene/music/light execution')
 
 
 if __name__=='__main__':

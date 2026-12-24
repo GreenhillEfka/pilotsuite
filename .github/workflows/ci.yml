@@ -357,6 +357,17 @@ jobs:
         env:
           HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
         run: node scripts/test_disposable_ha_active_path_browser.cjs --original-modal
+      - name: Verify original HA device dialog from the framed PilotSuite App
+        if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          HA_PROTOCOL_PYTHON: .ha-webkit-env/bin/python
+          PYTHON: python
+        run: |
+          source scripts/ci_collect.sh
+          ci_check env PROBE_WIDTH=320 node scripts/test_disposable_ha_app_original_host_browser.cjs
+          ci_check env PROBE_WIDTH=1280 node scripts/test_disposable_ha_app_original_host_browser.cjs
+          ci_finish
       - name: Verify genuine anatomical Full and Mini Brain navigation and original entity
         if: ${{ !cancelled() && steps.webkit_core.outcome == 'success' }}
         env:
@@ -407,6 +418,7 @@ jobs:
           ci_check node scripts/test_native_profile_summary_browser.cjs
           PILOTSUITE_BROWSER_ENGINE=webkit ci_check node scripts/test_native_zone_membership_settings_browser.cjs
           ci_check node scripts/test_native_zone_editor_browser.cjs
+          ci_check node scripts/test_native_label_metadata_browser.cjs
           ci_check node scripts/test_native_zone_jumps_browser.cjs
           ci_check node scripts/test_native_workspace_empty_browser.cjs
           ci_finish
@@ -608,6 +620,9 @@ jobs:
           ci_check .ha-wrapper-env/bin/python scripts/test_native_zone_context_core.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_zone_membership_edit.py --expected-core 2026.12.2
+          ci_check env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_label_metadata.py --expected-core 2026.12.2
+          ci_check env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_direct_light_dimming.py
+          ci_check env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_direct_climate_step.py
           ci_check env -u PYTHONPATH .ha-wrapper-env/bin/python scripts/check_core_zone_light_observation.py --expected-core 2026.12.2
           ci_check .ha-wrapper-env/bin/python scripts/check_core_sonos_media_scope.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_native_finite_learning_route.py --expected-core 2026.12.2
@@ -665,6 +680,9 @@ jobs:
           ci_check .ha-core123-env/bin/python scripts/test_native_zone_context_core.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_afterrun_action.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_zone_membership_edit.py --expected-core 2026.12.3
+          ci_check env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_label_metadata.py --expected-core 2026.12.3
+          ci_check env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_direct_light_dimming.py
+          ci_check env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_direct_climate_step.py
           ci_check env -u PYTHONPATH .ha-core123-env/bin/python scripts/check_core_zone_light_observation.py --expected-core 2026.12.3
           ci_check .ha-core123-env/bin/python scripts/check_core_sonos_media_scope.py
           ci_check .ha-core123-env/bin/python scripts/check_core_native_finite_learning_route.py --expected-core 2026.12.3

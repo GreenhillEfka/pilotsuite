@@ -30,7 +30,11 @@ window.sent=[];window.opened=[];window.parameters=[];window.mediaSent=[];window.
 const zones=[{anchor,name:'Arbeitsbereich'},...Array.from({length:12},(_,i)=>({anchor:'binary_sensor.zone_'+i,name:'Testzone '+i}))];
 HTMLVideoElement.prototype.canPlayType=()=> 'maybe';
 const brain=mountNativeBrain(document.querySelector('main'),zones,{
- embedded:location.search==='?mini',onSelect:()=>{},onDrill:()=>show(),memberName:id=>id,
+ embedded:location.search==='?mini',onSelect:()=>{},onDrill:id=>{
+  (window.drilledZones??=[]).push(id);
+  window.beforeDrill=[...document.querySelectorAll('[data-zone-volume]')].map(p=>[p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')]);
+  show();
+ },memberName:id=>id,
  onOriginalEntity:id=>window.opened.push(id),
  onMediaAction:request=>{window.mediaSent.push(request);return {submitted:true};},
  cameraAdapter:{
@@ -86,6 +90,29 @@ window.showPower=()=>{
  });
  brain.updateSensors(states);
 };
+window.profileEnergy=()=>{
+ const scopedMembers=[],devices=[];
+ for(let i=0;i<16;i++){
+   const outlet='switch.profile_'+i,sensor='sensor.profile_'+i;
+   scopedMembers.push({entity:outlet,name:'Messsteckdose '+i});
+   devices.push({id:'profile_'+i,name:'Messgerät '+i,entities:[outlet,sensor,sensor]});
+   states[outlet]={entity_id:outlet,state:'on',attributes:{device_class:'outlet'}};
+   states[sensor]={entity_id:sensor,state:String(i),attributes:{device_class:'power',unit_of_measurement:'W',state_class:'measurement'}};
+ }
+ brain.showZone(anchor,[],[],true,false,scopedMembers, {devices});
+ brain.updateSensors(states);
+};
+window.measureEnergy=()=>{
+ const output=()=>[...document.querySelectorAll('.brain-device-energy')].map(n=>n.textContent);
+ const start=output(),counts=[window.energyMemberProbes,window.energyEntityProbes];
+ const commands=[window.sent.length,window.opened.length,window.parameters.length,window.mediaSent.length,window.cameraCalls.length];
+ for(let i=0;i<20;i++)brain.updateSensors({...states,['sensor.unrelated']:{entity_id:'sensor.unrelated',state:String(i),attributes:{}}});
+ return {start,end:output(),probes:[window.energyMemberProbes-counts[0],window.energyEntityProbes-counts[1]],
+  noActions:JSON.stringify(commands)===JSON.stringify([window.sent.length,window.opened.length,window.parameters.length,window.mediaSent.length,window.cameraCalls.length])};
+};
+window.setPowerOutlet=(entity='switch.power_outlet',deviceClass='outlet',flags={})=>{
+ states['switch.power_outlet']={entity_id:entity,state:'on',attributes:{device_class:deviceClass,...flags}};brain.updateSensors({...states});
+};
 window.setPowerMetadata=(state,stateClass,deviceClass='power',unit='W')=>{states['sensor.power_now']={entity_id:'sensor.power_now',state,attributes:{device_class:deviceClass,unit_of_measurement:unit,state_class:stateClass}};brain.updateSensors({...states});};
 window.setSignedPower=(declared)=>{states['sensor.power_now']={...states['sensor.power_now'],state:'-12.5',attributes:{device_class:'power',unit_of_measurement:'W',...(declared?{state_class:'measurement'}:{})}};states['sensor.power_energy'].state='-7';brain.updateSensors({...states});};
 window.invalidatePower=()=>{states['sensor.power_now'].state='unavailable';states['sensor.power_energy'].attributes.restored=true;brain.updateSensors({...states});};
@@ -137,7 +164,19 @@ const server=http.createServer(async(req,res)=>{
     if(req.url==='/'||req.url==='/?mini'){res.setHeader('content-type','text/html');return res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main></main><script type="module" src="/fixture.js"></script>');}
     if(req.url==='/fixture.js'){res.setHeader('content-type','text/javascript');return res.end(fixture);}
     if(!Object.hasOwn(routes,req.url)){res.statusCode=404;return res.end();}
-    res.setHeader('content-type','text/javascript');res.end(await fs.readFile(path.join(source,routes[req.url])));
+    res.setHeader('content-type','text/javascript');
+    let body=await fs.readFile(path.join(source,routes[req.url]));
+    if(req.url==='/brain.js'&&process.argv.includes('--energy-profile')){
+      let instrumented=body.toString();
+      const old='row=>entities.includes(row.entity)&&',indexed='id=>memberIds.has(id)&&',build='members.map(row=>row.entity)';
+      if(instrumented.includes(old))instrumented=instrumented.replace(old,'row=>(window.energyMemberProbes++,entities.includes(row.entity))&&');
+      else{
+        assert(instrumented.includes(indexed)&&instrumented.includes(build),'instrument exact indexed membership sites');
+        instrumented=instrumented.replace(indexed,'id=>(window.energyEntityProbes++,memberIds.has(id))&&').replace(build,'members.map(row=>(window.energyMemberProbes++,row.entity))');
+      }
+      body='window.energyMemberProbes=0;window.energyEntityProbes=0;\n'+instrumented;
+    }
+    res.end(body);
   }catch{res.statusCode=500;res.end();}
 });
 (async()=>{
@@ -152,6 +191,19 @@ const server=http.createServer(async(req,res)=>{
       const errors=[];page.on('pageerror',error=>errors.push(String(error)));
       await page.goto('http://127.0.0.1:'+server.address().port);
       await page.waitForFunction(()=>window.fixtureReady,{},{timeout:5000});
+      if(process.argv.includes('--energy-profile')){
+        await page.evaluate(()=>window.profileEnergy());
+        await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
+        const requests=[];const track=req=>requests.push(req.url());page.on('request',track);
+        const result=await page.evaluate(()=>window.measureEnergy());
+        await page.waitForTimeout(100);page.off('request',track);assert.deepEqual(requests,[],'unrelated state frames issue no new browser request');
+        assert.equal(result.start.length,16);assert.equal(result.start.every((text,i)=>text.includes('Aktuelle Leistung (sensor.profile_'+i+'): '+i+' W')),true);
+        assert.deepEqual(result.start,result.end);assert.equal(result.noActions,true);
+        const expected=process.env.PILOTSUITE_EXPECT_BASELINE_ENERGY==='1'?[2720,0]:[320,320];
+        assert.deepEqual(result.probes,expected);
+        console.log(width+': actual Brain 16 devices ×20 unchanged frames, [scoped row probes, entity lookup probes] '+JSON.stringify(result.probes)+'; identical readings, zero actions');
+        await page.close();continue;
+      }
       await page.evaluate(()=>window.overview());
       const volumes=page.locator('.brain-zone-hull');
       await page.waitForFunction(()=>document.querySelectorAll('.brain-zone-hull').length===13);
@@ -161,7 +213,7 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(new Set(fills).size,13);
       assert.deepEqual(fills,await volumes.evaluateAll(rows=>rows.map(row=>row.getAttribute('fill')).sort()));
       const caption=page.locator('.brain-overview-name').filter({hasText:'Arbeitsbereich'});
-      assert.equal(await caption.textContent(),'1 · Arbeitsbereich');
+      assert.equal(await caption.textContent(),'Arbeitsbereich');
       assert.equal(await caption.locator('svg').getAttribute('aria-hidden'),'true');
       const fullName=page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true});
       const focusName=page.locator('.brain-zone-focus');
@@ -254,17 +306,20 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await pin.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{
           deltaY:-120,ctrlKey:true,bubbles:true,cancelable:true
         }))),true);
-        const wheel=deltaY=>pin.evaluate((el,deltaY)=>el.dispatchEvent(new WheelEvent('wheel',{
-          deltaY,bubbles:true,cancelable:true
-        })),deltaY);
-        assert.equal(await wheel(-12),true,'unfocused trackpad scroll remains native');
+        const wheel=deltaY=>pin.evaluate((el,deltaY)=>{
+          const box=el.getBoundingClientRect();
+          return el.dispatchEvent(new WheelEvent('wheel',{deltaY,bubbles:true,cancelable:true,
+            clientX:box.left+box.width/2,clientY:box.top+box.height/2}));
+        },deltaY);
+        // Unfocused, unlabeled map remains normal page scroll. An exact
+        // visible zone hover is the deliberate new zoom target, no click.
+        assert.equal(await stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-12,bubbles:true,cancelable:true}))),true,'blank scroll stays native');
         assert.deepEqual(await volumeData(),returnedView);
-        await page.getByText('zuerst eine freie Stelle der Karte anklicken',{exact:false}).waitFor();
-        await stage.click({position:{x:6,y:6}});
-        assert.equal(await stage.evaluate(el=>document.activeElement===el),true);
-        assert.equal(await wheel(-12),false);
+        await page.getByText('Über einem Zonennamen nach innen scrollen',{exact:false}).waitFor();
+        assert.equal(await wheel(-12),false,'inward scroll over exact zone is consumed');
         const zoom1=await volumeData();
         assert.notDeepEqual(zoom1,returnedView);
+        assert.equal(await pin.evaluate(el=>el.getRootNode().activeElement===el),true);
         assert.equal(await wheel(-12),false);
         assert.notDeepEqual(await volumeData(),zoom1);
         await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
@@ -274,8 +329,22 @@ const server=http.createServer(async(req,res)=>{
         ]);
         assert.deepEqual(roundHull(await volumeData()),roundHull(returnedView));
         returnedView=await volumeData();
-        await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
+        assert.equal(await wheel(-80),false);
+        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
+        assert.equal(await wheel(-80),false);
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
+        assert.deepEqual(await page.evaluate(()=>window.drilledZones),['binary_sensor.work'],'exact hovered zone only');
+        assert.equal(await page.evaluate(()=>window.sent.length),0,'navigation is not a device action');
+        const priorOrbit=await page.evaluate(()=>window.beforeDrill);
+        await stage.focus();
+        const zoomOut=()=>stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:160,bubbles:true,cancelable:true})));
+        assert.equal(await zoomOut(),false);
+        assert.equal(await zoomOut(),false);
+        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
+        assert.deepEqual(await volumeData(),priorOrbit,'outward threshold restores exact overview orbit');
+        returnedView=await volumeData();
+        await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
+        await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();
       }else await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
       assert.equal(await volumes.count(),0);
       await page.getByText('Zugeordnete Leuchten und Schalter lassen sich dort bedienen', {exact:false}).waitFor();
@@ -402,6 +471,11 @@ const server=http.createServer(async(req,res)=>{
         assert.match(await powerSummary.textContent(),/24,7 kWh/);
       }
       await page.evaluate(()=>window.setPowerMetadata('12.5',null));assert.match(await powerSummary.textContent(),/12,5 W/);
+      for(const args of [['switch.foreign','outlet',{}],['switch.power_outlet','switch',{}],['switch.power_outlet','outlet',{restored:true}],['switch.power_outlet','outlet',{assumed_state:true}]]){
+        await page.evaluate(args=>window.setPowerOutlet(...args),args);
+        assert.equal(await powerSummary.locator('[data-energy-kind]').count(),0,'outlet identity and reliable current class remain required after each update');
+        await page.evaluate(()=>window.setPowerOutlet());assert.match(await powerSummary.textContent(),/12,5 W.*24,7 kWh/);
+      }
       assert.equal(await page.evaluate(()=>window.sent.length),beforePowerOpen,'state-only metadata changes cause no additional commands');
       const powerDevice=page.locator('.brain-scoped-device').filter({hasText:'Messsteckdose'});
       await powerDevice.locator('summary').click();
@@ -425,6 +499,15 @@ const server=http.createServer(async(req,res)=>{
       await page.getByRole('button',{name:'Gerät im Brain öffnen'}).click();
       await page.getByRole('heading',{name:'Gerätekarte: Raumfühler'}).waitFor();
       assert.equal(await page.getByRole('region',{name:'Gerätesteuerung im Brain'}).count(),0);
+      assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
+      await page.evaluate(()=>window.showCrowded());
+      const complete=page.locator('[data-brain-complete-inventory]');
+      assert.equal(await complete.getAttribute('open'),'');
+      assert.equal(await complete.locator('[data-brain-inventory-entity="automation.crowded"]').count(),1);
+      assert.equal(await complete.locator('[data-brain-inventory-entity^="light.unrelated_"]').count(),0,'foreign rule targets are not zone inventory');
+      await complete.getByRole('button',{name:'Regel mit vielen Zielen: Regelkarte öffnen',exact:true}).press('Enter');
+      await page.getByRole('heading',{name:'Regelkarte: Regel mit vielen Zielen'}).waitFor();
+      assert.equal(await complete.count(),0,'selected rule withdraws zone inventory');
       assert.deepEqual(await page.evaluate(()=>window.sent),[['binary_sensor.work','light.desk']]);
       await page.evaluate(()=>window.showCrowded());
       await page.locator('.brain-zone-device-index > summary').click();

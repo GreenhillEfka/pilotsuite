@@ -210,7 +210,7 @@
 .zone-member>details>summary{cursor:pointer;padding:8px 0;}
 
 /* Foundation scope is enforced before enhancement too; no legacy flash/fallback. */
-body[data-ps-foundation] main>:not(#zone-overview):not(#zone-setup):not(.ps-page-heading):not(#ps-notice):not(#ps-cockpit):not(#ps-structure-documentation):not(#ps-native-workspace):not(#ps-native-scene-handoff):not(#ps-connection-settings){display:none!important;}
+body[data-ps-foundation] main>:not(#zone-overview):not(#zone-setup):not(.ps-page-heading):not(#ps-notice):not(#ps-cockpit):not(#ps-structure-documentation):not(#ps-native-workspace):not(#ps-native-scene-handoff):not(#ps-connection-settings):not(.ps-app-utility-in-flow){display:none!important;}
 body[data-ps-foundation] [hidden],body[data-ps-foundation] #zone-toggle,body[data-ps-foundation] #zone-counts,body[data-ps-foundation] #zone-summary,body[data-ps-foundation] #zone-state-message,body[data-ps-foundation] #edit-status{display:none!important;}
 body[data-ps-foundation]:not(.ps-workspace-ready) main{visibility:hidden;}
 body[data-ps-foundation] .ps-brand{display:block;}body[data-ps-foundation] .ps-brand small{display:block;}
@@ -267,6 +267,12 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
 /* Product subpages leave the authenticated stock Ingress workspace mounted. */
 .ps-app-utility{width:min(calc(100vw - 1rem),80rem);height:calc(100dvh - 1rem);max-width:none;max-height:none;min-width:0;padding:0;border:1px solid var(--ps-border,#a9bbbd);border-radius:.8rem;background:var(--ps-bg,#fff);color:var(--ps-text,#18333a);overflow:hidden}
 .ps-app-utility[open]{display:flex;flex-direction:column}
+/* Diagnose and its settings sections use the ordinary main content area, not
+   a modal surface. The authenticated workspace stays mounted but hidden. */
+.ps-maintenance-in-flow>:not(.ps-app-utility-in-flow){display:none!important}
+.ps-app-utility.ps-app-utility-in-flow{display:flex;flex-direction:column;position:static;width:100%;height:calc(100dvh - 7rem);min-height:400px;max-width:100%;margin:0;box-sizing:border-box}
+.ps-app-utility-in-flow .ps-app-utility-bar h2{margin:0;font:inherit;font-weight:750}
+
 .ps-app-utility::backdrop{background:rgb(17 33 37 / 53%)}
 .ps-app-utility-bar{display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-height:44px;padding:.3rem .6rem;border-bottom:1px solid var(--ps-border,#a9bbbd)}
 .ps-app-utility-bar button{min-height:44px;margin:0}

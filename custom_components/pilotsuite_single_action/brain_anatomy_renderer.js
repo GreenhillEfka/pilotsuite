@@ -72,6 +72,28 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
     !wideIndices.every(value=>value<VERTICES))throw Error('geometry data');
   // Fits exactly in WebGL 1's native 16-bit index buffer, no extension needed.
   const indices=new Uint16Array(wideIndices);
+  // A Full Brain zone marker may use a representative point belonging to
+  // its confirmed mesh range. Pick a real, non-degenerate triangle centroid
+  // nearest the reviewed bounding-box center; no entity coordinates enter
+  // geometry and unassigned/neutral ranges receive no marker.
+  const slotPoints=new Map();
+  if(!selected&&ranges){
+    const assigned=new Set((presentation?.presenceSlots??[]).map(pair=>pair[1]));
+    for(const range of ranges){
+      if(range.slot>=13||!assigned.has(range.slot))continue;
+      let nearest=null,best=Infinity;
+      for(let i=range.start;i<range.start+range.count;i+=3){
+        const a=indices[i]*6,b=indices[i+1]*6,c=indices[i+2]*6;
+        const u=[0,1,2].map(k=>vertices[b+k]-vertices[a+k]),v=[0,1,2].map(k=>vertices[c+k]-vertices[a+k]);
+        const cross=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        if(cross.every(value=>value===0))continue;
+        const point=[0,1,2].map(k=>(vertices[a+k]+vertices[b+k]+vertices[c+k])/3);
+        const distance=point.reduce((sum,value,k)=>sum+(value-range.center[k])**2,0);
+        if(distance<best){nearest=point;best=distance;}
+      }
+      if(nearest)slotPoints.set(range.slot,Object.freeze(nearest));
+    }
+  }
   const canvas=stage.ownerDocument.createElement('canvas');
   canvas.className='brain-anatomy-underlay';canvas.setAttribute('aria-hidden','true');
   canvas.hidden=true;
@@ -172,6 +194,7 @@ export async function createBrainAnatomyRenderer(stage,{signal,onLost,presentati
       };
     const assignedSlots=new Set((ranges??[]).filter(row=>row.slot<13&&presentation?.presenceSlots?.some(pair=>pair[1]===row.slot)).map(row=>row.slot));
     return {
+      pointForSlot(slot){return slotPoints.get(slot)??null;},
       draw(camera,width,height,focal){lastDraw=[{...camera},width,height,focal];return render(...lastDraw);},
       setActiveSlots(slots){
         const next=new Set(slots.filter(slot=>assignedSlots.has(slot)));

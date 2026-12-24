@@ -36,7 +36,10 @@ class EndAdoption(unittest.TestCase):
                send_result=lambda _id,result:reply.update(result=result))
         source_fixture=N(_principal=principal,_active=lambda:True,prepare=prepare)
         ns=dict(source=source_fixture,hass=None,load_dashboard_end=dashboard,
-                shutdown=lambda _,anchor:self.scoped.get(anchor),POLICY_READ='read',POLICY_CONTROL='control')
+                shutdown=lambda _,anchor:self.scoped.get(anchor),POLICY_READ='read',POLICY_CONTROL='control',
+                er=N(async_get=lambda _:N(async_get=lambda entity:N(entity_id=entity,id='registry:'+entity,labels={'pilotsuite_control'}))),
+                END_LABEL='pilotsuite_zone_end',CONTROL_LABEL='pilotsuite_control',
+                dashboard_end_scope=lambda _,registry,user,anchor,entity:('tag','proof',self.states.get(anchor)))
         exec(compile(ast.Module(body=[self.handler],type_ignores=[]),str(source),'exec'),ns)
         asyncio.run(ns['review_end_adoption'](None,conn,{'id':1,'anchors':anchors}))
         return reply
@@ -53,6 +56,8 @@ class EndAdoption(unittest.TestCase):
                          ['grant_present','explicit_role_not_verified','dashboard_and_native_role_differ',
                           'explicit_grant_required','dashboard_action_not_verified','explicit_grant_required'])
         self.assertEqual(rows[3]['binding']['member_id'],'script.target3')
+        self.assertEqual(rows[1]['missing_roles'],['pilotsuite_zone_end'])
+        self.assertEqual(rows[1]['registry_id'],'registry:script.target1')
         self.assertNotIn('binding',rows[2])
         self.assertEqual(len(self.calls),10)
         self.assertTrue(all(action=='end_zone' for _,action in self.calls))

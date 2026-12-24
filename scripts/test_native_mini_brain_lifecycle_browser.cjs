@@ -49,9 +49,10 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
    await setWorkspace(1);
    await page.getByRole('heading',{name:'Zonenkarte: Testzone',exact:true}).waitFor();
    assert.equal(await page.locator('ps-zone-action .brain-panel').count(),1);
-   const miniSize=await page.locator('ps-zone-action .brain-figure').evaluate(el=>({h:el.getBoundingClientRect().height,layout:el.closest('.brain-panel').dataset.brainLayout,host:el.getRootNode().host.hasAttribute('data-ps-brain-workspace')}));
+   const miniSize=await page.locator('ps-zone-action .brain-figure').evaluate(el=>({h:el.getBoundingClientRect().height,min:parseFloat(getComputedStyle(el).minHeight),w:el.getBoundingClientRect().width,layout:el.closest('.brain-panel').dataset.brainLayout,host:el.getRootNode().host.hasAttribute('data-ps-brain-workspace')}));
    assert.equal(miniSize.layout,'mini');assert.equal(miniSize.host,false);
-   assert.equal(miniSize.h,302,'ordinary zone Mini keeps its existing empty map size');
+   assert(miniSize.min>=(width===320?480:550)&&Math.abs(miniSize.h-miniSize.min)<=2&&miniSize.w>0&&miniSize.w<=width,
+     'ordinary zone Mini now uses its responsive selected-zone viewport, without becoming Full Brain '+JSON.stringify(miniSize));
    await open();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('.brain-panel'));
    await open();await page.waitForFunction(()=>work.length===3);
    await page.evaluate(()=>{

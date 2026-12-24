@@ -47,6 +47,9 @@ async function main() {
         observed['switch.test_outlet']={state:'off'};
         observed['vacuum.fixture']={state:'docked',attributes:{},last_changed:'initial'};
         observed['input_boolean.test_dynamic_0']={state:'on'};
+        // Real Home Assistant states carry their own exact entity ID.
+        const updateState=(id,row)=>observed[id]={entity_id:id,attributes:{},...row};
+        for(const [id,row] of Object.entries(observed))updateState(id,row);
         const hass={connection,states:observed,user:{id:'fixture',is_admin:true},panels:{pilot:{component_name:'app',
           config:{addon:'0d79c5e8_pilotsuite'},url_path:'0d79c5e8_pilotsuite'}},async callWS(req) {
           const op=req.type.split('/').pop();log.push([op,req.anchor??null,req.entity??null]);
@@ -69,12 +72,12 @@ async function main() {
             if(req.proof==='fixture-light-undo'){
               if(window.fixture.undoMode==='stale')throw Object.assign(Error('stale'),{code:'refused'});
               if(window.fixture.undoMode==='lost')throw Error('missing response');
-              states.set(entity,'off');observed[entity]={state:'off'};
+              states.set(entity,'off');updateState(entity,{state:'off'});
               return {status:'submitted',context:'fixture-off'};
             }
             if(req.proof==='fixture-dim'){
               assertFixture(entity==='light.fixture_2'&&!dimmed);dimmed=true;
-              observed[entity]={state:'on',attributes:{brightness:153}};
+              updateState(entity,{state:'on',attributes:{brightness:153}});
               return {status:'submitted',context:'fixture-dimmed',amount:60};
             }
             if(entity.startsWith('scene.')){
@@ -88,7 +91,7 @@ async function main() {
             }
             if(entity==='light.fixture_10')throw Object.assign(Error('revoked'),{code:'refused'});
             states.set(entity,'on');
-            observed[entity]={state:'on',...(entity==='light.fixture_2'?{attributes:{brightness:128}}:{})};
+            updateState(entity,{state:'on',...(entity==='light.fixture_2'?{attributes:{brightness:128}}:{})});
             return {status:'submitted',context:entity==='light.fixture_11'?'wrong-context':'fixture-on',
               ...(window.fixture.undoMode&&entity==='light.fixture_0'?{undo_candidate:'a'.repeat(32)}:{})};
           }
@@ -102,8 +105,8 @@ async function main() {
             return {proof:'fixture-light-undo',action:'turn_off',seconds:10};
           }
           if(op==='workspace'){
-            observed['sensor.room_fixture']={state:i===12?'unavailable':String(40+i),attributes:{device_class:'illuminance',unit_of_measurement:'lx'}};
-            observed['input_boolean.test_dynamic_'+i]={state:i===12?'off':'on'};
+            updateState('sensor.room_fixture',{state:i===12?'unavailable':String(40+i),attributes:{device_class:'illuminance',unit_of_measurement:'lx'}});
+            updateState('input_boolean.test_dynamic_'+i,{state:i===12?'off':'on'});
             return {zone:zones[i].name,
               ...(i===1?{habitus_preview:{schema:'pilotsuite/habitus-preview/1',anchor:zones[i].anchor,actor:'fixture',
                 authorized:true,revision:'fixture-preview-v1',preview:{status:'preview',apply_supported:false,definition:{
@@ -201,12 +204,12 @@ async function main() {
           throw Error('unexpected command');
         }};
         window.fixture.vacuumState=(state,attributes={})=>{
-          observed['vacuum.fixture']={state,attributes,last_changed:String(Date.now())};
+          updateState('vacuum.fixture',{state,attributes,last_changed:String(Date.now())});
           document.querySelector('ps-zone-action').hass=hass;
         };
         window.fixture.resetUndo=mode=>{
           window.fixture.undoMode=mode;const entity='light.fixture_0';
-          states.set(entity,'off');observed[entity]={state:'off'};
+          states.set(entity,'off');updateState(entity,{state:'off'});
         };
         function assertFixture(v){if(!v)throw Error('wrong fixture binding')}
         document.querySelector('ps-zone-action').hass=hass;

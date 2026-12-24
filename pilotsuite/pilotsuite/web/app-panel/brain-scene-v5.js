@@ -211,6 +211,14 @@ class BrainScene {
     this.anatomyRenderer?.destroy();
     this.anatomyRenderer=null;
     delete this.stage.dataset.anatomyUnderlay;
+    // Invalidate geometric markers with the exact renderer that owns them.
+    // If the underlay was lost during a render, repaint once on the current
+    // symbolic scope after that render, rather than recursing into draw().
+    const hadZonePoints=!!this.anatomyZonePoints;
+    this.anatomyZonePoints=null;delete this.stage.dataset.anatomyAnchored;
+    if(hadZonePoints)queueMicrotask(()=>{
+      if(!this.anatomyZonePoints&&!this.lifetime.signal.aborted&&this.stage.isConnected&&this.scope?.spatialOverview)this.draw();
+    });
     this.anatomyStatus=null;this.anatomyMini=false;this.anatomyPresenceSlots=null;
     const mini=this.stage.dataset.anatomyMini==='true'&&!!this.scope&&!this.scope.spatialOverview;
     if(!enabled||(!this.scope?.spatialOverview&&!mini)||this.lifetime.signal.aborted)return;
@@ -232,6 +240,21 @@ class BrainScene {
       if(!current()){renderer.destroy();return;}
       this.anatomyRenderer=renderer;
       this.anatomyPresenceSlots=mini?null:new Map(presentation?.presenceSlots??[]);
+      if(!mini&&this.scope?.spatialOverview){
+        const keys=this.scope.nodes.map(node=>node.button.dataset.brainKey),bindings=presentation?.presenceSlots??[];
+        const distinct=new Set(keys),slots=new Map(bindings);
+        // Keep the entire symbolic layout if even one visible zone is
+        // missing/ambiguous. Never place unknown zones on an anatomical mesh.
+        if(keys.length>0&&distinct.size===keys.length&&bindings.length===keys.length&&slots.size===keys.length&&
+          keys.every(key=>Number.isInteger(slots.get(key))&&slots.get(key)>=0&&slots.get(key)<13)&&
+          new Set(slots.values()).size===keys.length){
+          const points=keys.map(key=>[key,renderer.pointForSlot(slots.get(key))]);
+          if(points.every(([,point])=>!!point)){
+            this.cancelFlight();this.anatomyZonePoints=new Map(points);
+            this.stage.dataset.anatomyAnchored='';
+          }
+        }
+      }
       this.refreshAnatomicalPresence();this.draw();
       if(this.stage.dataset.anatomyUnderlay==='true')onStatus('ready');
     }).catch(failed);
@@ -329,7 +352,7 @@ class BrainScene {
     // State badges/labels and live pulses are updated directly by the owner.
     return JSON.stringify([this.semanticGraph,this.manualEdges,this.camera,
       this.stage.hasAttribute('data-brain-rule-frame'),
-      this.stage.hasAttribute('data-brain-primary-viewport'),
+      this.stage.hasAttribute('data-brain-primary-viewport'),this.stage.hasAttribute('data-brain-mini-viewport'),
       this.scope?.spatialOverview,this.scope?.structure,
       (this.scope?.nodes??this.zones).map(({button,world,radius,hitWidth})=>[
         button?.dataset.brainKey,button?.dataset.nodeType,button?.getAttribute('aria-pressed'),
@@ -456,30 +479,43 @@ class BrainScene {
 
   scopeLayout(width) {
     const {anchor, nodes} = this.scope;
-    // Dedicated Brain uses the responsive CSS minimum, and the same value
-    // for projection, picking and the surface. Embedded and old maps retain
-    // their previous sizing. Only layout changes; camera is not reset.
-    const viewportMin=this.stage.hasAttribute('data-brain-primary-viewport')?
+    // Dedicated Brain and the selected-zone Mini use the responsive CSS
+    // minimum for projection, picking and the surface. The Mini's deep
+    // views retain their previous sizing. The camera is not reset.
+    const viewportMin=(this.stage.hasAttribute('data-brain-primary-viewport')||this.stage.hasAttribute('data-brain-mini-viewport'))?
       Math.ceil(parseFloat(this.stage.ownerDocument.defaultView.getComputedStyle(this.stage).minHeight)||0):0;
     if (this.scope.spatialOverview) {
       const height=Math.max(viewportMin,266,Math.min(width*.78,390));
       this.stage.style.height=`${height}px`;
       const keys=nodes.map(node=>node.button.dataset.brainKey), positions=brainZoneAnchors(keys);
       nodes.forEach((node,index)=>{
-        node.world=positions.get(keys[index]);node.radius=.115;
+        node.world=this.anatomyZonePoints?.get(keys[index])??positions.get(keys[index]);node.radius=.115;
         node.button.classList.add('brain-region-spatial');
-        node.button.dataset.brainMarker=String(index+1);
+        // Named zone labels use a bounded, shared drawing/hit rectangle.
+        // Overlapping or clipped labels remain reachable in the complete
+        // named index rather than drawing over neighboring names.
+        if(node.button.hasAttribute('data-brain-zone-name')){
+          node.hitWidth=Math.max(44,Math.min(150,width*.45,Math.max(58,(node.button.dataset.brainZoneName?.length??0)*7.5+18)));
+          // The HTML label is the zone marker. No extra unlabeled SVG dot
+          // should remain when overlapping names are hidden.
+          node.element.setAttribute('visibility','hidden');
+        }else{
+          // The older read-only, symbolic surface has no named marker
+          // contract. Preserve its numbered index, not the native geometry.
+          delete node.hitWidth;node.button.dataset.brainMarker=String(index+1);
+        }
       });
       return {nodes, height, focal:Math.min(width,height)*1.48};
     }
     if(this.semanticGraph){
       const ruleFrame=this.stage.hasAttribute('data-brain-rule-frame');
       const lanes=['input','condition','rule','branch','helper','output','device'].filter(lane=>nodes.some(node=>node.button.dataset.nodeType===lane));
-      if(ruleFrame&&width<520){
-        const columns=Math.max(1,Math.min(3,Math.floor(width/88)));
+      const wholeZone=this.stage.hasAttribute('data-brain-complete-map');
+      if(wholeZone||ruleFrame&&width<520){
+        const columns=wholeZone?Math.max(1,Math.min(6,Math.floor(width/126))):Math.max(1,Math.min(3,Math.floor(width/88)));
         const groups=lanes.map(lane=>nodes.filter(node=>node.button.dataset.nodeType===lane));
         const count=groups.reduce((sum,group)=>sum+Math.ceil(group.length/columns),0);
-        const height=Math.max(viewportMin,300,30+count*64);
+        const height=Math.max(viewportMin,300,30+count*(wholeZone?78:64));
         this.stage.style.height=`${height}px`;
         const focal=1.15*Math.max(width,height),scale=focal/BRAIN_SCOPE_HOME.distance;
         let base=0;
@@ -488,7 +524,7 @@ class BrainScene {
             const row=Math.floor(index/columns),size=Math.min(columns,group.length-row*columns);
             node.world=[((index%columns+.5)/size-.5)*width*.86/scale,
               (.5-(base+row+.5)/Math.max(1,count))*height*.88/scale,(index%2-.5)*.12];
-            node.radius=7/scale;node.hitWidth=Math.min(86,width/size-8);
+            node.radius=7/scale;node.hitWidth=Math.min(wholeZone?116:86,width/size-8);
           });
           base+=Math.ceil(group.length/columns);
         }
@@ -694,8 +730,12 @@ class BrainScene {
       const d = Math.max(44, 2*r);
       Object.assign(button.style, {left:`${x}px`, top:`${y}px`, width:`${item.hitWidth ?? d}px`, height:`${scoped ? 44 : d}px`});
       // A marker whose center cannot be reached is available in the full list instead.
-      const hadFocus = button === document.activeElement;
-      button.hidden = x < 0 || x >= width || y < 0 || y >= height ||
+      const hadFocus = button === this.stage.getRootNode().activeElement;
+      const namedZone=!!this.scope?.spatialOverview&&button.hasAttribute('data-brain-zone-name');
+      button.hidden = namedZone?
+        x-item.hitWidth/2<0||x+item.hitWidth/2>width||y-22<0||y+22>height||
+          front.some(other=>other.button&&!other.button.hidden&&Math.abs(x-other.x)<(item.hitWidth+(other.hitWidth??44))/2&&Math.abs(y-other.y)<44):
+        x < 0 || x >= width || y < 0 || y >= height ||
         front.some(other => other.hitWidth && !other.button.hidden ?
           Math.abs(x-other.x) < other.hitWidth/2 && Math.abs(y-other.y) < 22 :
           Math.hypot(x-other.x, y-other.y) < other.hit);
@@ -816,6 +856,32 @@ class BrainScene {
       else if (Object.hasOwn(actions, action) && (action !== '-' || !this.semanticZoom(false))) actions[action]();
     });
     const stageFocused=()=>stage.contains(stage.getRootNode().activeElement);
+    let hoverWheel=null;
+    const namedOverviewMarker=(marker,clipped=false)=>this.scope?.spatialOverview&&stage.dataset.cameraSemanticWheel==='true'&&
+      stage.isConnected&&!stage.hidden&&!this.view.hidden&&!stage.ownerDocument.hidden&&marker&&
+      marker.hasAttribute('data-brain-zone-name')&&(clipped||!marker.hidden)&&marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker);
+    const hoveredZone=(event,marker)=>{
+      if(!this.scope?.spatialOverview||stage.ownerDocument.hidden){hoverWheel=null;return null;}
+      const x=event.clientX,y=event.clientY,now=stage.ownerDocument.defaultView.performance.now();
+      if(namedOverviewMarker(marker)){
+        const box=marker.getBoundingClientRect();
+        if(x>=box.left&&x<=box.right&&y>=box.top&&y<=box.bottom){
+          hoverWheel={marker,scope:this.scope,x,y,until:now+350};
+          if(!stageFocused()||stage.getRootNode().activeElement!==marker)marker.focus({preventScroll:true});
+          return marker;
+        }
+      }
+      // A sequence can move the anchored label away from the unchanged
+      // pointer as the camera zooms. Retain only the exact, still-reachable
+      // marker under that deliberate inward wheel's short continuation.
+      if(!marker&&hoverWheel?.scope===this.scope&&stageFocused()&&namedOverviewMarker(hoverWheel.marker,true)&&
+        now<=hoverWheel.until&&Math.hypot(x-hoverWheel.x,y-hoverWheel.y)<=12){
+        hoverWheel.until=now+350;return hoverWheel.marker;
+      }
+      hoverWheel=null;return null;
+    };
+    stage.addEventListener('pointerleave',()=>{hoverWheel=null;},{signal:this.lifetime.signal});
+    stage.addEventListener('pointerdown',()=>{hoverWheel=null;},{signal:this.lifetime.signal});
     const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
       !event.target.closest('.brain-quick-history[data-pinned]');
     let safariScale=null,safariMarker=null;
@@ -823,19 +889,19 @@ class BrainScene {
     // nearby control. Do not retain its scale and swallow the next pinch.
     stage.addEventListener('focusout',()=>{
       queueMicrotask(()=>{
-        if(!stageFocused())safariScale=safariMarker=null;
+        if(!stageFocused()){safariScale=safariMarker=null;hoverWheel=null;}
       });
     },{signal:this.lifetime.signal});
     const intentionalMarker=event=>{
       const marker=event.target.closest('button[data-brain-key]');
       return marker===stage.getRootNode().activeElement&&this.regions.contains(marker)?marker:null;
     };
-    const trackpadZoom=(factor,marker)=>{
+    const trackpadZoom=(factor,marker,hoverEntry=false)=>{
       const before=this.camera.distance;
       const after=brainClamp(before*factor,3.2,8);
       // A focused region/device can open deeper, but ordinary entity,
       // original-detail, rule and actuator buttons never receive a click.
-      const inward=before>=3.9&&after<3.9&&marker&&!marker.hidden&&
+      const inward=(before>=3.9||hoverEntry)&&factor<1&&after<3.9&&marker&&(!marker.hidden||hoverEntry&&namedOverviewMarker(marker,true))&&
         marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker)&&
         (this.scope?.spatialOverview||(marker.dataset.nodeType==='device'||marker.brainInlineDetail===true)&&typeof marker.brainZoom==='function');
       const outward=before<5.7&&after>=5.7&&(this.closeInlineDetail||this.scope?.goUp);
@@ -843,13 +909,19 @@ class BrainScene {
       if(enabled&&inward&&marker.brainInlineDetail===true){
         this.zoom(factor);this.semanticZoom(true,marker);
       }else if(enabled&&inward){
-        const map=stage.getBoundingClientRect(),target=marker.getBoundingClientRect();
-        const pan=(value,origin,length)=>brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20);
+        const map=stage.getBoundingClientRect(),target=marker.getBoundingClientRect(),scope=this.scope;
+        const pan=(value,origin,length)=>Number.isFinite(value)?brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20):0;
+        // Keep the exact projected center even if this camera step itself
+        // clips the previously visible selected name. It is not a new,
+        // inferred zone. Other semantic targets keep their visible guard.
+        const center=hoverEntry&&marker.hidden?
+          {x:map.x+parseFloat(marker.style.left),y:map.y+parseFloat(marker.style.top)}:
+          {x:target.x+target.width/2,y:target.y+target.height/2};
         this.zoomTransfer={key:marker.dataset.brainKey,
-          panX:pan(target.x+target.width/2,map.x,map.width),
-          panY:pan(target.y+target.height/2,map.y,map.height)};
+          panX:pan(center.x,map.x,map.width),panY:pan(center.y,map.y,map.height)};
         this.zoom(factor);
-        if(!this.semanticZoom(true,marker))this.zoomTransfer=null;
+        if(hoverEntry&&this.scope===scope&&namedOverviewMarker(marker,true))marker.click();
+        else if(!this.semanticZoom(true,marker))this.zoomTransfer=null;
       }else if(outward&&this.closeInlineDetail?.()){
         this.zoom(factor);
       }else if(stage.dataset.cameraSemanticWheel==='true'&&enabled&&outward){
@@ -885,12 +957,15 @@ class BrainScene {
       const marker=event.target.closest('button[data-brain-key]');
       const focused=stageFocused();
       if(stage.dataset.cameraZoom==='anchored'){
-        // Trackpad scrolling changes camera distance, not logical selection.
+        const target=pixels<0?hoveredZone(event,marker):(hoverWheel=null);
+        const factor=Math.exp(brainClamp(pixels*.002,-.35,.35));
+        // Only deliberate inward scrolling on one exact visible Full Brain
+        // zone opens its scoped read. Blank, unfocused map scroll is native.
+        // Control/Safari/touch and keyboard retain their original contracts.
+        if(target){event.preventDefault();trackpadZoom(factor,target,true);return;}
         if(!focused)return;
         event.preventDefault();
-        const before=this.camera.distance;
-        this.zoom(Math.exp(brainClamp(pixels*.002,-.35,.35)));
-        if(before<5.7&&this.camera.distance>=5.7)this.closeInlineDetail?.();
+        trackpadZoom(factor,null);
         return;
       }
       // Desktop arrival need not click a zone first. Only consume scroll

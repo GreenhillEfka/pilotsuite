@@ -44,12 +44,13 @@ export function mountHabitusNativePreview(host,{getCurrentZone,readPreview,label
   const section=elem('section','');section.setAttribute('aria-label','Habitus-Regelvorschlag');
   const status=elem('p','');status.setAttribute('role','status');
   const content=elem('div','');section.append(elem('h3','Habitus-Regelvorschlag'),status,content);host.append(section);
-  function invalidate(){revision++;status.textContent='';content.replaceChildren();section.hidden=true;}
+  function clear(){status.textContent='';for(const field of content.querySelectorAll('textarea'))field.value='';content.replaceChildren();section.hidden=true;}
+  function invalidate(){revision++;clear();}
   invalidate();
   return {invalidate, async show(zone,suggestion){
     const request=++revision;
     const current=()=>request===revision&&section.isConnected&&getCurrentZone()===zone;
-    status.textContent='';content.replaceChildren();section.hidden=true;
+    clear();
     if(!current())return false;
     section.hidden=false;
     status.textContent='Vorschlag wird geprüft …';

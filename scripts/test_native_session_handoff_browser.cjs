@@ -33,8 +33,10 @@ const child=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fix
     unexpected++;return route.abort();
    });
    const page=await context.newPage();await page.goto(origin+'/host');const frame=page.frameLocator('iframe');const close=frame.locator('#app-release-notice[open] #app-release-close');
-   const button=frame.getByRole('button',{name:'Verbindung prüfen (ohne Ansichtswechsel)',exact:true});await button.waitFor();if(await close.count())await close.click();
+   const button=frame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true});await button.waitFor();if(await close.count())await close.click();
    assert.equal(await button.evaluate(el=>el.ownerDocument.defaultView.isSecureContext),protocol==='https');
+   await frame.getByText(/Die Prüfung zeigt nur, ob der native Einstieg verfügbar ist; sie meldet diese App nicht an/).waitFor();
+   assert.equal(await button.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=el.ownerDocument.defaultView.innerWidth+.5&&el.scrollWidth<=el.clientWidth+2;}),true);
    assert.equal(await frame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).isVisible().catch(()=>false),false);
    assert.equal(checks,0);await button.click();await frame.getByText(/Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();
    assert.equal(checks,1);assert.equal(new URL(page.url()).pathname,'/host');assert.equal(await page.evaluate(()=>messages.filter(x=>x.type==='home-assistant/navigate').length),0);

@@ -40,7 +40,7 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
      if(op==='workspace')return {zones:[{anchor,name:'Testzone',state:'on'},{anchor:other,name:'Andere Zone',state:'off'}]};
      if(op!=='zone_label_membership')throw Error('unexpected '+op);
      if(req.anchor!==anchor||req.entity!=='light.new')throw Error('scope');
-     const row={anchor,entity:req.entity,label:'native_zone',present:false,revision:'reviewed'};
+     const row={anchor,entity:req.entity,label:'native_zone',present:current['light.new'].labels.includes('native_zone'),revision:'reviewed'};
      if(req.action==='inspect')return row;
      if(req.action==='preview'&&req.present===true&&req.revision===row.revision)return {...row,desired:true,preview:'once'};
      if(req.action==='save'&&req.preview==='once'&&req.revision===row.revision&&req.present===true){
@@ -113,7 +113,10 @@ const {chromium,webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright')
    await inspect.press('Enter');
    await page.getByRole('button',{name:'Hinzufügen vorbereiten'}).press('Enter');
    await page.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).press('Enter');
-   await page.getByText(/Native Tag-Zuordnung bestätigt/).waitFor();
+   await page.getByText('Speicherung nicht bestätigt. Bitte native Zuordnung erneut prüfen.',{exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[1]==='save').length),1);
+   assert.equal(await page.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'}).count(),0);
+   await inspect.press('Enter');await page.getByText('light.new · native_zone ist zugeordnet.',{exact:true}).waitFor();
    assert.equal(await page.evaluate(()=>window.receipts.filter(r=>r[1]==='save').length),1);
    await page.evaluate(()=>window.openZone());
    await page.getByText('Anwesenheit unbekannt. Bedienung erst nach aktueller Bestätigung.',{exact:true}).waitFor();

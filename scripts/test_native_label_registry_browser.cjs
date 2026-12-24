@@ -39,7 +39,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const panel=page.locator('ps-zone-action');
    const openEditor=async()=>{const branch=panel.locator('[data-ps-nav-branch="editor"]');if(!await branch.evaluate(el=>el.open))await branch.locator('summary').click();await branch.getByRole('button',{name:admin?'Labels verwalten':'Geräte verwalten',exact:true}).click();};
    await openEditor();
-   const zoneEditor=panel.getByRole('heading',{name:'Zonen-Editor',exact:true});await zoneEditor.waitFor();
+   const zoneEditor=panel.getByRole('heading',{name:admin?'Labelverwaltung':'Geräte verwalten',exact:true});await zoneEditor.waitFor();
    const read=panel.getByRole('button',{name:'Vorhandene HA-Labels lesen',exact:true});
    const fallback=panel.getByRole('link',{name:'Tags in Home Assistant verwalten',exact:true});
    assert.equal(await read.count(),admin?1:0);

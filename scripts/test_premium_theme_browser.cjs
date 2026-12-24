@@ -36,7 +36,7 @@ async function snapshot(page,label){
    assert.equal(await page.locator('.ps-brand small').textContent(),'Beyond Smart Home');
    await snapshot(page,`app-${mode}-${width}`);
    await page.goto(new URL('chat#styx-settings',url).href);
-   await page.getByRole('region',{name:'Hermes Agent · OpenAI-kompatibel'}).waitFor();
+   await page.getByRole('region',{name:'Hermes Agent (lokal) · OpenAI-kompatibel'}).waitFor();
    assert.deepEqual(await page.locator('html').evaluate(colorValues,names),palette[mode]);
    await snapshot(page,`styx-${mode}-${width}`);assert.deepEqual(outside,[]);await page.close();
    const native=await browser.newPage({viewport:{width,height:900},colorScheme:mode==='light'?'dark':'light',reducedMotion:'reduce'});
@@ -45,7 +45,7 @@ async function snapshot(page,label){
    await native.locator('ps-zone-action').evaluate((host,mode)=>{
     const connection=Object.assign(new EventTarget(),{connected:true});window.nativeCalls=[];
     host.call=async(operation,args)=>{nativeCalls.push({operation,args});if(operation==='workspace')return {zones:[{anchor:'binary_sensor.demo',name:'Arbeitsbereich',presence:'on'},{anchor:'binary_sensor.other',name:'Außenbereich',presence:'off'}]};throw Error(operation);};
-    host.hass={user:{id:'fixture',is_admin:true},config:{},themes:{darkMode:mode==='dark'},connection,states:{'binary_sensor.demo':{state:'on',attributes:{}},'binary_sensor.other':{state:'off',attributes:{}}},panels:{}};
+    host.hass={user:{id:'fixture',is_admin:true},config:{},themes:{darkMode:mode==='dark'},connection,states:{'binary_sensor.demo':{entity_id:'binary_sensor.demo',state:'on',attributes:{}},'binary_sensor.other':{entity_id:'binary_sensor.other',state:'off',attributes:{}}},panels:{}};
    },mode);
    await native.getByText('Arbeitsbereich',{exact:true}).waitFor();
    const host=native.locator('ps-zone-action');assert.deepEqual(await host.evaluate(colorValues,names),palette[mode]);

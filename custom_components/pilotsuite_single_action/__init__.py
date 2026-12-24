@@ -212,13 +212,24 @@ class Decisions:
             return None
         return await self._decision(connection, stamp.binding, stamp.key[3], stamp, consume=consume)
 
-    async def _change(self, connection, operation, subject=None, binding=None, action=None):
+    async def _change(self, connection, operation, subject=None, binding=None, action=None, *, expected_epoch=None, expected_token=None):
         async with self._guard:
             reset = operation == 'reset_after_unclean'
             if not self._serving() or not (self._reset_allowed if reset else self._ready):
                 return None
             user = await self._principal(connection)
             if user is None or not user.is_admin:
+                return None
+            conditional=expected_epoch is not None
+            def adoption_authority(admin):
+                return (admin is not None and admin.is_admin and admin.id==subject
+                        and isinstance(expected_token,str) and bool(expected_token) and connection.refresh_token_id==expected_token
+                        and admin.permissions.check_entity(binding.zone_id,POLICY_READ)
+                        and all(admin.permissions.check_entity(binding.member_id,p) for p in (POLICY_READ,POLICY_CONTROL)))
+            if not conditional and expected_token is not None:return None
+            if conditional and (type(expected_epoch) is not int or expected_epoch<0 or operation!='grant'
+                    or action!='end_zone' or type(binding) is not Binding or not binding.valid()
+                    or not adoption_authority(user)):
                 return None
             key = None
             if operation not in ('stop', 'reset_after_unclean'):
@@ -239,7 +250,7 @@ class Decisions:
                     if not await self._binding_matches(binding):
                         return None
                     user = await self._principal(connection)
-                    if user is None or not user.is_admin or self._registry_entry(binding.registry_id) is None:
+                    if user is None or not user.is_admin or self._registry_entry(binding.registry_id) is None or (conditional and not adoption_authority(user)):
                         return None
                 key = self._key(subject, binding, action)
             if not self._serving():
@@ -252,11 +263,12 @@ class Decisions:
                     self._reset_allowed = False
                     self._ready = True
                     return epoch
-                epoch = await self._hass.async_add_executor_job(self._ledger.change, operation, key)
+                epoch = await self._hass.async_add_executor_job(self._ledger.change, operation, key, expected_epoch) if conditional else await self._hass.async_add_executor_job(self._ledger.change, operation, key)
+                if epoch is None:return None
                 if operation == 'grant' and binding is not None:
                     matches = self._serving() and await self._binding_matches(binding)
                     admin = await self._principal(connection) if matches else None
-                    if admin is None or not admin.is_admin or self._registry_entry(binding.registry_id) is None:
+                    if admin is None or not admin.is_admin or self._registry_entry(binding.registry_id) is None or (conditional and not adoption_authority(admin)):
                         # The authoritative read or admin changed while SQLite was committing.
                         # Do not let this row escape the decision guard or ACK it.
                         await self._hass.async_add_executor_job(self._ledger.change, 'revoke', key)

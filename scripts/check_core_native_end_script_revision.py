@@ -13,6 +13,9 @@ from homeassistant.components.network import network
 from homeassistant.core import callback
 from homeassistant.helpers import area_registry as ar, entity_registry as er, label_registry as lr
 import yaml
+from types import SimpleNamespace
+from homeassistant.components.lovelace.const import LOVELACE_DATA
+from homeassistant.components.lovelace.dashboard import LovelaceStorage
 
 from test_native_workspace_install_core import DOMAIN, ROOT, boot, no_adapters
 
@@ -61,19 +64,32 @@ async def run(expected_core):
             tag=labels.async_create('Fixture End Zone').label_id
             role=labels.async_create('PilotSuite Zone End').label_id
             control=labels.async_create('PilotSuite Control').label_id
+            usage=labels.async_create('Habitus Bedienung').label_id
+            metadata=labels.async_create('Fixture Shared Metadata').label_id
+            foreign=labels.async_create('Fixture Other Zone').label_id
+            unmarked=labels.async_create('Fixture Unmarked Area').label_id
             assert (common,role,control)==('habitus_zone','pilotsuite_zone_end','pilotsuite_control')
             area=ar.async_get(hass).async_create('Fixture End Zone',labels={tag})
             registry=er.async_get(hass)
             anchor=registry.async_get_or_create('binary_sensor','fixture','fixture_end_zone',suggested_object_id='fixture_end_zone').entity_id
-            registry.async_update_entity(anchor,area_id=area.id,labels={common,tag})
-            registry.async_update_entity(ENTITY,area_id=area.id,labels={role,control,tag})
+            registry.async_update_entity(anchor,area_id=area.id,labels={common,tag,metadata,usage})
+            registry.async_update_entity(ENTITY,area_id=area.id,labels={role,control,tag,metadata,usage})
+            other_area=ar.async_get(hass).async_create('Fixture Other Zone',labels={foreign})
+            orphan_area=ar.async_get(hass).async_create('Fixture Unmarked Area',labels={unmarked})
+            other_anchor=registry.async_get_or_create('binary_sensor','fixture','fixture_other_zone',suggested_object_id='fixture_other_zone').entity_id
+            registry.async_update_entity(other_anchor,area_id=other_area.id,labels={common,foreign,metadata,usage})
+            hass.states.async_set(other_anchor,'off',{'device_class':'occupancy'})
+            dashboard=LovelaceStorage(hass,{'id':'fixture_habitus','url_path':'habitus-zonen','require_admin':True})
+            await dashboard.async_save({'views':[{'path':tag,'cards':[{'name':'Zone beenden','tap_action':{'action':'perform-action','perform_action':ENTITY}}]}]})
+            if LOVELACE_DATA not in hass.data:hass.data[LOVELACE_DATA]=SimpleNamespace(dashboards={})
+            hass.data[LOVELACE_DATA].dashboards['habitus-zonen']=dashboard
             hass.states.async_set(anchor,'on',{'device_class':'occupancy'})
             await hass.async_block_till_done()
             row=registry.async_get(ENTITY)
             assert row.unique_id==NAME
             current=shutdown(hass,anchor)
             assert current and loaded_end_script_revision(hass,row)
-            first=current[0]
+            first=current[0];initial_content=loaded_end_script_revision(hass,row)
             async with ClientSession() as session:
                 async def connect(refresh):
                     client=await session.ws_connect(base+'/api/websocket')
@@ -97,7 +113,116 @@ async def run(expected_core):
                         return await request('change',operation=op,user_id=admin.id,zone_id=found.zone_id,
                             registry_id=found.registry_id,binding_revision=found.revision,member_id=found.member_id,action='end_zone')
                     assert (await status())['available'] is False
-                    await preview(ok=False);await grant('grant',first)
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage})
+                    await hass.async_block_till_done()
+                    assert (await status())['dashboard_candidate']['entity']==ENTITY
+                    review=await request('review_end_adoption',anchors=[anchor])
+                    assert review['read_only'] and review['rows'][0]['status']=='explicit_role_not_verified',review
+                    assert review['rows'][0]['registry_id']==row.id and review['rows'][0]['missing_roles']==[control,role]
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage} and calls==[]
+                    await request('review_end_adoption',anchors=[anchor],ws=denied,ok=False)
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,foreign})
+                    await hass.async_block_till_done()
+                    assert (await request('review_end_adoption',anchors=[anchor]))['rows'][0]['status']=='dashboard_action_not_verified'
+                    assert calls==[]
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,role,control,unmarked})
+                    await hass.async_block_till_done()
+                    assert shutdown(hass,anchor) is None
+                    assert (await request('review_end_adoption',anchors=[anchor]))['rows'][0]['status']=='dashboard_action_not_verified'
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,role,control})
+                    ar.async_get(hass).async_update(orphan_area.id,labels={unmarked,tag})
+                    await hass.async_block_till_done()
+                    assert shutdown(hass,anchor) is None
+                    assert (await request('review_end_adoption',anchors=[anchor]))['rows'][0]['status']=='dashboard_action_not_verified'
+                    ar.async_get(hass).async_update(orphan_area.id,labels={unmarked})
+                    await hass.async_block_till_done()
+                    assert calls==[]
+                    assert (await request('review_end_adoption',anchors=[anchor]))['rows'][0]['status']=='explicit_grant_required'
+                    await preview(ok=False)
+                    async def adopt(operation,proof=None,ws=client,ok=True,**overrides):
+                        args={'anchor':anchor,'entity':ENTITY,'registry_id':row.id,'operation':operation,**overrides}
+                        if proof is not None:args['proof']=proof
+                        return await request('end_adoption',ws=ws,ok=ok,**args)
+                    # A still-active old grant must not silently revive if its
+                    # exact role labels were previously removed.
+                    await grant('grant',first)
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage})
+                    await hass.async_block_till_done()
+                    assert (await adopt('preview'))['status']=='prior_grant_review_required'
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage} and calls==[]
+                    await request('stop')
+                    await adopt('preview',ws=denied,ok=False)
+                    assert (await adopt('preview',registry_id='foreign-registry'))['status']=='changed'
+                    labels.async_delete(role);await hass.async_block_till_done()
+                    assert (await adopt('preview'))['status']=='required_labels_missing'
+                    assert labels.async_create('PilotSuite Zone End').label_id==role
+                    duplicate=registry.async_get_or_create('script','script','fixture_shadow_end',suggested_object_id='fixture_shadow_end').entity_id
+                    registry.async_update_entity(duplicate,labels={tag,role},hidden_by=er.RegistryEntryHider.USER)
+                    await hass.async_block_till_done()
+                    assert (await adopt('preview'))['status']=='changed'
+                    registry.async_remove(duplicate)
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage}
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,foreign})
+                    await hass.async_block_till_done()
+                    assert (await adopt('preview'))['status']=='changed'
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage})
+                    await hass.async_block_till_done()
+                    plan=await adopt('preview');assert plan['status']=='preview',plan
+                    assert plan['missing_roles']==[control,role] and calls==[]
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage}
+                    assert (await adopt('confirm',plan['proof'],ws=other))['status']=='changed'
+                    await request('stop')
+                    assert (await adopt('confirm',plan['proof']))['status']=='changed'
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage}
+                    assert (await adopt('confirm',plan['proof']))['status']=='changed'
+                    plan=await adopt('preview');assert plan['status']=='preview'
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,control})
+                    await hass.async_block_till_done()
+                    assert (await adopt('confirm',plan['proof']))['status']=='changed'
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage,control}
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage})
+                    await hass.async_block_till_done()
+                    plan=await adopt('preview');assert plan['status']=='preview'
+                    await hass.async_add_executor_job(write_script,'adoption-preview-changed')
+                    await hass.services.async_call('script','reload',{},blocking=True);await hass.async_block_till_done()
+                    assert loaded_end_script_revision(hass,registry.async_get(ENTITY))!=initial_content
+                    assert (await adopt('confirm',plan['proof']))['status']=='changed'
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage}
+                    await hass.async_add_executor_job(write_script,'original')
+                    await hass.services.async_call('script','reload',{},blocking=True);await hass.async_block_till_done()
+                    assert loaded_end_script_revision(hass,registry.async_get(ENTITY))==initial_content
+                    plan=await adopt('preview');assert plan['status']=='preview'
+                    original_update=registry.async_update_entity
+                    def refused_update(entity_id,**kwargs):
+                        if entity_id==ENTITY and 'labels' in kwargs:raise RuntimeError('fixture role write refused')
+                        return original_update(entity_id,**kwargs)
+                    registry.async_update_entity=refused_update
+                    try:assert (await adopt('confirm',plan['proof']))['status']=='roles_unconfirmed'
+                    finally:registry.async_update_entity=original_update
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage} and calls==[]
+                    plan=await adopt('preview');assert plan['status']=='preview'
+                    source=hass.data[DOMAIN];original_change=source._change
+                    async def stop_between_roles_and_grant(connection,operation,*args,**kwargs):
+                        if kwargs.get('expected_epoch') is not None:
+                            await original_change(connection,'stop')
+                        return await original_change(connection,operation,*args,**kwargs)
+                    source._change=stop_between_roles_and_grant
+                    try:
+                        assert (await adopt('confirm',plan['proof']))['status']=='roles_adopted_grant_unconfirmed'
+                    finally:source._change=original_change
+                    assert registry.async_get(ENTITY).labels=={tag,metadata,usage,role,control}
+                    assert (await status())['available'] is False and calls==[]
+                    assert (await adopt('preview'))['status']=='changed' # no automatic regrant
+                    # Fresh explicit setup is permitted only after roles are
+                    # deliberately removed again in this disposable fixture.
+                    registry.async_update_entity(ENTITY,labels={tag,metadata,usage,control})
+                    await hass.async_block_till_done()
+                    plan=await adopt('preview');assert plan['status']=='preview' and plan['missing_roles']==[role]
+                    result=await adopt('confirm',plan['proof']);assert result['status']=='adopted',result
+                    assert registry.async_get(ENTITY).id==row.id and registry.async_get(ENTITY).labels=={tag,metadata,usage,role,control}
+                    assert (await adopt('confirm',plan['proof']))['status']=='changed'
+                    assert loaded_end_script_revision(hass,registry.async_get(ENTITY))==initial_content
+                    assert (await request('review_end_adoption',anchors=[anchor]))['rows'][0]['status']=='grant_present' and calls==[]
                     assert (await status())['available'] is True
                     # Even a same-named service replacement must not receive
                     # a later confirmation for the original ScriptEntity.
@@ -132,13 +257,14 @@ async def run(expected_core):
                     # ticket cannot trigger the newly reviewed script either.
                     await grant('grant',second);ticket=await preview();await grant('revoke',second)
                     await confirm(ticket,ok=False);assert calls==['original']
+                    assert (await adopt('preview'))['status']=='changed' # roles already present; no regrant
                     await grant('grant',second);ticket=await preview()
                     assert (await confirm(ticket))['status']=='submitted'
                     await hass.async_block_till_done();assert calls==['original','changed']
                     assert hass.states.get(anchor).state=='on' # no real automation/device effects
         finally:
             await hass.async_stop()
-    print(f'PASS genuine Core {expected_core}: loaded original script change invalidates native grant and pending receipt, foreign socket/reader/revoke/no replay, inert events only')
+    print(f'PASS genuine Core {expected_core}: original adoption exact role/epoch/actor, prior-grant and partial-stop rejection, stale content, duplicate/foreign/reader/revoke/no replay; distinct inert execution only')
 
 
 if __name__=='__main__':

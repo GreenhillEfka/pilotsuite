@@ -1,33 +1,33 @@
 configuration:
   routine_capture_sha256:
-    name: Prüfsumme für Routinebeobachtung
+    name: "Erweitert · Prüfsumme für Routinebeobachtung"
     description: Optional. Nur die privat geprüften Zonen und Eingangs-/Ausgangspaare.
   native_capture_sha256:
-    name: Prüfsumme für native Laufaufzeichnungen
+    name: "Erweitert · Prüfsumme für native Laufaufzeichnungen"
     description: Optional. Nur die privat geprüften Zonen-, Sensor- und Regelbindungen; leer bedeutet aus.
   log_level:
-    name: Protokollstufe
+    name: "Erweitert · Protokollstufe"
     description: Detailgrad der Laufzeitprotokolle. Zugangsdaten werden immer entfernt.
   golden_zone_area_ids:
-    name: Startbereiche (nur Ersteinrichtung)
+    name: "Erweitert · Startbereiche (nur Ersteinrichtung)"
     description: Nur beim allerersten Start verwendet. Bestehende Habitus-Zonen verwaltest du in PilotSuite; diese Option ändert sie nicht.
   refresh_interval_seconds:
-    name: Aktualisierungsintervall
+    name: "Erweitert · Aktualisierungsintervall"
     description: Sekunden zwischen vollständigen Abgleichen mit Home Assistant.
   audit_retention:
-    name: Audit-Aufbewahrung
+    name: "Erweitert · Audit-Aufbewahrung"
     description: Maximale Anzahl gespeicherter PilotSuite-Auditereignisse.
   follow_on_review_sha256:
-    name: Prüfsumme der geprüften Nachlaufbelege
+    name: "Erweitert · Prüfsumme der geprüften Nachlaufbelege"
     description: Optional. Nur lokale, geprüfte Episoden; leer bedeutet aus. Keine Schaltung.
   product_run_catalog_sha256:
-    name: Prüfsumme des freigegebenen Laufkatalogs
+    name: "Erweitert · Prüfsumme des freigegebenen Laufkatalogs"
     description: Optional. Nur geprüfte lokale Laufbelege; leer bedeutet aus.
   product_run_instance_id:
-    name: Geprüfte Home-Assistant-Instanz für Laufbelege
+    name: "Erweitert · Geprüfte Home-Assistant-Instanz für Laufbelege"
     description: Optional. Separat verifizierte Kennung, nicht aus dem Laufkatalog ableiten. Leer bedeutet aus.
   product_atlas_manifest_sha256:
-    name: Prüfsumme der freigegebenen Wissenspublikation
+    name: "Erweitert · Prüfsumme der freigegebenen Wissenspublikation"
     description: Optional. Nur lokale PilotSuite-Originale; kein externer Atlas-Zugang.
   product_atlas_current_scope:
     name: "Erweitert · Wissensatlas: geprüfter Zonenstand"
@@ -57,17 +57,26 @@ configuration:
     name: "Optional · Styx Assist: Anbieter"
     description: "Lokales Ollama oder separat eingerichtetes Hermes. Eine Auswahl allein verbindet nichts."
   styx_assist_hermes_url:
-    name: "Optional · Hermes: verifizierte Adresse"
+    name: "Erweitert · Hermes Assist (separat): Adresse"
     description: "Nur für die separat geprüfte Hermes-Anbindung."
   styx_assist_hermes_key:
-    name: "Optional · Hermes: Verbindungsschlüssel"
-    description: "Privater Schlüssel für Hermes, getrennt von Assist und LiteLLM."
+    name: "Erweitert · Hermes Assist (separat): Schlüssel"
+    description: "Nur für die separate Assist-Anbindung. Nicht das lokale Hermes API-Passwort aus dem Modellkatalog-Feld wiederverwenden."
   styx_hermes_catalog_url:
-    name: "Optional · Hermes Modellkatalog: HTTPS-Adresse"
-    description: "Nur der vorgesehene lokale HTTPS-Anschluss. Zertifikat und Erreichbarkeit sind noch ungeprüft."
+    name: "Hermes (lokal) · HTTPS-Adresse"
+    description: "Voreingestellt: https://homeassistant.local:8443. TLS und Erreichbarkeit werden erst durch einen ausdrücklich gestarteten Modelllistentest geprüft."
   styx_hermes_catalog_key:
-    name: "Optional · Hermes Modellkatalog: API-Schlüssel"
-    description: "Eigenständiges Hermes Access Password. Noch keine aktive Verbindung. Die App-Option ist beim Supervisor gespeichert; Sicherungen geschützt aufbewahren."
+    name: "Hermes (lokal) · API-Passwort"
+    description: "Hier das eigene Hermes Access Password eingeben (16–512 druckbare ASCII-Zeichen ohne Leerzeichen); leer bedeutet nicht eingerichtet. Nur Modelllistentest, noch kein Chat. Nicht mit einem Assist-Schlüssel verwechseln. Supervisor speichert diese Option; Sicherungen schützen."
+  styx_hermes_catalog_ca:
+    name: "Erweitert · Hermes (lokal): öffentliches CA-Zertifikat"
+    description: "Nur bei privater CA nötig; vertrauenswürdiges öffentliches PEM-Zertifikat, niemals privater Schlüssel. Hostnamenprüfung bleibt aktiv."
+  styx_hermes_manual_enabled:
+    name: "Erweitert · Hermes: manuelle Nachrichten (noch gesperrt)"
+    description: "Eine Auswahl allein aktiviert keinen Chat. Der durchgängige Sitzungs- und TLS-Nachweis fehlt noch."
+  styx_hermes_manual_profile:
+    name: "Erweitert · Hermes: manuelles Profil (noch gesperrt)"
+    description: "Erst nach bestätigter Chat-Freigabe relevant. Keine automatische Modell- oder Anbieterwahl."
   styx_litellm_key:
     name: "Optional · LiteLLM: Verbindungsschlüssel"
     description: "Nur für eine ausdrücklich eingerichtete LiteLLM-Verbindung."

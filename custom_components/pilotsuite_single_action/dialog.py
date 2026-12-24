@@ -80,32 +80,46 @@ def scoped_presence_example(hass,registry,user,anchor):
 
 
 def measurement_answer(hass,registry,user,room,kind):
-    """Use only the existing current reference reading and exclusive source roster."""
+    """Use only the existing current reference reading and exact canonical zone ownership."""
     from .native import workspace_readings,workspace_sensors
     from math import isfinite
-    name,anchor,_,presence=room
+    name,anchor,_,_=room
     unavailable=lambda:reply('measurement_unavailable',f'{name}: Kein eindeutiger aktueller Messwert bestätigt.')
-    if (presence.state not in ('on','off') or presence.attributes.get('restored') or presence.attributes.get('assumed_state')):
-        return unavailable()
     # Resolve the original source through both existing projections; never
     # select a different reading by removing an ambiguous/shared candidate.
     try:
         rows=[row for row in workspace_readings(hass,registry,user,anchor.entity_id) if row.get('kind')==kind]
         if len(rows)!=1:return unavailable()
         row,=rows;entity=row.get('entity')
-        exclusive=workspace_sensors(hass,registry,user,anchor.entity_id,exclusive=True)
+        readable=workspace_sensors(hass,registry,user,anchor.entity_id)
+        source=registry.async_get(entity)
+        if not source or source.entity_id!=entity:return unavailable()
+        areas=ar.async_get(hass);devices=dr.async_get(hass);labels=lr.async_get(hass)
+        # Other anchors may share a generic label such as Habitus Status.
+        # Only a conclusively non-zone overlap can be ignored; an unresolved
+        # foreign owner or a true second zone assignment remains ambiguous.
+        for marker in registry.entities.values():
+            if 'habitus_zone' not in marker.labels:continue
+            if marker.entity_id==anchor.entity_id:continue
+            overlap=(marker.labels & source.labels)-{'habitus_zone'}
+            if not overlap:continue
+            if marker.domain!='binary_sensor':return unavailable()
+            device=devices.async_get(marker.device_id) if marker.device_id else None
+            area=areas.async_get_area(marker.area_id or getattr(device,'area_id',None))
+            tags={tag for tag in marker.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
+            if len(tags)!=1 or tags & overlap:return unavailable()
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):return unavailable()
-    candidates=[item for item in exclusive.get('items',()) if item.get('entity')==entity]
+    candidates=[item for item in readable.get('items',()) if item.get('entity')==entity]
     value,unit=row.get('value'),row.get('unit')
     _,caption,units=MEASUREMENTS[kind]
-    if (exclusive.get('truncated') or len(candidates)!=1 or candidates[0].get('unit')!=unit
+    if (readable.get('truncated') or len(candidates)!=1 or candidates[0].get('unit')!=unit
             or not isinstance(unit,str) or unit not in units or type(value) not in (int,float) or not isfinite(value)
             or not user.permissions.check_entity(entity,POLICY_READ)):
         return unavailable()
     # The current state sample must still be a finite value of this same unit;
     # all reads above are synchronous inside the authenticated request.
     sample=hass.states.get(entity)
-    if (not sample or sample.attributes.get('device_class')!=kind or sample.attributes.get('unit_of_measurement')!=unit
+    if (not sample or sample.entity_id!=entity or sample.attributes.get('device_class')!=kind or sample.attributes.get('unit_of_measurement')!=unit
             or sample.attributes.get('restored') or sample.attributes.get('assumed_state')):
         return unavailable()
     try:

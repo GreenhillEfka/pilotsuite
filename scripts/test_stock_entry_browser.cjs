@@ -395,7 +395,7 @@ async function exercise(directory, phase) {
           const mainBranches=mainNav.locator(':scope > details > summary:visible');
           const ingress=/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(new URL(page.url()).pathname);
           assert.deepEqual((await mainLinks.allTextContents()).map(text=>text.trim()),ingress
-            ? ['3D-Brain','Automationen & Szenen','Diagnose'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx','Diagnose']);
+            ? ['3D-Brain','Automationen','Szenen','Diagnose'] : ['Habituszonen','3D-Brain','Zonendokumentation','Styx','Diagnose']);
           const diagnosis=mainNav.getByRole('link',{name:'Diagnose',exact:true});
           assert.equal(await diagnosis.count(),1);
           assert.equal(await diagnosis.getAttribute('href'),'maintenance');
@@ -572,7 +572,7 @@ async function exercise(directory, phase) {
           const inIngress = new URL(base).pathname.startsWith('/api/hassio_ingress/');
           const ruleNav=page.locator(`.ps-nav a[href="#ps-${inIngress?'native-rules':'documentation'}"]`);
           assert.equal(await ruleNav.count(),1);
-          assert.equal((await ruleNav.textContent()).trim(),inIngress?'Automationen & Szenen':'Zonendokumentation');
+          assert.equal((await ruleNav.textContent()).trim(),inIngress?'Automationen':'Zonendokumentation');
           assert.equal(await sparse.locator('[data-ps-inline-zone-doc]').count(),0);
           assert.equal(await conflict.locator('[data-ps-inline-zone-doc]').count(),0);
           const docsOpener=inlineDoc.locator(':scope > summary');

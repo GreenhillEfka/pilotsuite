@@ -1,5 +1,5 @@
 name: PilotSuite
-version: 0.1.0-alpha.139
+version: 0.1.0-alpha.140
 slug: pilotsuite
 description: "Beyond Smart Home: Habitus-Zonen, 3D-Brain und nachvollziehbare Regeln."
 url: https://github.com/GreenhillEfka/pilotsuite
@@ -40,6 +40,7 @@ options:
   product_run_catalog_sha256: ""
   product_run_instance_id: ""
   styx_hermes_catalog_url: "https://homeassistant.local:8443"
+  styx_hermes_catalog_key: ""
   styx_hermes_catalog_ca: ""
   styx_hermes_manual_enabled: false
 

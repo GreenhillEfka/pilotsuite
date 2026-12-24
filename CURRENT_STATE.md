@@ -1,20 +1,30 @@
 # Current state — public baseline and a separate candidate
 
-**2026-12-23.** The current public source baseline is **Alpha 138**:
-[merged PR #201](https://github.com/GreenhillEfka/pilotsuite/pull/201),
-[published commit on main](https://github.com/GreenhillEfka/pilotsuite/commit/a3c4478a022e3af49b2bffefe3ab7542a6ad4d69) and its
-[successful GitHub run 51312016096](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51312016096)
-are the reference for that published source (six successful jobs). The PR records the tested source tree
-`a24588892bf833bdd643de5533099a7b6b44abb0`. These public receipts do not attest
-what is installed or running on any particular Home Assistant.
+**2026-12-23.** The current public source baseline is **Alpha 139**:
+[merged PR #202](https://github.com/GreenhillEfka/pilotsuite/pull/202),
+[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/ee3abec88413164da64fd1ce1fb6894d7cfa6542)
+and [successful main GitHub run 51440171676](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51440171676)
+establish the exact tested source tree
+`106876a6375bd5992a371f607893c07ce00ade59` (six required CI jobs).
+The separate native-delivery job verified publication of
+[native 0.1.11](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.11)
+with the exact ZIP and receipt from that same main commit. Their identifiers
+and SHA-256 values are in
+[`RELEASE_STATE.json.published_source`](docs/RELEASE_STATE.json).
+Alpha 138 / PR #201 remains the previous historical publication, not the
+current baseline.
 
-Subsequent local integration and QA work is a **candidate**, not a released
-or installed version. Its declared App version still reads `0.1.0-alpha.138`
-until packaging and preflight intentionally version an exact candidate. The
-native integration manifest and protocol are separate; an App version or a
-matching version string does not attest the native files actually loaded.
-Future CI, packaging, Store availability and target-local acceptance must
-be recorded against their exact artifact and evidence tier.
+Publication is not installation or target acceptance. An App Store offer,
+the installed App version, the installed native integration and the browser's
+loaded native build are distinct evidence. The public source/asset receipt
+does not establish an accepted one-panel journey on any target Home Assistant.
+
+Subsequent local integration and QA work remains an **unversioned candidate**
+for the next review. Its declared App/native versions are still
+`0.1.0-alpha.139` / `0.1.11` until an explicit release freeze performs
+versioning. Changed native files require the next native version; the
+existing public assets are immutable. Do not equate candidate tests with
+published or target-local functionality.
 
 ## Release cadence
 
@@ -42,10 +52,11 @@ The finite scene after-check, selectable witnessed direct Undo timeline and
 qualified Nachlauf score remain staged and disabled in the product; their
 isolated evidence is not runtime availability.
 
-The checked-in [release receipt](docs/RELEASE_STATE.json) is archival (Alpha 77),
-used as a compatibility fallback by a non-PR preflight. It is not the latest
-public source or a live installation dashboard. Use an explicit verified
-published commit for a new check and update the receipt separately through the
-[release procedure](docs/RELEASE_RUNBOOK.md), never by copying a local candidate
-or target-specific telemetry into it. The former Alpha 77 status page remains
-historical in Git; it is superseded by this handoff.
+The checked-in [release receipt](docs/RELEASE_STATE.json) now records the
+exact Alpha 139 publication in `published_source`, which is the non-PR
+preflight's source fallback. Its other delivery/installation sections remain
+the archival Alpha 77 record (including later historical observations); they
+do not represent current target installation or runtime. Use the actual
+verified public source for new checks and follow the
+[release procedure](docs/RELEASE_RUNBOOK.md). Do not copy candidate or
+target-specific telemetry into a public publication receipt.

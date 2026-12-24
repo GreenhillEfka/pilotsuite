@@ -31,7 +31,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const original=page.url();
    for(const [caption,title,route] of [['Styx','Styx','chat'],['Diagnose','Diagnose','maintenance'],['Dokumentation','Dokumentation','dokumentation'],['Änderungsverlauf','Dokumentation','dokumentation#aenderungsverlauf'],['Swagger','Swagger','swagger']]){
     await showMenu();const link=sidebar.getByRole('link',{name:caption,exact:true});await link.click();
-    const modal=page.getByRole('dialog',{name:title,exact:true});await modal.waitFor();
+    const modal=page.getByRole(caption==='Diagnose'?'region':'dialog',{name:title,exact:true});await modal.waitFor();
+    if(caption==='Diagnose'){assert.equal(await page.locator('dialog.ps-app-utility').count(),0);assert(await modal.evaluate(el=>el.parentElement.localName==='main'&&!el.closest('dialog')));await showMenu();assert(await sidebar.isVisible());if(width<800)await closeMenu.click();}
     assert.equal(new URL(await modal.locator('iframe').getAttribute('src'),base).href,new URL(route,base).href);
     assert.equal(page.url(),original);assert.equal(context.pages().length,1);
     if(caption==='Dokumentation'){
@@ -54,6 +55,29 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await modal.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await modal.waitFor({state:'hidden'});
     const focus=width<800?menu:link;assert(await focus.evaluate(el=>document.activeElement===el));
    }
+   // The in-flow maintenance page leaves the navigation usable. Switching
+   // utility pages and Browser Back restore the prior embedded page without
+   // a second document or a stale visible underlying workspace.
+   await showMenu();await sidebar.getByRole('link',{name:'Diagnose',exact:true}).click();
+   const diagnosis=page.getByRole('region',{name:'Diagnose',exact:true});await diagnosis.waitFor();
+   await showMenu();await sidebar.getByRole('link',{name:'Styx',exact:true}).click();
+   await page.getByRole('dialog',{name:'Styx',exact:true}).waitFor();assert.equal(await diagnosis.count(),0);
+   await page.goBack();await diagnosis.waitFor();assert.equal(await page.getByRole('dialog',{name:'Styx',exact:true}).count(),0);
+   await diagnosis.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await diagnosis.waitFor({state:'detached'});
+   assert.equal(await page.locator('main.ps-maintenance-in-flow').count(),0);
+   // Normal route A, Diagnose, different normal hash B, then Back twice.
+   await showMenu();await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).click();
+   await page.waitForURL('**/#ps-cockpit');
+   await showMenu();await sidebar.getByRole('link',{name:'Diagnose',exact:true}).click();await diagnosis.waitFor();
+   await showMenu();await sidebar.getByRole('link',{name:'Zonendokumentation',exact:true}).click();
+   await page.waitForURL('**/#ps-documentation');await diagnosis.waitFor({state:'detached'});
+   await page.goBack();await page.waitForURL('**/#ps-cockpit');await diagnosis.waitFor();
+   // Drain the hashchange task rather than accepting a transient visible region.
+   await page.waitForFunction(()=>history.state?.psAppUtility==='maintenance'&&document.querySelector('main.ps-maintenance-in-flow'));
+   await page.goBack();await diagnosis.waitFor({state:'detached'});
+   assert.equal(await page.locator('main.ps-maintenance-in-flow').count(),0);
+   assert.equal(new URL(page.url()).hash,'#ps-cockpit');
+   await showMenu();assert.equal(await sidebar.getByRole('link',{name:'Habituszonen',exact:true}).getAttribute('aria-current'),'page');
    assert.deepEqual(writes,[]);assert.equal(context.pages().length,1);console.log(width+': actual standalone App utilities preserve one document/page and exact return focus, no writes');await context.close();
   }
  }finally{await browser?.close();child.stdin.end();await new Promise(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',resolve);});fs.rmSync(tmp,{recursive:true,force:true});}

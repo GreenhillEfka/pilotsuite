@@ -283,12 +283,16 @@ export function brainDeviceReadingRows(device, states){
 }
 // Reads only the already projected exact native device group. No matching
 // on names, unit-only inference, combining channels, or extra HA requests.
+function brainEnergyMemberIds(members){return new Set(members.map(row=>row.entity));}
 export function brainDeviceEnergyRows(device, states, members){
+  return brainDeviceEnergyRowsFromMembers(device,states,brainEnergyMemberIds(members));
+}
+function brainDeviceEnergyRowsFromMembers(device,states,memberIds){
   const entities=[...new Set(device?.entities??[])];
-  const relevant=members.some(row=>entities.includes(row.entity)&&
-    (row.entity.startsWith('light.')||(/^switch\.[a-z0-9_]+$/.test(row.entity)&&
-      states?.[row.entity]?.entity_id===row.entity&&states[row.entity].attributes?.device_class==='outlet'&&
-      !states[row.entity].attributes?.restored&&!states[row.entity].attributes?.assumed_state)));
+  const relevant=entities.some(id=>memberIds.has(id)&&
+    (id.startsWith('light.')||(/^switch\.[a-z0-9_]+$/.test(id)&&
+      states?.[id]?.entity_id===id&&states[id].attributes?.device_class==='outlet'&&
+      !states[id].attributes?.restored&&!states[id].attributes?.assumed_state)));
   if(!relevant)return [];
   const readings=[];
   for(const id of entities){
@@ -504,7 +508,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         anatomyStatus.textContent=presentation?
         (presentation.source==='shared'?'Anatomische Zonenfarben aus bestätigter gemeinsamer PilotSuite-Zuordnung':
           presentation.source==='shared-unavailable'?'Gemeinsame Zuordnung nicht bestätigt · neutrale Anatomie':'Anatomische Zonenfarben aus bestätigter Browser-Zuordnung')+
-          (presentation.presenceSlots?.length?' · Pulsieren zeigt gemeldete Zonenanwesenheit (keinen Automationslauf).':'')+' · Knotenpositionen weiterhin symbolisch. HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.':
+          (presentation.presenceSlots?.length?' · Pulsieren zeigt gemeldete Zonenanwesenheit (keinen Automationslauf).':'')+
+          (stage.hasAttribute('data-anatomy-anchored')?' · Zonenmarker auf zugeordneten Modellsegmenten; Geräte und Regelstruktur schematisch.':' · Knotenpositionen weiterhin symbolisch.')+
+          ' HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.':
         'Neutrale Anatomie · Zonenpositionen weiterhin symbolisch. HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.';
       }
       if(result==='fallback'){delete stage.dataset.anatomyFullyBound;applyAnatomicalPalette(null);anatomyCheckbox.checked=false;anatomyStatus.textContent='Anatomische Kontur nicht verfügbar. Symbolische Karte bleibt aktiv.';cancelAnatomyPreparation();}
@@ -842,6 +848,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   const resetRegistry=()=>{clearTimeout(registryExpiry);registryExpiry=null;registryGeneration++;registrySearch=[];registryStatus='';registryPartial=false;registryLoading=false;
     searchRegistry.disabled=false;searchRegistryStatus.textContent='';refreshSearch();};
   const withdrawnSchedules=new WeakSet();
+  let configuredNextExpiry=null;
   const stopRegistryWatch=watchRegistrySearch?.(()=>{clearConfiguredNextTime();scopedScenes=[];scopedSearchRuleBindings=[];cancelSearchFlight();clearSearchSelection();resetRegistry();});
   searchRegistry.onclick=async()=>{
     if(!loadRegistrySearch||registryLoading||!searchKey(searchInput.value).trim()||!view.isConnected)return;
@@ -1237,6 +1244,44 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     const visibleEdge=([a,b])=>shown.has(a)&&shown.has(b);
     return {nodes:limited,links:[...incident,...associations].filter(visibleEdge),configurationLinks:associations.filter(visibleEdge),traceTargets:traceTargets.filter(visibleEdge),timerKeys,omitted};
   };
+  // Whole-zone configured map is a bounded display of the already admitted
+  // entities and rules. No discovery, inferred sequence, or extra read.
+  const completeZoneGraph=deviceNodes=>{
+    if(scopedConcrete.size>40||rules.length>40||deviceNodes.length>40)return null;
+    const nodes=new Map(),edges=new Map(),associations=new Map(),timerKeys=new Set();
+    const put=node=>{if(!nodes.has(node.key))nodes.set(node.key,node);};
+    const pair=(into,a,b)=>{if(nodes.has(a)&&nodes.has(b)&&a!==b)into.set(JSON.stringify([a,b]),[a,b]);};
+    const ruleCounts=new Map();for(const rule of rules)ruleCounts.set(rule?.entity,(ruleCounts.get(rule?.entity)??0)+1);
+    if(inventoryCoverage.sensorsIncomplete||!Object.hasOwn(inventoryCoverage,'topologyUnavailable')||
+       rules.some(rule=>!/^automation\.[a-z0-9_]{1,128}$/.test(rule?.entity??'')||ruleCounts.get(rule.entity)!==1))return null;
+    for(const id of scopedConcrete){
+      const kind=/^(sensor|binary_sensor)\./.test(id)?'input':/^(input_[a-z_]+|timer|counter|schedule)\./.test(id)?'helper':'output';
+      put({key:id,kind,label:scopedNames.get(id)||memberName?.(id)||id});
+    }
+    for(const rule of rules)nodes.set(rule.entity,{key:rule.entity,kind:'rule',label:rule.name||rule.entity,open:()=>showRule(rule)});
+    for(const node of deviceNodes)put(node);
+    if(manual?.targets.size&&!nodes.has(manual.helper))put({key:manual.helper,kind:'input',label:'Manueller Modus'});
+    if(!nodes.size||nodes.size>40)return null;
+    for(const rule of rules){
+      if([rule.sources,rule.targets,rule.timer_targets].some(rows=>rows!=null&&(!Array.isArray(rows)||rows.length>128))||
+         (rule.conditions!=null&&(!Array.isArray(rule.conditions)||rule.conditions.length>16||rule.conditions.some(group=>
+           !Array.isArray(group?.items)||group.items.length>32||group.items.some(row=>row?.entities!=null&&(!Array.isArray(row.entities)||row.entities.length>128))))))return null;
+      for(const row of rule.sources??[])if(scopedConcrete.has(row?.entity))pair(edges,row.entity,rule.entity);
+      for(const id of rule.targets??[])if(scopedConcrete.has(id))pair(edges,rule.entity,id);
+      for(const id of rule.timer_targets??[])if(scopedConcrete.has(id))timerKeys.add(id);
+      for(const group of Array.isArray(rule.conditions)?rule.conditions:[]){
+        if(!Array.isArray(group?.items))continue;
+        for(const row of group.items)for(const id of row?.kind!=='disabled'&&Array.isArray(row?.entities)?row.entities:[])
+          if(scopedConcrete.has(id))pair(associations,id,rule.entity);
+      }
+    }
+    // One edge may be both a trigger and condition; keep the trigger edge
+    // and leave the full condition semantics in the existing rule detail.
+    for(const key of edges.keys())associations.delete(key);
+    if(edges.size+associations.size>128)return null;
+    return {nodes:[...nodes.values()],links:[...edges.values(),...associations.values()],configurationLinks:[...associations.values()],traceTargets:[],timerKeys,omitted:{}};
+  };
+
   function resetActivePaths(){
     clearTimeout(activePathsTimeout);activePathsTimeout=null;activePathsScheduledFor=null;
     activePaths=[];activePathsLease=0;activePathStatus='unavailable';activePathsStartup=false;
@@ -1427,11 +1472,13 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     if(JSON.stringify(oldEntries)!==JSON.stringify(entries))
       verifiedPath.replaceChildren(...entries.map(text=>elem('li','',text)));
     if(!links){setHidden(ruleReceiptNote,true);refreshLegend();return;}
+    const configuredPairs=new Set(configurationLinks.map(pair=>JSON.stringify(pair)));
+    const executionEdges=links.filter(pair=>!configuredPairs.has(JSON.stringify(pair)));
     const pairs=[];
     if(run){
-      if(links.some(([a,b])=>a===run.input&&b===run.rule))pairs.push([run.input,run.rule]);
+      if(executionEdges.some(([a,b])=>a===run.input&&b===run.rule))pairs.push([run.input,run.rule]);
       const step='branch:'+run.action_path;
-      if(links.some(([a,b])=>a===run.rule&&b===step))pairs.push([run.rule,step]);
+      if(executionEdges.some(([a,b])=>a===run.rule&&b===step))pairs.push([run.rule,step]);
     }
     const showReceipt=!embedded&&!mapFailed&&!selectedSensor&&selected&&run?.rule===selected.entity&&pairs.length>0;
     setHidden(ruleReceiptNote,!showReceipt);
@@ -1453,7 +1500,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     const currentPairs=new Set(activePaths.flatMap(path=>[
       [path.input,path.rule],[path.rule,path.timer],[path.rule,path.output],
     ]).map(pair=>JSON.stringify(pair)));
-    const running=links.filter(pair=>currentPairs.has(JSON.stringify(pair)));
+    const running=executionEdges.filter(pair=>currentPairs.has(JSON.stringify(pair)));
     const focused=links.filter(([from,to])=>focusedStep&&(from===focusedStep||to===focusedStep));
     scene?.setSemanticGraph(links,{pairs,resolved:traceTargets,activeTimers,running,focused,configuration:configurationLinks,live:receipt?.live});
     refreshLegend();
@@ -1600,7 +1647,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       entry.prior=row;entry.writable=writable;
       const cap=writable&&Object.hasOwn(mediaCapabilities,key)?mediaCapabilities[key]:{};
       entry.view.update({anchor,entity:key,readable:row?.entity_id===key,name:memberName?.(key),
-        state:row,revision:row?.last_updated,capabilities:{play:cap?.play===true,pause:cap?.pause===true,volume:cap?.volume===true,source:cap?.source===true,turn_on:cap?.turn_on===true,turn_off:cap?.turn_off===true,remote:cap?.remote,sonos_group_singleton:cap?.sonos_group_singleton===true}});
+        state:row,revision:row?.last_updated,capabilities:{play:cap?.play===true,pause:cap?.pause===true,volume:cap?.volume===true,volume_up:cap?.volume_up===true,volume_down:cap?.volume_down===true,source:cap?.source===true,turn_on:cap?.turn_on===true,turn_off:cap?.turn_off===true,remote:cap?.remote,sonos_group_singleton:cap?.sonos_group_singleton===true}});
     };
     entry.update=update;
     void import('./zone-media-detail-v1.js').then(module=>{
@@ -1613,6 +1660,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
 
   let ruleComparison=null;
   function reset(){
+    cancelConfiguredNextExpiry();
     ruleComparison?.dispose();ruleComparison=null;
     delete regions.dataset.zoneHulls;
     stage.querySelector('.brain-zone-focus')?.remove();
@@ -1620,7 +1668,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     closeQuick();dismissedQuickOwner=null;
     scene?.setManualEdges([]);
     timerFeedback.textContent='';densityNote.hidden=verifiedLane.hidden=true;
-    clearPulses();overviewRows.clear();stepProofLabels.clear();lightRows.clear();deviceStateRows.clear();deviceReadings.clear();deviceEnergyReadings.clear();mediaRows.clear();deviceReturns.clear();deviceGlyphPins.clear();numericPins.clear();binaryHistoryPins.clear();clearDeepMedia();clearCameras();clearSearchSelection();zoneSearch.hidden=embedded;
+    clearPulses();inventoryValues.clear();overviewRows.clear();stepProofLabels.clear();lightRows.clear();deviceStateRows.clear();deviceReadings.clear();deviceEnergyReadings.clear();mediaRows.clear();deviceReturns.clear();deviceGlyphPins.clear();numericPins.clear();binaryHistoryPins.clear();clearDeepMedia();clearCameras();clearSearchSelection();zoneSearch.hidden=embedded;
     cancelDetailHistory(detail);
     regions.replaceChildren();list.replaceChildren();crumbs.replaceChildren();controls.replaceChildren();mapActions.replaceChildren();detail.replaceChildren();
     tagDisplays.length=0;tagToggle.hidden=true;
@@ -1631,6 +1679,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     else if(view.lastChild!==detail)view.append(detail);
     onLevelChange?.(view.dataset.brainLevel);
     stage.toggleAttribute('data-brain-rule-frame',!!selected&&!selectedSensor&&!embedded);
+    stage.removeAttribute('data-brain-complete-map');
+    stage.toggleAttribute('data-brain-mini-viewport',embedded&&view.dataset.brainLevel==='zone');
     configurationLinks=[];
     anatomyToggle.hidden=embedded||view.dataset.brainLevel!=='overview'||mapFailed;
     if(anatomyToggle.hidden){
@@ -1649,7 +1699,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     if(focus)onOverview?.();
     resetActivePaths();
     rawEntityLabels=null;
-    zone=null;rules=[];sensors=[];lights=[];fans=[];lightPage=0;selected=null;selectedSensor=null;selectedDevice=null;scopedPlayers=[];scopedCameras=[];scopedCovers=[];scopedConcrete.clear();manual=null;links=null;currentNodes=[];reset();
+    zone=null;rules=[];sensors=[];lights=[];fans=[];lightPage=0;selected=null;selectedSensor=null;selectedDevice=null;scopedPlayers=[];scopedCameras=[];scopedCovers=[];scopedConcrete.clear();scopedNames.clear();manual=null;links=null;currentNodes=[];reset();
     title.textContent='Karte aller Habituszonen';
     scene?.setSemanticGraph(null);
     crumb(true,'Gesamtübersicht',()=>{});
@@ -1663,7 +1713,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         index.open=true;indexTitle.focus({preventScroll:true});indexTitle.scrollIntoView({block:'start'});
       }).className='brain-overview-index-jump';
     }
-    instructions.textContent=mapFailed?'Wähle eine Zone in der Namensliste.':'Symbolische Zonenregionen, kein Grundriss. Ziehen dreht die Karte. Für den Zoom mit Maus oder Trackpad zuerst eine freie Stelle der Karte anklicken. Zum Öffnen eine Zone auswählen oder am fokussierten Punkt mit dem Trackpad weiter aufziehen.';
+    instructions.textContent=mapFailed?'Wähle eine Zone in der Namensliste.':'Zonenregionen, kein Grundriss. Ziehen dreht die Karte. Über einem Zonennamen nach innen scrollen, um stufenlos in diese Zone zu zoomen. Frei auf der Karte scrollen erst nach Fokus; am fokussierten Punkt mit dem Trackpad weiter aufziehen.';
     regions.dataset.zoneHulls='symbolic';
     const focusName=elem('p','brain-zone-focus','Eine Zone fokussieren, um ihren Namen zu sehen.');
     focusName.setAttribute('aria-live','polite');stage.append(focusName);
@@ -1679,11 +1729,12 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     for(const [index,row] of clean.entries()){
       const drill=()=>onDrill(row.key);
       const pin=marker({...row,open:drill},index);
+      pin.dataset.brainZoneName=row.label;
       linkRegionFocus(pin,row);
       pin.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse')focusRegion(row);});
       pin.addEventListener('pointerleave',()=>focusRegion(focusedZone));
       const li=elem('li','brain-overview-zone'), label=elem('span','brain-overview-name');
-      label.append(zoneSwatch(row.key),doc.createTextNode((index+1)+' · '+row.label));
+      label.append(zoneSwatch(row.key),doc.createTextNode(row.label));
       const occupancy=elem('span','brain-overview-presence'),actions=elem('div','brain-overview-actions');
       const currentPath=elem('span','brain-overview-current-path');currentPath.hidden=true;
       const zoom=button(actions,'Im Brain öffnen',drill),operate=button(actions,'Bedienen',()=>onSelect(row.key));
@@ -1691,7 +1742,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       operate.setAttribute('aria-label',row.label+' bedienen');
       for(const control of [zoom,operate])linkRegionFocus(control,row);
       li.append(label,occupancy,currentPath,actions);list.append(li);
-      overviewRows.set(row.key,{pin,occupancy,currentPath,label:row.label,number:index+1,row:li,searchName:searchKey(row.label)+' '+brainSearchRomanized(row.label)});
+      overviewRows.set(row.key,{pin,occupancy,currentPath,label:row.label,row:li,searchName:searchKey(row.label)+' '+brainSearchRomanized(row.label)});
     }
     refreshSearch();
     setCameraScope('overview',true);refreshOverviewPresence();refreshLegend();
@@ -1700,7 +1751,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     }
     focusMapOrList(focus);
   }
-  let scopedDevices=[],scopedPlayers=[],scopedCameras=[],scopedCovers=[],scopedConcrete=new Set(),scopedScenes=[],scopedSearchRuleBindings=[];
+  let scopedDevices=[],scopedPlayers=[],scopedCameras=[],scopedCovers=[],scopedConcrete=new Set(),scopedNames=new Map(),scopedScenes=[],scopedSearchRuleBindings=[];
+  const inventoryValues=new Map();
+  let inventoryCoverage={},preferCompactZoneMap=false;
   let rawEntityLabels=null;
   let afterrunParameters=[],legacyParameters=[],inlineRuleParameters=[];
   let mediaCapabilities={};
@@ -1731,6 +1784,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     if(embedded&&miniAnatomy&&(!preservePage||members!==null||deviceScope!==null||zone?.key!==anchor)){miniAnatomy=null;applyAnatomicalPalette(null);}
     if(ruleListReturn?.anchor!==anchor)ruleListReturn=null;
     if(deviceScope!==null||zone?.key!==anchor){
+      preferCompactZoneMap=false;
+      inventoryCoverage=deviceScope?.inventoryCoverage??{};
       rawEntityLabels=deviceScope?.entity_labels??null;
       scopedScenes=mountSceneCard?brainScopedSceneRows(deviceScope?.scenes):[];
       scopedCovers=psCoverRows(deviceScope?.covers);
@@ -1789,6 +1844,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     sensors=(Array.isArray(assigned)?assigned:[]).filter(row=>/^(sensor|binary_sensor)\.[a-z0-9_]+$/.test(row.entity))
       .sort((a,b)=>Number(preferred.has(b.unit))-Number(preferred.has(a.unit))||a.name.localeCompare(b.name,'de'));
     if(members!==null||deviceScope!==null||!preservePage){
+      scopedNames=new Map([...sensors,...(Array.isArray(members)?members:[])].filter(row=>typeof row?.entity==='string'&&typeof row.name==='string').map(row=>[row.entity,row.name]));
       scopedConcrete=new Set([...scopedPlayers,...scopedDevices.flatMap(row=>row.entities),...lights.map(row=>row.entity),
         ...(Array.isArray(members)?members.map(row=>row?.entity):[]),...sensors.map(row=>row.entity)]
         .filter(id=>typeof id==='string'&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)));
@@ -2073,29 +2129,120 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
     if(!Number.isFinite(parsed)||new Date(parsed).toISOString().slice(0,19)!==second)return null;
     return second+'.'+(match[2]??'').padEnd(6,'0')+'Z';
   }
+  function cancelConfiguredNextExpiry(){
+    if(configuredNextExpiry){clearTimeout(configuredNextExpiry.timer);configuredNextExpiry=null;}
+  }
   function clearConfiguredNextTime(){
+    cancelConfiguredNextExpiry();
     for(const rule of rules)withdrawnSchedules.add(rule);
     updateConfiguredNextTime();
   }
   function updateConfiguredNextTime(){
     const node=controls.querySelector('[data-brain-configured-next-time]');
-    if(!node||!selected)return;
+    if(!node||!selected){cancelConfiguredNextExpiry();return;}
     const planned=selected.configured_next_time,row=latestStates?.[selected.entity];
+    const deadline=Date.parse(planned?.at),now=Date.now();
     const marker=utcStateMarker(row?.last_updated),expected=utcStateMarker(planned?.state_updated_at);
     const valid=!withdrawnSchedules.has(selected)&&planned&&typeof planned.at==='string'&&typeof planned.evaluated_at==='string'&&
       typeof planned.state_updated_at==='string'&&typeof planned.zone==='string'&&planned.zone.length<=128&&
-      row?.state==='on'&&!row.attributes?.restored&&!row.attributes?.assumed_state&&
+      !doc.hidden&&doc.visibilityState!=='hidden'&&node.isConnected&&row?.entity_id===selected.entity&&row.state==='on'&&!row.attributes?.restored&&!row.attributes?.assumed_state&&
       marker!==null&&marker===expected&&
-      Date.parse(planned.at)>Date.now()&&Date.parse(planned.evaluated_at)<Date.parse(planned.at)&&
-      Date.parse(planned.at)-Date.parse(planned.evaluated_at)<=26*3600000;
-    if(!valid){if(latestStates)withdrawnSchedules.add(selected);node.hidden=true;node.textContent='';return;}
+      deadline>now&&deadline-now<=26*3600000&&Date.parse(planned.evaluated_at)<deadline&&
+      deadline-Date.parse(planned.evaluated_at)<=26*3600000;
+    if(!valid){cancelConfiguredNextExpiry();if(latestStates)withdrawnSchedules.add(selected);node.hidden=true;node.textContent='';return;}
     try{
       const formatter=new Intl.DateTimeFormat('de-DE',{timeZone:planned.zone,dateStyle:'medium',timeStyle:'medium'});
       const label='Zum Stand '+formatter.format(new Date(planned.evaluated_at))+' · nächster konfigurierter Zeitpunkt: '+
         formatter.format(new Date(planned.at))+' ('+planned.zone+') · Bedingungen können die Ausführung verhindern.';
       if(node.textContent!==label)node.textContent=label;
       node.hidden=false;
-    }catch{node.hidden=true;node.textContent='';}
+      if(configuredNextExpiry?.node!==node||configuredNextExpiry.rule!==selected||configuredNextExpiry.deadline!==deadline){
+        cancelConfiguredNextExpiry();
+        const expiry={node,rule:selected,deadline,timer:null};configuredNextExpiry=expiry;
+        expiry.timer=setTimeout(()=>{
+          if(configuredNextExpiry!==expiry)return;
+          configuredNextExpiry=null;
+          // This timeout may only withdraw the already admitted timestamp.
+          // No prediction refresh, request, or effect on another selection.
+          if(selected!==expiry.rule||!view.isConnected||!node.isConnected||controls.querySelector('[data-brain-configured-next-time]')!==node)return;
+          withdrawnSchedules.add(expiry.rule);node.hidden=true;node.textContent='';
+        },Math.max(0,deadline-Date.now()));
+      }
+    }catch{cancelConfiguredNextExpiry();node.hidden=true;node.textContent='';}
+  }
+  // The spatial map deliberately has a legibility budget. An independent
+  // index exposes the exact already-projected zone roster, including those
+  // entries omitted from the current graph page. It never discovers entities
+  // from global state or expands the existing control scope.
+  function mountCompleteInventory(whole=false){
+    const anchor=zone.key, groupOf=id=>/^(sensor|binary_sensor)\./.test(id)?'Sensoren':
+      /^(light|switch)\./.test(id)?'Leuchten und Schalter':/^input_|^timer\.|^counter\.|^schedule\./.test(id)?'Helfer':
+      /^automation\./.test(id)?'Automationen':'Weitere Entitäten';
+    const groupNames=['Sensoren','Leuchten und Schalter','Helfer','Automationen','Weitere Entitäten'];
+    const matchingRules=new Map(rules.filter(row=>/^automation\.[a-z0-9_]{1,128}$/.test(row?.entity)).map(row=>[row.entity,row]));
+    const ids=[...new Set([...scopedConcrete,...matchingRules.keys()])];
+    const rows=ids.map(id=>({id,group:groupOf(id),name:(scopedNames.get(id)||matchingRules.get(id)?.name||memberName?.(id)||id).slice(0,160)}))
+      .sort((a,b)=>groupNames.indexOf(a.group)-groupNames.indexOf(b.group)||a.name.localeCompare(b.name,'de')||a.id.localeCompare(b.id));
+    if(!rows.length&&!inventoryCoverage.sensorsIncomplete&&!inventoryCoverage.topologyUnavailable)return;
+    const disclosure=elem('details','brain-complete-inventory');disclosure.open=true;
+    disclosure.dataset.brainCompleteInventory='';
+    const heading=elem('summary','','Zugeordnete Entitäten im bestätigten Umfang · '+rows.length);
+    const info=elem('p','',whole?'Bestätigter Umfang der aktuellen Zone. Diese Kartenansicht enthält die bestätigten Entitäten; der Namensindex bleibt auch beim Zoomen erreichbar.':'Bestätigter Umfang der aktuellen Zone. Die räumliche Karte zeigt einen begrenzten Ausschnitt; diese Liste zeigt auch nicht eingezeichnete Entitäten.');
+    const counts=elem('p','brain-inventory-counts',groupNames.map(group=>group+': '+rows.filter(row=>row.group===group).length).join(' · '));
+    const body=elem('div','brain-inventory-body'),nav=elem('nav','brain-inventory-nav'),pageState=elem('span','');
+    nav.setAttribute('aria-label','Zonenentitäten blättern');
+    let offset=0;const limit=128;
+    const valid=()=>disclosure.isConnected&&zone?.key===anchor&&!selected&&!selectedDevice&&!selectedSensor;
+    const render=()=>{
+      body.replaceChildren();inventoryValues.clear();
+      for(const group of groupNames){
+        const visible=rows.slice(offset,offset+limit).filter(row=>row.group===group);if(!visible.length)continue;
+        const section=elem('section','brain-inventory-group'),list=elem('ul','brain-inventory-list');
+        section.append(elem('h4','',group),list);body.append(section);
+        for(const row of visible){
+          const li=elem('li','brain-inventory-entry');li.dataset.brainInventoryEntity=row.id;
+          const rule=matchingRules.get(row.id),sensor=sensors.find(item=>item.entity===row.id);
+          const current=()=>valid()&&li.isConnected&&(scopedConcrete.has(row.id)||rules.includes(rule));
+          const jump=rule?()=>showRule(rule):sensor&&onSensorDetail?()=>showSensor(sensor,true):
+            canEntityDetails?.(row.id)===true?()=>onEntityDetails(row.id,target):
+            onOriginalEntity&&canOpenOriginalEntity?.(row.id)===true?()=>onOriginalEntity(row.id,target):null;
+          let target=null;
+          if(jump){target=button(li,row.name,()=>{if(current())jump();});target.setAttribute('aria-label',row.name+': '+(rule?'Regelkarte öffnen':sensor&&onSensorDetail?'Verlauf öffnen':'Entitätsdetails öffnen'));}
+          else li.append(elem('strong','',row.name));
+          const value=elem('span','brain-inventory-value','Nicht verfügbar');li.append(value);
+          inventoryValues.set(row.id,value);list.append(li);
+        }
+      }
+      pageState.textContent=(offset+1)+'–'+Math.min(offset+limit,rows.length)+' von '+rows.length;
+      previous.disabled=offset===0;next.disabled=offset+limit>=rows.length;
+      if(latestStates)updateInventory(latestStates);
+    };
+    const previous=button(nav,'Vorige Entitäten',()=>{if(valid()&&offset){offset-=limit;render();}});
+    nav.append(pageState);
+    const next=button(nav,'Weitere Entitäten',()=>{if(valid()&&offset+limit<rows.length){offset+=limit;render();}});
+    nav.hidden=rows.length<=limit;
+    disclosure.append(heading,info);
+    if(inventoryCoverage.sensorsIncomplete)disclosure.append(elem('p','brain-inventory-coverage','Sensorliste unvollständig – nicht alle zugeordneten Sensoren sind bestätigt.'));
+    if(inventoryCoverage.topologyUnavailable)disclosure.append(elem('p','brain-inventory-coverage','Regelstruktur nicht verfügbar – Automationen möglicherweise unvollständig.'));
+    disclosure.append(counts,body,nav);controls.append(disclosure);render();
+  }
+  function updateInventory(states){
+    for(const [id,value] of inventoryValues){
+      const sample=states&&Object.hasOwn(states,id)?states[id]:null,a=sample?.attributes;
+      const valid=sample&&Object.hasOwn(sample,'entity_id')&&sample.entity_id===id&&a&&!a.restored&&!a.assumed_state;
+      let text='Nicht verfügbar';
+      if(valid){
+        if(/^(light|switch)\./.test(id))text=brainLightReport(sample,id.startsWith('light.')).text||text;
+        else if(/^(sensor|input_number)\./.test(id)){
+          const raw=typeof sample.state==='string'?sample.state.trim():'',unit=a.unit_of_measurement;
+          if(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)&&Number.isFinite(Number(raw))&&
+            (unit==null||typeof unit==='string'&&/^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(unit)))
+            text=metricsFormat.format(Number(raw))+(unit?' '+unit:'');
+        }else if(['on','off','idle','active','paused','playing','heat','cool'].includes(sample.state))
+          text=({on:'Ein',off:'Aus',idle:'Inaktiv',active:'Aktiv',paused:'Pausiert',playing:'Wiedergabe',heat:'Heizen',cool:'Kühlen'})[sample.state];
+      }
+      if(value.textContent!==text)value.textContent=text;
+    }
   }
   function drawLevel(focus){
     focusedStep=null;stepFocusButtons.clear();
@@ -2305,6 +2452,14 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       if(related.size>12)cross.append(elem('p','','Weitere Zielzonen sind in den einzelnen Regeln sichtbar.'));
       controls.append(cross);
     }
+    const fullZone=!embedded&&!selected&&!selectedDevice?completeZoneGraph(deviceNodes):null;
+    const whole=!!fullZone&&!preferCompactZoneMap;
+    if(fullZone){
+      stage.toggleAttribute('data-brain-complete-map',whole);
+      const switchMap=button(mapActions,whole?'Kompakten Ausschnitt anzeigen':'Alle zugeordneten Kartenpunkte anzeigen',()=>{
+        preferCompactZoneMap=whole;drawLevel(false);mapActions.querySelector('[data-brain-map-density-toggle]')?.focus({preventScroll:true});
+      });switchMap.dataset.brainMapDensityToggle='';
+    }
     if(selected){
       const pager=mountPager('steps','Regelschritte',selected.steps?.length??0,stepPageSize,stepPage,
         ['Vorige Regelschritte','Weitere Regelschritte'],next=>{stepPage=next;});
@@ -2314,7 +2469,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         note.setAttribute('role','status');pager.append(note);
         button(pager,'Zum bestätigten Regelschritt',()=>{stepPage=Math.floor(confirmed/stepPageSize);drawLevel(true);});
       }
-    }else if(!selectedDevice){
+    }else if(!selectedDevice&&!whole){
       mountPager('rules','Automationen',rules.length,4,page,
         ['Vorige Automationen','Weitere Automationen'],next=>{page=next;});
       mountPager('sensors','Sensoren',sensors.length,6,sensorPage,
@@ -2322,11 +2477,19 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       mountPager('lights','Zugeordnete Leuchten und Schalter',lights.length,4,lightPage,
         ['Vorige Geräte','Weitere Geräte'],next=>{lightPage=next;});
     }
-    if(!rules.length)instructions.textContent='Keine bestätigte Automationszuordnung. Zugeordnete Sensoren bleiben sichtbar.';
+    if(!selected&&!selectedDevice)mountCompleteInventory(whole);
+    if(!embedded&&!selected&&!selectedDevice){
+      const note=whole?fullZone.nodes.length+' Kartenpunkte · '+(inventoryCoverage.topologyUnavailable?
+        'Regelstruktur nicht verfügbar; konfigurierte Beziehungen nicht bestimmbar.':
+        fullZone.links.length+' konfigurierte Beziehungen innerhalb dieser Zone. Beziehungen zu anderen Zonen und vollständige Bedingungen sind in den Regelkarten erreichbar. Konfiguration allein belegt keine Ausführung.'):
+        'Begrenzter Kartenausschnitt. Alle bestätigten Namen bleiben im Entitätenindex sichtbar.';
+      mapActions.append(elem('p','brain-map-rule-note',note));
+    }
+    if(!rules.length)instructions.textContent=inventoryCoverage.topologyUnavailable?'Regelstruktur nicht verfügbar. Lesbare Entitäten bleiben sichtbar.':'Keine bestätigte Automationszuordnung. Zugeordnete Sensoren bleiben sichtbar.';
     const ownedIds=new Set(selectedDevice?.entities??[]);
     const relevant=selectedDevice?rules.filter(rule=>(rule.targets??[]).some(id=>ownedIds.has(id))||
       (rule.sources??[]).some(input=>ownedIds.has(input.entity))).slice(0,4):null;
-    let built=graph(selected?[selected]:relevant??rules.slice(page*4,page*4+4),!!selected,
+    let built=whole?fullZone:graph(selected?[selected]:relevant??rules.slice(page*4,page*4+4),!!selected,
       selected?[]:sensors.slice(sensorPage*6,sensorPage*6+6),selected?[]:lights.slice(lightPage*4,lightPage*4+4),deviceNodes,selectedDevice?ownedIds:null);
     if(selectedDevice){
       instructions.textContent='Entitäten dieses Geräts und ihre direkten Regelverbindungen. Nur markierte Pfade wurden beobachtet.';
@@ -2336,7 +2499,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
           label:memberName?.(entity)||entity,kind:/^(sensor|binary_sensor)\./.test(entity)?'input':'output'});
       }
     }
-    if(!selected&&!selectedDevice){
+    if(!selected&&!selectedDevice&&!whole){
       const ids=new Set(built.nodes.map(node=>node.key));
       for(const key of scopedPlayers.slice(0,8)){
         if(!ids.has(key))built.nodes.push({key,kind:'output',label:memberName(key)});
@@ -2400,7 +2563,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
         const pin=marker(node,index);
         const li=elem('li','');
         const text=(index+1)+' · '+({input:'Eingang',condition:'Bedingung',rule:'Automation',branch:'Zweig',helper:'Original-Helfer',output:'Ziel',device:'Gerät'}[node.kind])+' · '+node.label;
-        if(selected&&(!embedded||node.kind==='helper')){
+        if(whole||selected&&(!embedded||node.kind==='helper')){
           const caption=elem('span','brain-rule-node-caption',node.label);caption.setAttribute('aria-hidden','true');pin.append(caption);
         }
         if(node.original){
@@ -2502,6 +2665,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   }
   regions.style.cssText='position:absolute;inset:0;pointer-events:none';
   let css='.brain-figure{position:relative;height:clamp(250px,60vw,430px);background:#101e32;border-radius:1rem;overflow:hidden;touch-action:none;margin:.7rem 0}.brain-drawing{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.brain-panel .brain-region{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;min-width:44px;min-height:44px;margin:0;padding:0;background:transparent;color:transparent;font-size:0;box-shadow:none}.brain-region:after{content:attr(data-brain-marker);position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);border:1px solid #c6e5ff;border-radius:50%;height:22px;width:22px;display:grid;place-items:center;background:#284464;color:white;font-size:.72rem}.brain-cortex{fill:#294361;fill-opacity:.82;stroke:#8daccc;stroke-width:1.55}.brain-cortex-rim{fill:#294361;stroke:#7594b3;stroke-width:.7}.brain-cerebellum{fill:#182b45;stroke:#7897b8}.brain-fold{fill:none;stroke:#7897b8;stroke-opacity:.65}.native-brain-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.25rem;list-style:none;padding:0}.native-brain-list button{font-size:.9rem;padding:.45rem .6rem;margin:0;min-height:44px}';
+  css+='.brain-complete-inventory{min-width:0;max-width:100%;margin:.7rem 0;overflow-wrap:anywhere}.brain-complete-inventory>summary{min-height:44px;align-content:center;font-weight:650}.brain-inventory-counts{font-size:.85rem;color:var(--secondary-text-color,#436168)}.brain-inventory-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));align-items:start;gap:.45rem;list-style:none;padding:0}.brain-inventory-entry{min-width:0;max-width:100%;padding:.4rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.5rem}.brain-inventory-entry button{min-height:44px;max-width:100%;margin:0;text-align:start;white-space:normal;overflow-wrap:anywhere}.brain-inventory-value{display:block;color:var(--secondary-text-color,#436168);font-variant-numeric:tabular-nums}.brain-inventory-nav{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}.brain-inventory-nav button{min-height:44px;margin:0}';
   css+='.brain-verified-edge{fill:none;stroke:#77f4a1;stroke-width:3}.brain-verified-history{stroke:#a8c9b5;stroke-width:2.5;stroke-dasharray:6 3}.brain-verified-input{fill:#63b7ff;stroke:#e1f4ff;stroke-width:1.5}.brain-verified-rule{fill:#77f4a1;stroke:#dcffe7;stroke-width:1.5}.brain-verified-live{filter:drop-shadow(0 0 6px #75efaa)}@media(prefers-reduced-motion:no-preference){.brain-verified-live.brain-verified-edge,.brain-verified-live .brain-verified-edge{animation:ps-confirmed-pulse 1.15s ease-out 3}@keyframes ps-confirmed-pulse{0%,100%{opacity:1}50%{opacity:.55}}}';
   css+='.brain-configured-edge{fill:none;stroke:#b1bfdb;stroke-width:1.75;stroke-dasharray:3 2}.brain-configured-rule,.brain-configured-input,.brain-configured-output{fill:#4c6088;stroke:#dbe5ff;stroke-width:1.25}';
   css+='.brain-quick-history:not([hidden]){display:block;position:absolute;z-index:220;inset:auto .4rem .4rem;pointer-events:none;padding:.45rem .7rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.6rem;background:var(--card-background-color,#fff);max-width:28rem}.brain-quick-history[data-pinned]{pointer-events:auto;box-sizing:border-box;max-height:calc(100% - .8rem);overflow:auto;overscroll-behavior:contain;touch-action:pan-y}.brain-quick-history[data-pinned] .brain-quick-history-heading{position:sticky;top:0;z-index:1;background:var(--card-background-color,#fff)}.brain-quick-history p{margin:.25rem 0}.brain-quick-history svg{max-height:8rem}';
@@ -2511,6 +2675,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   css+='@media(prefers-reduced-motion:no-preference){.brain-semantic-arrival .brain-objects{animation:ps-brain-arrival .2s ease-out both}@keyframes ps-brain-arrival{from{opacity:.42}to{opacity:1}}}';
   css+='.brain-manual-path{fill:none;stroke:#ffd187;stroke-width:2.5;stroke-dasharray:2 4;pointer-events:none}';
   css+='.brain-sensor-value{position:absolute;inset:auto auto 0 50%;transform:translate(-50%,42%);white-space:nowrap;pointer-events:none;padding:.13rem .29rem;border:1px solid #87bddd;border-radius:.32rem;background:#12243c;color:#f5fbff;font-size:.73rem;font-weight:720;line-height:1.15;font-variant-numeric:tabular-nums}';
+  css+='.brain-panel[data-brain-layout=mini] .brain-figure[data-brain-mini-viewport]{min-height:clamp(340px,64vh,600px);min-height:clamp(340px,64svh,600px);width:100%;box-sizing:border-box}@media(max-width:600px){.brain-panel[data-brain-layout=mini] .brain-figure[data-brain-mini-viewport]{min-height:clamp(320px,58vh,500px);min-height:clamp(320px,58svh,500px)}}';
+  css+='.brain-panel .brain-region-spatial[data-brain-zone-name]{border:0}.brain-panel .brain-region-spatial[data-brain-zone-name]:after{content:attr(data-brain-zone-name);width:100%;height:auto;min-height:22px;box-sizing:border-box;border-radius:.44rem;padding:.2rem .25rem;font-size:.73rem;font-weight:650;line-height:1.15;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;pointer-events:none}@media(max-width:600px){.brain-panel .brain-region-spatial[data-brain-zone-name]:after{font-size:.67rem}}';
   css+='.brain-anatomy-underlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.brain-figure[data-anatomy-underlay] .brain-anatomy{visibility:hidden}.brain-anatomy-status{font-size:.84rem;overflow-wrap:anywhere;flex-basis:100%}';
   css+='.brain-zone-hull{fill-opacity:.69;stroke:#bad6ed85;stroke-width:1.35;pointer-events:none}.brain-zone-hull.is-focused{fill-opacity:.82;stroke:#d9f4ff;stroke-width:2}.brain-figure[data-anatomy-underlay][data-anatomy-fully-bound] .brain-zone-hull{fill-opacity:0;stroke-opacity:0}.brain-figure[data-anatomy-underlay][data-anatomy-fully-bound] .brain-zone-hull.is-focused{stroke-opacity:1;stroke-dasharray:4 4}.brain-zone-focus{position:absolute;inset:auto .4rem .3rem;z-index:210;pointer-events:none;margin:0;padding:.24rem .4rem;max-width:max-content;border-radius:.35rem;background:#102234ed;color:#f8feff;font-weight:650;overflow-wrap:anywhere}';
   css+='.native-brain-crumbs{display:flex;flex-wrap:wrap;gap:.35rem}.native-brain-crumbs button{margin:0;padding:.4rem .7rem}.native-brain-crumbs [aria-current]{background:#12665d;color:white}.brain-panel .brain-region[data-node-type="rule"]:after{background:#54467e}.brain-panel .brain-region[data-node-type="branch"]:after{background:#564976}.brain-panel .brain-region[data-node-type="output"]:after{background:#415c53}.brain-panel .brain-region:focus-visible:after{outline:2px solid #fff;outline-offset:3px}';
@@ -2795,7 +2961,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
   const metricsFormat=new Intl.NumberFormat('de',{maximumFractionDigits:2});
   const energyFormat=new Intl.NumberFormat('de',{maximumSignificantDigits:15});
   const updateSensors=states=>{
-    latestStates=states;
+    latestStates=states;updateInventory(states);
     for(const [pin,{item,open}] of binaryHistoryPins){
       const eligible=!!psBinaryHistoryKind(item.entity,states?.[item.entity],item.unit);
       if(eligible!==!!pin.brainInlineDetail){
@@ -2852,10 +3018,14 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       const glyph=exactDeviceGlyph(key,states);
       setData(pin,'nodeGlyph',glyph);
     }
+    // Index this render's fixed scoped roster once per update, not once per
+    // device. Outlet qualification and sensor state remain freshly checked.
+    let energyMemberIds;
     for(const entry of deviceEnergyReadings.values()){
       const {row,node}=entry;
       if(!node.isConnected)continue;
-      const readings=brainDeviceEnergyRows(row,states,lights);
+      energyMemberIds??=brainEnergyMemberIds(lights);
+      const readings=brainDeviceEnergyRowsFromMembers(row,states,energyMemberIds);
       const visible=readings.slice(0,8).map(reading=>({kind:reading.kind,
         label:reading.label+' ('+(memberName?.(reading.id)||reading.id)+'): ',
         value:energyFormat.format(reading.value)+' '+reading.unit}));
@@ -3088,7 +3258,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,on
       restoreMiniAnatomy();
     },
     pauseCameras(){for(const entry of deepCameras.values())entry.suspend?.();},
-    dispose(){cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
+    dispose(){cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
   };
 }
 
@@ -3199,7 +3369,7 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
   // The endpoint is the last attested Recorder sample, not the current HA
   // state or the end of the requested time window. Give its label room on the
   // right without stretching a sparse chart or interpolating a trailing gap.
-  const endpoint=make('text',{'data-ps-history-end-label':'',fill:'currentColor','font-size':12,
+  const endpoint=make('text',{'data-ps-history-end-label':'',fill:'var(--ps-accent-ink,#fff)','font-size':12,
     'font-weight':700,'font-family':'system-ui,sans-serif'});
   const split=measurement.length>15&&entry.unit;
   if(split){
@@ -3240,18 +3410,18 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
   }
   chart.append(make('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'currentColor','stroke-width':1.7}));
   const cx=x(last.t),cy=y(last.value),labelX=cx+7,labelY=Math.min(split?47:59,Math.max(13,cy+4));
-  chart.append(make('circle',{cx,cy,r:3.3,fill:'currentColor',stroke:'var(--secondary-background-color,var(--ps-soft,#eef4f7))',
+  chart.append(make('circle',{cx,cy,r:3.3,fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--secondary-background-color,var(--ps-soft,#eef4f7))',
     'stroke-width':1.3,'data-ps-history-end-point':'','data-time':last.t,'data-value':last.value}));
   endpoint.setAttribute('x',labelX);endpoint.setAttribute('y',labelY);
   if(split)Array.from(endpoint.children).forEach((part,index)=>{part.setAttribute('x',labelX);part.setAttribute('dy',index?12:0);});
   chart.append(make('rect',{x:labelX-3,y:labelY-11,width:labelWidth+2,height:split?28:16,rx:4,
-    fill:'var(--card-background-color,var(--ps-panel,#fff))',stroke:'currentColor','stroke-width':.8,
+    fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--ps-brand-violet,#6747AE)','stroke-width':.8,
     'data-ps-history-end-balloon':''}),endpoint);
   const stamp=doc.createElement('span');stamp.className='ps-inline-history-stamp';
   stamp.textContent='Letzte Aufzeichnung: '+number.format(last.value)+
     (entry.unit?' '+entry.unit:'')+' · '+new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   host.append(stamp);
-  // Only an explicitly participating summary card receives a transient exact
+  // Only an explicitly participating numeric card receives a transient exact
   // point lookup. Ambiguous duplicate timestamps and recorded gaps never
   // become a value, even if a valid sample at the same time was plotted.
   if(typeof onCursorReady==='function'){
@@ -3263,6 +3433,18 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
       else if(!exact.has(row.lu))exact.set(row.lu,value);
     }
     const times=[...new Set(samples.map(sample=>sample.t).filter(t=>exact.get(t)!=null))];
+    // Keep only sorted timestamp/value pairs, not a second copy of the raw
+    // response or a Map entry per point. Generic gallery cards may be numerous.
+    const lookup=new Float64Array(exact.size*2);let offset=0;
+    for(const t of [...exact.keys()].sort((a,b)=>a-b)){lookup[offset++]=t;lookup[offset++]=exact.get(t)??NaN;}
+    exact.clear();
+    const valueAt=t=>{
+      let low=0,high=lookup.length/2-1;
+      while(low<=high){const mid=(low+high)>>>1,at=lookup[mid*2];
+        if(at===t)return Number.isFinite(lookup[mid*2+1])?lookup[mid*2+1]:null;
+        if(at<t)low=mid+1;else high=mid-1;
+      }return null;
+    };
     const layer=make('g',{'data-ps-history-cursor-layer':'','aria-hidden':'true','pointer-events':'none'});
     const note=doc.createElement('span');note.className='ps-inline-history-cursor-note';
     note.dataset.psHistoryCursorNote='';
@@ -3271,7 +3453,7 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
       layer.remove();note.remove();layer.replaceChildren();
       if(describe){if(prior===null)describe.removeAttribute('aria-describedby');else if(prior!==undefined)describe.setAttribute('aria-describedby',prior);}
       if(!Number.isFinite(t)||!chart.isConnected)return;
-      const value=exact.get(t),known=value!=null;
+      const value=valueAt(t),known=value!=null;
       if(t>=start&&t<=end){
         const cx=x(t);
         layer.append(make('line',{x1:cx,x2:cx,y1:9,y2:65,stroke:'currentColor','stroke-width':1.4,'stroke-dasharray':'3 2','data-ps-history-cursor-line':'','data-time':t}));
@@ -3279,7 +3461,10 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
         chart.insertBefore(layer,chart.querySelector('[data-ps-history-end-point]'));
       }
       note.textContent=known?'Gewählter Messzeitpunkt: '+number.format(value)+(entry.unit?' '+entry.unit:''):'Kein eindeutiger Messwert zu diesem Zeitpunkt.';
-      host.append(note);
+      // The generic gallery plot already announces Recorder loading. Keep
+      // cursor readouts outside that live region; the single toolbar announces
+      // the selected time, and each chart button describes its own exact value.
+      if(describe&&host.parentElement===describe&&host.getAttribute('role')==='status')host.after(note);else host.append(note);
       if(describe&&note.id)describe.setAttribute('aria-describedby',[prior,note.id].filter(Boolean).join(' '));
     };
     onCursorReady({times,paint,setNoteId:id=>{note.id=id;}});

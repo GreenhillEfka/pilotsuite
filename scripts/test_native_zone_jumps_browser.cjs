@@ -21,9 +21,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const a='binary_sensor.office',b='binary_sensor.bath',rule='automation.fixture';
    const connection=Object.assign(new EventTarget(),{connected:true});
    const names=['Arbeitszimmer und Bildschirmarbeitsbereich mit außergewöhnlich langem Namen','Außenbereich mit Terrasse und Zugang zum Erdkeller','Werkstattbereich und Nebenräume mit langem Namen'];
-   const roster=[{anchor:a,name:'Arbeitszimmer. Zonenpräsenz.',state:'on'},
-    {anchor:b,name:'Badbereich.',state:'off'},...Array.from({length:11},(_,i)=>({
-     anchor:'binary_sensor.extra_'+i,name:(names[i]??('Weiterer Habitusbereich '+(i+1)))+'.',state:['on','off','unknown'][i]??'off'
+   const roster=[{anchor:a,name:'Arbeitszimmer · Zonenpräsenz ·',state:'on'},
+    {anchor:b,name:'Badbereich •',state:'off'},...Array.from({length:11},(_,i)=>({
+     anchor:'binary_sensor.extra_'+i,name:(names[i]??('Weiterer Habitusbereich '+(i+1)))+['.',' ·',' •','．','․'][i%5],state:['on','off','unknown'][i]??'off'
     }))];
    window.longNames=names;const states=Object.fromEntries(roster.map(row=>[row.anchor,{entity_id:row.anchor,state:row.state,attributes:{}}]));
    const options={connection,states,user:{id:'fixture-owner',is_admin:true},
@@ -57,7 +57,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const jump=label=>choices.getByRole('button',{name:label,exact:true});
   const title=name=>host.getByRole('heading',{name,level:1,exact:true});
   const ws=()=>page.evaluate(()=>trace.filter(([op,,,deviceScope])=>op==='workspace'&&!deviceScope).map(row=>row.slice(0,3)));
-  await title('Zonen-Editor').waitFor();
+  await title('Geräte verwalten').waitFor();
   assert.equal(await reveal.isVisible(),false);
   assert.deepEqual(await ws(),[]);
   await main.getByRole('button',{name:'Habitus-Zonen',exact:true}).press('Enter');
@@ -96,7 +96,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const overlap=boxes.some(({box:a},i)=>boxes.slice(i+1).some(({box:b})=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5));
     const docs=['Dokumentation','Änderungsverlauf','Swagger'].map(byName);
     return {height:el.getBoundingClientRect().height,display:getComputedStyle(el).display,primaryRow:sameRow('Habitus-Zonen','3D-Brain'),
-     secondaryPairs:sameRow('Zonen-Editor','Automationen und Szenen')&&sameRow('Styx · Zonenauskunft','Einstellungen'),
+     secondaryPairs:sameRow('Zonen-Editor','Automationen')&&sameRow('Szenen','Styx · Zonenauskunft')&&sameRow('Einstellungen','Diagnose'),
      arrowRow:sameRow('Habitus-Zonen','▾'),wordsFit:boxes.every(({wordFit})=>wordFit),
      fits:boxes.every(({box:b,textFit})=>textFit&&b.height>=44&&b.width>=44&&b.left>=-.5&&b.right<=innerWidth+.5),overlap,
      docsOneRow:docs.every(b=>Math.abs(b.top-docs[0].top)<2),docsSpacing:docs.slice(1).every((b,i)=>Math.abs(b.top-docs[i].top)>=2||b.left-docs[i].right>=4)};
@@ -166,7 +166,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    if(index<2)assert.equal(result.lines,1,'known presence state remains on one line');
    else assert(result.lines>=1&&result.lines<=2,'unknown can wrap naturally at word boundary');
   }
-  for(const [caption,destination,mode] of [['Geräte verwalten','Zonen-Editor','editor'],['3D-Brain','3D-Brain','brain'],['Einstellungen','Einstellungen','settings']]){
+  for(const [caption,destination,mode] of [['Geräte verwalten','Geräte verwalten','editor'],['3D-Brain','3D-Brain','brain'],['Einstellungen','Einstellungen','settings']]){
    const nav=main.getByRole('button',{name:caption,exact:true});
    if(mode==='editor'){
     const disclosure=main.locator('[data-ps-nav-branch=editor]');
@@ -177,6 +177,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const before=await ws();await choiceWidth();await typography();
    await reveal.press('Enter');
    assert.deepEqual(await choices.getByRole('button').allTextContents(),expected);
+   assert(await choices.getByRole('button').evaluateAll(nodes=>nodes.every(el=>['::before','::after'].every(pseudo=>['none','normal'].includes(getComputedStyle(el,pseudo).content)))),'no CSS-generated trailing dots');
    assert.deepEqual(await ws(),before,'expanding reuses roster without request');
    await jump('Badbereich').press('Enter');await title('Badbereich').waitFor();
    assert.equal(await title('Badbereich').evaluate(el=>el.getRootNode().activeElement===el),true);
@@ -204,6 +205,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.equal(await page.evaluate(()=>history.state.psNativeHostZone.anchor),'binary_sensor.office');
   if(!await field.isVisible())await yaml.press('Enter');
   assert.equal(await field.inputValue(),'alias: Testautomation\n');
+  const automationNav=main.getByRole('button',{name:'Automationen',exact:true}),sceneNav=main.getByRole('button',{name:'Szenen',exact:true});
+  await automationNav.click();await title('Automationen').waitFor();
+  await host.getByRole('heading',{name:'Testautomation',exact:true}).waitFor();assert.equal(await host.getByRole('heading',{name:'Szenen',exact:true}).count(),0);
+  await yaml.click();await field.fill('alias: Trennung\n');await sceneNav.click();
+  await guard.getByRole('button',{name:'Im Editor bleiben'}).click();assert.equal(await field.inputValue(),'alias: Trennung\n');
+  await sceneNav.click();await guard.getByRole('button',{name:'Entwürfe verwerfen und weiter'}).click();
+  await title('Szenen').waitFor();await host.getByText('Keine bestätigte Szene für diese Zone.',{exact:true}).waitFor();
+  assert.equal(await host.getByRole('heading',{name:'Testautomation',exact:true}).count(),0);
+  assert.equal(await page.evaluate(()=>history.state.psNativeHostZone.section),'scenes');
+  await page.goBack();await title('Automationen').waitFor();await host.getByRole('heading',{name:'Testautomation',exact:true}).waitFor();
+  await page.goForward();await title('Szenen').waitFor();await page.goBack();await title('Automationen').waitFor();
   await reveal.press('Enter');const stale=await jump('Badbereich').elementHandle(),before=await ws();
   await page.evaluate(()=>window.invalidate());
   assert.equal(await reveal.isVisible(),false);

@@ -124,6 +124,7 @@ run shared-camera-registry-watch node scripts/test_camera_watch_shared_browser.c
 run native-binary-timeline node scripts/test_binary_sensor_timeline_browser.cjs
 run native-generic-history node scripts/test_native_generic_history_browser.cjs
 run shared-summary-timecursor node scripts/test_native_summary_time_cursor_browser.cjs
+run shared-zone-gallery-timecursor node scripts/test_native_zone_gallery_time_cursor_browser.cjs
 run native-rule-stop-review node scripts/test_native_rule_stop_review_browser.cjs
 run zone-presence-attribute-refresh node scripts/test_house_presence_summary_browser.cjs --presence-attr-profile
 run house-weather-settings node scripts/test_house_weather_settings_browser.cjs
@@ -131,6 +132,9 @@ run house-weather-reference-edit node scripts/test_house_weather_reference_edit_
 run brain-outgoing-target-groups node scripts/test_brain_outgoing_groups_browser.cjs
 run native-scene-overlap node scripts/test_native_scene_overlap_browser.cjs
 run compact-sensor-endpoint node scripts/test_compact_sensor_endpoint_browser.cjs
+run sensor-gallery-geometry node scripts/test_sensor_gallery_geometry_browser.cjs
+run zone-end-adoption-review node scripts/test_zone_end_review_browser.cjs
+run complete-zone-brain-map node scripts/test_complete_zone_brain_map_browser.cjs
 run unknown-numeric-inline-history node scripts/test_unknown_numeric_inline_history_browser.cjs
 run label-invalidation-scroll node scripts/test_unknown_numeric_inline_history_browser.cjs --label-scroll
 run shared-history-lease node scripts/test_shared_history_lease_browser.cjs
@@ -219,6 +223,8 @@ for width in 320 1280; do
   run "existing-observation-status-app-$width" env PILOTSUITE_TEST_EXISTING_OBSERVATION_STATUS=1 PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   run "original-store-update-app-$width" env PILOTSUITE_TEST_APP_UPDATE_ORIGINAL=1 PILOTSUITE_TEST_VERSION_ATTESTATION=modern PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   run "scene-live-app-$width" env PILOTSUITE_TEST_ZONE_SCENES=modern-live PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
+  run "rule-scene-sections-app-$width" env PILOTSUITE_TEST_ZONE_SCENES=modern-live PILOTSUITE_TEST_RULE_SCENE_SECTIONS=1 PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
+  run "scene-passive-legacy-app-$width" env PILOTSUITE_TEST_ZONE_SCENES=legacy-passive PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   run "full-light-details-app-$width" env PILOTSUITE_TEST_MODERN_BRAIN_ORIGINAL=1 PILOTSUITE_TEST_MODERN_BRAIN_DETAILS_ONLY=1 PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   run "shared-anatomy-app-$width" env PILOTSUITE_TEST_BRAIN_SHARED_ANATOMY=1 PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs
   run "startup-path-app-$width" env PILOTSUITE_TEST_BRAIN_STARTUP_PATHS=active PILOTSUITE_LEGACY_HABITUS_VIEWPORT="$width" node scripts/test_legacy_habitus_app_ingress.cjs

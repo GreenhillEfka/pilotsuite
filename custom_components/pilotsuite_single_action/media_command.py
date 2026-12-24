@@ -3,7 +3,7 @@ from datetime import datetime
 from math import isfinite
 
 COMMANDS={'play':'media_play','pause':'media_pause','volume':'volume_set',
-          'source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
+          'volume_up':'volume_up','volume_down':'volume_down','source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
 
 def media_sources(attrs):
     sources=attrs.get('source_list')
@@ -43,6 +43,20 @@ def sonos_singleton_group(entity,state,other_states):
     return True
 
 
+def direct_volume_step(entity, entry, state, other_states):
+    """Directional step is limited to known direct Android TV integrations.
+    Aggregate ownership cannot be inferred merely from a media feature mask.
+    """
+    if (not entry or entry.entity_id!=entity or entry.platform not in ('androidtv','androidtv_remote')
+            or not state or state.entity_id!=entity):
+        return False
+    group=state.attributes.get('group_members')
+    if group is not None and (not isinstance(group,(list,tuple)) or tuple(group)!=(entity,)):
+        return False
+    return not any(other is not None and other.entity_id!=entity and
+        isinstance(other.attributes.get('group_members'),(list,tuple)) and
+        entity in other.attributes['group_members'] for other in other_states)
+
 def media_command(kind,value,state,reported,features):
     if not state or state.state in ('unavailable','unknown') or not allowed_media(state.attributes,kind,features):
         return None
@@ -58,6 +72,8 @@ def media_command(kind,value,state,reported,features):
         if type(value) not in (int,float) or not 0<=value<=1 or not isfinite(value):
             return None
         return COMMANDS[kind],{'volume_level':value}
+    if kind in ('volume_up','volume_down') and state.state in ('off','standby'):
+        return None
     if kind=='source':
         return (COMMANDS[kind],{'source':value}) if type(value) is str and value in media_sources(state.attributes) else None
     if kind=='turn_on' and state.state not in ('off','standby') or kind=='turn_off' and state.state in ('off','standby'):

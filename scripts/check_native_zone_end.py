@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 
 path=Path('custom_components/pilotsuite_single_action/native.py')
 tree=ast.parse(path.read_text())
-fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='shutdown')
+fn=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('shutdown','_end_cross_zone_labels_safe')]
 rows={}; areas={}; states={}; labels={'habitus_zone','pilotsuite_control'}
 services=set(); script_revisions={}
 def row(entity,area,tags):
@@ -28,10 +28,10 @@ hass=N(states=states,services=N(has_service=lambda d,s:d=='script' and s in serv
 permissions=N(check_entity=lambda entity,action:entity!='script.existing10')
 ns=dict(er=N(async_get=lambda h:registry),lr=N(async_get=lambda h:N(async_get_label=lambda k:k in labels)),
         dr=N(async_get=lambda h:N(async_get=lambda _:None)),
-        ar=N(async_get=lambda h:N(async_get_area=areas.get)),CONTROL_LABEL='pilotsuite_control',
+        ar=N(async_get=lambda h:N(async_get_area=areas.get,areas=areas)),CONTROL_LABEL='pilotsuite_control',
         END_LABEL='pilotsuite_zone_end',POLICY_READ='read',sha256=sha256,json=json,Binding=lambda *args:args,
         loaded_end_script_revision=lambda h,e:script_revisions.get(e.entity_id))
-exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path),'exec'),ns)
+exec(compile(ast.Module(body=fn,type_ignores=[]),str(path),'exec'),ns)
 shutdown=ns['shutdown']
 for num in range(13):
     a=f'binary_sensor.anchor{num}'
@@ -57,6 +57,17 @@ rows['script.unrelated2'].hidden_by='user'
 assert shutdown(hass,'binary_sensor.anchor2') is None
 states['script.existing3'].state='on'
 assert shutdown(hass,'binary_sensor.anchor3') is None
+labels.add('metadata');rows['binary_sensor.anchor4'].labels.add('metadata');rows['binary_sensor.anchor5'].labels.add('metadata');rows['script.existing4'].labels.add('metadata')
+assert shutdown(hass,'binary_sensor.anchor4') is not None
+labels.add('unmarked');areas['unmarked']=N(id='unmarked',labels={'unmarked'});rows['script.existing4'].labels.add('unmarked')
+assert shutdown(hass,'binary_sensor.anchor4') is None
+rows['script.existing4'].labels.remove('unmarked');areas['unmarked'].labels.add('tag4')
+assert shutdown(hass,'binary_sensor.anchor4') is None
+areas['unmarked'].labels.remove('tag4')
+assert shutdown(hass,'binary_sensor.anchor4') is not None
+rows['binary_sensor.anchor4'].labels.add('unregistered');rows['script.existing4'].labels.add('unregistered')
+assert shutdown(hass,'binary_sensor.anchor4') is None
+rows['binary_sensor.anchor4'].labels.remove('unregistered');rows['script.existing4'].labels.remove('unregistered')
 rows['script.existing4'].labels.add('tag5')
 assert shutdown(hass,'binary_sensor.anchor4') is None
 services.remove('existing5')

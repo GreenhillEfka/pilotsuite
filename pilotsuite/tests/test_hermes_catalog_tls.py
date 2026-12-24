@@ -98,7 +98,7 @@ class CatalogueTLSTests(IsolatedAsyncioTestCase):
             client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
             response=await client.get('/chat');self.assertEqual(response.status,200)
             html=await response.text()
-            self.assertIn('Hermes-Katalogschlüssel in der App-Konfiguration vorhanden; nicht geprüft.',html)
+            self.assertIn('Hermes API-Passwort in der App-Konfiguration vorhanden; Modellliste noch nicht geprüft.',html)
             self.assertNotIn(self.fixture_key,html)
             self.assertEqual(self.requests,[])
             options.write_text(json.dumps({'styx_hermes_catalog_key':self.fixture_key,'styx_hermes_catalog_url':'https://external.invalid'}))

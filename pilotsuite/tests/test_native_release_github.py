@@ -1,5 +1,8 @@
 """Offline process-contract and dormant workflow validation. No real gh call."""
 import json
+import os
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +11,7 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'scripts'))
+import native_release_github as delivery
 from native_release_github import GitHubNativeRelease, PREFIX
 from native_release_intent import ASSETS, FIELDS, Intent, JOBS, exact_sha, strict_json, publish_verified_draft
 from release_preflight import ALPHA, resolve_control_protocol
@@ -18,7 +22,7 @@ TAG='0.1.11'
 class FakeGH:
     def __init__(self):
         self.calls=[]; self.mutations=[]; self.tag=None; self.draft=None; self.files={};self.main=COMMIT
-        self.next_id=20; self.error=None;self.tamper=False
+        self.next_id=20; self.error=None;self.tamper=False;self.fail_when=None
 
     def __call__(self,args,**kwargs):
         assert args[:4]==['gh','api','--hostname','github.com'] and kwargs.get('check') is False
@@ -30,7 +34,12 @@ class FakeGH:
         def reply(data,status=200):
             body=json.dumps(data).encode(); output=f'HTTP/2.0 {status} Test\r\nContent-Type: application/json\r\n\r\n'.encode()+body
             return subprocess.CompletedProcess(args,0 if status in (200,201) else 1,output,b'')
-        if self.error is not None:return reply({'message':'private test error'},self.error)
+        if self.fail_when and self.fail_when(method,path):
+            if self.error=='timeout':raise subprocess.TimeoutExpired(['RAW_PRIVATE_TOKEN',path],60,stderr=b'RAW_PRIVATE_STDERR')
+            if self.error=='no-status':return subprocess.CompletedProcess(args,1,b'RAW_PRIVATE_RESPONSE',b'RAW_PRIVATE_STDERR')
+            if self.error=='bad-json':return subprocess.CompletedProcess(args,0,b'HTTP/2.0 200 Test\r\n\r\nRAW_PRIVATE_RESPONSE',b'RAW_PRIVATE_STDERR')
+            return reply({'message':'RAW_PRIVATE_RESPONSE'},self.error)
+        if self.error is not None and not self.fail_when:return reply({'message':'private test error'},self.error)
         if path==PREFIX+'/git/ref/heads/main':return reply({'ref':'refs/heads/main','object':{'type':'commit','sha':self.main}})
         if path==PREFIX+'/git/ref/tags/'+TAG:return reply({'ref':'refs/tags/'+TAG,'object':{'type':'commit','sha':self.tag}}) if self.tag else reply({},404)
         if path==PREFIX+'/git/refs':
@@ -92,6 +101,48 @@ class GitHubAdapterTests(unittest.TestCase):
         self.fake.draft['target_commitish']=COMMIT;self.fake.files['other']=(42,b'foreign')
         with self.assertRaises(ValueError):self.publish()
         self.assertEqual(self.fake.mutations,[])
+
+    def cli_failure(self,fake,*,bad_intent=False):
+        with tempfile.TemporaryDirectory() as root:
+            event=Path(root)/'private-event.json';event.write_text('{}')
+            argv=['delivery','--asset',str(Path(root)/'private.zip'),'--receipt',str(Path(root)/'private.json')]
+            env={'GITHUB_SHA':COMMIT,'GITHUB_EVENT_PATH':str(event),'GITHUB_EVENT_NAME':'push','PILOTSUITE_RELEASE_NEEDS':'{}','GH_TOKEN':'RAW_PRIVATE_TOKEN'}
+            adapter=GitHubNativeRelease(COMMIT,run=fake)
+            with patch.dict(os.environ,env),patch.object(sys,'argv',argv),patch.object(delivery,'GitHubNativeRelease',lambda candidate:adapter), \
+                    patch.object(delivery,'validate_intent',side_effect=ValueError('RAW_PRIVATE_INTENT') if bad_intent else None,return_value=self.intent), \
+                    patch.object(delivery,'verified_asset_pair',return_value=self.assets),self.assertRaises(SystemExit) as failure:
+                delivery.main()
+            message=str(failure.exception)
+            for private in ('RAW_PRIVATE',PREFIX,COMMIT,str(event),TAG,'https://'):
+                self.assertNotIn(private,message)
+            return message
+
+    def test_fixed_safe_stage_status_diagnostics_without_retries(self):
+        cases=[('readback',503,lambda method,path:path.endswith('/git/ref/heads/main'),[]),
+               ('tag',403,lambda method,path:method=='POST' and path.endswith('/git/refs'),[]),
+               ('draft',422,lambda method,path:method=='POST' and path.endswith('/releases'),['tag']),
+               ('upload',503,lambda method,path:method=='POST' and path.startswith('https://uploads.github.com'),['tag','draft']),
+               ('upload','timeout',lambda method,path:method=='POST' and path.startswith('https://uploads.github.com'),['tag','draft']),
+               ('upload','no-status',lambda method,path:method=='POST' and path.startswith('https://uploads.github.com'),['tag','draft']),
+               ('upload','bad-json',lambda method,path:method=='POST' and path.startswith('https://uploads.github.com'),['tag','draft']),
+               ('publish',409,lambda method,path:method=='PATCH', ['tag','draft',*sorted(ASSETS)])]
+        for stage,status,fail,mutations in cases:
+            with self.subTest(stage=stage,status=status):
+                fake=FakeGH();fake.error=status;fake.fail_when=fail
+                message=self.cli_failure(fake)
+                self.assertIn('stage='+stage,message)
+                if type(status) is int:self.assertIn('HTTP '+str(status),message)
+                elif status=='bad-json':self.assertIn('HTTP 200',message)
+                else:self.assertNotIn('HTTP ',message)
+                self.assertEqual(fake.mutations,mutations)
+                failures=sum(fail(args[args.index('--method')+1],args[args.index('--method')+2]) for args in fake.calls)
+                self.assertEqual(failures,1,'no retries or subsequent endpoint call')
+        fake=FakeGH();fake.tamper=True
+        self.assertIn('stage=verify',self.cli_failure(fake));self.assertNotIn('publish',fake.mutations)
+        fake=FakeGH();self.assertIn('stage=intent',self.cli_failure(fake,bad_intent=True));self.assertEqual(fake.mutations,[])
+        self.assertEqual(delivery._failure_message(type('Untrusted',(),{'stage':'RAW_PRIVATE_TOKEN','http_status':'RAW_PRIVATE_STATUS'})()),
+                         'Native release delivery failed closed (stage=intent); inspect verified release state before retry')
+        self.assertNotIn('HTTP',delivery._failure_message(type('Invalid',(),{'stage':'upload','http_status':999})()))
 
     def test_conditional_workflow_preserves_six_checks_and_least_privilege(self):
         workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)

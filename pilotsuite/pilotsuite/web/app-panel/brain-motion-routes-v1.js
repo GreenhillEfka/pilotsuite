@@ -32,7 +32,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   const openZone=el('button','Automationen der Zone öffnen');
   openZone.type='button';
   openZone.onclick=()=>{
-    if(section.isConnected&&zoneNames.has(current)&&typeof onOpenZone==='function')onOpenZone(current);
+    if(section.isConnected&&zoneNames.has(current)&&typeof onOpenZone==='function')onOpenZone(current,null,current);
   };
   section.append(heading,explanation,coverage,frequency,label,openZone,status,output);
   host.append(section);
@@ -184,7 +184,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
           ])guards.append(el('li',text));box.append(guards);
           for(const [role,key] of [['Quellzone',source],['Zielzone',destination]]){
             const open=el('button',role+' · Automationen und Szenen prüfen');open.type='button';
-            open.onclick=()=>{if(reviewCurrent()&&box.isConnected&&reviewBox===box&&current===source&&zoneNames.has(key))onOpenZone(key,key===destination?{from:source,to:destination}:null);else invalidateReview();};
+            open.onclick=()=>{if(reviewCurrent()&&box.isConnected&&reviewBox===box&&current===source&&zoneNames.has(key))onOpenZone(key,key===destination?{from:source,to:destination}:null,source);else invalidateReview();};
             box.append(open);
           }
           const close=el('button','Prüfplan schließen');close.type='button';close.onclick=()=>{if(reviewBox===box){closeReview();if(check.isConnected)check.focus({preventScroll:true});}};
@@ -228,7 +228,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
           const analyze=el('button','Vorhandene Regeln und Nachlauf-Helfer prüfen');
           analyze.type='button';
           analyze.setAttribute('aria-label','Vorhandene Regeln und Nachlauf-Helfer in '+zoneNames.get(row.to)+' prüfen');
-          analyze.onclick=()=>{if(section.isConnected&&zoneNames.has(row.to))onOpenZone(row.to);};
+          analyze.onclick=()=>{if(section.isConnected&&zoneNames.has(row.to))onOpenZone(row.to,null,current);};
           box.append(analyze);
         }
         proposal.append(box);
@@ -246,7 +246,12 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
         const selectedPeer=peer.value;disposePair?.();disposePair=null;slot.replaceChildren();peer.value=selectedPeer;
         if(peer.value&&zoneNames.has(peer.value)&&peer.value!==current)
           {
-            const dispose=onObservePair(current,peer.value,slot,onOpenZone);
+            const selectedZone=current;
+            const reviewZone=typeof onOpenZone==='function'?(anchor,pair)=>{
+              if(section.isConnected&&slot.isConnected&&current===selectedZone)
+                onOpenZone(anchor,pair,selectedZone);
+            }:null;
+            const dispose=onObservePair(selectedZone,peer.value,slot,reviewZone);
             disposePair=()=>{dispose?.();slot.replaceChildren();peer.value='';};
           }
       };

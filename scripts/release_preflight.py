@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALPHA = re.compile(r"0\.1\.0-alpha\.([1-9][0-9]*)")
+NATIVE_PATH = "custom_components/pilotsuite_single_action"
+NATIVE_SEMVER = re.compile(r"(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)")
 MARKERS = {
     "pilotsuite/config.yaml": r"^version:\s*(\S+)\s*$",
     "pilotsuite/pilotsuite/__init__.py": r'^VERSION = "([^"]+)"$',
@@ -65,21 +67,80 @@ def preflight(root: Path, candidate: str, published: str) -> dict:
 
 
 
+def inspect_native_source(root: Path, commit: str) -> dict | None:
+    """Exact committed native tree/manifest or verified absent path."""
+    listing = git(root, "ls-tree", commit, "--", NATIVE_PATH)
+    if not listing:
+        return None
+    match = re.fullmatch(r"040000 tree ([a-f0-9]{40})\t" + re.escape(NATIVE_PATH), listing)
+    if not match:
+        raise ValueError("native product tree is not a regular Git tree")
+    manifest_path = f"{NATIVE_PATH}/manifest.json"
+    manifest_listing = git(root, "ls-tree", commit, "--", manifest_path)
+    if not re.fullmatch(r"100(?:644|755) blob [a-f0-9]{40}\t" + re.escape(manifest_path), manifest_listing):
+        raise ValueError("native manifest is missing or not a regular committed file")
+    def unique_fields(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate native manifest field")
+            result[key] = value
+        return result
+    try:
+        manifest = json.loads(git(root, "show", f"{commit}:{manifest_path}"), object_pairs_hook=unique_fields)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("invalid native manifest") from exc
+    if (type(manifest) is not dict or manifest.get("domain") != "pilotsuite_single_action"
+            or type(manifest.get("version")) is not str or not NATIVE_SEMVER.fullmatch(manifest["version"])):
+        raise ValueError("unsupported native manifest domain or version")
+    return {"commit": commit, "tree": match[1], "version": manifest["version"]}
+
+
 def check_source(root: Path, candidate: str, published: str) -> dict:
-    """CI permits unchanged published app trees, never silent version reuse."""
+    """CI permits unchanged App/native trees, never silent version reuse."""
     current = inspect_release(root, candidate)
     previous_commit = git(root, "rev-parse", "--verify", "--end-of-options",
                           f"{published}^{{commit}}")
     previous_version = git(root, "show", f"{previous_commit}:VERSION")
-    if current["version"] != previous_version:
-        return preflight(root, current["commit"], previous_commit)
-    git(root, "merge-base", "--is-ancestor", previous_commit, current["commit"])
-    previous_tree = git(root, "rev-parse", f"{previous_commit}:pilotsuite")
-    if current["app_tree"] != previous_tree:
-        raise ValueError("changed application tree reuses a published version")
-    return {"source_check": "unchanged_published_application", "candidate": current,
-            "previous_release": {"version": previous_version, "commit": previous_commit},
-            "deployment_authorized": False}
+    newer_app = current["version"] != previous_version
+    if newer_app:
+        result = preflight(root, current["commit"], previous_commit)
+    else:
+        git(root, "merge-base", "--is-ancestor", previous_commit, current["commit"])
+        previous_tree = git(root, "rev-parse", f"{previous_commit}:pilotsuite")
+        if current["app_tree"] != previous_tree:
+            raise ValueError("changed application tree reuses a published version")
+        result = {"source_check": "unchanged_published_application", "candidate": current,
+                  "previous_release": {"version": previous_version, "commit": previous_commit},
+                  "deployment_authorized": False}
+    before = inspect_native_source(root, previous_commit)
+    after = inspect_native_source(root, current["commit"])
+    if before is None:
+        # Legacy absent-both fixtures and a first component adoption are
+        # distinct from a previous native tree being removed/reintroduced.
+        # CI checks out complete history; shallow absence cannot attest this.
+        if (git(root, "rev-parse", "--is-shallow-repository") != "false"
+                or git(root, "log", "-1", "--full-history", "--format=%H", previous_commit, "--", NATIVE_PATH)):
+            raise ValueError("native adoption or legacy absence cannot be confirmed from previous history")
+        if after is None:
+            return result
+        if not newer_app:
+            raise ValueError("new native product tree requires a newer App version")
+        result["native_source_check"] = "first_adoption"
+    else:
+        if after is None:
+            raise ValueError("native product removal is not a release")
+        previous_number = tuple(map(int, before["version"].split(".")))
+        candidate_number = tuple(map(int, after["version"].split(".")))
+        changed = after["tree"] != before["tree"]
+        if not newer_app and (changed or candidate_number != previous_number):
+            raise ValueError("changed native product tree reuses a published App version")
+        if candidate_number < previous_number or (changed and candidate_number <= previous_number):
+            raise ValueError("changed native product tree requires a newer native version; rollback is not a release")
+        result["native_source_check"] = "newer_version" if changed else "unchanged"
+    result["candidate_native_source"] = after
+    result["previous_native_source"] = before
+    return result
 
 
 def resolve_control_protocol(source: str) -> int:
@@ -222,7 +283,7 @@ def main() -> None:
     parser.add_argument("--candidate", required=True, help="committed release candidate")
     parser.add_argument("--published", required=True, help="last published release commit, not installed version")
     parser.add_argument("--allow-unchanged", action="store_true",
-                        help="CI only: allow an identical published app tree")
+                        help="CI only: allow identical published App and native product trees")
     parser.add_argument("--companion-version", help="expected Core companion manifest version")
     parser.add_argument("--control-protocol", type=int, help="expected native panel protocol")
     parser.add_argument("--previous-native-source", help="previous verified canonical native source commit; not proof of installation or publication")

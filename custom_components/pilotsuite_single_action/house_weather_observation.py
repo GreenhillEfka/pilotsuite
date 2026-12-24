@@ -136,21 +136,28 @@ def project_house_weather(claims, *, label, lookup, can_read, state_lookup):
 
 RAIN_SCENE_LABEL = "pilotsuite_atmosphare_regen"
 RAIN_SCENE_LABEL_NAME = "PilotSuite Atmosphäre Regen"
+WORK_SCENE_LABEL = "pilotsuite_absicht_arbeit"
+WORK_SCENE_LABEL_NAME = "PilotSuite Absicht Arbeit"
+INTENT_SCENE_LABELS = {
+    "rain_atmosphere": (RAIN_SCENE_LABEL, RAIN_SCENE_LABEL_NAME),
+    "work": (WORK_SCENE_LABEL, WORK_SCENE_LABEL_NAME),
+}
 _SCENE = re.compile(r"scene\.[a-z0-9_]{1,128}\Z")
 _ANCHOR = re.compile(r"binary_sensor\.[a-z0-9_]{1,128}\Z")
 _REVISION = re.compile(r"[a-f0-9]{64}\Z")
 
 
-def _rain_scene_reference(anchor, claims, admitted, *, label, lookup, can_read):
-    """Explicit weather context candidate, never a scene command or mood guess.
+def _intent_scene_reference(anchor, claims, admitted, *, intent, label, lookup, can_read):
+    """Explicit scene reference, never a scene command or mood guess.
 
     Claims are the current direct selected-zone marker roster; admitted
     is only the existing current native static scene inventory. Do not select
     a dashboard-only, inaccessible or ambiguous scene by its name.
     """
-    if (type(anchor) is not str or _ANCHOR.fullmatch(anchor) is None
-            or getattr(label,"label_id",None)!=RAIN_SCENE_LABEL
-            or getattr(label,"name",None)!=RAIN_SCENE_LABEL_NAME
+    marker=INTENT_SCENE_LABELS.get(intent) if type(intent) is str else None
+    if (not marker or type(anchor) is not str or _ANCHOR.fullmatch(anchor) is None
+            or getattr(label,"label_id",None)!=marker[0]
+            or getattr(label,"name",None)!=marker[1]
             or type(claims) is not list or len(claims)!=1
             or type(admitted) is not list or len(admitted)>32):
         return None
@@ -159,7 +166,7 @@ def _rain_scene_reference(anchor, claims, admitted, *, label, lookup, can_read):
             or getattr(row,"domain",None)!="scene" or getattr(row,"platform",None)!="homeassistant"
             or type(ident) is not str or _REGISTRY_ID.fullmatch(ident) is None
             or getattr(row,"disabled",True) or getattr(row,"hidden_by",None)
-            or RAIN_SCENE_LABEL not in getattr(row,"labels",())
+            or marker[0] not in getattr(row,"labels",())
             or lookup(entity) is not row or not can_read(entity)):
         return None
     matches=[item for item in admitted if type(item) is dict and item.get("entity")==entity]
@@ -179,16 +186,17 @@ def project_rain_scene_preview(anchor, weather, claims, admitted, *, label, look
     none={"basis":"explicit_zone_rain_scene_reference","status":"no_suggestion"}
     if type(weather) is not dict or weather.get("status")!="observed" or weather.get("condition") not in ("rainy","pouring"):
         return none
-    reference=_rain_scene_reference(anchor,claims,admitted,label=label,lookup=lookup,can_read=can_read)
+    reference=_intent_scene_reference(anchor,claims,admitted,intent="rain_atmosphere",label=label,lookup=lookup,can_read=can_read)
     return {**none,"status":"suggestion","condition":weather["condition"],**reference} if reference else none
 
 
-def project_selected_rain_intent(anchor, claims, admitted, *, label, lookup, can_read):
-    """Explicitly chosen rain-atmosphere scenario, independent of weather.
-
-    Same exact preconfigured label and admitted scene selector. No prediction,
-    new label/scene, consent for actuation, inferred intent or alternate scene.
-    """
-    none={"basis":"explicit_selected_zone_intent","intent":"rain_atmosphere","status":"no_suggestion"}
-    reference=_rain_scene_reference(anchor,claims,admitted,label=label,lookup=lookup,can_read=can_read)
+def project_selected_intent(anchor, intent, claims, admitted, *, label, lookup, can_read):
+    """Deliberate user choice and exact existing direct scene label; never actuation."""
+    if type(intent) is not str or intent not in INTENT_SCENE_LABELS:return None
+    none={"basis":"explicit_selected_zone_intent","intent":intent,"status":"no_suggestion"}
+    reference=_intent_scene_reference(anchor,claims,admitted,intent=intent,label=label,lookup=lookup,can_read=can_read)
     return {**none,"status":"matched",**reference} if reference else none
+
+
+def project_selected_rain_intent(anchor, claims, admitted, *, label, lookup, can_read):
+    return project_selected_intent(anchor,"rain_atmosphere",claims,admitted,label=label,lookup=lookup,can_read=can_read)

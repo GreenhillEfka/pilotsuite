@@ -7,6 +7,9 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
   let implementation;
   class Node {
     constructor(tag){this.tagName=tag;this.children=[];this.isConnected=true;this.style={};this.dataset={};this.attributes=new Map();}
+    // Every actual DOM element exposes its owning document, including the
+    // selected workspace's visibility listener lifecycle.
+    get ownerDocument(){return document;}
     get classList(){return {add:(...tokens)=>{const classes=new Set((this.className??'').split(/\s+/).filter(Boolean));for(const token of tokens){assert(token&&!/\s/.test(token));classes.add(token)}this.className=[...classes].join(' ')}};}
     attachShadow(){this.shadowRoot=new Node('root')}
     append(...children){for(const node of children)node.parentNode=this;this.children.push(...children)}
@@ -35,7 +38,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
   const calls=[];
   const proofs=new Map(),reports=new Map();
   const dashboard=new implementation();
-  dashboard.ha={user:{id:'test'},states:Object.fromEntries(targets.flatMap(({anchor,entity,state})=>[[anchor,{state}],[entity,{state}]])),connection:{connected:true,addEventListener(){},removeEventListener(){}},
+  dashboard.ha={user:{id:'test'},states:Object.fromEntries(targets.flatMap(({anchor,entity,state})=>[[anchor,{entity_id:anchor,state,attributes:{}}],[entity,{state}]])),connection:{connected:true,addEventListener(){},removeEventListener(){}},
     async callWS(request){
       calls.push(request);
       const row=targets.find(z=>z.anchor===request.anchor);

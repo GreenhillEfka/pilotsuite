@@ -45,17 +45,22 @@ async def run():
             foreign=player('outside',area_b,[tag_b])
             shared=player('portable',area_a,[tag_a,tag_b])
             tv=player('television',area_a,[tag_a],'androidtv')
+            aggregate=player('aggregate',area_a,[tag_a],'group')
+            universal=player('universal',area_a,[tag_a],'universal')
+            remote_tv=player('remote_tv',area_a,[tag_a],'androidtv_remote')
             mask=int(MediaPlayerEntityFeature.PLAY|MediaPlayerEntityFeature.PAUSE|MediaPlayerEntityFeature.SELECT_SOURCE|
-                MediaPlayerEntityFeature.VOLUME_SET)
-            def set_state(entity,group=None,*,include=True,source='Radio'):
-                attrs={'supported_features':mask,'source':source,'source_list':['Radio','Streaming'],'volume_level':.2}
+                MediaPlayerEntityFeature.VOLUME_SET|MediaPlayerEntityFeature.VOLUME_STEP)
+            def set_state(entity,group=None,*,include=True,source='Radio',feature_mask=mask,state='playing'):
+                attrs={'supported_features':feature_mask,'source':source,'source_list':['Radio','Streaming'],'volume_level':.2}
                 if include:attrs['group_members']=group
-                hass.states.async_set(entity,'playing',attrs)
+                hass.states.async_set(entity,state,attrs)
                 return hass.states.get(entity).last_updated.isoformat()
-            original=set_state(target,[target]);set_state(foreign,[foreign]);set_state(shared,[shared]);set_state(tv,include=False)
+            original=set_state(target,[target]);set_state(foreign,[foreign]);set_state(shared,[shared]);set_state(tv,include=False,feature_mask=int(MediaPlayerEntityFeature.PLAY|MediaPlayerEntityFeature.PAUSE|MediaPlayerEntityFeature.SELECT_SOURCE|MediaPlayerEntityFeature.VOLUME_STEP))
+            set_state(aggregate,include=False,feature_mask=1024);set_state(universal,include=False,feature_mask=1024)
+            set_state(remote_tv,include=False,feature_mask=1024)
             recorded=[]
             async def inert(call):recorded.append((call.service,dict(call.data),call.context.user_id))
-            for service in ('media_play','media_pause','select_source','volume_set'):
+            for service in ('media_play','media_pause','select_source','volume_set','volume_up','volume_down'):
                 hass.services.async_register('media_player',service,inert)
             async with ClientSession() as session:
                 async def login(user):
@@ -90,9 +95,10 @@ async def run():
                     assert not denied['success'],(denied,recorded)
                     assert not (await cmd(target,a,'play',grouped))['success']
                     assert not (await cmd(target,a,'pause',grouped))['success']
+                    assert not (await cmd(target,a,'volume_up',grouped))['success']
                     assert not recorded
                     now=await caps()
-                    assert now['volume'] and not any(now.get(kind) for kind in ('source','play','pause'))
+                    assert now['volume'] and not any(now.get(kind) for kind in ('source','play','pause','volume_up','volume_down'))
                     assert (await cmd(target,a,'volume',grouped,value=.25))['success']
                     assert recorded==[('volume_set',{'entity_id':target,'volume_level':.25},actor.id)]
                     singleton=set_state(target,[target])
@@ -107,13 +113,40 @@ async def run():
                     assert recorded==[('volume_set',{'entity_id':target,'volume_level':.25},actor.id),
                         ('select_source',{'entity_id':target,'source':'Streaming'},actor.id),
                         ('select_source',{'entity_id':tv,'source':'Streaming'},actor.id)]
+                    tv_caps=(await request('workspace',anchor=a,include_device_scope=True))['result']['device_scope']['media_capabilities'][tv]
+                    assert tv_caps['volume_up'] and tv_caps['volume_down'] and not tv_caps.get('volume')
+                    tv_stamp=hass.states.get(tv).last_updated.isoformat()
+                    assert not (await cmd(tv,b,'volume_up',tv_stamp))['success']
+                    assert not (await cmd(tv,a,'volume_up',tv_stamp,value=.3))['success']
+                    assert not (await cmd(tv,a,'volume_down','2025-01-01T00:00:00Z'))['success']
+                    assert (await cmd(tv,a,'volume_up',tv_stamp))['success']
+                    assert (await cmd(tv,a,'volume_down',tv_stamp))['success']
+                    assert recorded[-2:]==[('volume_up',{'entity_id':tv},actor.id),('volume_down',{'entity_id':tv},actor.id)]
+                    assert not (await cmd(tv,a,'volume',tv_stamp,value=.5))['success']
+                    for feature_mask,state in ((0,'playing'),(1024,'off'),(1024,'standby'),(1024,'unavailable')):
+                        tv_stamp=set_state(tv,include=False,feature_mask=feature_mask,state=state)
+                        assert not (await cmd(tv,a,'volume_up',tv_stamp))['success']
+                    for invalid in (aggregate,universal,target):
+                        assert not (await cmd(invalid,a,'volume_up',hass.states.get(invalid).last_updated.isoformat()))['success']
+                    for grouped in ([tv,foreign],[foreign],[]):
+                        tv_stamp=set_state(tv,grouped,feature_mask=1024)
+                        assert not (await cmd(tv,a,'volume_up',tv_stamp))['success']
+                    tv_stamp=set_state(tv,include=False,feature_mask=1024)
+                    set_state(foreign,[foreign,tv])
+                    assert not (await cmd(tv,a,'volume_down',tv_stamp))['success']
+                    blocked=(await request('workspace',anchor=a,include_device_scope=True))['result']['device_scope']['media_capabilities']
+                    assert all(not blocked[entity].get('volume_up') for entity in (aggregate,universal,target,tv))
+                    assert blocked[remote_tv]['volume_up']
+                    assert (await cmd(remote_tv,a,'volume_down',hass.states.get(remote_tv).last_updated.isoformat()))['success']
+                    assert recorded[-1]==('volume_down',{'entity_id':remote_tv},actor.id)
+                    assert len(recorded)==6
                     assert registry.async_get(shared).area_id==area_a and registry.async_get(shared).labels=={tag_a,tag_b}
                 async with await login(reader) as ws:
                     await ws.send_json({'id':1,'type':DOMAIN+'/zone_media_command','anchor':a,'entity':target,
                         'kind':'volume','revision':hass.states.get(target).last_updated.isoformat(),'value':.9})
-                    assert not (await ws.receive_json(timeout=5))['success'] and len(recorded)==3
+                    assert not (await ws.receive_json(timeout=5))['success'] and len(recorded)==6
         finally:await hass.async_stop()
-    print(f'PASS genuine Core {version("homeassistant")} native Sonos media group boundary: exclusive local volume, current singleton source, stale/foreign/reverse/unknown/shared denied; inert service only')
+    print(f'PASS genuine Core {version("homeassistant")} native Sonos media group boundary: exclusive local volume, current singleton source, stale/foreign/reverse/unknown/shared denied; inert service only, exact step-only TV up/down, no unsupported volume, aggregate/universal/reverse claims denied')
 
 
 if __name__=='__main__':asyncio.run(asyncio.wait_for(run(),60))

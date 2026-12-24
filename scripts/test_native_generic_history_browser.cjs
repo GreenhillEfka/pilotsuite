@@ -138,8 +138,24 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.waitForTimeout(100);
   assert.equal(await chart('sensor.fixture_power').locator('svg').count(),0);
   assert.equal(await count(),initialCount+1);
+  const powerReads=()=>page.evaluate(()=>ops.filter(req=>req.type==='history/history_during_period'&&req.entity_ids.includes('sensor.fixture_power')).length);
+  const hiddenPowerReads=await powerReads();
   await page.evaluate(()=>{window.mockHidden=false;document.dispatchEvent(new Event('visibilitychange'));delete document.hidden;});
+  await page.waitForFunction(()=>!document.hidden&&document.visibilityState==='visible');
+  await page.waitForTimeout(300);
+  const visibility=await chart('sensor.fixture_power').evaluate(el=>{
+    const target=el.closest('[data-compact-history]'),r=target.getBoundingClientRect();
+    return {visible:r.top<innerHeight&&r.bottom>0&&r.left<innerWidth&&r.right>0,top:r.top,bottom:r.bottom,viewport:innerHeight};
+  });
+  if(!visibility.visible){
+    assert.equal(await powerReads(),hiddenPowerReads,'an offscreen card does not read merely because the document becomes visible');
+    assert.equal(await chart('sensor.fixture_power').locator('svg').count(),0);
+    await chart('sensor.fixture_power').scrollIntoViewIfNeeded();
+  }
   await chart('sensor.fixture_power').locator('svg').waitFor();
+  assert.equal(await powerReads(),hiddenPowerReads+1,'visible target resumes exactly one bounded sensor read');
+  assert.equal(await chart('sensor.fixture_power').locator('[data-ps-history-end-point]').getAttribute('data-value'),'1.5');
+  console.log(width+': actual foreground card '+JSON.stringify(visibility)+'; one resumed power history read');
   // Re-enter during a sent read; new view must wait for the same-connection lease.
   await host.evaluate(el=>{window.delay=true;el.openView('zones',{anchor:'binary_sensor.test_zone'});});
   await list.waitFor();await chart('sensor.fixture_power').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);

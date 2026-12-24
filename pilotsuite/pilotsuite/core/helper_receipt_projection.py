@@ -148,8 +148,16 @@ def _finite_float(value):
     return out
 
 
+@dataclass(frozen=True)
+class _JournalReceipt:
+    scope: ReceiptScope
+    state: str
+    identity: TimerIdentity | None
+    verified_at: datetime | None
+
+
 def _versioned(records):
-    """Return coherent verified identity or None; malformed order raises."""
+    """Retain the terminal stage even without verified identity; malformed order raises."""
     first_scope=None;before=None;ack=None;identity=None;previous=None;state=None
     common={"schema","actor","zone_id","revision","wanted"}
     for at,event,details in records:
@@ -176,7 +184,8 @@ def _versioned(records):
             if type(details["reason"]) is not str or details["reason"] not in _REASONS:raise ValueError("reason")
         else:raise ValueError("replay, reorder or nonterminal extension")
         state=event
-    return (first_scope,identity,previous) if state=="readback_verified" else (first_scope,None,None)
+    return _JournalReceipt(first_scope,state,identity if state=="readback_verified" else None,
+                           previous if state=="readback_verified" else None)
 
 
 def _parse(raw):
@@ -184,8 +193,8 @@ def _parse(raw):
         raise ValueError("missing, oversized or partial file")
     lines=raw.split(b"\n")[:-1]
     if len(lines)>MAX_LINES:raise ValueError("line cap")
-    groups={};seen=set();previous=None
-    for line in lines:
+    groups={};positions={};seen=set();previous=None
+    for ordinal,line in enumerate(lines):
         if not line or len(line)>MAX_LINE_BYTES or line in seen:raise ValueError("empty, oversized or replayed line")
         seen.add(line)
         obj=json.loads(line.decode("utf-8",errors="strict"),object_pairs_hook=_unique_pairs,parse_constant=_reject_constant,parse_float=_finite_float)
@@ -200,14 +209,16 @@ def _parse(raw):
         if previous is not None and at<previous:raise ValueError("journal reordered")
         previous=at
         details=obj["details"]
-        groups.setdefault(obj["transaction_id"],[]).append((at,obj["event"],details))
-    result={};verified_registries=set()
+        key=obj["transaction_id"]
+        groups.setdefault(key,[]).append((at,obj["event"],details))
+        positions[key]=(positions.get(key,(ordinal,ordinal))[0],ordinal)
+    result={};verified_registries=set();uncertain_names=set();prior_end={};accepted={}
     for key,records in groups.items():
         modes={"schema" in details for _,_,details in records}
         if len(modes)!=1:raise ValueError("mixed legacy and versioned transaction")
         if True in modes:
             receipt=_versioned(records)
-            identity=receipt[1]
+            identity=receipt.identity
             if identity is not None:
                 # The same immutable registry UUID cannot be proof that two
                 # distinct transactions each created a new original entity.
@@ -216,7 +227,29 @@ def _parse(raw):
                 if identity.registry_id in verified_registries:
                     raise ValueError("registry UUID claimed by distinct creation receipts")
                 verified_registries.add(identity.registry_id)
-            result[key]=receipt
+            # New transactions cannot silently stand in for an uncertain
+            # creation of the same intended internal storage/name. The scope
+            # validator requires those two names to be identical; compare by
+            # name regardless of actor, zone or requested revision. File order
+            # also distinguishes interleaving with equal envelope timestamps.
+            name=receipt.scope.wanted.storage_id
+            start,end=positions[key]
+            overlap=prior_end.get(name,-1)>=start
+            if receipt.state!="readback_verified" or overlap:
+                uncertain_names.add(name)
+            if overlap:
+                # Earlier first-event order does not make an overlapping
+                # verified claim independent. Revoke that structural result
+                # too, but keep completed-before-new-start historical chains.
+                for prior_key,prior_verified_end in accepted.get(name,{}).copy().items():
+                    if prior_verified_end>=start:
+                        result.pop(prior_key,None);accepted[name].pop(prior_key)
+            prior_end[name]=max(prior_end.get(name,-1),end)
+            # There is no supported reconciliation event in this schema; an
+            # otherwise coherent later chain cannot clear this ambiguity.
+            if name not in uncertain_names and identity is not None:
+                result[key]=(receipt.scope,identity,receipt.verified_at)
+                accepted.setdefault(name,{})[key]=end
         # Exact old envelopes are history only. Their arbitrary old details
         # are never promoted to the new structural transaction contract.
     return result

@@ -134,13 +134,19 @@ class GlobalZoneStatusPolicy:
             if not self.serving() or not await self.load():return None
             record=self.records.get(anchor)
             if record is None or self.active.get(anchor)!=record['nonce']:return None
+            generation=self.generation
             direct=await self.owner(caller_id) if caller_id is not None else None
             owner=await self.owner(record['owner'])
+            # User replacements and registry changes can invalidate a caller
+            # while either lookup awaits. Deny only this in-flight read; an
+            # unrelated user update must not retire the enrolled owner's policy.
+            if self.generation!=generation:return None
             if (not self.serving() or self.active.get(anchor)!=record['nonce'] or not self.valid_user(owner) or self.scope(owner,anchor)!=record['scope_revision']):
                 self.active.pop(anchor,None)
                 return None
             if caller_id is not None and (not self.valid_user(direct) or self.scope(direct,anchor)!=record['scope_revision']):return None
             # No await between the current checks and the bounded single-anchor
             # observation. This is global system authority, not a caller ID.
+            if self.generation!=generation:return None
             value=self.presence(anchor)
             return {'scope_valid':True,'presence':value if value in ('on','off') else 'unknown'}

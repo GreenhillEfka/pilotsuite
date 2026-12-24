@@ -60,10 +60,20 @@ const assets={
    const fills=await shapes.evaluateAll(nodes=>Object.fromEntries(nodes.map(el=>[el.dataset.zoneVolume,el.getAttribute('fill')])));
    assert.equal(new Set(Object.values(fills)).size,13);
    if(process.env.PS_SCREENSHOT_DIR)await overview.screenshot({path:process.env.PS_SCREENSHOT_DIR+'/dense-'+width+'.png'});
-   const reachable=await pins.evaluateAll(nodes=>nodes.filter(el=>{
-    const rect=el.getBoundingClientRect();const hit=el.getRootNode().elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
-    return hit===el||el.contains(hit);
-   }).length);
+   await overview.scrollIntoViewIfNeeded();
+   const geometry=await pins.evaluateAll(nodes=>{
+    const visible=nodes.filter(el=>!el.hidden);
+    return {names:nodes.map(el=>el.dataset.brainZoneName),visible:visible.map(el=>{
+     const rect=el.getBoundingClientRect();const hit=el.getRootNode().elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+     return {name:el.dataset.brainZoneName,content:getComputedStyle(el,'::after').content,x:rect.x,y:rect.y,width:rect.width,height:rect.height,reachable:hit===el||el.contains(hit)};
+    })};
+   });
+   assert.deepEqual(geometry.names.sort(),[...names].sort());
+   const reachable=geometry.visible.filter(row=>row.reachable).length;
+   assert(reachable>0,'at least one label has an actual hit target: '+JSON.stringify(geometry));
+   assert(geometry.visible.every(row=>row.content===JSON.stringify(row.name)&&row.width>=44&&row.height>=44),'real names and bounded touch targets');
+   const rects=geometry.visible;
+   assert(rects.every((a,i)=>rects.slice(i+1).every(b=>a.x+a.width<=b.x+.5||b.x+b.width<=a.x+.5||a.y+a.height<=b.y+.5||b.y+b.height<=a.y+.5)),'visible name rectangles do not overlap');
    assert.equal(await overview.locator('[data-zone-presence="on"]').count(),1,'one observed zone presence');
    assert.equal(await panel.locator('[data-overview-current-path]').count(),0,'presence does not manufacture an active run');
    const listShortcut=panel.getByRole('button',{name:'Alle 13 Zonennamen ansehen',exact:true});
@@ -72,7 +82,7 @@ const assets={
    const nameIndex=panel.locator('.brain-index');
    assert(await nameIndex.evaluate(el=>el.open&&el.querySelector('summary')===el.getRootNode().activeElement));
    assert.equal(await nameIndex.locator('.brain-overview-name').count(),13);
-   assert.deepEqual((await nameIndex.locator('.brain-overview-name').allTextContents()).map(text=>text.replace(/^\d+ · /,'')).sort(),[...names].sort());
+   assert.deepEqual((await nameIndex.locator('.brain-overview-name').allTextContents()).sort(),[...names].sort());
    if(process.env.PS_SCREENSHOT_DIR)await page.screenshot({path:process.env.PS_SCREENSHOT_DIR+'/named-index-'+width+'.png'});
    assert.equal(await page.evaluate(()=>calls.length),beforeJump,'local navigation must not reread HA');
    const bad=panel.getByRole('button',{name:'In Badbereich zoomen',exact:true});await bad.focus();

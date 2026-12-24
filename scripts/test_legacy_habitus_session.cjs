@@ -210,3 +210,35 @@ test('temporary scene comparison is limited to exact scope and does not invent a
  assert.equal(compare(initial,{...current,scope:{...scope,identities:['anchor','replacement','other']}}),null);
  assert.deepEqual(compare(initial,initial).map(row=>row.kind),['unknown','same']);
 });
+
+test('passive scene display uses fresh explicit registered scope beyond strict capture; never creates a snapshot proof',async()=>{
+ const {readLegacyLightDisplay,captureLegacySceneSnapshot}=await modules;
+ const ids=Array.from({length:8},(_,i)=>'light.fixture_'+i),areas=[{area_id:'office-area',labels:['office']},{area_id:'bath-area',labels:['bath']}];
+ const labels=['office','bath','habitus_zone','lighting'].map(label_id=>({label_id}));
+ const states={[anchor]:known(anchor,'on',{device_class:'occupancy'})},registry={[anchor]:{entity_id:anchor,id:'anchor',platform:'fixture',area_id:'office-area',labels:['habitus_zone','office','lighting']}};
+ for(const [i,id] of ids.entries()){
+  registry[id]={entity_id:id,id:'registry'+i,labels:['office',...(i===7?['bath']:[])],platform:i===6?'group':'fixture'};
+  states[id]=known(id,i===5?'unavailable':i%2?'on':'off',i===4?{restored:true}:i===3?{assumed_state:true}:{brightness:180});
+ }
+ let active=true,reads=0,after=null,denied=false;
+ const options={anchor,isCurrent:()=>active,getState:id=>states[id],callWS:async req=>{
+  if(req.type.endsWith('/workspace'))return {anchor,zone:'Test',members:ids.map(entity=>({entity})),presence:'on'};
+  if(req.type==='config/entity_registry/get_entries'){assert.deepEqual(req.entity_ids,[anchor,...ids]);return registry;}
+  if(req.type==='config/area_registry/list'){if(denied)throw Error('denied');return areas;}
+  if(req.type==='config/label_registry/list'){if(++reads===2)after?.();return labels;}
+  throw Error('unexpected command');
+ }};
+ assert.equal(await captureLegacySceneSnapshot(options),null);
+ const result=await readLegacyLightDisplay(options);
+ assert.equal(result.displayOnly,true);assert.equal(result.compare,undefined);assert.equal(result.rows.length,8);
+ assert.deepEqual(result.rows.map(row=>row.availability),['current','current','current','unconfirmed','unconfirmed','unavailable','aggregate','shared']);
+ assert.equal(result.rows[7].state,'on');assert.equal(result.rows[1].brightness,180);
+ registry[anchor].labels.pop();assert.equal((await readLegacyLightDisplay(options)).rows.length,8);registry[anchor].labels.push('lighting');
+ const prior=registry[ids[0]];delete registry[ids[0]];assert.equal(await readLegacyLightDisplay(options),null);registry[ids[0]]=prior;
+ areas.push({area_id:'other-office',labels:['office']});assert.equal(await readLegacyLightDisplay(options),null);areas.pop();
+ registry[anchor].labels.push('bath');assert.equal(await readLegacyLightDisplay(options),null);registry[anchor].labels.pop();
+ registry[anchor].labels.push('unknown-label');assert.equal(await readLegacyLightDisplay(options),null);registry[anchor].labels.pop();
+ denied=true;assert.equal(await readLegacyLightDisplay(options),null);denied=false;
+ reads=0;after=()=>{states[ids[0]]=known(ids[0],'off');};assert.equal(await readLegacyLightDisplay(options),null);
+ reads=0;after=()=>{active=false;};assert.equal(await readLegacyLightDisplay(options),null);
+});

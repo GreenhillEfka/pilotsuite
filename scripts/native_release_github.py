@@ -19,6 +19,20 @@ from native_release_intent import (ASSETS, REPOSITORY, SEMVER, exact_sha, need,
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "repos/" + REPOSITORY
+DELIVERY_STAGES = frozenset(("intent", "readback", "tag", "draft", "upload", "verify", "publish"))
+
+
+def _failure_message(adapter):
+    # Only local fixed vocabulary and a bounded numeric HTTP status. Never
+    # interpolate an exception, request path, response body or stderr.
+    stage = getattr(adapter, "stage", None)
+    if type(stage) is not str or stage not in DELIVERY_STAGES:
+        stage = "intent"
+    status = getattr(adapter, "http_status", None)
+    context = f"stage={stage}"
+    if type(status) is int and 100 <= status <= 599:
+        context += f", HTTP {status}"
+    return f"Native release delivery failed closed ({context}); inspect verified release state before retry"
 
 
 class GitHubNativeRelease:
@@ -26,9 +40,16 @@ class GitHubNativeRelease:
         need(exact_sha(commit), "invalid publication commit")
         self.commit = commit
         self.run = run
+        self._stage("intent")
+
+    def _stage(self, stage):
+        self.stage = stage
+        self.http_status = None
 
     def _call(self, *args):
         # Never pass shell strings or display gh stderr (it may contain private details).
+        # A transport/binary-download failure must not inherit another call's status.
+        self.http_status = None
         return self.run(["gh", "api", "--hostname", "github.com", *args],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=60)
 
@@ -43,9 +64,10 @@ class GitHubNativeRelease:
         # ambiguity/transport errors, never interpret auth failure as absence.
         match = re.match(rb"HTTP/[0-9.]+ ([0-9]{3})[^\r\n]*\r?\n", result.stdout)
         need(match is not None, "GitHub response lacks an HTTP status")
+        status = int(match[1])
+        self.http_status = status if 100 <= status <= 599 else None
         parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
         need(len(parts) == 2, "GitHub response lacks a complete header section")
-        status = int(match[1])
         if missing and status == 404:
             return None
         need(result.returncode == 0 and status in (200, 201), f"GitHub API request failed (HTTP {status})")
@@ -71,6 +93,7 @@ class GitHubNativeRelease:
         raise ValueError("GitHub listing exceeds bounded pagination")
 
     def main(self):
+        self._stage("readback")
         row = self._json(PREFIX + "/git/ref/heads/main")
         obj = row.get("object", {})
         need(row.get("ref") == "refs/heads/main" and obj.get("type") == "commit" and exact_sha(obj.get("sha")),
@@ -78,6 +101,7 @@ class GitHubNativeRelease:
         return obj["sha"]
 
     def tag(self, name):
+        self._stage("tag")
         name = self._tag(name)
         row = self._json(PREFIX+"/git/ref/tags/"+name, missing=True)
         if row is None:
@@ -98,13 +122,16 @@ class GitHubNativeRelease:
         raise ValueError("annotated tag nesting exceeds bound")
 
     def create_tag(self, name, commit):
+        self._stage("tag")
         name = self._tag(name)
         need(commit == self.commit and self.main() == commit and self.tag(name) is None,
              "native tag creation context changed")
+        self._stage("tag")
         self._json(PREFIX+"/git/refs", method="POST", fields=(("ref","refs/tags/"+name),("sha",commit)))
         need(self.tag(name) == commit, "created native tag does not resolve to candidate")
 
     def release(self, tag):
+        self._stage("draft")
         tag = self._tag(tag)
         rows = [row for row in self._pages(PREFIX+"/releases") if row.get("tag_name") == tag]
         need(len(rows) <= 1, "duplicate GitHub release for tag")
@@ -116,9 +143,11 @@ class GitHubNativeRelease:
         return {"id":self._id(row.get("id")), "tag":tag, "draft":row["draft"]}
 
     def create_draft(self, tag, commit):
+        self._stage("draft")
         tag = self._tag(tag)
         need(commit == self.commit and self.main() == commit and self.tag(tag) == commit and self.release(tag) is None,
              "native release draft creation context changed")
+        self._stage("draft")
         row=self._json(PREFIX+"/releases", method="POST", fields=(
             ("tag_name",tag),("target_commitish",commit),("name","PilotSuite native "+tag),
             ("body","PilotSuite native integration. Exact tested source: "+commit),("draft",True),("prerelease",False)))
@@ -127,6 +156,7 @@ class GitHubNativeRelease:
         self._id(row.get("id"))
 
     def assets(self, ident):
+        self._stage("verify")
         ident=self._id(ident); result={}
         for row in self._pages(f"{PREFIX}/releases/{ident}/assets"):
             name=row.get("name")
@@ -138,12 +168,14 @@ class GitHubNativeRelease:
         return result
 
     def download(self, asset):
+        self._stage("verify")
         result=self._call("--method","GET",f"{PREFIX}/releases/assets/{self._id(asset)}",
                           "-H","Accept: application/octet-stream")
         need(result.returncode == 0, "GitHub asset redownload failed")
         return result.stdout
 
     def _draft(self, ident):
+        self._stage("draft")
         ident=self._id(ident)
         row=self._json(f"{PREFIX}/releases/{ident}")
         tag=self._tag(row.get("tag_name"))
@@ -152,9 +184,11 @@ class GitHubNativeRelease:
         return tag
 
     def upload_missing(self, ident, name, data):
+        self._stage("upload")
         need(name in ASSETS and isinstance(data,bytes) and data, "invalid native upload")
         self._draft(ident)
         need(name not in self.assets(ident), "asset already exists; overwrite forbidden")
+        self._stage("upload")
         with tempfile.TemporaryDirectory(prefix="pilotsuite-release-upload-") as temp:
             file=Path(temp)/name; file.write_bytes(data)
             endpoint=f"https://uploads.github.com/{PREFIX}/releases/{self._id(ident)}/assets?name={quote(name)}"
@@ -164,6 +198,7 @@ class GitHubNativeRelease:
         self._id(row.get("id"))
 
     def publish_draft(self, ident, expected):
+        self._stage("verify")
         self._draft(ident)
         need(set(expected) == ASSETS and self.assets(ident) == {name:row[0] for name,row in expected.items()},
              "draft asset identities changed before publish")
@@ -172,6 +207,7 @@ class GitHubNativeRelease:
         self._draft(ident)
         need(self.assets(ident) == {name:row[0] for name,row in expected.items()},
              "draft asset identities changed after final byte verification")
+        self._stage("publish")
         row=self._json(f"{PREFIX}/releases/{self._id(ident)}",method="PATCH",fields=(("draft",False),))
         need(row.get("id") == ident and row.get("draft") is False, "GitHub draft publication receipt mismatch")
 
@@ -181,18 +217,24 @@ def main():
     parser.add_argument("--asset",type=Path,required=True)
     parser.add_argument("--receipt",type=Path,required=True)
     args=parser.parse_args()
+    adapter=None
     try:
         candidate=os.environ["GITHUB_SHA"]
         event=strict_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         needs=strict_json(os.environ["PILOTSUITE_RELEASE_NEEDS"])
         adapter=GitHubNativeRelease(candidate)
-        intent=validate_intent(ROOT,event,event_name=os.environ["GITHUB_EVENT_NAME"],candidate=candidate,
-                               current_main=adapter.main(),needs=needs)
+        event_name=os.environ["GITHUB_EVENT_NAME"]
+        current_main=adapter.main()
+        adapter._stage("intent")
+        intent=validate_intent(ROOT,event,event_name=event_name,candidate=candidate,
+                               current_main=current_main,needs=needs)
         if intent is None or not intent.native_changed:
             print("No new native release intent; no publication")
             return
+        adapter._stage("verify")
         assets=verified_asset_pair(intent,args.asset,args.receipt)
         def verify(confirmed, pair):
+            adapter._stage("verify")
             need(confirmed == intent and pair == verified_asset_pair(intent,args.asset,args.receipt),
                  "exact release source/asset pair changed")
         outcome=publish_verified_draft(intent,assets,adapter=adapter,verify=verify)
@@ -208,7 +250,7 @@ def main():
     except (ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, OSError):
         # Do not expose subprocess stderr, event data, credential context, or
         # remote response bodies. Failure remains visible through the CI exit.
-        raise SystemExit("Native release delivery failed closed; inspect verified release state before retry") from None
+        raise SystemExit(_failure_message(adapter)) from None
 
 
 if __name__ == "__main__":

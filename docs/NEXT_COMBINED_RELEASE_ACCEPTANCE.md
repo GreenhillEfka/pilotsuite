@@ -3,8 +3,11 @@
 **Stand 2026-12-23.** Dieser Plan supersediert die frühere Abnahmebasis
 `dbd4c95` / Alpha 125, nicht deren historische Testergebnisse. Er reserviert
 keine Versionsnummer und erteilt keine Freigabe. Öffentliche Baseline:
-[Alpha 138](../CURRENT_STATE.md). Der jeweils exakte Kandidat ist vor Freigabe
-mit Commit, App-Paket, nativer Integration und CI-Lauf zu belegen.
+[Alpha 139 / native 0.1.11](../CURRENT_STATE.md), exakt veröffentlichte
+Quelle und native ZIP-/Receipt-Artefakte. Das ist keine Abnahme der
+installierten Komponenten, des geladenen nativen Standes oder der echten
+Bedienwege. Der nächste Kandidat ist vor Freigabe separat mit Commit,
+App-Paket, nativer Integration und CI-Lauf zu belegen.
 Der einzige tägliche Veröffentlichungspunkt ist 06:00 Uhr (Europe/Berlin);
 Vorbereitung und CI laufen davor, Freigabe nur bei belegtem Ergebnis.
 Zusätzliche, ausdrücklich authentifizierte Anfragen aus dem Development Hub

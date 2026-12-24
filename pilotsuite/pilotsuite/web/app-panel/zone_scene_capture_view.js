@@ -106,7 +106,7 @@ export function mountZoneSceneDraft(host,{initialRows,liveStates={},copy=false,r
   const status=make('p');status.setAttribute('role','status');
   const results=make('ul');results.setAttribute('aria-label','Soll-Ist-Vergleich des Szenenentwurfs');
   details.append(summary,note,form,reset,compare,status,results);host.append(details);
-  const overlapSlot=typeof draftOverlap?.current==='function'&&/^[a-f0-9]{64}$/.test(draftOverlap.scopeRevision??'')&&!copy?make('section'):null;
+  const overlapSlot=typeof draftOverlap?.current==='function'&&/^[a-f0-9]{64}$/.test(draftOverlap.scopeRevision??'')?make('section'):null;
   if(overlapSlot){overlapSlot.dataset.psScopeDry='';overlapSlot.setAttribute('aria-label','Statischer Regelabgleich des Entwurfs');details.append(overlapSlot);}
 
   let generation=0,pending=false,comparing=false,closed=false,submitted=false,liveExecuting=false;

@@ -31,7 +31,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     callWS:async req=>{fixtureCalls.push(req);
      if(req.type.endsWith('/workspace')){
       if(!req.anchor)return {zones};const rows=byZone[req.anchor];if(!rows)throw Error('wrong anchor');
-      if(req.include_history_sources)return {history_sources:rows};
+      if(req.include_history_sources)return req.anchor===a?{history_sources:rows.filter(r=>r.entity!=='sensor.temp'),display_history_sources:{schema:'pilotsuite/display-history-sources/1',anchor:a,items:rows.map(({entity,unit})=>({entity,unit}))}}:{history_sources:rows};
       return {zone:zones.find(z=>z.anchor===req.anchor).name,presence:zones.find(z=>z.anchor===req.anchor).state,readings:rows,readings_origin:'existing_zone_summary',sensors:{items:rows.map(r=>({...r,state:String(r.value)}))},members:[]};
      }
      if(req.type==='history/history_during_period'){
@@ -94,6 +94,32 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.equal(await range.isVisible(),false);assert.equal(await host.locator('[data-ps-history-cursor-line]').count(),0);
   await page.goBack();await host.getByRole('heading',{name:'Arbeitsbereich',level:1,exact:true}).waitFor();await host.locator('.metric-grid').scrollIntoViewIfNeeded();await cursor.locator(':scope > button:not([disabled])').waitFor();
   assert.equal(await range.isVisible(),false,'Back restores zone without old comparison');await toggle.press('Enter');
+  const identityCalls=await page.evaluate(()=>fixtureCalls.slice());
+  const endpoint=(await points()).temperature.end;
+  await page.evaluate(({time,value})=>{
+   const sample=panel.ha.states['sensor.temp'];window.exactTemp={...sample,state:value,last_updated:new Date(Number(time)*1000).toISOString()};
+   panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.temp':{...exactTemp,entity_id:'sensor.foreign_temperature'}}};
+  },{time:endpoint[0],value:endpoint[1]});
+  const reading=card('temperature').locator('[data-ps-sensor-reading]');
+  assert.equal(await reading.textContent(),'Nicht bestätigt');assert.equal(await reading.isVisible(),true);
+  assert.equal(await card('temperature').locator('.ps-inline-history-plot svg,[data-ps-history-end-point],[data-ps-history-cursor-line],[data-ps-history-cursor-note]').count(),0);
+  assert.deepEqual(await page.evaluate(()=>fixtureCalls),identityCalls);
+  await page.evaluate(()=>{const {entity_id,...missing}=exactTemp;panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.temp':missing}};});
+  assert.equal(await reading.textContent(),'Nicht bestätigt');
+  await page.evaluate(()=>{const own={...panel.ha.states};delete own['sensor.temp'];panel.hass={...panel.ha,states:Object.assign(Object.create({'sensor.temp':exactTemp}),own)};});
+  assert.equal(await reading.textContent(),'Nicht bestätigt');
+  await page.evaluate(()=>{panel.hass={...panel.ha,states:{...panel.ha.states,'sensor.temp':exactTemp}};});
+  assert.equal(await reading.textContent(),endpoint[1]+' °C');assert.equal(await reading.isVisible(),true);
+  assert.equal(await card('temperature').locator('[data-ps-history-end-point]').count(),0);
+  assert.deepEqual(await page.evaluate(()=>fixtureCalls),identityCalls);
+  await page.evaluate(()=>panel.openView('zones',{anchor:'binary_sensor.office',room:null}));
+  // Reopening retains the normal viewport. A chart below it must not read
+  // until the user actually scrolls to the card (especially compact App).
+  await card('temperature').scrollIntoViewIfNeeded();
+  await card('temperature').locator('[data-ps-history-end-point]').waitFor();await cursor.locator(':scope > button:not([disabled])').waitFor();
+  const freshReads=await page.evaluate(start=>fixtureCalls.slice(start).filter(req=>req.type==='history/history_during_period'),identityCalls.length);
+  assert(freshReads.every(req=>req.entity_ids.length<=8));assert.equal(freshReads.flatMap(req=>req.entity_ids).filter(id=>id==='sensor.temp').length,1);
+  assert.equal(await range.isVisible(),false);await toggle.press('Enter');
   const unitCalls=await page.evaluate(()=>fixtureCalls.slice());
   await page.evaluate(()=>{const sample=panel.ha.states['sensor.temp'];panel.hass={...panel.ha,states:{...panel.ha.states,
     'sensor.temp':{...sample,attributes:{...sample.attributes,unit_of_measurement:'wrong'}}}};});

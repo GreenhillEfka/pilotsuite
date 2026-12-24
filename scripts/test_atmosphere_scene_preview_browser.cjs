@@ -32,11 +32,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       if(!req.anchor)return {zones};
       if(req.anchor!==anchor)throw Error('wrong anchor');
       if(req.include_atmosphere_preview||req.include_intent_preview){
-       const manual=req.include_intent_preview==='rain_atmosphere';
+       const manual=['rain_atmosphere','work'].includes(req.include_intent_preview);
        if(manual&&Object.hasOwn(req,'include_atmosphere_preview'))throw Error('manual intent requested weather');
        if(mode==='old')return {};
        const basis=manual?'explicit_selected_zone_intent':'explicit_zone_rain_scene_reference';
-       const intent=manual?{intent:'rain_atmosphere'}:{};
+       const intent=manual?{intent:mode==='wrong_intent'?'rain_atmosphere':req.include_intent_preview}:{};
        const key=manual?'intent_preview':'atmosphere_preview';
        if(mode==='none')return {[key]:{basis,...intent,status:'no_suggestion'}};
        const preview={type:'pilotsuite_single_action/scene_difference',anchor,entity:id,revision};
@@ -66,7 +66,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   const reads=()=>page.evaluate(()=>ops.filter(row=>row.type.endsWith('/scene_difference')||row.include_atmosphere_preview||row.include_intent_preview).map(row=>row.include_intent_preview?'intent':row.include_atmosphere_preview?'proof':'difference'));
   await action.waitFor();assert.deepEqual(await reads(),[]);
   await action.press('Enter');await card.getByText('Fixture light: Ein · 65 % → Aus · Weicht vom Ziel ab',{exact:true}).waitFor();
-  await scope.getByText('Wetterreferenz meldet Regen. Kein Nachweis einer lokalen Regenmessung. Gemütliches Regenlicht · Nur Soll-Ist-Abgleich geöffnet. Es wird nichts gestartet.',{exact:true}).waitFor();
+  await scope.getByText('Bei der Prüfung meldete die Wetterreferenz Regen. Kein Nachweis einer lokalen Regenmessung. Gemütliches Regenlicht · Nur Soll-Ist-Abgleich geöffnet. Es wird nichts gestartet.',{exact:true}).waitFor();
   assert.equal(await card.locator('[data-ps-scene-draft]').count(),0);
   assert.equal(await card.getByRole('button',{name:'Wer steuert dieses Ziel noch?',exact:true}).count(),0);
   assert.deepEqual(await reads(),['proof','difference']);
@@ -84,6 +84,34 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>openCase('late'));await action.press('Enter');await page.waitForFunction(()=>window.late!==null);
   const before=await reads();await page.evaluate(()=>{fixture.hass={...fixture.ha,entities:{}};late();});
   assert.deepEqual(await reads(),before);assert.equal(await card.getByText(/Fixture light:/).count(),0);
+  // The pending proof belongs to the foreground gesture. Returning from a
+  // hidden document must not revive it into a new comparison read.
+  await page.evaluate(()=>{window.late=null;openCase('late');});await action.press('Enter');await page.waitForFunction(()=>window.late!==null);
+  const hiddenReads=await reads();
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));late();
+  });
+  await page.waitForTimeout(100);
+  assert.deepEqual(await reads(),hiddenReads,'completed old foreground proof must not open another comparison after visibility loss');
+  assert.equal(await card.getByText(/Fixture light:/).count(),0);
+  assert.equal(await action.isDisabled(),true);
+  await scope.getByText(/Absichtszuordnung nicht mehr bestätigt/).waitFor();
+  for(const reason of ['role','registry_missing','disconnect']){
+   await page.evaluate(()=>{window.late=null;openCase('late');});await action.press('Enter');await page.waitForFunction(()=>window.late!==null);
+   const count=await reads();
+   await page.evaluate(reason=>{
+    if(reason==='role'){fixture.hass={...fixture.ha,user:{id:'fixture',is_admin:false}};fixture.hass={...fixture.ha,user:{id:'fixture',is_admin:true}};}
+    else if(reason==='registry_missing'){const original=fixture.ha.entities;fixture.hass={...fixture.ha,entities:undefined};fixture.hass={...fixture.ha,entities:original};}
+    else{fixture.ha.connection.dispatchEvent(new Event('disconnected'));}
+    late();
+   },reason);
+   await page.waitForTimeout(100);assert.deepEqual(await reads(),count);assert.equal(await card.getByText(/Fixture light:/).count(),0);
+   // Disconnect may replace the whole view; both an absent and a disabled
+   // control are inert. Subsequent scenarios explicitly reopen the zone.
+   if(await action.count())assert.equal(await action.isDisabled(),true);
+   if(reason==='disconnect')await page.evaluate(()=>fixture.ha.connection.dispatchEvent(new Event('ready')));
+  }
   await page.evaluate(()=>{window.late=null;openCase('late_diff');});await action.press('Enter');await page.waitForFunction(()=>window.late!==null);
   await page.evaluate(()=>{fixture.hass={...fixture.ha,entities:{}};late();});
   assert.equal(await card.getByText(/Fixture light:/).count(),0);
@@ -104,8 +132,36 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>{window.late=null;openCase('late');});await intent.press('Enter');await page.waitForFunction(()=>window.late!==null);
   const oldIntent=await reads();await page.evaluate(()=>{fixture.hass={...fixture.ha,entities:{}};late();});
   assert.deepEqual(await reads(),oldIntent);assert.equal(await card.getByText(/Fixture light:/).count(),0);
+  await page.evaluate(()=>{window.late=null;openCase('good');});
+  const work=scope.getByRole('button',{name:'Arbeit selbst wählen',exact:true});await work.waitFor();
+  const workStart=(await reads()).length;await work.press('Enter');
+  await card.getByText('Fixture light: Ein · 65 % → Aus · Weicht vom Ziel ab',{exact:true}).waitFor();
+  await scope.getByText('Arbeit ausdrücklich gewählt. Gemütliches Regenlicht · Nur Soll-Ist-Abgleich geöffnet. Es wird nichts gestartet.',{exact:true}).waitFor();
+  assert.deepEqual((await reads()).slice(workStart),['intent','difference']);
+  assert.equal(await card.locator('[data-ps-scene-draft]').count(),0);
+  assert.equal(await card.getByRole('button',{name:'Wer steuert dieses Ziel noch?',exact:true}).count(),0);
+  for(const mode of ['none','foreign','changed','token','duplicate','old','wrong_intent']){
+   await page.evaluate(mode=>openCase(mode),mode);await work.waitFor();const before=(await reads()).length;
+   await work.press('Enter');await scope.getByText(/Keine eindeutig zugeordnete Arbeits-Szene verfügbar/).waitFor();
+   assert.deepEqual((await reads()).slice(before),['intent']);
+   assert.equal(await card.getByText(/Fixture light:/).count(),0);
+  }
+  await page.evaluate(()=>{window.late=null;openCase('late');});await work.press('Enter');await page.waitForFunction(()=>window.late!==null);
+  const oldWork=await reads();await page.evaluate(()=>{fixture.hass={...fixture.ha,entities:{}};late();});
+  assert.deepEqual(await reads(),oldWork);assert.equal(await card.getByText(/Fixture light:/).count(),0);
+  await page.evaluate(()=>{window.late=null;openCase('good');});
+  await work.press('Enter');await card.getByText(/Fixture light:/).waitFor();const beforeHide=await reads(),stale=await work.elementHandle();
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await stale.evaluate(el=>el.click());assert.equal(await work.isDisabled(),true);
+  await scope.getByText(/Absichtszuordnung nicht mehr bestätigt/).waitFor();
+  assert.equal(await card.getByText(/Fixture light:/).count(),0);assert.deepEqual(await reads(),beforeHide);
+  await page.evaluate(()=>openCase('good'));await work.press('Enter');await card.getByText(/Fixture light:/).waitFor();
+  assert.deepEqual((await reads()).slice(beforeHide.length),['intent','difference']);
   assert(!await page.evaluate(()=>ops.some(row=>/call_service|\/confirm|\/scene_preview|\/scene_existing|scene_live/.test(row.type))));
   assert.equal(browser.contexts().flatMap(c=>c.pages()).length,1);
-  console.log((bundled?'App packed':'Native')+' '+width+': deliberate rain/scene proof and same dry comparison; foreign/duplicate/token/late denied, no draft, grant or act');await page.close();
+  console.log((bundled?'App packed':'Native')+' '+width+': deliberate rain/work scene proof and same dry comparison; foreign/duplicate/token/late denied, no draft, grant or act');await page.close();
  }}finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

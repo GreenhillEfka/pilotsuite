@@ -11,6 +11,7 @@ from importlib.metadata import version
 from pathlib import Path
 import shutil
 import socket
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -24,9 +25,10 @@ from homeassistant.components.network import network
 from homeassistant.core import HomeAssistant,Context,SupportsResponse,callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar,entity_registry as er,label_registry as lr
+from homeassistant.helpers.storage import Store
 import probatio
 
-from test_native_workspace_install_core import DOMAIN,ROOT,no_adapters
+from test_native_workspace_install_core import DOMAIN,ROOT,no_adapters,assert_disposable_modules
 
 ANCHOR='binary_sensor.fixture_presence'
 MOTION='binary_sensor.fixture_motion'
@@ -42,6 +44,9 @@ async def run(expected_core):
     with tempfile.TemporaryDirectory(prefix='ps-afterrun-action-core-') as directory:
         shutil.copytree(ROOT/'custom_components'/DOMAIN,Path(directory)/'custom_components'/DOMAIN,
                         ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        # CI includes the checkout on PYTHONPATH. Core must load the
+        # disposable package copied above, not the checkout namespace.
+        sys.path.insert(0,directory)
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         hass=HomeAssistant(directory);loader.async_setup(hass)
         start={'action':'timer.start','target':{'entity_id':TIMER},'data':{'duration':{'seconds':'{{ seconds }}'}}}
@@ -124,6 +129,7 @@ async def run(expected_core):
 
             await hass.async_block_till_done()
             from custom_components.pilotsuite_single_action.native import current_afterrun,native_rule_context_snapshot
+            assert_disposable_modules(Path(directory)/'custom_components'/DOMAIN,'','.native','.afterrun_trial_store')
             proof=current_afterrun(hass,admin,ANCHOR,rule,HELPER,PATH)
             assert proof and proof['baseline']==10 and proof['binding'][-1]==TIMER,proof
             assert hass.services.supports_response(DOMAIN,'compare_afterrun') is SupportsResponse.ONLY
@@ -168,6 +174,64 @@ async def run(expected_core):
                 response=await ws.receive_json()
                 assert response['success'] and response['result']['context']['parent_id'] is None,response
                 assert response['result']['response']['rule']==rule,response
+                # Existing authenticated metadata-only trial route, exact
+                # native loaded helper and real Core Store (no helper service).
+                trial_fields={key:inputs[key] for key in ('anchor','rule','helper','path')}
+                serial=1
+                async def trial(operation,legacy=False,**fields):
+                    nonlocal serial
+                    serial+=1
+                    await ws.send_json({'id':serial,'type':DOMAIN+'/afterrun_trial',**trial_fields,
+                                        'operation':operation,**({} if legacy else {'basis_protocol':1}),**fields})
+                    answer=await ws.receive_json();assert answer['id']==serial,answer
+                    return answer
+                async def opened():
+                    answer=await trial('open');assert answer['success'],answer
+                    return answer['result']
+                store=Store(hass,1,DOMAIN+'.afterrun_trials',private=False,read_only=True)
+                old=await trial('open',legacy=True);assert old['success'] and old['result']=={'state':'basis_capability_required'},old
+                first=await opened();basis=first['basis']
+                assert not first['available'] and first['basis_protocol']==1 and basis['minutes']==10 and basis['grid']==[5,30,1],first
+                assert not (await trial('start',legacy=True,candidate=11,days=2))['success'] # older App
+                assert not (await trial('start',legacy=True,candidate=11,days=2,expected_basis=basis['digest']))['success']
+                for invalid in (True,False,0,2,'1',None):
+                    assert not (await trial('open',basis_protocol=invalid))['success']
+                    assert not (await trial('start',candidate=11,days=2,expected_basis=basis['digest'],basis_protocol=invalid))['success']
+                assert not (await trial('open',expected_basis=basis['digest']))['success']
+                assert not (await trial('start',candidate=11,days=2,expected_basis='0'*64))['success']
+                # Exact different session cannot reuse the old digest even
+                # for the same administrator and unchanged helper.
+                separate=await hass.auth.async_create_refresh_token(admin,client_id=origin+'/')
+                async with session.ws_connect(origin+'/api/websocket') as other:
+                    assert (await other.receive_json())['type']=='auth_required'
+                    await other.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(separate)})
+                    assert (await other.receive_json())['type']=='auth_ok'
+                    await other.send_json({'id':1,'type':DOMAIN+'/afterrun_trial',**trial_fields,
+                        'operation':'start','candidate':11,'days':2,'expected_basis':basis['digest'],'basis_protocol':1})
+                    assert not (await other.receive_json())['success']
+                attrs=hass.states.get(HELPER).attributes
+                hass.states.async_set(HELPER,'12',attrs)
+                assert not (await trial('start',candidate=11,days=2,expected_basis=basis['digest']))['success']
+                hass.states.async_set(HELPER,'10',attrs)
+                assert not (await trial('start',candidate=11,days=2,expected_basis=basis['digest']))['success'],'same value with changed reported UTC timestamp'
+                basis=(await opened())['basis']
+                registry.async_update_entity(MOTION,labels=set())
+                assert not (await trial('start',candidate=11,days=2,expected_basis=basis['digest']))['success']
+                registry.async_update_entity(MOTION,labels={tag})
+                assert await store.async_load() is None,'invalidated or legacy attempts must not persist metadata'
+                basis=(await opened())['basis'];expected=basis['digest']
+                saved=await trial('start',candidate=11,days=2,expected_basis=expected)
+                assert saved['success'] and saved['result']['baseline']==10 and saved['result']['candidate']==11,saved
+                assert saved['result']['state']=='metadata_only' and saved['result']['applied'] is False
+                assert saved['result']['observed_count']==0 and 'basis' not in saved['result'] and saved['result']['basis_protocol']==1
+                legacy_active=await trial('open',legacy=True)
+                assert legacy_active['success'] and legacy_active['result']=={k:v for k,v in saved['result'].items() if k!='basis_protocol'}
+                before=await store.async_load();assert len(before['rows'])==1,before
+                assert (await trial('start',candidate=11,days=2,expected_basis=expected))['result']==saved['result']
+                assert not (await trial('start',candidate=11,days=3,expected_basis=expected))['success']
+                assert await store.async_load()==before and hass.states.get(HELPER).state=='10'
+                print(f'PASS genuine Core {expected_core}: current exact Nachlauf metadata basis, old client/session/stale timestamp/label denied without metadata, exact idempotent retry; no helper write')
+
             registry.async_update_entity(lux_helper,labels=set())
             try:await rule_context(lux_rule)
             except HomeAssistantError:pass
@@ -249,7 +313,9 @@ async def run(expected_core):
                 assert review['quality']['baseline'] is None and review['quality']['candidate'] is None
             await hass.async_block_till_done();stop()
             assert hass.states.get(TIMER).state=='idle' and not actions
-        finally:await hass.async_stop()
+        finally:
+            try:await hass.async_stop()
+            finally:sys.path.remove(directory)
     print(f'PASS genuine Core {expected_core} native compare_afterrun: exact loaded rule/helper, one Recorder anchor, no score/action, stale helper/scope denied')
 
 if __name__=='__main__':

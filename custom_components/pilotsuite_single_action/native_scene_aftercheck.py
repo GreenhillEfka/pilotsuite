@@ -18,6 +18,7 @@ from .scene_leaf_identity import single_leaf
 from .zone_scene_snapshot import compare_loaded_light_scene
 
 SCENE_AFTERCHECK_READY = False
+_ARM_SECONDS = 10.0
 _CAPTURE_SECONDS = 2.0
 _KEEP_SECONDS = 60.0
 _MAX_OPEN = 16
@@ -67,7 +68,9 @@ class _Record:
     timer: object = None
     listen: object = None
     context: str | None = None
+    arm_until: float = 0
     open_until: float = 0
+    review_until: float = 0
     submitted: bool = False
     complete: bool = False
     reached: dict = field(default_factory=dict)
@@ -152,13 +155,13 @@ class NativeSceneAftercheck:
         if scope is None:return False
         key=('pilotsuite-scene-aftercheck',id(self))
         if key in connection.subscriptions:return False
-        record=_Record(scope,proof,key)
+        record=_Record(scope,proof,key,arm_until=self.clock()+_ARM_SECONDS)
         def disconnected():self._drop(connection,closing=True)
         record.disconnect=disconnected
         connection.subscriptions[key]=disconnected
         self.records[connection]=record
         self._watch_scope()
-        record.timer=self.hass.loop.call_later(10.0,lambda:self._expire(connection,record))
+        record.timer=self.hass.loop.call_later(_ARM_SECONDS,lambda:self._expire(connection,record))
         return True
 
     def _expire(self,connection,record):
@@ -167,11 +170,16 @@ class NativeSceneAftercheck:
     def begin(self,connection,binding,proof,context):
         record=self.records.get(connection)
         if not record:return None
+        if self.clock()>=record.arm_until:self._drop(connection);return None
         fresh=self._scope(connection,binding)
-        if (record.proof!=proof or not _same_scope(record.scope,fresh) or record.context is not None
+        now=self.clock()
+        if (now>=record.arm_until or record.proof!=proof or not _same_scope(record.scope,fresh) or record.context is not None
                 or context.user_id!=fresh.actor or context.parent_id is not None):
             self._drop(connection);return None
-        record.scope=fresh;record.context=context.id;record.open_until=self.clock()+_CAPTURE_SECONDS
+        record.scope=fresh;record.context=context.id;record.open_until=now+_CAPTURE_SECONDS
+        # Retention is bounded from the capture deadline, not eventual timer
+        # delivery. A stalled event loop can never extend either authority.
+        record.review_until=record.open_until+_KEEP_SECONDS
         record.timer.cancel()
         eligible={leaf.binding.member_id:leaf for leaf in fresh.leaves if leaf.state.state!=leaf.target}
         @callback
@@ -199,21 +207,27 @@ class NativeSceneAftercheck:
     def _finish(self,connection,record):
         if self.records.get(connection) is not record:return
         if record.listen:record.listen();record.listen=None
-        if not record.submitted or not _same_scope(record.scope,self._scope(connection,record.scope.binding)):
+        if (not record.submitted or self.clock()>=record.review_until
+                or not _same_scope(record.scope,self._scope(connection,record.scope.binding))):
             self._drop(connection);return
+        now=self.clock()
+        if now>=record.review_until:self._drop(connection);return
         record.complete=True
         # Keep only minimal exact leaf identity, target and reached timestamp;
         # release initial HA State references once the finite observer closes.
         scope=record.scope
         record.scope=_Scope(scope.actor,scope.session,scope.binding,scope.digest,scope.loaded,
                             tuple(_Leaf(leaf.binding,leaf.target,None) for leaf in scope.leaves))
-        record.timer=self.hass.loop.call_later(_KEEP_SECONDS,lambda:self._expire(connection,record))
+        record.timer=self.hass.loop.call_later(record.review_until-now,lambda:self._expire(connection,record))
 
     def review(self,connection,binding):
         record=self.records.get(connection)
-        if not record or record.scope.binding!=binding or not record.submitted:return {'status':'unknown'}
+        if not record:return {'status':'unknown'}
+        deadline=record.review_until if record.context is not None else record.arm_until
+        if self.clock()>=deadline:self._drop(connection);return {'status':'unknown'}
+        if record.scope.binding!=binding or not record.submitted:return {'status':'unknown'}
         fresh=self._scope(connection,binding)
-        if not _same_scope(record.scope,fresh):self._drop(connection);return {'status':'unknown'}
+        if self.clock()>=deadline or not _same_scope(record.scope,fresh):self._drop(connection);return {'status':'unknown'}
         if not record.complete:return {'status':'collecting'}
         rows=[]
         for leaf in fresh.leaves:

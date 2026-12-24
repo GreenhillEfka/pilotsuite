@@ -79,7 +79,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const observedHistory=process.env.PILOTSUITE_TEST_HABITUS_OBSERVED==='1';
   const mediaCommon=process.env.PILOTSUITE_TEST_MEDIA_COMMON==='1';let mediaCommonDenied=false;
   const zoneMedia=mediaCommon?'modern':process.env.PILOTSUITE_TEST_ZONE_MEDIA;const zoneTv='media_player.fixture_tv',zoneReceiver='media_player.fixture_receiver';let zoneMediaRevoked=false;
-  const miniControl=process.env.PILOTSUITE_TEST_MINI_CONTROL;let miniRevoked=false;
+  const miniControl=process.env.PILOTSUITE_TEST_MINI_CONTROL;let miniRevoked=false,miniHoldInspect=false,miniReleaseInspect=null;
   const brainDevices=!!miniControl||process.env.PILOTSUITE_TEST_LEGACY_BRAIN_DEVICES==='1';
   const brainControl=brainDevices||process.env.PILOTSUITE_TEST_LEGACY_BRAIN_CONTROL==='1';
   const ruleConfig=process.env.PILOTSUITE_TEST_RULE_CONFIG_SHORTCUT==='1';
@@ -87,7 +87,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const miniPaths=process.env.PILOTSUITE_TEST_MINI_ACTIVE_PATHS==='1';let miniPathDelayed=false;
   const pathCue=miniPaths||!!startupPaths||process.env.PILOTSUITE_TEST_BRAIN_ACTIVE_PATH_CUE==='1';
   const presenceNames=process.env.PILOTSUITE_TEST_ZONE_PRESENCE_NAMES==='1';
-  const officeName=presenceNames?'Laborbüro.\u00a0ZONENPRÄSENZ.\u00a0':'Laborbüro';
+  const officeName=presenceNames?'Laborbüro ·\u00a0ZONENPRÄSENZ ·\u00a0':'Laborbüro';
   const pathTransport=process.env.PILOTSUITE_EXPECT_BRAIN_PATH_TRANSPORT==='1';
   const brainForward=process.env.PILOTSUITE_TEST_BRAIN_FORWARD_ZONE==='1';
   let releaseStartup;
@@ -99,6 +99,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   const realCommands=new Set(['pilotsuite_single_action/preview','pilotsuite_single_action/parameter',
    'pilotsuite_single_action/confirm','call_service']);
   const sceneMode=process.env.PILOTSUITE_TEST_ZONE_SCENES;
+  const ruleSceneSections=process.env.PILOTSUITE_TEST_RULE_SCENE_SECTIONS==='1';
+  const passiveScene=sceneMode==='legacy-passive';let passiveDenied=false,holdPassiveArea=false,releasePassiveArea=null;
   const brainSceneSearch=process.env.PILOTSUITE_TEST_BRAIN_SCENE_SEARCH==='1';let brainSceneRevoked=false;
   const nativeScene='scene.fixture_native',dashboardScene='scene.fixture_dashboard';
   const nativeRevision='a'.repeat(64),dashboardRevision='b'.repeat(64),sceneProof='fixture-scene-proof';
@@ -150,7 +152,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    [inherited]:state(inherited,'off',{friendly_name:'Nicht direkt'}),
    [group]:state(group,'off',{friendly_name:'Gruppenlicht',entity_id:[light]}),
   };
-  if(ruleEditor)stored[rule]=state(rule,'on',{id:'fixture-rule',friendly_name:'Nachlaufregel'});
+  if(ruleEditor||ruleSceneSections)stored[rule]=state(rule,'on',{id:'fixture-rule',friendly_name:'Nachlaufregel'});
   if(cameraOriginal)stored[originalEntity]=state(originalEntity,'idle',{friendly_name:'Testkamera'});
   if(appStoreOriginal)stored[updateFixture]={...state(updateFixture,'on',{installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999',supported_features:29,in_progress:false}),last_updated:updateStamp,context:{id:updateContext}};
   const cameraWatch=cameraZone||cameraSemantic?{scope_watch:{schema:'pilotsuite/camera-watch/1',entity_ids:[anchor,originalEntity],
@@ -162,7 +164,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   if(coverRead)stored[coverEntity]=state(coverEntity,'open',{friendly_name:'Testbeschattung',device_class:'shade',current_position:40,supported_features:15});
   if(fanDialog)stored[originalEntity]={...state(originalEntity,'off',{friendly_name:'Testlüfter',supported_features:48,percentage:0}),context:{id:'fan-initial'},last_updated:stamp,last_changed:stamp};
   if(vacuumOriginal)stored[originalEntity]={...state(originalEntity,'docked',{friendly_name:'Teststaubsauger',...(vacuumDialog?{supported_features:7}:{})}),last_changed:stamp};
-  if(climateOriginal)stored[originalEntity]=state(originalEntity,'heat',{friendly_name:'Testthermostat',supported_features:1,...(climateDialog?{min_temp:10,max_temp:30,temperature:21,current_temperature:20,target_temp_step:0.5}:{})});
+  if(climateOriginal)stored[originalEntity]=state(originalEntity,'heat',{friendly_name:'Testthermostat',supported_features:1,...(climateDialog?{min_temp:10,max_temp:30,temperature:21,current_temperature:20}:{})});
   if(mediaOriginal)stored[originalEntity]={...state(originalEntity,'playing',{friendly_name:'Testlautsprecher',
     ...(mediaDialog?{media_title:'Testtitel',source:'Radio',volume_level:.25}:{})}),last_updated:stamp};
   if(sensorOriginal)stored[originalEntity]=sensorBinary?state(originalEntity,'on',{friendly_name:'Testbewegung',device_class:'motion'}):state(originalEntity,'21.5',{friendly_name:'Testtemperatur',device_class:'temperature',unit_of_measurement:'°C'});
@@ -212,6 +214,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    stored[kitchen]=state(kitchen,'off',{device_class:'occupancy',friendly_name:'Laborküche'});
    registry[kitchen]=entry('kitchen-entry',kitchen,['habitus_zone','kitchen']);
   }
+  const passiveLights=passiveScene?Array.from({length:6},(_,i)=>'light.passive_'+i):[];
+  if(passiveScene){
+   registry[anchor].area_id='office-area';registry[anchor].labels.push('lighting');
+   for(const [i,id] of passiveLights.entries()){stored[id]=state(id,i===4?'unavailable':'on',{friendly_name:'Passiv '+i,brightness:128,...(i===3?{restored:true}:{})});registry[id]=entry('passive-'+i,id,['office',...(i===5?['bath']:[])]);}
+  }
   if(sceneCapture){
    stored[high]=state(high,'on',{friendly_name:'Arbeitslicht',brightness:179});
    registry[high]=entry('high-entry',high,['office']);
@@ -241,10 +248,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    put('sensor.unavailable','unavailable','power','W');
    put('sensor.foreign_watts','900','power','W');
   }
-  if(zoneMedia){stored[zoneTv]={...state(zoneTv,'playing',{friendly_name:'Fixture TV',device_class:'tv',source:'HDMI 1',source_list:['HDMI 1','Streaming'],volume_level:.25,...(mediaCommon?{media_title:'Fixture Titel',source_list:['HDMI 1','Streaming','HDMI 3 · '+('Langer bestätigter Quellenname '.repeat(3)).trim()]}:{})}),last_updated:stamp};
+  if(zoneMedia){stored[zoneTv]={...state(zoneTv,'playing',{friendly_name:'Fixture TV',device_class:'tv',source:'HDMI 1',source_list:['HDMI 1','Streaming'],volume_level:.25,supported_features:mediaCommon?4:1024,...(mediaCommon?{media_title:'Fixture Titel',source_list:['HDMI 1','Streaming','HDMI 3 · '+('Langer bestätigter Quellenname '.repeat(3)).trim()]}:{})}),last_updated:stamp};
    stored[zoneReceiver]=mediaCommon?{...state(zoneReceiver,'playing',{friendly_name:'Test Sonos',media_title:'Sonos Titel',source:'Radio',volume_level:.4}),last_updated:stamp}:
     {...state(zoneReceiver,'off',{friendly_name:'Andere Medienentität',device_class:'tv'}),last_updated:stamp};}
-  const fixtureLights=sceneCapture||partialTimeline?[light,inherited,group,high]:[light,inherited,group];
+  const fixtureLights=sceneCapture||partialTimeline?[light,inherited,group,high]:[light,inherited,group,...passiveLights];
   const fixtureMembers=manualMode?[...fixtureLights,manualHelper]:percentTrigger?[...fixtureLights,percentHelper]:luxCondition?[...fixtureLights,luxHelper]:fanDialog?[...fixtureLights,originalEntity]:zoneMedia?[...fixtureLights,zoneTv,zoneReceiver]:brainDevices||powerReadings?[...fixtureLights,socketId]:fixtureLights;
   const exactScope=[anchor,...[...fixtureLights].sort()];
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
@@ -337,7 +344,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      for(const [type,id] of subscriptions)if(id===row.subscription)subscriptions.delete(type);
      send(null);
     }
-    else if(row.type==='get_config')send({time_zone:'Europe/Berlin'});
+    else if(row.type==='get_config')send({time_zone:'Europe/Berlin',...(climateDialog?{unit_system:{temperature:'°C'}}:{})});
     else if(row.type==='get_states')send(Object.values(stored));
     else if((cameraZone||cameraSemantic)&&holdCameraAccess&&row.type==='pilotsuite_single_action/zone_camera_access'){
      assert.equal(row.anchor,anchor);assert.equal(row.entity,originalEntity);holdCameraAccess=false;
@@ -350,6 +357,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      else send({anchor,entity:originalEntity,revision:'fixture-camera-revision',authorized:true,canStream:true,...cameraWatch});
     }
     else if(row.type==='config/entity_registry/get_entries')send(Object.fromEntries(row.entity_ids.map(id=>[id,registry[id]])));
+    else if(passiveScene&&row.type==='config/area_registry/list'){
+     const reply=()=>send([{area_id:'office-area',labels:['office']},{area_id:'bath-area',labels:['bath']}]);
+     if(passiveDenied)send(undefined,{code:'unauthorized',message:'fixture denied'});else if(holdPassiveArea){holdPassiveArea=false;releasePassiveArea=reply;}else reply();
+    }
+    else if(passiveScene&&row.type==='config/label_registry/list')send(['office','bath','habitus_zone','lighting'].map(label_id=>({label_id})));
     else if(row.type==='config/label_registry/list'&&labelListTest){
      if(labelListDenied)send(undefined,{code:'unauthorized',message:'fixture denied'});
      else send([{label_id:'office',name:'Arbeitsbereich'},{label_id:'terrace',name:'Terrasse'},{label_id:'living',name:'Wohnzimmer'},...(addedLabel?[addedLabel]:[])]);
@@ -442,7 +454,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       players:[zoneTv,zoneReceiver],devices:[{id:'fixture-tv',name:'Fixture TV',entities:[zoneTv]},{id:'fixture-sonos',name:'Test Sonos',entities:[zoneReceiver]}],
       media_capabilities:mediaCommonDenied?{}:{[zoneTv]:{pause:true,play:true,volume:true,source:true,turn_off:true,
         remote:{authorized:true,anchor,player:zoneTv,entity:'remote.fixture_tv',keys:['home','back']}},[zoneReceiver]:{pause:true,play:true,volume:true}}
-     }:{players:[zoneTv],media_capabilities:{[zoneTv]:{pause:true,play:true,volume:true,source:true,turn_off:true}}}}:{}),
+     }:{players:[zoneTv],media_capabilities:{[zoneTv]:{pause:true,play:true,volume_up:true,volume_down:true,source:true,turn_off:true}}}}:{}),
      ...(mediaOriginal&&row.include_device_scope===true?{device_scope:{players:originalRevoked?[]:[originalEntity],
       devices:[{id:'fixture-speaker',name:'Testlautsprecher',entities:multiDevice?[originalEntity,light]:[originalEntity]}],
       ...(mediaDialog?{media_capabilities:{[originalEntity]:{pause:true,play:true,volume:true},'media_player.foreign':{pause:true}}}:{})}}:{}),
@@ -474,7 +486,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
         {entity:newZoneMember,name:'Neue Zone Lampe',labels:addedZoneMember?[{id:'office',name:'Arbeitsbereich'}]:[]}],suggestions:[]},
       label_membership:{truncated:false,items:[{entity:light,label_ids:['office']},...(addedZoneMember?[{entity:newZoneMember,label_ids:['office']}]:[])]},
      }:{}),
-    }:(anatomyBound?{zones:boundRoster??[{anchor,name:officeName,state:stored[anchor].state,visual_id:visualOffice}],visual_instance_id:instance,...(anatomyShared?{visual_slot_mapping:sharedProjection(instance,(boundRoster??[{visual_id:visualOffice}]).map(row=>row.visual_id))}:{})}:{zones:[{anchor,name:officeName,state:stored[anchor].state,...(brainSceneSearch?{search_scenes:sceneRows}: {})},...(miniTop||navigationContract||existingObservation?[{anchor:kitchen,name:navigationContract?'Laborküche Zonenpräsenz':'Laborküche',state:'off'}]:[]),...(motionPair?[{anchor:kitchen,name:presenceNames?'Außenbereich.\u202fZonenPräsenz\u2003':'Laborküche',state:'off'},...Array.from({length:11},(_,i)=>({anchor:'binary_sensor.fixture_zone_'+i,name:(presenceNames&&['Badbereich\tzoNENpräsenz','Zonenpräsenz Archiv','Zonenpräsenz'][i])||'Weiterer langer Habitus-Funktionsbereich '+i,state:'off'}))]:[])]}));
+    }:(anatomyBound?{zones:boundRoster??[{anchor,name:officeName,state:stored[anchor].state,visual_id:visualOffice}],visual_instance_id:instance,...(anatomyShared?{visual_slot_mapping:sharedProjection(instance,(boundRoster??[{visual_id:visualOffice}]).map(row=>row.visual_id))}:{})}:{zones:[{anchor,name:officeName,state:stored[anchor].state,...(brainSceneSearch?{search_scenes:sceneRows}: {})},...(miniTop||navigationContract||existingObservation?[{anchor:kitchen,name:navigationContract?'Laborküche Zonenpräsenz':'Laborküche',state:'off'}]:[]),...(motionPair?[{anchor:kitchen,name:presenceNames?'Außenbereich •\u202fZonenPräsenz\u2003':'Laborküche',state:'off'},...Array.from({length:11},(_,i)=>({anchor:'binary_sensor.fixture_zone_'+i,name:(presenceNames&&['Badbereich\tzoNENpräsenz •','Zonenpräsenz Archiv．','Zonenpräsenz'][i])||'Weiterer langer Habitus-Funktionsbereich '+i,state:'off'}))]:[])]}));
     else if(manualMode&&row.type==='pilotsuite_single_action/inspect'&&row.entity===manualHelper){assert.equal(row.anchor,anchor);send({entity:manualHelper,name:'Manueller Modus',zone:'Laborbüro',value:stored[manualHelper].state,revision:manualRevision,reported:stored[manualHelper].last_updated,context:'fixture-manual',actions:manualDenied?[]:['turn_on','turn_off']});}
     else if(manualMode&&row.type==='pilotsuite_single_action/preview'&&row.entity===manualHelper){assert.equal(row.anchor,anchor);assert.equal(row.action,'turn_on');assert.equal(row.revision,manualRevision);assert.equal(row.reported,stored[manualHelper].last_updated);assert(!manualDenied);send({proof:'fixture-manual-preview-only'});}
     else if(percentTrigger&&row.type==='pilotsuite_single_action/inspect'&&row.entity===percentHelper){assert.equal(row.anchor,anchor);send({entity:percentHelper,name:'Zielwert Arbeitszimmer',zone:'Laborbüro',value:stored[percentHelper].state,unit:'%',parameter:'set_percent',bounds:[0,100,5],revision:'b'.repeat(64)});}
@@ -513,9 +525,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     else if(climateDialog&&row.type==='pilotsuite_single_action/temperature'){
      assert.equal(row.anchor,anchor);assert.equal(row.entity,originalEntity);assert.equal(row.revision,'a'.repeat(64));
      if(originalRevoked){send(undefined,{code:'changed',message:'fixture scope lost'});}
-     else if(!Object.hasOwn(row,'temperature'))send({min:10,max:30,value:climateSetpoint,observed:'fixture-'+climateSetpoint});
+     else if(!Object.hasOwn(row,'temperature'))send({min:10,max:30,value:climateSetpoint,observed:'fixture-'+climateSetpoint,step:.5,unit:'°C',mode:'heat'});
      else if(row.observed!=='fixture-'+climateSetpoint)send(undefined,{code:'changed',message:'fixture setpoint changed'});
-     else {assert(row.temperature>=10&&row.temperature<=30);climateSetpoint=row.temperature;climateAccepted++;send({status:'submitted'});}
+     else {assert(row.temperature>=10&&row.temperature<=30);
+      if(Object.hasOwn(row,'step_direction'))assert.equal(row.temperature,climateSetpoint+row.step_direction*.5);
+      climateSetpoint=row.temperature;climateAccepted++;send({status:'submitted'});
+      const old_state=stored[originalEntity],new_state={...old_state,attributes:{...old_state.attributes,temperature:climateSetpoint}};
+      stored[originalEntity]=new_state;socket.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:originalEntity,old_state,new_state}}}));
+     }
     }
     else if(row.type==='pilotsuite_single_action/inspect'&&afterrun&&row.entity===helper&&row.anchor===anchor)
      send({entity:helper,value:'10',unit:'min',parameter:'set_minutes',rule_parameter:{entity:rule},
@@ -542,10 +559,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     else if(brainControl&&row.type==='pilotsuite_single_action/inspect'&&controlIds.includes(row.entity)){
      assert.equal(row.anchor,anchor);
      const id=row.entity,sample=stored[id],dimmable=brainDevices&&id===light&&sample.state==='on';
-     send({revision:controlRevision(id),entity:id,value:sample.state,context:sample.context.id,
+     const response={revision:controlRevision(id),entity:id,value:sample.state,context:sample.context.id,
       reported:sample.last_updated,action:sample.state==='off'?'turn_on':'turn_off',actions:['turn_on','turn_off'],
       ...(dimmable?{brightness:sample.attributes.brightness,parameter:'set_brightness',bounds:[1,100,1]}:{}),
-      name:sample.attributes.friendly_name,zone:'Laborbüro',registry_id:'registry-'+id});
+      name:sample.attributes.friendly_name,zone:'Laborbüro',registry_id:'registry-'+id};
+     if(miniHoldInspect&&id===light){miniHoldInspect=false;miniReleaseInspect=()=>send(response);}else send(response);
     }
     else if(miniControl&&miniRevoked&&row.type==='pilotsuite_single_action/preview'){send(undefined,{code:'refused',message:'fixture membership revoked'});}
     else if(brainControl&&['pilotsuite_single_action/preview','pilotsuite_single_action/parameter'].includes(row.type)){
@@ -553,7 +571,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.equal(row.revision,controlRevision(row.entity));assert.equal(row.reported,stored[row.entity].last_updated);
      if(row.type.endsWith('/parameter')){
       assert(brainDevices);assert.equal(row.entity,light);assert.equal(row.action,'set_brightness');
-      assert.equal(row.amount,100);assert.equal(row.undo,false);
+      assert.equal(row.amount,miniControl?60:100);assert.equal(row.undo,false);
      }else assert.equal(row.action,row.entity===light?'turn_on':'turn_off');
      assert.equal(lightPrepared,null);
      lightPrepared={...row,proof:'fixture-one-use-proof-'+(commandNumber+1)};send({proof:lightPrepared.proof});
@@ -735,6 +753,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.equal(row.anchor,anchor);assert.equal(row.entity,originalEntity);assert.equal(row.kind,'pause');assert.equal(row.revision,stamp);
      send({submitted:true});
     }
+    else if(row.type==='pilotsuite_single_action/brain_topology'&&ruleSceneSections){assert.equal(row.anchor,anchor);send({rules:[{entity:rule,editor_id:'fixture-rule',name:'Fixture Rule',sources:[{entity:anchor,kind:'state'}],targets:[light],steps:[{path:'action/0',targets:[light]}]}]});}
     else if(row.type==='pilotsuite_single_action/brain_topology'&&percentTrigger){assert.equal(row.anchor,anchor);send({rules:[{entity:percentRule,name:'Zielwert geändert',sources:[{entity:percentHelper,kind:'state'}],targets:[light],steps:[{path:'action/0',targets:[light]}]}]});}
     else if(row.type==='pilotsuite_single_action/brain_topology'&&luxCondition){assert.equal(row.anchor,anchor);send({rules:[{entity:luxRule,name:'Licht bei Dunkelheit',sources:[{entity:anchor,kind:'state'}],targets:[light],steps:[{path:'action/0',targets:[light]}],conditions:[{scope:'global',items:[{kind:'numeric_state',entities:[luxSensor],below:luxHelper}]}]}]});}
     else if(row.type==='pilotsuite_single_action/brain_topology'&&ruleEditor){
@@ -742,6 +761,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      send({rules:[{entity:editorScope==='foreign'?'automation.foreign':rule,editor_id:'fixture-rule',
       name:'Nachlaufregel',sources:[],targets:[],steps:[]}]});
     }
+    else if(row.type==='pilotsuite_single_action/automation_yaml'&&ruleSceneSections){assert.equal(row.operation,'read');assert.equal(row.anchor,anchor);assert.equal(row.entity,rule);send({yaml:'alias: Fixture Rule\n',revision:'fixture'});}
     else if(row.type==='pilotsuite_single_action/automation_yaml'&&ruleEditor){
      assert.equal(row.operation,'read');assert.equal(row.entity,rule);assert.equal(row.anchor,anchor);
      const proof=()=>send({yaml:'private-synthetic-config',revision:'valid-fixture-revision'});
@@ -827,7 +847,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await section.getByText('0.1.0-alpha.135',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Original-Updatekarte öffnen'}).count(),0);
    const menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();
    await sidebar.getByRole('link',{name:'Diagnose',exact:true}).press('Enter');
-   const dialog=page.getByRole('dialog',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe'),link=child.locator('#native-install');await link.waitFor();
+   const dialog=page.getByRole('region',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe'),link=child.locator('#native-install');await link.waitFor();
    await link.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();assert.equal(await link.getAttribute('href'),'/config/apps/installed');assert.equal(await link.getAttribute('target'),'_top');
    assert.equal(await child.getByRole('button',{name:'Original-Updatekarte öffnen'}).count(),0);assert.equal(context.pages().length,1);assert(!calls.some(row=>realCommands.has(row.type)));
    console.log(width+': actual App positively supplied diagnostic marker still never exposes native update card; official same-tab path, no writes');return;
@@ -840,7 +860,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');
    if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();
    const launch=sidebar.getByRole('link',{name:'Diagnose',exact:true});await launch.press('Enter');
-   const dialog=page.getByRole('dialog',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
+   const dialog=page.getByRole('region',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
    await child.locator('#maintenance-version').getByText(/0\.1\.0-alpha\./).waitFor();
    const status=child.locator('#maintenance-native-version'),protocol=child.locator('#maintenance-native-protocol');
    const updateLink=child.locator('#native-install');await updateLink.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();
@@ -1095,7 +1115,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    if(!await areas.isVisible()&&await menu.isVisible())await menu.click();
    const launch=areas.getByRole('link',{name:'Diagnose',exact:true});
    await launch.press('Enter');
-   const utility=page.getByRole('dialog',{name:'Diagnose',exact:true});
+   const utility=page.getByRole('region',{name:'Diagnose',exact:true});
    const frame=utility.frameLocator('iframe');
    const contents=frame.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true});
    await contents.waitFor();
@@ -1153,7 +1173,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     for(const [name,target] of [['PilotSuite & Updates','updates'],['Sicherungen','backups']]){
      const entry=hub.getByRole('link',{name,exact:true});
      await entry.press('Enter');
-     const modal=page.getByRole('dialog',{name:'Diagnose',exact:true}),child=modal.frameLocator('iframe');
+     const modal=page.getByRole('region',{name:'Diagnose',exact:true}),child=modal.frameLocator('iframe');
      await child.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true}).waitFor();
      assert.equal(await child.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-'+target);
      assert.equal(await page.evaluate(()=>location.hash),'#ps-config');
@@ -1297,13 +1317,15 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const expected=['Laborbüro','Außenbereich','Badbereich','Zonenpräsenz Archiv','Zonenpräsenz'];
    const overview=panel.getByRole('list',{name:'Habitus-Zonen',exact:true});
    await overview.waitFor();
-   assert.deepEqual((await overview.locator('li button > strong').allTextContents()).slice(0,5),expected);
    if(!await group.isVisible()&&await menu.isVisible())await menu.click();
    await group.locator('summary').press('Enter');
    const list=group.getByRole('list',{name:'Direkt zur Habitus-Zone',exact:true});
-   const office=list.getByRole('button',{name:'Laborbüro',exact:true});
-   await office.waitFor();
+   await list.getByRole('button').first().waitFor();
    assert.deepEqual((await list.getByRole('button').allTextContents()).slice(0,5),expected);
+   assert(await list.getByRole('button').evaluateAll(nodes=>nodes.every(el=>
+     ['::before','::after'].every(pseudo=>['none','normal'].includes(getComputedStyle(el,pseudo).content))&&getComputedStyle(el.closest('li')).listStyleType==='none')),'no dot or marker added by CSS');
+   assert.deepEqual((await overview.locator('li button > strong').allTextContents()).slice(0,5),expected);
+   const office=list.getByRole('button',{name:'Laborbüro',exact:true});
    assert.equal(await office.getAttribute('data-zone-anchor'),anchor);
    await office.press('Enter');
    await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
@@ -1644,17 +1666,17 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      const editorEntry=branch.getByRole('link',{name:labelListTest||navigationContract?'Labels verwalten':'Geräte verwalten',exact:true});
      if(labelListTest){assert.equal(await editorEntry.getAttribute('href'),'#ps-native-editor');assert.equal(await editorEntry.getAttribute('target'),null);}
      await editorEntry.click();
-     await page.getByRole('heading',{name:'Zonen-Editor',exact:true}).first().waitFor();
+     await page.getByRole('heading',{name:labelListTest||navigationContract?'Labelverwaltung':'Geräte verwalten',exact:true}).first().waitFor();
      assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.anchor),anchor);
      if(navigationContract){
       const labelHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});await labelHeading.waitFor();
       assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
       assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.section),'labels');
       await openBranch();const devices=branch.getByRole('link',{name:'Geräte verwalten',exact:true});await devices.click();
-      await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+      await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.section),undefined);
       await page.goBack();await labelHeading.waitFor();assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
-      await page.goForward();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+      await page.goForward();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
       await panel.getByRole('button',{name:'Andere Zone auswählen',exact:true}).click();
       await panel.getByRole('button',{name:'Laborküche',exact:true}).click();
       await panel.getByText('Zone: Laborküche',{exact:true}).waitFor();
@@ -1663,9 +1685,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       await openBranch();await branch.getByRole('link',{name:'Labels verwalten',exact:true}).click();
       await labelHeading.waitFor();assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
       assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.anchor),kitchen);
-      await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+      await page.goBack();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.anchor),kitchen);
-      await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+      await page.goBack();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>history.state?.psNativeEditor?.anchor),anchor);
       const sidebar=page.locator('#ps-sidebar'),areas=sidebar.getByRole('navigation',{name:'Arbeitsbereiche',exact:true});
       const openMenu=async()=>{if(await menu.getAttribute('aria-expanded')==='false')await menu.click();};
@@ -1678,10 +1700,11 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       assert.equal(await page.evaluate(()=>history.state?.psNativeSettings?.section),'habitus');
       await openMenu();assert.equal(await engine.getAttribute('aria-current'),'page');
       const diagnosis=areas.getByRole('link',{name:'Diagnose',exact:true});assert.equal(await diagnosis.evaluate(el=>el.parentElement===el.closest('nav')),true);
-      await diagnosis.click();let dialog=page.getByRole('dialog',{name:'Diagnose',exact:true});await dialog.waitFor();
+      await diagnosis.click();let dialog=page.getByRole('region',{name:'Diagnose',exact:true});await dialog.waitFor();
+      assert.equal(await page.locator('dialog.ps-app-utility').count(),0);assert(await dialog.evaluate(el=>el.parentElement.localName==='main'));
       await dialog.frameLocator('iframe').locator('#maintenance-updates').waitFor();await dialog.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await dialog.waitFor({state:'hidden'});
       const previousSettings=await page.evaluate(()=>history.state?.psNativeSettings);
-      await openMenu();await diagnosis.click();dialog=page.getByRole('dialog',{name:'Diagnose',exact:true});await dialog.waitFor();
+      await openMenu();await diagnosis.click();dialog=page.getByRole('region',{name:'Diagnose',exact:true});await dialog.waitFor();
       const maintenanceFrame=dialog.frameLocator('iframe');const maintenanceNav=maintenanceFrame.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true});
       await maintenanceNav.getByRole('link',{name:'Helfer',exact:true}).press('Enter');
       const internalConfig=maintenanceFrame.getByRole('link',{name:'Globale Funktionsauswahl in PilotSuite',exact:true});await internalConfig.waitFor();
@@ -1696,7 +1719,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       assert.deepEqual(await page.evaluate(()=>history.state?.psNativeSettings),previousSettings);
       assert.deepEqual(nativeReads().slice(beforeInternal).map(row=>[row.type,row.anchor??null]),[['pilotsuite_single_action/workspace',null]],'Back performs only the existing passive settings refresh');
       await openMenu();if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
-      await settings.getByRole('link',{name:'Version und Update',exact:true}).click();dialog=page.getByRole('dialog',{name:'Diagnose',exact:true});await dialog.waitFor();
+      await settings.getByRole('link',{name:'Version und Update',exact:true}).click();dialog=page.getByRole('region',{name:'Diagnose',exact:true});await dialog.waitFor();
       await dialog.frameLocator('iframe').locator('#maintenance-updates').waitFor();assert.match(await dialog.locator('iframe').getAttribute('src'),/#maintenance-updates$/);
       await dialog.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await dialog.waitFor({state:'hidden'});
       await openMenu();const wiki=sidebar.getByRole('navigation',{name:'Wiki und API',exact:true});
@@ -1997,7 +2020,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(context.pages().length,1);assert.deepEqual(commands(),[]);
    assert.equal(calls.slice(beforeLocal).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);
    if(zoneMedia==='legacy')assert.equal(await card.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);
-   else assert.equal(await card.getByRole('button',{name:'Pause',exact:true}).count(),1);
+   else {
+    assert.equal(await card.getByRole('button',{name:'Pause',exact:true}).count(),1);
+    assert(await card.getByRole('button',{name:'Lauter',exact:true}).isEnabled());
+    assert(await card.getByRole('button',{name:'Leiser',exact:true}).isEnabled());
+    assert.equal(await card.getByRole('slider',{name:/Lautstärke/}).count(),0);
+   }
    await modal.getByRole('button',{name:'Details schließen',exact:true}).click();assert.equal(await modal.count(),0);
    assert(await local.evaluate(el=>el.getRootNode().activeElement===el));
    if(zoneMedia==='legacy'){assert.equal(await tv.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);}
@@ -2017,7 +2045,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await apply.click();await tv.getByText('Befehl gesendet.').waitFor();
     assert.deepEqual(commands().map(({entity,kind,source})=>({entity,kind,source})),[{entity:zoneTv,kind:'source',source:'Streaming'}]);
     await tv.getByRole('button',{name:'Pause'}).click();await tv.getByText('Befehl gesendet.').waitFor();assert.equal(commands().length,2);
-    zoneMediaRevoked=true;await tv.getByRole('button',{name:'Ausschalten'}).click();await tv.getByText('Befehl ohne Bestätigung. Zustand bitte prüfen.').waitFor();assert.equal(commands().length,3);
+    await tv.getByRole('button',{name:'Lauter',exact:true}).click();await tv.getByText('Befehl gesendet.').waitFor();
+    await tv.getByRole('button',{name:'Leiser',exact:true}).click();await tv.getByText('Befehl gesendet.').waitFor();
+    assert.deepEqual(commands().slice(-2).map(row=>[row.kind,row.entity,row.value]),[['volume_up',zoneTv,undefined],['volume_down',zoneTv,undefined]]);
+    zoneMediaRevoked=true;await tv.getByRole('button',{name:'Ausschalten'}).click();await tv.getByText('Befehl ohne Bestätigung. Zustand bitte prüfen.').waitFor();assert.equal(commands().length,5);
    }
    assert.equal(calls.filter(row=>row.type==='call_service').length,0);
    console.log(width+': actual App zone '+zoneMedia+' media card truthful scope; no action on open/selection');return;
@@ -2036,6 +2067,12 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(calls.slice(beforeRegular).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);
    await regularModal.getByRole('button',{name:'Details schließen',exact:true}).click();
    assert(await regularDetails.evaluate(el=>el.getRootNode().activeElement===el));
+   if(miniControl==='modern'){
+    const priorWrites=calls.filter(row=>realCommands.has(row.type)).length;miniHoldInspect=true;await regularDetails.click();await regularModal.waitFor();
+    const deadline=Date.now()+2500;while(!miniReleaseInspect&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));assert(miniReleaseInspect,'direct inspect started during opening');
+    await regularModal.getByRole('button',{name:'Details schließen',exact:true}).click();miniReleaseInspect();miniReleaseInspect=null;
+    await regularModal.waitFor({state:'detached'});assert.equal(calls.filter(row=>realCommands.has(row.type)).length,priorWrites);assert.equal(await regularModal.locator('ps-zone-action').count(),0);
+   }
    const mini=panel.locator('[data-ps-mini-brain]');if(!await mini.evaluate(el=>el.open))await mini.locator('summary').first().click();
    await mini.getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
    const count=()=>calls.filter(row=>row.type==='pilotsuite_single_action/confirm').length;
@@ -2051,7 +2088,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await device.locator('summary').click();await device.getByRole('button',{name:'Gerät im Brain öffnen',exact:true}).click();
     const card=mini.locator('.brain-device-controls ps-zone-action');
     const button=card.getByRole('button',{name:action,exact:true});await button.waitFor();
-    const before=count();assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/preview').length,before);
+    const before=count();assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/preview').length,entity===socketId?1:0);
     assert.equal(await card.count(),1);
     assert.equal(await card.getAttribute('data-ps-device-kind'),entity===socketId?'outlet':'light');
     const beforeOriginal=calls.length;
@@ -2060,10 +2097,19 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await modal.getByText(entity,{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>originalEvents),[]);
     assert.equal(calls.slice(beforeOriginal).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);assert.equal(context.pages().length,1);
-    assert.equal(count(),before);await modal.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).click();
-    const modalCard=modal.locator('ps-zone-action');await modalCard.getByRole('button',{name:action,exact:true}).click();
+    assert.equal(count(),before);assert.equal(await modal.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).count(),0);
+    const modalCard=modal.locator('ps-zone-action');const modalAction=modalCard.getByRole('button',{name:action,exact:true});await modalAction.waitFor();
+    assert.equal(count(),before);assert.deepEqual(calls.slice(beforeOriginal).filter(row=>realCommands.has(row.type)),[]);
+    assert.equal(calls.slice(beforeOriginal).filter(row=>row.type==='pilotsuite_single_action/inspect'&&row.entity===entity&&row.anchor===anchor).length,1);await modalAction.click();
     await modalCard.getByRole('button',{name:action==='Einschalten'?'Ausschalten':'Einschalten',exact:true}).waitFor();
     assert.equal(count(),before+1);assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/preview').at(-1).entity,entity);
+    if(entity===light){
+      const dim=modalCard.getByRole('slider',{name:'Helligkeit',exact:true});await dim.waitFor();
+      const beforeDim=calls.length;await dim.evaluate(input=>{input.value='60';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});
+      await modalCard.locator('[aria-label="Gerätezustand: Ein · 60 %"]').waitFor();
+      assert.deepEqual(calls.slice(beforeDim).filter(row=>realCommands.has(row.type)).map(row=>row.type),['pilotsuite_single_action/parameter','pilotsuite_single_action/confirm']);
+      assert.equal(stored[light].attributes.brightness,153);assert.equal(count(),before+2);
+    }
     if(entity===socketId){
       miniRevoked=true;const denied=modalCard.getByRole('button',{name:'Einschalten',exact:true});await denied.click();
       await modalCard.getByText('Schalten derzeit nicht möglich.',{exact:false}).waitFor();assert.equal(count(),before+1);
@@ -2073,9 +2119,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     await mini.locator('.native-brain-crumbs').getByRole('button',{name:'Laborbüro',exact:true}).click();
     await mini.getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
    }
-   assert.equal(count(),2);assert.equal(calls.filter(row=>row.type==='call_service').length,0);
+   assert.equal(count(),3);assert.equal(calls.filter(row=>row.type==='call_service').length,0);
    assert.equal(calls.filter(row=>row.type==='pilotsuite_single_action/preview').length,3);
-   console.log(width+': modern App Mini exact light/outlet one explicit command each, revoked rejected, no direct service');return;
+   console.log(width+': modern App Mini direct authorized controls, exact 60% dim request and state153, revoked rejected, no command on open or stale close, no direct service');return;
   }
   if(subroomInline){
    const sensors=panel.locator('.ps-workspace-sensors'),chart=id=>sensors.locator('[data-ps-sensor-compact="'+id+'"]');
@@ -2764,7 +2810,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await local.click();const dialog=panel.getByRole('dialog',{name:'Entitätsdetails in PilotSuite',exact:true});await dialog.waitFor();
    assert.equal(previews().length,0);assert.equal(confirms().length,0);assert.equal(context.pages().length,tabCount);
    assert.equal(calls.slice(before).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);
-   await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).click();
+   assert.equal(await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).count(),0);
    const card=dialog.locator('ps-zone-action[data-ps-device-kind="fan"]'),on=card.getByRole('button',{name:'Einschalten prüfen',exact:true}),off=card.getByRole('button',{name:'Ausschalten prüfen',exact:true});
    await on.waitFor();assert.equal(previews().length,0);assert.equal(await off.count(),0);assert.equal(await card.getByRole('slider').count(),0);
    await on.click();const confirm=card.getByRole('button',{name:'Jetzt bestätigen',exact:true});await confirm.waitFor();
@@ -2784,7 +2830,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    originalRevoked=true;await local.click();
    await panel.getByText('Diese Entität ist in der aktuellen Zone nicht bestätigt.',{exact:true}).waitFor();assert.equal(await dialog.count(),0);
    originalRevoked=false;fanDenied=false;fanAllowed=['set_percentage'];await local.click();await dialog.waitFor();
-   await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).click();await card.getByText('Nur lesen.',{exact:true}).waitFor();
+   assert.equal(await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).count(),0);await card.getByText('Nur lesen.',{exact:true}).waitFor();
    assert.equal(await card.getByRole('slider').count(),0);assert.equal(await off.count(),0);assert.equal(await on.count(),0);assert.equal(confirms().length,2);
    assert.equal(context.pages().length,tabCount);assert.equal(tokenExchanges,1);
    assert(!calls.some(row=>row.type==='call_service'||row.type==='pilotsuite_single_action/parameter'));
@@ -2867,24 +2913,33 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const card=dialog.locator('[data-ps-climate-card]'),open=card.getByRole('button',{name:'Solltemperatur ändern',exact:true});
    await open.waitFor();assert.equal(temps().length,0);assert.equal(context.pages().length,tabCount);
    assert.equal(calls.slice(before).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);
-   await open.click();const input=card.getByRole('spinbutton',{name:/Solltemperatur/}),submit=card.getByRole('button',{name:'Solltemperatur übernehmen',exact:true});
-   await input.waitFor();assert.equal(await input.inputValue(),'21');assert.equal(temps().length,1);assert.equal(writes().length,0);
+   const plus=card.getByRole('button',{name:'Solltemperatur erhöhen',exact:true}),minus=card.getByRole('button',{name:'Solltemperatur senken',exact:true});
+   await plus.waitFor();assert.equal(await plus.isEnabled(),true);
+   // One requested step cannot be inferred from a changed live value.
+   climateSetpoint=22;await plus.click();await card.getByText('Solltemperatur nicht bestätigt. Kein Auftrag wiederholt.',{exact:true}).waitFor();
+   assert.equal(writes().length,0);climateSetpoint=21;
+   await plus.click();await card.getByText('Solltemperatur: 21,5 °C.',{exact:true}).waitFor();
+   assert.equal(writes().length,1);assert.equal(writes()[0].temperature,21.5);assert.equal(writes()[0].step_direction,1);assert.equal(writes()[0].observed,'fixture-21');
+   await minus.click();await card.getByText('Solltemperatur: 21 °C.',{exact:true}).waitFor();
+   assert.equal(writes().length,2);assert.equal(writes()[1].temperature,21);assert.equal(writes()[1].step_direction,-1);assert.equal(writes()[1].observed,'fixture-21.5');
+   const priorReads=temps().length;await open.click();const input=card.getByRole('spinbutton',{name:/Solltemperatur/}),submit=card.getByRole('button',{name:'Solltemperatur übernehmen',exact:true});
+   await input.waitFor();assert.equal(await input.inputValue(),'21');assert.equal(temps().length,priorReads+1);assert.equal(writes().length,2);
    await input.fill('22');await submit.click();await card.getByText(/Solltemperatur: 22/).waitFor();
-   assert.equal(climateAccepted,1);assert.equal(writes().length,1);assert.equal(writes()[0].observed,'fixture-21');assert.equal(writes()[0].temperature,22);
+   assert.equal(climateAccepted,3);assert.equal(writes().length,3);assert.equal(writes()[2].observed,'fixture-21');assert.equal(writes()[2].temperature,22);
    // Native endpoint detects a changed setpoint. Never apply the stale draft.
    climateSetpoint=23;await input.fill('24');await submit.click();
    await card.getByText('Sollwert oder Modus wurde inzwischen geändert. Dein Entwurf wurde nicht übernommen.',{exact:true}).waitFor();
-   assert.equal(climateAccepted,1);assert.equal(writes().length,2);
+   assert.equal(climateAccepted,3);assert.equal(writes().length,4);
    await card.getByRole('button',{name:'Aktuellen Sollwert laden',exact:true}).click();await card.getByText('Aktueller Sollwert geladen. Der alte Entwurf wurde verworfen.',{exact:true}).waitFor();
    assert.equal(await input.inputValue(),'23');
    const staleButton=await submit.elementHandle();const old_state=stored[originalEntity],new_state={...old_state,attributes:{...old_state.attributes,restored:true}};
    stored[originalEntity]=new_state;active.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:originalEntity,old_state,new_state}}}));
    await open.waitFor();assert.equal(await open.isDisabled(),true);assert.equal(await submit.count(),0);
-   await staleButton.evaluate(el=>el.click());assert.equal(writes().length,2,'stale detached control sends nothing');
+   await staleButton.evaluate(el=>el.click());assert.equal(writes().length,4,'stale detached control sends nothing');
    await dialog.getByRole('button',{name:'Details schließen',exact:true}).click();assert.equal(await dialog.count(),0);
    stored[originalEntity]=old_state;active.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:originalEntity,old_state:new_state,new_state:old_state}}}));
    await local.waitFor();originalRevoked=true;await local.click();await panel.getByText('Diese Entität ist in der aktuellen Zone nicht bestätigt.',{exact:true}).waitFor();
-   assert.equal(await dialog.count(),0);assert.equal(writes().length,2);assert.equal(climateAccepted,1);assert.equal(context.pages().length,tabCount);
+   assert.equal(await dialog.count(),0);assert.equal(writes().length,4);assert.equal(climateAccepted,3);assert.equal(context.pages().length,tabCount);
    // A restored/available display does not invent an unsupported range editor.
    originalRevoked=false;const range={...old_state,attributes:{...old_state.attributes,supported_features:2,target_temp_low:18,target_temp_high:25}};delete range.attributes.temperature;
    stored[originalEntity]=range;active.send(JSON.stringify({id:subscriptions.get('state_changed'),type:'event',event:{data:{entity_id:originalEntity,old_state,new_state:range}}}));
@@ -2913,6 +2968,10 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});releaseCameraAccess();
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});await page.waitForTimeout(150);assert.equal(snapshots(),1);assert.equal(await still.count(),0);
+   // The Mini scope is removed when hidden, so the surrounding layout may shift.
+   // Re-enter the actual camera card viewport before an explicit request; the
+   // IntersectionObserver gate must not be bypassed by the fixture.
+   await card.scrollIntoViewIfNeeded();
    await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),2);
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});assert.equal(await still.count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
@@ -2971,8 +3030,18 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await detail.locator('video,img').count(),0);
    const before=cameraRequests.length;
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();assert.equal(cameraRequests.length,before);
-   originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   if(cameraSemantic==='mini'){
+    assert.equal(await detail.count(),0,'hidden Mini must discard its old scoped graph');
+    const priorReads=calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+    await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();
+    await device.waitFor();
+    assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,priorReads+1);
+    assert.equal(cameraRequests.length,before);
+    originalRevoked=true;await device.press('+');
+   }else{
+    await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();assert.equal(cameraRequests.length,before);
+    originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   }
    await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
    await pin.press('+');assert.equal(stream(),4);
    assert.equal(await detail.locator('img,video').count(),0);
@@ -3000,9 +3069,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await detail.locator('video,img').count(),0);
    const beforeVisible=cameraRequests.length;
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();
+   assert.equal(await detail.count(),0,'hidden Mini must discard its old scoped graph');
+   const priorReads=calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+   await mini.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();
+   await devices.waitFor();if(!await devices.evaluate(el=>el.open))await devices.locator('summary').first().click();
+   await card.waitFor();if(!await card.evaluate(el=>el.open))await card.locator('summary').click();
+   assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,priorReads+1);
    assert.equal(await detail.locator('video,img').count(),0);assert.equal(cameraRequests.length,beforeVisible);
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+   await card.getByRole('button',{name:'Kamera in PilotSuite ansehen: Testkamera',exact:true}).click();
    await detail.getByRole('img',{name:'Standbild der Kamera',exact:true}).waitFor();
    await detail.getByRole('button',{name:'In Kamera zoomen · Livebild',exact:true}).click();
    await detail.locator('video').waitFor({state:'attached'});assert.equal(calls.filter(row=>row.type.endsWith('/zone_camera_stream')).length,2);
@@ -3261,7 +3335,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     assert.ok((await dialog.boundingBox()).width<=width);
     assert.equal(context.pages().length,openTabs);
     assert.equal(calls.slice(beforeDetails).filter(row=>row.type==='pilotsuite_single_action/workspace'&&row.anchor===anchor).length,1);
-    assert.equal(await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).count(),originalEntity===light?1:0);
+    assert.equal(await dialog.getByRole('button',{name:'Gerätesteuerung anzeigen',exact:true}).count(),0);
+    if(originalEntity===light)await dialog.locator('ps-zone-action[data-ps-device-kind=light]').waitFor();
     assert.deepEqual(calls.filter(row=>realCommands.has(row.type)||row.type==='pilotsuite_single_action/zone_media_command'),[]);
     if(mediaDialog){
      const card=dialog.locator('.ps-media-detail');await card.getByText('Wiedergabe · Testtitel · Quelle: Radio',{exact:true}).waitFor();
@@ -3382,17 +3457,31 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
      assert.ok((await pin(id).evaluate(el=>getComputedStyle(el,':after').content)).includes(icon));
     };
     await glyph(light,'light','💡');await glyph('device:'+socketId,'outlet','🔌');
-    // CI also enables the scene fixture, adding a fourth light. The zone map
-    // intentionally pages the independent entity pins four at a time.
-    const next=panel.getByRole('button',{name:'Weitere Geräte',exact:true});
+    // For this bounded, confirmed zone the whole map is the default. CI
+    // also adds a fourth light; the outlet must still be immediately visible.
+    const map=panel.locator('.brain-figure'),next=panel.getByRole('button',{name:'Weitere Geräte',exact:true});
     const previous=panel.getByRole('button',{name:'Vorige Geräte',exact:true});
-    if(sceneCapture){
-     assert.equal(await pin(socketId).count(),0);
-     await next.click();
-    }
+    assert.equal(await map.getAttribute('data-brain-complete-map'),'');
+    assert.equal(await pin(socketId).count(),1);
     await glyph(socketId,'outlet','🔌');
     assert.equal(await pin(socketId).getAttribute('data-switch-state'),'on');
-    if(sceneCapture){await previous.click();await glyph(light,'light','💡');}
+    assert.equal(await next.count(),0);
+    assert.equal(await previous.count(),0);
+    // The existing compact option remains a real, distinct paged view.
+    if(sceneCapture){
+     await panel.getByRole('button',{name:'Kompakten Ausschnitt anzeigen',exact:true}).click();
+     assert.equal(await map.getAttribute('data-brain-complete-map'),null);
+     assert.equal(await pin(socketId).count(),0);
+     await next.click();
+     await glyph(socketId,'outlet','🔌');
+     assert.equal(await pin(socketId).getAttribute('data-switch-state'),'on');
+     await previous.click();await glyph(light,'light','💡');
+     await panel.getByRole('button',{name:'Alle zugeordneten Kartenpunkte anzeigen',exact:true}).click();
+     assert.equal(await map.getAttribute('data-brain-complete-map'),'');
+     assert.equal(await pin(socketId).count(),1);
+     await glyph(socketId,'outlet','🔌');await glyph(light,'light','💡');
+     assert.equal(await next.count(),0);assert.equal(await previous.count(),0);
+    }
     assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
    }
    if(process.env.PILOTSUITE_TEST_SEMANTIC_WHEEL==='1'){
@@ -3723,7 +3812,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const zoneList=panel.locator('.native-brain-list');
    const name=zoneList.locator('.brain-overview-name').filter({hasText:'Laborbüro'});
    await name.waitFor();
-   assert.equal(await name.textContent(),'1 · Laborbüro');
+   assert.equal(await name.textContent(),'Laborbüro');
    const swatch=name.locator('.brain-overview-swatch');
    const volume=panel.locator('.brain-zone-hull[data-zone-volume="'+anchor+'"]');
    assert.equal(await swatch.locator('circle').getAttribute('fill'),await volume.getAttribute('fill'));
@@ -3748,6 +3837,34 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
 
    return;
   }
+  if(ruleSceneSections){
+   const sidebar=page.locator('#ps-sidebar'),showMenu=async()=>{if(!await sidebar.isVisible())await page.locator('.ps-menu-toggle').click();};
+   const rules=sidebar.locator('a[href="#ps-native-rules"]'),scenes=sidebar.locator('a[href="#ps-native-scenes"]');
+   const before=calls.filter(row=>realCommands.has(row.type)).length;
+   await showMenu();await rules.click();await page.waitForURL('**/#ps-native-rules');
+   await panel.getByRole('heading',{name:'Automationseditor · Laborbüro',exact:true}).waitFor();
+   await panel.getByRole('heading',{name:'Fixture Rule',exact:true}).waitFor();
+   assert.equal(await panel.getByRole('button',{name:'Szenenvorschau öffnen: Gespeicherte Testszene',exact:true}).count(),0);
+   assert.equal(await rules.getAttribute('aria-current'),'page');
+   const yaml=panel.getByText('Erweitert: YAML',{exact:true});await yaml.click();
+   const field=panel.getByRole('textbox',{name:'YAML der Originalregel: Fixture Rule'});await field.fill('alias: Entwurf\n');
+   await showMenu();await scenes.click();
+   const guard=panel.getByRole('region',{name:'Ungespeicherte Änderungen',exact:true});
+   await guard.getByRole('button',{name:'Im Editor bleiben'}).click();assert.equal(await field.inputValue(),'alias: Entwurf\n');
+   await showMenu();await scenes.click();await guard.getByRole('button',{name:'Entwürfe verwerfen und weiter'}).click();
+   await page.waitForURL('**/#ps-native-scenes');
+   await panel.getByRole('button',{name:'Szenenvorschau öffnen: Gespeicherte Testszene',exact:true}).waitFor();
+   assert.equal(await panel.getByRole('heading',{name:'Fixture Rule',exact:true}).count(),0);
+   assert.equal(await panel.getByRole('heading',{name:'Automationseditor · Laborbüro',exact:true}).count(),0);
+   assert.equal(await scenes.getAttribute('aria-current'),'page');
+   assert.equal(await page.locator('#ps-view-title').textContent(),'Szenen');
+   await page.goBack();await page.waitForURL('**/#ps-native-rules');await panel.getByRole('heading',{name:'Fixture Rule',exact:true}).waitFor();
+   assert.equal(await rules.getAttribute('aria-current'),'page');assert.equal(await page.locator('#ps-view-title').textContent(),'Automationen');
+   await page.goForward();await page.waitForURL('**/#ps-native-scenes');await panel.getByRole('button',{name:'Szenenvorschau öffnen: Gespeicherte Testszene',exact:true}).waitFor();
+   assert.equal(await scenes.getAttribute('aria-current'),'page');
+   assert.equal(calls.filter(row=>realCommands.has(row.type)).length,before);assert.equal(context.pages().length,1);
+   console.log(width+': actual App distinct rules and scenes routes, exact selected zone and Back/Forward, no commands');return;
+  }
   if(sceneMode){
    const onlySceneOps=()=>calls.filter(row=>/scene_|\/confirm$|call_service/.test(row.type));
    const section=panel.getByRole('region',{name:'Szenen',exact:true});
@@ -3762,6 +3879,26 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const disclosure=section.getByText('So gefällt’s mir · Szenenvorschau',{exact:true});
    assert.deepEqual(onlySceneOps(),[]);
    await disclosure.click();
+   if(passiveScene){
+    const read=section.getByRole('button',{name:'Aktuelle Lichtzustände anzeigen',exact:true});
+    const status=section.getByText(/Aktuelle Lichtzustände · 8 Leuchten, 2 nicht eindeutig verfügbar/);
+    await read.click();await status.waitFor();
+    await section.getByText('Passiv 0 · Ein · 50 %',{exact:true}).waitFor();
+    await section.getByText('Passiv 3 · Zustand nicht bestätigt',{exact:true}).waitFor();
+    await section.getByText('Passiv 4 · Nicht verfügbar',{exact:true}).waitFor();
+    await section.getByText('Passiv 5 · Ein · 50 % · Mehreren Zonen zugeordnet',{exact:true}).waitFor();
+    await section.getByText('Gruppenlicht · Aus · Gruppe / abgeleitet',{exact:true}).waitFor();
+    assert.equal(await section.getByRole('button',{name:'Mit aktuellem Licht vergleichen'}).count(),0);
+    assert.deepEqual(onlySceneOps(),[]);
+    const failure=section.getByText('Keine eindeutig bestätigte Szenenvorschau verfügbar.',{exact:true});
+    registry[anchor].labels.push('bath');await read.click();await failure.waitFor();registry[anchor].labels.pop();
+    registry[anchor].labels.push('unknown-label');await read.click();await failure.waitFor();registry[anchor].labels.pop();
+    passiveDenied=true;await read.click();await failure.waitFor();passiveDenied=false;
+    holdPassiveArea=true;await read.click();for(let i=0;i<50&&!releasePassiveArea;i++)await page.waitForTimeout(100);
+    assert(releasePassiveArea);await disclosure.click();releasePassiveArea();await page.waitForTimeout(300);
+    assert.equal(await status.count(),0);assert.deepEqual(onlySceneOps(),[]);
+    console.log(width+': actual legacy App passive 8 light states, unavailable/restored/shared/group, foreign/unknown/denied scope, late response discarded, zero commands');return;
+   }
    if(sceneMode==='legacy'){
     assert.deepEqual(onlySceneOps(),[]);
     await section.getByText('Hier zeigt PilotSuite nur die aktuellen Zustände direkt zugeordneter Leuchten. In dieser Ansicht lässt sich keine neue Szene speichern. Nichts wird geschaltet.',{exact:true}).waitFor();

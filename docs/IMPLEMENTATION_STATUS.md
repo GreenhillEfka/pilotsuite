@@ -1,6 +1,13 @@
-# PilotSuite capability ledger — Alpha.77 installed, six-zone references read back
+# PilotSuite capability ledger — historical delivery and implementation evidence
 
-Fresh observation, 3 November 2026: Alpha.77 remains installed but is stopped.
+For the current public source and acceptance boundary, see
+[CURRENT_STATE](../CURRENT_STATE.md) and [the acceptance matrix](NEXT_COMBINED_RELEASE_ACCEPTANCE.md).
+The following Alpha 77 and earlier records are historical; they are not current
+installation, loaded-build or target acceptance evidence.
+
+## Historical 3 November 2026 observation
+
+Fresh observation on that date: Alpha.77 remained installed but was stopped.
 No restart or household test was performed. Autonomous verification passed 739
 Python / 77 JS / 68 contracts, zero ResourceWarnings and five current browser suites.
 The structural suite now covers missing/disabled/renamed/replaced links and competing

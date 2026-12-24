@@ -144,15 +144,16 @@
           </div>
         </form>
         <section aria-labelledby="styx-hermes-heading">
-          <h4 id="styx-hermes-heading">Hermes Agent · OpenAI-kompatibel</h4>
-          <p>Separate Verbindung zum installierten Hermes Agent. Die HTTPS-Adresse ist ein Vorschlag, kein erreichbarer oder geprüfter Anschluss.</p>
+          <h4 id="styx-hermes-heading">Hermes Agent (lokal) · OpenAI-kompatibel</h4>
+          <p>Lokale HTTPS-Voreinstellung; Erreichbarkeit und Zertifikat werden erst beim ausdrücklichen Modelllistentest geprüft.</p>
           <label for="styx-hermes-origin">Hermes HTTPS-Adresse</label>
           <input id="styx-hermes-origin" type="url" readonly value="https://homeassistant.local:8443" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="styx-hermes-status">
-          <label for="styx-hermes-key">Hermes API-Schlüssel (Access Password)</label>
+          <label for="styx-hermes-key">Hermes API-Passwort (in HA-Konfiguration)</label>
           <input id="styx-hermes-key" type="password" autocomplete="new-password" disabled aria-describedby="styx-hermes-status">
-          <p id="styx-hermes-status" role="status">Hermes-Katalogschlüssel noch nicht eingerichtet. Der getrennte Schlüssel kann in Home Assistant unter Einstellungen → Apps → PilotSuite → Konfiguration eingetragen werden. Der Verbindungstest liest ausschließlich die Modellliste über HTTPS und prüft die aktuelle Home-Assistant-Administratorberechtigung. Es wird kein Modell gestartet.</p>
+          <p id="styx-hermes-status" role="status">Hermes API-Passwort noch nicht eingerichtet. Nur auf ausdrücklichen Klick wird die Modellliste über HTTPS gelesen und die aktuelle Home-Assistant-Administratorberechtigung geprüft. Es wird kein Modell gestartet.</p>
+          <p>Passwort ausschließlich unter Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration → Hermes (lokal) · API-Passwort eintragen und die App neu starten. Vorhandenes Passwort nicht ersetzen, wenn es unverändert bleiben soll. Nicht den getrennten Assist-Schlüssel verwenden. Hier wird kein Passwort angezeigt oder gespeichert.</p>
           <p>Bei privater CA: Das öffentliche CA-Zertifikat aus der vertrauenswürdigen Hermes-Administration in der App-Konfiguration unter <code>styx_hermes_catalog_ca</code> eintragen (PEM, mehrzeilig oder durch Leerzeichen getrennt). Kein privater Schlüssel. Die CA ergänzt ausschließlich für diesen Hermes-Anschluss den normalen Systemvertrauensspeicher; die Hostnamenprüfung bleibt immer aktiv.</p>
-          <button type="button" id="styx-hermes-test" hidden>Verbindung testen</button>
+          <button type="button" id="styx-hermes-test" hidden>Modellliste testen</button>
           <p>Hermes kann eigene Werkzeuge und Automationen ausführen oder selbst weitere Anbieter nutzen. PilotSuite gibt keine Hausdaten, Werkzeuge oder Gesprächshistorie automatisch weiter.</p>
           <p id="styx-hermes-manual-status" role="status">Manuelle Hermes-Nachrichten sind noch nicht freigegeben: Der aktuelle Ingress-Modelllistentest bestätigt die Administratorrolle, aber nicht die durchgehend gültige einzelne Home-Assistant-Sitzung. Kein Modellaufruf.</p>
           <p>Später kann ein ausdrücklich in der App-Konfiguration gewähltes Hermes-Profil für eine einzelne manuelle Nachricht verwendet werden. Die API-Verbindung bleibt getrennt von automatischen KI-Aufgaben und vom normalen Styx-Anbieterwechsel.</p>

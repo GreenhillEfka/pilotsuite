@@ -73,7 +73,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert(await page.evaluate(()=>window.calls.every(req=>req.type.endsWith('/workspace')||req.anchor==='binary_sensor.first'&&['zone_activity','brain_topology','brain_runs'].includes(req.type.split('/').pop()))));
    const before=await callCount();
    await openEditor();
-   await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+   await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
    assert.equal(await callCount(),before,'opening the menu performs no Home Assistant request');
    assert.equal(await editor.getAttribute('aria-pressed'),'true');
    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
@@ -84,6 +84,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    if(admin){
     const labelHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});
     await branch.getByRole('button',{name:'Labels verwalten',exact:true}).click();await labelHeading.waitFor();
+    await panel.getByRole('heading',{name:'Labelverwaltung',exact:true}).waitFor();
     assert.equal(await labels.getAttribute('href'),'/config/labels');
     assert.equal(await panel.getByRole('heading',{name:'Geräte und Entitäten',exact:true}).count(),0);
     assert.equal(await panel.getByRole('button',{name:'Geräte und Entitäten öffnen',exact:true}).count(),0);
@@ -113,7 +114,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.equal(await page.evaluate(()=>window.calls.at(-1).anchor),'binary_sensor.other');
    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before).filter(req=>!req.type.endsWith('/workspace')),before),[]);
    await page.goBack();
-   await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+   await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
    assert.equal(await members.count(),0,'history restores only the passive editor context');
    await page.goBack();
    await panel.getByRole('heading',{name:'Erste Zone',exact:true}).waitFor();
@@ -197,7 +198,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await panel.getByText('Status gelesen.',{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeReconnect),[{type:'pilotsuite_single_action/workspace'},{type:'pilotsuite_single_action/workspace_diagnostics'}]);
     assert.equal(await page.evaluate(()=>history.length),diagLength);
-    await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+    await page.goBack();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
     assert.equal(await members.count(),0); // Restored navigation, never a draft/action.
 
     const beforeSettings=await callCount();await nav.getByRole('button',{name:'Einstellungen',exact:true}).click();
@@ -207,7 +208,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.equal(await panel.getByRole('button',{name:'Licht und Steckdosen: Freigaben prüfen'}).count(),1);
     assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),beforeSettings),[{type:'pilotsuite_single_action/workspace'}]);
     assert.equal(await diagnosis.getAttribute('aria-pressed'),'false');
-    await page.goBack();await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+    await page.goBack();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
     await panel.evaluate(el=>el.showNativeSettings('binary_sensor.other'));
     await panel.getByText('Zone: Andere Zone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
     const staleCount=await callCount();await disconnect();await page.evaluate(()=>{window.deniedZone='binary_sensor.other'});await ready();
@@ -217,12 +218,66 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.evaluate(()=>{window.deniedZone=null});await panel.evaluate(el=>el.showNativeZoneEditor('binary_sensor.other',{focusLabels:true}));
     await panel.getByRole('heading',{name:'Labels verwalten',exact:true}).waitFor();
     const revokedCount=await callCount();await disconnect();await panel.evaluate(el=>{el.ha.user.is_admin=false});await ready();
-    await panel.getByRole('heading',{name:'Zonen-Editor',exact:true}).waitFor();
+    await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
     assert.equal(await panel.getByRole('heading',{name:'Labels verwalten',exact:true}).count(),0,'revoked admin section never restored');
     assert.equal(await editor.getAttribute('aria-pressed'),'true');assert.equal(await callCount(),revokedCount);
    }
    console.log(width+'px admin='+admin+': one PilotSuite entry, passive editor, correct scoped read, native label permissions, Browser Back and explicit add');
    await page.close();
+  }
+  for(const app of [false,true])for(const width of [320,1280]){
+   const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(7500);
+   const origin='https://editor-authority.fixture';
+   await page.route(origin+'/**',req=>req.fulfill({contentType:'text/html',body:app?'<ps-zone-action data-pilot-app-shell="true"></ps-zone-action>':'<ps-zone-action></ps-zone-action>'}));
+   await page.route(url=>url.hostname!=='editor-authority.fixture',r=>r.abort());await page.goto(origin+'/');
+   const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
+   await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
+   await page.evaluate(()=>{
+    const panel=document.querySelector('ps-zone-action'),anchor='binary_sensor.anchor',id='light.new',actor='fixture';
+    const connection=Object.assign(new EventTarget(),{connected:true});window.panel=panel;window.calls=[];window.savedLabels=['energy'];window.hold=null;window.release=null;window.emitRegistry=false;
+    const row=()=>({anchor,entity:id,label:'zone_tag',present:savedLabels.includes('zone_tag'),revision:savedLabels.includes('zone_tag')?'next':'fixture'});
+    panel.hass={connection,user:{id:actor,is_admin:true},entities:{[id]:{entity_id:id,labels:['energy']}},states:{},panels:{'pilotsuite-zone':{title:'PilotSuite'}},panelContract:{mode:'native',nativeEntry:true},async callWS(req){
+      calls.push(req);const action=req.action;
+      if(req.type.endsWith('/workspace'))return req.anchor?{zone:'Testzone',members:savedLabels.includes('zone_tag')?[{entity:id,name:'Testlampe'}]:[],
+        label_membership:{truncated:false,items:savedLabels.includes('zone_tag')?[{entity:id,label_ids:['zone_tag']}]:[]},
+        zone_membership_review:{schema:'pilotsuite/zone-membership-review/1',anchor,candidates:[{entity:id,name:'Testlampe',labels:[{id:'energy',name:'Energie'}]}]}}:{zones:[{anchor,name:'Testzone',state:'off'}]};
+      if(!req.type.endsWith('/zone_label_membership')||req.anchor!==anchor||req.entity!==id)throw Error('wrong scope');
+      let answer=row();if(action==='preview')answer={...answer,desired:req.present,preview:'once'};
+      if(action==='save'){
+        if(req.preview!=='once'||req.revision!==answer.revision||req.present!==!answer.present)throw Error('stale proof');
+        savedLabels=req.present?['energy','zone_tag']:['energy'];answer=row();
+        if(window.emitRegistry)window.registry();
+      }
+      if(window.hold===action)return new Promise(resolve=>window.release=()=>resolve(answer));return answer;
+    }};
+    window.registry=()=>panel.hass={...panel.ha,entities:{[id]:{entity_id:id,labels:[...savedLabels]}}};
+    window.role=admin=>panel.hass={...panel.ha,user:{id:actor,is_admin:admin}};
+    window.openEditor=()=>panel.showNativeZoneEditor(anchor);window.openEditor();
+   });
+   const panel=page.locator('ps-zone-action');await panel.getByRole('button',{name:'Geräte und Entitäten öffnen'}).click();
+   const members=panel.getByRole('region',{name:'Entitäten und Zonen-Tags'}),input=members.getByRole('textbox',{name:'Entität hinzufügen oder Tag-Zuordnung ändern'}),inspect=members.getByRole('button',{name:'Native Tag-Zuordnung prüfen'}),preview=members.getByRole('button',{name:'Hinzufügen vorbereiten'}),save=members.getByRole('button',{name:'Tag-Änderung in Home Assistant speichern'});
+   const total=()=>page.evaluate(()=>calls.length),writes=()=>page.evaluate(()=>calls.filter(row=>row.action==='save').length);
+   await input.fill('light.new');await page.evaluate(()=>window.hold='inspect');await inspect.click();await page.waitForFunction(()=>!!window.release);
+   const initial=await total();await page.evaluate(()=>{window.role(false);window.role(true);window.hold=null;window.release();});await page.waitForTimeout(100);
+   assert.equal(await preview.count(),0,'late inspect must not resurrect after same actor role restore');assert.equal(await total(),initial);
+   await inspect.click();await preview.waitFor();const oldPreview=await preview.elementHandle();
+   await page.evaluate(()=>{window.hold='preview';window.release=null;});await preview.click();await page.waitForFunction(()=>!!window.release);
+   const pending=await total();await page.evaluate(()=>{window.registry();window.hold=null;window.release();});await page.waitForTimeout(100);
+   assert.equal(await preview.count()+await save.count(),0);await oldPreview.evaluate(el=>el.click());assert.equal(await total(),pending);
+   await inspect.click();await preview.click();await save.waitFor();const oldSave=await save.elementHandle();const hiddenBefore=await total();
+   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));});
+   await oldSave.evaluate(el=>el.click());assert.equal(await total(),hiddenBefore);assert.equal(await save.count(),0);assert.equal(await writes(),0);
+   await inspect.click();await preview.click();await save.waitFor();const validRead=await total();await save.click();
+   await panel.getByText('Native Tag-Zuordnung bestätigt. Mitgliederliste neu gelesen.',{exact:true}).waitFor();
+   assert.equal(await total(),validRead+2);assert.equal(await writes(),1);assert.deepEqual(await page.evaluate(()=>savedLabels),['energy','zone_tag']);
+   await input.fill('light.new');await inspect.click();await members.getByRole('button',{name:'Entfernen vorbereiten'}).click();await save.waitFor();
+   await page.evaluate(()=>{window.hold='save';window.release=null;window.emitRegistry=true;});const interrupted=await total();await save.click();await page.waitForFunction(()=>!!window.release);
+   await members.getByText('Speicherung nicht bestätigt. Bitte native Zuordnung erneut prüfen.',{exact:true}).waitFor();
+   assert.equal(await save.count(),0);assert.equal(await inspect.isDisabled(),true);
+   await page.evaluate(()=>{window.hold=null;window.release();});await inspect.waitFor();await page.waitForFunction(()=>!panel.shadowRoot.querySelector('[data-ps-section="zone-membership"] input[type="text"]').disabled);
+   assert.equal(await total(),interrupted+1,'registry event during save cannot trigger automatic reread or resend');assert.equal(await writes(),2);
+   assert.deepEqual(await page.evaluate(()=>savedLabels),['energy']);await inspect.click();await preview.waitFor();assert.equal(await writes(),2);
+   console.log((app?'App ':'Native ')+width+': pending inspect/preview/confirmation revoked, fresh one scoped save and reload, interrupted save unknown without replay, unrelated energy tag preserved');await page.close();
   }
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

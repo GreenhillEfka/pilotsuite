@@ -17,7 +17,9 @@ If the morning candidate misses a release criterion, report the blocker rather
 than publishing an unverified artifact. Publication is independent of Store
 availability, Home Assistant auto-update and explicit installation. See the
 [current state](../CURRENT_STATE.md) for the public baseline; old examples in
-this runbook and the historical JSON receipt are not current install facts.
+this runbook and the historical installation sections of the JSON receipt
+are not current install facts. Its separate `published_source` records
+the latest independently verified public source and native asset delivery.
 An extra release can be prepared from an explicit, authenticated owner request
 recorded in the Development Hub. The request keeps the usual source, test and
 publication checks; a task entry or work in progress is not a live release.
@@ -98,6 +100,28 @@ Chromium is available; its mobile gesture test requires Chromium CDP.
 Record any unavailable runner as untested. Do not substitute these checks
 for exact-commit remote CI or target-system acceptance.
 
+**Optional genuine native end-to-end read-only check.** With the local
+Playwright/WebKit setup and a pinned disposable Core interpreter, use:
+
+    PILOTSUITE_EXPECTED_CORE=2026.12.3 HA_PROTOCOL_PYTHON=/path/to/core-python \
+      node scripts/test_disposable_ha_zone_inline_history_browser.cjs --brain-original-composite
+
+For Core 2026.12.2, set both the expected version and interpreter accordingly.
+The composite retains the standalone four-reference-chart and generic sensor
+Recorder assertions, including gaps and bounded requests, and adds normal
+one-session sidebar entry, the same sensor's Mini/Full Brain and actual HA
+original dialog, closing focus, browser Back and zero service calls or new
+windows at 320 and 1280 px. It qualifies isolated real Core, not installed HA,
+a live household or physical-phone behavior.
+
+There is currently no standalone `test_disposable_ha_zone_inline_history_browser.cjs`
+invocation in `ci.yml` or the integrated WebKit acceptance script. Do not
+replace the existing framed App authentication, native inert-light, or active
+trace/original-modal CI cases with this optional passive flow: their distinct
+write, trace and App-route assertions are not a subset. Run the composite in
+local acceptance when changes affect this end-to-end path; no additional CI
+job or duplicate chart run is implied.
+
 ### Paired app and native Home Assistant component
 
 If native code changes as part of a paired product delivery, even with an
@@ -118,6 +142,15 @@ python scripts/release_preflight.py --candidate CANDIDATE_SHA \
   --companion-version NATIVE_VERSION --control-protocol PROTOCOL
 ```
 
+The existing CI source gate applies this product-tree version rule before
+merge: compare the exact PR base (or the published fallback on main), require
+both App and native bytes to be identical for same-App-version changes, and
+require a strictly newer native manifest version for changed native bytes
+under a newer App version. Removal or rollback is not a release. A first
+native adoption needs a newer App version and a verified legacy prior history
+without that native path. Root-only documentation with unchanged product
+trees is still allowed.
+
 The paired check requires a strictly newer App version, a strictly newer
 native version if its exact product tree changed (unchanged tree may retain
 its version), and exact ancestry from both source commits, including when
@@ -125,9 +158,11 @@ they coincide. It also checks the App Wiki target/DOCS heading and the changed
 native's embedded Wiki source and API version against that exact commit.
 
 At the authorized freeze, version only the frozen candidate, never the active
-installation or historical receipts. For the planned App Alpha139/native
-0.1.11 delivery, first revalidate the actual previous canonical source and
-freeze SHA, then perform these ordered local changes (protocol remains 3):
+installation or historical receipts. The App Alpha139/native 0.1.11 delivery
+has been published (see [current state](../CURRENT_STATE.md)); do not modify
+its immutable assets. For the next release revalidate the exact previous
+canonical source and freeze SHA before these ordered local changes (protocol
+remains 3 unless separately reviewed):
 
 1. Update `VERSION`, `pilotsuite/config.yaml`, package `__init__.py` VERSION,
    Dockerfile BUILD_VERSION and both DOCS current-version strings. Add one
@@ -473,9 +508,12 @@ calls for acceptance. An internal HTTP 200 is not browser acceptance. Never spoo
 Ingress headers, expose a port or weaken access. With no session, mark UI pending;
 do not undo a healthy installation merely because browser access is unavailable.
 
-Update RELEASE_STATE.json, CURRENT_STATE and IMPLEMENTATION_STATUS with source/CI,
-backup, installation, runtime and browser results separately. Record one concrete
-next task. Keep final PR/main CI receipts in the PR; avoid creating another
+Update the public `published_source` in RELEASE_STATE.json and CURRENT_STATE
+with exact publication/CI evidence. Preserve historical receipt and capability
+ledger entries. Keep target backup, installation, loaded build, runtime and
+browser acceptance separate in authorized private operational records; do not
+copy target-specific telemetry or user information into public documentation.
+Record one concrete next task. Keep final PR/main CI receipts in the PR; avoid creating another
 documentation PR solely to record a documentation CI run. Keep current handoffs
 concise; preserve historical ledgers separately and link them rather than repeatedly
 prepending obsolete live versions and blockers.
@@ -492,7 +530,7 @@ prepending obsolete live versions and blockers.
   connected, fresh and zone-resolved. Options matched before/after. No extra restart,
   permissions change, other-app update, role/consent change or actor call occurred.
   Authenticated live browser and app automation/config capability acceptance remain
-  pending. This is a historical example; RELEASE_STATE.json owns the latest receipt.
+  pending. This is a historical example, not current target acceptance.
 - Alpha.18 update repeated the working routine: ha_get_app offered alpha.18 while
   alpha.17 ran; fresh hassio.backup_partial with apps [0d79c5e8_pilotsuite]; list
   completion; native backup/details verified b6c90eb0 and alpha.17 app/data/options;
@@ -503,8 +541,9 @@ prepending obsolete live versions and blockers.
   already offered at the successful deployment check; no Store refresh was needed
   or performed then. Alpha.21 now verifies the native refresh action, not the
   previously denied custom /store/reload bridge.
-- Keep the live outcome and exact next action in RELEASE_STATE.json. Do not ask for
-  already-granted update/backup authorization or recreate this routine each turn.
+- Keep the live outcome and exact next action in the authorized private delivery
+  record; keep public source evidence separate. Do not recreate this routine
+  each turn.
 - Native backup/details worked for d454e834 and 95bb73d4 with existing credentials.
 - The earlier hassio/api backup-info call was denied. That gateway result did not
   establish a general backup permission failure. Do not repeat the old blocker.
