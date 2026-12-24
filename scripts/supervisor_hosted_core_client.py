@@ -8,10 +8,50 @@ OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirm
 BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
 BOOTSTRAP_STEP='client_session'
 BOOTSTRAP_HTTP=None
-INSTALL_STEPS=frozenset({'reload','install','start','witness'})
+INSTALL_STEPS=frozenset({'reload','store','supervisor','install','start','witness'})
+INSTALL_REASONS=frozenset({'transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','unknown'})
 INSTALL_STEP=None
+INSTALL_REASON='transport_or_malformed'
+INSTALL_SUPPORTED=None
 def install_failure():
-    if type(INSTALL_STEP) is str and INSTALL_STEP in INSTALL_STEPS:return {'phase':'install_failure','step':INSTALL_STEP}
+    if type(INSTALL_STEP) is str and INSTALL_STEP in INSTALL_STEPS:
+        receipt={'phase':'install_failure','step':INSTALL_STEP,'reason':INSTALL_REASON if INSTALL_REASON in INSTALL_REASONS else 'unknown'}
+        if type(INSTALL_SUPPORTED) is bool:receipt['supervisor_supported']=INSTALL_SUPPORTED
+        return receipt
+def install_rejected(reason):
+    global INSTALL_REASON
+    INSTALL_REASON=reason if reason in INSTALL_REASONS else 'unknown'
+    raise ValueError('stock App fixture rejected')
+def install_error(error):
+    # Core .3 forwards only ERR_UNKNOWN_ERROR and Supervisor's text.
+    # Match bounded pinned .4 patterns; never retain or emit the text.
+    if type(error) is not dict or set(error)!={'code','message'} or error['code']!='unknown_error' or type(error['message']) is not str or len(error['message'])>4096:return 'transport_or_malformed'
+    msg=error['message']
+    name='PilotSuite Pairing TEST Fixture'
+    exact={f'App {SLUG} does not exist in the store':'store_absent',f'App {SLUG} does not exist':'store_absent',f'App {name} is already installed':'already_installed',f'App {name} not supported on this platform, supported architectures: amd64':'architecture',f"Cannot build app '{SLUG}' because dockerfile is missing. A repair using 'ha supervisor repair' will fix this if the cause is data corruption. Otherwise please report this to the app developer.":'build',f'An unknown error occurred while trying to build the image for app {SLUG}':'build'}
+    if msg in exact:return exact[msg]
+    prefix="'AppManager.install' blocked from execution, "
+    if msg.startswith(prefix):
+        detail=msg[len(prefix):]
+        if detail=='supervisor needs to be updated first':return 'job_supervisor_update_required'
+        if detail=='no host internet connection':return 'job_internet'
+        if re.fullmatch(r'system is not healthy - [a-z0-9_, -]{1,512}',detail):return 'job_unhealthy'
+        if re.fullmatch(r'not enough free space \([0-9.]+GB\) left on the device',detail):return 'job_free_space'
+        if re.fullmatch(r'plugin\(s\) [a-z0-9_, -]+ are not up to date and auto-update is disabled',detail) or re.fullmatch(r'was unable to update plugin\(s\) [a-z0-9_, -]+ and all plugins must be up to date first',detail):return 'job_plugins'
+    return 'unknown'
+def check_store(value):
+    expected={'slug':SLUG,'name':'PilotSuite Pairing TEST Fixture','repository':'local','version_latest':'0.1.0-alpha.141','arch':['amd64'],'build':True,'installed':False,'available':True,'version':None}
+    if type(value) is not dict or any(k not in value for k in expected):install_rejected('store_mismatch')
+    if any(type(value[k]) is not type(v) for k,v in expected.items()):install_rejected('store_mismatch')
+    if any(value[k]!=v for k,v in expected.items() if k not in ('installed','available')):install_rejected('store_mismatch')
+    if value['installed']:install_rejected('already_installed')
+    if not value['available']:install_rejected('store_unavailable')
+def check_supervisor(value):
+    global INSTALL_SUPPORTED
+    if type(value) is not dict or value.get('version')!='2026.12.4' or any(type(value.get(k)) is not bool for k in ('healthy','supported','update_available')):install_rejected('supervisor_mismatch')
+    INSTALL_SUPPORTED=value['supported']
+    if not value['healthy']:install_rejected('supervisor_unhealthy')
+    if value['update_available']:install_rejected('job_supervisor_update_required')
 OWNER_HTTP_STEPS=frozenset({'owner_onboarding_status','owner_onboarding'})
 OWNER_HTTP_OUTCOMES=frozenset({'operation_failed','http_rejected','oversize','malformed_response','invalid_status','already_done','invalid_auth_code'})
 OWNER_ONBOARD_STEPS=frozenset({'user','core_config','analytics','integration'})
@@ -108,10 +148,11 @@ class WS:
         self.seq+=1
         await self.connection.send_json({'id':self.seq,'type':kind,**fields})
         value=await self.connection.receive_json(timeout=120)
+        if kind=='supervisor/api' and INSTALL_STEP in ('store','supervisor','install') and type(value) is dict and type(value.get('id')) is int and value['id']==self.seq and value.get('type')=='result' and value.get('success') is False:install_rejected(install_error(value.get('error')))
         if value.get('id')!=self.seq or value.get('type')!='result' or (value.get('success') is not (not denied)):raise ValueError('unexpected stock WS result')
         return value.get('result')
     async def supervisor(self,endpoint,method='get',data=None):
-        allowed={('/addons/reload','post'),('/addons/'+SLUG+'/install','post'),('/addons/'+SLUG+'/start','post'),('/addons/'+SLUG+'/options','post'),('/addons/'+SLUG+'/restart','post'),('/addons/'+SLUG+'/info','get')}
+        allowed={('/store/addons/'+SLUG,'get'),('/supervisor/info','get'),('/addons/reload','post'),('/addons/'+SLUG+'/install','post'),('/addons/'+SLUG+'/start','post'),('/addons/'+SLUG+'/options','post'),('/addons/'+SLUG+'/restart','post'),('/addons/'+SLUG+'/info','get')}
         if (endpoint,method) not in allowed:raise ValueError('unexpected fixture endpoint')
         fields={'endpoint':endpoint,'method':method,'timeout':120}
         if data is not None:
@@ -158,9 +199,11 @@ async def main():
                 data=json.loads(line);op=data.get('op');result={'phase':op}
                 if op=='install' and stage=='initial' and set(data)=={'op'}:
                     INSTALL_STEP='reload';await actor.supervisor('/addons/reload','post')
+                    INSTALL_STEP='store';check_store(await actor.supervisor('/store/addons/'+SLUG))
+                    INSTALL_STEP='supervisor';check_supervisor(await actor.supervisor('/supervisor/info'))
                     INSTALL_STEP='install';await actor.supervisor('/addons/'+SLUG+'/install','post')
                     INSTALL_STEP='start';await actor.supervisor('/addons/'+SLUG+'/start','post')
-                    INSTALL_STEP='witness';stage='installed'
+                    INSTALL_STEP='witness';stage='installed';result['supervisor_supported']=INSTALL_SUPPORTED
                 elif op=='prepare' and stage=='installed' and set(data)=={'op','uuid','leaf_sha256'}:
                     out=await actor.call('ps_hosted_pair/fixture',op='prepare',uuid=data['uuid'],leaf_sha256=data['leaf_sha256']);offer=out['offer'];rev=out['revision'];await reader.call('ps_hosted_pair/fixture',op='read',denied=True);await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='prepared';result['revision']=rev
                 elif op=='save' and stage=='prepared' and set(data)=={'op'}:

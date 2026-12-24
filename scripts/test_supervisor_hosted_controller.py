@@ -456,36 +456,63 @@ class Offline(unittest.TestCase):
         controller=(host.ROOT/'scripts/supervisor_hosted_controller.py').read_text();self.assertNotIn('8123',controller)
     def test_exact_stock_supervisor_command_once_and_install_diagnostics(self):
         tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
-        names={'SLUG','OPTION','CONFIRM','INSTALL_STEPS','INSTALL_STEP'}
-        nodes=[n for n in tree.body if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or (isinstance(n,ast.ClassDef) and n.name=='WS') or (isinstance(n,ast.FunctionDef) and n.name=='install_failure')]
-        ns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'exact_child_install','exec'),ns)
+        names={'SLUG','OPTION','CONFIRM','INSTALL_STEPS','INSTALL_STEP','INSTALL_REASONS','INSTALL_REASON','INSTALL_SUPPORTED'}
+        funcs={'install_failure','install_rejected','install_error','check_store','check_supervisor'}
+        nodes=[n for n in tree.body if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or (isinstance(n,ast.ClassDef) and n.name=='WS') or (isinstance(n,ast.FunctionDef) and n.name in funcs)]
+        ns={'re':re};exec(compile(ast.Module(body=nodes,type_ignores=[]),'exact_child_install','exec'),ns)
         ws=ns['WS'](None);calls=[];secret='MUST-NOT-BE-PRINTED'
+        store={'slug':ns['SLUG'],'name':'PilotSuite Pairing TEST Fixture','repository':'local','version_latest':'0.1.0-alpha.141','arch':['amd64'],'build':True,'installed':False,'available':True,'version':None}
+        supervisor={'version':'2026.12.4','healthy':True,'supported':False,'update_available':False}
         async def call(kind,**fields):
             calls.append((kind,fields))
             if len(calls)==fail_at:raise ValueError(secret)
+            return store_reply if fields['endpoint'].startswith('/store/addons/') else supervisor_reply if fields['endpoint']=='/supervisor/info' else {}
         ws.call=call
         main=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='main')
         branch=next(n for n in ast.walk(main) if isinstance(n,ast.If) and "op == 'install'" in ast.unparse(n.test))
-        # Execute exact branch body as a separate async fixture, preserving
-        # operation order, marking and failure propagation, without any socket.
-        exec('async def install(actor):\n    global INSTALL_STEP\n'+''.join('    '+line+'\n' for line in ast.unparse(ast.Module(body=branch.body,type_ignores=[])).splitlines()),ns)
-        endpoints=['/addons/reload','/addons/'+ns['SLUG']+'/install','/addons/'+ns['SLUG']+'/start']
-        for fail_at in (1,2,3,4):
-            calls.clear();ns['INSTALL_STEP']=None
-            if fail_at<4:self.assertRaises(ValueError,asyncio.run,ns['install'](ws))
-            else:asyncio.run(ns['install'](ws))
-            expected=[('supervisor/api',{'endpoint':ep,'method':'post','timeout':120}) for ep in endpoints[:fail_at]]
-            self.assertEqual(calls,expected)
-            receipt=ns['install_failure']();self.assertEqual(receipt,{'phase':'install_failure','step':('reload','install','start','witness')[fail_at-1]})
+        exec('async def install(actor):\n    global INSTALL_STEP\n    result={}\n'+''.join('    '+line+'\n' for line in ast.unparse(ast.Module(body=branch.body,type_ignores=[])).splitlines())+'    return result\n',ns)
+        endpoints=[('/addons/reload','post'),('/store/addons/'+ns['SLUG'],'get'),('/supervisor/info','get'),('/addons/'+ns['SLUG']+'/install','post'),('/addons/'+ns['SLUG']+'/start','post')]
+        def reset():
+            calls.clear();ns.update(INSTALL_STEP=None,INSTALL_REASON='transport_or_malformed',INSTALL_SUPPORTED=None)
+        store_reply=store|{'private':secret};supervisor_reply=supervisor|{'private':secret}
+        def verify_failure(step,reason,supported=None):
+            receipt=ns['install_failure']();expected={'phase':'install_failure','step':step,'reason':reason}
+            if supported is not None:expected['supervisor_supported']=supported
+            self.assertEqual(receipt,expected)
             client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
             with patch.object(host,'recv',return_value=receipt),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
-            self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n');self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_actor_install','step':receipt['step'],'passed':False});self.assertNotIn(secret,out.getvalue())
-        calls.clear();fail_at=99
-        for ep,method,data in (('/unapproved','post',None),(endpoints[0],'get',None),(endpoints[0],'post',{'secret':secret})):
+            self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n');self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_actor_install','passed':False,**{k:v for k,v in expected.items() if k!='phase'}});self.assertNotIn(secret,out.getvalue())
+        for fail_at in range(1,7):
+            reset()
+            if fail_at<6:self.assertRaises(ValueError,asyncio.run,ns['install'](ws))
+            else:self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':False})
+            self.assertEqual(calls,[('supervisor/api',{'endpoint':ep,'method':method,'timeout':120}) for ep,method in endpoints[:fail_at]])
+            verify_failure(('reload','store','supervisor','install','start','witness')[fail_at-1],'transport_or_malformed',False if fail_at>=4 else None)
+        fail_at=99
+        for bad,reason in ((None,'store_mismatch'),(store|{'slug':secret},'store_mismatch'),(store|{'repository':secret},'store_mismatch'),(store|{'version_latest':secret},'store_mismatch'),(store|{'arch':['other']},'store_mismatch'),(store|{'build':1},'store_mismatch'),(store|{'build':False},'store_mismatch'),(store|{'installed':True},'already_installed'),(store|{'available':False},'store_unavailable')):
+            reset();store_reply=bad
+            self.assertRaises(ValueError,asyncio.run,ns['install'](ws));self.assertEqual(len(calls),2);verify_failure('store',reason)
+        store_reply=store
+        for bad,reason,supported in ((None,'supervisor_mismatch',None),(supervisor|{'version':secret},'supervisor_mismatch',None),(supervisor|{'healthy':1},'supervisor_mismatch',None),(supervisor|{'healthy':False},'supervisor_unhealthy',False),(supervisor|{'update_available':True},'job_supervisor_update_required',False)):
+            reset();supervisor_reply=bad
+            self.assertRaises(ValueError,asyncio.run,ns['install'](ws));self.assertEqual(len(calls),3);verify_failure('supervisor',reason,supported)
+        for supported in (True,False):
+            reset();supervisor_reply=supervisor|{'supported':supported}
+            self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':supported});self.assertEqual(len(calls),5)
+        for message,reason in ((f"App {ns['SLUG']} does not exist in the store",'store_absent'),("'AppManager.install' blocked from execution, system is not healthy - docker",'job_unhealthy'),("'AppManager.install' blocked from execution, supervisor needs to be updated first",'job_supervisor_update_required'),("'AppManager.install' blocked from execution, no host internet connection",'job_internet'),("'AppManager.install' blocked from execution, not enough free space (1.2GB) left on the device",'job_free_space'),("'AppManager.install' blocked from execution, plugin(s) dns are not up to date and auto-update is disabled",'job_plugins'),(secret,'unknown'),("'different' blocked from execution, no host internet connection",'unknown')):
+            error={'code':'unknown_error','message':message}
+            self.assertEqual(ns['install_error'](error),reason)
+            class Socket:
+                async def send_json(self,value):self.value=value
+                async def receive_json(self,timeout):return {'id':self.value['id'],'type':'result','success':False,'error':error}
+            reset();actual=ns['WS'](None);actual.connection=Socket();ns['INSTALL_STEP']='install'
+            self.assertRaises(ValueError,asyncio.run,actual.supervisor(endpoints[3][0],'post'));self.assertEqual(actual.seq,1);verify_failure('install',reason)
+        reset()
+        for ep,method,data in (('/unapproved','post',None),(endpoints[0][0],'get',None),(endpoints[0][0],'post',{'secret':secret})):
             self.assertRaises(ValueError,asyncio.run,ws.supervisor(ep,method,data))
         self.assertEqual(calls,[])
-        good={'phase':'install_failure','step':'reload'}
-        for bad in (good|{'step':secret},good|{'step':[]},good|{'raw':secret},good|{'phase':secret}):
+        good={'phase':'install_failure','step':'reload','reason':'transport_or_malformed'}
+        for bad in (good|{'step':secret},good|{'reason':secret},good|{'step':[]},good|{'raw':secret},good|{'phase':secret},good|{'supervisor_supported':1}):
             client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
             with patch.object(host,'recv',return_value=bad),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
             self.assertEqual(out.getvalue(),'');self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n')
@@ -493,8 +520,9 @@ class Offline(unittest.TestCase):
         with patch.object(host,'recv',return_value=good),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'save')
         self.assertEqual(out.getvalue(),'')
         ns['INSTALL_STEP']=secret;self.assertIsNone(ns['install_failure']())
-        success={'phase':'install','native_zone_build':True};client=SimpleNamespace(stdin=io.StringIO())
-        with patch.object(host,'recv',return_value=success):self.assertEqual(host.phase(client,'install'),success)
+        success={'phase':'install','native_zone_build':True,'supervisor_supported':False};client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+        with patch.object(host,'recv',return_value=success),redirect_stdout(out):self.assertEqual(host.phase(client,'install'),success)
+        self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':False})
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

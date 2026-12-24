@@ -449,9 +449,15 @@ def assert_delivery(snapshot,digest,revision,admitted):
 def phase(client,op,**fields):
     client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
     value=recv(client)
-    if op=='install' and type(value) is dict and set(value)=={'phase','step'} and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','install','start','witness'):
-        print(json.dumps({'stage':'fixture_app_actor_install','step':value['step'],'passed':False}),flush=True)
-        raise ValueError('stock App install phase rejected')
+    if op=='install' and type(value) is dict:
+        if set(value) in ({'phase','step','reason'},{'phase','step','reason','supervisor_supported'}) and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','store','supervisor','install','start','witness') and type(value['reason']) is str and value['reason'] in ('transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','unknown') and ('supervisor_supported' not in value or type(value['supervisor_supported']) is bool):
+            diagnostic={'stage':'fixture_app_actor_install','step':value['step'],'reason':value['reason'],'passed':False}
+            if 'supervisor_supported' in value:diagnostic['supervisor_supported']=value['supervisor_supported']
+            print(json.dumps(diagnostic),flush=True);raise ValueError('stock App install phase rejected')
+        if set(value)=={'phase','native_zone_build','supervisor_supported'} and value['phase']=='install' and value['native_zone_build'] is True and type(value['supervisor_supported']) is bool:
+            print(json.dumps({'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':value['supervisor_supported']}),flush=True)
+            return value
+        raise ValueError('Core install phase mismatch')
     if value.get('phase')!=op or value.get('native_zone_build') is not True:raise ValueError('Core phase mismatch')
     return value
 
