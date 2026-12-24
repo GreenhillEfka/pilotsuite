@@ -499,7 +499,7 @@ class Offline(unittest.TestCase):
         for supported in (True,False):
             reset();supervisor_reply=supervisor|{'supported':supported}
             self.assertEqual(asyncio.run(ns['install'](ws)),{'supervisor_supported':supported});self.assertEqual(len(calls),5)
-        for message,reason in ((f"App {ns['SLUG']} does not exist in the store",'store_absent'),("'AppManager.install' blocked from execution, system is not healthy - docker",'job_unhealthy'),("'AppManager.install' blocked from execution, supervisor needs to be updated first",'job_supervisor_update_required'),("'AppManager.install' blocked from execution, no host internet connection",'job_internet'),("'AppManager.install' blocked from execution, not enough free space (1.2GB) left on the device",'job_free_space'),("'AppManager.install' blocked from execution, plugin(s) dns are not up to date and auto-update is disabled",'job_plugins'),(secret,'unknown'),("'different' blocked from execution, no host internet connection",'unknown')):
+        for message,reason in ((f"App {ns['SLUG']} does not exist in the store",'store_absent'),("'AppManager.install' blocked from execution, system is not healthy - docker",'job_unhealthy'),("'AppManager.install' blocked from execution, supervisor needs to be updated first",'job_supervisor_update_required'),("'AppManager.install' blocked from execution, no host internet connection",'job_internet'),("'AppManager.install' blocked from execution, not enough free space (1.2GB) left on the device",'job_free_space'),("'AppManager.install' blocked from execution, plugin(s) dns are not up to date and auto-update is disabled",'job_plugins'),(f"An unknown error occurred with app {ns['SLUG']}",'app_unknown'),(f"Could not read metadata for app {ns['SLUG']} due to a filesystem error: {secret}",'filesystem'),(f"Refusing to read repository file of app {ns['SLUG']} from local: {secret}",'repository_confinement'),('Unknown error, see Supervisor logs','stock_generic'),('Docker registry authentication failed for ghcr.io. Check your registry credentials','registry_auth'),('Container registry rate limit exceeded','registry_rate_limit'),('No space left on disk','job_free_space'),(f"Could not read metadata for app foreign due to a filesystem error: {secret}",'unknown'),(f"Docker registry authentication failed for {secret}. Check your registry credentials",'unknown'),(secret,'unknown'),("'different' blocked from execution, no host internet connection",'unknown')):
             error={'code':'unknown_error','message':message}
             self.assertEqual(ns['install_error'](error),reason)
             class Socket:
@@ -523,6 +523,33 @@ class Offline(unittest.TestCase):
         success={'phase':'install','native_zone_build':True,'supervisor_supported':False};client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
         with patch.object(host,'recv',return_value=success),redirect_stdout(out):self.assertEqual(host.phase(client,'install'),success)
         self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':False})
+    def test_install_failure_presence_exact_local_readonly_and_birth(self):
+        tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141'
+        expected=[('container','ls','--all','--filter','name=^/'+host.APP+'$','--format','{{.Names}}'),('image','ls','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}')]
+        secret='MUST-NOT-BE-PRINTED'
+        with tempfile.TemporaryDirectory() as work:
+            data=Path(work)/'data';(data/'apps/data').mkdir(parents=True)
+            with patch.object(host,'DATA',data):
+                for present in (False,True):
+                    target=data/'apps/data'/host.SLUG
+                    if present:target.mkdir()
+                    out=io.StringIO();seen=[]
+                    with patch.object(host,'docker',side_effect=[host.APP if present else '',tag if present else '']) as docker,redirect_stdout(out):
+                        host.install_failure_presence(lambda:seen.append(True))
+                    self.assertEqual([x.args for x in docker.call_args_list],expected);self.assertEqual(seen,[True,True]);self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_after_install_failure','container_present':present,'image_present':present,'data_directory_present':present})
+                target.rmdir();target.symlink_to(data/'missing',target_is_directory=True)
+                for responses in ([secret,tag],[host.APP,secret],[host.APP,tag]):
+                    out=io.StringIO()
+                    with patch.object(host,'docker',side_effect=responses),redirect_stdout(out):self.assertRaises(ValueError,host.install_failure_presence,lambda:None)
+                    self.assertEqual(out.getvalue(),'')
+                target.unlink()
+                for bad_birth in (1,2):
+                    seen=[];out=io.StringIO()
+                    def same():
+                        seen.append(True)
+                        if len(seen)==bad_birth:raise ValueError(secret)
+                    with patch.object(host,'docker',side_effect=['','']) as docker,redirect_stdout(out):self.assertRaises(ValueError,host.install_failure_presence,same)
+                    self.assertEqual(len(docker.call_args_list),0 if bad_birth==1 else 2);self.assertEqual(out.getvalue(),'')
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())

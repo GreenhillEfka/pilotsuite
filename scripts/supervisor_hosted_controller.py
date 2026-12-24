@@ -446,14 +446,41 @@ def assert_restarted(prior,current,known_generations):
 def assert_delivery(snapshot,digest,revision,admitted):
     if snapshot['startup_options_sha256']!=digest or snapshot['effective_revision']!=revision or snapshot['private_candidate_prepared'] is not admitted:raise ValueError('saved/startup/effective pairing mismatch')
 
+class InstallPhaseRejected(ValueError):
+    def __init__(self,step):
+        self.step=step
+        super().__init__('stock App install phase rejected')
+
+def exact_presence(value,expected):
+    if value=='':return False
+    if value==expected:return True
+    raise ValueError('unexpected exact fixture presence result')
+
+def install_failure_presence(assert_system):
+    # Fixed identities from pinned .4 AppModel._image and App.path_data.
+    # Mere presence is diagnostic only; not a successful build or admission.
+    assert_system()
+    tag='local/amd64-addon-ps_pair_fixture:0.1.0-alpha.141'
+    container=exact_presence(docker('container','ls','--all','--filter','name=^/'+APP+'$','--format','{{.Names}}'),APP)
+    image=exact_presence(docker('image','ls','--filter','reference='+tag,'--format','{{.Repository}}:{{.Tag}}'),tag)
+    for path in (DATA,DATA/'apps',DATA/'apps/data'):
+        if not stat.S_ISDIR(path.lstat().st_mode):raise ValueError('unexpected fixture data ancestor')
+    try:info=(DATA/'apps/data'/SLUG).lstat()
+    except FileNotFoundError:data=False
+    else:
+        if not stat.S_ISDIR(info.st_mode):raise ValueError('unexpected fixture data type')
+        data=True
+    assert_system()
+    print(json.dumps({'stage':'fixture_app_after_install_failure','container_present':container,'image_present':image,'data_directory_present':data}),flush=True)
+
 def phase(client,op,**fields):
     client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
     value=recv(client)
     if op=='install' and type(value) is dict:
-        if set(value) in ({'phase','step','reason'},{'phase','step','reason','supervisor_supported'}) and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','store','supervisor','install','start','witness') and type(value['reason']) is str and value['reason'] in ('transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','unknown') and ('supervisor_supported' not in value or type(value['supervisor_supported']) is bool):
+        if set(value) in ({'phase','step','reason'},{'phase','step','reason','supervisor_supported'}) and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','store','supervisor','install','start','witness') and type(value['reason']) is str and value['reason'] in ('transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','unknown') and ('supervisor_supported' not in value or type(value['supervisor_supported']) is bool):
             diagnostic={'stage':'fixture_app_actor_install','step':value['step'],'reason':value['reason'],'passed':False}
             if 'supervisor_supported' in value:diagnostic['supervisor_supported']=value['supervisor_supported']
-            print(json.dumps(diagnostic),flush=True);raise ValueError('stock App install phase rejected')
+            print(json.dumps(diagnostic),flush=True);raise InstallPhaseRejected(value['step'])
         if set(value)=={'phase','native_zone_build','supervisor_supported'} and value['phase']=='install' and value['native_zone_build'] is True and type(value['supervisor_supported']) is bool:
             print(json.dumps({'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':value['supervisor_supported']}),flush=True)
             return value
@@ -564,7 +591,16 @@ def hosted():
         def core_unchanged():
             if birth(CORE)!=core_birth:raise ValueError('Core process changed')
         core_unchanged();stage('native_authenticated_zone_build')
-        phase(client,'install');stage('fixture_app_actor_install_accepted');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
+        try:phase(client,'install')
+        except InstallPhaseRejected as exc:
+            if exc.step=='install':
+                def assert_diagnostic_system():
+                    restarted_core_unchanged()
+                    if require_pinned_birth(SUP,pins['supervisor'],sup_image)!=initial_supervisor_birth:raise ValueError('pinned Supervisor changed')
+                try:install_failure_presence(assert_diagnostic_system)
+                except (ValueError,OSError,subprocess.SubprocessError):pass
+            raise
+        stage('fixture_app_actor_install_accepted');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
         stage('fixture_app_initial_core_unchanged')
         if blank[1]['effective_revision'] is not None or blank[1]['private_candidate_prepared'] is not False or blank[1]['retirement'] is not None:raise ValueError('blank fixture unexpectedly admitted')
         known={blank[1]['generation']};stage('actual_blank_app_process_dns');print(json.dumps({'stage':'verified_fixture_image','image_engine_id':blank[0][1]}),flush=True)

@@ -9,7 +9,7 @@ BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_o
 BOOTSTRAP_STEP='client_session'
 BOOTSTRAP_HTTP=None
 INSTALL_STEPS=frozenset({'reload','store','supervisor','install','start','witness'})
-INSTALL_REASONS=frozenset({'transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','unknown'})
+INSTALL_REASONS=frozenset({'transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','unknown'})
 INSTALL_STEP=None
 INSTALL_REASON='transport_or_malformed'
 INSTALL_SUPPORTED=None
@@ -29,7 +29,13 @@ def install_error(error):
     msg=error['message']
     name='PilotSuite Pairing TEST Fixture'
     exact={f'App {SLUG} does not exist in the store':'store_absent',f'App {SLUG} does not exist':'store_absent',f'App {name} is already installed':'already_installed',f'App {name} not supported on this platform, supported architectures: amd64':'architecture',f"Cannot build app '{SLUG}' because dockerfile is missing. A repair using 'ha supervisor repair' will fix this if the cause is data corruption. Otherwise please report this to the app developer.":'build',f'An unknown error occurred while trying to build the image for app {SLUG}':'build'}
+    exact.update({f'An unknown error occurred with app {SLUG}':'app_unknown','Unknown error, see Supervisor logs':'stock_generic','No space left on disk':'job_free_space','Container registry rate limit exceeded':'registry_rate_limit','GitHub Container Registry rate limited the request. This is typically transient; the update will be retried.':'registry_rate_limit','Your IP address has made too many requests to Docker Hub which activated a rate limit. For more details see https://www.home-assistant.io/more-info/dockerhub-rate-limit':'registry_rate_limit'})
     if msg in exact:return exact[msg]
+    # The pinned stock templates include variable error text. Match only
+    # their exact fixture-specific envelope, never output the variable.
+    if re.fullmatch(r'Could not read metadata for app '+re.escape(SLUG)+r' due to a filesystem error: .+',msg,re.DOTALL):return 'filesystem'
+    if re.fullmatch(r'Refusing to read repository file of app '+re.escape(SLUG)+r' from local: .+',msg,re.DOTALL):return 'repository_confinement'
+    if re.fullmatch(r'Docker registry authentication failed for (?:ghcr\.io|docker\.io|https://index\.docker\.io/v1/|index\.docker\.io)\. Check your registry credentials',msg):return 'registry_auth'
     prefix="'AppManager.install' blocked from execution, "
     if msg.startswith(prefix):
         detail=msg[len(prefix):]
