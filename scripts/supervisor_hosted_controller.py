@@ -239,6 +239,67 @@ def wait_stock_onboarding(container_id,assert_birth,seconds=300):
         time.sleep(3)
     raise ValueError('stock onboarding readiness timed out')
 
+SUPERVISOR_STATES=frozenset({'initialize','setup','startup','running','freeze','shutdown','stopping','close'})
+def supervisor_state(value):
+    if type(value) is not dict or value.get('result')!='ok' or type(value.get('data')) is not dict:raise ValueError('Supervisor state unavailable')
+    data=value['data'];state=data.get('state')
+    if data.get('supervisor')!=SUP_VERSION or data.get('homeassistant')!=CORE_VERSION or type(state) is not str or state not in SUPERVISOR_STATES:raise ValueError('Supervisor state unavailable')
+    return state
+
+def wait_supervisor_running(read_info,assert_birth,seconds=300):
+    # The stock /core/restart endpoint requires Supervisor CoreState.RUNNING,
+    # not merely a responsive Home Assistant onboarding HTTP endpoint.
+    end=time.monotonic()+seconds;previous=None
+    while time.monotonic()<end:
+        assert_birth()
+        try:state=supervisor_state(read_info())
+        except (ValueError,TypeError,subprocess.SubprocessError,OSError):
+            print(json.dumps({'stage':'stock_supervisor_readiness','outcome':'unavailable'}),flush=True);raise ValueError('Supervisor state unavailable') from None
+        assert_birth()
+        if state!=previous:
+            print(json.dumps({'stage':'stock_supervisor_readiness','outcome':state}),flush=True);previous=state
+        if state=='running':
+            if time.monotonic()>=end:break
+            return
+        if state not in ('initialize','setup','startup'):raise ValueError('Supervisor not in ordinary startup')
+        time.sleep(3)
+    raise ValueError('Supervisor running readiness timed out')
+
+def require_supervisor_running(read_info,assert_birth):
+    assert_birth()
+    try:state=supervisor_state(read_info())
+    except (ValueError,TypeError,subprocess.SubprocessError,OSError):
+        print(json.dumps({'stage':'stock_supervisor_pre_restart','outcome':'unavailable'}),flush=True);raise ValueError('Supervisor state unavailable') from None
+    assert_birth()
+    print(json.dumps({'stage':'stock_supervisor_pre_restart','outcome':state}),flush=True)
+    if state!='running':raise ValueError('Supervisor not running before restart')
+
+def fixture_cli_once(operation):
+    # Exact isolated stock check/restart only, no switches or arbitrary paths.
+    if operation not in ('check','restart'):raise ValueError('unexpected fixture CLI operation')
+    def receipt(outcome):
+        print(json.dumps({'stage':'fixture_core_cli','operation':operation,'outcome':outcome}),flush=True)
+    try:
+        result=subprocess.run(['docker','exec','hassio_cli','ha','core',operation,'--no-progress','--raw-json'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=150,check=False)
+    except (OSError,subprocess.SubprocessError):
+        receipt('operation_failed');raise ValueError('fixture CLI failed') from None
+    if result.returncode!=0:
+        receipt('cli_exit_nonzero');raise ValueError('fixture CLI failed')
+    try:
+        if type(result.stdout) is not bytes or len(result.stdout)>2_000_000:raise ValueError('invalid fixture CLI response')
+        value=json.loads(result.stdout,object_pairs_hook=unique)
+        if type(value) is not dict or type(value.get('result')) is not str:raise ValueError('invalid fixture CLI response')
+    except (ValueError,UnicodeError):
+        receipt('malformed_response');raise ValueError('fixture CLI response unavailable') from None
+    if value['result']!='ok':receipt('api_non_ok');raise ValueError('fixture CLI API rejected')
+    receipt('ok')
+
+def perform_initial_restart(read_info,assert_birth):
+    assert_birth();stage('fixture_core_before_restart_birth_attested')
+    fixture_cli_once('check');stage('fixture_core_config_check_passed')
+    require_supervisor_running(read_info,assert_birth)
+    fixture_cli_once('restart');stage('fixture_core_restart_accepted')
+
 def stage_core(run_id,*,confirm_current_config):
     confirm_current_config();stage('core_staging_prewrite_guard')
     cfg=DATA/'homeassistant';mods=cfg/'custom_components';mods.mkdir(mode=0o700,exist_ok=False)
@@ -420,9 +481,13 @@ def hosted():
         if cli('core','update','--version',CORE_VERSION).get('result')!='ok':raise ValueError('Core pin update unavailable')
         wait_until(lambda:ready_core()==CORE_VERSION,600)
     initial_core_birth=require_pinned_birth(CORE,pins['core'],core_image)
+    initial_supervisor_birth=require_pinned_birth(SUP,pins['supervisor'],sup_image)
     stage('actual_pinned_supervisor_core')
     def initial_core_unchanged():
         if require_pinned_birth(CORE,pins['core'],core_image)!=initial_core_birth:raise ValueError('initial pinned Core process changed')
+    def initial_system_unchanged():
+        initial_core_unchanged()
+        if require_pinned_birth(SUP,pins['supervisor'],sup_image)!=initial_supervisor_birth:raise ValueError('initial pinned Supervisor process changed')
     run_id=uuid4().hex;work=Path(tempfile.mkdtemp(prefix='ps-hosted-artifact-'))
     # Core mount is independently verified before writing only disposable data.
     def confirm_core_mount():
@@ -430,6 +495,7 @@ def hosted():
         if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
     confirm_core_mount();stage('fixture_core_mount_attested')
     wait_stock_onboarding(initial_core_birth[0],initial_core_unchanged);stage('fixture_initial_stock_onboarding_ready')
+    wait_supervisor_running(lambda:cli('info'),initial_system_unchanged);stage('fixture_initial_stock_supervisor_running')
     cfg=DATA/'homeassistant';initial_config=wait_stock_config(cfg,initial_core_unchanged)
     def confirm_current_config():
         initial_core_unchanged();confirm_core_mount()
@@ -441,9 +507,7 @@ def hosted():
     if dest.exists() or not dest.parent.is_dir():raise ValueError('fixture store path unknown')
     stage('fixture_local_app_store_ready');shutil.copytree(staged,dest);stage('fixture_app_source_copied')
     stage_core(run_id,confirm_current_config=confirm_current_config);stage('fixture_core_source_config_staged')
-    initial_core_unchanged();before_setup_restart=initial_core_birth
-    if cli('core','restart').get('result')!='ok':raise ValueError('initial disposable Core restart failed')
-    stage('fixture_core_restart_accepted')
+    before_setup_restart=initial_core_birth;perform_initial_restart(lambda:cli('info'),initial_system_unchanged)
     wait_until(lambda:ready_core()==CORE_VERSION and birth(CORE)!=before_setup_restart,600);core_birth=birth(CORE)
     if require_pinned_birth(CORE,pins['core'],core_image)!=core_birth:raise ValueError('Core image changed during fixture setup')
     stage('fixture_core_restarted_pinned_birth')

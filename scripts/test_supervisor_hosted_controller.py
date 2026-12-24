@@ -231,7 +231,7 @@ class Offline(unittest.TestCase):
         hosted=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='hosted')
         stages=sorted((n.lineno,n.col_offset,ast.literal_eval(n.args[0])) for n in ast.walk(hosted) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='stage')
         names=[n[2] for n in stages];start=names.index('actual_pinned_supervisor_core');end=names.index('native_authenticated_zone_build')
-        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_initial_stock_onboarding_ready','fixture_initial_stock_config_ready','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restart_accepted','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
+        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_initial_stock_onboarding_ready','fixture_initial_stock_supervisor_running','fixture_initial_stock_config_ready','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
     def test_actual_core_source_stage_and_fixed_config_receipts(self):
         # Pure local disposable filesystem, no Docker/Core. Prove the exact
         # public source copy, cert AST extraction, and backup path once end-to-end.
@@ -325,6 +325,52 @@ class Offline(unittest.TestCase):
                     self.assertEqual(docker.call_count,len(responses))
                     for entry in docker.call_args_list:self.assertEqual(entry.args[:4],('exec',identity,'python3','-c'))
                 self.assertEqual(len(calls),{'success':3,'timeout':3,'birth_before':1,'birth_after':2,'birth_during':2}[case])
+    def test_supervisor_state_waits_only_ordinary_startup(self):
+        def info(state):return {'result':'ok','data':{'supervisor':host.SUP_VERSION,'homeassistant':host.CORE_VERSION,'state':state,'hostname':'MUST-NOT-BE-PRINTED'}}
+        for case in ('success','timeout','freeze','shutdown','unknown','shape','version','birth','operation'):
+            with self.subTest(case=case):
+                clock=[0.0];output=io.StringIO();seen=[];secret='MUST-NOT-BE-PRINTED'
+                responses={'success':[info('initialize'),info('setup'),info('startup'),info('running')],'timeout':[info('startup')]*4,'freeze':[info('freeze')],'shutdown':[info('shutdown')],'unknown':[info(secret)],'shape':[{'result':secret}],'version':[info('running')|{'data':{'state':'running','homeassistant':secret,'supervisor':host.SUP_VERSION}}],'birth':[info('running')],'operation':[ValueError(secret)]}[case]
+                def same_birth():
+                    seen.append(True)
+                    if case=='birth' and len(seen)==2:raise ValueError(secret)
+                with redirect_stdout(output),patch.object(host.time,'monotonic',side_effect=lambda:clock[0]),patch.object(host.time,'sleep',side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)) as sleep,patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):
+                    from unittest.mock import Mock
+                    read=Mock(side_effect=responses)
+                    if case=='success':host.wait_supervisor_running(read,same_birth,seconds=10)
+                    else:self.assertRaises(ValueError,host.wait_supervisor_running,read,same_birth,seconds=10)
+                    self.assertEqual(read.call_count,len(responses));self.assertEqual(sleep.call_count,3 if case=='success' else 4 if case=='timeout' else 0)
+                self.assertNotIn(secret,output.getvalue())
+                expected={'success':['initialize','setup','startup','running'],'timeout':['startup'],'freeze':['freeze'],'shutdown':['shutdown'],'unknown':['unavailable'],'shape':['unavailable'],'version':['unavailable'],'birth':[],'operation':['unavailable']}[case]
+                self.assertEqual([json.loads(l)['outcome'] for l in output.getvalue().splitlines()],expected)
+
+    def test_fixture_cli_once_fixed_safe_results(self):
+        secret='MUST-NOT-BE-PRINTED'
+        for op in ('check','restart'):
+            for result,expected in ((SimpleNamespace(returncode=0,stdout=json.dumps({'result':'ok','data':{'secret':secret}}).encode()),'ok'),(SimpleNamespace(returncode=1,stdout=json.dumps({'result':'ok','secret':secret}).encode()),'cli_exit_nonzero'),(SimpleNamespace(returncode=0,stdout=secret.encode()),'malformed_response'),(SimpleNamespace(returncode=0,stdout=json.dumps({'result':secret}).encode()),'api_non_ok'),(SimpleNamespace(returncode=0,stdout=json.dumps({'result':True,'secret':secret}).encode()),'malformed_response'),(subprocess.TimeoutExpired(secret,150),'operation_failed')):
+                output=io.StringIO();kwargs={'side_effect':result} if isinstance(result,Exception) else {'return_value':result}
+                with redirect_stdout(output),patch.object(host.subprocess,'run',**kwargs) as cmd:
+                    if expected=='ok':host.fixture_cli_once(op)
+                    else:self.assertRaises(ValueError,host.fixture_cli_once,op)
+                    cmd.assert_called_once_with(['docker','exec','hassio_cli','ha','core',op,'--no-progress','--raw-json'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=150,check=False)
+                self.assertEqual(json.loads(output.getvalue()),{'stage':'fixture_core_cli','operation':op,'outcome':expected});self.assertNotIn(secret,output.getvalue())
+        with patch.object(host.subprocess,'run',side_effect=AssertionError('unexpected Docker')):self.assertRaises(ValueError,host.fixture_cli_once,secret)
+
+    def test_single_restart_denied_after_any_preflight_failure(self):
+        for bad in ('check','startup','birth','shape','none'):
+            with self.subTest(bad=bad):
+                state='startup' if bad=='startup' else 'running';calls=[]
+                value={'result':'ok','data':{'supervisor':host.SUP_VERSION,'homeassistant':host.CORE_VERSION,'state':state}}
+                if bad=='shape':value={}
+                def same_birth():
+                    calls.append(True)
+                    if bad=='birth' and len(calls)==2:raise ValueError('changed actual Core')
+                def command(op):
+                    if bad=='check':raise ValueError('check failed')
+                with redirect_stdout(io.StringIO()),patch.object(host,'fixture_cli_once',side_effect=command) as cli:
+                    if bad=='none':host.perform_initial_restart(lambda:value,same_birth)
+                    else:self.assertRaises(ValueError,host.perform_initial_restart,lambda:value,same_birth)
+                    self.assertEqual([c.args[0] for c in cli.call_args_list],['check','restart'] if bad=='none' else ['check'])
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())
