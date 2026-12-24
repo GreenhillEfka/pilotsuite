@@ -8,6 +8,10 @@ OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirm
 BOOTSTRAP_STEPS=frozenset(('client_session', 'owner_onboarding_status', 'owner_onboarding', 'owner_exchange', 'owner_ws', 'admin_user', 'admin_credentials', 'admin_login', 'admin_ws', 'reader_user', 'reader_credentials', 'reader_login', 'reader_ws', 'owner_close', 'initial_overview', 'initial_zone', 'initial_diagnostics', 'initial_scope_check', 'initial_build_check'))
 BOOTSTRAP_STEP='client_session'
 BOOTSTRAP_HTTP=None
+INSTALL_STEPS=frozenset({'reload','install','start','witness'})
+INSTALL_STEP=None
+def install_failure():
+    if type(INSTALL_STEP) is str and INSTALL_STEP in INSTALL_STEPS:return {'phase':'install_failure','step':INSTALL_STEP}
 OWNER_HTTP_STEPS=frozenset({'owner_onboarding_status','owner_onboarding'})
 OWNER_HTTP_OUTCOMES=frozenset({'operation_failed','http_rejected','oversize','malformed_response','invalid_status','already_done','invalid_auth_code'})
 OWNER_ONBOARD_STEPS=frozenset({'user','core_config','analytics','integration'})
@@ -113,7 +117,7 @@ class WS:
         if data is not None:
             if endpoint!='/addons/'+SLUG+'/options' or set(data)!={'options'} or set(data['options'])!={OPTION,CONFIRM}:raise ValueError('only exact public options')
             fields['data']=data
-        return await self.call('hassio/api',**fields)
+        return await self.call('supervisor/api',**fields)
 async def make_user(s,owner,name,group,role):
     username='ps_'+secrets.token_hex(8);password=secrets.token_urlsafe(32)
     bootstep(role+'_user');info=await owner.call('config/auth/create',name=name,group_ids=[group])
@@ -125,7 +129,7 @@ async def reject_redirect(_session,_context,_params):
     raise ValueError('stock client redirect rejected')
 
 async def main():
-    global BOOTSTRAP_STEP
+    global BOOTSTRAP_STEP,INSTALL_STEP
     trace=TraceConfig();trace.on_request_redirect.append(reject_redirect)
     async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False,trace_configs=[trace]) as s:
         # Fresh Core only. Already-onboarded instance must fail closed.
@@ -153,7 +157,10 @@ async def main():
                 if not line:raise ValueError('controller disconnected')
                 data=json.loads(line);op=data.get('op');result={'phase':op}
                 if op=='install' and stage=='initial' and set(data)=={'op'}:
-                    await actor.supervisor('/addons/reload','post');await actor.supervisor('/addons/'+SLUG+'/install','post');await actor.supervisor('/addons/'+SLUG+'/start','post');stage='installed'
+                    INSTALL_STEP='reload';await actor.supervisor('/addons/reload','post')
+                    INSTALL_STEP='install';await actor.supervisor('/addons/'+SLUG+'/install','post')
+                    INSTALL_STEP='start';await actor.supervisor('/addons/'+SLUG+'/start','post')
+                    INSTALL_STEP='witness';stage='installed'
                 elif op=='prepare' and stage=='installed' and set(data)=={'op','uuid','leaf_sha256'}:
                     out=await actor.call('ps_hosted_pair/fixture',op='prepare',uuid=data['uuid'],leaf_sha256=data['leaf_sha256']);offer=out['offer'];rev=out['revision'];await reader.call('ps_hosted_pair/fixture',op='read',denied=True);await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='prepared';result['revision']=rev
                 elif op=='save' and stage=='prepared' and set(data)=={'op'}:
@@ -189,13 +196,13 @@ async def main():
                     report({'phase':'finish','native_zone_build':True,'same_actor_socket':True,'read_denied_after_revoke':True});return
                 else:raise ValueError('unexpected phase')
                 if await witness()!=baseline:raise ValueError('native continuity changed')
-                result['native_zone_build']=True;report(result)
+                result['native_zone_build']=True;report(result);INSTALL_STEP=None
         finally:
             for ws in (reader,actor,owner):
                 if ws is not None:await ws.close()
 if __name__=='__main__':
     try:asyncio.run(main())
     except Exception:
-        failure=initial_failure()
+        failure=initial_failure() or install_failure()
         if failure is not None:report(failure)
         raise SystemExit('Fixture stock Core phase rejected') from None

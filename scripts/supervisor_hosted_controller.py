@@ -401,25 +401,30 @@ def app_snapshot(expected_roster):
     return _app_snapshot(expected_roster,policy='strict')
 
 def _app_snapshot(expected_roster,*,policy):
-    actual=birth(APP)
+    actual=birth(APP);stage('fixture_app_running_birth')
     fields=docker('inspect','--format','{{.Config.Hostname}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.AppArmorProfile}}|{{json .HostConfig.PortBindings}}',APP).split('|')
     if len(fields)!=5 or fields[0]!=HOST or fields[1]!='false' or json.loads(fields[4]) not in (None,{}):raise ValueError('fixture protection/host mismatch')
+    stage('fixture_app_host_protection_attested')
     # Only each allowed mount's four scalars, never full inspect or environment.
     fmt='[{{range $i, $m := .Mounts}}{{if $i}},{{end}}[{{json $m.Type}},{{json $m.Source}},{{json $m.Destination}},{{json $m.RW}}]{{end}}]'
     required_mounts(json.loads(docker('inspect','--format',fmt,actual[0])))
+    stage('fixture_app_mounts_attested')
     namespaces=docker('inspect','--format','{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.Devices}}|{{json .HostConfig.DeviceRequests}}|{{json .HostConfig.DeviceCgroupRules}}|{{json .HostConfig.SecurityOpt}}',actual[0]).split('|')
     network_names=json.loads(docker('inspect','--format','[{{range $name, $network := .NetworkSettings.Networks}}{{json $name}},{{end}}null]',actual[0]))
     if type(network_names) is not list or not network_names or network_names[-1] is not None:raise ValueError('unclear App network')
     require_isolated_app(fields[2],fields[3],namespaces,network_names[:-1],policy=policy)
-    verify_running_roster(actual[0],expected_roster)
+    stage('fixture_app_isolation_attested');verify_running_roster(actual[0],expected_roster);stage('fixture_app_roster_attested')
     ip=docker('inspect','--format','{{.NetworkSettings.Networks.hassio.IPAddress}}',actual[0])
     if not ip.startswith('172.30.'):raise ValueError('wrong fixture network')
+    stage('fixture_app_network_address_attested')
     # Real resolver from actual Core container, no substitution or forced DNS.
     resolved=json.loads(docker('exec',CORE,'python3','-c','import json,socket;print(json.dumps(sorted({x[4][0] for x in socket.getaddrinfo("local-ps-pair-fixture",8444,socket.AF_INET)})))'))
     if resolved!=[ip]:raise ValueError('actual DNS mismatch')
+    stage('fixture_app_dns_attested')
     snapshot=json.loads(docker('exec',APP,'python3','/opt/ps-test-fixture/hosted_app_probe.py','snapshot'),object_pairs_hook=unique)
+    stage('fixture_app_startup_snapshot_read')
     if birth(APP)!=actual:raise ValueError('App changed during snapshot')
-    return actual,snapshot
+    stage('fixture_app_snapshot_birth_unchanged');return actual,snapshot
 
 def wait_app(expected_roster,prior=None,*,snapshot=app_snapshot):
     # Only readiness is retried, not a wrong identity or actual proof check.
@@ -428,7 +433,7 @@ def wait_app(expected_roster,prior=None,*,snapshot=app_snapshot):
         if prior is not None and value==prior:return False
         docker('exec',value[0],'test','-r','/run/ps-pair-fixture-hosted/startup.json')
         return value
-    observed=wait_until(ready,180)
+    observed=wait_until(ready,180);stage('fixture_app_startup_file_ready')
     result=snapshot(expected_roster)
     if result[0]!=observed:raise ValueError('App birth changed during readiness')
     return result
@@ -444,6 +449,9 @@ def assert_delivery(snapshot,digest,revision,admitted):
 def phase(client,op,**fields):
     client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
     value=recv(client)
+    if op=='install' and type(value) is dict and set(value)=={'phase','step'} and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','install','start','witness'):
+        print(json.dumps({'stage':'fixture_app_actor_install','step':value['step'],'passed':False}),flush=True)
+        raise ValueError('stock App install phase rejected')
     if value.get('phase')!=op or value.get('native_zone_build') is not True:raise ValueError('Core phase mismatch')
     return value
 
@@ -550,7 +558,8 @@ def hosted():
         def core_unchanged():
             if birth(CORE)!=core_birth:raise ValueError('Core process changed')
         core_unchanged();stage('native_authenticated_zone_build')
-        phase(client,'install');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
+        phase(client,'install');stage('fixture_app_actor_install_accepted');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
+        stage('fixture_app_initial_core_unchanged')
         if blank[1]['effective_revision'] is not None or blank[1]['private_candidate_prepared'] is not False or blank[1]['retirement'] is not None:raise ValueError('blank fixture unexpectedly admitted')
         known={blank[1]['generation']};stage('actual_blank_app_process_dns');print(json.dumps({'stage':'verified_fixture_image','image_engine_id':blank[0][1]}),flush=True)
         discovery=json.loads(docker('exec',APP,'python3','/opt/ps-test-fixture/hosted_app_probe.py','discovery'));uuid=discovery['uuid']

@@ -454,6 +454,47 @@ class Offline(unittest.TestCase):
         source=ast.unparse(main);self.assertIn('trace.on_request_redirect.append(reject_redirect)',source);self.assertIn('trace_configs=[trace]',source)
         client=(host.ROOT/'scripts/supervisor_hosted_core_client.py').read_text();self.assertNotIn('8123',client)
         controller=(host.ROOT/'scripts/supervisor_hosted_controller.py').read_text();self.assertNotIn('8123',controller)
+    def test_exact_stock_supervisor_command_once_and_install_diagnostics(self):
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+        names={'SLUG','OPTION','CONFIRM','INSTALL_STEPS','INSTALL_STEP'}
+        nodes=[n for n in tree.body if (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in names for t in n.targets)) or (isinstance(n,ast.ClassDef) and n.name=='WS') or (isinstance(n,ast.FunctionDef) and n.name=='install_failure')]
+        ns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'exact_child_install','exec'),ns)
+        ws=ns['WS'](None);calls=[];secret='MUST-NOT-BE-PRINTED'
+        async def call(kind,**fields):
+            calls.append((kind,fields))
+            if len(calls)==fail_at:raise ValueError(secret)
+        ws.call=call
+        main=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='main')
+        branch=next(n for n in ast.walk(main) if isinstance(n,ast.If) and "op == 'install'" in ast.unparse(n.test))
+        # Execute exact branch body as a separate async fixture, preserving
+        # operation order, marking and failure propagation, without any socket.
+        exec('async def install(actor):\n    global INSTALL_STEP\n'+''.join('    '+line+'\n' for line in ast.unparse(ast.Module(body=branch.body,type_ignores=[])).splitlines()),ns)
+        endpoints=['/addons/reload','/addons/'+ns['SLUG']+'/install','/addons/'+ns['SLUG']+'/start']
+        for fail_at in (1,2,3,4):
+            calls.clear();ns['INSTALL_STEP']=None
+            if fail_at<4:self.assertRaises(ValueError,asyncio.run,ns['install'](ws))
+            else:asyncio.run(ns['install'](ws))
+            expected=[('supervisor/api',{'endpoint':ep,'method':'post','timeout':120}) for ep in endpoints[:fail_at]]
+            self.assertEqual(calls,expected)
+            receipt=ns['install_failure']();self.assertEqual(receipt,{'phase':'install_failure','step':('reload','install','start','witness')[fail_at-1]})
+            client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+            with patch.object(host,'recv',return_value=receipt),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
+            self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n');self.assertEqual(json.loads(out.getvalue()),{'stage':'fixture_app_actor_install','step':receipt['step'],'passed':False});self.assertNotIn(secret,out.getvalue())
+        calls.clear();fail_at=99
+        for ep,method,data in (('/unapproved','post',None),(endpoints[0],'get',None),(endpoints[0],'post',{'secret':secret})):
+            self.assertRaises(ValueError,asyncio.run,ws.supervisor(ep,method,data))
+        self.assertEqual(calls,[])
+        good={'phase':'install_failure','step':'reload'}
+        for bad in (good|{'step':secret},good|{'step':[]},good|{'raw':secret},good|{'phase':secret}):
+            client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+            with patch.object(host,'recv',return_value=bad),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'install')
+            self.assertEqual(out.getvalue(),'');self.assertEqual(client.stdin.getvalue(),'{"op":"install"}\n')
+        client=SimpleNamespace(stdin=io.StringIO());out=io.StringIO()
+        with patch.object(host,'recv',return_value=good),redirect_stdout(out):self.assertRaises(ValueError,host.phase,client,'save')
+        self.assertEqual(out.getvalue(),'')
+        ns['INSTALL_STEP']=secret;self.assertIsNone(ns['install_failure']())
+        success={'phase':'install','native_zone_build':True};client=SimpleNamespace(stdin=io.StringIO())
+        with patch.object(host,'recv',return_value=success):self.assertEqual(host.phase(client,'install'),success)
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())
