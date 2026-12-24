@@ -1,0 +1,28 @@
+name: Disposable Supervisor 141 fixture (manual diagnostic branch transfer only)
+on:
+  push:
+    branches: [diagnostic/supervisor-141-hosted]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'GreenhillEfka/pilotsuite' && github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/supervisor-141-hosted'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Offline guards (must pass without Docker or secrets)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_supervisor_hosted_controller.py
+      - name: Execute reviewed exact test-only controller
+        # No job artifact, raw log dump, credential environment, user host, or publication.
+        # The null image lock intentionally blocks this job until independently verified pins exist.
+        # Privilege is restricted to this fresh ephemeral hosted VM, matching upstream builder.
+        run: |
+          set -eu
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_REPOSITORY,GITHUB_EVENT_NAME,GITHUB_REF,RUNNER_ENVIRONMENT \
+            env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/supervisor_hosted_controller.py --execute-hosted-fixture

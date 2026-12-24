@@ -1,0 +1,1 @@
+{"supervisor":{"repository":"ghcr.io/home-assistant/amd64-hassio-supervisor","version":"2026.12.4","manifest_digest":null,"config_digest":null},"core":{"repository":"ghcr.io/home-assistant/qemux86-64-homeassistant","version":"2026.12.3","manifest_digest":null,"config_digest":null},"review":null}

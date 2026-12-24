@@ -1,0 +1,149 @@
+"""Offline exact source/guard tests. Never call Docker, launch Core, or simulate hosted proof."""
+import ast,hashlib,json,shutil,stat,subprocess,tempfile,unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import supervisor_hosted_controller as host
+class Offline(unittest.TestCase):
+    def test_unresolved_pin_stops_before_docker(self):
+        current=json.loads(host.LOCK.read_bytes())
+        for key in ('supervisor','core'):current[key]['manifest_digest']=current[key]['config_digest']=None
+        raw=json.dumps(current);self.assertRaises(ValueError,host.image_lock,raw)
+        with tempfile.TemporaryDirectory() as t:
+            lock=Path(t)/'unresolved.json';lock.write_text(raw)
+            with patch.object(host,'LOCK',lock),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):self.assertRaisesRegex(ValueError,'digest unresolved',host.preflight)
+    def test_lock_validation(self):
+        value=json.loads(host.LOCK.read_bytes())
+        # Test schema only; fabricated values never enter executable lock.
+        for key in ('supervisor','core'):value[key].update(manifest_digest='sha256:'+'1'*64,config_digest='sha256:'+'2'*64)
+        value['review']={'source_commit':'a'*40,'source_tree':'b'*40,'file_sha256':{k:'c'*64 for k in host.ADDED-{'scripts/supervisor_hosted_image_lock.json'}}}
+        self.assertEqual(host.image_lock(json.dumps(value)),value)
+        for key in ('repository','version','manifest_digest','config_digest'):
+            broken=json.loads(json.dumps(value));broken['core'][key]='wrong';self.assertRaises(ValueError,host.image_lock,json.dumps(broken))
+    def test_actual_git_review_lock_only_successor(self):
+        # Genuine local Git objects in disposable test dir; never move any branch
+        # or invent reviewed production authority. Exact public ancestor and test files.
+        with tempfile.TemporaryDirectory() as d:
+            repo=Path(d)/'repo';repo.mkdir()
+            def git(*args):return subprocess.check_output(['git','-C',str(repo),*args],stderr=subprocess.DEVNULL,text=True).strip()
+            git('init','-q');git('fetch','-q','--depth=1',str(host.ROOT),host.SOURCE);git('checkout','-q','--detach','FETCH_HEAD')
+            for name in host.ADDED:
+                p=repo/name;p.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(host.ROOT/name,p)
+            git('add','--',*sorted(host.ADDED));git('-c','user.name=Fixture','-c','user.email=fixture@invalid','commit','-qm','Reviewed fixture only')
+            source=git('rev-parse','HEAD');tree=git('rev-parse','HEAD^{tree}')
+            review={'source_commit':source,'source_tree':tree,'file_sha256':{name:hashlib.sha256((repo/name).read_bytes()).hexdigest() for name in host.ADDED-{'scripts/supervisor_hosted_image_lock.json'}}}
+            lock=repo/'scripts/supervisor_hosted_image_lock.json';lock.write_text('reviewed lock for ancestry test only')
+            git('add','scripts/supervisor_hosted_image_lock.json');git('-c','user.name=Fixture','-c','user.email=fixture@invalid','commit','-qm','Lock only')
+            with patch.object(host,'ROOT',repo):
+                host.verify_review(review)
+                self.assertRaises(ValueError,host.verify_review,review|{'source_tree':'0'*40})
+                tamper=review|{'file_sha256':review['file_sha256']|{'scripts/supervisor_hosted_controller.py':'0'*64}}
+                self.assertRaises(ValueError,host.verify_review,tamper)
+                (repo/'scripts/supervisor_hosted_app_probe.py').write_text('tamper')
+                self.assertRaises(ValueError,host.verify_review,review)
+                git('add','scripts/supervisor_hosted_app_probe.py');git('-c','user.name=Fixture','-c','user.email=fixture@invalid','commit','-qm','Unreviewed source change')
+                self.assertRaises(ValueError,host.verify_review,review)
+    def test_exact_public_artifact_adapter(self):
+        with tempfile.TemporaryDirectory() as t:
+            path=Path(t);staged=host.stage_fixture(path,'a'*32);original=path/'ps_pair_fixture'
+            unchanged=(original/'config.yaml').read_bytes();self.assertEqual((staged/'config.yaml').read_bytes(),unchanged)
+            self.assertNotIn(b'hosted_app_probe', (original/'fixture_start.py').read_bytes())
+            self.assertIn(b'record_startup(descriptor,delivered,admitted,generation)',(staged/'fixture_start.py').read_bytes())
+            original_receipt=json.loads((original/'fixture-receipt.json').read_bytes());self.assertEqual(original_receipt['source_commit'],host.SOURCE)
+            self.assertFalse(original_receipt['supervisor_proof'])
+            receipt=json.loads((staged/'hosted-source-receipt.json').read_bytes())
+            self.assertEqual(receipt['members'],{str(p.relative_to(staged)):hashlib.sha256(p.read_bytes()).hexdigest() for p in staged.rglob('*') if p.is_file() and p.name!='hosted-source-receipt.json'})
+            manifest=json.loads(unchanged)
+            for k in ('hassio_api','homeassistant_api','auth_api','ingress','host_network'):self.assertIs(manifest[k],False)
+            self.assertIs(manifest['apparmor'],True)
+            roster=host.staged_roster(staged);self.assertEqual(len(roster),18);self.assertIn('source-meta/hosted-source-receipt.json',roster);self.assertIn('source-meta/Dockerfile',roster)
+            for f in ('fixture_start.py','hosted_app_probe.py'):ast.parse((staged/f).read_bytes())
+    def test_birth_and_retained_identity(self):
+        previous={'generation':'1','instance':'i','ca':'c','leaf_sha256':'l'};current=previous|{'generation':'2'}
+        old=('old','image','1','time1','true');new=('new','image','2','time2','true');known={'1'};host.assert_restarted((old,previous),(new,current),known);self.assertEqual(known,{'1','2'})
+        for bad_birth,bad in ((old,current),(new,previous),(new,current|{'leaf_sha256':'bad'}),(('new','foreign-image','2','time2','true'),current)):
+            self.assertRaises(ValueError,host.assert_restarted,(old,previous),(bad_birth,bad),{'1'})
+        self.assertRaises(ValueError,host.assert_restarted,(old,previous),(new,current),{'1','2'})
+    def test_separate_delivery_witnesses(self):
+        exact={'startup_options_sha256':'d','effective_revision':'r','private_candidate_prepared':False}
+        host.assert_delivery(exact,'d','r',False)
+        for change in ({'startup_options_sha256':'bad'},{'effective_revision':'bad'},{'private_candidate_prepared':True}):self.assertRaises(ValueError,host.assert_delivery,exact|change,'d','r',False)
+    def test_mount_allowlist(self):
+        rows=[['bind','/dev','/dev',False],['bind','/tmp/supervisor/data/apps/data/local_ps_pair_fixture','/data',True],['bind','/run/supervisor/supervisor/apps/local_ps_pair_fixture','/run/supervisor/api',False],['bind','/tmp/supervisor/data/cid_files/app_local_ps_pair_fixture.cid','/run/cid',False]]
+        self.assertTrue(host.required_mounts(rows));self.assertTrue(host.required_mounts(rows+[['tmpfs','','/dev/shm',True]]))
+        for bad in (rows[:-1],rows+[rows[0]],rows+[['bind','/tmp/supervisor/data/homeassistant','/config',False]],rows[:-1]+[['bind','/tmp/supervisor/data/cid_files/app_local_ps_pair_fixture.cid','/run/cid',True]],rows[:-1]+[['bind','/tmp/supervisor/data/cid_files/other.cid','/run/cid',False]]):self.assertRaises(ValueError,host.required_mounts,bad)
+    def test_strict_network_namespace_device_security_guards(self):
+        base=['','shareable','','null','[]','null','[]','null']
+        self.assertTrue(host.require_isolated_app('default','docker-default',base,['hassio']))
+        self.assertTrue(host.require_isolated_app('hassio',host.SLUG,['private','private','private','[]','[]','[]','[]',json.dumps(['apparmor='+host.SLUG,'no-new-privileges'])],['hassio']))
+        for i in range(3):
+            for bad in ('host','container:other','unknown'):
+                value=base.copy();value[i]=bad;self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',value,['hassio'])
+        for i in range(3,7):
+            value=base.copy();value[i]='[{}]';self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',value,['hassio'])
+        for bad in ('["seccomp=unconfined"]','["seccomp:unconfined"]','["apparmor=unconfined"]','["apparmor:unconfined"]','["unknown"]','["apparmor=other"]','{}','[null]'):
+            value=base.copy();value[7]=bad;self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',value,['hassio'])
+        for bad in ([],['hassio','bridge'],['hassio','hassio'],['host'],['foreign'],'hassio'):
+            self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',base,bad)
+        for bad in ('host','container:other','unknown','bridge',''):
+            self.assertRaises(ValueError,host.require_isolated_app,bad,'docker-default',base,['hassio'])
+        for bad in ('','unconfined','foreign'):
+            self.assertRaises(ValueError,host.require_isolated_app,'default',bad,base,['hassio'])
+    def test_exact_stock_disposable_validator_and_only_preflight_selection(self):
+        base=['','shareable','','null','[]','null','[]','["seccomp=unconfined"]']
+        self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',base,['hassio'])
+        self.assertTrue(host.require_isolated_app('default','docker-default',base,['hassio'],policy='exact-stock-disposable'))
+        own=base[:-1]+[json.dumps(['seccomp=unconfined','apparmor='+host.SLUG])]
+        self.assertTrue(host.require_isolated_app('default',host.SLUG,own,['hassio'],policy='exact-stock-disposable'))
+        for bad in (None,[],['seccomp:unconfined'],['seccomp=unconfined','apparmor=unconfined'],['seccomp=unconfined','unknown'],['seccomp=unconfined','seccomp=unconfined'],['seccomp=unconfined','apparmor='+host.SLUG]):
+            value=base[:-1]+[json.dumps(bad)];self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',value,['hassio'],policy='exact-stock-disposable')
+        self.assertRaises(ValueError,host.require_isolated_app,'default',host.SLUG,base,['hassio'],policy='exact-stock-disposable')
+        for i in range(7):
+            value=base.copy();value[i]='host' if i<3 else '[{}]';self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',value,['hassio'],policy='exact-stock-disposable')
+        self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',base,['hassio','bridge'],policy='exact-stock-disposable')
+        self.assertRaises(ValueError,host.require_isolated_app,'default','unconfined',base,['hassio'],policy='exact-stock-disposable')
+        self.assertRaises(ValueError,host.require_isolated_app,'default','docker-default',base,['hassio'],policy='unknown')
+        # There is no general runtime policy selector. Only the exact
+        # preflight-created observer can reach the stock guard.
+        tree=ast.parse((host.ROOT/'scripts/supervisor_hosted_controller.py').read_bytes())
+        call=[x for x in ast.walk(tree) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='require_isolated_app']
+        self.assertEqual(len(call),1);self.assertEqual(ast.unparse(call[0].keywords[0]),'policy=policy')
+        private=[x for x in ast.walk(tree) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='_app_snapshot']
+        self.assertEqual(sorted(ast.literal_eval(x.keywords[0].value) for x in private),['exact-stock-disposable','strict'])
+        hosted=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='hosted')
+        calls=[x for x in ast.walk(hosted) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='wait_app']
+        self.assertEqual(len(calls),3);self.assertTrue(all(any(k.arg=='snapshot' and ast.unparse(k.value)=='stock_snapshot' for k in x.keywords) for x in calls))
+        self.assertEqual(len([x for x in ast.walk(hosted) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='stock_snapshot']),1)
+
+    def test_pinned_stock_selection_after_all_isolation_guards(self):
+        value=json.loads(host.LOCK.read_bytes())
+        # Exact official manifest/config digests only; dummy review values
+        # exercise mocked preflight in this offline unit, never a real launch.
+        for name,manifest,config in host.APPROVED_STOCK_IMAGES:value[name].update(manifest_digest=manifest,config_digest=config)
+        value['review']={'source_commit':'a'*40,'source_tree':'b'*40,'file_sha256':{k:'c'*64 for k in host.ADDED-{'scripts/supervisor_hosted_image_lock.json'}}}
+        pins=host.image_lock(json.dumps(value));self.assertTrue(host.require_approved_stock_images(pins))
+        for name,_,_ in host.APPROVED_STOCK_IMAGES:
+            for field in ('manifest_digest','config_digest'):
+                bad=json.loads(json.dumps(value));bad[name][field]='sha256:'+'1'*64
+                with tempfile.TemporaryDirectory() as d:
+                    lock=Path(d)/'lock.json';lock.write_text(json.dumps(bad))
+                    with patch.object(host,'LOCK',lock),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):
+                        self.assertRaisesRegex(ValueError,'approved exact stock image lock',host.preflight)
+        env={'GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted','GITHUB_REPOSITORY':'GreenhillEfka/pilotsuite','GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/heads/diagnostic/supervisor-141-hosted'}
+        # The local unit uses mocks only, exercising each preflight decision
+        # and the returned observer without executing a Docker command.
+        for denied in ('local','remote-context','remote-endpoint','existing-containers','existing-runtime','review','disk','accepted'):
+            with self.subTest(denied=denied):
+                e=env|({'RUNNER_ENVIRONMENT':'self-hosted'} if denied=='local' else {})
+                mocked_docker=['other' if denied=='remote-context' else 'default','tcp://other' if denied=='remote-endpoint' else 'unix:///var/run/docker.sock','existing' if denied=='existing-containers' else '']
+                with patch.object(host,'image_lock',return_value=pins),patch.dict(host.os.environ,e,clear=True),patch.object(host.platform,'machine',return_value='x86_64'),patch.object(host.os,'geteuid',return_value=0),patch.object(host.shutil,'which',return_value='/usr/bin/docker'),patch.object(host.os,'stat',return_value=SimpleNamespace(st_mode=stat.S_IFSOCK)),patch.object(host.Path,'exists',return_value=denied=='existing-runtime'),patch.object(host,'run',side_effect=[host.TREE,'']),patch.object(host,'verify_review',side_effect=ValueError('bad review') if denied=='review' else None),patch.object(host,'docker',side_effect=mocked_docker),patch.object(host.shutil,'disk_usage',return_value=SimpleNamespace(free=0 if denied=='disk' else 16_000_000_000)),patch.object(host.os,'cpu_count',return_value=4),patch.object(host.os,'sysconf',side_effect=[4096,2_000_000]),patch.object(host,'_app_snapshot') as observe:
+                    if denied!='accepted':
+                        self.assertRaises(ValueError,host.preflight);observe.assert_not_called()
+                    else:
+                        locked,stock_observer=host.preflight();self.assertEqual(locked,pins);observe.assert_not_called()
+                        stock_observer({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='exact-stock-disposable')
+                        observe.reset_mock();host.app_snapshot({'fixture':'digest'});observe.assert_called_once_with({'fixture':'digest'},policy='strict')
+    def test_syntax_and_guards(self):
+        for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
+        self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())
+if __name__=='__main__':unittest.main()

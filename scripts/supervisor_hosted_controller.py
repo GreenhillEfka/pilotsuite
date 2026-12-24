@@ -1,0 +1,361 @@
+"""Explicit hosted disposable TEST controller. Never launch from local or household runtime.
+No external host/config argument, no generic command API; normal Supervisor operations only.
+Current image lock is unresolved and intentionally prevents launch.
+"""
+import ast,hashlib,json,os,platform,re,select,shutil,stat,subprocess,sys,tempfile,time
+from pathlib import Path
+from uuid import uuid4
+from build_supervisor_private_test_artifact import generate as generate_fixture,FILES as PUBLIC_FIXTURE_FILES
+
+ROOT=Path(__file__).resolve().parents[1];SOURCE='bf82d659de7623ef54629288f684cc0f54d20a85';TREE='42d98a790d6c3b98d8a76dd94945a586f1b071fc'
+SUP='hassio_supervisor';CORE='homeassistant';APP='app_local_ps_pair_fixture';HOST='local-ps-pair-fixture';SLUG='local_ps_pair_fixture';DATA=Path('/tmp/supervisor/data');CORE_VERSION='2026.12.3';SUP_VERSION='2026.12.4'
+LOCK=ROOT/'scripts/supervisor_hosted_image_lock.json';DIGEST=re.compile('sha256:[0-9a-f]{64}\\Z')
+# Independently resolved official Linux/amd64 manifest and config digests,
+# public read-only GHCR proof run 51581606960 (job 159424753053).
+# An otherwise syntactically valid lock is NOT authority to select stock.
+APPROVED_STOCK_IMAGES=(
+    ('supervisor','sha256:500a8ab77152a959dc6288ee651e0993a99a15a58030308ea77e96bba9ba0e28','sha256:7aee141ec6403889facb305e8a500d094d773dba051835c45cc7cf2edaf121d0'),
+    ('core','sha256:5c8c10f319f16418232cb09f2dc2b0c72050a4a2a1dd2c162121598dfbd1fa44','sha256:6ef425ef53246e66bbc631247684467693e1fdc7acc7cb637b316c6852cb7ff6'),
+)
+SUP_CREATED_ID=None
+ADDED=frozenset({'scripts/supervisor_hosted_app_probe.py','scripts/supervisor_hosted_core_probe.py','scripts/supervisor_hosted_core_client.py','scripts/supervisor_hosted_controller.py','scripts/supervisor_hosted_image_lock.json','scripts/test_supervisor_hosted_controller.py','scripts/supervisor_hosted_controller.md','.github/workflows/supervisor-hosted-fixture.yml'})
+
+def unique(items):
+    out={}
+    for key,value in items:
+        if key in out:raise ValueError('duplicate field')
+        out[key]=value
+    return out
+
+def image_lock(raw):
+    val=json.loads(raw,object_pairs_hook=unique)
+    if set(val)!={'supervisor','core','review'}:raise ValueError('image lock roster')
+    for key,repo,ver in (('supervisor','ghcr.io/home-assistant/amd64-hassio-supervisor',SUP_VERSION),('core','ghcr.io/home-assistant/qemux86-64-homeassistant',CORE_VERSION)):
+        item=val[key]
+        if type(item) is not dict or set(item)!={'repository','version','manifest_digest','config_digest'} or item['repository']!=repo or item['version']!=ver or any(type(item[k]) is not str or not DIGEST.fullmatch(item[k]) for k in ('manifest_digest','config_digest')):raise ValueError('official image digest unresolved')
+    review=val['review'];fixed=ADDED-{'scripts/supervisor_hosted_image_lock.json'}
+    if (type(review) is not dict or set(review)!={'source_commit','source_tree','file_sha256'}
+        or any(type(review.get(key)) is not str or not re.fullmatch('[0-9a-f]{40}',review[key]) for key in ('source_commit','source_tree'))
+        or type(review['file_sha256']) is not dict or set(review['file_sha256'])!=fixed
+        or any(type(v) is not str or not re.fullmatch('[0-9a-f]{64}',v) for v in review['file_sha256'].values())):raise ValueError('independent source review unresolved')
+    return val
+
+def verify_review(review):
+    # The independent reviewer must supply reviewed SHA/tree/file hashes in the
+    # digest-lock-only child. Self-reported metadata alone is not reviewer authority;
+    # root must externally verify/authorize exact transfer and role before triggering.
+    source=review['source_commit'];head=run(['git','-C',str(ROOT),'rev-parse','HEAD'])
+    parents=run(['git','-C',str(ROOT),'rev-list','--parents','-n1',head]).split()
+    if parents!=[head,source] or run(['git','-C',str(ROOT),'rev-parse',source+'^{tree}'])!=review['source_tree']:raise ValueError('not exact lock-only successor')
+    if run(['git','-C',str(ROOT),'diff','--name-only',source,head])!='scripts/supervisor_hosted_image_lock.json':raise ValueError('non-lock successor change')
+    run(['git','-C',str(ROOT),'merge-base','--is-ancestor',SOURCE,source])
+    if set(run(['git','-C',str(ROOT),'diff','--name-only',SOURCE,source]).splitlines())!=ADDED:raise ValueError('nonfixture reviewed source')
+    for name,digest in review['file_sha256'].items():
+        raw=subprocess.check_output(['git','-C',str(ROOT),'show',source+':'+name],stderr=subprocess.DEVNULL)
+        if hashlib.sha256(raw).hexdigest()!=digest or hashlib.sha256((ROOT/name).read_bytes()).hexdigest()!=digest:raise ValueError('reviewed content changed')
+
+def run(args,*,timeout=60,stdin=None):
+    # Never print raw subprocess output/exception or credentials. All commands are
+    # internal fixed operations, no caller-supplied shell command or external host.
+    result=subprocess.run(args,input=stdin,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=False)
+    if result.returncode or len(result.stdout)>2_000_000:raise ValueError('fixed operation rejected')
+    return result.stdout.decode('utf-8','strict').strip()
+def docker(*args,timeout=60,stdin=None):return run(['docker',*args],timeout=timeout,stdin=stdin)
+def stage(name):print(json.dumps({'stage':name,'passed':True}),flush=True)
+def wait_until(check,seconds=300):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        try:
+            value=check()
+            if value:return value
+        except (ValueError,subprocess.SubprocessError, OSError):pass
+        time.sleep(3)
+    raise ValueError('readiness timed out')
+def require_approved_stock_images(pins):
+    for name,manifest,config in APPROVED_STOCK_IMAGES:
+        if pins[name]['manifest_digest']!=manifest or pins[name]['config_digest']!=config:
+            raise ValueError('not the approved exact stock image lock')
+    return True
+
+def preflight():
+    pins=image_lock(LOCK.read_bytes())  # intentionally first; no privileged action without reviewed digests
+    require_approved_stock_images(pins)
+    if (os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'
+            or os.environ.get('GITHUB_REPOSITORY')!='GreenhillEfka/pilotsuite' or os.environ.get('GITHUB_EVENT_NAME')!='push'
+            or os.environ.get('GITHUB_REF')!='refs/heads/diagnostic/supervisor-141-hosted' or os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT')
+            or platform.machine()!='x86_64' or os.geteuid()!=0 or not shutil.which('docker') or not stat.S_ISSOCK(os.stat('/run/docker.sock',follow_symlinks=False).st_mode)):
+        raise ValueError('not fresh authorized hosted runner')
+    if run(['git','-C',str(ROOT),'rev-parse',SOURCE+'^{tree}'])!=TREE or run(['git','-C',str(ROOT),'status','--porcelain']):raise ValueError('dirty or wrong public base')
+    verify_review(pins['review'])
+    if docker('context','show')!='default' or docker('context','inspect','default','--format','{{.Endpoints.docker.Host}}')!='unix:///var/run/docker.sock':raise ValueError('not local daemon')
+    if docker('ps','-aq') or DATA.parent.exists() or Path('/run/supervisor').exists():raise ValueError('runner not fresh')
+    if shutil.disk_usage('/tmp').free<15_000_000_000:raise ValueError('insufficient isolated disk')
+    if (os.cpu_count() or 0)<4 or os.sysconf('SC_PAGE_SIZE')*os.sysconf('SC_PHYS_PAGES')<7_000_000_000:raise ValueError('insufficient isolated host resources')
+    # Nothing outside this completed fresh-runner preflight acquires the
+    # selected stock observer. There is no command-line/environment/lock
+    # policy selector. Normal app_snapshot and wait_app remain strict.
+    # This is the explicitly authorized isolated stock test, NOT seccomp
+    # confinement: every actual App birth must match the narrow stock option.
+    def stock_snapshot(expected_roster):
+        return _app_snapshot(expected_roster,policy='exact-stock-disposable')
+    return pins,stock_snapshot
+
+def pin(p):
+    ref=p['repository']+'@'+p['manifest_digest']
+    docker('pull',ref,timeout=600)
+    if docker('image','inspect','--format','{{.Id}}',ref)!=p['config_digest']:raise ValueError('verified image mismatch')
+    if ref not in json.loads(docker('image','inspect','--format','{{json .RepoDigests}}',ref)):raise ValueError('unverified immutable reference')
+    docker('tag',ref,p['repository']+':'+p['version']);return ref
+
+def private_write(path,data):
+    with path.open('xb') as f:f.write(data)
+    path.chmod(0o600)
+
+def exported_source(path):
+    # Exact public source object, not private next-only data. Source bytes are
+    # distinct from deliberately added fixture-only hooks.
+    return subprocess.check_output(['git','-C',str(ROOT),'show',SOURCE+':'+path],stderr=subprocess.DEVNULL)
+
+def stage_fixture(work,run_id):
+    original=generate_fixture(SOURCE,run_id,work/'ps_pair_fixture')
+    staged=work/'hosted';staged.mkdir(mode=0o700)
+    for p in sorted(original.rglob('*')):
+        if p.is_file():
+            name=p.relative_to(original);target=staged/name;target.parent.mkdir(parents=True,exist_ok=True)
+            raw=p.read_bytes()
+            if name.as_posix()=='fixture_start.py':
+                needle=b'    async def started(_app):\n';assert raw.count(needle)==1
+                raw=raw.replace(needle,needle+b'        from hosted_app_probe import record_startup\n        record_startup(descriptor,delivered,admitted,generation)\n')
+            elif name.as_posix()=='Dockerfile':
+                needle=b'COPY fixture_start.py fixture.json ./\n';assert raw.count(needle)==1
+                raw=raw.replace(needle,b'COPY fixture_start.py fixture.json hosted_app_probe.py ./\nCOPY config.yaml Dockerfile fixture-receipt.json hosted-source-receipt.json ./source-meta/\n')
+            private_write(target,raw)
+    private_write(staged/'hosted_app_probe.py',(ROOT/'scripts/supervisor_hosted_app_probe.py').read_bytes())
+    # Original receipt intentionally differs from staged hooks; separately bind each
+    # adapted test-only member; no false claim of production App byte identity.
+    members={str(x.relative_to(staged)):hashlib.sha256(x.read_bytes()).hexdigest() for x in staged.rglob('*') if x.is_file()}
+    private_write(staged/'hosted-source-receipt.json',json.dumps({'source':SOURCE,'run_id':run_id,'members':members},sort_keys=True).encode())
+    return staged
+
+def stage_core(run_id):
+    cfg=DATA/'homeassistant';mods=cfg/'custom_components';mods.mkdir(mode=0o700,exist_ok=False)
+    native=mods/'pilotsuite_single_action';native.mkdir(mode=0o700)
+    names=run(['git','-C',str(ROOT),'ls-tree','-r','--name-only',SOURCE,'custom_components/pilotsuite_single_action']).splitlines()
+    prefix='custom_components/pilotsuite_single_action/'
+    for path in names:
+        assert path.startswith(prefix);rel=Path(path[len(prefix):]);assert '..' not in rel.parts
+        target=native/rel;target.parent.mkdir(parents=True,exist_ok=True);private_write(target,exported_source(path))
+    test=mods/'ps_hosted_pair_probe';test.mkdir(mode=0o700)
+    private_write(test/'__init__.py',(ROOT/'scripts/supervisor_hosted_core_probe.py').read_bytes())
+    private_write(test/'manifest.json',b'{"domain":"ps_hosted_pair_probe","name":"Disposable test only","version":"1.0.0","dependencies":["pilotsuite_single_action","hassio"],"codeowners":[],"iot_class":"local_push"}')
+    private_write(test/'fixture.json',json.dumps({'fixture_only':True,'source_commit':SOURCE,'run_id':run_id}).encode())
+    src=exported_source('scripts/check_core_private_maintenance_mtls.py').decode();func=[n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef) and n.name=='cert'];assert len(func)==1
+    header='from datetime import datetime,timedelta,timezone\nimport os\nfrom types import SimpleNamespace as N\nfrom cryptography import x509\nfrom cryptography.hazmat.primitives import hashes,serialization\nfrom cryptography.hazmat.primitives.asymmetric import rsa\nfrom cryptography.x509.oid import NameOID,ExtendedKeyUsageOID\n'
+    private_write(test/'cert_fixture.py',(header+ast.get_source_segment(src,func[0])+'\n').encode())
+    private_write(cfg/'ps_hosted_core_client.py',(ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
+    existing=cfg/'configuration.yaml';backup=cfg/'configuration.yaml.original-fixture'
+    if backup.exists() or not existing.is_file() or existing.is_symlink():raise ValueError('unowned config path')
+    existing.rename(backup)
+    private_write(existing,b'homeassistant:\n  name: Disposable Pair Probe\n  latitude: 0\n  longitude: 0\n  elevation: 0\n  unit_system: metric\n  time_zone: UTC\n\ndefault_config:\n\npilotsuite_single_action:\n  native_zones: true\n  native_sidebar: false\nps_hosted_pair_probe:\n')
+
+def birth(name):
+    # Exact targeted scalars only, not full inspect/environment/mount dump.
+    x=docker('inspect','--format','{{.Id}}|{{.Image}}|{{.State.Pid}}|{{.State.StartedAt}}|{{.State.Running}}',name).split('|')
+    if len(x)!=5 or not re.fullmatch('[0-9a-f]{64}',x[0]) or not DIGEST.fullmatch(x[1]) or not x[2].isdigit() or int(x[2])<=0 or x[4]!='true':raise ValueError('container birth unavailable')
+    return tuple(x)
+def required_mounts(rows):
+    # Narrow projection only: stock DockerApp uses mandatory read-only /dev,
+    # exact fixture private /data, own read-only API socket and CID, optional tmpfs.
+    required={('bind','/dev','/dev',False),('bind',str(DATA/'apps/data'/SLUG),'/data',True),('bind','/run/supervisor/supervisor/apps/'+SLUG,'/run/supervisor/api',False),('bind',str(DATA/'cid_files'/(APP+'.cid')),'/run/cid',False)}
+    optional={('tmpfs','','/dev/shm',True)}
+    if type(rows) is not list or any(type(r) is not list or len(r)!=4 or any(type(v) is not str for v in r[:3]) or type(r[3]) is not bool for r in rows):raise ValueError('unclear mounts')
+    actual={tuple(r) for r in rows}
+    if len(actual)!=len(rows) or not required<=actual or not actual<=required|optional:raise ValueError('unapproved App mount')
+    return True
+
+def staged_roster(staged):
+    expected={}
+    for p in staged.rglob('*'):
+        if p.is_file():
+            name=p.relative_to(staged).as_posix()
+            routed='source-meta/'+name if name in ('config.yaml','Dockerfile','fixture-receipt.json','hosted-source-receipt.json') else name
+            expected[routed]=hashlib.sha256(p.read_bytes()).hexdigest()
+    fixed=set(PUBLIC_FIXTURE_FILES)|{'fixture.json','fixture_start.py','hosted_app_probe.py','source-meta/config.yaml','source-meta/Dockerfile','source-meta/fixture-receipt.json','source-meta/hosted-source-receipt.json'}
+    if set(expected)!=fixed:raise ValueError('unexpected immutable staged roster')
+    return expected
+
+def verify_running_roster(container,expected):
+    # No options, key or data path is readable by this fixed digest operation.
+    names=sorted(expected)
+    script='import hashlib,json,pathlib;root=pathlib.Path("/opt/ps-test-fixture");names='+repr(names)+';paths=list(root.rglob("*"));assert not any(p.is_symlink() for p in paths);assert {str(p.relative_to(root)) for p in paths if p.is_file()}==set(names);print(json.dumps({n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names},sort_keys=True))'
+    observed=json.loads(docker('exec',container,'python3','-c',script),object_pairs_hook=unique)
+    if observed!=expected:raise ValueError('running fixture source does not match staged exact receipt')
+
+def require_isolated_app(network_mode,profile,namespaces,network_names,*,policy="strict"):
+    # Pinned Supervisor creates a default network first, attaches hassio, then
+    # detaches the bridge. Only the exact final hassio membership is admissible.
+    if network_mode not in ('default','hassio') or network_names!=['hassio'] or profile not in ('docker-default',SLUG):raise ValueError('unapproved App network or AppArmor profile')
+    if type(namespaces) is not list or len(namespaces)!=8:raise ValueError('unclear App isolation')
+    pid,ipc,uts,*rest=namespaces
+    if pid not in ('','private') or ipc not in ('','private','shareable') or uts not in ('','private'):raise ValueError('unapproved App namespace')
+    cap_add,devices,device_requests,device_rules,security=map(json.loads,rest)
+    if any(v not in (None,[]) for v in (cap_add,devices,device_requests,device_rules)):raise ValueError('unapproved App capability or device')
+    # Strict remains fail-closed. The isolated stock experiment separately
+    # permits only the upstream exact security options, not arbitrary
+    # relaxation or an unconfined AppArmor profile.
+    if policy=='exact-stock-disposable':
+        expected=['seccomp=unconfined']+(['apparmor='+SLUG] if profile==SLUG else [])
+        if type(security) is not list or any(type(v) is not str for v in security) or sorted(security)!=sorted(expected):raise ValueError('not exact stock security options')
+        return True
+    if policy!='strict':raise ValueError('unapproved App isolation policy')
+    allowed={'apparmor='+profile,'apparmor:'+profile,'no-new-privileges','no-new-privileges=true','no-new-privileges:true'}
+    if security is not None and (type(security) is not list or any(type(v) is not str or v not in allowed for v in security) or len(set(security))!=len(security)):raise ValueError('unapproved App security option')
+    return True
+
+def app_snapshot(expected_roster):
+    return _app_snapshot(expected_roster,policy='strict')
+
+def _app_snapshot(expected_roster,*,policy):
+    actual=birth(APP)
+    fields=docker('inspect','--format','{{.Config.Hostname}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.AppArmorProfile}}|{{json .HostConfig.PortBindings}}',APP).split('|')
+    if len(fields)!=5 or fields[0]!=HOST or fields[1]!='false' or json.loads(fields[4]) not in (None,{}):raise ValueError('fixture protection/host mismatch')
+    # Only each allowed mount's four scalars, never full inspect or environment.
+    fmt='[{{range $i, $m := .Mounts}}{{if $i}},{{end}}[{{json $m.Type}},{{json $m.Source}},{{json $m.Destination}},{{json $m.RW}}]{{end}}]'
+    required_mounts(json.loads(docker('inspect','--format',fmt,actual[0])))
+    namespaces=docker('inspect','--format','{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.Devices}}|{{json .HostConfig.DeviceRequests}}|{{json .HostConfig.DeviceCgroupRules}}|{{json .HostConfig.SecurityOpt}}',actual[0]).split('|')
+    network_names=json.loads(docker('inspect','--format','[{{range $name, $network := .NetworkSettings.Networks}}{{json $name}},{{end}}null]',actual[0]))
+    if type(network_names) is not list or not network_names or network_names[-1] is not None:raise ValueError('unclear App network')
+    require_isolated_app(fields[2],fields[3],namespaces,network_names[:-1],policy=policy)
+    verify_running_roster(actual[0],expected_roster)
+    ip=docker('inspect','--format','{{.NetworkSettings.Networks.hassio.IPAddress}}',actual[0])
+    if not ip.startswith('172.30.'):raise ValueError('wrong fixture network')
+    # Real resolver from actual Core container, no substitution or forced DNS.
+    resolved=json.loads(docker('exec',CORE,'python3','-c','import json,socket;print(json.dumps(sorted({x[4][0] for x in socket.getaddrinfo("local-ps-pair-fixture",8444,socket.AF_INET)})))'))
+    if resolved!=[ip]:raise ValueError('actual DNS mismatch')
+    snapshot=json.loads(docker('exec',APP,'python3','/opt/ps-test-fixture/hosted_app_probe.py','snapshot'),object_pairs_hook=unique)
+    if birth(APP)!=actual:raise ValueError('App changed during snapshot')
+    return actual,snapshot
+
+def wait_app(expected_roster,prior=None,*,snapshot=app_snapshot):
+    # Only readiness is retried, not a wrong identity or actual proof check.
+    def ready():
+        value=birth(APP)
+        if prior is not None and value==prior:return False
+        docker('exec',value[0],'test','-r','/run/ps-pair-fixture-hosted/startup.json')
+        return value
+    observed=wait_until(ready,180)
+    result=snapshot(expected_roster)
+    if result[0]!=observed:raise ValueError('App birth changed during readiness')
+    return result
+
+def assert_restarted(prior,current,known_generations):
+    old,previous=prior;new,now=current
+    if old==new or old[1]!=new[1] or now['generation'] in known_generations or now['generation']==previous['generation'] or any(now[k]!=previous[k] for k in ('instance','ca','leaf_sha256')):raise ValueError('App birth or retained TLS identity unproven')
+    known_generations.add(now['generation'])
+
+def assert_delivery(snapshot,digest,revision,admitted):
+    if snapshot['startup_options_sha256']!=digest or snapshot['effective_revision']!=revision or snapshot['private_candidate_prepared'] is not admitted:raise ValueError('saved/startup/effective pairing mismatch')
+
+def phase(client,op,**fields):
+    client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
+    value=recv(client)
+    if value.get('phase')!=op or value.get('native_zone_build') is not True:raise ValueError('Core phase mismatch')
+    return value
+
+def recv(client):
+    if not select.select([client.stdout],[],[],600)[0]:raise ValueError('Core phase timeout')
+    line=client.stdout.readline(8192)
+    if not line or len(line)>=8192:raise ValueError('Core phase response missing')
+    return json.loads(line,object_pairs_hook=unique)
+
+def cas(observation,run_id,operation,generation,expected,revision):
+    # Before each explicit test-only CAS the outer caller must prove identical
+    # Core birth and current actor phase, exact App identity and public revision.
+    expected_birth,snapshot=observation
+    if birth(APP)!=expected_birth or snapshot['effective_revision']!=revision:raise ValueError('unexpected effective revision or process')
+    body=json.dumps({'operation':operation,'expected_generation':generation,'expected_revision':expected,'confirmed_revision':revision,'run_id':run_id}).encode()
+    result=json.loads(docker('exec','-i',expected_birth[0],'python3','/opt/ps-test-fixture/hosted_app_probe.py','cas',stdin=body))
+    if birth(APP)!=expected_birth:raise ValueError('App changed at CAS')
+    return result
+
+def hosted():
+    global SUP_CREATED_ID
+    pins,stock_snapshot=preflight();stage('isolated_preflight');sup_ref=pin(pins['supervisor']);pin(pins['core']);stage('immutable_images')
+    DATA.mkdir(mode=0o700,parents=True,exist_ok=False);Path('/run/supervisor').mkdir(mode=0o700,exist_ok=False)
+    # Upstream disposable hosted runner setup, never fixture App privilege.
+    created=docker('create','--name',SUP,'--privileged','--security-opt','seccomp=unconfined','--security-opt','apparmor=unconfined','-v','/run/docker.sock:/run/docker.sock:rw','-v','/run/dbus:/run/dbus:ro','-v','/run/supervisor:/run/os:rw','-v',str(DATA)+':/data:rw,slave','-v','/etc/machine-id:/etc/machine-id:ro','-e','SUPERVISOR_SHARE='+str(DATA),'-e','SUPERVISOR_NAME='+SUP,'-e','SUPERVISOR_DEV=1','-e','SUPERVISOR_MACHINE=qemux86-64',sup_ref)
+    if not re.fullmatch('[0-9a-f]{64}',created):raise ValueError('Supervisor container identity unavailable')
+    SUP_CREATED_ID=created;docker('start',created)
+    def cli(*args):return json.loads(docker('exec','hassio_cli','ha',*args,'--no-progress','--raw-json',timeout=150),object_pairs_hook=unique)
+    def ready_core():
+        a=cli('core','info');b=cli('supervisor','info')
+        if a.get('result')=='ok' and b.get('result')=='ok' and a['data'].get('version') not in (None,'landingpage') and b['data'].get('version')==SUP_VERSION and birth(SUP)[1]==pins['supervisor']['config_digest']:
+            return a['data']['version']
+        return None
+    boot_version=wait_until(ready_core,600)
+    if boot_version!=CORE_VERSION:
+        if cli('core','update','--version',CORE_VERSION).get('result')!='ok':raise ValueError('Core pin update unavailable')
+        wait_until(lambda:ready_core()==CORE_VERSION,600)
+    if birth(CORE)[1]!=pins['core']['config_digest']:raise ValueError('actual Core digest mismatch')
+    stage('actual_pinned_supervisor_core')
+    run_id=uuid4().hex;work=Path(tempfile.mkdtemp(prefix='ps-hosted-artifact-'))
+    # Core mount is independently verified before writing only disposable data.
+    config_mount=docker('inspect','--format','{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}',CORE)
+    if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
+    staged=stage_fixture(work,run_id);expected_roster=staged_roster(staged);dest=DATA/'apps/local/ps_pair_fixture'
+    if dest.exists() or not dest.parent.is_dir():raise ValueError('fixture store path unknown')
+    shutil.copytree(staged,dest);stage_core(run_id)
+    before_setup_restart=birth(CORE)
+    if cli('core','restart').get('result')!='ok':raise ValueError('initial disposable Core restart failed')
+    wait_until(lambda:ready_core()==CORE_VERSION and birth(CORE)!=before_setup_restart,600);core_birth=birth(CORE)
+    if core_birth[1]!=pins['core']['config_digest']:raise ValueError('Core image changed during fixture setup')
+    # Wait read-only until actual stock onboarding HTTP is reachable (no account create retry).
+    wait_until(lambda:docker('exec',CORE,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)')=='200',300)
+    client=subprocess.Popen(['docker','exec','-i',CORE,'python3','/config/ps_hosted_core_client.py'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
+    try:
+        start=recv(client)
+        if start!={'phase':'initial','native_zone_build':True}:raise ValueError('stock actor unavailable')
+        def core_unchanged():
+            if birth(CORE)!=core_birth:raise ValueError('Core process changed')
+        core_unchanged();stage('native_authenticated_zone_build')
+        phase(client,'install');blank=wait_app(expected_roster,snapshot=stock_snapshot);core_unchanged()
+        if blank[1]['effective_revision'] is not None or blank[1]['private_candidate_prepared'] is not False or blank[1]['retirement'] is not None:raise ValueError('blank fixture unexpectedly admitted')
+        known={blank[1]['generation']};stage('actual_blank_app_process_dns');print(json.dumps({'stage':'verified_fixture_image','image_config_digest':blank[0][1]}),flush=True)
+        discovery=json.loads(docker('exec',APP,'python3','/opt/ps-test-fixture/hosted_app_probe.py','discovery'));uuid=discovery['uuid']
+        prepared=phase(client,'prepare',uuid=uuid,leaf_sha256=blank[1]['leaf_sha256']);rev=prepared['revision'];core_unchanged();stage('real_discovery_human_prepare')
+        saved=phase(client,'save');digest=saved['saved_options_sha256'];stage('supervisor_public_options_readback')
+        phase(client,'restart_candidate');candidate=wait_app(expected_roster,blank[0],snapshot=stock_snapshot);assert_restarted(blank,candidate,known);assert_delivery(candidate[1],digest,rev,False);core_unchanged();stage('candidate_startup_effective_no_admission')
+        # The stock discovery record must persist genuinely; no UUID invention or rebind. Current Core callback verifies it again.
+        phase(client,'enroll');core_unchanged()
+        if cas(candidate,run_id,'initialize',0,None,rev)!={'generation':1,'revision':rev}:raise ValueError('explicit App CAS unavailable')
+        stage('explicit_native_and_app_cas')
+        phase(client,'restart_admitted');admitted=wait_app(expected_roster,candidate[0],snapshot=stock_snapshot);assert_restarted(candidate,admitted,known);assert_delivery(admitted[1],digest,rev,True);core_unchanged();stage('admitted_startup_effective')
+        phase(client,'read');core_unchanged();stage('actual_mtls_summary_reader_denied')
+        if cas(admitted,run_id,'revoke',1,rev,rev)!={'generation':2,'revision':None}:raise ValueError('explicit App revoke failed')
+        phase(client,'deny_app_revoked');core_unchanged();stage('actual_retired_listener_denied')
+        # Old public options remain delivered; retired exact candidate cannot be re-admitted.
+        if cas(admitted,run_id,'admit',2,None,rev) is not None:raise ValueError('retired options replay admitted')
+        retired=stock_snapshot(expected_roster)
+        if retired[0]!=admitted[0] or retired[1]['retirement']!={'generation':2,'revision':None} or retired[1]['startup_options_sha256']!=digest:raise ValueError('retired ledger changed')
+        phase(client,'deny_replay');stage('old_delivered_options_readmission_denied')
+        phase(client,'revoke_native');phase(client,'finish');core_unchanged();stage('same_core_connection_after_revoke')
+        client.stdin.close()
+        if client.wait(timeout=15)!=0:raise ValueError('Core controller did not finish')
+        print(json.dumps({'status':'hosted_fixture_summary_proof','supervisor_proof':True,'human_authority_proof':True,'same_core_process':True,'same_actor_socket':True,'fixture_only':True,'archive_proof':False,'household_proof':False,'production_gate':False}),flush=True)
+    finally:
+        if client.poll() is None:client.terminate();client.wait(timeout=15)
+        # Hosted VM is disposable and no pre-existing containers were allowed.
+        # Do not archive temp Core/App data or raw logs. Workflow teardown destroys VM.
+
+if __name__=='__main__':
+    if sys.argv[1:]!=['--execute-hosted-fixture']:
+        raise SystemExit('Explicit reviewed hosted fixture execution only')
+    try:hosted()
+    except Exception:raise SystemExit('Hosted fixture blocked or failed closed; no proof') from None
+    finally:
+        if SUP_CREATED_ID is not None:
+            # Stop only the exact independently created Supervisor container;
+            # no broad prune, user host, or pre-existing daemon resource.
+            # Remaining disposable VM resources are destroyed by hosted job teardown.
+            try:docker('stop',SUP_CREATED_ID,timeout=60)
+            except Exception:pass

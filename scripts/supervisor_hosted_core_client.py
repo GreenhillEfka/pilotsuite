@@ -1,0 +1,119 @@
+"""TEST controller inside disposable actual Core container. One stock synthetic actor WS.
+Stdin receives fixed phases only; stdout reports narrow public receipts, never tokens/options.
+"""
+import asyncio,base64,hashlib,json,secrets,sys
+from aiohttp import ClientSession,ClientTimeout
+ORIGIN='http://127.0.0.1:8123';CLIENT=ORIGIN+'/';DOMAIN='pilotsuite_single_action';SLUG='local_ps_pair_fixture';ANCHOR='binary_sensor.pair_probe_presence'
+OPTION='private_maintenance_public_binding';CONFIRM='private_maintenance_confirmed_revision';BUILD='4e534ad1ae1dde84a1727c022f5be5351ec5fa16554daebe85a448c535d3b907'
+def report(value):print(json.dumps(value,sort_keys=True,separators=(',',':')),flush=True)
+async def request(s,path,body=None,form=False):
+    async with s.post(ORIGIN+path,**({'data':body} if form else {'json':body}),allow_redirects=False) as response:
+        if response.status not in (200,201):raise ValueError('stock HTTP rejected')
+        raw=await response.content.read(1_048_577)
+        if len(raw)>1_048_576:raise ValueError('oversize stock HTTP response')
+        return json.loads(raw)
+async def exchange(s,code,verifier=None):
+    value={'grant_type':'authorization_code','code':code,'client_id':CLIENT}
+    if verifier is not None:value['code_verifier']=verifier
+    result=await request(s,'/auth/token',value,True)
+    token=result.get('access_token')
+    if type(token) is not str:raise ValueError('no stock access token')
+    return token
+async def login(s,user,password):
+    v=secrets.token_urlsafe(48);c=base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).decode().rstrip('=')
+    start=await request(s,'/auth/login_flow',{'client_id':CLIENT,'handler':['homeassistant',None],'redirect_uri':CLIENT,'type':'authorize','code_challenge':c,'code_challenge_method':'S256'})
+    if start.get('type')!='form' or not isinstance(start.get('flow_id'),str):raise ValueError('stock form unavailable')
+    end=await request(s,'/auth/login_flow/'+start['flow_id'],{'client_id':CLIENT,'username':user,'password':password})
+    if end.get('type')!='create_entry' or not isinstance(end.get('result'),str):raise ValueError('stock login denied')
+    return await exchange(s,end['result'],v)
+class WS:
+    def __init__(self,s):self.s=s;self.seq=0;self.connection=None
+    async def open(self,token):
+        self.connection=await self.s.ws_connect(ORIGIN+'/api/websocket')
+        if (await self.connection.receive_json())['type']!='auth_required':raise ValueError('no stock auth request')
+        await self.connection.send_json({'type':'auth','access_token':token})
+        if (await self.connection.receive_json())['type']!='auth_ok':raise ValueError('stock WS auth denied')
+        return self
+    async def close(self):
+        if self.connection is not None:await self.connection.close()
+    async def call(self,kind,*,denied=False,**fields):
+        self.seq+=1
+        await self.connection.send_json({'id':self.seq,'type':kind,**fields})
+        value=await self.connection.receive_json(timeout=120)
+        if value.get('id')!=self.seq or value.get('type')!='result' or (value.get('success') is not (not denied)):raise ValueError('unexpected stock WS result')
+        return value.get('result')
+    async def supervisor(self,endpoint,method='get',data=None):
+        allowed={('/addons/reload','post'),('/addons/'+SLUG+'/install','post'),('/addons/'+SLUG+'/start','post'),('/addons/'+SLUG+'/options','post'),('/addons/'+SLUG+'/restart','post'),('/addons/'+SLUG+'/info','get')}
+        if (endpoint,method) not in allowed:raise ValueError('unexpected fixture endpoint')
+        fields={'endpoint':endpoint,'method':method,'timeout':120}
+        if data is not None:
+            if endpoint!='/addons/'+SLUG+'/options' or set(data)!={'options'} or set(data['options'])!={OPTION,CONFIRM}:raise ValueError('only exact public options')
+            fields['data']=data
+        return await self.call('hassio/api',**fields)
+async def make_user(s,owner,name,group):
+    username='ps_'+secrets.token_hex(8);password=secrets.token_urlsafe(32)
+    info=await owner.call('config/auth/create',name=name,group_ids=[group])
+    uid=info['user']['id'];await owner.call('config/auth_provider/homeassistant/create',user_id=uid,username=username,password=password)
+    return await WS(s).open(await login(s,username,password))
+async def main():
+    async with ClientSession(timeout=ClientTimeout(total=130),trust_env=False) as s:
+        # Fresh Core only. Already-onboarded instance must fail closed.
+        owner_pw=secrets.token_urlsafe(32)
+        issued=await request(s,'/api/onboarding/users',{'name':'Fixture Owner','username':'ps_owner','password':owner_pw,'client_id':CLIENT,'language':'en'})
+        owner=await WS(s).open(await exchange(s,issued['auth_code']));actor=None;reader=None
+        try:
+            actor=await make_user(s,owner,'Fixture nonowner admin','system-admin');reader=await make_user(s,owner,'Fixture reader','system-read-only');await owner.close()
+            offer=None;rev=None;baseline=None;stage='initial'
+            async def witness():
+                overview=await actor.call(DOMAIN+'/workspace'); zone=await actor.call(DOMAIN+'/workspace',anchor=ANCHOR); diag=await actor.call(DOMAIN+'/workspace_diagnostics')
+                if not any(row.get('anchor')==ANCHOR for row in overview.get('zones',[])) or zone.get('presence')!='on' or diag.get('native_backend_build')!=BUILD or diag.get('core_version')!='2026.12.3' or diag.get('integration_version')!='0.1.13':raise ValueError('native read not exact')
+                return (zone.get('visual_id'),zone.get('visual_instance_id'),diag['native_backend_build'],diag['core_version'])
+            baseline=await witness();report({'phase':'initial','native_zone_build':True})
+            while True:
+                line=await asyncio.to_thread(sys.stdin.readline,16384)
+                if not line:raise ValueError('controller disconnected')
+                data=json.loads(line);op=data.get('op');result={'phase':op}
+                if op=='install' and stage=='initial' and set(data)=={'op'}:
+                    await actor.supervisor('/addons/reload','post');await actor.supervisor('/addons/'+SLUG+'/install','post');await actor.supervisor('/addons/'+SLUG+'/start','post');stage='installed'
+                elif op=='prepare' and stage=='installed' and set(data)=={'op','uuid','leaf_sha256'}:
+                    out=await actor.call('ps_hosted_pair/fixture',op='prepare',uuid=data['uuid'],leaf_sha256=data['leaf_sha256']);offer=out['offer'];rev=out['revision'];await reader.call('ps_hosted_pair/fixture',op='read',denied=True);await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='prepared';result['revision']=rev
+                elif op=='save' and stage=='prepared' and set(data)=={'op'}:
+                    fields={OPTION:offer,CONFIRM:rev};await actor.supervisor('/addons/'+SLUG+'/options','post',{'options':fields});info=await actor.supervisor('/addons/'+SLUG+'/info')
+                    if info.get('options')!=fields:raise ValueError('saved exact public fields mismatch')
+                    result['saved_options_sha256']=hashlib.sha256(json.dumps(fields,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest();stage='saved'
+                elif op=='restart_candidate' and stage=='saved' and set(data)=={'op'}:
+                    await actor.supervisor('/addons/'+SLUG+'/restart','post');stage='candidate'
+                elif op=='enroll' and stage=='candidate' and set(data)=={'op'}:
+                    check=await actor.call('ps_hosted_pair/fixture',op='check')
+                    if check!={'same_human_socket':True,'enrolled':False,'live_tls':True}:raise ValueError('candidate TLS or actor mismatch')
+                    await actor.call('ps_hosted_pair/fixture',op='read',denied=True);res=await actor.call('ps_hosted_pair/fixture',op='enroll',revision=rev)
+                    if res!={'status':'enrolled','revision':rev}:raise ValueError('native CAS failed')
+                    await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='enrolled'
+                elif op=='restart_admitted' and stage=='enrolled' and set(data)=={'op'}:
+                    await actor.supervisor('/addons/'+SLUG+'/restart','post');stage='admitted'
+                elif op=='read' and stage=='admitted' and set(data)=={'op'}:
+                    check=await actor.call('ps_hosted_pair/fixture',op='check')
+                    if check!={'same_human_socket':True,'enrolled':True,'live_tls':True}:raise ValueError('admitted TLS or actor mismatch')
+                    res=await actor.call('ps_hosted_pair/fixture',op='read')
+                    if res!={'status':'available','count':1,'unreadable_count':0,'latest_at':'2026-01-01T00:00:00+00:00'}:raise ValueError('wrong synthetic summary')
+                    await reader.call('ps_hosted_pair/fixture',op='read',denied=True);stage='read';result['summary_exact']=True
+                elif op=='deny_app_revoked' and stage=='read' and set(data)=={'op'}:
+                    await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='app_revoked'
+                elif op=='deny_replay' and stage=='app_revoked' and set(data)=={'op'}:
+                    await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='replay_denied'
+                elif op=='revoke_native' and stage=='replay_denied' and set(data)=={'op'}:
+                    r=await actor.call('ps_hosted_pair/fixture',op='revoke',revision=rev)
+                    if r.get('status')!='revoked':raise ValueError('native revoke failed')
+                    await actor.call('ps_hosted_pair/fixture',op='read',denied=True);stage='revoked'
+                elif op=='finish' and stage=='revoked' and set(data)=={'op'}:
+                    if await witness()!=baseline:raise ValueError('native continuity changed')
+                    report({'phase':'finish','native_zone_build':True,'same_actor_socket':True,'read_denied_after_revoke':True});return
+                else:raise ValueError('unexpected phase')
+                if await witness()!=baseline:raise ValueError('native continuity changed')
+                result['native_zone_build']=True;report(result)
+        finally:
+            for ws in (reader,actor,owner):
+                if ws is not None:await ws.close()
+if __name__=='__main__':
+    try:asyncio.run(main())
+    except Exception:raise SystemExit('Fixture stock Core phase rejected') from None
