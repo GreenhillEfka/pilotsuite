@@ -1,4 +1,4 @@
-name: Exact public stock Docker builder manifest (read-only)
+name: HAOS disposable guest capability only (read-only)
 on:
   push:
     branches:
@@ -7,12 +7,12 @@ on:
       - .github/workflows/public-docker-builder-registry-20261224.yml
 permissions: {}
 jobs:
-  exact-stock-builder-manifest:
+  guest-capability-only:
     if: github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/pilotsuite-public-ghcr-digests-20261224'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 3
     steps:
-      - name: Offline guards then resolve only exact stock CLI manifest link
+      - name: Check existing guest prerequisites and exact stock CLI manifest link
         shell: bash --noprofile --norc -e -o pipefail {0}
         run: |
           umask 077
@@ -26,7 +26,9 @@ jobs:
           import re
           import signal
           import ssl
-          import subprocess
+          import platform
+          import shutil
+          import stat
           import sys
           import unittest
           from unittest.mock import patch
@@ -42,14 +44,14 @@ jobs:
                     'application/vnd.docker.container.image.v1+json'}
           ACCEPT = ', '.join(sorted(INDEX | MANIFEST))
           SHA = re.compile(r'sha256:[0-9a-f]{64}\Z')
-          SEMVER = re.compile(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\Z')
+          STOCK_TAG = '29.8.2-cli'
           AUTH_QUERY = '/token?service=registry.docker.io&scope=repository%3Alibrary%2Fdocker%3Apull'
           CHALLENGE = ('Bearer realm="https://auth.docker.io/token",'
                        'service="registry.docker.io",scope="repository:library/docker:pull"')
           TOKEN = re.compile(r'[A-Za-z0-9._~+/-]{1,16384}={0,8}\Z')
           MAX = 2 * 1024 * 1024
           OUTCOMES = {'present','tag_absent','rate_limited','auth_denied','network_unavailable',
-                      'redirect_rejected','local_identity_unavailable','malformed_receipt',
+                      'redirect_rejected','malformed_receipt',
                       'registry_unavailable','platform_unavailable'}
 
 
@@ -76,27 +78,28 @@ jobs:
                   raise Refusal('malformed_receipt') from None
 
 
-          def read_local_version():
-              # No context switch, remote engine, credentials or alternative socket.
-              need(not any(os.environ.get(key) for key in
-                           ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')),
-                   'local_identity_unavailable')
-              def fixed(args):
-                  try:
-                      result = subprocess.run(['docker', *args], capture_output=True,
-                                              timeout=8, check=False)
-                      need(result.returncode == 0 and len(result.stdout)<=128,
-                           'local_identity_unavailable')
-                      return result.stdout.decode('ascii','strict').strip()
-                  except (OSError, UnicodeError, subprocess.SubprocessError):
-                      raise Refusal('local_identity_unavailable') from None
-              need(fixed(['context','show'])=='default','local_identity_unavailable')
-              need(fixed(['context','inspect','default','--format','{{.Endpoints.docker.Host}}'])
-                   =='unix:///var/run/docker.sock','local_identity_unavailable')
-              data=fixed(['version','--format','{{.Server.Version}} {{.Server.Os}} {{.Server.Arch}}']).split(' ')
-              need(len(data)==3 and bool(SEMVER.fullmatch(data[0])) and data[1:]==['linux','amd64'],
-                   'local_identity_unavailable')
-              return data[0]
+          def host_capabilities():
+              # Fixed paths, metadata only. Never open KVM, execute QEMU, or change permissions.
+              def safe(check):
+                  try:return check() is True
+                  except (OSError,ValueError,TypeError):return False
+              def regular(path, executable=False):
+                  return safe(lambda: stat.S_ISREG(os.stat(path).st_mode) and
+                              (not executable or os.access(path,os.X_OK)))
+              kvm_char=safe(lambda: stat.S_ISCHR(os.lstat('/dev/kvm').st_mode))
+              # Existing access for this process only, not a KVM ioctl or operational proof.
+              kvm_rw=kvm_char and safe(lambda: os.access('/dev/kvm',os.R_OK|os.W_OK))
+              ovmf=any(regular('/usr/share/OVMF/'+code) and regular('/usr/share/OVMF/'+vars)
+                       for code,vars in (('OVMF_CODE.fd','OVMF_VARS.fd'),
+                                         ('OVMF_CODE_4M.fd','OVMF_VARS_4M.fd')))
+              # Conservative planning thresholds for an empty disposable HAOS guest:
+              # 40GiB available workspace filesystem, 4GiB total host RAM; no sizes emitted.
+              return {'x86_64':safe(lambda: platform.machine()=='x86_64'),
+                      'kvm_char':kvm_char,'kvm_rw':kvm_rw,
+                      'qemu_existing':regular('/usr/bin/qemu-system-x86_64',True),
+                      'ovmf_pair_existing':ovmf,
+                      'disk_free_ge_40gib':safe(lambda: shutil.disk_usage('.').free>=40*1024**3),
+                      'ram_total_ge_4gib':safe(lambda: os.sysconf('SC_PAGE_SIZE')*os.sysconf('SC_PHYS_PAGES')>=4*1024**3)}
 
 
           def request(host,path,headers,limit):
@@ -108,7 +111,7 @@ jobs:
                   prefix='/v2/'+REPO+'/manifests/'
                   need(host==REGISTRY and path.startswith(prefix) and limit==MAX)
                   ref=path[len(prefix):]
-                  need(bool(SHA.fullmatch(ref)) or (ref.endswith('-cli') and bool(SEMVER.fullmatch(ref[:-4]))))
+                  need(bool(SHA.fullmatch(ref)) or ref==STOCK_TAG)
                   need(set(headers) in ({'Accept'},{'Accept','Authorization'}) and headers['Accept']==ACCEPT)
                   if 'Authorization' in headers:
                       credential=headers['Authorization']
@@ -170,10 +173,9 @@ jobs:
               return data
 
 
-          def resolve(version,fetch=request):
-              need(type(version) is str and bool(SEMVER.fullmatch(version)),'local_identity_unavailable')
+          def resolve(fetch=request):
               path='/v2/'+REPO+'/manifests/'
-              tag=version+'-cli'
+              tag=STOCK_TAG
               initial=fetch(REGISTRY,path+tag,{'Accept':ACCEPT},MAX)
               if initial[0]==429:raise Refusal('rate_limited')
               need(initial[0]==401,'registry_unavailable')
@@ -225,12 +227,12 @@ jobs:
                       def fake(*args):
                           calls.append(args)
                           return responses[len(calls)-1]
-                      return resolve('29.4.2',fake),calls
+                      return resolve(fake),calls
               def test_exact_urls_and_only_manifest_config_link(self):
                   value,calls=self.run_probe(self.responses())
                   self.assertEqual(value,{'outcome':'present','platform':'linux/amd64','config_link_verified':True})
                   self.assertNotIn(self.secret,json.dumps(value))
-                  self.assertEqual([(a[0],a[1]) for a in calls],[(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli'),(AUTH,AUTH_QUERY),(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli'),(REGISTRY,'/v2/library/docker/manifests/'+self.image[2])])
+                  self.assertEqual([(a[0],a[1]) for a in calls],[(REGISTRY,'/v2/library/docker/manifests/29.8.2-cli'),(AUTH,AUTH_QUERY),(REGISTRY,'/v2/library/docker/manifests/29.8.2-cli'),(REGISTRY,'/v2/library/docker/manifests/'+self.image[2])])
                   self.assertNotIn('Authorization',calls[0][2]);self.assertNotIn('Authorization',calls[1][2])
               def test_fail_closed(self):
                   bad=[(0,(401,None,None,'Bearer realm="https://other.invalid/token"',b''),'auth_denied'),
@@ -248,36 +250,48 @@ jobs:
                       with self.assertRaises(Refusal) as error:self.run_probe(seq)
                       self.assertEqual(str(error.exception),reason)
                       self.assertNotIn(self.secret,str(error.exception))
-              def test_local_identity(self):
-                  values=[b'default',b'unix:///var/run/docker.sock',b'29.4.2 linux amd64']
-                  def command(*args,**kw):
-                      return subprocess.CompletedProcess(args,0,values.pop(0),b'SECRET')
-                  with patch.dict(os.environ,{},clear=True),patch.object(subprocess,'run',side_effect=command):
-                      self.assertEqual(read_local_version(),'29.4.2')
-                  with patch.dict(os.environ,{'DOCKER_HOST':'tcp://foreign'},clear=True),patch.object(subprocess,'run') as run:
-                      with self.assertRaises(Refusal):read_local_version()
-                      run.assert_not_called()
-                  for value in (b'evil linux amd64',b'29.4.2 windows amd64',b'29.4.2 linux arm64'):
-                      values=[b'default',b'unix:///var/run/docker.sock',value]
-                      with patch.dict(os.environ,{},clear=True),patch.object(subprocess,'run',side_effect=command),self.assertRaises(Refusal):
-                          read_local_version()
+              def test_capability_metadata_only(self):
+                  from types import SimpleNamespace
+                  def info(path):
+                      self.assertIn(path,('/dev/kvm','/usr/bin/qemu-system-x86_64',
+                                         '/usr/share/OVMF/OVMF_CODE.fd','/usr/share/OVMF/OVMF_VARS.fd',
+                                         '/usr/share/OVMF/OVMF_CODE_4M.fd','/usr/share/OVMF/OVMF_VARS_4M.fd'))
+                      return SimpleNamespace(st_mode=stat.S_IFCHR if path=='/dev/kvm' else stat.S_IFREG)
+                  with patch.object(platform,'machine',return_value='x86_64'),patch.object(os,'stat',side_effect=info),patch.object(os,'lstat',side_effect=info),patch.object(os,'access',return_value=True),patch.object(shutil,'disk_usage',return_value=SimpleNamespace(free=40*1024**3)),patch.object(os,'sysconf',side_effect=lambda key:4096 if key=='SC_PAGE_SIZE' else 1024**2):
+                      result=host_capabilities()
+                      self.assertEqual(len(result),7)
+                      self.assertTrue(all(value is True for value in result.values()))
+                  with patch.object(platform,'machine',return_value='foreign'),patch.object(os,'lstat',return_value=SimpleNamespace(st_mode=stat.S_IFLNK)),patch.object(os,'stat',side_effect=OSError(self.secret)),patch.object(os,'access') as access,patch.object(shutil,'disk_usage',side_effect=OSError(self.secret)),patch.object(os,'sysconf',side_effect=ValueError(self.secret)):
+                      result=host_capabilities()
+                      self.assertTrue(all(value is False for value in result.values()))
+                      self.assertNotIn(self.secret,json.dumps(result))
+                      access.assert_not_called()
+                  with patch.object(platform,'machine',return_value='x86_64'),patch.object(os,'lstat',return_value=SimpleNamespace(st_mode=stat.S_IFCHR)),patch.object(os,'stat',side_effect=info),patch.object(os,'access',return_value=False),patch.object(shutil,'disk_usage',return_value=SimpleNamespace(free=40*1024**3-1)),patch.object(os,'sysconf',return_value=1):
+                      result=host_capabilities()
+                      self.assertTrue(result['kvm_char'])
+                      self.assertFalse(result['kvm_rw'])
+                      self.assertFalse(result['qemu_existing'])
+                      self.assertFalse(result['disk_free_ge_40gib'])
+                      self.assertFalse(result['ram_total_ge_4gib'])
+
+
               def test_redirect_is_never_followed(self):
                   from unittest.mock import Mock
                   conn=Mock();response=Mock(status=302);conn.getresponse.return_value=response
                   with patch.object(http.client,'HTTPSConnection',return_value=conn) as create:
-                      with self.assertRaises(Refusal) as err:request(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX)
+                      with self.assertRaises(Refusal) as err:request(REGISTRY,'/v2/library/docker/manifests/29.8.2-cli',{'Accept':ACCEPT},MAX)
                       self.assertEqual(str(err.exception),'redirect_rejected')
                       create.assert_called_once();conn.request.assert_called_once();response.read.assert_not_called()
 
               def test_request_scope_and_byte_limits(self):
                   from unittest.mock import Mock
-                  for host,path,headers,limit in ((REGISTRY,'/v2/library/other/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX),(REGISTRY,'/v2/library/docker/manifests/latest',{'Accept':ACCEPT},MAX),(AUTH,AUTH_QUERY,{'Authorization':'Bearer '+self.secret},65536),('foreign.invalid',AUTH_QUERY,{'Accept':'application/json'},65536)):
+                  for host,path,headers,limit in ((REGISTRY,'/v2/library/other/manifests/29.8.2-cli',{'Accept':ACCEPT},MAX),(REGISTRY,'/v2/library/docker/manifests/latest',{'Accept':ACCEPT},MAX),(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX),(AUTH,AUTH_QUERY,{'Authorization':'Bearer '+self.secret},65536),('foreign.invalid',AUTH_QUERY,{'Accept':'application/json'},65536)):
                       with patch.object(http.client,'HTTPSConnection') as conn,self.assertRaises(Refusal):request(host,path,headers,limit)
                       conn.assert_not_called()
                   for header,body in ((str(MAX+1),b''),(None,b'x'*(MAX+1)),('not-a-number',b'')):
                       conn=Mock();response=Mock(status=200);response.getheader.side_effect=lambda key:header if key=='Content-Length' else None;response.read.return_value=body;conn.getresponse.return_value=response
                       with patch.object(http.client,'HTTPSConnection',return_value=conn),self.assertRaises(Refusal):
-                          request(REGISTRY,'/v2/library/docker/manifests/29.4.2-cli',{'Accept':ACCEPT},MAX)
+                          request(REGISTRY,'/v2/library/docker/manifests/29.8.2-cli',{'Accept':ACCEPT},MAX)
                       if header is not None:response.read.assert_not_called()
                       else:response.read.assert_called_once_with(MAX+1)
 
@@ -292,11 +306,13 @@ jobs:
               try:
                   signal.signal(signal.SIGALRM,lambda *_: (_ for _ in ()).throw(Refusal('network_unavailable')))
                   signal.alarm(60)
-                  version=read_local_version()
-                  print(json.dumps({'stage':'stock_builder_tag','engine_version':version,'tag':'docker.io/library/docker:'+version+'-cli','platform':'linux/amd64'}),flush=True)
-                  result=resolve(version)
+                  capabilities=host_capabilities()
+                  print(json.dumps({'stage':'guest_capability_metadata',**capabilities}),flush=True)
+                  print(json.dumps({'stage':'stock_builder_tag','tag':'docker.io/library/docker:'+STOCK_TAG,'platform':'linux/amd64'}),flush=True)
+                  result=resolve()
                   print(json.dumps({'stage':'public_registry_manifest',**result}))
-                  return 0
+                  # Positive metadata is not actual VM/AppArmor or daemon pull proof.
+                  return 0 if all(capabilities.values()) else 1
               except Refusal as err:
                   reason=str(err)
                   print(json.dumps({'stage':'public_registry_manifest','outcome':reason if reason in OUTCOMES else 'malformed_receipt'}))
