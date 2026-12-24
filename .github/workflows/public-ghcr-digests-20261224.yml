@@ -1,0 +1,247 @@
+name: Public GHCR exact image digest lookup (one branch only)
+on:
+  push:
+    branches:
+      - pilotsuite-public-ghcr-digests-20261224
+    paths:
+      - .github/workflows/public-ghcr-digests-20261224.yml
+permissions: {}
+jobs:
+  exact-public-digests:
+    if: github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/pilotsuite-public-ghcr-digests-20261224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Resolve only fixed official public manifests and image configs
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          python3 -I - <<'PYTHON'
+          import hashlib
+          import http.client
+          import json
+          import re
+          import signal
+          import ssl
+          import sys
+          from urllib.parse import urlencode, urlsplit
+
+          REGISTRY = 'ghcr.io'
+          BLOB_CDN = 'pkg-containers.githubusercontent.com'
+          REFS = (('home-assistant/amd64-hassio-supervisor', '2026.12.4'),
+                  ('home-assistant/qemux86-64-homeassistant', '2026.12.3'))
+          INDEX = {'application/vnd.oci.image.index.v1+json',
+                   'application/vnd.docker.distribution.manifest.list.v2+json'}
+          MANIFEST = {'application/vnd.oci.image.manifest.v1+json',
+                      'application/vnd.docker.distribution.manifest.v2+json'}
+          CONFIG = {'application/vnd.oci.image.config.v1+json',
+                    'application/vnd.docker.container.image.v1+json'}
+          ACCEPT = ', '.join(sorted(INDEX | MANIFEST))
+          MAX_BODY = 2 * 1024 * 1024
+          MAX_TOKEN_BODY = 64 * 1024
+          SHA = re.compile(r'sha256:[0-9a-f]{64}\Z')
+          BEARER = re.compile(r'[A-Za-z0-9._~+/-]+={0,8}\Z')
+
+
+          class Refusal(Exception):
+              pass
+
+
+          def need(condition, reason):
+              if condition is not True:
+                  raise Refusal(reason)
+
+
+          def unique_dict(pairs):
+              out = {}
+              for key, value in pairs:
+                  need(key not in out, 'duplicate-json-key')
+                  out[key] = value
+              return out
+
+
+          def parsed(raw):
+              try:
+                  value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_dict,
+                                     parse_constant=lambda _: need(False, 'nonfinite-json'))
+              except (ValueError, UnicodeError, RecursionError):
+                  raise Refusal('malformed-json') from None
+              need(type(value) is dict, 'nonobject-json')
+              return value
+
+
+          def digest(raw):
+              return 'sha256:' + hashlib.sha256(raw).hexdigest()
+
+
+          def single(headers, key, required=True):
+              values = [value.strip() for name, value in headers if name.lower() == key.lower()]
+              need(len(values) == 1 if required else len(values) <= 1, 'ambiguous-http-header')
+              return values[0] if values else None
+
+
+          def descriptor(value, kinds):
+              need(type(value) is dict, 'bad-descriptor')
+              need(value.get('mediaType') in kinds, 'bad-descriptor-media')
+              sha, size = value.get('digest'), value.get('size')
+              need(type(sha) is str and SHA.fullmatch(sha) is not None, 'bad-descriptor-digest')
+              need(type(size) is int and 0 < size <= MAX_BODY, 'bad-descriptor-size')
+              return sha, size, value['mediaType']
+
+
+          def verify_manifest(raw, headers, expected=None):
+              header_sha = single(headers, 'Docker-Content-Digest')
+              actual = digest(raw)
+              need(header_sha == actual, 'manifest-header-digest-mismatch')
+              media = single(headers, 'Content-Type').split(';', 1)[0].strip()
+              need(media in INDEX | MANIFEST, 'unexpected-manifest-media')
+              value = parsed(raw)
+              need(type(value.get('schemaVersion')) is int and value['schemaVersion'] == 2,
+                   'wrong-schema')
+              need(value.get('mediaType') == media, 'manifest-media-mismatch')
+              if expected is not None:
+                  need((actual, len(raw), media) == expected, 'child-descriptor-mismatch')
+              return actual, media, value
+
+
+          def select_child(value):
+              rows = value.get('manifests')
+              need(type(rows) is list and 0 < len(rows) <= 1024, 'bad-index')
+              matches = []
+              for row in rows:
+                  need(type(row) is dict, 'bad-index-row')
+                  platform = row.get('platform')
+                  if type(platform) is dict and platform.get('os') == 'linux' and platform.get('architecture') == 'amd64':
+                      matches.append(row)
+              need(len(matches) == 1, 'missing-or-ambiguous-linux-amd64')
+              platform = matches[0]['platform']
+              need(platform.get('variant') in (None, '', 'v1') and not platform.get('os.features')
+                   and not platform.get('features'), 'unsupported-platform-variant')
+              return descriptor(matches[0], MANIFEST)
+
+
+          def verify_config(raw, headers, expected):
+              sha, size, _ = expected
+              need(len(raw) == size and digest(raw) == sha, 'config-descriptor-mismatch')
+              header_sha = single(headers, 'Docker-Content-Digest', required=False)
+              need(header_sha is None or header_sha == sha, 'config-header-digest-mismatch')
+              value = parsed(raw)
+              need(value.get('os') == 'linux' and value.get('architecture') == 'amd64'
+                   and value.get('variant') in (None, '', 'v1'), 'config-platform-mismatch')
+              return sha
+
+
+          def blob_redirect(location):
+              # Only the official GHCR package CDN, only HTTPS, only one hop, and
+              # never forward the GHCR bearer. URL/query is never logged or emitted.
+              need(type(location) is str and 0 < len(location) <= 8192
+                   and all(0x21 <= ord(ch) < 0x7f for ch in location)
+                   and '\\' not in location, 'unsafe-blob-redirect')
+              try:
+                  url = urlsplit(location)
+                  need(url.scheme == 'https' and url.netloc == BLOB_CDN
+                       and not url.fragment and url.path.startswith('/')
+                       and not url.path.startswith('//'), 'unsafe-blob-redirect')
+              except ValueError:
+                  raise Refusal('unsafe-blob-redirect') from None
+              return url.path + ('?' + url.query if url.query else '')
+
+
+          def request(host, path, *, token=None, accept=None, limit=MAX_BODY, allow_blob_redirect=False):
+              need(host == REGISTRY or (host == BLOB_CDN and token is None and not allow_blob_redirect),
+                   'unexpected-request-host')
+              need(path.startswith('/') and not path.startswith('//'), 'unexpected-request-path')
+              headers = {'Accept-Encoding': 'identity', 'User-Agent': 'PilotSuite-public-digest-check/1'}
+              if token is not None:
+                  headers['Authorization'] = 'Bearer ' + token
+              if accept is not None:
+                  headers['Accept'] = accept
+              conn = http.client.HTTPSConnection(host, timeout=12, context=ssl.create_default_context())
+              redirect = None
+              try:
+                  conn.request('GET', path, headers=headers)
+                  response = conn.getresponse()
+                  hs = response.getheaders()
+                  if response.status in (301, 302, 303, 307, 308):
+                      need(allow_blob_redirect and host == REGISTRY and response.status in (302, 307),
+                           'unexpected-http-redirect')
+                      redirect = blob_redirect(single(hs, 'Location'))
+                  else:
+                      if response.status != 200:
+                          raise Refusal('http-status-' + str(response.status))
+                      coding = single(hs, 'Content-Encoding', required=False)
+                      need(coding is None or coding.lower() == 'identity', 'unexpected-content-encoding')
+                      length = single(hs, 'Content-Length', required=False)
+                      if length is not None:
+                          need(length.isascii() and length.isdecimal() and len(length) <= 10
+                               and 0 < int(length) <= limit, 'bad-content-length')
+                      raw = response.read(limit + 1)
+                      need(0 < len(raw) <= limit and (length is None or int(length) == len(raw)),
+                           'response-size-mismatch')
+                      return raw, hs
+              finally:
+                  conn.close()
+              # A config-only signed CDN URL is a separate unauthenticated GET.
+              return request(BLOB_CDN, redirect, limit=limit)
+
+
+          def anonymous_token(repo):
+              path = '/token?' + urlencode({'service': REGISTRY, 'scope': 'repository:' + repo + ':pull'})
+              raw, _ = request(REGISTRY, path, accept='application/json', limit=MAX_TOKEN_BODY)
+              value = parsed(raw)
+              token = value.get('token', value.get('access_token'))
+              need(type(token) is str and 0 < len(token) < 16384 and BEARER.fullmatch(token) is not None
+                   and ('access_token' not in value or value['access_token'] == token), 'invalid-anonymous-token')
+              return token
+
+
+          def resolve(repo, tag):
+              need((repo, tag) in REFS, 'unexpected-image-reference')
+              token = anonymous_token(repo)
+              path = '/v2/' + repo
+              raw, headers = request(REGISTRY, path + '/manifests/' + tag, token=token, accept=ACCEPT)
+              tag_sha, media, value = verify_manifest(raw, headers)
+              if media in INDEX:
+                  child = select_child(value)
+                  raw, headers = request(REGISTRY, path + '/manifests/' + child[0], token=token, accept=ACCEPT)
+                  manifest_sha, media, value = verify_manifest(raw, headers, child)
+              else:
+                  manifest_sha = tag_sha
+              need(media in MANIFEST, 'not-image-manifest')
+              config = descriptor(value.get('config'), CONFIG)
+              raw, headers = request(REGISTRY, path + '/blobs/' + config[0], token=token,
+                                     limit=config[1], allow_blob_redirect=True)
+              cfg_sha = verify_config(raw, headers, config)
+              return {'ref': REGISTRY + '/' + repo, 'tag': tag, 'platform': 'linux/amd64',
+                      'tag_manifest_digest': tag_sha, 'manifest_digest': manifest_sha, 'config_digest': cfg_sha}
+
+
+          def deadline(_signum, _frame):
+              raise Refusal('overall-time-limit')
+
+
+          def main():
+              signal.signal(signal.SIGALRM, deadline)
+              failed = False
+              for repo, tag in REFS:
+                  signal.alarm(75)
+                  try:
+                      record = resolve(repo, tag)
+                  except Refusal as exc:
+                      # Refusal reasons are fixed code strings or numeric HTTP status;
+                      # no response bodies/URLs/headers/exception objects are printed.
+                      record = {'ref': REGISTRY + '/' + repo, 'tag': tag, 'platform': 'linux/amd64',
+                                'reason': str(exc)}
+                      failed = True
+                  except Exception:
+                      record = {'ref': REGISTRY + '/' + repo, 'tag': tag, 'platform': 'linux/amd64',
+                                'reason': 'transport-or-parse-refused'}
+                      failed = True
+                  finally:
+                      signal.alarm(0)
+                  print(json.dumps(record, sort_keys=True), flush=True)
+              return int(failed)
+
+
+          if __name__ == '__main__':
+              sys.exit(main())
+          PYTHON
