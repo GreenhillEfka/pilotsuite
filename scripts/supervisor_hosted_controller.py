@@ -197,7 +197,50 @@ def stage_fixture(work,run_id):
     private_write(staged/'hosted-source-receipt.json',json.dumps({'source':SOURCE,'run_id':run_id,'members':members},sort_keys=True).encode())
     return staged
 
-def stage_core(run_id):
+def stock_config_state(cfg):
+    # lstat: absence can be transient during stock bootstrap; any other
+    # type (including a dangling symlink) is never treated as readiness.
+    existing=cfg/'configuration.yaml';backup=cfg/'configuration.yaml.original-fixture'
+    if not stat.S_ISDIR(cfg.lstat().st_mode):raise ValueError('unowned config directory')
+    try:backup.lstat()
+    except FileNotFoundError:pass
+    else:raise ValueError('unowned config path')
+    try:info=existing.lstat()
+    except FileNotFoundError:return 'missing',None
+    if stat.S_ISLNK(info.st_mode):return 'symlink',None
+    if not stat.S_ISREG(info.st_mode):return 'wrong_type',None
+    return 'ready',(info.st_dev,info.st_ino,info.st_mode,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+
+def wait_stock_config(cfg,assert_birth,seconds=300):
+    end=time.monotonic()+seconds;previous=None
+    while time.monotonic()<end:
+        assert_birth()
+        status,witness=stock_config_state(cfg)
+        if status!=previous:
+            print(json.dumps({'stage':'stock_config_readiness','outcome':status}),flush=True);previous=status
+        if status=='ready':
+            assert_birth()
+            if time.monotonic()>=end:break
+            return witness
+        if status!='missing':raise ValueError('unowned config path')
+        time.sleep(3)
+    raise ValueError('stock config readiness timed out')
+
+def wait_stock_onboarding(container_id,assert_birth,seconds=300):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        assert_birth()
+        try:ready=docker('exec',container_id,'python3','-c','import urllib.request;print(urllib.request.urlopen("http://127.0.0.1:8123/api/onboarding",timeout=3).status)',timeout=10)=='200'
+        except (ValueError,subprocess.SubprocessError,OSError):ready=False
+        if ready:
+            assert_birth()
+            if time.monotonic()>=end:break
+            return
+        time.sleep(3)
+    raise ValueError('stock onboarding readiness timed out')
+
+def stage_core(run_id,*,confirm_current_config):
+    confirm_current_config();stage('core_staging_prewrite_guard')
     cfg=DATA/'homeassistant';mods=cfg/'custom_components';mods.mkdir(mode=0o700,exist_ok=False)
     stage('core_staging_mods_directory_created')
     native=mods/'pilotsuite_single_action';native.mkdir(mode=0o700);stage('core_staging_native_directory_created')
@@ -217,13 +260,14 @@ def stage_core(run_id):
     header='from datetime import datetime,timedelta,timezone\nimport os\nfrom types import SimpleNamespace as N\nfrom cryptography import x509\nfrom cryptography.hazmat.primitives import hashes,serialization\nfrom cryptography.hazmat.primitives.asymmetric import rsa\nfrom cryptography.x509.oid import NameOID,ExtendedKeyUsageOID\n'
     private_write(test/'cert_fixture.py',(header+ast.get_source_segment(src,func[0])+'\n').encode());stage('core_staging_cert_written')
     private_write(cfg/'ps_hosted_core_client.py',(ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes());stage('core_staging_client_written')
-    stage_core_config(cfg)
+    stage_core_config(cfg,confirm_current_config())
 
-def stage_core_config(cfg):
+def stage_core_config(cfg,expected_config):
     existing=cfg/'configuration.yaml';backup=cfg/'configuration.yaml.original-fixture'
     if backup.exists() or backup.is_symlink():raise ValueError('unowned config path')
     stage('core_staging_config_backup_absent')
-    if not existing.is_file() or existing.is_symlink():raise ValueError('unowned config path')
+    status,witness=stock_config_state(cfg)
+    if status!='ready' or witness!=expected_config:raise ValueError('unowned config path or changed stock config')
     stage('core_staging_config_current_regular')
     existing.rename(backup);stage('core_staging_config_backup_preserved')
     private_write(existing,b'homeassistant:\n  name: Disposable Pair Probe\n  latitude: 0\n  longitude: 0\n  elevation: 0\n  unit_system: metric\n  time_zone: UTC\n\ndefault_config:\n\npilotsuite_single_action:\n  native_zones: true\n  native_sidebar: false\nps_hosted_pair_probe:\n');stage('core_staging_config_written')
@@ -375,18 +419,29 @@ def hosted():
     if boot_version!=CORE_VERSION:
         if cli('core','update','--version',CORE_VERSION).get('result')!='ok':raise ValueError('Core pin update unavailable')
         wait_until(lambda:ready_core()==CORE_VERSION,600)
-    require_pinned_birth(CORE,pins['core'],core_image)
+    initial_core_birth=require_pinned_birth(CORE,pins['core'],core_image)
     stage('actual_pinned_supervisor_core')
+    def initial_core_unchanged():
+        if require_pinned_birth(CORE,pins['core'],core_image)!=initial_core_birth:raise ValueError('initial pinned Core process changed')
     run_id=uuid4().hex;work=Path(tempfile.mkdtemp(prefix='ps-hosted-artifact-'))
     # Core mount is independently verified before writing only disposable data.
-    config_mount=docker('inspect','--format','{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}',CORE)
-    if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
-    stage('fixture_core_mount_attested')
+    def confirm_core_mount():
+        config_mount=docker('inspect','--format','{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}',initial_core_birth[0])
+        if config_mount!=str(DATA/'homeassistant'):raise ValueError('unexpected Core mount')
+    confirm_core_mount();stage('fixture_core_mount_attested')
+    wait_stock_onboarding(initial_core_birth[0],initial_core_unchanged);stage('fixture_initial_stock_onboarding_ready')
+    cfg=DATA/'homeassistant';initial_config=wait_stock_config(cfg,initial_core_unchanged)
+    def confirm_current_config():
+        initial_core_unchanged();confirm_core_mount()
+        status,witness=stock_config_state(cfg)
+        if status!='ready' or witness!=initial_config:raise ValueError('stock config changed during fixture staging')
+        initial_core_unchanged();return initial_config
+    confirm_current_config();stage('fixture_initial_stock_config_ready')
     staged=stage_fixture(work,run_id);expected_roster=staged_roster(staged);stage('fixture_app_source_staged');dest=DATA/'apps/local/ps_pair_fixture'
     if dest.exists() or not dest.parent.is_dir():raise ValueError('fixture store path unknown')
     stage('fixture_local_app_store_ready');shutil.copytree(staged,dest);stage('fixture_app_source_copied')
-    stage_core(run_id);stage('fixture_core_source_config_staged')
-    before_setup_restart=birth(CORE)
+    stage_core(run_id,confirm_current_config=confirm_current_config);stage('fixture_core_source_config_staged')
+    initial_core_unchanged();before_setup_restart=initial_core_birth
     if cli('core','restart').get('result')!='ok':raise ValueError('initial disposable Core restart failed')
     stage('fixture_core_restart_accepted')
     wait_until(lambda:ready_core()==CORE_VERSION and birth(CORE)!=before_setup_restart,600);core_birth=birth(CORE)

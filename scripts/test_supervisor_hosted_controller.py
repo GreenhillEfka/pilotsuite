@@ -231,7 +231,7 @@ class Offline(unittest.TestCase):
         hosted=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='hosted')
         stages=sorted((n.lineno,n.col_offset,ast.literal_eval(n.args[0])) for n in ast.walk(hosted) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='stage')
         names=[n[2] for n in stages];start=names.index('actual_pinned_supervisor_core');end=names.index('native_authenticated_zone_build')
-        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restart_accepted','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
+        self.assertEqual(names[start+1:end],['fixture_core_mount_attested','fixture_initial_stock_onboarding_ready','fixture_initial_stock_config_ready','fixture_app_source_staged','fixture_local_app_store_ready','fixture_app_source_copied','fixture_core_source_config_staged','fixture_core_restart_accepted','fixture_core_restarted_pinned_birth','fixture_core_onboarding_ready','fixture_core_actor_client_started'])
     def test_actual_core_source_stage_and_fixed_config_receipts(self):
         # Pure local disposable filesystem, no Docker/Core. Prove the exact
         # public source copy, cert AST extraction, and backup path once end-to-end.
@@ -239,9 +239,9 @@ class Offline(unittest.TestCase):
             data=Path(t);cfg=data/'homeassistant';cfg.mkdir();original=b'default_config:\n'
             (cfg/'configuration.yaml').write_bytes(original)
             output=io.StringIO()
-            with redirect_stdout(output),patch.object(host,'DATA',data),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):host.stage_core('a'*32)
+            with redirect_stdout(output),patch.object(host,'DATA',data),patch.object(host,'docker',side_effect=AssertionError('unexpected Docker')):host.stage_core('a'*32,confirm_current_config=lambda:host.stock_config_state(cfg)[1])
             stages=[json.loads(line) for line in output.getvalue().splitlines()]
-            self.assertEqual(stages,[{'stage':name,'passed':True} for name in ('core_staging_mods_directory_created','core_staging_native_directory_created','core_staging_native_roster_copied','core_staging_probe_files_written','core_staging_cert_extraction_ready','core_staging_cert_written','core_staging_client_written','core_staging_config_backup_absent','core_staging_config_current_regular','core_staging_config_backup_preserved','core_staging_config_written')])
+            self.assertEqual(stages,[{'stage':name,'passed':True} for name in ('core_staging_prewrite_guard','core_staging_mods_directory_created','core_staging_native_directory_created','core_staging_native_roster_copied','core_staging_probe_files_written','core_staging_cert_extraction_ready','core_staging_cert_written','core_staging_client_written','core_staging_config_backup_absent','core_staging_config_current_regular','core_staging_config_backup_preserved','core_staging_config_written')])
             prefix='custom_components/pilotsuite_single_action/'
             source_names=host.run(['git','-C',str(host.ROOT),'ls-tree','-r','--name-only',host.SOURCE,prefix]).splitlines()
             actual={str(path.relative_to(cfg)) for path in (cfg/prefix).rglob('*') if path.is_file()}
@@ -251,7 +251,7 @@ class Offline(unittest.TestCase):
             self.assertIn(b'ps_hosted_pair_probe:',(cfg/'configuration.yaml').read_bytes())
             self.assertEqual((cfg/'ps_hosted_core_client.py').read_bytes(),(host.ROOT/'scripts/supervisor_hosted_core_client.py').read_bytes())
             probe=cfg/'custom_components/ps_hosted_pair_probe';self.assertEqual((probe/'__init__.py').read_bytes(),(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_bytes());ast.parse((probe/'cert_fixture.py').read_bytes())
-            with redirect_stdout(io.StringIO()),patch.object(host,'DATA',data):self.assertRaises(FileExistsError,host.stage_core,'a'*32)
+            with redirect_stdout(io.StringIO()),patch.object(host,'DATA',data):self.assertRaises(FileExistsError,host.stage_core,'a'*32,confirm_current_config=lambda:None)
 
     def test_core_config_backup_refuses_unowned_paths(self):
         for bad in ('missing','directory','symlink','backup_exists','backup_symlink'):
@@ -264,13 +264,67 @@ class Offline(unittest.TestCase):
                     if bad=='backup_exists':backup.write_bytes(b'prior')
                     else:backup.symlink_to(cfg/'outside')
                 output=io.StringIO()
-                with redirect_stdout(output):self.assertRaises(ValueError,host.stage_core_config,cfg)
+                with redirect_stdout(output):self.assertRaises(ValueError,host.stage_core_config,cfg,None)
                 self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],[] if bad.startswith('backup') else [{'stage':'core_staging_config_backup_absent','passed':True}])
                 if bad.startswith('backup'):self.assertEqual(existing.read_bytes(),b'original')
                 if bad=='backup_exists':self.assertEqual(backup.read_bytes(),b'prior')
                 if bad=='backup_symlink':self.assertTrue(backup.is_symlink())
                 if bad=='symlink':self.assertTrue(existing.is_symlink())
                 if not bad.startswith('backup'):self.assertFalse(backup.exists())
+    def test_stock_config_readiness_waits_missing_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg=Path(t);existing=cfg/'configuration.yaml';clock=[0.0];checks=[];output=io.StringIO()
+            def same_birth():checks.append(True)
+            def sleep(seconds):clock[0]+=seconds;existing.write_bytes(b'stock initial')
+            with redirect_stdout(output),patch.object(host.time,'monotonic',side_effect=lambda:clock[0]),patch.object(host.time,'sleep',side_effect=sleep):
+                witness=host.wait_stock_config(cfg,same_birth,seconds=10)
+            self.assertEqual(len(checks),3);self.assertEqual(host.stock_config_state(cfg),('ready',witness));self.assertEqual(existing.read_bytes(),b'stock initial')
+            self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],[{'stage':'stock_config_readiness','outcome':'missing'},{'stage':'stock_config_readiness','outcome':'ready'}])
+            existing.write_bytes(b'changed initial stock')
+            with redirect_stdout(io.StringIO()):self.assertRaises(ValueError,host.stage_core_config,cfg,witness)
+            self.assertFalse((cfg/'configuration.yaml.original-fixture').exists());self.assertEqual(existing.read_bytes(),b'changed initial stock')
+        for bad in ('symlink','wrong_type','missing','backup','error','birth'):
+            with self.subTest(bad=bad),tempfile.TemporaryDirectory() as t:
+                cfg=Path(t);existing=cfg/'configuration.yaml';clock=[0.0];output=io.StringIO();secret='MUST-NOT-BE-PRINTED synthetic private error or output'
+                if bad=='symlink':existing.symlink_to(cfg/'outside')
+                if bad=='wrong_type':existing.mkdir()
+                if bad=='backup':(cfg/'configuration.yaml.original-fixture').symlink_to(cfg/'outside')
+                def sleep(seconds):clock[0]+=seconds
+                def same_birth():
+                    if bad=='birth':raise ValueError(secret)
+                original=host.stock_config_state
+                def checked(path):
+                    if bad=='error':raise PermissionError(secret)
+                    return original(path)
+                with redirect_stdout(output),patch.object(host.time,'monotonic',side_effect=lambda:clock[0]),patch.object(host.time,'sleep',side_effect=sleep) as sleeping,patch.object(host,'stock_config_state',side_effect=checked):
+                    self.assertRaises((ValueError,PermissionError),host.wait_stock_config,cfg,same_birth,seconds=7)
+                    self.assertEqual(sleeping.call_count,3 if bad=='missing' else 0)
+                self.assertNotIn(secret,output.getvalue())
+                self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],[{'stage':'stock_config_readiness','outcome':bad}] if bad in ('missing','symlink','wrong_type') else [])
+                if bad in ('missing','backup','error','birth'):self.assertFalse(existing.exists())
+
+    def test_core_staging_denied_before_any_source_write(self):
+        with tempfile.TemporaryDirectory() as t:
+            data=Path(t);cfg=data/'homeassistant';cfg.mkdir();original=cfg/'configuration.yaml';original.write_bytes(b'stock initial')
+            def denied():raise ValueError('changed actual Core')
+            with patch.object(host,'DATA',data),redirect_stdout(io.StringIO()):self.assertRaises(ValueError,host.stage_core,'a'*32,confirm_current_config=denied)
+            self.assertEqual(list(cfg.iterdir()),[original]);self.assertEqual(original.read_bytes(),b'stock initial')
+    def test_stock_onboarding_wait_checks_same_birth_and_deadline(self):
+        identity='a'*64
+        for case in ('success','timeout','birth_before','birth_after','birth_during'):
+            with self.subTest(case=case):
+                clock=[0.0];calls=[]
+                def same_birth():
+                    calls.append(True)
+                    if (case=='birth_before' and len(calls)==1) or (case in ('birth_after','birth_during') and len(calls)==2):raise ValueError('changed process')
+                def sleep(seconds):clock[0]+=seconds
+                responses={'success':[ValueError('not ready'),'200'],'timeout':['503']*3,'birth_before':[],'birth_after':['200'],'birth_during':['503']}[case]
+                with patch.object(host.time,'monotonic',side_effect=lambda:clock[0]),patch.object(host.time,'sleep',side_effect=sleep),patch.object(host,'docker',side_effect=responses) as docker:
+                    if case=='success':host.wait_stock_onboarding(identity,same_birth,seconds=7)
+                    else:self.assertRaises(ValueError,host.wait_stock_onboarding,identity,same_birth,seconds=7)
+                    self.assertEqual(docker.call_count,len(responses))
+                    for entry in docker.call_args_list:self.assertEqual(entry.args[:4],('exec',identity,'python3','-c'))
+                self.assertEqual(len(calls),{'success':3,'timeout':3,'birth_before':1,'birth_after':2,'birth_during':2}[case])
     def test_syntax_and_guards(self):
         for name in ('supervisor_hosted_core_probe.py','supervisor_hosted_core_client.py','supervisor_hosted_app_probe.py','supervisor_hosted_controller.py'):ast.parse((host.ROOT/'scripts'/name).read_bytes())
         self.assertNotIn('DISCOVERY_READY=True',(host.ROOT/'scripts/supervisor_hosted_core_probe.py').read_text())
