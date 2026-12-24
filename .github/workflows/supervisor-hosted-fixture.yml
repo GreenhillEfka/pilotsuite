@@ -7,7 +7,7 @@ permissions:
 jobs:
   fixture:
     if: github.repository == 'GreenhillEfka/pilotsuite' && github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/supervisor-141-hosted'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
