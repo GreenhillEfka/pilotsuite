@@ -474,21 +474,46 @@ def install_failure_presence(assert_system,*,baseline=False):
     print(json.dumps({'stage':'fixture_app_pre_install_presence' if baseline else 'fixture_app_after_install_failure','container_present':container,'image_present':image,'data_directory_present':data}),flush=True)
     if baseline and (container or image or data):raise ValueError('fixture resources unexpectedly present')
 
+def builder_events(assert_system,since_ns,until_ns):
+    # Only exact own stock builder; no logs or event payloads exported.
+    # Historical Docker event cache is bounded: absence means unobserved,
+    # never proof the builder did not run.
+    if type(since_ns) is not int or type(until_ns) is not int or since_ns<=0 or not 0<until_ns-since_ns<=600_000_000_000:raise ValueError('invalid fixture event window')
+    def stamp(ns):return f'{ns//1_000_000_000}.{ns%1_000_000_000:09d}'
+    name='app_builder_'+SLUG
+    assert_system()
+    raw=docker('events','--since',stamp(since_ns),'--until',stamp(until_ns),
+               '--filter','type=container','--filter','container='+name,
+               '--filter','event=create','--filter','event=start','--filter','event=die','--filter','event=destroy',
+               '--format','{{.Type}}|{{.Action}}|{{.Actor.ID}}|{{index .Actor.Attributes "name"}}|{{index .Actor.Attributes "exitCode"}}',timeout=15)
+    rows=raw.splitlines()
+    if len(rows)>16:raise ValueError('unexpected fixture event count')
+    seen=set();identity=None;exit_status='unobserved';order=('create','start','die','destroy');last=-1
+    for row in rows:
+        fields=row.split('|')
+        if len(fields)!=5:raise ValueError('unexpected fixture event shape')
+        kind,action,uid,observed_name,code=fields
+        if kind!='container' or action not in ('create','start','die','destroy') or not re.fullmatch('[a-f0-9]{64}',uid) or observed_name!=name or (identity is not None and identity!=uid) or action in seen:raise ValueError('unexpected fixture event identity')
+        if order.index(action)<=last:raise ValueError('unexpected fixture event order')
+        last=order.index(action)
+        if action=='die':
+            if not re.fullmatch(r'(?:0|[1-9][0-9]{0,2})',code) or int(code)>255:raise ValueError('unexpected builder exit')
+            exit_status='zero' if code=='0' else 'nonzero'
+        elif code!='':raise ValueError('unexpected builder exit attribute')
+        identity=uid;seen.add(action)
+    assert_system()
+    print(json.dumps({'stage':'fixture_builder_historical_events','create_observed':'create' in seen,'start_observed':'start' in seen,'die_observed':'die' in seen,'destroy_observed':'destroy' in seen,'exit_observed':exit_status,'coverage':'bounded_cache_observation_only'}),flush=True)
+
 def phase(client,op,**fields):
     client.stdin.write(json.dumps({'op':op,**fields},separators=(',',':'))+'\n');client.stdin.flush()
     value=recv(client)
     if op=='install' and type(value) is dict:
-        optional={'supervisor_supported','job_state','job_child_seen','job_child_retained'}
-        required={'phase','step','reason'}
-        fields=set(value)
-        valid_optional=(('supervisor_supported' not in value or type(value['supervisor_supported']) is bool) and ('job_state' not in value or type(value['job_state']) is str and value['job_state'] in ('synchronous','pending','complete','failed')) and ('job_child_seen' not in value or type(value['job_child_seen']) is bool) and ('job_child_retained' not in value or type(value['job_child_retained']) is bool) and (value.get('job_child_retained') is not True or value.get('job_child_seen') is True))
-        if required<=fields<=required|optional and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','store','supervisor','install','start','witness') and type(value['reason']) is str and value['reason'] in ('transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','job_invalid','job_timeout','job_failed','job_observation_unavailable','installed_metadata_mismatch','apparmor','unknown') and valid_optional:
+        if set(value) in ({'phase','step','reason'},{'phase','step','reason','supervisor_supported'}) and value['phase']=='install_failure' and type(value['step']) is str and value['step'] in ('reload','store','supervisor','install','start','witness') and type(value['reason']) is str and value['reason'] in ('transport_or_malformed','store_absent','store_mismatch','already_installed','store_unavailable','supervisor_mismatch','supervisor_unhealthy','job_supervisor_update_required','job_unhealthy','job_internet','job_free_space','job_plugins','architecture','build','app_unknown','filesystem','repository_confinement','stock_generic','registry_auth','registry_rate_limit','installed_metadata_mismatch','unknown') and ('supervisor_supported' not in value or type(value['supervisor_supported']) is bool):
             diagnostic={'stage':'fixture_app_actor_install','step':value['step'],'reason':value['reason'],'passed':False}
-            for field in sorted(optional&fields):diagnostic[field]=value[field]
+            if 'supervisor_supported' in value:diagnostic['supervisor_supported']=value['supervisor_supported']
             print(json.dumps(diagnostic),flush=True);raise InstallPhaseRejected(value['step'])
-        success={'phase','native_zone_build','supervisor_supported','job_state'}
-        if success<=fields<=success|{'job_child_seen','job_child_retained'} and value['phase']=='install' and value['native_zone_build'] is True and valid_optional and ((value['job_state']=='synchronous' and not {'job_child_seen','job_child_retained'}&fields) or (value['job_state']=='complete' and value.get('job_child_seen') is True and value.get('job_child_retained') is True)):
-            print(json.dumps({'stage':'fixture_app_install_prechecks','passed':True,**{field:value[field] for field in sorted(optional&fields)}}),flush=True)
+        if set(value)=={'phase','native_zone_build','supervisor_supported'} and value['phase']=='install' and value['native_zone_build'] is True and type(value['supervisor_supported']) is bool:
+            print(json.dumps({'stage':'fixture_app_install_prechecks','passed':True,'supervisor_supported':value['supervisor_supported']}),flush=True)
             return value
         raise ValueError('Core install phase mismatch')
     if value.get('phase')!=op or value.get('native_zone_build') is not True:raise ValueError('Core phase mismatch')
@@ -601,10 +626,14 @@ def hosted():
             restarted_core_unchanged()
             if require_pinned_birth(SUP,pins['supervisor'],sup_image)!=initial_supervisor_birth:raise ValueError('pinned Supervisor changed')
         install_failure_presence(assert_diagnostic_system,baseline=True)
+        attempt_start=time.time_ns()
         try:phase(client,'install')
         except InstallPhaseRejected as exc:
+            attempt_end=time.time_ns()
             if exc.step=='install':
                 try:install_failure_presence(assert_diagnostic_system)
+                except (ValueError,OSError,subprocess.SubprocessError):pass
+                try:builder_events(assert_diagnostic_system,attempt_start,attempt_end)
                 except (ValueError,OSError,subprocess.SubprocessError):pass
             raise
         assert_diagnostic_system()
