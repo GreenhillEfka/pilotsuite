@@ -3,11 +3,12 @@
 import asyncio
 import json
 from copy import deepcopy
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 import sys
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import ClientSession, web
 
@@ -162,9 +163,35 @@ async def serve(directory, phase):
         })
         service.client.script_config = AsyncMock(return_value={'sequence':[{'action':'light.turn_off','target':{'entity_id':'light.tagged'}}]})
     app_runner, proxy = web.AppRunner(app), None
+    owner_fixture = ExitStack()
     await app_runner.setup()
     if version_fixture:await service.refresh(reason='disposable-version-fixture',stream_resync=True)
     try:
+        if os.environ.get('PILOTSUITE_TEST_SYNTHETIC_INVENTORY_OWNER') == '1':
+            # Only the existing synthetic stock-inventory browser cases opt in.
+            # The actual HA client stays tokenless; this is a fixture-owned
+            # current actor for the existing GET projection, not a Supervisor.
+            from pilotsuite import hermes_catalog_api as authority
+            assert not service.client._token
+            actor = 'a' * 32
+            fixture_token = 'fixture-only-stock-owner'
+            fixture_scope = replace(settings, supervisor_token=fixture_token)
+            service.settings = fixture_scope
+            def synthetic_ingress_actor(request, current):
+                transport = request.transport
+                peer = transport.get_extra_info('peername') if transport is not None else None
+                if (current is fixture_scope and request.method == 'GET'
+                        and request.path == '/api/v1/habitus-inventory'
+                        and request.remote == '127.0.0.1' and isinstance(peer, tuple)
+                        and peer[0] == '127.0.0.1'):
+                    return actor
+                return None
+            async def synthetic_verify_admin(token, current, *, native_panel=False):
+                return (not native_panel and token == fixture_token and current == actor
+                        and authority.current_human_admin([{'id':actor,'is_active':True,
+                            'system_generated':False,'is_owner':True,'group_ids':['system-admin']}], current))
+            owner_fixture.enter_context(patch.object(authority, 'ingress_actor', side_effect=synthetic_ingress_actor))
+            owner_fixture.enter_context(patch.object(authority, 'verify_admin', side_effect=synthetic_verify_admin))
         assert await service.zones.list() == []
         seeded_id = None
         if phase in ('seeded', 'fraction', 'mismatch'):
@@ -236,9 +263,14 @@ async def serve(directory, phase):
             if seeded_id:
                 assert await service.context.get(seeded_id) == expected_context, 'Native reads must preserve custom roles'
     finally:
-        if proxy is not None:
-            await proxy.cleanup()
-        await app_runner.cleanup()
+        try:
+            if proxy is not None:
+                await proxy.cleanup()
+            await app_runner.cleanup()
+        finally:
+            owner_fixture.close()
+            service.settings = settings
+            assert not service.client._token
 
 
 if __name__ == '__main__':

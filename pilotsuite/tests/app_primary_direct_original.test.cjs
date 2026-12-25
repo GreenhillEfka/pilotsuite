@@ -25,4 +25,13 @@ test('actual primary selected zone exposes exact visible original actions once; 
   assert.equal(walk(direct).filter(n=>n.attrs['aria-label']?.startsWith('Home-Assistant-Original:')).length,ids.length);
   const prior=make(null);assert.equal(cls(prior,'ps-room-inventory')[0].open,false);assert.equal(walk(prior).filter(n=>n.attrs['aria-label']?.startsWith('Home-Assistant-Original:')).length,0);
 });
-test('only current direct App passes original factory to primary renderer',()=>assert.match(src,/rooms\.render\(data,habitusLink,lastRoom,directAppOverview&&data\.source_status==='current'\?directOriginalButton:null\)/));
+test('actual primary render call only provides original factory in current exact owning App',()=>{
+ const line=src.match(/^\s*if\(rooms\)inventoryBody\.append\(rooms\.render\(data,habitusLink,lastRoom,.*$/m)?.[0];assert(line);
+ for(const [direct,current,owner,wanted] of [[true,true,true,true],[true,true,false,false],[true,false,true,false],[false,true,true,false],[false,true,false,false]]){
+  const original=()=>{},seen=[],data={source_status:current?'current':'unavailable'},habitusLink=()=>{},lastRoom='binary_sensor.anchor';
+  const rooms={render(...args){seen.push(args);return {};}};const inventoryBody={append(){}};
+  vm.runInNewContext(line,{rooms,inventoryBody,data,habitusLink,lastRoom,directAppOverview:direct,borrowedAppFrame:()=>owner,directOriginalButton:original});
+  assert.equal(seen.length,1);assert.equal(seen[0][0],data);assert.equal(seen[0][1],habitusLink);assert.equal(seen[0][2],lastRoom);
+  assert.equal(seen[0][3],wanted?original:null,'no original factory for unowned, stale or non-direct view');
+ }
+});

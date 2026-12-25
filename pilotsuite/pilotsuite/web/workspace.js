@@ -1725,7 +1725,7 @@
     E('p','Stichzeitpunkt statt Live-Bestand. Die Projektion erfasst Anker und ausgewähltes Registry-Inventar; fehlende Objekte sind kein Beleg für deren Abwesenheit. Keine gespeicherten Rollen, Beobachtungen oder historischen Läufe.', 'ps-muted'));
    const nativeReadings=data.native_readings===true;
    const rooms=productEvidence&&nativeReadings&&!single&&window.PilotSuiteRooms;
-   if(rooms)inventoryBody.append(rooms.render(data,habitusLink,lastRoom,directAppOverview&&data.source_status==='current'?directOriginalButton:null));
+   if(rooms)inventoryBody.append(rooms.render(data,habitusLink,lastRoom,directAppOverview&&data.source_status==='current'&&borrowedAppFrame()?directOriginalButton:null));
    if(nativeReadings){const usable=data.items.filter(row=>row.covered_area_ids?.length).length;
     inventoryBody.append(E('p',`${usable} nativ zugeordnet · ${data.total-usable} nicht eindeutig bestätigt.`, 'ps-muted'));}
    if(!nativeReadings)inventoryBody.append(E('p',`${data.counts.bound} gebunden · ${data.counts.open} offen · ${data.counts.ambiguous} mehrdeutig · ${data.counts.unreadable} nicht prüfbar.`));

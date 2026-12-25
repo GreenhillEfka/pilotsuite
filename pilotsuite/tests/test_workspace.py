@@ -135,8 +135,29 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             'labels': [{'label_id':'habitus_zone'}] + [{'label_id':label_id, 'description':'a' * 240}
                                                       for label_id in label_ids],
         }
-        with patch.object(service.client, 'snapshot', AsyncMock(return_value=snapshot)):
-            response = await self.client.get('/api/v1/habitus-inventory')
+        from pilotsuite import hermes_catalog_api as authority
+        path = '/api/v1/habitus-inventory'
+        actor = 'a' * 32
+        headers = {'X-Remote-User-Id': actor, 'X-Remote-User-Groups': 'system-admin', 'Sec-Fetch-Site': 'same-origin'}
+        # A local TestClient is the simulated trusted proxy only for this
+        # fixture. Exercise the real transport/header admission, and mock the
+        # independent fresh Supervisor admin verification (no external IO).
+        with patch.object(authority, 'PEER', '127.0.0.1'), patch.object(
+                authority, 'verify_admin', AsyncMock(return_value=True)) as verify, patch.object(
+                service.client, 'snapshot', AsyncMock(return_value=snapshot)) as read:
+            self.assertEqual((await self.client.get(path, headers=headers)).status, 403)
+            verify.assert_not_awaited()
+            read.assert_not_awaited()
+            service.settings = replace(service.settings, supervisor_token='fixture-only-token',
+                                       ingress_allowed_peers=('127.0.0.1',), ha_ws_url='ws://supervisor/core/websocket')
+            self.assertEqual((await self.client.get(path)).status, 403)
+            self.assertEqual((await self.client.get(path, headers={**headers, 'X-Remote-User-Groups':'system-users'})).status, 403)
+            verify.assert_not_awaited()
+            read.assert_not_awaited()
+            response = await self.client.get(path, headers=headers)
+            self.assertEqual(verify.await_count, 2)
+            self.assertEqual([call.args for call in verify.await_args_list], [('fixture-only-token', actor)] * 2)
+            read.assert_awaited_once()
             self.assertLess(len(await response.read()), 4096)
             self.assertEqual(response.status, 503)
             self.assertEqual(response.headers['Cache-Control'], 'no-store')
