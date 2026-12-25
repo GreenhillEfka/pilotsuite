@@ -299,7 +299,7 @@ function psSensorComparisonStateMarker(states,reading,kind,confirmed=true,witnes
     sample.last_changed,sample.last_updated,sample.last_reported??null,sample.context?.id??null]);
 }
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.14","protocol":3,"backend":"3d1e6472bd8a026cf2d9be3a41320759a34f074bac9bd71a236c7eb6d40d42f1","frontend":"ec74873ec889cf5b196b62cb5834b1cdcf8f0e23e0c503bc6dfa95cbc8e01515"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.14","protocol":3,"backend":"3d1e6472bd8a026cf2d9be3a41320759a34f074bac9bd71a236c7eb6d40d42f1","frontend":"24344d49d0674148508319ab544e0cc268b8c409fe534e080e922e230702cb4a"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -2302,14 +2302,14 @@ class PilotSuiteAction extends HTMLElement {
       !!actor&&this.ha.user?.id===actor&&this.ha.user?.is_admin===true&&this.ha.connection===connection&&
       connection?.connected===true&&this.ha.panelContract?.legacy!==true&&!document.hidden;
     const stopRegistry=()=>{const prior=registryWatch;registryWatch=null;try{prior?.handle?.stop();}catch{}prior?.settle(false);};
-    const invalidate=()=>{stopRegistry();generation++;snapshot=null;deviceProjection=null;for(const listener of listeners)listener();};
+    const invalidate=(reason='lifecycle')=>{stopRegistry();generation++;snapshot=null;deviceProjection=null;for(const listener of listeners)listener(reason);};
     const startRegistry=()=>{
       if(!app||!current()||registryWatch||typeof this.ha.watchNativeBrainScope!=='function')return;
       let resolveReady;const ready=new Promise(resolve=>{resolveReady=resolve;});
       const ticket={handle:null,ready,settle:value=>{clearTimeout(ticket.timeout);resolveReady(value);},confirmed:false,timeout:null};registryWatch=ticket;
       ticket.timeout=setTimeout(()=>{if(registryWatch===ticket)stopRegistry();},2500);
       try{
-        const handle=this.ha.watchNativeBrainScope(()=>{if(registryWatch===ticket&&current())invalidate();});ticket.handle=handle;
+        const handle=this.ha.watchNativeBrainScope(()=>{if(registryWatch===ticket&&current())invalidate('registry');});ticket.handle=handle;
         if(registryWatch!==ticket){handle?.stop();return;}
         void Promise.resolve(handle?.ready).then(ok=>{
           if(registryWatch!==ticket)return;
@@ -3839,7 +3839,7 @@ class PilotSuiteAction extends HTMLElement {
         }else ready=Promise.resolve(false);
         hub.ready=Promise.resolve(ready).then(ok=>{if(ok!==true||!hubCurrent(hub)){stopHub(hub);return false;}return true;},()=>{stopHub(hub);return false;});
       }
-      return {ready:hub.ready.then(ok=>ok&&!stopped&&hubCurrent(hub)),stop};
+      return {ready:hub.ready.then(ok=>ok&&!stopped&&hubCurrent(hub)),current:()=>!stopped&&hubCurrent(hub)&&app&&hub.appWatch?.current?.()===true,stop};
     };
     // One staged actor-bound server watch replaces the old stock reload
     // subscription. Its own registry invalidation is server-side; existing
@@ -5003,7 +5003,7 @@ class PilotSuiteAction extends HTMLElement {
         !['unknown','unavailable'].includes(sample.state)&&!sample.attributes?.restored&&!sample.attributes?.assumed_state;
     };
     const clear=(entry,message)=>{
-      entry.generation++;entry.stopWatch?.();entry.stopWatch=null;entry.view?.destroy();entry.view=null;
+      entry.generation++;entry.stopWatch?.();entry.stopWatch=null;entry.watchCurrent=null;entry.view?.destroy();entry.view=null;
       if(activeEntry===entry)activeEntry=null;
       entry.expand.hidden=true;entry.expand.setAttribute('aria-pressed','false');entry.expand.textContent='Standbild vergrößern';entry.card.removeAttribute('data-expanded');
       entry.status.textContent=message;entry.open.hidden=false;entry.open.disabled=!visible(entry)||!stateAvailable(entry);
@@ -5024,11 +5024,27 @@ class PilotSuiteAction extends HTMLElement {
         // previews require confirmed invalidation dependencies, without fallback.
         if(!access?.authorized||!watchScope||typeof access.revision!=='string')throw Error('camera scope');
         const watch=adapter.watch((type,data)=>{
-          if(activeEntry===entry&&entry.generation===generation&&(type==='disconnected'||module.cameraScopeAffected(watchScope,type,data)))
+          const identifier={entity_registry_updated:['entity_id','old_entity_id','id','registry_id'],area_registry_updated:['area_id','old_area_id'],device_registry_updated:['device_id','old_device_id'],label_registry_updated:['label_id','old_label_id']}[type];
+          const fields=data?.changes&&typeof data.changes==='object'&&!Array.isArray(data.changes)?Object.keys(data.changes):[];
+          const entityName=id=>typeof id==='string'&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id);
+          const identified=type==='entity_registry_updated'?entityName(data?.entity_id)&&(data?.old_entity_id===undefined||entityName(data.old_entity_id)):
+            Array.isArray(identifier)&&identifier.some(key=>typeof data?.[key]==='string'&&data[key]);
+          const known=Array.isArray(identifier)&&data&&typeof data==='object'&&!Array.isArray(data)&&
+            ['create','update','remove'].includes(data.action)&&identified&&(data.action!=='update'||fields.length>0);
+          // HA registry changes report the *old* values. A foreign binary
+          // sensor or area can acquire a competing owner marker/association
+          // even when its previous labels were unrelated. A cosmetic name
+          // change proves no such transition; uncertain ownership does not.
+          const potentialAnchor=type==='entity_registry_updated'&&[data?.entity_id,data?.old_entity_id]
+            .some(id=>typeof id==='string'&&/^binary_sensor\./.test(id));
+          const ownershipUncertain=(potentialAnchor||type==='area_registry_updated')&&
+            (data?.action==='create'||data?.action==='update'&&fields.some(field=>!['name','icon','aliases'].includes(field)));
+          if(activeEntry===entry&&entry.generation===generation&&(!known||ownershipUncertain||module.cameraScopeAffected(watchScope,type,data)))
             clear(entry,'Kamerazugriff oder Zuordnung geändert. Standbild bei Bedarf erneut anzeigen.');
         });
         entry.stopWatch=watch.stop;
         if(!await watch.ready||!valid())throw Error('camera watch');
+        entry.watchCurrent=watch.current;
         entry.view=module.mountZoneCameraDetail(entry.picture,{anchor,entity:entry.entity,name:entry.name,showHeading:false,scopeCurrent:valid,
           loadSnapshot:request=>valid()?adapter.snapshot({...request,verifyAccess:record=>JSON.stringify(module.cameraWatchScope(record?.scope_watch,anchor,entry.entity))===JSON.stringify(watchScope)}):null});
         await entry.view.show({depth:'camera-preview',authorized:true,revision:access.revision});
@@ -5046,7 +5062,19 @@ class PilotSuiteAction extends HTMLElement {
     const hide=()=>{if(doc.hidden)clearAll('Standbild geschlossen. Bei Bedarf erneut anzeigen.');
       else for(const entry of entries)entry.open.disabled=observer?!visible(entry)||!stateAvailable(entry):!stateAvailable(entry);};
     doc.addEventListener('visibilitychange',hide);
-    shared.onInvalidate(()=>{if(!disposed)clearAll('Kamerazugriff nicht mehr bestätigt.');});
+    shared.onInvalidate(reason=>{
+      if(disposed)return;
+      if(reason!=='registry'){clearAll('Kamerazugriff nicht mehr bestätigt.');return;}
+      // A grouped projection retirement is not a camera authorization. Only
+      // an already mounted image with its own current exact dependency watch
+      // may survive this generic notice; that same hub still delivers the
+      // actual event to its scoped listener (relevant/unknown clears there).
+      for(const entry of entries){
+        entry.attempted=true;
+        if(entry===activeEntry&&entry.view&&entry.picture.querySelector('img')&&entry.watchCurrent?.()===true&&visible(entry)&&stateAvailable(entry))continue;
+        clear(entry,'Kamerazugriff nicht mehr bestätigt.');
+      }
+    });
     this.disposeWorkspaceCameras=()=>{disposed=true;observer?.disconnect();doc.removeEventListener('visibilitychange',hide);clearAll('Standbild geschlossen.');};
     void (async()=>{
       try{
@@ -5071,7 +5099,7 @@ class PilotSuiteAction extends HTMLElement {
           status.textContent='Standbild beim Anzeigen';status.setAttribute('role','status');
           action.type=expand.type='button';action.textContent='Standbild anzeigen';action.disabled=true;
           expand.textContent='Standbild vergrößern';expand.hidden=true;expand.setAttribute('aria-pressed','false');
-          const entry={entity,name,card,status,picture,open:action,expand,visible:false,attempted:false,generation:0,view:null,stopWatch:null};
+          const entry={entity,name,card,status,picture,open:action,expand,visible:false,attempted:false,generation:0,view:null,stopWatch:null,watchCurrent:null};
           entries.push(entry);action.onclick=()=>void open(entry);
           expand.onclick=()=>{if(!visible(entry)||!entry.view||!picture.querySelector('img'))return;
             const large=card.toggleAttribute('data-expanded');expand.setAttribute('aria-pressed',String(large));expand.textContent=large?'Standbild verkleinern':'Standbild vergrößern';};
@@ -10177,7 +10205,7 @@ class PilotSuiteAction extends HTMLElement {
       const inAppShell=this.dataset.pilotAppShell==='true';
       this.draw('3D-Brain',inAppShell?'':'Gesamtübersicht, Zonen und Regelzweige in derselben Karte.',{shellHeading:inAppShell});
       const host=document.createElement('div');this.shadowRoot.append(host);
-      let drillRequest=0, followZone=null, selectHistoricalZone=null, pauseObservation=null, timerScope=null,operationLease=null;
+      let drillRequest=0, followZone=null, selectHistoricalZone=null, pauseObservation=null, pauseSelectedObservation=null,timerScope=null,operationLease=null;
       const clearOperation=()=>{operationLease?.clear();operationLease=null;};
       let historicalGeneration=0,historicalSelection=false;
       let startupConsumed=false,startupGeneration=0;
@@ -10472,6 +10500,13 @@ class PilotSuiteAction extends HTMLElement {
       const stopDrillRegistry=ticket=>{if(!ticket)return;const stop=ticket.stopRegistry;ticket.stopRegistry=null;ticket.registryReady=false;ticket.registryCurrent=null;stop?.();};
       const invalidateOriginal=()=>{
         const prior=originalDrill;clearOperation();stopDrillRegistry(prior);originalDrill=null;nativeOriginalScope=null;originalScope=null;mediaScope=null;sensorImpactScope=null;closeEntityDetails();
+        if(prior){
+          // A registry/authority loss also retires the exact selected timer
+          // wake and its live observer. A separate deliberate read of another
+          // zone is not owned by this drill and remains independent.
+          if(timerScope?.ticket===prior)timerScope=null;
+          if(pauseSelectedObservation?.(prior.anchor))snapshots.delete(prior.anchor);
+        }
         // The visible diagnostic belongs to the same selected drill, not
         // merely its action buttons. Withdraw it on the existing authority
         // invalidation path even if no HA state event follows.
@@ -10483,7 +10518,8 @@ class PilotSuiteAction extends HTMLElement {
         stopPin('',true);clearOperation();clearOverviewPaths();stopDrillRegistry(originalDrill);
           closeEntityDetails();this.sceneAftercheckFlow?.clear();originalScope=null;nativeOriginalScope=null;ruleComparisonScope=null;cameraScope=null;mediaScope=null;sceneSearchScope=null;originalStatus.hidden=true;originalStatus.textContent='';
           sensorImpactScope=null;motionZoneAuthority=null;
-          if(timerScope?.anchor!==anchor)timerScope=null;
+          // Even a same-anchor replacement cannot reuse the old timer ticket.
+          timerScope=null;timerFeed?.(this.ha.states);
           const request=++drillRequest,sceneEpoch=sceneSearchEpoch,authority=this.brainOriginalAuthority(seq);
           const originalTicket={anchor,detail,current:authority,registryReady:false,stopRegistry:null};originalDrill=originalTicket;
           if(inAppShell)brain.updateSensors(this.ha.states);
@@ -10539,7 +10575,13 @@ class PilotSuiteAction extends HTMLElement {
               .flatMap(row=>Array.isArray(row.timer_targets)?row.timer_targets.slice(0,64):[])
               .filter(entity=>typeof entity==='string'&&/^timer\.[a-z0-9_]{1,128}$/.test(entity)))]:[];
             // Only native scoped topology, never target names or arbitrary state churn.
-            timerScope=timers.length<=64?{anchor,timers}:null;
+            const requiresTimerRegistry=inAppShell&&!nativeLegacy&&(this.ha.panelContract?.nativeStatus?.protocol===PS_NATIVE_BUILD.protocol||originalTicket.registryReady===true);
+            const timerCurrent=()=>originalCurrent()&&(!requiresTimerRegistry||originalTicket.registryReady===true&&originalTicket.registryCurrent?.()===true);
+            // Legacy/unattested compatibility keeps its existing authority
+            // checks; a contracted/ACKed modern registry watch may never be
+            // replaced by the old fallback after observed retirement.
+            timerScope=available&&timers.length<=64&&timerCurrent()?{anchor,timers,ticket:originalTicket,current:timerCurrent}:null;
+            timerFeed?.(this.ha.states);
             const legacyMemberCards=inAppShell&&this.ha.panelContract?.legacy===true;
             const helpers=new Map();
             if(!legacyMemberCards&&this.ha.panelContract?.legacy!==true&&Array.isArray(zone.members))
@@ -10970,7 +11012,12 @@ class PilotSuiteAction extends HTMLElement {
           cancel();read.disabled=false;live.disabled=false;live.setAttribute('aria-pressed','false');
           caption.textContent='';setJump(null);brain.clearRun();brain.clearActivePaths();result.replaceChildren();
         };
-        pauseObservation=reset;select.onchange=reset;
+        pauseObservation=reset;
+        pauseSelectedObservation=anchor=>{
+          if(select.value!==anchor||live.getAttribute('aria-pressed')!=='true')return false;
+          reset();return true;
+        };
+        select.onchange=reset;
         const scan=async(watch)=>{
           if(!runAuthority())return;
           reset();
@@ -10978,25 +11025,31 @@ class PilotSuiteAction extends HTMLElement {
           const active=()=>id===capture&&region.isConnected&&runAuthority();
           const observation=this.workspaceRunObservation();
           live.setAttribute('aria-pressed',String(watch));
-          let scheduledAt=Infinity, lastRead=-Infinity, dirty=false, baselineScope=null, markers=new Map();
-          const schedule=(delay)=>{
+          let scheduledAt=Infinity,scheduledScope=null,lastRead=-Infinity,dirtyScope=null,baselineScope=null,markers=new Map();
+          const currentTimer=scope=>!!scope&&scope===timerScope&&scope.anchor===anchor&&scope.current?.()===true;
+          const timerWakeCurrent=scope=>!scope||currentTimer(scope);
+          const schedule=(delay,scope=null)=>{
+            if(!timerWakeCurrent(scope))return;
             const due=Date.now()+delay;
             if(due>=scheduledAt)return;
             clearTimeout(timer);
-            scheduledAt=due;timer=setTimeout(refresh,delay);
+            scheduledAt=due;scheduledScope=scope;timer=setTimeout(()=>{
+              scheduledAt=Infinity;scheduledScope=null;timer=null;
+              if(timerWakeCurrent(scope))void refresh(scope);
+            },delay);
           };
           const expeditedDelay=()=>Math.max(300,lastRead+1250-Date.now());
-          const refresh=async()=>{
-            if(!active())return;
-            scheduledAt=Infinity;timer=null;
-            if(document.hidden&&watch){schedule(4000);return;}
-            if(readingRuns){pendingRefresh=refresh;return;}
-            readingRuns=true;lastRead=Date.now();dirty=false;
+          const refresh=async(scope=null)=>{
+            if(!active()||!timerWakeCurrent(scope))return;
+            scheduledAt=Infinity;scheduledScope=null;timer=null;
+            if(document.hidden&&watch){schedule(4000,scope);return;}
+            if(readingRuns){pendingRefresh=()=>refresh(scope);return;}
+            readingRuns=true;lastRead=Date.now();dirtyScope=null;
             if(!observation.hasBaseline){read.disabled=true;result.textContent='Letzte 15 Minuten werden geprüft …';}
             brain.beginActivePaths(anchor);
             try{
               const snapshot=await readSnapshot(anchor);
-              if(!active())return;
+              if(!active()||!timerWakeCurrent(scope))return;
               const runs=snapshot.runs;
               if(snapshot.activePaths===null)brain.clearActivePaths();
               else brain.showActivePaths(anchor,this.currentBrainActivePaths(snapshot.activePaths,this.ha.states),{
@@ -11025,7 +11078,7 @@ class PilotSuiteAction extends HTMLElement {
                 this.mountSelectedRunEvidence(item,anchor,row,active,readSnapshot);
               }
             }catch{
-              if(!active())return;
+              if(!active()||!timerWakeCurrent(scope))return;
               setJump(null);brain.clearRun();brain.clearActivePaths();caption.textContent='';
               result.textContent='Regelspuren für diese Zone nicht verfügbar.';
               observation.lost();
@@ -11034,22 +11087,27 @@ class PilotSuiteAction extends HTMLElement {
               const next=pendingRefresh;pendingRefresh=null;
               if(active()){
                 read.disabled=false;
-                if(watch&&(!inAppShell||dirty))schedule(!document.hidden&&dirty?expeditedDelay():4000);
+                const dirty=currentTimer(dirtyScope)?dirtyScope:null;
+                if(watch&&(!inAppShell||dirty))schedule(!document.hidden&&dirty?expeditedDelay():4000,dirty);
               }
               if(next)queueMicrotask(next);
             }
           };
           if(watch){
             timerFeed=states=>{
-              if(!active()||document.hidden||!timerScope||timerScope.anchor!==anchor){
-                baselineScope=null;markers=new Map();return;
+              const scope=timerScope;
+              if(scheduledScope&&!currentTimer(scheduledScope)){
+                clearTimeout(timer);timer=null;scheduledAt=Infinity;scheduledScope=null;
               }
-              const current=this.brainTimerEventMarkers(timerScope.timers,states);
-              const activated=baselineScope===timerScope&&[...current].some(([entity,mark])=>markers.get(entity)!==mark);
-              baselineScope=timerScope;markers=current;
+              if(!active()||document.hidden||!currentTimer(scope)){
+                baselineScope=null;dirtyScope=null;markers=new Map();return;
+              }
+              const current=this.brainTimerEventMarkers(scope.timers,states);
+              const activated=baselineScope===scope&&[...current].some(([entity,mark])=>markers.get(entity)!==mark);
+              baselineScope=scope;markers=current;
               if(!activated)return;
-              dirty=true;
-              if(!readingRuns)schedule(expeditedDelay());
+              dirtyScope=scope;
+              if(!readingRuns)schedule(expeditedDelay(),scope);
             };
             timerFeed(this.ha.states);
           }

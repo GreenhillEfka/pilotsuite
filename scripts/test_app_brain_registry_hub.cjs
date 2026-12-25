@@ -8,6 +8,7 @@ const create=new Function(body+'\nreturn createSharedRegistryWatch;')();
 const physicalBody=src.slice(src.indexOf('  function watchRegistryTypes('),src.indexOf('  function watchHistoricalPinScope('));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no;});return {promise,resolve,reject};};
+const completionDeadline=setTimeout(()=>{console.error('registry hub test never completed');process.exitCode=1;},10000);
 (async()=>{
  let current=true,starts=0;const transports=[];
  const hub=create(invalidate=>{const ready=deferred(),row={invalidate,ready,stops:0};transports.push(row);starts++;return {ready:ready.promise,stop(){row.stops++;}};},()=>current);
@@ -26,12 +27,49 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((ok,no)=>{resol
  let seq=0;const hooks=new Map(),calls=[],acks=new Map(),unsub=[];
  const conn={connected:true},call=(message,hook)=>{if(message.type==='unsubscribe_events'){unsub.push(message.subscription);return Promise.resolve({});}
   const id=++seq,t=deferred();calls.push(message.event_type);hooks.set(id,hook);acks.set(id,t);return t.promise;};
- const physical=new Function('call','conn','registryHooks',physicalBody+'\nreturn watchRegistryTypes;')(call,conn,hooks);
+ const physical=new Function('call','conn','registryHooks','registryAuthorityCurrent','let registryDrain=null;\n'+physicalBody+'\nreturn watchRegistryTypes;')(call,conn,hooks,()=>conn.connected);
  const types=['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'];
  const shared=create(cb=>physical(types,cb),()=>conn.connected),one=shared.join(()=>{}),two=shared.join(()=>{});
- assert.deepEqual(calls,types);acks.get(1).resolve(1);await tick();hooks.delete(2);acks.get(2).reject(Error('permission denied'));assert.equal(await one.ready,false);assert.equal(await two.ready,false);
+ assert.deepEqual(calls,types);acks.get(1).resolve(1);await tick();hooks.delete(2);acks.get(2).reject(Object.assign(Error('permission denied'),{code:'unauthorized'}));assert.equal(await one.ready,false);assert.equal(await two.ready,false);
  acks.get(3).resolve(3);acks.get(4).resolve(4);await tick();assert.deepEqual(unsub,[1,3,4]);assert.equal(hooks.size,0);
- const fresh=shared.join(()=>{});assert.deepEqual(calls,[...types,...types]);for(let id=5;id<=8;id++)acks.get(id).resolve(id);assert.equal(await fresh.ready,true);one.stop();two.stop();assert.equal(unsub.length,3);fresh.stop();assert.deepEqual(unsub,[1,3,4,5,6,7,8]);assert.equal(hooks.size,0);
+ const fresh=shared.join(()=>{});await tick();assert.deepEqual(calls,[...types,...types]);for(let id=5;id<=8;id++)acks.get(id).resolve(id);assert.equal(await fresh.ready,true);one.stop();two.stop();assert.equal(unsub.length,3);fresh.stop();await tick();assert.deepEqual(unsub,[1,3,4,5,6,7,8]);assert.equal(hooks.size,0);
+ // A current-view handoff can stop before subscribe ACKs arrive. No next
+ // physical set until every old successful ID's unsubscribe ACK is confirmed.
+ const handoffHarness=()=>{
+  let serial=0;const hooks=new Map(),acks=new Map(),removals=new Map(),wire=[];
+  const call=(message,hook)=>{
+   if(message.type==='unsubscribe_events'){const t=deferred();wire.push(['unsubscribe',message.subscription]);removals.set(message.subscription,t);return t.promise;}
+   const id=++serial,t=deferred();wire.push(['subscribe',id,message.event_type]);hooks.set(id,hook);acks.set(id,t);return t.promise;
+  };
+  let authority=true;const isCurrent=()=>conn.connected&&authority;
+  const physical=new Function('call','conn','registryHooks','registryAuthorityCurrent','let registryDrain=null;\n'+physicalBody+'\nreturn watchRegistryTypes;')(call,conn,hooks,isCurrent);
+  return {hub:create(cb=>physical(types,cb),isCurrent),hooks,acks,removals,wire,setAuthority:value=>authority=value};
+ };
+ const h=handoffHarness(),oldNotices=[],newNotices=[],old=h.hub.join((...args)=>oldNotices.push(args));
+ const staleHook=h.hooks.get(1);old.stop();const cancelled=h.hub.join(()=>assert.fail('cancelled callback'));cancelled.stop();const replacement=h.hub.join((...args)=>newNotices.push(args));
+ assert.deepEqual(h.wire,types.map((type,i)=>['subscribe',i+1,type]),'no overlapping new subscription while old ACKs pending');
+ assert.equal(await old.ready,false);assert.equal(await cancelled.ready,false);staleHook.invalidate({entity_id:'old'});assert.deepEqual(oldNotices,[]);assert.deepEqual(newNotices,[]);
+ for(let id=1;id<=4;id++)h.acks.get(id).resolve(id);await tick();assert.deepEqual(h.wire,[...types.map((type,i)=>['subscribe',i+1,type]),...types.map((_,i)=>['unsubscribe',i+1])]);assert.equal(h.hooks.size,0);
+ for(let id=1;id<=3;id++)h.removals.get(id).resolve(null);await tick();assert.equal(h.wire.length,8,'held last unsubscribe ACK prevents next start');
+ h.removals.get(4).resolve(null);await tick();assert.deepEqual(h.wire.slice(8),types.map((type,i)=>['subscribe',i+5,type]));assert.equal(h.hooks.size,4);
+ for(let id=5;id<=8;id++)h.acks.get(id).resolve(id);assert.equal(await replacement.ready,true);staleHook.invalidate({entity_id:'old'});assert.deepEqual(newNotices,[]);
+ replacement.stop();await tick();assert.deepEqual(h.wire.filter(([op])=>op==='unsubscribe').map(([,id])=>id),[1,2,3,4,5,6,7,8]);assert.equal(h.hooks.size,0);
+ for(let id=5;id<=8;id++)h.removals.get(id).resolve(null);await tick();
+ // Actor/facade authority may change while the predecessor drains; no new
+ // subscribe even though the same physical socket is still connected.
+ const role=handoffHarness(),roleOld=role.hub.join(()=>{});roleOld.stop();const roleQueued=role.hub.join(()=>{});role.setAuthority(false);
+ for(let id=1;id<=4;id++)role.acks.get(id).resolve(id);await tick();for(const t of role.removals.values())t.resolve(null);
+ assert.equal(await roleQueued.ready,false);assert.equal(role.wire.filter(([op])=>op==='subscribe').length,4);assert.equal(role.hooks.size,0);
+ role.setAuthority(true);assert.equal(roleQueued.current(),false);const roleFresh=role.hub.join(()=>{});await tick();assert.equal(role.wire.filter(([op])=>op==='subscribe').length,8);
+ for(let id=5;id<=8;id++)role.acks.get(id).resolve(id);assert.equal(await roleFresh.ready,true);roleFresh.stop();await tick();for(const [id,t] of role.removals)if(id>4)t.resolve(null);
+ // Unknown cleanup and subscribe timeout permanently withhold registry-read
+ // authority on this socket; no automatic retry or hidden duplicate set.
+ for(const failure of ['unsubscribe','timeout']){
+  const x=handoffHarness(),before=x.hub.join(()=>{});before.stop();const after=x.hub.join(()=>{});
+  for(let id=1;id<=4;id++)if(failure==='timeout'&&id===2){x.hooks.delete(id);x.acks.get(id).reject(Object.assign(Error('timeout'),{code:'timeout'}));}else x.acks.get(id).resolve(id);
+  await tick();for(const [id,t] of x.removals)if(failure==='unsubscribe'&&id===2)t.reject(Error('uncertain removal'));else t.resolve(null);
+  assert.equal(await before.ready,false);assert.equal(await after.ready,false);assert.equal(await x.hub.join(()=>{}).ready,false);assert.equal(x.wire.filter(([op])=>op==='subscribe').length,4);assert.equal(x.hooks.size,0);
+ }
  console.log('PASS exact shared App registry hub one physical set/refcount, typed consumer isolation, late ACK/partial failure/old stop, actor/socket withdrawal, no duplicate unsubscribe');
  // Exact selected-zone read-owner method, without a UI or any HA request.
  const zoneSrc=fs.readFileSync(path.join(__dirname,'../custom_components/pilotsuite_single_action/zone.js'),'utf8');
@@ -94,4 +132,4 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((ok,no)=>{resol
  console.log('PASS exact App Brain/rules disjoint fixed-view facade invalidate-only actor/view/admin/mode gates, bounded readiness fallback with late ACK denied');
 
 
-})().catch(error=>{console.error(error);process.exitCode=1;});
+})().then(()=>clearTimeout(completionDeadline),error=>{clearTimeout(completionDeadline);console.error(error);process.exitCode=1;});

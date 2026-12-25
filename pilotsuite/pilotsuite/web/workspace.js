@@ -429,9 +429,9 @@
   const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/websocket');
   let serial=0,subscribeId=null,authReady,authFailed,facade,authorizationRejected=false;
   const pending=new Map(),buffer=[],registryHooks=new Map();
-  const registryWatch=createSharedRegistryWatch(invalidate=>watchRegistryTypes(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'],invalidate),
-   ()=>conn.connected&&!!facade&&facade===nativeFacade&&typeof facade.user?.id==='string'&&facade.user.id===registryActor&&facade.user.is_admin===true);
-  let registryActor=null;
+  const registryAuthorityCurrent=()=>conn.connected&&!!facade&&facade===nativeFacade&&typeof facade.user?.id==='string'&&facade.user.id===registryActor&&facade.user.is_admin===true;
+  const registryWatch=createSharedRegistryWatch(invalidate=>watchRegistryTypes(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'],invalidate),registryAuthorityCurrent);
+  let registryActor=null,registryDrain=null;
   let historyStreamComplete=true,habitusSession=null,habitusFactory=null;
   const complete=new Promise((ok,no)=>{authReady=ok;authFailed=no;});
   const abort=()=>socket.close();signal?.addEventListener('abort',abort,{once:true});
@@ -498,15 +498,40 @@
   }
   function watchHabitusRegistry(invalidate){return registryWatch.join(invalidate);}
   function watchRegistryTypes(types,invalidate){
-   const ids=new Set();let stopped=false;
+   // A stopped logical owner must not overlap a replacement physical set.
+   // A prior subscribe may already be registered in HA while its ACK is late.
+   // Fence every generation on its predecessor's exact removal receipts.
+   const prior=registryDrain;let settleDrain,settleReady;
+   registryDrain=new Promise(resolve=>{settleDrain=resolve;});
+   const ready=new Promise(resolve=>{settleReady=resolve;});
+   const ids=new Set(),removals=[];let stopped=false,settled=false,finished=false,certain=true;
    const remove=id=>{
-    if(!registryHooks.delete(id)||!conn.connected)return;
-    void call({type:'unsubscribe_events',subscription:id}).catch(()=>{});
+    const active=registryHooks.delete(id);
+    if(!active||!conn.connected){certain=false;return;}
+    removals.push(call({type:'unsubscribe_events',subscription:id}).then(()=>true,()=>false));
    };
-   const stop=()=>{stopped=true;for(const id of ids)remove(id);ids.clear();};
-   const ready=Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:data=>{
-    if(!stopped)invalidate(event_type,data);
-   }}).then(id=>{if(stopped)remove(id);else ids.add(id);}))).then(()=>!stopped,()=>{stop();return false;});
+   const finish=()=>{
+    if(!stopped||!settled||finished)return;
+    finished=true;
+    void Promise.all(removals).then(results=>settleDrain(certain&&results.every(ok=>ok===true)));
+   };
+   const stop=()=>{
+    if(stopped)return;
+    stopped=true;settleReady(false);for(const id of ids)remove(id);ids.clear();finish();
+   };
+   const start=priorCleared=>{
+    if(priorCleared!==true||!conn.connected){certain=false;settled=true;stop();finish();return false;}
+    if(stopped||!registryAuthorityCurrent()){settled=true;stop();finish();return false;}
+    return Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:data=>{
+     if(!stopped)invalidate(event_type,data);
+    }}).then(id=>{if(stopped)remove(id);else ids.add(id);return true;},error=>{
+     // A definite stock rejection created no subscription. Timeout or an
+     // unexpected/unknown transport result cannot prove physical cleanup.
+     if(!conn.connected||!['unauthorized','invalid_format'].includes(error?.code))certain=false;
+     stop();return false;
+    }))).then(results=>{settled=true;finish();settleReady(!stopped&&results.every(ok=>ok===true));});
+   };
+   void Promise.resolve(prior?prior.then(start):start(true));
    return {ready,stop};
   }
   function watchHistoricalPinScope({anchor,rule,nonce},invalidate){
