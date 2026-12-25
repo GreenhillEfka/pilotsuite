@@ -5,6 +5,7 @@ const assert=require('node:assert/strict'),{webkit}=require(process.env.PILOTSUI
 const {spawn}=require('node:child_process'),readline=require('node:readline'),fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(process.env.TMPDIR||'/tmp','ps-roster-focus-stock-host-'));
 const PREFIX='PILOTSUITE_PROTOCOL:';
+const hash=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 function start(exe,script,args,prefix){
  const child=spawn(exe,[script,...args],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const out=readline.createInterface({input:child.stdout});
@@ -19,6 +20,10 @@ function start(exe,script,args,prefix){
 (async()=>{
  let browser;
  const mode=process.env.PROBE_SURFACE||'both',widths=process.env.PROBE_WIDTH?[Number(process.env.PROBE_WIDTH)]:[320,1280];
+ const wheelOnly=process.env.PS_BRAIN_WHEEL_INTENT==='1';
+ // A deliberate animated flight is required; the ordinary narrow fixture uses
+ // reduced motion, and remains wholly unchanged outside this opt-in branch.
+ if(wheelOnly){assert.deepEqual(widths,[1280]);assert.equal(mode,'native','direct stock routed socket qualification is Native only');}
  const core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/disposable_ha_fixture.py',['--native-browser','--native-app-host','--native-roster-focus'],PREFIX);
  const app=mode==='native'?null:start(process.env.PYTHON,'scripts/stock_entry_browser_fixture.py',[tmp,'empty'],'{"workspace"');
  try{
@@ -29,18 +34,37 @@ function start(exe,script,args,prefix){
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   for(const packaged of [false,true].filter(appSurface=>mode==='both'||mode===(appSurface?'app':'native')))for(const width of widths){
    const context=await browser.newContext({viewport:{width:1280,height:900},locale:'en-US',hasTouch:width===320,reducedMotion:width===320?'reduce':'no-preference'}),page=await context.newPage();page.setDefaultTimeout(25000);
-   const requests=[],results=[],writes=[],mock=[];let popupCount=0;
+   const requests=[],results=[],writes=[],mock=[];let popupCount=0,nextSocket=0;const auths=[],served=[],nativeAssets=[];
+   if(wheelOnly){
+    // Observe actual socket object creation in each document without changing
+    // the URL, frames, authentication, callbacks or requested permissions.
+    await context.addInitScript(()=>{
+     const Native=window.WebSocket;
+     window.rosterPhysicalSockets=[];
+     window.WebSocket=new Proxy(Native,{construct(target,args,newTarget){
+      const socket=Reflect.construct(target,args,newTarget);
+      const url=new URL(socket.url);
+      if(url.host===location.host&&url.pathname==='/api/websocket')window.rosterPhysicalSockets.push(socket);
+      return socket;
+     }});
+    });
+    if(!packaged)context.on('response',response=>{
+     const url=new URL(response.url());if(url.origin!==origin||url.pathname!=='/pilotsuite-single-action/brain-scene-v5.js'||!response.ok())return;
+     nativeAssets.push(response.body().then(bytes=>served.push(hash(bytes))));
+    });
+   }
    await context.routeWebSocket(u=>u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
-    const server=socket.connectToServer(),scoped=new Map();
+    const server=socket.connectToServer(),scoped=new Map(),socketId=++nextSocket;
     socket.onMessage(raw=>{
      const r=typeof raw==='string'?JSON.parse(raw):null;let result;
+     if(wheelOnly&&r?.type==='auth')auths.push(socketId);
      if(r?.type==='supervisor/ingress/session'&&r.slug==='fixture_pilot_app')result={session:'fixture-only-session'};
      else if(r?.type==='supervisor/ingress/info'&&r.slug==='fixture_pilot_app')result={name:'Fixture PilotSuite App',slug:'fixture_pilot_app',state:'started',version:'0.0.0-fixture',ingress_url:ingress};
      else if(r?.type==='supervisor/ingress/validate_session'&&r.session==='fixture-only-session')result={};
      else if(r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
      if(result!==undefined){mock.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;}
      if(r?.type==='pilotsuite_single_action/workspace'||r?.type==='pilotsuite_single_action/brain_topology'||r?.type==='pilotsuite_single_action/inspect'||r?.type==='history/history_during_period'){
-      const request={type:r.type,anchor:r.anchor,device:r.include_device_scope===true,rule:r.include_rule_parameters===true};requests.push(request);scoped.set(r.id,request);
+      const request={type:r.type,anchor:r.anchor,device:r.include_device_scope===true,rule:r.include_rule_parameters===true,...(wheelOnly?{socketId}:{})};requests.push(request);scoped.set(r.id,request);
      }
      if(r?.type==='call_service'||r?.type?.match(/config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)/)||
         /pilotsuite_single_action\/(?:preview|confirm|parameter|temperature|zone_media_command|vacuum|scene_existing|scene_preview|scene_save|end_preview|confirm_grants)$/.test(r?.type??''))writes.push(r.type);
@@ -58,7 +82,7 @@ function start(exe,script,args,prefix){
    });
    await context.route('**/*',async r=>{
     const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
-    if(appURL&&u.pathname.startsWith(ingress)){const f=await fetch(appURL.origin+u.pathname+u.search,{redirect:'manual'}),headers=Object.fromEntries(f.headers);delete headers['content-encoding'];delete headers['content-length'];return r.fulfill({status:f.status,headers,body:Buffer.from(await f.arrayBuffer())});}
+    if(appURL&&u.pathname.startsWith(ingress)){const f=await fetch(appURL.origin+u.pathname+u.search,{redirect:'manual'}),headers=Object.fromEntries(f.headers);delete headers['content-encoding'];delete headers['content-length'];const body=Buffer.from(await f.arrayBuffer());if(wheelOnly&&f.ok&&u.pathname.endsWith('/app-panel/brain-scene-v5.js'))served.push(hash(body));return r.fulfill({status:f.status,headers,body});}
     return r.continue();
    });
    await page.goto(origin+'/profile/general');await page.locator('input[name="username"]').fill(data.browser.username);await page.locator('input[name="password"]').fill(data.browser.password);
@@ -134,6 +158,106 @@ function start(exe,script,args,prefix){
    const press=await pageButton(point[0]);await press.press('Enter');await page.waitForTimeout(650);
    const centered=async id=>{const result=(await geometry()).find(r=>r[0]===id);assert(result&&result[1]!==true&&!result[3]&&Math.abs(result[1])<=2&&Math.abs(result[2])<=2,JSON.stringify(result));assert(await stage.locator(`button[data-brain-key="${id}"]`).evaluate(m=>m.getRootNode().activeElement===m));assert.equal(await brain.getByRole('heading',{name:'Gerätekarte: Fixture Off-map Device'}).count(),1);return result;};
    const center=await centered(point[0]);assert.notDeepEqual(await geometry(),pose);assert.match(await status.textContent(),/auf der Karte fokussiert/);assert.deepEqual(requests.slice(before),[]);assert.deepEqual(writes,[]);
+   if(wheelOnly){
+    // Actual authenticated stock Core roster and current served renderer.
+    // Only the interpolation callback is deliberately held and WheelEvent
+    // dispatched locally; this is a controlled DOM gesture, not a physical
+    // trackpad or natural frame-delay measurement. No HA requests are mocked
+    // beyond the inherited Supervisor metadata/ingress transport.
+    const hold=async()=>{
+     await stage.evaluate(map=>{
+      const w=map.ownerDocument.defaultView,original=w.requestAnimationFrame.bind(w);
+      w.rosterWheelHeld=null;
+      w.requestAnimationFrame=callback=>original(stamp=>{
+       if(callback.name==='interpolate'&&!w.rosterWheelHeld){
+        w.rosterWheelHeld=()=>{w.requestAnimationFrame=original;original(callback);};return;
+       }callback(stamp);
+      });
+     });
+     await press.press('Enter');
+     let ready=false;
+     for(let i=0;i<80;i++){
+      ready=await stage.evaluate(map=>typeof map.ownerDocument.defaultView.rosterWheelHeld==='function');
+      if(ready)break;
+      await page.waitForTimeout(25);
+     }
+     assert(ready,'actual interpolation callback not observed within 2s');
+     assert.equal(await stage.getAttribute('data-brain-flight'),'active');
+    };
+    const reset=async()=>{
+     await brain.locator('[data-camera=reset]').click();await brain.locator('[data-camera=ArrowLeft]').click();
+     const current=(await geometry()).find(r=>r[0]===point[0]);
+     assert(current&&current[1]!==true&&(Math.abs(current[1])>2||Math.abs(current[2])>2),JSON.stringify(current));
+    };
+    const release=()=>stage.evaluate(map=>map.ownerDocument.defaultView.rosterWheelHeld());
+    const wheel=(ctrlKey,focused)=>stage.evaluate((map,{ctrlKey,focused})=>{
+     if(focused)map.focus({preventScroll:true});
+     const event=new map.ownerDocument.defaultView.WheelEvent('wheel',{deltaY:180,ctrlKey,bubbles:true,cancelable:true});
+     const before=map.getAttribute('data-brain-flight'),inside=map.contains(map.getRootNode().activeElement),native=map.dispatchEvent(event);
+     return {before,focused:inside,native,prevented:event.defaultPrevented,after:map.getAttribute('data-brain-flight')};
+    },{ctrlKey,focused});
+    const nativeHash=hash(fs.readFileSync(path.join(root,'custom_components/pilotsuite_single_action/shared_brain_scene.js')));
+    assert.equal(scope.source_hashes['shared_brain_scene.js'],nativeHash,'exact copied Core scene source');
+    const expected=packaged?hash(fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web/app-panel/brain-scene-v5.js'))):nativeHash;
+    await Promise.all(nativeAssets);assert(served.length>0&&served.every(value=>value===expected),'exact existing scene response bytes');
+    console.log('actual copied Core and served scene',JSON.stringify({nativeHash,expected,served,packaged}));
+    const owner=results.filter(item=>item.success&&item.request.type==='pilotsuite_single_action/workspace'&&item.request.anchor===scope.anchor&&item.request.device).at(-1)?.request.socketId;
+    assert(Number.isInteger(owner)&&auths.filter(id=>id===owner).length===1);
+    // The publicly exposed HA connection.socket is the actual browser
+    // routed WebSocket instance. Playwright installs its own constructor
+    // via init script, so the prior tracker may observe a different layer.
+    // Record that diagnostic, never equate a routed wrapper with its raw
+    // upstream physical peer or access Playwright internals.
+    const hostWitness=await page.evaluate(()=>{
+     const root=document.querySelector('home-assistant'),hass=root.hass,socket=hass.connection.socket;
+     const tracked=window.rosterPhysicalSockets;
+     const witness={actor:hass.user.id,connected:hass.connection.connected===true,present:!!socket,instance:socket instanceof WebSocket,open:socket?.readyState===WebSocket.OPEN,trackedCount:tracked?.length??0,trackedIdentity:tracked?.includes(socket)===true};
+     window.rosterHostWitness={root,document,actor:hass.user.id,connection:hass.connection,socket};
+     return witness;
+    });
+    console.log('stock direct routed browser socket initial witness',JSON.stringify(hostWitness));
+    assert.equal(hostWitness.actor,actor);assert(hostWitness.connected&&hostWitness.present&&hostWitness.instance&&hostWitness.open,'stock direct routed browser socket must be present and OPEN');
+    const ownerWitness=await rootPanel.evaluate(panel=>{
+     const w=panel.ownerDocument.defaultView,connection=panel.ha.connection,socket=connection.socket;
+     const host=w.rosterHostWitness;
+     w.rosterOwnerPhysical={socket,connection,document:panel.ownerDocument,panel,actor:panel.ha.user.id};
+     return {actor:panel.ha.user.id,connected:connection.connected===true,present:!!socket,instance:socket instanceof w.WebSocket,open:socket?.readyState===w.WebSocket.OPEN,sameHost:host?.socket===socket,sameConnection:host?.connection===connection};
+    });
+    console.log('native owning direct routed browser socket initial witness',JSON.stringify(ownerWitness));
+    assert.deepEqual(ownerWitness,{actor,connected:true,present:true,instance:true,open:true,sameHost:true,sameConnection:true});
+    const priorAuth=[...auths],priorSocketCount=nextSocket;
+    const baseline=await quiet();
+    for(const ctrlKey of [false,true]){
+     await reset();await hold();const result=await wheel(ctrlKey,false);await release();
+     console.log('actual stock roster controlled unconsumed wheel',data.version,packaged?'App':'Native',width,ctrlKey,JSON.stringify(result));
+     assert.deepEqual(result,{before:'active',focused:false,native:true,prevented:false,after:'active'});
+     await brain.locator('.brain-figure:not([data-brain-flight])').waitFor({state:'attached',timeout:2000});
+     const exact=await centered(point[0]);assert.match(await status.textContent(),/auf der Karte fokussiert/);
+     console.log('exact centered current roster entry',JSON.stringify(exact));
+    }
+    await reset();await hold();const accepted=await wheel(false,true);const manual=await geometry();
+    await release();await page.waitForTimeout(100);
+    assert.deepEqual(accepted,{before:'active',focused:true,native:false,prevented:true,after:null});
+    assert.deepEqual(await geometry(),manual);
+    assert.equal(await quiet(),baseline);assert.deepEqual(requests.slice(baseline),[]);assert.deepEqual(writes,[]);
+    assert.deepEqual(await exactHost(),{panel:true,document:true,connection:true,actor:true,connected:true});
+    const hostFinal=await page.evaluate(()=>{
+     const proof=window.rosterHostWitness,root=document.querySelector('home-assistant'),hass=root.hass,socket=hass.connection.socket,tracked=window.rosterPhysicalSockets;
+     return {sameRoot:proof.root===root,sameDocument:proof.document===document,sameActor:proof.actor===hass.user.id,sameConnection:proof.connection===hass.connection,sameSocket:proof.socket===socket,connected:hass.connection.connected===true,instance:socket instanceof WebSocket,open:socket?.readyState===WebSocket.OPEN,trackedCount:tracked?.length??0,trackedIdentity:tracked?.includes(socket)===true};
+    });
+    console.log('stock direct routed browser socket terminal witness',JSON.stringify(hostFinal));
+    assert(hostFinal.sameRoot&&hostFinal.sameDocument&&hostFinal.sameActor&&hostFinal.sameConnection&&hostFinal.sameSocket&&hostFinal.connected&&hostFinal.instance&&hostFinal.open);
+    const ownerFinal=await rootPanel.evaluate(panel=>{
+     const w=panel.ownerDocument.defaultView,proof=w.rosterOwnerPhysical,connection=panel.ha.connection,socket=connection.socket;
+     return {samePanel:proof.panel===panel,sameDocument:proof.document===panel.ownerDocument,sameActor:proof.actor===panel.ha.user.id,sameConnection:proof.connection===connection,sameSocket:proof.socket===socket,connected:connection.connected===true,instance:socket instanceof w.WebSocket,open:socket?.readyState===w.WebSocket.OPEN,sameHost:w.rosterHostWitness.socket===socket};
+    });
+    console.log('native owning direct routed browser socket terminal witness',JSON.stringify(ownerFinal));
+    assert.deepEqual(ownerFinal,{samePanel:true,sameDocument:true,sameActor:true,sameConnection:true,sameSocket:true,connected:true,instance:true,open:true,sameHost:true});
+    assert.deepEqual(auths,priorAuth);assert.equal(nextSocket,priorSocketCount);
+    assert.equal(context.pages().length,1);assert.equal(popupCount,0);
+    console.log('PASS genuine stock roster held-wheel continuity',data.version,packaged?'App':'Native',width,'accepted camera gesture',JSON.stringify(accepted),'same exposed host/native routed browser OPEN socket (not raw upstream), no additional authentication/scoped reads/writes/pages; owning route',owner,'source',JSON.stringify(scope.source_hashes));
+    await context.close();continue;
+   }
    // Prove actual out-of-bounds mapped point using two visible points at the
    // same physical camera distance, through standard existing controls.
    await brain.locator('[data-camera=reset]').click();await brain.locator('[data-camera=ArrowLeft]').click();for(let i=0;i<8;i++)await brain.locator('[data-camera="+"]').click();

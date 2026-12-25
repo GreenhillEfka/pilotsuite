@@ -15,31 +15,31 @@
     "ci_conclusion": "success"
   },
   "published_source": {
-    "version": "0.1.0-alpha.139",
-    "commit": "ee3abec88413164da64fd1ce1fb6894d7cfa6542",
-    "tree": "106876a6375bd5992a371f607893c07ce00ade59",
-    "app_tree": "eef5a91f2f9a24a2f9c6ed86205ebcec1043dfd2",
-    "pull_request": 202,
-    "candidate_commit": "f5464d17f413511c374f534a1b33567143133729",
-    "candidate_ci_run_id": 51436101429,
-    "ci_run_id": 51440171676,
+    "version": "0.1.0-alpha.142",
+    "commit": "5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b",
+    "tree": "2b8831104117ffc47f44daeedff662056aeed73c",
+    "app_tree": "4a2aa88d8d2ad72e9f748b301529b732e1ecd8ce",
+    "pull_request": 205,
+    "candidate_commit": "7076f4e2ad6e57430bed641e503466986d48f59c",
+    "candidate_ci_run_id": 51724933437,
+    "ci_run_id": 51759444413,
     "ci_conclusion": "success",
     "native_publication": {
-      "version": "0.1.11",
+      "version": "0.1.14",
       "control_protocol": 3,
-      "tree": "2628583a72dc7d6e0e2e0d0a511227a99577daa2",
+      "tree": "43ac0eb0ae24275cb60b543e4aa3909e7eb508a2",
       "status": "published_verified",
-      "release_id": 495267734,
-      "ci_delivery_job_id": 158971849463,
-      "published_at_utc": "2026-12-23T21:43:35Z",
+      "release_id": 497153564,
+      "ci_delivery_job_id": 160022186178,
+      "published_at_utc": "2026-12-25T09:28:18Z",
       "assets": {
         "pilotsuite-native.zip": {
-          "id": 930624582,
-          "sha256": "b4d5df106489a70040e9ab8af8d0c1f92b2b379f9d21fd63b016fbfde237a535"
+          "id": 939733701,
+          "sha256": "3fd05b8b8029114d1eaaadb12cd0fb8d54396b8c055c0f8ece7f200fbf141bc2"
         },
         "pilotsuite-native-receipt.json": {
-          "id": 930624353,
-          "sha256": "16311800392a68a6da0b5d3be1e484356b483431199bbe195a08e69d4a210542"
+          "id": 939733462,
+          "sha256": "ff1127f87f0f7a4061941246d9b78d50d627fc954f9b93d74ff35639213f87fd"
         }
       },
       "target_installation_or_loaded_build_attested": false

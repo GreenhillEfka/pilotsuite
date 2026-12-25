@@ -52,6 +52,20 @@ class ObservedGaps(unittest.IsolatedAsyncioTestCase):
         for malformed in ([self.row(2,'on'),self.row(1,'off')],[self.row(2,'on',entity='binary_sensor.foreign')],[self.row(2,'on',changed=3)],[self.row(121,'on')],[self.row(1,'on')]*1501):
             self.assertIsNone(self.run_compare(malformed))
 
+    def test_same_state_new_last_changed_breaks_observed_gap(self):
+        for changed in (1,3):
+            with self.subTest(changed=changed):
+                rows=[self.row(-1,'on'),self.row(1,'off'),self.row(3,'off',changed=changed),self.row(9,'on'),
+                      self.row(12,'off'),self.row(23,'on')]
+                report=self.run_compare(rows)
+                self.assertEqual(report['observed'],2 if changed==1 else 1)
+                self.assertEqual(report['gaps'],0 if changed==1 else 1)
+                self.assertEqual(report['variants'][2]['covered'],1 if changed==1 else 0)
+                self.assertEqual(report['selected']['covered'],2 if changed==1 else 1)
+        seeded=[self.row(-1,'on'),self.row(1,'on',changed=1),self.row(3,'off'),self.row(9,'on')]
+        result=self.run_compare(seeded)
+        self.assertEqual((result['observed'],result['gaps']),(1,1))
+
     async def test_bound_native_request_only_observed_and_late_change_discarded(self):
         calls=[]
         async def resolve(*args):return deepcopy(self.proof)

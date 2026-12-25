@@ -31,21 +31,27 @@ def recorded_return_gaps(anchor, history, start, end, *, baseline, grid, candida
             if points[-1][1:]!=(changed,state):points[-1]=(stamp,changed,None)
             continue
         points.append((stamp,changed,state))
+    prior_changed=None
     for stamp,changed,state in points:
         if stamp<=start:
-            prior=state;seeded=state is not None;left=None;continue
+            prior=state;prior_changed=changed if state is not None else None;seeded=state is not None;left=None;continue
         if stamp>=end:break
         if state is None:
-            gaps+=1;prior=None;left=None;continue
-        if state==prior:continue
+            gaps+=1;prior=None;prior_changed=None;left=None;continue
+        if state==prior:
+            # A new last_changed for the same State is not an attributes-only
+            # update. The intervening state history was not fully observed.
+            if changed!=prior_changed:
+                gaps+=1;left=None;prior_changed=changed
+            continue
         if prior is not None and changed!=stamp:
-            gaps+=1;prior=state;left=None;continue
+            gaps+=1;prior=state;prior_changed=changed;left=None;continue
         if state=='off':left=changed if prior=='on' else None
         elif prior=='off' and left is not None:
             if changed>left:observations.append((changed-left).total_seconds())
             else:gaps+=1
             left=None
-        prior=state
+        prior=state;prior_changed=changed
     def row(minutes):
         valid=eligible(minutes)
         return {'minutes':minutes,'eligible':valid,'covered':sum(seconds<=minutes*60 for seconds in observations) if valid and observations else None}

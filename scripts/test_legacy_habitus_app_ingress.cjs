@@ -6,6 +6,29 @@ const readline=require('node:readline'),fs=require('node:fs'),path=require('node
 const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(process.env.TMPDIR||'/tmp','ps-stock-brain-app-fixture-'));
 const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixture.py',tmp,'empty'],
  {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
+// Read only the existing page's displayed status receipt; never fetch a new one.
+async function assertSeparateAppConnection(section){
+ await section.getByText('Diese PilotSuite-Ansicht (HA-Sitzung): verbunden',{exact:true}).waitFor();
+ const background=section.getByText(/^PilotSuite-Hintergrunddienst \(zuletzt gemeldet\): /u);
+ await background.waitFor();assert.equal(await background.count(),1);
+ const result=await background.evaluate(node=>{
+  const receipt=typeof dashboardStatus==='undefined'?null:dashboardStatus,ha=receipt?.home_assistant,stamp=ha?.last_refresh_at;
+  const dated=typeof stamp==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(stamp)&&Number.isFinite(Date.parse(stamp));
+  const usable=receipt?.ready===true&&ha?.connected===true&&ha.event_stream_connected===true&&ha.snapshot_fresh===true&&dated;
+  const text=node.textContent;
+  return {usable,dated:!!dated,connected:ha?.connected===true,stream:ha?.event_stream_connected===true,fresh:ha?.snapshot_fresh===true,
+   confirmed:text.includes('geprüfter Bestand:'),historical:text.includes('(nicht aktuell)'),never:text.includes('noch kein bestätigter Bestand verfügbar'),
+   reason:usable?'ready':ha?.connected!==true?'connection':ha.event_stream_connected!==true?'stream':ha.snapshot_fresh!==true?'snapshot':'readiness',
+   cause:text.includes('HA-Verbindung derzeit nicht bestätigt')?'connection':text.includes('HA-Ereignisstrom derzeit nicht bestätigt')?'stream':
+    text.includes('HA-Bestandsdaten nicht aktuell')?'snapshot':text.includes('HA-Bereitschaft nicht bestätigt')?'readiness':
+    text.includes('geprüfter Bestand:')?'ready':'unexpected'};
+ });
+ assert.equal(result.confirmed,result.usable);
+ assert.equal(result.historical,!result.usable&&result.dated);
+ assert.equal(result.never,!result.dated);
+ assert.equal(result.cause,result.reason);
+ await section.getByText('Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.',{exact:true}).waitFor();
+}
 (async()=>{
  let browser,timer;
  try{
@@ -24,6 +47,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   let delaySettings=false,releaseSettings;
   const editorMode=process.env.PILOTSUITE_EDITOR_TEST_MODE;
   const navigationContract=process.env.PILOTSUITE_TEST_EDITOR_NAVIGATION==='1';
+  const selectedEditorContextOnly=process.env.PILOTSUITE_TEST_EDITOR_CONTEXT_ONLY==='1';
+  if(selectedEditorContextOnly)assert(navigationContract&&editorMode==='native','selected editor context fixture requires modern native editor mode');
   const labelListTest=process.env.PILOTSUITE_TEST_EDITOR_LABEL_LIST==='1';
   let labelListDenied=false;
   const labelCreateTest=process.env.PILOTSUITE_TEST_EDITOR_LABEL_CREATE==='1';
@@ -923,7 +948,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     assert.equal(await next.getAttribute('target'),null);await next.press('Enter');
     await dialog.waitFor({state:'hidden'});
     assert.equal(new URL(page.url()).hash,'#ps-config');
-    await page.locator('#ps-connection-settings').getByText('Home Assistant verbunden',{exact:true}).waitFor();
+    await assertSeparateAppConnection(page.locator('#ps-connection-settings'));
     assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
     assert.equal(calls.filter(row=>row.type==='auth').length,1);
    }
@@ -1183,10 +1208,14 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await help.getByRole('link',{name:'Dokumentation',exact:true}).getAttribute('href'),'dokumentation');
    assert.equal(await help.getByRole('link',{name:'Swagger',exact:true}).getAttribute('href'),'swagger');
    if(!await settings.evaluate(el=>el.open))await settings.locator('summary').press('Enter');
-   assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).getAttribute('href'),'maintenance');
+   assert.equal(await settings.getByRole('link',{name:'Diagnose',exact:true}).count(),0);
+   const diagnose=page.locator('nav.ps-nav > a[href="maintenance"]');
+   assert.equal(await diagnose.count(),1);
+   assert.equal(await diagnose.innerText(),'Diagnose');
+   assert.equal(await diagnose.isVisible(),true);
    await settings.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).press('Enter');
    const status=page.locator('#ps-connection-settings');
-   await status.getByText('Home Assistant verbunden',{exact:true}).waitFor();
+   await assertSeparateAppConnection(status);
    await status.getByText(expected,{exact:false}).waitFor();
    assert.equal(await status.getByRole('button',{name:/verbinden|installieren/i}).count(),0);
    assert.equal(calls.filter(row=>row.type.startsWith('pilotsuite_single_action/')).length,probesBefore);
@@ -1666,6 +1695,47 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     const zone=panel.getByRole('button',{name:/Laborbüro/}).first();
     await zone.waitFor();await zone.click();
     await panel.getByRole('heading',{name:'Laborbüro',exact:true}).first().waitFor();
+    if(selectedEditorContextOnly){
+     const settings=page.locator('.ps-sidebar-settings');
+     if(await menu.getAttribute('aria-expanded')==='false')await menu.click();
+     if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
+     await settings.getByRole('link',{name:'Habitus-Engine',exact:true}).click();
+     await panel.getByRole('heading',{name:'Habitus-Engine',exact:true}).waitFor();
+     const kitchenCard=panel.getByRole('list',{name:'Habitus-Zonen',exact:true}).getByRole('button',{name:/^Laborküche(?:\s|$)/});
+     await kitchenCard.waitFor();assert.equal(await kitchenCard.count(),1);await kitchenCard.click();
+     await panel.getByText('Zone: Laborküche Zonenpräsenz · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
+     assert.deepEqual(await panel.evaluate(el=>({workspace:el.workspaceLocation().anchor,settings:el.navigationLocation('settings').anchor,app:el.dataset.pilotAppShell==='true',legacy:el.ha.panelContract.legacy})),{workspace:anchor,settings:kitchen,app:true,legacy:false});
+     await panel.evaluate(el=>{window.editorContextWitness={document,panel:el,actor:el.ha.user.id,connection:el.ha.connection};});
+     const same=()=>panel.evaluate(el=>{const w=window.editorContextWitness;return w.document===document&&w.panel===el&&w.actor===el.ha.user.id&&w.connection===el.ha.connection&&el.ha.connection.connected===true;});
+     const baseline=calls.length,auth=calls.filter(row=>row.type==='auth').length,pages=context.pages().length;
+     await openBranch();await branch.getByRole('link',{name:'Labels verwalten',exact:true}).click();
+     const labelHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});await labelHeading.waitFor();
+     assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
+     assert.deepEqual(await page.evaluate(()=>history.state?.psNativeEditor),{anchor:kitchen,section:'labels'});
+     assert.equal(await panel.evaluate(el=>el.zoneEditorAnchor),kitchen);
+     assert.equal(calls.slice(baseline).filter(row=>row.type==='pilotsuite_single_action/workspace').length,0);
+     await openBranch();await branch.getByRole('link',{name:'Geräte verwalten',exact:true}).click();
+     await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
+     assert.deepEqual(await page.evaluate(()=>history.state?.psNativeEditor),{anchor:kitchen});
+     assert.equal(await panel.evaluate(el=>el.zoneEditorAnchor),kitchen);
+     assert.equal(calls.slice(baseline).filter(row=>row.type==='pilotsuite_single_action/workspace').length,0);
+     await panel.getByRole('button',{name:'Geräte und Entitäten öffnen',exact:true}).click();
+     await panel.getByRole('region',{name:'Entitäten und Zonen-Tags',exact:true}).waitFor();
+     const reads=calls.slice(baseline).filter(row=>row.type==='pilotsuite_single_action/workspace');
+     assert.equal(reads.length,1);assert.equal(reads[0].anchor,kitchen);
+     await page.goBack();await labelHeading.waitFor();
+     assert.deepEqual(await page.evaluate(()=>history.state?.psNativeEditor),{anchor:kitchen,section:'labels'});
+     assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
+     assert.equal(calls.slice(baseline).filter(row=>row.type==='pilotsuite_single_action/workspace').length,1);
+     await page.goForward();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
+     assert.deepEqual(await page.evaluate(()=>history.state?.psNativeEditor),{anchor:kitchen});
+     assert.equal(await panel.getByRole('region',{name:'Entitäten und Zonen-Tags',exact:true}).count(),0);
+     assert.equal(calls.slice(baseline).filter(row=>row.type==='pilotsuite_single_action/workspace').length,1);
+     assert(await same());assert.equal(context.pages().length,pages);assert.equal(calls.filter(row=>row.type==='auth').length,auth);
+     assert.deepEqual(calls.filter(row=>realCommands.has(row.type)||row.type.endsWith('/zone_label_membership')),[]);
+     console.log(width+': actual outer App Settings B with workspace A → Labels B → Geräte B explicit single read; history Back/Forward B, same actor/connection/document, zero action or tab');
+     return;
+    }
     await openBranch();
     if(editorMode==='native-no-entry'){
      const entry=branch.getByRole('link',{name:'Habitus-Zonen öffnen (Editor nicht verfügbar)',exact:true});

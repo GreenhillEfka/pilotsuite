@@ -15,6 +15,17 @@ def player(mask=16389, state='playing', **attrs):
 
 
 class MediaCommandTest(unittest.TestCase):
+    def test_stop_is_exact_advertised_active_ha_service_only(self):
+        features=FEATURES|{'stop':4096}
+        for state in ('playing','paused','buffering'):
+            self.assertEqual(command('stop',None,player(4096,state),TIME.isoformat(),features),('media_stop',{}))
+        for row in (player(1),player(4096,'off'),player(4096,'idle'),player(4096,'unknown'),
+                    player(4096,restored=True),player(4096,assumed_state=True),
+                    player(4096,group_members=['media_player.a','media_player.b'])):
+            self.assertIsNone(command('stop',None,row,TIME.isoformat(),features))
+        self.assertIsNone(command('stop',True,player(4096),TIME.isoformat(),features))
+        self.assertIsNone(command('stop',None,player(4096),'2026-12-20T00:00:00Z',features))
+
     def test_exact_native_actions_and_zero_volume(self):
         for kind,name in [('play','media_play'),('pause','media_pause')]:
             self.assertEqual(command(kind,None,player(),TIME.isoformat(),FEATURES),(name,{}))

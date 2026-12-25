@@ -187,6 +187,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     if(view.cover&&!artwork){
       const cover=make('img');cover.src=view.cover;cover.alt='Albumcover';
       cover.referrerPolicy='no-referrer';cover.loading='lazy';cover.width=108;cover.height=108;
+      cover.style.objectFit='contain';cover.style.maxInlineSize='100%';
       artwork=cover;artworkKey=nextArtwork;
       cover.onerror=()=>{if(artwork===cover)clearArtwork();};root.append(cover);
     }
@@ -197,10 +198,11 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     const group=make('div');group.setAttribute('role','group');
     const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
       view.powerOff&&!['off','standby'].includes(view.playback)||
-      view.play&&view.playback!=='playing'||view.pause&&view.playback==='playing'||
+      view.play&&view.playback!=='playing'||view.pause&&view.playback==='playing'||view.stop||
       view.volumeSet&&view.volume!==null||view.volumeUp||view.volumeDown||view.sources.length>0||view.remoteKeys.length>0;
     const enabled=typeof onAction==='function'&&Boolean(view.revision)&&actionable;
     group.setAttribute('aria-label',enabled?'Mediensteuerung':'Medienstatus');
+    if(!enabled)root.append(make('p','Für den aktuellen Zustand sind keine direkten Medienbefehle bestätigt.'));
     const mark=(node,key)=>{
       node.dataset.mediaControl=key;node.disabled=!enabled;
       if(pending&&enabled)node.setAttribute('aria-disabled','true');
@@ -213,6 +215,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     if(view.powerOff&&!['off','standby'].includes(view.playback))button('Ausschalten',{kind:'turn_off'});
     if(view.play&&view.playback!=='playing')button('Wiedergabe',{kind:'play'});
     if(view.pause&&view.playback==='playing')button('Pause',{kind:'pause'});
+    if(view.stop)button('Stoppen (HA-Funktion)',{kind:'stop'});
     if(view.volume!==null&&view.volumeSet){
       const label=make('label','Lautstärke ');
       const slider=make('input');slider.type='range';slider.min='0';slider.max='100';
@@ -280,8 +283,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       if(payload?.anchor===anchor&&payload.entity===entity&&payload.readable===true){
         const {state,capabilities}=payload;
         const attrs=state?.attributes;
-        const available=state?.entity_id===entity&&typeof state.state==='string'&&
-          owns(STATUS,state.state)&&attrs&&!attrs.restored&&!attrs.assumed_state;
+        const available=!!state&&typeof state==='object'&&!Array.isArray(state)&&owns(state,'entity_id')&&state.entity_id===entity&&
+          owns(state,'state')&&typeof state.state==='string'&&owns(STATUS,state.state)&&owns(state,'attributes')&&
+          !!attrs&&typeof attrs==='object'&&!Array.isArray(attrs)&&
+          ['restored','assumed_state'].every(key=>!(key in attrs)||owns(attrs,key)&&attrs[key]===false);
         const universalReadOnly=capabilities?.universal_read_only===true;
         const remote=capabilities?.remote;
         const remoteKeys=remote?.authorized===true&&remote.anchor===anchor&&remote.player===entity&&
@@ -302,7 +307,8 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           volume:available&&safeVolume(attrs.volume_level)?attrs.volume_level:null,
           volumeSet:capabilities?.volume===true,volumeUp:volumeStep&&capabilities?.volume_up===true,
           volumeDown:volumeStep&&capabilities?.volume_down===true,play:singleton&&capabilities?.play===true,
-          pause:singleton&&capabilities?.pause===true,powerOn:singleton&&capabilities?.turn_on===true,powerOff:singleton&&capabilities?.turn_off===true,
+          pause:singleton&&capabilities?.pause===true,
+          stop:available&&singleton&&direct&&playing&&Number.isSafeInteger(attrs.supported_features)&&attrs.supported_features>=0&&(attrs.supported_features&4096)!==0&&capabilities?.stop===true,powerOn:singleton&&capabilities?.turn_on===true,powerOff:singleton&&capabilities?.turn_off===true,
           sources:available&&singleton&&capabilities?.source===true?safeSources(attrs.source_list):[],currentSource:attrs?.source,remoteKeys,remoteEntity:remote?.entity,remoteRegistryId:remote?.registry_id,
           remoteUnavailable:capabilities?.remote_unavailable===true||remote?.authorized===true&&!remoteKeys.length};
       }

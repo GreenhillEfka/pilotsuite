@@ -256,6 +256,78 @@ const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_singl
     assert.equal(await old.evaluate(el=>el.textContent.includes('Momentaufnahme')),false);
     assert.equal(await copy.count(),0);assert.equal((await calls()).length,before+1);
   }
+  if(app){
+    // Separate actual-shaped modern App selected-zone case. The real ordinary
+    // workspace read returns saved scenes but no departure coverage capability.
+    // Reuse only the existing typed selected-zone registry witness.
+    await page.evaluate(async()=>{
+      const el=document.querySelector('ps-zone-action'),anchor='binary_sensor.fixture_zone',scene='scene.fixture_saved';
+      const watches=new Set();window.ordinaryWatchJoins=0;window.ordinaryWatchStops=0;
+      el.ha.panelContract={mode:'native',legacy:false};
+      el.ha.states={...el.ha.states,[anchor]:{entity_id:anchor,state:'off',attributes:{device_class:'presence'}},[scene]:{entity_id:scene,state:'unknown',attributes:{}}};
+      el.ha.watchDepartureScope=invalidate=>{
+        const ticket={invalidate,active:true};watches.add(ticket);ordinaryWatchJoins++;
+        return {ready:Promise.resolve(true),current:()=>ticket.active,stop(){if(ticket.active){ticket.active=false;ordinaryWatchStops++;watches.delete(ticket);}}};
+      };
+      window.ordinaryRegistryEvent=()=>{for(const t of [...watches])t.invalidate();};
+      window.ordinaryWatchCount=()=>watches.size;
+      window.holdOriginal=false;window.releaseOriginal=null;await el.showWorkspace();
+    });
+    await comparison.waitFor();assert.equal(await page.evaluate(()=>ordinaryWatchJoins),1);assert.equal(await page.evaluate(()=>ordinaryWatchCount()),1);
+    const before=(await calls()).length;
+    await page.evaluate(()=>{window.holdOriginal=true;window.releaseOriginal=null;});
+    await comparison.press('Enter');await page.waitForFunction(()=>!!window.releaseOriginal);
+    await page.evaluate(()=>{ordinaryRegistryEvent();window.holdOriginal=false;window.releaseOriginal();});
+    await card.getByText('Aktueller Soll-Ist-Abgleich nicht mehr bestätigt. Öffne die Zone erneut.',{exact:true}).waitFor();
+    assert.equal(await card.locator('details[open]').count(),0);assert.equal(await copy.count(),0);assert.equal(await card.getByText(/Momentaufnahme: Ist/).count(),0);
+    assert.equal(await page.evaluate(()=>ordinaryWatchCount()),0);assert.equal(await page.evaluate(()=>ordinaryWatchStops),1);
+    await comparison.press('Enter');await page.waitForTimeout(100);
+    assert.equal((await calls()).length,before+1,'old card cannot re-read after registry revoke');
+    await page.evaluate(()=>ordinaryRegistryEvent());
+    assert.equal((await calls()).length,before+1,'restoration/event alone cannot read or revive');
+    await page.evaluate(()=>document.querySelector('ps-zone-action').showWorkspace());await comparison.waitFor();
+    assert.equal(await page.evaluate(()=>ordinaryWatchJoins),2);assert.equal(await page.evaluate(()=>ordinaryWatchCount()),1);
+    assert.equal((await calls()).length,before+1,'fresh ordinary zone load does not auto compare');
+    await comparison.press('Enter');await card.getByText(/Momentaufnahme: Ist/).waitFor();await copy.waitFor();
+    assert.equal((await calls()).length,before+2);
+    await page.evaluate(()=>ordinaryRegistryEvent());
+    await card.getByText('Aktueller Soll-Ist-Abgleich nicht mehr bestätigt. Öffne die Zone erneut.',{exact:true}).waitFor();
+    assert.equal(await copy.count(),0);assert.equal(await card.locator('details[open]').count(),0);
+    assert.equal(await page.evaluate(()=>ordinaryWatchStops),2);assert.equal((await calls()).length,before+2);
+    console.log('Modern App ordinary selected-zone saved scene witness: held and displayed copy retired, no auto read, explicit fresh view only');
+    // Controlled lifecycle events while the document remains visible. This
+    // is not a claim that the stock browser put this document into BFCache.
+    // The existing Workspace app's pagehide handler forgets its token, not
+    // its live facade; the selected-zone receipt must independently retire.
+    for(const phase of ['held','displayed']){
+      await page.evaluate(()=>document.querySelector('ps-zone-action').showWorkspace());await comparison.waitFor();
+      const joins=await page.evaluate(()=>ordinaryWatchJoins),stops=await page.evaluate(()=>ordinaryWatchStops);
+      assert.equal(await page.evaluate(()=>ordinaryWatchCount()),1);
+      await page.evaluate(phase=>{window.holdOriginal=phase==='held';window.releaseOriginal=null;},phase);
+      await comparison.press('Enter');
+      if(phase==='held')await page.waitForFunction(()=>!!window.releaseOriginal);
+      else{await card.getByText(/Momentaufnahme: Ist/).waitFor();await copy.waitFor();}
+      const delta=await page.evaluate(()=>({calls:window.calls.length,visible:document.visibilityState==='visible'&&!document.hidden}));assert(delta.visible);
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+      if(phase==='held')await page.evaluate(()=>{window.holdOriginal=false;window.releaseOriginal();});
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+      const observed=await page.evaluate(()=>({joins:ordinaryWatchJoins,stops:ordinaryWatchStops,watches:ordinaryWatchCount(),calls:window.calls.length}));
+      console.log('ordinary App scene pagehide',phase,width,JSON.stringify({observed,joinDelta:observed.joins-joins,stopDelta:observed.stops-stops,callsDelta:observed.calls-delta.calls,open:await card.locator('details[open]').count(),copy:await copy.count()}));
+      assert.deepEqual(observed,{joins,stops:stops+1,watches:0,calls:delta.calls},'pagehide retires only existing scope, no rejoin/read');
+      await card.getByText('Aktueller Soll-Ist-Abgleich nicht mehr bestätigt. Öffne die Zone erneut.',{exact:true}).waitFor();
+      assert.equal(await card.locator('details[open]').count(),0);assert.equal(await copy.count(),0);assert.equal(await card.getByText(/Momentaufnahme: Ist/).count(),0);
+      await comparison.press('Enter');await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(()=>window.calls.length),delta.calls,'pageshow/old card never automatically reacquires');
+      assert.equal(await page.evaluate(()=>ordinaryWatchCount()),0);
+      await page.evaluate(()=>document.querySelector('ps-zone-action').showWorkspace());await comparison.waitFor();
+      assert.equal(await page.evaluate(()=>ordinaryWatchJoins),joins+1);assert.equal(await page.evaluate(()=>ordinaryWatchCount()),1);
+      const fresh=(await calls()).length;await comparison.press('Enter');await card.getByText(/Momentaufnahme: Ist/).waitFor();await copy.waitFor();
+      assert.equal((await calls()).length,fresh+1,'fresh deliberate selected-zone comparison restores exact authorized data');
+      await page.evaluate(()=>ordinaryRegistryEvent());
+      await card.getByText('Aktueller Soll-Ist-Abgleich nicht mehr bestätigt. Öffne die Zone erneut.',{exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>ordinaryWatchCount()),0);
+    }
+  }
   assert.equal(await page.evaluate(()=>window.stored[0].target.state),'on','original untouched');
   assert(await page.evaluate(()=>calls.every(row=>!['call_service','pilotsuite_single_action/confirm','pilotsuite_single_action/managed_scene_prepare','pilotsuite_single_action/managed_scene_confirm','pilotsuite_single_action/scene_preview'].includes(row.type))));
   await page.close();console.log((app?'packaged App ':'native ')+width+': local scene draft and exact saved copy, on/off/dim compare, stale/revoked honest, original untouched and zero writes');

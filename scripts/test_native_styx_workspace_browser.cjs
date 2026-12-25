@@ -90,6 +90,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
    assert.equal(await field.inputValue(),'„Büro“: Ist das Präsenzsignal aktiv?');
    assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement&&e.selectionStart===e.value.length),true);
    assert.deepEqual(await read(),[{kind:'workspace',anchor:'binary_sensor.buero',include_styx_example:true}]);
+   await example.getByRole('button',{name:'Temperatur',exact:true}).click();
+   assert.equal(await field.inputValue(),'Wie ist die Temperatur in [Bereich]?');
+   await contextual.press('Enter');
+   assert.equal(await field.inputValue(),'Wie ist die Temperatur in „Büro“?');
+   assert.equal(await field.evaluate(e=>e===e.getRootNode().activeElement&&e.selectionStart===e.value.length),true);
+   assert.deepEqual(await read(),[{kind:'workspace',anchor:'binary_sensor.buero',include_styx_example:true}],'temperature draft uses existing receipt, no automatic dialog');
    await page.locator('ps-zone-action').evaluate(host=>{
     host.showNativeStyx({draft:'Meine eigene Frage',focus:true});
     host.anchor='binary_sensor.terrasse';

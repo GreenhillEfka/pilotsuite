@@ -481,28 +481,51 @@ if (productChat) {
   chatCatalogueCheck?.addEventListener('click',()=>{catalogueRequested=true;requestStyxSettings();});
   styxConnectionsRetry.addEventListener('click', () => requestStyxConnections());
   const hermesTest=byId('styx-hermes-test'),hermesStatus=byId('styx-hermes-status');
+  const hermesInitialStatus=hermesStatus?.textContent??'';
+  let hermesTestRun=null;
+  const hermesViewCurrent=()=>hermesTest?.isConnected&&hermesStatus?.isConnected&&
+    location.hash==='#styx-settings'&&!styxSettingsView.hidden&&!document.hidden&&document.visibilityState!=='hidden';
+  const cancelHermesTest=()=>{
+    const old=hermesTestRun;hermesTestRun=null;old?.abort();
+    if(hermesTest&&hermesStatus){hermesTest.disabled=false;hermesStatus.textContent=hermesInitialStatus;}
+  };
   if(hermesTest&&hermesStatus){
     hermesTest.hidden=false;
     hermesTest.addEventListener('click',async()=>{
-      if(hermesTest.disabled)return;
+      if(hermesTest.disabled||hermesTestRun||!hermesViewCurrent())return;
+      const run=hermesTestRun=new AbortController();
+      const current=()=>hermesTestRun===run&&hermesViewCurrent();
+      const unconfirmed='Verbindung nicht bestätigt. HTTPS-Zertifikat und Anschluss prüfen.';
       hermesTest.disabled=true;hermesStatus.textContent='Administrator und Hermes-Modellliste werden geprüft …';
       try{
-        const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store'});
+        const reply=await fetch('api/v1/chat/hermes-models',{method:'POST',headers:{'X-PilotSuite-Chat':'1'},cache:'no-store',redirect:'error',signal:run.signal});
         const data=await reply.json();
-        if(data.status==='connected'&&Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
+        if(!current())return;
+        if(!reply.redirected&&reply.ok===true&&data&&typeof data==='object'&&!Array.isArray(data)&&
+           Object.keys(data).sort().join(',')==='model_count,status'&&data.status==='connected'&&
+           Number.isInteger(data.model_count)&&data.model_count>=0&&data.model_count<=64)
           hermesStatus.textContent=data.model_count===0
             ?'Modellliste erreichbar, aber kein Modell verfügbar. Kein Chat getestet.'
             :'Modellliste bestätigt: '+data.model_count+' Modelle. Kein Chat getestet.';
-        else hermesStatus.textContent=({not_configured:'Kein gültiger separater Schlüssel in der App-Konfiguration.',
-          authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',
-          denied:'Verbindungstest nur für bestätigte Administratoren im Ingress.',
-          auth_failed:'Hermes hat die Zugangsdaten abgelehnt.',
-          invalid_ca:'CA-Eintrag ungültig. Nur ein öffentliches CA-Zertifikat im PEM-Format eintragen.',
-          tls_untrusted:'HTTPS-Zertifikat oder Hostname nicht bestätigt. Vertrauenswürdige Hermes-CA in der App-Konfiguration eintragen oder Zertifikat korrigieren.',
-          busy:'Ein Verbindungstest läuft bereits.'})[data.status]||'Verbindung nicht bestätigt. HTTPS-Zertifikat und Anschluss prüfen.';
-      }catch{hermesStatus.textContent='Verbindung nicht bestätigt.';}
-      finally{hermesTest.disabled=false;}
+        else{
+          const messages={not_configured:'Separater Hermes-Anschluss nicht bestätigt. In der PilotSuite-App-Konfiguration https://homeassistant.local:8443 und das eigene Hermes Access Password (16–512 druckbare ASCII-Zeichen, ohne Leerzeichen) prüfen. Nicht den Assist-Schlüssel verwenden; ein unverändertes Passwort nicht ersetzen.',
+            authority_unavailable:'Aktuelle Administratorberechtigung oder geprüfte Home-Assistant-Version nicht bestätigt.',
+            denied:'Verbindungstest nur für bestätigte Administratoren im Ingress.',
+            auth_failed:'Hermes hat die Zugangsdaten abgelehnt.',
+            invalid_ca:'CA-Eintrag ungültig. Nur ein öffentliches CA-Zertifikat im PEM-Format eintragen.',
+            tls_untrusted:'HTTPS-Zertifikat oder Hostname nicht bestätigt. Vertrauenswürdige Hermes-CA in der App-Konfiguration eintragen oder Zertifikat korrigieren.',
+            busy:'Ein Verbindungstest läuft bereits.'};
+          const status=data?.status;
+          const negativeAllowed=!reply.redirected&&(reply.ok===true||
+            reply.status===403&&['denied','authority_unavailable'].includes(status)||reply.status===429&&status==='busy');
+          hermesStatus.textContent=negativeAllowed&&Object.hasOwn(messages,status)?messages[status]:unconfirmed;
+        }
+      }catch{if(current())hermesStatus.textContent='Verbindung nicht bestätigt.';}
+      finally{if(hermesTestRun===run){if(!current())cancelHermesTest();else{hermesTestRun=null;hermesTest.disabled=false;}}}
     });
+    document.addEventListener('visibilitychange',()=>{if(document.hidden||document.visibilityState==='hidden')cancelHermesTest();});
+    addEventListener('pagehide',cancelHermesTest);
+    addEventListener('pageshow',event=>{if(event.persisted===true)cancelHermesTest();});
   }
 
   styxOllamaForm.addEventListener('submit', event => {
@@ -528,7 +551,7 @@ if (productChat) {
   byId('styx-openai-connect').addEventListener('click', clearStyxOllamaKey);
   addEventListener('pagehide', clearStyxOllamaKey);
   const syncStyxView = focus => {
-    clearStyxOllamaKey();
+    clearStyxOllamaKey();cancelHermesTest();
     const settings = location.hash === '#styx-settings';
     styxDialog.hidden = settings;
     styxSettingsView.hidden = !settings;

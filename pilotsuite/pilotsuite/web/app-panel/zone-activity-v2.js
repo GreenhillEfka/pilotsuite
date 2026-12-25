@@ -126,9 +126,9 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         const rows=result.actions;
         if(!rows.length){content.replaceChildren(el('p','Keine aktuell nachgewiesene rückgängig machbare Aktion.'),...(result.partial===true?[el('p','Weitere ältere Nachweise wurden im begrenzten Abruf nicht geprüft.')]:[]));return;}
         const list=el('ol'),preview=el('div'),selected=new Set();
-        let generation=0;
+        let generation=0,spent=false;const inputs=[];
         const check=makeButton('Auswahl als Vorschau prüfen',async()=>{
-          if(!valid()||check.disabled||!selected.size)return;
+          if(spent||!valid()||!check.isConnected||check.disabled||!selected.size)return;
           const ids=[...selected],request=++generation;
           preview.replaceChildren(el('p','Aktuelle Gegenaktionen werden geprüft …'));
           try{
@@ -141,8 +141,13 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
             preview.replaceChildren(el('p',ids.length>1?'Nur Vorschau; mehrere Aktionen werden nicht gemeinsam ausgeführt.':'Einzelne Gegenaktion bewusst bestätigen:'),steps);
             if(ids.length===1){
               const confirm=makeButton('Einzeln rückgängig machen',async()=>{
-                if(!valid()||!confirm.isConnected||request!==generation||confirm.disabled)return;
-                confirm.disabled=true;check.disabled=true;load.disabled=true;generation++;
+                if(spent||!valid()||!confirm.isConnected||request!==generation||confirm.disabled)return;
+                // The exact current list is consumed by this deliberate
+                // restore, even if delivery becomes uncertain. Only a fresh
+                // explicit availability read can mount another selection.
+                spent=true;confirm.disabled=true;check.disabled=true;load.disabled=true;
+                for(const input of inputs)input.disabled=true;
+                generation++;
                 try{
                   const outcome=await restoreWitnessedUndo({zone:view.zone,receipt:ids[0],confirmed:true});
                   if(valid())preview.replaceChildren(el('p',outcome?.status==='restored'?'Zurückgesetzt und durch aktuellen Zustand bestätigt.':'Nicht bestätigt. Zustand prüfen; kein automatischer Wiederholungsversuch.'));
@@ -155,7 +160,8 @@ export function mountZoneActivity(host, {timeZone, onUndo, onRangePreview, onRan
         check.disabled=true;
         for(const row of rows){
           const li=el('li'),label=el('label'),input=el('input');input.type='checkbox';
-          input.onchange=()=>{generation++;preview.replaceChildren();if(input.checked)selected.add(row.id);else selected.delete(row.id);check.disabled=!selected.size;};
+          inputs.push(input);
+          input.onchange=()=>{if(spent||!valid()||!input.isConnected)return;generation++;preview.replaceChildren();if(input.checked)selected.add(row.id);else selected.delete(row.id);check.disabled=!selected.size;};
           label.append(input,' ',stamp(row.at),' · ',row.entity,' · Ein → Aus');li.append(label);list.append(li);
         }
         content.replaceChildren(list,check,preview,...(result.partial===true?[el('p','Weitere ältere Nachweise wurden im begrenzten Abruf nicht geprüft.')]:[]));

@@ -23,8 +23,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
     assert(data.version.startsWith('2026.12.'));
     browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
     const page=await browser.newPage({hasTouch:true,viewport:{width:1250,height:844},locale:'en-US'});
-    const dashboardExit=process.env.PS_NATIVE_DASHBOARD_EXIT==='1',exitWrites=[];
-    if(dashboardExit)page.on('websocket',socket=>socket.on('framesent',event=>{try{const req=JSON.parse(event.payload);if(req.type==='call_service'||/^pilotsuite_single_action\/(preview|confirm|scene_save|zone_media_command|parameter|temperature|end_preview)$/.test(req.type))exitWrites.push(req.type);}catch{}}));
+    const dashboardDraftExit=process.env.PS_NATIVE_DASHBOARD_DRAFT_EXIT==='1',dashboardExit=dashboardDraftExit||process.env.PS_NATIVE_DASHBOARD_EXIT==='1',exitWrites=[],yamlReads=[],yamlMutations=[],authStarts=[];
+    if(dashboardExit)page.on('websocket',socket=>socket.on('framesent',event=>{try{const parsed=JSON.parse(event.payload);for(const req of Array.isArray(parsed)?parsed:[parsed]){
+      if(req.type==='call_service'||/^pilotsuite_single_action\/(preview|confirm|scene_save|zone_media_command|parameter|temperature|end_preview)$/.test(req.type))exitWrites.push(req.type);
+      if(dashboardDraftExit){
+        if(req.type==='pilotsuite_single_action/automation_yaml'){
+          if(req.operation==='read')yamlReads.push({anchor:req.anchor,entity:req.entity});else yamlMutations.push(req.operation??'unknown');
+        }
+        if(/^config\/(entity|device|area|label)_registry\/(update|create|remove|delete)$/.test(req.type))yamlMutations.push(req.type);
+        if(req.type==='auth')authStarts.push(true);
+      }
+    }}catch{}}));
+    if(dashboardDraftExit)page.on('request',req=>{if(/^(POST|PUT|PATCH|DELETE)$/.test(req.method())&&new URL(req.url()).pathname.startsWith('/api/config/automation/'))yamlMutations.push('automation config HTTP write');});
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
@@ -125,9 +135,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
       const expectedPath=alias?/^\/home(?:\/|$)/:/^\/lovelace(?:\/|$)/;
       const exit=panel.getByRole('link',{name:'Zum Home Assistant-Dashboard',exact:true});
       const sameHost=()=>page.evaluate(()=>{const root=document.querySelector('home-assistant'),proof=exitWitness;return document===proof.document&&root===proof.root&&root?.hass?.connection===proof.connection&&root.hass.connection.socket===proof.socket&&proof.socket.readyState===WebSocket.OPEN&&root.hass.connection.connected===true&&root.hass.user.id===proof.actor;});
-      const checkExit=async width=>{
+      const checkExit=async(width,{returnTarget=zone,leave=()=>exit.press('Enter')}={})=>{
         await exit.waitFor();assert.equal(await exit.getAttribute('href'),alias?'/home':'/lovelace');assert.equal(await exit.getAttribute('target'),null);assert((await exit.boundingBox()).height>=44);
-        assert(await sameHost());await exit.press('Enter');
+        assert(await sameHost());await leave();
         try{
           await page.waitForURL(url=>url.origin===origin&&expectedPath.test(url.pathname),{timeout:60000});
           const destination=page.locator(component);await destination.waitFor({state:'visible',timeout:60000});
@@ -137,8 +147,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
           const measured=await Promise.all(['ha-panel-home','ha-panel-lovelace','hui-root','ps-zone-action'].map(async name=>{const loc=page.locator(name),count=await loc.count(),visible=count>0&&await loc.first().isVisible();return {name,count,visible,bounds:visible?await loc.first().boundingBox({timeout:1000}).catch(()=>null):null};}));
           console.error('Native dashboard destination limited '+JSON.stringify({width,expected:component,path:new URL(page.url()).pathname,components:measured,sameHost:await sameHost(),pages:page.context().pages().length,writes:exitWrites.length,logins:secondLogins.length}));throw error;
         }
-        const path=new URL(page.url()).pathname;await page.goBack();await zone.waitFor();assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert(await sameHost());assert.equal(page.context().pages().length,pagesBefore);assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
-        console.log('Native Dashboard exit '+width+'px actual '+path+', mode '+String(mode)+', visible stock '+component+' and hui-root, same document/socket/actor; Back exact zone');
+        const path=new URL(page.url()).pathname;await page.goBack();await returnTarget.waitFor();assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert(await sameHost());assert.equal(page.context().pages().length,pagesBefore);assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
+        console.log('Native Dashboard exit '+width+'px actual '+path+', mode '+String(mode)+', visible stock '+component+' and hui-root, same document/socket/actor; Back exact '+(returnTarget===zone?'zone':'selected rule view'));
       };
       await checkExit(320);
       await page.setViewportSize({width:1280,height:900});await page.waitForFunction(()=>document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main')?._sidebarNarrow===false);
@@ -151,6 +161,54 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
       await page.keyboard.press('Escape');await page.locator('ha-drawer[open]').waitFor({state:'hidden'});
       await checkExit('1280 always_hidden');assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
       console.log('Actual stock wide hidden sidebar opens via existing HA menu; direct authorized dashboard works after close; zero monitored action/service requests, no additional sign-in or page.');
+      if(dashboardDraftExit){
+        // Opt-in: use the existing, stock YAML-managed fixture automation.
+        // No API write, intercepted response, role/socket injection or router mock.
+        const anchor=await panel.evaluate(el=>el.anchor);assert.equal(anchor,'binary_sensor.native_presence_0');
+        const authBefore=authStarts.length,docPath=new URL(page.url()).pathname;
+        let originalYaml=null;
+        const exactScope={anchor,entity:'automation.fixture_editable_yaml'};
+        const card=panel.locator('.zone-rule-card').filter({has:panel.getByRole('heading',{name:'Fixture Editable YAML',exact:true})});
+        const field=card.getByRole('textbox',{name:'YAML der Originalregel: Fixture Editable YAML',exact:true});
+        const guard=panel.getByRole('region',{name:'Ungespeicherte Änderungen',exact:true});
+        const stay=guard.getByRole('button',{name:'Im Editor bleiben',exact:true});
+        const discard=guard.getByRole('button',{name:'Entwürfe verwerfen und weiter',exact:true});
+        const currentRules=()=>panel.evaluate(el=>el.nativeView==='rules'&&el.rulesAnchor==='binary_sensor.native_presence_0'&&el.nativeSection==='rules');
+        const sameSession=async()=>{assert.equal(new URL(page.url()).pathname,docPath);assert(await sameHost());assert(await currentRules());assert.deepEqual(exitWrites,[]);assert.deepEqual(yamlMutations,[]);assert.deepEqual(secondLogins,[]);assert.equal(authStarts.length,authBefore);assert.equal(page.context().pages().length,pagesBefore);};
+        const openOriginal=async()=>{
+          await card.waitFor();assert(await currentRules());
+          const before=yamlReads.length;assert.equal(await field.isVisible(),false,'fresh explicit opening, no old draft revived');
+          await card.getByText('Erweitert: YAML',{exact:true}).click();await field.waitFor();
+          assert.deepEqual(yamlReads.slice(before),[exactScope],'one deliberate exact original rule read');
+          const value=await field.inputValue();assert.match(value,/Fixture Editable YAML/);assert.match(value,/pilot_yaml_unfired/);
+          if(originalYaml===null)originalYaml=value;else assert.equal(value,originalYaml,'original YAML unchanged after explicit discard and clean departure');
+          assert.equal(await card.getByRole('button',{name:'Geprüfte Regel speichern',exact:true}).isVisible(),false);
+          await sameSession();return value;
+        };
+        await panel.getByRole('button',{name:'Automationen',exact:true}).click();await card.waitFor();assert(await currentRules());
+        let first=true;
+        for(const width of [320,1280]){
+          await page.setViewportSize({width,height:900});
+          if(first){await openOriginal();first=false;}else{assert.equal(await field.inputValue(),originalYaml);await sameSession();}
+          // Open but unchanged YAML is not dirty. The existing normal link
+          // must take the stock route directly and return to the exact rule view.
+          await checkExit(width+' clean rule',{returnTarget:card,leave:async()=>{await exit.press('Enter');assert.equal(await guard.isVisible(),false);}});
+          await sameSession();await openOriginal();
+          const typed=originalYaml+'\n# Unsaved disposable dashboard draft '+width;
+          await field.fill(typed);await card.getByText(/Ungespeicherter YAML-Entwurf/).waitFor();
+          const before=yamlReads.length;
+          await exit.press('Enter');await guard.waitFor();await sameSession();assert.equal(await field.inputValue(),typed);
+          assert(await stay.evaluate(el=>el.getRootNode().activeElement===el),'guard focuses the safe choice');
+          await stay.click();assert.equal(await guard.isVisible(),false);assert(await exit.evaluate(el=>el.getRootNode().activeElement===el),'Stay restores exact Dashboard link focus');
+          assert.equal(await field.inputValue(),typed);await sameSession();assert.equal(yamlReads.length,before);
+          await exit.press('Enter');await guard.waitFor();await sameSession();assert.equal(await field.inputValue(),typed);assert.equal(yamlReads.length,before);
+          await checkExit(width+' dirty rule explicit discard',{returnTarget:card,leave:()=>discard.click()});
+          await sameSession();assert.equal(yamlReads.length,before,'no implicit YAML re-read on Dashboard Back');
+          // Re-open deliberately and prove the real original is unchanged.
+          await openOriginal();
+          console.log('Native Dashboard YAML '+width+'px clean direct, dirty Stay retains value/focus, explicit discard visits visible stock dashboard and Back same selected zone/rules; original unchanged, zero extra auth/YAML mutation/service/page.');
+        }
+      }
     }
   }finally{
     await browser?.close();

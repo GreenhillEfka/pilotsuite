@@ -120,6 +120,25 @@ function drawObservedGaps(host,report,baseline,candidate){
   section.append(list);host.append(section);
 }
 function basisKey(basis){return basis?JSON.stringify(basis):null;}
+// Enumerate only the existing comparison range against the actual helper grid.
+function comparisonBasis(readBasis,helper,minutes){
+  if(typeof readBasis!=='function')return null;
+  try{
+    const b=readBasis();
+    if(b?.helper!==helper||b.minutes!==minutes||!Array.isArray(b.grid)||b.grid.length!==3||
+       !b.grid.every(Number.isSafeInteger)||b.grid[2]<=0||
+       typeof b.reported!=='string'||!Number.isFinite(Date.parse(b.reported)))return null;
+    const [min,max,step]=b.grid;
+    if(minutes<Math.max(5,min)||minutes>Math.min(30,max)||
+       !Number.isSafeInteger(minutes-min)||(minutes-min)%step!==0)return null;
+    return {helper,minutes,grid:[min,max,step],reported:b.reported};
+  }catch{return null;}
+}
+function comparisonCandidate(basis,n){
+  if(!basis||!Number.isSafeInteger(n))return false;
+  const [min,max,step]=basis.grid;
+  return n>=Math.max(5,min)&&n<=Math.min(30,max)&&Number.isSafeInteger(n-min)&&(n-min)%step===0;
+}
 /** Bind a read-only review to one exact native helper association. */
 function exactAfterrun(rows, rule, helper, path){
   if(!/^automation\.[a-z0-9_]{1,128}$/.test(rule??'')||
@@ -141,7 +160,8 @@ export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,rea
        !Number.isSafeInteger(candidate)||candidate<5||candidate>30)return false;
     const before=exactAfterrun(scope(),rule,helper,path);
     if(!before)return false;
-    const baseline=before.minutes,basis=readBasis?.()??null;
+    const baseline=before.minutes,basis=comparisonBasis(readBasis,helper,baseline);
+    if(readBasis&&(!basis||!comparisonCandidate(basis,candidate)))return false;
     let payload;
     try{payload=await readReview({anchor,rule,helper,path,candidate});}catch{return false;}
     if(seq!==generation||!isCurrent()||!host.isConnected)return false;
@@ -149,7 +169,7 @@ export function mountExactAfterrunReview(host,{anchor,rule,helper,path,scope,rea
     if(!after||after.minutes!==baseline||
        payload?.anchor!==anchor||payload.rule!==rule||payload.helper!==helper||payload.path!==path||
        payload.baseline!==baseline||payload.candidate!==candidate)return false;
-    if(readBasis&&basisKey(readBasis())!==basisKey(basis))return false;
+    if(readBasis&&basisKey(comparisonBasis(readBasis,helper,baseline))!==basisKey(basis))return false;
     if(payload.observed_return_gaps&&(!basis||!observedGaps(payload.observed_return_gaps,baseline,candidate)||
       basis.grid.some((n,i)=>n!==payload.observed_return_gaps.grid[i])))return false;
     drawAfterrunReview(host,payload);
@@ -169,26 +189,57 @@ export function mountAfterrunEditorComparison(host, options){
   compare.type='button';compare.textContent='Nachlauf simulieren';
   status.setAttribute('role','status');
   root.append(label,compare,status,out);host.append(root);
-  let generation=0,disposed=false,displayBasis=null;
+  let generation=0,disposed=false,displayBasis=null,pending=false;
   root.dataset.psAfterrunComparison='';
   const live=()=>!disposed&&options.isCurrent()&&root.isConnected&&!doc.hidden;
   const review=mountExactAfterrunReview(out,{...options,isCurrent:live});
-  const clear=()=>{generation++;displayBasis=null;review.invalidate();status.textContent='';compare.disabled=false;};
-  input.addEventListener('input',clear);
-  root.syncAfterrun=()=>{if(displayBasis!==null&&(!live()||basisKey(options.readBasis?.())!==displayBasis))clear();};
-  const hidden=()=>{if(doc.hidden)clear();};doc.addEventListener('visibilitychange',hidden);
+  const currentBasis=()=>comparisonBasis(options.readBasis,options.helper,options.minutes);
+  const unavailable='Aktueller Nachlauf-Helfer nicht bestätigt. Öffne den Regler erneut.';
+  const refreshGrid=basis=>{
+    const set=(key,value)=>{if(input[key]!==value)input[key]=value;};
+    if(!basis){if(options.readBasis)for(const key of ['min','max','step'])set(key,'');return;}
+    const values=Array.from({length:26},(_,i)=>i+5).filter(n=>comparisonCandidate(basis,n));
+    set('min',String(values[0]));set('max',String(values.at(-1)));set('step',String(basis.grid[2]));
+  };
+  const controls=basis=>{
+    const missing=!!options.readBasis&&!basis;
+    const disabled=!live()||missing;
+    if(input.disabled!==disabled)input.disabled=disabled;
+    if(compare.disabled!==(disabled||pending))compare.disabled=disabled||pending;
+    if(missing&&status.textContent!==unavailable)status.textContent=unavailable;
+    else if(!missing&&status.textContent===unavailable)status.textContent='';
+  };
+  const clear=(basis=currentBasis())=>{
+    generation++;displayBasis=null;pending=false;review.invalidate();status.textContent='';refreshGrid(basis);controls(basis);
+  };
+  input.addEventListener('input',()=>clear());
+  root.syncAfterrun=()=>{
+    const basis=currentBasis();
+    if((!live()||(options.readBasis&&!basis))&&(!input.disabled||pending||displayBasis!==null)||
+       (displayBasis!==null&&basisKey(basis)!==displayBasis))clear(basis);
+    else{refreshGrid(basis);controls(basis);}
+  };
+  root.syncAfterrun();
+  const visibility=()=>root.syncAfterrun();doc.addEventListener('visibilitychange',visibility);
   const observer=new MutationObserver(()=>{if(!root.isConnected)dispose();});observer.observe(host.getRootNode(),{childList:true,subtree:true});
-  function dispose(){if(disposed)return;disposed=true;clear();observer.disconnect();doc.removeEventListener('visibilitychange',hidden);root.remove();}
+  function dispose(){if(disposed)return;disposed=true;clear();observer.disconnect();doc.removeEventListener('visibilitychange',visibility);root.remove();}
   compare.onclick=async()=>{
     if(!live()||compare.disabled)return;
+    const basis=currentBasis();refreshGrid(basis);
+    if(options.readBasis&&!basis){clear(basis);return;}
     const candidate=input.valueAsNumber,request=++generation;
     if(!Number.isInteger(candidate)||candidate<5||candidate>30){
       review.invalidate();status.textContent='Wähle einen ganzen Wert zwischen 5 und 30 Minuten.';return;
     }
-    displayBasis=basisKey(options.readBasis?.());compare.disabled=true;status.textContent='Nachlaufvergleich wird gelesen …';
+    if(basis&&!comparisonCandidate(basis,candidate)){
+      clear(basis);status.textContent='Wähle einen Wert im gültigen Helferraster ('+input.min+'–'+input.max+' Min., Schritt '+input.step+').';return;
+    }
+    displayBasis=basisKey(basis);pending=true;controls(basis);status.textContent='Nachlaufvergleich wird gelesen …';
     const ok=await review.request(candidate);
-    if(request!==generation||!live())return;
-    compare.disabled=false;status.textContent=ok?'':'Für diesen Nachlauf ist kein geprüfter Vergleich verfügbar.';
+    if(request!==generation)return;
+    const latest=currentBasis();
+    if(!live()||(options.readBasis&&(!latest||basisKey(latest)!==displayBasis))){clear(latest);return;}
+    pending=false;controls(latest);status.textContent=ok?'':'Für diesen Nachlauf ist kein geprüfter Vergleich verfügbar.';
   };
   return {dispose};
 }

@@ -4,6 +4,17 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.143] - 2026-12-25
+
+Ausdrücklich angeforderter gemeinsamer Zusatzkandidat mit nativer Integration 0.1.15 (Kontrollprotokoll 3). Veröffentlichung und Abnahme der tatsächlich installierten Oberfläche bleiben getrennt.
+
+- **Verbindung:** Alte App-Öffnungsanfragen erhalten keine Freigabe zur Weiterleitung mehr, auch bei passender Benutzeridentität. In der erkannten eingebetteten Home-Assistant-iOS-WebView wird kein weiteres Anmeldefenster geöffnet; die nicht verbundene App bleibt klar als solche erkennbar. Bewusste native Menüwahl oder normaler HTTPS-Browser sind getrennte Wege. Verfügbarkeitsprüfung bleibt rein diagnostisch; ein beim Verlassen abgebrochener eingebetteter Anmeldeversuch übernimmt keine verspätete Sitzung. Kein behaupteter Ein-Panel-Betrieb, keine zusätzliche automatische Anmeldung und keine neue Vertrauensbrücke.
+- **Brain und Navigation:** Eindeutige gleichnamige Zonen, Fokus und Kamerafahrt im vorhandenen Kontext, lesender Index vorhandener eigenständiger Szenen, Thermostate und Saugroboter, konfigurierte Bezüge und aktuelle Belege getrennt. Bestehende Gerätebedienung und Entwurfs-Rückwege bleiben erhalten. Im älteren, eindeutig bestätigten Zonenvertrag können gewöhnliche Leuchten, Schalter und Medienplayer ihren vorhandenen Home-Assistant-Originaldialog am exakt eigenen Host öffnen; besondere Helfer- und Geräteidentitätsnachweise bleiben unverändert. Keine neuen pauschalen Rechte.
+- **Messwerte und Medien:** Exakte qualifizierte Temperatur-/Fenster-/Wiedergabemeldungen, farblich erkennbarer letzter gespeicherter Messpunkt, unveränderte Rohhistorie und proportionale Cover. Ungültige, veraltete oder nicht passende Gerätemeldungen begründen keine Direktsteuerung. STOP nur mit bestätigter aktueller HA-Fähigkeit und Einzelziel; gesendeter Befehl beweist keine tatsächliche Wiedergabewirkung.
+- **Szenen, Nachlauf und Habitus:** Bewusster Szenenvergleich zeigt bestätigte Farbtemperatur getrennt von Helligkeit. Alte Antworten werden verworfen. Widersprüchliche Wegkarten-Abdeckung, beobachtete verdeckte Zustandswechsel und nicht bestätigter Nachlauf-/Habitus-Umfang verhindern unberechtigte Aussagen; keine automatische Ausführung oder neue Lernfreigabe.
+- **Styx, Hermes und Zuordnung:** Lokale aktuelle Referenzmesswerte mit eindeutiger Quelle; historische, zukünftige oder gemittelte Fragen liefern keine erfundene aktuelle Antwort. Bestehende Hermes-Konfiguration ist leichter auffindbar, kein neuer Chat-Anbieter. Zuordnungsvorschläge berücksichtigen belegte gemeinsame direkte Labels als nicht ausschließliche Hinweise; die beiden produktiven Discovery-/Management-Watch-Freigaben bleiben ausgeschaltet.
+- **Qualität und Lieferung:** Getrennte App-/native Paketidentitäten, sichere Veröffentlichung bereits verifizierter Entwürfe und genaue Wiki-Erklärung der Anmeldewege. Lokale isolierte Core- und WebKit-Prüfungen sind kein Beleg für echtes Supervisor-Ingress, physisches iPhone, Haushaltsgeräte oder mindestens eine angemeldete Zieloberfläche. Offizielle CI und Lieferung müssen für diesen exakten Kandidaten separat erfolgreich sein.
+
 ## [0.1.0-alpha.142] - 2026-12-25
 
 Gemeinsamer PilotSuite-Quellstand mit nativer Home-Assistant-Integration 0.1.14 (Kontrollprotokoll 3). App und Integration verwenden getrennte Installationspfade. Lokale isolierte Prüfungen, offizielle CI, Veröffentlichung und Abnahme der tatsächlich geladenen Oberfläche im Haushalt bleiben getrennte Nachweise.

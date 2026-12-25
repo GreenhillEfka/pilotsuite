@@ -220,6 +220,25 @@ class FiniteReviewTests(TestCase):
         self.assertEqual(row["readiness_reason"],expected)
         self.assertFalse(row["recommend"]);self.assertIsNone(row["pattern_quality"]["score"])
 
+    def test_native_unresolved_scope_never_reports_eligible_or_pattern(self):
+        p=manager.empty_profile(SCOPE)
+        for day in (1,2,3):p=add(p,day)
+        for lights,candidates in ((SCOPE.lights,(LIGHT,LIGHT)),((LIGHT,),(LIGHT,))):
+            with self.subTest(lights=lights,candidates=candidates):
+                scope=arrival.Scope("actor","session",SCOPE.revision,ANCHOR,lights,candidates)
+                for summary in (review.qualified_review(p,scope),review.native_observed_review(p,scope)):
+                    self.assertEqual(summary["status"],"unresolved_rule_scope")
+                    row=next(row for row in summary["lights"] if row["entity"]==LIGHT)
+                    self.assertFalse(row["eligible_for_review"]);self.assertFalse(row["recommend"])
+                    self.assertEqual(row["pattern_quality"]["status"],"unresolved_scope")
+                    self.assertIsNone(row["pattern_quality"]["score"])
+                    if "readiness_reason" in row:self.assertEqual(row["readiness_reason"],"unresolved_rule_scope")
+        good=review.native_observed_review(p,SCOPE)
+        self.assertEqual(good["status"],"observed_only")
+        row=next(row for row in good["lights"] if row["entity"]==LIGHT)
+        self.assertTrue(row["eligible_for_review"]);self.assertFalse(row["recommend"])
+        self.assertIsNone(row["pattern_quality"]["score"])
+
     def test_native_readiness_reason_scope_and_holdout(self):
         p=manager.empty_profile(SCOPE)
         self.assert_native_reason(p,"incomplete_holdout")

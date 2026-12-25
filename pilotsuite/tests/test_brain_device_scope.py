@@ -19,6 +19,21 @@ class DeviceScopeTests(unittest.TestCase):
                                             'entities':['light.desk','sensor.lux']}],
                                  'standalone':['input_boolean.hold']})
 
+    def test_exact_authorized_standalone_climate_vacuum_grouping(self):
+        # The workspace already admits these exact typed members. A registry
+        # row without a device belongs to standalone, not a synthetic device.
+        rows={key:SimpleNamespace(entity_id=key,device_id=device,hidden_by=hidden) for key,device,hidden in [
+            ('climate.standalone',None,None),('vacuum.standalone',None,None),
+            ('climate.grouped','device',None),('vacuum.grouped','device',None),
+            ('vacuum.hidden',None,'user'),('climate.foreign',None,None)]}
+        hardware=SimpleNamespace(id='device',name='Device',name_by_user=None)
+        result=project(['climate.standalone','vacuum.standalone','climate.standalone',
+                        'climate.grouped','vacuum.grouped','vacuum.hidden','climate.missing'],
+                       rows.get,{'device':hardware}.get)
+        self.assertEqual(result,{'devices':[{'id':'device','name':'Device',
+                                             'entities':['climate.grouped','vacuum.grouped']}],
+                                 'standalone':['climate.standalone','vacuum.standalone']})
+
     def test_media_requires_exact_direct_zone_and_read_permission(self):
         scope = run_path(str(Path(__file__).resolve().parents[2] /
                             'custom_components/pilotsuite_single_action/brain_device_scope.py'))['project_players']

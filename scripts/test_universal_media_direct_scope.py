@@ -17,7 +17,7 @@ if stock_flags:
     ENV['MediaPlayerEntityFeature']=MediaPlayerEntityFeature
 else:
     ENV['MediaPlayerEntityFeature']=SimpleNamespace(PAUSE=1,VOLUME_SET=4,TURN_ON=128,
-        TURN_OFF=256,VOLUME_STEP=1024,SELECT_SOURCE=2048,PLAY=16384)
+        TURN_OFF=256,VOLUME_STEP=1024,SELECT_SOURCE=2048,STOP=4096,PLAY=16384)
 def execute(nodes):
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[])),'exact-production-native-AST','exec'),ENV)
 tree=ast.parse((ROOT/'native.py').read_text())
@@ -52,11 +52,11 @@ hass=SimpleNamespace(states={entity:state},services=Services())
 ENV.update(source=Source(),media_scope=lambda principal,key:[entity] if principal is user and key==anchor else [],
     hass=hass,er=SimpleNamespace(async_get=lambda _:registry),POLICY_CONTROL='control',Context=lambda **kwargs:kwargs,
     registered_media_states=lambda _: [state],players=[entity],latest=user,registry=registry,registry_rows=[entry],
-    player_domains={'remote':[]})
+    player_domains={'remote':[]},msg={},media_witnesses=None)
 def capabilities():
     ENV['listing']={'device_scope':{}}
     execute(caps_body[start:end+1])
-    return ENV['listing']['device_scope']['media_capabilities'][entity]
+    return ENV['listing']['device_scope']['media_capabilities'].get(entity,{})
 async def invoke(kind,**extra):
     sock=Socket()
     await ENV['zone_media_command'](hass,sock,{'id':1,'anchor':anchor,'entity':entity,'kind':kind,
@@ -66,7 +66,7 @@ async def invoke(kind,**extra):
 async def test():
     # Current exact original still supports all of its previously admitted direct controls.
     old=capabilities()
-    assert old=={kind:True for kind in ENV['COMMANDS']},old
+    assert old=={kind:True for kind in ENV['COMMANDS'] if kind!='stop'},old
     for kind,extra,expected in [('pause',{},'media_pause'),('play',{},'media_play'),
         ('volume',{'value':0.42},'volume_set'),('source',{'source':'Input A'},'select_source'),
         ('volume_up',{},'volume_up'),('volume_down',{},'volume_down'),('turn_off',{},'turn_off')]:
@@ -79,7 +79,7 @@ async def test():
     entry.platform='universal'
     assert capabilities()=={'universal_read_only':True}
     for kind,extra in [('pause',{}),('play',{}),('volume',{'value':.42}),('source',{'source':'Input A'}),
-        ('volume_up',{}),('volume_down',{}),('turn_on',{}),('turn_off',{}),
+        ('volume_up',{}),('volume_down',{}),('turn_on',{}),('turn_off',{}),('stop',{}),
         ('remote',{'key':'home','remote_entity':'remote.fixture','remote_registry_id':'a'*32})]:
         reply=await invoke(kind,**extra);assert reply[0]=='error' and reply[2]=='unavailable',reply
     assert len(calls)==8
@@ -99,5 +99,24 @@ async def test():
     state.attributes['supported_features']=feature_mask
     # Even same ID with missing/mismatched current registry identity cannot dispatch.
     entry.entity_id='media_player.foreign';assert (await invoke('pause'))[0]=='error' and len(calls)==9
-    print('Exact native caps + handler: Universal all nine direct kinds denied even with stale prior caps; current independent original nine exact service spy dispatches; no actual service')
+    # Newly admitted STOP is only the exact existing direct Android TV/FireTV
+    # provider, never a generic forwarding/assumed capability.
+    entry.entity_id=entity;entry.platform='androidtv'
+    ENV['media_remote']=lambda *args:None
+    assert capabilities().get('stop') is True
+    assert (await invoke('stop'))[0]=='result'
+    assert calls[-1][:3]==('media_player','media_stop',{'entity_id':entity})
+    assert len(calls)==10
+    for status in ('off','idle','unknown'):
+        state.state=status
+        assert not capabilities().get('stop') and (await invoke('stop'))[0]=='error'
+    state.state='playing'
+    state.attributes['group_members']=[entity,'media_player.foreign']
+    assert not capabilities().get('stop') and (await invoke('stop'))[0]=='error'
+    state.attributes.pop('group_members')
+    for platform in ('androidtv_remote','group','universal'):
+        entry.platform=platform
+        assert not capabilities().get('stop') and (await invoke('stop'))[0]=='error'
+    assert len(calls)==10
+    print('Exact native caps + handler: Universal direct kinds denied; Android TV STOP only exact active direct singleton; original service spies unchanged, ten exact local spy dispatches; no actual service')
 asyncio.run(test())

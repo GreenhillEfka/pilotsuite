@@ -2,10 +2,12 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const contextOnly=process.argv.includes('--labels-context-only');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{
   for(const [width,admin] of [[1280,true],[320,true],[320,false]]){
+   if(contextOnly&&(!admin||process.env.PS_NATIVE_LABEL_CONTEXT_WIDTH&&Number(process.env.PS_NATIVE_LABEL_CONTEXT_WIDTH)!==width))continue;
    const page=await browser.newPage({viewport:{width,height:844}});
    page.setDefaultTimeout(8000);
    const origin='https://native-editor.test';
@@ -120,6 +122,29 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await panel.getByRole('heading',{name:'Erste Zone',exact:true}).waitFor();
    await panel.evaluate(el=>el.showNativeSettings('binary_sensor.other'));
    await panel.getByText('Zone: Andere Zone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
+   if(admin&&(contextOnly||process.argv.includes('--labels-context'))){
+    const contextBefore=await callCount();
+    if(!await branch.evaluate(el=>el.open))await branch.locator('summary').click();
+    await branch.getByRole('button',{name:'Labels verwalten',exact:true}).click();
+    const labelHeading=panel.getByRole('heading',{name:'Labels verwalten',exact:true});
+    await labelHeading.waitFor();assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
+    assert.deepEqual(await panel.evaluate(el=>({anchor:el.zoneEditorAnchor,section:el.nativeSection})),{anchor:'binary_sensor.other',section:'labels'});
+    assert.equal(await page.evaluate(()=>history.state.psNativeHostZone.anchor),'binary_sensor.other');
+    assert.equal(await callCount(),contextBefore,'global labels preserves current zone without an inventory read');
+    await openEditor();await panel.getByRole('heading',{name:'Geräte verwalten',exact:true}).waitFor();
+    assert.equal(await panel.evaluate(el=>el.zoneEditorAnchor),'binary_sensor.other');
+    assert.equal(await callCount(),contextBefore);
+    await panel.getByRole('button',{name:'Geräte und Entitäten öffnen',exact:true}).click();await members.waitFor();
+    assert.equal(await callCount(),contextBefore+1);assert.equal(await page.evaluate(()=>calls.at(-1).anchor),'binary_sensor.other');
+    await page.goBack();await labelHeading.waitFor();assert.equal(await panel.evaluate(el=>el.zoneEditorAnchor),'binary_sensor.other');
+    assert.equal(await callCount(),contextBefore+1);assert(await labelHeading.evaluate(el=>el===el.getRootNode().activeElement));
+    await page.goBack();await panel.getByText('Zone: Andere Zone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>history.state.psNativeHostZone.anchor),'binary_sensor.other');
+    assert.equal(await callCount(),contextBefore+2,'normal Settings Back reads its existing exact zone once');
+    assert.equal(await page.evaluate(()=>calls.at(-1).anchor),'binary_sensor.other');
+    console.log(width+': Settings B → global Labels B → Geräte B explicit single read, passive Back/focus and correct context');
+    if(contextOnly){await page.close();continue;}
+   }
    const beforeSettings=await callCount();
    await openEditor();
    assert.equal(await callCount(),beforeSettings);
@@ -225,6 +250,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    console.log(width+'px admin='+admin+': one PilotSuite entry, passive editor, correct scoped read, native label permissions, Browser Back and explicit add');
    await page.close();
   }
+  if(contextOnly)return;
   for(const app of [false,true])for(const width of [320,1280]){
    const page=await browser.newPage({viewport:{width,height:844}});page.setDefaultTimeout(7500);
    const origin='https://editor-authority.fixture';

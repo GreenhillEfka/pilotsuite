@@ -36,10 +36,19 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   };
   section.append(heading,explanation,coverage,frequency,label,openZone,status,output);
   host.append(section);
-  let current=zone, currentRoom='',disposePair=null,reviewBox=null,reviewButtons=[];
-  const reviewCurrent=()=>section.isConnected&&typeof isReviewCurrent==='function'&&isReviewCurrent()===true;
+  let current=zone, currentRoom='',disposePair=null,reviewBox=null,reviewButtons=[],proposalView=null;
+  let reviewLease=false,pairGeneration=0;
+  const authorityCurrent=()=>section.isConnected&&typeof isReviewCurrent==='function'&&isReviewCurrent()===true;
+  const reviewCurrent=()=>reviewLease&&authorityCurrent();
   const closeReview=()=>{reviewBox?.remove();reviewBox=null;};
-  const invalidateReview=()=>{if(!reviewCurrent()){closeReview();for(const button of reviewButtons)button.hidden=true;}};
+  const retirePair=()=>{pairGeneration++;const dispose=disposePair;disposePair=null;dispose?.();};
+  const neutralProposal=proposal=>proposal.replaceChildren(el('h4','Vorschläge · Historische Sensorfolgen'),
+    el('p','Aktuelle Zuordnung oder Freigabe nicht bestätigt. Lade die Bewegungswege erneut, um Vorschläge oder Lernabgleich zu prüfen.'));
+  const invalidateReview=()=>{
+    if(reviewCurrent()||!reviewLease)return;
+    reviewLease=false;closeReview();for(const button of reviewButtons)button.hidden=true;
+    retirePair();if(proposalView)neutralProposal(proposalView);
+  };
   let zoneNames=new Map();
   const validCount=n=>Number.isSafeInteger(n)&&n>=0&&n<=25000;
   // These are directional historical shares, not an inferred floor plan or live trace.
@@ -64,7 +73,8 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   }
 
   function draw() {
-    disposePair?.();disposePair=null;closeReview();reviewButtons=[];output.replaceChildren();
+    retirePair();closeReview();reviewButtons=[];proposalView=null;output.replaceChildren();
+    if(!authorityCurrent())reviewLease=false;
     openZone.hidden=typeof onOpenZone!=='function'||!zoneNames.has(current);
     if(!openZone.hidden)
       openZone.setAttribute('aria-label','Automationen der Zone '+zoneNames.get(current)+' öffnen');
@@ -74,6 +84,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       Number.isSafeInteger(recorded)&&recorded>=0&&recorded<=assigned;
     const noRecordings=countsKnown&&recorded===0;
     const zoneEvidence=new Map();
+  const modernCoverage=Object.hasOwn(report??{},'zone_coverage'); let modernCoverageValid=false;
     if(countsKnown&&Array.isArray(report.zone_coverage)&&report.zone_coverage.length<=48){
       let sumAssigned=0,sumRecorded=0,valid=true;
       for(const row of report.zone_coverage){
@@ -84,6 +95,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
         sumAssigned+=row.assigned;sumRecorded+=row.recorded;
       }
       if(!valid||sumAssigned!==assigned||sumRecorded!==recorded)zoneEvidence.clear();
+    else modernCoverageValid=true;
     }
     const usable=anchor=>(zoneEvidence.get(anchor)??0)>0;
     const coverageText=!countsKnown?'Aufzeichnungsabdeckung unbekannt. Keine Aussage über unbeobachtete Wege.':
@@ -162,7 +174,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       item.append(jump,' · ',el('span',edge.confirmed?'Räumlich bestätigt':'Beobachtete Folge · räumlich nicht bestätigt'),
         el('div',zoneNames.get(current)+' ↔ '+name),directionalGraphic(edge.out,edge.in,compare?outgoing:0,compare?incoming:0,edge.confirmed),
         flow('Hinaus → '+name,edge.out,compare?outgoing:0,edge.zeroKnown),flow('Hinein ← '+name,edge.in,compare?incoming:0,edge.zeroKnown));
-      if(edge.out>0&&reviewCurrent()&&typeof onOpenZone==='function'){
+      if(edge.out>0&&(!modernCoverage||modernCoverageValid&&edge.zeroKnown)&&reviewCurrent()&&typeof onOpenZone==='function'){
         const source=current,destination=edge.other;
         const check=el('button','Übergabe prüfen');check.type='button';
         check.setAttribute('aria-label','Übergabe '+zoneNames.get(source)+' nach '+name+' prüfen');
@@ -195,7 +207,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       list.append(item);
     }
     if(edges.length)output.append(list);
-    const proposal=el('section');
+    const proposal=el('section');proposalView=proposal;
     proposal.dataset.psMotionProposal='';
     proposal.append(el('h4','Vorschläge · Historische Sensorfolgen'));
     const review=report.proposal_review;
@@ -210,8 +222,9 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       row.next_analysis==='review_existing_zone_rules';
     const qualified=rowsForPair.length===2&&rowsForPair.every(validRow)&&
       rowsForPair[0].from===rowsForPair[1].to&&rowsForPair[0].to===rowsForPair[1].from;
-    const selected=qualified?rowsForPair.filter(row=>row.from===current||row.to===current):[];
-    if(!selected.length){
+    const selected=qualified&&reviewCurrent()?rowsForPair.filter(row=>row.from===current||row.to===current):[];
+    if(!reviewCurrent()&&(qualified||report.finite_route_learning===true)){neutralProposal(proposal);}
+    else if(!selected.length){
       proposal.append(el('p',review?.status==='repetition_insufficient'?
         'Kein Vorschlag: beidseitige Wiederholungen in getrennten Zeitabschnitten fehlen.':
         'Kein Vorschlag: vollständige zeitliche Abdeckung ist nicht nachgewiesen.'));
@@ -228,13 +241,13 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
           const analyze=el('button','Vorhandene Regeln und Nachlauf-Helfer prüfen');
           analyze.type='button';
           analyze.setAttribute('aria-label','Vorhandene Regeln und Nachlauf-Helfer in '+zoneNames.get(row.to)+' prüfen');
-          analyze.onclick=()=>{if(section.isConnected&&zoneNames.has(row.to))onOpenZone(row.to,null,current);};
+          analyze.onclick=()=>{if(analyze.isConnected&&reviewCurrent()&&zoneNames.has(row.to))onOpenZone(row.to,null,current);else if(analyze.isConnected)invalidateReview();};
           box.append(analyze);
         }
         proposal.append(box);
       }
     }
-    if(report.finite_route_learning===true&&typeof onObservePair==='function'&&zoneNames.size>1){
+    if(reviewCurrent()&&report.finite_route_learning===true&&typeof onObservePair==='function'&&zoneNames.size>1){
       const {label,select:peer}=field('Zweite Habituszone für den Lernabgleich');
       const blank=el('option','Zone wählen');blank.value='';peer.append(blank);
       for(const [key,name] of zoneNames)if(key!==current){
@@ -243,17 +256,20 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
       proposal.append(label);
       const slot=el('div');proposal.append(slot);
       peer.onchange=()=>{
-        const selectedPeer=peer.value;disposePair?.();disposePair=null;slot.replaceChildren();peer.value=selectedPeer;
-        if(peer.value&&zoneNames.has(peer.value)&&peer.value!==current)
-          {
-            const selectedZone=current;
-            const reviewZone=typeof onOpenZone==='function'?(anchor,pair)=>{
-              if(section.isConnected&&slot.isConnected&&current===selectedZone)
-                onOpenZone(anchor,pair,selectedZone);
-            }:null;
-            const dispose=onObservePair(selectedZone,peer.value,slot,reviewZone);
-            disposePair=()=>{dispose?.();slot.replaceChildren();peer.value='';};
-          }
+        if(!peer.isConnected)return;
+        if(!reviewCurrent()){invalidateReview();return;}
+        const selectedPeer=peer.value;retirePair();slot.replaceChildren();peer.value=selectedPeer;
+        if(selectedPeer&&zoneNames.has(selectedPeer)&&selectedPeer!==current){
+          const selectedZone=current,generation=pairGeneration;
+          const pairCurrent=()=>reviewCurrent()&&peer.isConnected&&slot.isConnected&&generation===pairGeneration&&
+            current===selectedZone&&peer.value===selectedPeer;
+          const reviewZone=typeof onOpenZone==='function'?(anchor,pair)=>{
+            if(pairCurrent())onOpenZone(anchor,pair,selectedZone);
+            else if(peer.isConnected&&generation===pairGeneration)invalidateReview();
+          }:null;
+          const dispose=onObservePair(selectedZone,selectedPeer,slot,reviewZone,pairCurrent);
+          disposePair=()=>{dispose?.();slot.replaceChildren();peer.value='';};
+        }
       };
     }
     output.append(proposal);
@@ -306,6 +322,8 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   }
   function update(nextReport,nextZones=zones) {
     report=nextReport;zones=nextZones;
+    // Only the explicit fresh report update can establish a new review lease.
+    reviewLease=authorityCurrent();
     zoneNames=new Map(zones.filter(row=>typeof row?.key==='string'&&row.key&&typeof row.label==='string'&&row.label)
       .map(row=>[row.key,row.label]));
     if(!zoneNames.has(current)){current=zoneNames.keys().next().value??null;currentRoom='';}
@@ -326,7 +344,7 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
   }
   chooser.onchange=()=>selectZone(chooser.value);
   update(report);
-  return {update,selectZone,invalidateReview,stopObservation:()=>{disposePair?.();disposePair=null;closeReview();invalidateReview();},destroy:()=>{disposePair?.();closeReview();section.remove();}};
+  return {update,selectZone,invalidateReview,stopObservation:()=>{retirePair();closeReview();invalidateReview();},destroy:()=>{reviewLease=false;retirePair();closeReview();section.remove();}};
 }
 
 /** Manual, non-runnable proposal; no claimed complete duplicate/causal proof. */

@@ -138,7 +138,7 @@
   if(smallScreen.matches)setMenu(false);
  }
 
- let connectionStatusNode, connectionHintNode, connectionSection, zoneEditorMenuLink, zoneLabelsMenuLink;
+ let connectionStatusNode, connectionHintNode, backgroundStatusNode, connectionSection, zoneEditorMenuLink, zoneLabelsMenuLink;
  const exactZone=anchor=>typeof anchor==='string'&&/^binary_sensor[.][a-z0-9_]{1,128}$/.test(anchor)?anchor:null;
  const appScopedEditor=()=>nativeFacade?.connection?.connected===true&&
   nativeFacade.panelContract.mode==='native'&&
@@ -199,8 +199,10 @@
  function updateConnectionSettings(){
   updateZoneEditorMenu();updateSwaggerHandoff();updateSceneEditorHandoff();updateMaintenanceAttestation();
   if(!connectionStatusNode)return;
-  const connected=!!nativeFacade?.connection?.connected;
-  connectionStatusNode.textContent=connected?'Home Assistant verbunden':'Home Assistant nicht verbunden';
+  const connected=nativeFacade?.connection?.connected===true;
+  const summary=M.appConnectionSummary(connected,dashboardStatus);
+  connectionStatusNode.textContent=summary.session;
+  if(backgroundStatusNode.textContent!==summary.background)backgroundStatusNode.textContent=summary.background;
   const access=connected?nativeFacade.panelContract:null;
   if(!access){
    connectionHintNode.textContent='Zum Anzeigen und Bedienen deiner Zonen mit Home Assistant verbinden.';
@@ -221,7 +223,7 @@
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
  }
  const popupStatePrefix='pilot-'; // Only the authorization code crosses the same-origin window boundary.
- let nativeAuthWindow=null,nativeAuthInFlight=false;
+ let nativeAuthWindow=null,nativeAuthInFlight=false,nativePopupAttempt=null;
  const nativeBootstrapTypes=new Set(['auth/current_user','subscribe_events','get_config','get_states']);
  const nativeBootstrapTimeout=12000,nativeRequestTimeout=45000;
  const transientNativeClose=new Set([1001,1006,1012,1013]);
@@ -251,12 +253,16 @@
   }catch{throw Error('Home-Assistant-Sitzung nicht bestätigt. Bitte neu verbinden.');}
   finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
  }
- async function exchangeNativeAuth(code,verifier){
+ async function exchangeNativeAuth(code,verifier,signal){
+  if(signal?.aborted)throw Error('Home-Assistant-Anmeldung beendet.');
   cancelNativeRecovery();forgetNativeSession();
-  const own=await nativeTokenRequest({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier});
+  const own=await nativeTokenRequest({grant_type:'authorization_code',code,client_id:oauthClient,code_verifier:verifier},signal);
   try{
-   const facade=await nativeSocket(own.access);
-   if(!facade.connection.connected)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+   if(signal?.aborted)throw Error('Home-Assistant-Anmeldung beendet.');
+   const facade=await nativeSocket(own.access,{signal});
+   if(signal?.aborted||!facade.connection.connected){
+    nativeSocketClosers.get(facade)?.();throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+   }
    nativeSession={...own,origin:location.origin,client:oauthClient,actor:facade.user.id,attempts:[]};return facade;
   }finally{own.access=null;own.refresh=null;}
  }
@@ -305,27 +311,47 @@
   else continueNativeRecovery();return true;
  }
 
- function popupAuthorization(popup,state,authorize){
+ function popupAuthorization(popup,state,authorize,signal){
   return new Promise((resolve,reject)=>{
-   let poll,timer;
+   let poll,timer,settled=false;
    const finish=(error,code)=>{
-    window.removeEventListener('message',onMessage);clearInterval(poll);clearTimeout(timer);
+    if(settled)return;settled=true;
+    window.removeEventListener('message',onMessage);signal?.removeEventListener('abort',cancel);clearInterval(poll);clearTimeout(timer);
     try{if(!popup.closed)popup.close();}catch{}
     if(error)reject(error);else resolve(code);
    };
+   const cancel=()=>finish(Error('Home-Assistant-Anmeldung beendet.'));
    const onMessage=event=>{
     if(event.source!==popup||event.origin!==location.origin||event.data?.type!=='pilotsuite-auth-code'||event.data.state!==state)return;
     const code=event.data.code;
     if(typeof code!=='string'||!code||code.length>4096)finish(Error('Home-Assistant-Anmeldung nicht bestätigt.'));
     else finish(null,code);
    };
-   window.addEventListener('message',onMessage);
+   if(signal?.aborted){cancel();return;}
+   window.addEventListener('message',onMessage);signal?.addEventListener('abort',cancel,{once:true});
    poll=setInterval(()=>{if(popup.closed)finish(Error('Anmeldefenster geschlossen. Bitte neu verbinden.'));},500);
    timer=setTimeout(()=>finish(Error('Anmeldung abgelaufen. Bitte neu verbinden.')),600000);
    try{popup.location.assign(authorize.href);}catch{finish(Error('Home-Assistant-Anmeldefenster nicht erreichbar.'));}
   });
  }
+ // Pagehide is terminal for this originating popup attempt, including a
+ // suspended/restored document. In-document navigation remains unchanged.
+ function cancelNativePopupAuth(){
+  const attempt=nativePopupAttempt;if(!attempt)return;
+  nativePopupAttempt=null;nativeAuthWindow=null;nativeAuthInFlight=false;
+  attempt.controller.abort();
+  try{if(!attempt.popup.closed)attempt.popup.close();}catch{}
+ }
+ // The marked Home Assistant iOS WebView sends new-window requests to
+ // its browser handler and returns no popup to the originating document.
+ // A UA marker only suppresses this unsupported UX; it grants no access.
+ function companionEmbeddedPopupUnavailable(){
+  const ua=globalThis.navigator?.userAgent;
+  return window.top!==window&&typeof ua==='string'&&ua.includes('Home Assistant/')&&ua.includes(' Mobile/HomeAssistant, like Safari');
+ }
+ const companionPopupNotice='Die Home-Assistant-iOS-App leitet neue Fenster aus dieser Ansicht heraus. Diese PilotSuite-App bleibt hier unverbunden; wir öffnen kein weiteres Fenster und wechseln nicht automatisch. Wenn du den nativen PilotSuite-Einstieg in deinem Home-Assistant-Menü siehst, kannst du ihn selbst wählen (vorhandene HA-Sitzung, keine Anmeldung dieser App). Alternativ öffne Home Assistant bewusst im normalen Browser über HTTPS und rufe dort PilotSuite auf.';
  async function startNativeAuth(){
+  if(companionEmbeddedPopupUnavailable())throw Error(companionPopupNotice);
   if(!ingressNative||!crypto.subtle)throw Error('Für die sichere Home-Assistant-Anmeldung ist HTTPS erforderlich.');
   if(nativeAuthInFlight){if(nativeAuthWindow&&!nativeAuthWindow.closed)nativeAuthWindow.focus();return;}
   const embedded=window.top!==window;
@@ -333,10 +359,13 @@
   // Reserve a fresh window in the click event, before the asynchronous SHA-256 step.
   const popup=embedded?window.open('about:blank','_blank','popup'):null;
   if(embedded&&!popup)throw Error('Bitte erlaube das Anmeldefenster für Home Assistant und versuche es erneut. Falls das in der Home-Assistant-App nicht möglich ist, öffne Home Assistant im normalen Browser über HTTPS und rufe dort PilotSuite auf.');
-  nativeAuthInFlight=true;if(popup)nativeAuthWindow=popup;
+  const attempt=popup?{popup,controller:new AbortController()}:null;
+  nativeAuthInFlight=true;if(attempt){nativeAuthWindow=popup;nativePopupAttempt=attempt;}
+  const current=()=>!attempt||nativePopupAttempt===attempt&&!attempt.controller.signal.aborted;
   try{
    const state=(popup?popupStatePrefix:'')+randomUrl(24),verifier=randomUrl(32);
    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
+   if(!current())return;
    const challenge=btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
    const url=new URL('/auth/authorize',location.origin);
    url.search=new URLSearchParams({response_type:'code',client_id:oauthClient,redirect_uri:nativeBase,state,code_challenge:challenge,code_challenge_method:'S256'});
@@ -346,10 +375,17 @@
     location.assign(url.href);
     return;
    }
-   const code=await popupAuthorization(popup,state,url);
-   nativeFacade=await exchangeNativeAuth(code,verifier);nativeAuthError=null;nativeCloseDetail=null;updateConnectionSettings();
+   const signal=attempt.controller.signal,code=await popupAuthorization(popup,state,url,signal);
+   if(!current())return;
+   const facade=await exchangeNativeAuth(code,verifier,signal);
+   if(!current()){nativeSocketClosers.get(facade)?.();return;}
+   nativeFacade=facade;nativeAuthError=null;nativeCloseDetail=null;updateConnectionSettings();
    if(Object.hasOwn(nativeRoutes,view))await openNativeView(view);
-  }finally{nativeAuthInFlight=false;if(popup){nativeAuthWindow=null;if(!popup.closed)popup.close();}}
+  }catch(error){if(current())throw error;}
+  finally{
+   if(!attempt||nativePopupAttempt===attempt){nativePopupAttempt=null;nativeAuthInFlight=false;nativeAuthWindow=null;}
+   if(popup)try{if(!popup.closed)popup.close();}catch{}
+  }
  }
  async function resumeNativeAuth(){
   if(!ingressNative)return null;
@@ -959,9 +995,11 @@
   clearStockView();nativeHost.replaceChildren();
   if(!nativeConnecting&&!nativeFacade){
    const secure=globalThis.isSecureContext===true&&!!globalThis.crypto?.subtle;
+   const companionPopup=companionEmbeddedPopupUnavailable();
    const card=E('section','','panel ps-native-connect');
    const heading=E('h3','Home Assistant nicht verbunden');
-   card.append(heading,E('p',secure?
+   card.append(heading,E('p',companionPopup?
+    companionPopupNotice+' Die Verfügbarkeitsprüfung allein meldet diese App nicht an.':secure?
     'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in dieser PilotSuite-App zu nutzen. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.':
     'Diese PilotSuite-App kann hier nicht sicher angemeldet werden. Öffne Home Assistant mit einer vertrauenswürdigen HTTPS-Adresse im normalen Browser. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.',
     'ps-native-connect-hint'));
@@ -973,7 +1011,7 @@
     const details=E('details');details.append(E('summary','Verbindungsdetails'),E('p',nativeCloseDetail));
     card.append(details);
    }
-   if(secure){
+   if(secure&&!companionPopup){
     // One ordinary App login; existing PKCE owns its own authenticated session.
     if(window.parent!==window)card.append(E('p','Die Anmeldung öffnet einmal das Home-Assistant-Anmeldefenster und kehrt in diese App zurück.','ps-native-connect-hint'));
     const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
@@ -2121,7 +2159,10 @@
    connectionSection=section;section.id='ps-connection-settings';section.hidden=true;
    connectionStatusNode=E('p','','ps-muted');connectionStatusNode.setAttribute('role','status');
    connectionHintNode=E('p','','ps-muted');
-   section.append(E('h3','Verbindung und Freigaben'),connectionStatusNode,connectionHintNode,A('Habituszonen öffnen','native-zones'));
+   backgroundStatusNode=E('p','','ps-muted');backgroundStatusNode.setAttribute('role','status');
+   section.append(E('h3','Verbindung und Freigaben'),connectionStatusNode,connectionHintNode,backgroundStatusNode,
+    E('p','Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.','ps-muted'),
+    A('Habituszonen öffnen','native-zones'));
    const sidebarGuide=E('details');
    sidebarGuide.append(E('summary','Zwei PilotSuite-Einträge?'),
     E('p','Der PilotSuite-Eintrag mit Haus-Symbol ist der vorgesehene gemeinsame Einstieg in Home Assistant. Er ersetzt den bisherigen Add-on-Einstieg erst, wenn die benötigten Funktionen dort geprüft sind.'),
@@ -2859,7 +2900,10 @@
  }
  function renderConnection(){
   const ha=dashboardStatus?.home_assistant;
-  const message=operatorPreview?(ha?.connected?'Mit Home Assistant verbunden · letzter Bestand '+formatTime(ha.last_refresh_at):'HA-Verbindung derzeit nicht bestätigt'):M.connectionSummary(dashboardStatus);
+  const summary=ingressNative?M.appConnectionSummary(nativeFacade?.connection?.connected===true,dashboardStatus):null;
+  if(summary&&backgroundStatusNode&&backgroundStatusNode.textContent!==summary.background)backgroundStatusNode.textContent=summary.background;
+  const message=operatorPreview?(ha?.connected?'Mit Home Assistant verbunden · letzter Bestand '+formatTime(ha.last_refresh_at):'HA-Verbindung derzeit nicht bestätigt'):
+   summary?.background??M.connectionSummary(dashboardStatus);
   if(connection.textContent!==message)connection.textContent=message;
  }
  function render(){
@@ -2985,8 +3029,12 @@
    event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);
    const opensDocumentation=next==='documentation'&&view!==next&&nav.contains(a);
    if(a===zoneNavOverview&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return;}
+   const editorLocation=next==='native-editor'&&['native-editor','native-settings','native-rules','native-scenes'].includes(view)?
+    nativePanel?.navigationLocation?.(nativeRoutes[view]):null;
+   const editorAnchor=next==='native-editor'?(editorLocation&&Object.hasOwn(editorLocation,'anchor')?editorLocation.anchor:
+    view==='native-editor'?null:nativePanel?.workspaceLocation?.()?.anchor):null;
    const destination=a===zoneNavOverview?{anchor:null,room:null}:
-    next==='native-editor'?{anchor:exactZone(view==='native-editor'?nativePanel?.navigationLocation?.('editor')?.anchor:nativePanel?.workspaceLocation?.()?.anchor),...(a===zoneLabelsMenuLink?{section:'labels'}:{})}:
+    next==='native-editor'?{anchor:exactZone(editorAnchor),...(a===zoneLabelsMenuLink?{section:'labels'}:{})}:
     next==='native-settings'?{anchor:null,section:'habitus'}:
     ['native-rules','native-scenes'].includes(next)?{
       anchor:exactZone(['native-rules','native-scenes'].includes(view)?nativePanel?.navigationLocation?.('rules')?.anchor:nativePanel?.workspaceLocation?.()?.anchor),
@@ -2998,7 +3046,23 @@
      if(opensDocumentation&&!operatorPreview)readBrief();
     }
    };
-   if(view==='native-rules'&&nativePanel?.nativeZoneJumpLeave&&['native-rules','native-scenes'].includes(next)){
+   if(view==='native-rules'&&next==='native-settings'&&sidebar.contains(a)&&nativePanel&&nativeFacade?.panelContract?.mode==='native'){
+    // The outer Habitus link reuses the already mounted rule editor's leave
+    // decision, not a second draft store or another authenticated route.
+    const panel=nativePanel,facade=nativeFacade,connection=facade.connection,actor=facade.user?.id,admin=facade.user?.is_admin,
+      sequence=panel.seq,scope=panel.historyScopeGeneration??0,anchor=panel.rulesAnchor,section=panel.nativeSection,
+      guard=panel.nativeZoneJumpLeave,hash=location.hash;
+    const current=()=>a.isConnected&&panel.isConnected&&nativeHost.contains(panel)&&!nativeHost.hidden&&
+      nativePanel===panel&&nativeFacade===facade&&panel.ha===facade&&facade.panelContract?.mode==='native'&&
+      !!actor&&facade.user?.id===actor&&facade.user?.is_admin===admin&&facade.connection===connection&&connection?.connected===true&&
+      view==='native-rules'&&location.hash===hash&&panel.nativeView==='rules'&&panel.offline!==true&&panel.seq===sequence&&
+      (panel.historyScopeGeneration??0)===scope&&panel.rulesAnchor===anchor&&panel.nativeSection===section&&panel.nativeZoneJumpLeave===guard;
+    if(!current())return;
+    let entered=false;
+    const leave=()=>{if(!entered&&current()){entered=true;enter();}};
+    if(guard){const narrow=smallScreen.matches;if(narrow)setMenu(false);guard(narrow?toggle:a,leave);}
+    else if(!panel.shadowRoot.querySelector('[data-rule-saving],[data-rule-draft]'))leave();
+   }else if(view==='native-rules'&&nativePanel?.nativeZoneJumpLeave&&['native-rules','native-scenes'].includes(next)){
     const narrow=sidebar.contains(a)&&smallScreen.matches;if(narrow)setMenu(false);
     nativePanel.nativeZoneJumpLeave(narrow?toggle:a,enter);
    }else enter();
@@ -3071,7 +3135,7 @@
   if(document.hidden)clearStockView();
   else if(!appUtility)void openNativeView(view);
  });
- window.addEventListener('pagehide',()=>{cancelNativeRecovery();forgetNativeSession();});
+ window.addEventListener('pagehide',()=>{cancelNativePopupAuth();cancelNativeRecovery();forgetNativeSession();});
  window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
  search.addEventListener('input',()=>{cardKey='';renderCards();});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',appearance);
  $('refresh').addEventListener('click',()=>{detailRead=null;},true);

@@ -31,4 +31,22 @@ for(const [surface,file] of sources){
   assert.equal((source.match(/nativeHabitusReadinessReason\(/g)||[]).length,2);
   assert.match(source,/const reason=nativeHabitusReadinessReason\(review.status,row.readiness_reason\);\s*if\(reason!==null\)\{const note=document.createElement\('p'\);note.textContent=reason;li.append\(note\);\}/);
  });
+ test(surface+' covered finite light explanation does not deny confirmed rule scope',()=>{
+  const start=source.indexOf('const explanation={unresolved_scope:');
+  const end=source.indexOf('li.append(quality);',start);
+  assert(start>=0&&end>start);
+  const render=vm.runInNewContext('(review,row)=>{const quality={},q=row.pattern_quality;'+source.slice(start,end)+';return quality.textContent;}');
+  const covered={eligible_for_review:false,readiness_reason:'not_candidate',pattern_quality:{status:'unresolved_scope',score:null}};
+  const notApplicable='Musterhäufigkeit: nicht bewertbar. Im bestätigten Regelumfang bereits berücksichtigt; keine zusätzliche Leuchte.';
+  const unresolved='Musterhäufigkeit: nicht bewertbar. Regelumfang oder Einwilligung nicht bestätigt.';
+  for(const status of ['observed_only','awaiting_complete_holdout'])assert.equal(render({status},covered),notApplicable);
+  assert.equal(render({status:'unresolved_rule_scope'},covered),unresolved);
+  assert.equal(render({status:'observed_only'},{...covered,readiness_reason:'unresolved_rule_scope'}),unresolved);
+  assert.equal(render({status:'observed_only'},{...covered,eligible_for_review:true}),unresolved);
+  assert.equal(render({status:'evaluated'},covered),unresolved);
+  assert.equal(render({status:'observed_only'},{...covered,pattern_quality:{status:'unresolved_scope',score:4}}),unresolved);
+  assert.equal(render({status:'observed_only'},{...covered,readiness_reason:'insufficient_prior_hit_days',eligible_for_review:true,pattern_quality:{status:'insufficient_evidence',score:null}}),'Musterhäufigkeit: nicht bewertbar. Mindestens zwei Trainings-Tage und ein separater Prüftag nötig.');
+  assert.equal(render({status:'observed_only'},{...covered,pattern_quality:undefined}),'Musterhäufigkeit: nicht bewertbar. Die Anbindung liefert keine bewertbare Evidenz.');
+ });
+
 }

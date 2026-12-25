@@ -19,6 +19,52 @@ test('Foundation connection distinguishes usable, interrupted, stale and never c
   assert.doesNotMatch(result,/UTC/u);
  }
 });
+test('App connection separates own HA session from last reported background readiness',()=>{
+ const ready={ready:true,home_assistant:{connected:true,event_stream_connected:true,snapshot_fresh:true,last_refresh_at:'2026-11-27T23:55:01Z'}};
+ const down={...ready,home_assistant:{...ready.home_assistant,event_stream_connected:false}};
+ const unknown={home_assistant:{last_refresh_at:ready.home_assistant.last_refresh_at}};
+ const pair=(connected,status)=>M.appConnectionSummary(connected,status);
+ assert.deepEqual(pair(false,ready).session,pair(false,null).session);
+ assert.match(pair(false,ready).session,/Diese PilotSuite-Ansicht.*nicht verbunden/u);
+ assert.match(pair(false,ready).background,/Hintergrunddienst.*zuletzt gemeldet.*geprüfter Bestand/u);
+ assert.match(pair(true,down).session,/Diese PilotSuite-Ansicht.*verbunden/u);
+ assert.match(pair(true,down).background,/Hintergrunddienst.*Ereignisstrom.*nicht bestätigt/u);
+ assert.match(pair(true,null).background,/noch kein bestätigter Bestand/u);
+ assert.match(pair(true,unknown).background,/nicht aktuell/u);
+ assert.equal(pair(true,ready).background,pair(false,ready).background);
+ assert.equal(pair('true',ready).session,pair(false,ready).session);
+});
+test('existing App connection renders both observations from independent cached receipts without IO',()=>{
+ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+ const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/workspace.js'),'utf8');
+ const extract=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+ const noop=()=>{}, calls={reads:0};
+ const context={M,nativeFacade:null,dashboardStatus:null,ingressNative:true,operatorPreview:false,
+  connectionStatusNode:{textContent:''},connectionHintNode:{textContent:''},backgroundStatusNode:{textContent:''},connection:{textContent:''},
+  updateZoneEditorMenu:noop,updateSwaggerHandoff:noop,updateSceneEditorHandoff:noop,updateMaintenanceAttestation:noop,
+  fetch:()=>{calls.reads++;throw Error('unexpected status fetch');}};
+ vm.createContext(context);
+ vm.runInContext(extract(' function updateConnectionSettings(){',' const nativeBase=')+
+  extract(' function renderConnection(){',' function render(){'),context);
+ const show=()=>vm.runInContext('updateConnectionSettings();renderConnection()',context);
+ const ready={ready:true,home_assistant:{connected:true,event_stream_connected:true,snapshot_fresh:true,last_refresh_at:'2026-11-27T23:55:01Z'}};
+ context.dashboardStatus=ready;show();
+ assert.match(context.connectionStatusNode.textContent,/nicht verbunden/u);
+ assert.match(context.backgroundStatusNode.textContent,/geprüfter Bestand/u);
+ assert.equal(context.connection.textContent,context.backgroundStatusNode.textContent);
+ context.nativeFacade={connection:{connected:true},panelContract:{mode:'native',legacy:false}};show();
+ assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
+ assert.match(context.connectionHintNode.textContent,/Rechte/u);
+ context.dashboardStatus={home_assistant:{last_refresh_at:ready.home_assistant.last_refresh_at}};
+ vm.runInContext('renderConnection()',context); // existing passive status refresh hook
+ assert.match(context.backgroundStatusNode.textContent,/nicht aktuell/u);
+ assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
+ context.dashboardStatus=null;show();
+ assert.match(context.backgroundStatusNode.textContent,/noch kein bestätigter Bestand/u);
+ context.nativeFacade.connection.connected=false;show();
+ assert.match(context.connectionStatusNode.textContent,/nicht verbunden/u);
+ assert.equal(calls.reads,0);
+});
 test('foundation navigation remaps all deferred views to zones',()=>{
  assert.deepEqual(M.views,['cockpit','config','documentation']);
  for(const view of ['zone','automations','history','workbench','system','all','unknown']){

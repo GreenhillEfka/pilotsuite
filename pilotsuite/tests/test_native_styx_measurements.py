@@ -33,7 +33,8 @@ class NativeStyxMeasurements(unittest.TestCase):
         self.hass=N(states=self.states)
         self.user=N(id='fixture',permissions=N(check_entity=lambda entity,policy:entity not in self.denied))
         er=N(async_get=lambda _:self.registry);ar=N(async_get=lambda _:N(async_get_area=self.areas.get))
-        lr=N(async_get=lambda _:N(async_get_label=lambda key:key in ('office','kitchen','habitus_zone')))
+        self.label_ids={'office','kitchen','habitus_zone','pilotsuite_light_coverage'}
+        lr=N(async_get=lambda _:N(async_get_label=lambda key:key in self.label_ids))
         dr=N(async_get=lambda _:N(async_get=lambda _:None))
         namespace={'er':er,'ar':ar,'lr':lr,'dr':dr,'POLICY_READ':'read','isfinite':isfinite}
         tree=ast.parse((ROOT/'native.py').read_text())
@@ -67,6 +68,35 @@ class NativeStyxMeasurements(unittest.TestCase):
             self.assertEqual(result['code'],'measurement');self.assertIn(text,result['answer'])
             self.assertIn('Kein Geräteauftrag',result['answer'])
             self.assertNotIn('Private sensor',result['answer']);self.assertEqual(result['choices'],[])
+
+    def test_explicit_noncurrent_measurement_is_neutral_without_reading(self):
+        native=sys.modules['fixture_styx_measurements.native']
+        questions=(
+            'Temperatur gestern im Laborbüro', 'Temperatur vorhin im Laborbüro',
+            'Lux im Laborbüro vor einer Stunde', 'Luftfeuchte im Laborbüro letzte Woche',
+            'Temperatur morgen im Laborbüro', 'Temperatur im Laborbüro heute Abend',
+            'durchschnittliche Temperatur im Laborbüro', 'Temperatur im Laborbüro im Tagesmittel',
+            'Temperatur im Laborbüro um 8', 'Temperatur im Laborbüro nicht gestern sondern jetzt',
+            'Temperaturverlauf im Laborbüro und aktuelle Temperatur',
+        )
+        with patch.object(native,'workspace_readings',wraps=native.workspace_readings) as readings, patch.object(native,'workspace_sensors',wraps=native.workspace_sensors) as sensors:
+            for question in questions:
+                with self.subTest(question=question):
+                    result=self.answer(question)
+                    self.assertEqual(result['code'],'type');self.assertEqual(result['choices'],[])
+                    self.assertIn('Kein Geräteauftrag',result['answer'])
+                    self.assertIn('aktuellen Einzelmesswert',result['answer'])
+                    self.assertNotIn('21,5',result['answer']);self.assertNotIn('45 %',result['answer']);self.assertNotIn('30 lx',result['answer'])
+            readings.assert_not_called();sensors.assert_not_called()
+
+    def test_explicit_current_measurement_and_temporal_room_name(self):
+        for qualifier in ('jetzt','aktuell','gerade','heute'):
+            with self.subTest(qualifier=qualifier):
+                result=self.answer('Temperatur '+qualifier+' im Laborbüro')
+                self.assertEqual(result['code'],'measurement');self.assertIn('21,5 °C',result['answer'])
+        self.areas['Laborbüro'].name='Morgen Büro'
+        self.assertIn('21,5 °C',self.answer('Temperatur jetzt im Morgen Büro')['answer'])
+        self.assertEqual(self.answer('Temperatur gestern im Morgen Büro')['code'],'type')
 
     def test_ambiguity_setting_and_wrong_quantity_never_measurement(self):
         for question in ('Temperatur im Labor','Temperatur im Laborbüro und Küche',
@@ -151,3 +181,68 @@ class NativeStyxMeasurements(unittest.TestCase):
         state.state='45';self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
         self.rows.pop('sensor.humidity_other');self.states.pop('sensor.humidity_other')
         self.assertEqual(self.answer(query)['code'],'measurement')
+
+    def test_temperature_reference_physical_bounds_preserve_raw(self):
+        native=sys.modules['fixture_styx_measurements.native']
+        query='Temperatur im Laborbüro';entity='sensor.temperature';state=self.states[entity]
+        for unit,bound,raws in (('°C',-273.15,('-300','-273.16','-273.15','-20','0','21.5')),('°F',-459.67,('-500','-459.68','-459.67','-20','0','70.7'))):
+            state.attributes['unit_of_measurement']=unit
+            for raw in raws:
+                with self.subTest(unit=unit,raw=raw):
+                    state.state=raw;valid=float(raw)>=bound
+                    rows=[r for r in native.workspace_readings(self.hass,self.registry,self.user,self.anchor) if r['kind']=='temperature']
+                    self.assertEqual(len(rows),int(valid))
+                    response=self.answer(query)
+                    self.assertEqual(response['code'],'measurement' if valid else 'measurement_unavailable')
+                    if valid:self.assertEqual((rows[0]['value'],rows[0]['unit']),(float(raw),unit))
+                    diagnostic=[r for r in native.workspace_sensors(self.hass,self.registry,self.user,self.anchor)['items'] if r['entity']==entity]
+                    self.assertEqual([(r['state'],r['unit']) for r in diagnostic],[(raw,unit)])
+                    structural=[r for r in native.workspace_readings(self.hass,self.registry,self.user,self.anchor,references_only=True) if r['kind']=='temperature']
+                    self.assertEqual(structural,[{'entity':entity,'kind':'temperature','unit':unit}])
+            state.state='unknown';self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+            state.state='-20';self.add_sensor('sensor.temperature_duplicate','temperature',unit,'25')
+            self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+            self.rows.pop('sensor.temperature_duplicate');self.states.pop('sensor.temperature_duplicate')
+            self.assertEqual(self.answer(query)['code'],'measurement')
+
+    def test_explicit_coverage_only_exact_label_reference(self):
+        query='Raumausleuchtung im Laborbüro';entity='sensor.coverage_reference';tag='pilotsuite_light_coverage'
+        self.add_sensor(entity,None,'%','54',{'office',tag})
+        source=self.rows[entity];state=self.states[entity]
+        native=sys.modules['fixture_styx_measurements.native']
+        for raw in ('0','54','100','54.5'):
+            with self.subTest(valid=raw):
+                state.state=raw;result=self.answer(query)
+                self.assertEqual(result['code'],'measurement');self.assertIn('Raumausleuchtung (gemeldeter Referenzwert) '+raw.replace('.',',')+' %',result['answer'])
+                self.assertIn('Kein Geräteauftrag',result['answer']);self.assertEqual(result['choices'],[]);self.assertNotIn('Private sensor',result['answer'])
+        for raw in ('-1','101','NaN','inf','unknown','unavailable','bad','5_4',True):
+            with self.subTest(invalid=raw):
+                state.state=raw;self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        state.state='54';base=dict(state.attributes)
+        for key,value in (('restored',True),('assumed_state',True),('restored',0),('assumed_state',None),('device_class','humidity'),('unit_of_measurement','lx')):
+            with self.subTest(attribute=key,value=value):
+                state.attributes=base|{key:value};self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        state.attributes=base|{'restored':False,'assumed_state':False};self.assertEqual(self.answer(query)['code'],'measurement')
+        state.attributes=base;state.entity_id='sensor.foreign';self.assertEqual(self.answer(query)['code'],'measurement_unavailable');state.entity_id=entity
+        for key,value in (('disabled',True),('hidden_by','user'),('device_class','humidity'),('original_device_class','humidity'),('unit_of_measurement','lx')):
+            with self.subTest(registry=key):
+                previous=getattr(source,key,None);setattr(source,key,value);self.assertEqual(self.answer(query)['code'],'measurement_unavailable');setattr(source,key,previous)
+        self.denied.add(entity);self.assertEqual(self.answer(query)['code'],'measurement_unavailable');self.denied.clear()
+        source.labels.add('kitchen');self.assertEqual(self.answer(query)['code'],'measurement_unavailable');source.labels.remove('kitchen')
+        self.label_ids.remove(tag);self.assertEqual(self.answer(query)['code'],'measurement_unavailable');self.label_ids.add(tag)
+        source.labels.remove(tag);self.assertEqual(self.answer(query)['code'],'measurement_unavailable');source.labels.add(tag)
+        self.add_sensor('sensor.legacy_raumausleuchtung',None,'%','80',{'office'})
+        self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        self.rows.pop(entity);self.states.pop(entity)
+        self.assertEqual(self.answer(query)['code'],'measurement_unavailable','suffix-only reading may never become Styx coverage')
+        self.rows[entity]=source;self.states[entity]=state
+        self.rows.pop('sensor.legacy_raumausleuchtung');self.states.pop('sensor.legacy_raumausleuchtung')
+        self.add_sensor('sensor.coverage_duplicate',None,'%','80',{'office',tag});self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        self.rows.pop('sensor.coverage_duplicate');self.states.pop('sensor.coverage_duplicate')
+        self.assertEqual(self.answer(query)['code'],'measurement')
+        raw_rows=[r for r in native.workspace_sensors(self.hass,self.registry,self.user,self.anchor)['items'] if r['entity']==entity]
+        self.assertEqual([(r['state'],r['unit']) for r in raw_rows],[('54','%')])
+        for question in ('Stelle die Raumausleuchtung im Laborbüro ein','Raumausleuchtung und Lux im Laborbüro','Raumausleuchtung im Labor','Raumausleuchtung im Laborbüro und Küche'):
+            self.assertNotEqual(self.answer(question)['code'],'measurement')
+        self.assertEqual(self.answer('Helligkeit im Laborbüro')['code'],'type')
+        self.assertEqual(self.answer('Lux im Laborbüro')['code'],'measurement')

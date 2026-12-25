@@ -20,13 +20,14 @@ def register_native_session_handoff(app,settings):
         actor=authority.ingress_actor(request,settings)
         opening=request.headers.getall("X-PilotSuite-Open-Native",[])
         host_actor=request.headers.getall("X-PilotSuite-Host-Actor",[])
-        # The diagnostic request remains unchanged. A deliberate host-open
-        # request additionally binds the visible host identity to the ingress
-        # actor; this is not authentication or a transferable credential.
+        # Availability is diagnostic only. An older already-loaded App may
+        # still request permission to navigate its owning HA window. Reject
+        # every obsolete opening marker before an admin lookup, including
+        # the otherwise matching actor pair; do not renew that redirect path.
         if (actor is None or request.query or request.can_read_body or
                 request.headers.getall("X-PilotSuite-Session-Handoff",[])!=["1"] or
                 request.headers.get("Sec-Fetch-Site") not in (None,"same-origin") or
-                (opening or host_actor) and (opening!=["1"] or host_actor!=[actor])):
+                opening or host_actor):
             return result("unavailable",403)
         if gate.locked():return result("unavailable",429)
         async with gate:

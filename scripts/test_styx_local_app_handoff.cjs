@@ -81,6 +81,7 @@ test('App native form starts empty, no scope reads, model or submission until ex
  const help=root.children.find(row=>Object.hasOwn(row.dataset,'psHermesManualBoundary'));
  assert.match(help.textContent,/Hermes \(lokal\) · API-Passwort/);
  assert.match(help.textContent,/Modellkatalog, nicht den Chat.*gesperrt/);
+ assert.match(help.textContent,/Einstellungen → PilotSuite & Verbindung → Styx auf „Modellliste testen“ klicken/);
  assert.equal(help.children.length,0);
  input.value='Ist die Präsenz im Labor aktiv?';form.onsubmit({preventDefault(){}});
  await Promise.resolve();

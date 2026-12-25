@@ -18,11 +18,10 @@ than publishing an unverified artifact. Publication is independent of Store
 availability, Home Assistant auto-update and explicit installation. See the
 [current state](../CURRENT_STATE.md) for the public baseline; old examples in
 this runbook and the historical installation sections of the JSON receipt
-are not current install facts. Its separate `published_source` is a source-only fallback, currently stale
-at Alpha 139; the independently verified public Alpha 141 source is
-`bf82d659de7623ef54629288f684cc0f54d20a85`. Reconcile that receipt at the next
-authorized freeze without modifying the archived installation sections. Do not
-use the stale fallback to treat changes under version 141 as a release.
+are not current install facts. Its separate `published_source` records the verified public Alpha 142 source
+`5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b` and exact native delivery. Do not
+modify archived installation observations when advancing that receipt. The
+extra Alpha 143 candidate remains distinct from this verified prior publication.
 An extra release can be prepared from an explicit, authenticated owner request
 recorded in the Development Hub. The request keeps the usual source, test and
 publication checks; a task entry or work in progress is not a live release.

@@ -84,13 +84,22 @@ def pattern_quality(profile,scope_eligible,entity):
     return {"status":status,"score":score,"training_days":training_days,"basis":"manual_arrival_share"}
 
 
+def _review_scope_available(profile,scope):
+    candidates=scope.review_lights
+    return (profile["enrolled"] is True and type(scope.lights) is tuple
+            and all(type(key) is str for key in scope.lights)
+            and len(set(scope.lights))==len(scope.lights)
+            and set(profile["lights"])==set(scope.lights)
+            and type(candidates) is tuple and all(type(key) is str for key in candidates)
+            and len(set(candidates))==len(candidates) and set(candidates)<=set(scope.lights))
+
+
 def qualified_review(profile,scope):
     """Use exactly the canonical threshold; do not score unresolved rule coverage."""
     stats=profile["review"];latest=stats["latest_day"];last=stats["latest_manual"]
     evaluated=[]
     candidates=scope.review_lights
-    available=(profile["enrolled"] is True and isinstance(candidates,tuple)
-               and set(candidates)<=set(scope.lights))
+    available=_review_scope_available(profile,scope)
     for entity in scope.lights:
         counts=profile["lights"][entity]
         dates={day for day,row in stats["days"].items() if row["manual"][entity]-
@@ -114,12 +123,7 @@ def native_readiness_reason(profile,scope,row):
     """Report one bounded evidence gap; never certify an operational proposal."""
     stats=profile["review"];latest=stats["latest_day"]
     candidates=scope.review_lights
-    resolved=(profile["enrolled"] is True and type(scope.lights) is tuple
-              and all(type(key) is str for key in scope.lights)
-              and len(set(scope.lights))==len(scope.lights)
-              and set(profile["lights"])==set(scope.lights)
-              and type(candidates) is tuple and all(type(key) is str for key in candidates)
-              and len(set(candidates))==len(candidates) and set(candidates)<=set(scope.lights))
+    resolved=_review_scope_available(profile,scope)
     if not resolved:return "unresolved_rule_scope"
     if row["entity"] not in candidates:return "not_candidate"
     if stats["blocked"] or latest is None:return "incomplete_holdout"

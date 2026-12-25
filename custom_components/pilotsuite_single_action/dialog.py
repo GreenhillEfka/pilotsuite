@@ -16,6 +16,7 @@ MEASUREMENTS={
     'temperature':(r'(?:raum)?temperatur(?:en|wert)?','Temperatur',{'°C','°F'}),
     'humidity':(r'luftfeucht(?:e|igkeit)|feuchte|feuchtigkeit','Luftfeuchtigkeit',{'%'}),
     'illuminance':(r'lux|beleuchtungsstärke|lichtstärke|helligkeits(?:mess)?wert','Beleuchtungsstärke',{'lx','lux'}),
+    'coverage':(r'raumausleuchtung','Raumausleuchtung (gemeldeter Referenzwert)',{'%'}),
 }
 _ACTION_WORDS=r'(?:schalt|stell|setz|änder|dimm|einschalt|ausschalt|erhöh|senk|regulier)\w*'
 
@@ -119,9 +120,23 @@ def measurement_answer(hass,registry,user,room,kind):
     # The current state sample must still be a finite value of this same unit;
     # all reads above are synchronous inside the authenticated request.
     sample=hass.states.get(entity)
-    if (not sample or sample.entity_id!=entity or sample.attributes.get('device_class')!=kind or sample.attributes.get('unit_of_measurement')!=unit
+    if (not sample or sample.entity_id!=entity or sample.attributes.get('unit_of_measurement')!=unit
             or sample.attributes.get('restored') or sample.attributes.get('assumed_state')):
         return unavailable()
+    if kind=='coverage':
+        # The existing dashboard projection also recognizes a historical
+        # name suffix. Styx may state the meaning only with the explicit,
+        # currently existing native label and a classless percent source.
+        coverage_tag='pilotsuite_light_coverage'
+        if (source.domain!='sensor' or coverage_tag not in source.labels or not labels.async_get_label(coverage_tag)
+                or sample.attributes.get('device_class') not in (None,'')
+                or getattr(source,'device_class',None) not in (None,'')
+                or getattr(source,'original_device_class',None) not in (None,'')
+                or getattr(source,'unit_of_measurement',None) not in (None,'','%')
+                or any(sample.attributes.get(flag,False) is not False for flag in ('restored','assumed_state'))
+                or not isinstance(sample.state,str) or not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?',sample.state.strip())
+                or not 0<=value<=100):return unavailable()
+    elif sample.attributes.get('device_class')!=kind:return unavailable()
     try:
         if float(sample.state)!=value:return unavailable()
     except (ValueError,TypeError,OverflowError):return unavailable()
@@ -149,6 +164,13 @@ def answer(hass,user,text,selection):
         intent=[word for index,word in enumerate(query) if index not in positions]
     measurements=[kind for kind,(pattern,_,_) in MEASUREMENTS.items() if any(re.fullmatch(pattern,word) for word in intent)]
     if measurements:
+        # An explicit historical, future or aggregated request cannot be
+        # answered with the current reference. Room-name tokens are already
+        # removed; ambiguous/negated time qualifiers stay conservative.
+        noncurrent=r'(?:gestern|vorgestern|vorhin|früher|damals|morgen(?:s)?|übermorgen|abend(?:s)?|nacht(?:s)?|mittags?|vormittags?|nachmittags?|letzte[nmrs]?|vergangene[nmrs]?|vorige[nmrs]?|nächste[nmrs]?|vor|seit|bis|zwischen|uhr|montag(?:s)?|dienstag(?:s)?|mittwoch(?:s)?|donnerstag(?:s)?|freitag(?:s)?|samstag(?:s)?|sonntag(?:s)?|.*verlauf|historie|historisch\w*|zeitreihe\w*|trend\w*|prognose\w*|vorhersage\w*|voraussichtlich|durchschnitt\w*|mittelwert\w*|mittlere[nmrs]?|(?:stunden|tages|wochen|monats|jahres)mittel|minimum|maximum|minimal\w*|maximal\w*|höchstwert\w*|tiefstwert\w*)'
+        if (any(re.fullmatch(noncurrent,word) for word in intent)
+                or any(word in ('um','gegen') and intent[index+1].isdecimal() for index,word in enumerate(intent[:-1]))):
+            return reply('type','Hier kann ich nur einen aktuellen Einzelmesswert nennen, keinen Verlauf, Mittelwert oder eine Vorhersage.')
         if (len(measurements)!=1 or any(re.fullmatch(_ACTION_WORDS,word) for word in intent)
                 or any(word in ('leuchtdichte','luminanz','sollwert','zielwert','thermostat','heizung') for word in intent)
                 or any(word.startswith(('anwes','abwes','präsenz')) or word in ('jemand','niemand','leer','belegt') for word in intent)):

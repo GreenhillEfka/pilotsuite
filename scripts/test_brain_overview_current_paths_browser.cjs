@@ -8,7 +8,7 @@ const transport={call:ws.slice(ws.indexOf('  function call(message,registryHook=
  timing:ws.match(/const nativeBootstrapTimeout=\d+,nativeRequestTimeout=\d+;/)?.[0]};
 assert.ok(transport.call.includes('function call(')&&transport.result&&transport.close&&transport.timing);
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
-(async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});try{
+(async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});const identityFailures=[];try{
  for(const app of [false,true])for(const width of [320,1280]){
   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
   const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
@@ -116,11 +116,113 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       path:process.env.PS_SCREENSHOT_DIR+'/overview-legend-'+(app?'app':'native')+'-'+width+'-'+theme+'.png'
     });
   }
+  // Real-shaped HA State objects, deliberately malformed identity at one
+  // already-authorized map key. Feed the actual production Brain listener;
+  // no change to receipt inputs (timer/output), no new request or actuation.
+  const key='binary_sensor.one',presencePin=page.locator('.brain-region[data-brain-key="'+key+'"]'),
+    presenceHull=page.locator('.brain-zone-hull[data-zone-volume="'+key+'"]'),
+    occupancy=page.locator('.brain-overview-zone').filter({has:page.getByRole('button',{name:'In One zoomen',exact:true})}).locator('.brain-overview-presence');
+  const scopeReads=await page.evaluate(()=>commands.length);
+  const stateFeed=kind=>page.evaluate(kind=>{
+    const key='binary_sensor.one',base={...fixture.ha.states},row={entity_id:key,state:'on',attributes:{}};
+    if(kind==='off')base[key]={...row,state:'off'};
+    else if(kind==='foreign')base[key]={...row,entity_id:'binary_sensor.foreign'};
+    else if(kind==='missing-id')base[key]={state:'on',attributes:{}};
+    else if(kind==='inherited'){delete base[key];Object.setPrototypeOf(base,{[key]:row});}
+    else if(kind==='restored')base[key]={...row,attributes:{restored:true}};
+    else base[key]=row;
+    fixture.brainSensorFeed(base);
+  },kind);
+  const presence=async()=>({
+    pin:await presencePin.getAttribute('data-zone-presence'),
+    arrival:await presencePin.getAttribute('data-presence-arrival')!==null,
+    hull:await presenceHull.getAttribute('data-presence'),
+    aria:await presencePin.getAttribute('aria-description'),
+    list:await occupancy.textContent(),
+    count:await page.locator('p').filter({hasText:/^\d+ anwesend · \d+ nicht anwesend · \d+ unbekannt$/}).textContent(),
+    ruleProof:await markers.count()
+  });
+  const expected=(state,arrival=false)=>({pin:state,arrival,hull:state,
+    aria:state==='unknown'?'Anwesenheit unbekannt':state==='off'?'Nicht anwesend':'Anwesend',
+    list:state==='unknown'?'Anwesenheit unbekannt':state==='off'?'Nicht anwesend':'Anwesend',
+    count:state==='unknown'?'2 anwesend · 0 nicht anwesend · 1 unbekannt':state==='off'?'2 anwesend · 1 nicht anwesend · 0 unbekannt':'3 anwesend · 0 nicht anwesend · 0 unbekannt',ruleProof:2});
+  const check=(actual,wanted,note)=>{
+    try{assert.deepEqual(actual,wanted,note);}catch(error){identityFailures.push((app?'App':'Native')+' '+width+' '+note+' '+JSON.stringify(actual));}
+  };
+  for(const kind of ['foreign','missing-id','inherited','restored']){
+    await stateFeed('off');check(await presence(),expected('off'),kind+' exact off');
+    await stateFeed(kind);const observed=await presence();
+    console.log('presence identity',app?'App':'Native',width,kind,JSON.stringify(observed));
+    check(observed,expected('unknown'),kind+' must not light or animate an unrelated zone');
+    await stateFeed('exact');check(await presence(),expected('on'),kind+' valid return from unknown must not imply arrival');
+  }
+  for(const motion of ['reduce','no-preference']){
+    await page.emulateMedia({reducedMotion:motion});
+    await stateFeed('off');await stateFeed('exact');check(await presence(),expected('on',true),'exact off→on');
+    const animation=await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName);
+    assert.equal(animation,motion==='reduce'?'none':'ps-zone-arrival');
+    const expectedPulse=motion==='reduce'?'none':'ps-brain-current-proof-pulse';
+    assert.deepEqual(await markers.evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).animationName)),[expectedPulse,expectedPulse]);
+    assert.deepEqual(await page.locator('.brain-region[data-brain-zone-name]:not([data-overview-current-path])')
+      .evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).animationName)),['none']);
+    assert(await markers.evaluateAll(nodes=>nodes.every(el=>parseFloat(getComputedStyle(el).outlineWidth)===2)),
+      'current proof remains marked with reduced motion');
+    if(motion==='no-preference')console.log('current proof pulse CSS diagnostic',app?'App':'Native',width,JSON.stringify(await markers.evaluateAll(nodes=>nodes.map(el=>{
+      const style=getComputedStyle(el),rect=el.getBoundingClientRect();
+      const names=['ps-brain-current-proof-pulse','ps-zone-arrival','none'];
+      return {id:['binary_sensor.one','binary_sensor.two'].includes(el.dataset.brainKey)?el.dataset.brainKey:'other',
+        hidden:el.hidden,visible:style.display!=='none'&&style.visibility==='visible'&&rect.width>0&&rect.height>0,
+        rect:[Math.round(rect.width),Math.round(rect.height)],computed:names.includes(style.animationName)?style.animationName:'other',
+        animations:el.getAnimations().slice(0,8).map(animation=>({name:names.includes(animation.animationName)?animation.animationName:'other',
+          playState:['idle','running','paused','finished'].includes(animation.playState)?animation.playState:'other',pending:animation.pending===true,
+          offsets:(animation.effect?.getKeyframes()??[]).slice(0,8).map(frame=>typeof frame.outlineOffset==='string'&&/^[-0-9.]{1,10}(?:px)?$/u.test(frame.outlineOffset)?frame.outlineOffset:
+            Object.hasOwn(frame,'outlineOffset')?'other':'absent')}))};
+    }))));
+    if(motion==='no-preference'){
+      // An accepted hidden marker has the authored CSS name but no
+      // visible animation. Verify each exact proof while actually visible;
+      // use the existing named reveal for a genuinely occluded marker.
+      const observed=new Set();
+      const sample=async()=>{
+        const rows=await markers.evaluateAll(nodes=>nodes.map(el=>{
+          const style=getComputedStyle(el),r=el.getBoundingClientRect();
+          const visible=!el.hidden&&style.display!=='none'&&style.visibility==='visible'&&r.width>0&&r.height>0;
+          const animation=el.getAnimations().find(a=>a.animationName==='ps-brain-current-proof-pulse');
+          const offsets=animation?.effect?.getKeyframes().map(frame=>frame.outlineOffset)??[];
+          return {id:el.dataset.brainKey,visible,pulse:!!animation,running:animation?.playState==='running',offsets};
+        }));
+        assert.deepEqual(rows.map(row=>row.id).sort(),['binary_sensor.one','binary_sensor.two']);
+        for(const row of rows){
+          if(!row.visible){assert.equal(row.pulse,false,'occluded proof has no visible animation');continue;}
+          assert.equal(row.pulse&&row.running,true,'visible exact proof marker animates');
+          assert.deepEqual(row.offsets,['3px','6px','3px'],'actual current overview pulse has exact non-color keyframes');
+          observed.add(row.id);
+        }
+      };
+      await sample();
+      for(const [id,name] of [['binary_sensor.one','One'],['binary_sensor.two','Two']]){
+        if(observed.has(id))continue;
+        const reveal=page.getByRole('button',{name:name+' auf Karte zeigen',exact:true});
+        await reveal.click();
+        await page.clock.runFor(600);
+        await page.locator('.brain-region[data-brain-key="'+id+'"][data-overview-current-path]').waitFor({state:'visible'});
+        await sample();
+        assert(observed.has(id),'deliberate exact named reveal exposes the existing proof animation');
+      }
+      assert.deepEqual([...observed].sort(),['binary_sensor.one','binary_sensor.two']);
+      assert.equal(await page.evaluate(()=>commands.length),scopeReads,'named proof reveal uses existing map, no new query');
+    }
+  }
+  await stateFeed('restored');await stateFeed('exact');
+  assert.equal(await page.evaluate(()=>commands.length),scopeReads);
+  assert.equal(await markers.count(),2,'separate exact active-rule proof must survive presence identity updates');
   await page.evaluate(()=>{fixture.hass={...fixture.ha,states:{...fixture.ha.states,'light.two':{...fixture.ha.states['light.two'],context:{id:'manual'}}}};});
   assert.equal(await markers.count(),1);
   // Wall clock rollback cannot extend physical proof lease or renew cadence.
   const wall=await page.evaluate(()=>Date.now());await page.clock.setSystemTime(new Date(wall-60000));
   await page.clock.runFor(16000);assert.equal(await markers.count(),0);assert.equal((await reads()).length,2);
+  assert.equal(await page.locator('.brain-region[data-brain-zone-name]').evaluateAll(nodes=>nodes.some(el=>getComputedStyle(el).animationName==='ps-brain-current-proof-pulse')),false);
+  console.log('PASS current proof overview pulse '+(app?'App':'Native')+' '+width+': two exact proof markers animate; reduced-motion static, unknown/context/expiry no stale pulse, existing request cadence');
   await resolve('zero');await page.getByText('Kein belegter aktueller Pfad',{exact:true}).waitFor();
   await page.clock.setSystemTime(new Date(wall+16000));
   // The next aggregate replaces the proof, and a pending request remains single-flight.
@@ -175,4 +277,5 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   console.log((app?'packaged App':'native')+' '+width+': gate defaults to no request; one physical aggregate per global 15-second window; 60s raw pending across replacement, production App slot survives its real 45s transport timeout horizon, generic timeout retained; two observed paths, unknown vs zero, expiry, context drift, denial, partial/overflow/foreign, revoked/hidden/disconnected/drill late discarded, no history fanout');
   await page.close();
  }
+ assert.deepEqual(identityFailures,[],'exact own-key HA presence identity across Native/App widths');
 }finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});

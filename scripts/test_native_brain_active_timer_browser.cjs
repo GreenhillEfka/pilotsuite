@@ -322,11 +322,14 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await light.getAttribute('data-light-state'),null);
     assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),lightUpdateViewBox);
     const activePaths=page.locator('.brain-active-paths'),activeEdges=page.locator('path.brain-running-path');
+    const currentPulseRules=()=>scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(nodes=>
+      nodes.filter(node=>getComputedStyle(node).animationName==='ps-brain-current-proof-pulse').map(node=>node.dataset.brainKey).sort());
     await page.setViewportSize({width:320,height:780});
     const activeStatus=activePaths.getByRole('status');
     const activeCue=page.locator('.brain-active-path-cue');
     await activeCue.waitFor({state:'hidden'});
     await activeStatus.getByText('Kein aktueller Live-Stand verfügbar.').waitFor();
+    assert.deepEqual(await currentPulseRules(),[],'timer-only or no current proof has no rule pulse');
     await page.evaluate(()=>window.beginActivePaths());
     await activeStatus.getByText('Aktueller Stand wird geprüft …').waitFor();
     await page.evaluate(()=>window.emptyActivePaths(false));
@@ -383,6 +386,17 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     const numbers=scene.locator('.brain-live-path-number');
     assert.deepEqual(await numbers.allTextContents(),['1','2']);
     assert.equal(await activeEdges.count(),6);
+    for(const motion of ['reduce','no-preference']){
+      await page.emulateMedia({reducedMotion:motion});
+      assert.deepEqual(await currentPulseRules(),motion==='reduce'?[]:['automation.r0','automation.r1']);
+      assert(await numbers.evaluateAll(nodes=>nodes.every(node=>parseFloat(getComputedStyle(node.parentElement).outlineWidth)===2)),
+        'exact mapped active rule remains outlined without motion');
+      if(motion==='no-preference')assert(await numbers.evaluateAll(nodes=>nodes.every(node=>{
+        const animation=node.parentElement.getAnimations().find(a=>a.animationName==='ps-brain-current-proof-pulse');
+        const frames=animation?.effect?.getKeyframes()??[];
+        return animation?.playState==='running'&&frames.some(frame=>frame.outlineOffset==='3px')&&frames.some(frame=>frame.outlineOffset==='6px');
+      })),'actual mapped rule pulse uses distinct non-color outline positions');
+    }
     await activePaths.locator('.brain-active-path-row').filter({hasText:'Zweite sichtbare Laufregel'})
       .getByText('Pfad 2',{exact:true}).waitFor();
     assert.equal(await numbers.evaluateAll(nodes=>nodes.every(node=>{
@@ -391,6 +405,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),mapView);
     await page.evaluate(()=>window.testLight('off'));
     assert.deepEqual(await numbers.allTextContents(),['2'],'the remaining path retains its number');
+    assert.deepEqual(await currentPulseRules(),['automation.r1'],'invalidated rule stops pulsing, remaining proof stays');
     await activePaths.locator('.brain-active-path-row').getByText('Pfad 2',{exact:true}).waitFor();
     const branchCues=activePaths.locator('.brain-active-path-branch-cue');
     for(const colorScheme of ['light','dark']){
@@ -491,6 +506,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await activeEdges.count(),0);
     assert.equal(await numbers.count(),0);
     assert.equal(await scene.getAttribute('data-active-light-paths'),null);
+    assert.deepEqual(await currentPulseRules(),[],'removed active proof stops every new rule pulse');
     await page.evaluate(()=>window.testLight('on'));
     assert.equal(await activeEdges.count(),0,'unrelated light on cannot restore invalidated proof');
     await page.evaluate(()=>window.testActivePaths());
@@ -503,6 +519,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     await activePaths.waitFor();
     await activePaths.locator('.brain-active-path-row').first().waitFor({state:'hidden',timeout:3500});
     assert.equal(await activeEdges.count(),0,'lease expires without a state event');
+    assert.deepEqual(await currentPulseRules(),[],'expired proof cannot pulse');
+    console.log('PASS current proof mapped rule pulse: exact two rules only; reduced-motion static, timer-only/invalidated/expired no stale pulse');
     await page.evaluate(()=>window.testActivePaths());
     await activePaths.waitFor();
     await page.evaluate(()=>window.clearActivePaths());
@@ -531,6 +549,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       assert.notEqual(oldDash,'none');
       assert.equal(await page.locator('.brain-verified-live').count(),0);
       assert.ok(await context.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      assert.deepEqual(await currentPulseRules(),[],'historical trace is not a current path pulse');
+      console.log('PASS current proof historical sentinel '+width+': no current rule pulse from dated trace');
       assert.equal(await page.evaluate(()=>window.openReceiptRule(true)),true);
       await context.getByText('Neu bestätigt · Kein Nachweis für den aktuellen Gerätezustand.',{exact:true}).waitFor();
       assert.ok(await page.locator('.brain-verified-live').count()>0);
