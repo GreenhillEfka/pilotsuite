@@ -26,13 +26,19 @@ die Lieferschwellen im [Releaseplan](NEXT_COMBINED_RELEASE_ACCEPTANCE.md).
    offene Grenze und nächste Aufgabe so, dass ein neuer Lauf davon wieder
    übernehmen kann. Bei Abbruch zuerst vorhandene Arbeit und laufende Tests
    finden, nicht doppelt beginnen.
-4. Der bestehende Fünf-Minuten-Lauf dient Bericht und Wiederanlauf. Er ist
-   keine feste Arbeitsdauer und löst nicht selbst bei jedem lokalen Jobende aus.
+4. Die sechs bestehenden Fünf-Minuten-Linien (Technik, Design, Struktur,
+   Gefühl, Integrität, Observer) teilen ein Board und starten 50 Sekunden
+   versetzt. Der Takt ist Start-/Prüfpunkt, keine feste Arbeitsdauer.
+   Der Observer koordiniert Übergaben, Blocker und doppelte Arbeit; die fünf
+   Arbeitslinien entwickeln und prüfen. Tatsächliche Laufaktivität ist separat
+   zu belegen; jeder lokale Jobabschluss löst nicht automatisch ein Release aus.
    Informiere im Chat getrennt über Funktion und Design; wenn ein Test länger
    läuft, nenne den geprüften Zwischenstand statt ein Ergebnis vorwegzunehmen.
-5. Sind alle fünf Stränge im Kandidaten, folgt die gemeinsame Vorprüfung,
-   die Vorabversion, mindestens fünf getrennte Qualitätsrunden und der
-   abgestimmte native Rollout mit Backup. Die echte Abnahme findet beim Nutzer
+5. Sind die belegten Teile der fünf Produktstränge im Kandidaten, folgt die
+   gemeinsame Vorprüfung, exakte CI und der autorisierte Morgengate bei 06:00,
+   oder ein ausdrücklich authentifizierter Zusatzauftrag. Separater nativer
+   Rollout nur nach dem aktuellen Runbook mit Backup. Die historische
+   vorgeschriebene Vorabversion mit fünf Reviewrunden gilt nicht mehr. Die echte Abnahme findet beim Nutzer
    statt. Gezieltes Schalten ist dort möglich, aber kein Pflichtpunkt. Erst
    nach abgeschlossenem Release/Rollout oder ausdrücklichem Stopp endet die
    Arbeitskette.

@@ -6,6 +6,10 @@ No raw history, config, trace IDs or trigger contextual metadata are returned.
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
+from hmac import new as hmac_new
+import json
+from math import isfinite
 import re
 
 
@@ -15,6 +19,146 @@ class BrainBinding:
     rule: str
     native_rule_id: str
     inputs: frozenset[str]
+
+
+@dataclass(frozen=True)
+class HistoricalPinBasis:
+    """Private request-local current loaded revision and object identities."""
+    rule: str
+    revision: str
+    token: str
+    owner_row: object
+    rule_row: object
+    runtime: object
+
+
+class HistoricalWatchLeases:
+    """One short notification-only lease per exact connection, no proof storage."""
+    def __init__(self, clock, schedule, *, cap=16):
+        self.clock,self.schedule,self.cap=clock,schedule,cap
+        self.active={}
+
+    @staticmethod
+    def valid_key(anchor,rule,nonce):
+        return all(type(value) is str and re.fullmatch(pattern,value) is not None for value,pattern in (
+            (anchor,r'binary_sensor\.[a-z0-9_]{1,128}'),(rule,r'automation\.[a-z0-9_]{1,128}'),(nonce,r'[a-f0-9]{32}')))
+
+    def open(self, connection, subscription, anchor, rule, nonce, authority, observe, notify):
+        if (not self.valid_key(anchor,rule,nonce) or type(subscription) is not int or subscription<=0
+                or id(connection) in self.active or len(self.active)>=self.cap
+                or subscription in connection.subscriptions):return False
+        key=id(connection);removers=[];live=True
+        deadline=self.clock()+15
+        def allowed():
+            try:return live and self.clock()<deadline and authority() is True
+            except Exception:return False
+        if not allowed():return False
+        def finish(*,message=False,owned_slot=True):
+            nonlocal live
+            if not live:return
+            live=False
+            if self.active.get(key) is lease:self.active.pop(key,None)
+            if owned_slot and connection.subscriptions.get(subscription) is closed:
+                connection.subscriptions.pop(subscription,None)
+            # Latch first, then a single fixed notification and cleanup.
+            if message:
+                try:notify(subscription,{'invalidated':True})
+                except Exception:pass
+            for remove in removers:
+                try:remove()
+                except Exception:pass
+            removers.clear()
+        def closed():finish(owned_slot=False) # Core owns deletion/pop on close/unsubscribe.
+        def invalidate(*_):finish(message=True)
+        lease=(connection,anchor,rule,nonce,allowed,invalidate)
+        connection.subscriptions[subscription]=closed;self.active[key]=lease
+        try:
+            # Each observe() registration yields one cancellation callback;
+            # if a later registration fails the earlier ones are released.
+            for remove in observe(invalidate):
+                if not live:
+                    remove();return False
+                removers.append(remove)
+            removers.append(self.schedule(15,invalidate))
+            if not allowed():finish();return False
+            return True
+        except Exception:
+            finish();return False
+
+    def match(self,connection,anchor,rule,nonce,expected=None):
+        lease=self.active.get(id(connection))
+        if (lease is None or lease[0] is not connection or lease[1:4]!=(anchor,rule,nonce)
+                or expected is not None and lease is not expected):
+            return None # stale/mismatched nonce/instance cannot affect a newer watch.
+        if lease[4]():return lease
+        lease[5]();return None
+
+    def current(self,connection,anchor,rule,nonce):
+        return self.match(connection,anchor,rule,nonce) is not None
+
+
+def historical_config_revision(config, revision):
+    """Only a bounded literal serializable raw config, no evaluation or trace export."""
+    if type(config) is not dict:return None
+    stack=[(config,0)];nodes=4096;chars=48000
+    while stack:
+        value,depth=stack.pop();nodes-=1
+        if nodes<0 or depth>20:return None
+        if value is None or type(value) is bool:continue
+        if type(value) is str:
+            chars-=len(value)
+            if chars<0:return None
+        elif type(value) is int:
+            if value.bit_length()>256:return None
+        elif type(value) is float:
+            if not isfinite(value):return None
+        elif type(value) is list:
+            if len(value)>256 or len(stack)+len(value)>nodes:return None
+            stack.extend((item,depth+1) for item in value)
+        elif type(value) is dict:
+            if len(value)>256 or len(stack)+2*len(value)>nodes:return None
+            if any(type(key) is not str for key in value):return None
+            for key,item in value.items():stack.extend(((key,depth+1),(item,depth+1)))
+        else:return None
+    try:result=revision(config)
+    except (ValueError,TypeError,OverflowError,RecursionError):return None
+    return result if type(result) is str and re.fullmatch(r'[0-9a-f]{64}',result) else None
+
+
+def historical_pin_token(key, *, actor, session, anchor, owner_id, rule, rule_id, native_id,
+                         area_id, tag, owner_labels, rule_labels, revision):
+    """Opaque same-session scope/revision receipt, no raw config or trace ID."""
+    if (type(key) is not bytes or len(key)!=32 or any(type(value) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',value)
+            for value in (actor,session,native_id,area_id,tag)) or
+            any(type(value) is not str or not re.fullmatch(r'[0-9a-f]{32}',value) for value in (owner_id,rule_id)) or
+            type(anchor) is not str or not re.fullmatch(r'binary_sensor\.[a-z0-9_]{1,160}',anchor) or
+            type(rule) is not str or not re.fullmatch(r'automation\.[a-z0-9_]{1,128}',rule) or
+            type(revision) is not str or not re.fullmatch(r'[0-9a-f]{64}',revision)):
+        return None
+    for labels in (owner_labels,rule_labels):
+        if type(labels) not in (set,frozenset) or len(labels)>64 or tag not in labels or any(
+                type(label) is not str or not re.fullmatch(r'[a-z0-9_]{1,128}',label) for label in labels):return None
+    data=json.dumps(['pilotsuite/historical-pin/1',actor,session,anchor,owner_id,rule,rule_id,native_id,area_id,
+                     tag,sorted(owner_labels),sorted(rule_labels),revision],separators=(',',':'),ensure_ascii=True)
+    return hmac_new(key,data.encode(),sha256).hexdigest()
+
+
+def attach_historical_pin_receipts(proofs, trace_revisions, before, after):
+    """Add only an at-read matching revision; existing historical rows untouched otherwise."""
+    if (type(before) is not HistoricalPinBasis or type(after) is not HistoricalPinBasis or
+            before.rule!=after.rule or before.revision!=after.revision or before.token!=after.token or
+            before.owner_row is not after.owner_row or before.rule_row is not after.rule_row or before.runtime is not after.runtime):
+        return proofs
+    # The sanitized receipt has no raw run ID. Ambiguous equivalent visible
+    # identities therefore cannot acquire a pin revision, even if targets differ.
+    identities=[tuple(row.get(key) for key in ('started','input','rule','action_path')) for row in proofs]
+    result=[]
+    for index,row in enumerate(proofs):
+        if (row.get('rule')==before.rule and trace_revisions.get(index)==before.revision and
+                identities.count(identities[index])==1):
+            result.append({**row,'historical_pin_revision':before.token})
+        else:result.append(row)
+    return result
 
 
 def field(obj, key):

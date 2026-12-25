@@ -14,7 +14,7 @@ from time import monotonic
 from .arrival_core_events import core_arrival_subscriber
 from .arrival_observation import ArrivalObservation, Scope
 from .arrival_recorder_reconciliation import (
-    ArrivalStateEdge, reconciled_arrival_window, valid_state,
+    ArrivalStateEdge, reconciled_arrival_window, reconciled_anchor_duration, valid_state,
 )
 
 
@@ -32,11 +32,13 @@ class ReconciledArrivalSource:
 
 
 def start_reconciled_arrivals(hass, scope, *, opted_in, still_authorized, witnesses,
-                              seconds=900, outcome_seconds=30):
+                              seconds=900, outcome_seconds=30, duration_purpose=None, duration_lease=None):
     """One bounded cohort. Return (async finish, cancel) or unavailable.
 
     No readings beyond the exact scope. The optional caller's consent and
     lease must remain valid at both boundaries and after the single query.
+    The optional distinct duration purpose is unregistered and default off;
+    existing manual-arrival callers retain the original tuple contract.
     """
     if (type(scope) is not Scope or opted_in is not True or witnesses is None
             or not all(isinstance(value,str) and value for value in (scope.actor,scope.session,scope.revision))
@@ -72,9 +74,39 @@ def start_reconciled_arrivals(hass, scope, *, opted_in, still_authorized, witnes
     closed=False
     consuming=False
 
+    duration_release=None
+    duration_owner=None
+    duration_workspace=None
+    def duration_current():
+        if duration_release is None:return False
+        try:
+            from homeassistant.helpers import entity_registry as er
+            from .native_workspace_entry import is_workspace_entry,YAML_OWNER
+            owner=er.async_get(hass).async_get(scope.anchor)
+            return (duration_purpose.matches(scope) and callable(duration_lease) and duration_lease(duration_purpose) is True
+                    and owner is duration_owner and owner.entity_id==scope.anchor and owner.id==duration_purpose.owner_registry_id
+                    and bool(owner.unique_id) and not owner.disabled and not owner.hidden_by and "habitus_zone" in owner.labels
+                    and hass.config.time_zone==duration_purpose.timezone_name and hass.data.get(YAML_OWNER) is False
+                    and hass.config_entries.async_get_entry(duration_purpose.workspace_entry_id) is duration_workspace
+                    and is_workspace_entry(duration_workspace))
+        except Exception:
+            return False
+    if duration_purpose is not None or duration_lease is not None:
+        # No existing enrollment supplies this separate purpose. If an
+        # internal future caller opts in, fail closed before any observation.
+        from .presence_civil_hours import DurationPurpose,DurationRelease
+        from homeassistant.helpers import entity_registry as er
+        if type(duration_purpose) is not DurationPurpose or seconds!=900 or not duration_purpose.matches(scope):return None
+        try:
+            duration_owner=er.async_get(hass).async_get(scope.anchor)
+            duration_workspace=hass.config_entries.async_get_entry(duration_purpose.workspace_entry_id)
+        except Exception:return None
+        duration_release=DurationRelease(duration_purpose,scope,wall,end)
+        if not duration_current():return None
+
     def current():
         try:
-            return (not closed and still_authorized(scope) is True and get_instance(hass) is recorder
+            return (not closed and still_authorized(scope) is True and (duration_release is None or duration_current()) and get_instance(hass) is recorder
                     and recorder.is_running is True and recorder.enabled is True and recorder.recording is True
                     and EVENT_STATE_CHANGED not in recorder.exclude_event_types
                     and recorder.async_get_queued_states(keys) is None
@@ -163,8 +195,16 @@ def start_reconciled_arrivals(hass, scope, *, opted_in, still_authorized, witnes
                     hass,wall,end,sorted(keys),None,True,False,False,False,False)
             if not current() or {key:valid_state(hass.states.get(key),key) for key in keys}!=final:return None
             covered=reconciled_arrival_window(keys,wall,end,initial,final,journal,rows)
-            return observation.finish(coverage=lambda candidate,_:
-                candidate==scope and covered and current())
+            def finish_arrivals():
+                return observation.finish(coverage=lambda candidate,_:
+                    candidate==scope and covered and current())
+            if duration_release is not None:
+                # The civil projection is temporary and uses the same already
+                # reconciled rows. Release only after the actual source finish.
+                if not covered or not current():return None
+                return duration_release.finish(keys,initial,final,journal,rows,current=current,
+                    compare_duration=reconciled_anchor_duration,finish_arrivals=finish_arrivals)
+            return finish_arrivals()
         except (TimeoutError,ValueError,TypeError,AttributeError,RuntimeError,KeyError):
             return None
         finally:

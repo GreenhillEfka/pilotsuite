@@ -52,7 +52,7 @@ class FiniteWitnesses:
 
     def record_submitted(self,*,connection=None,**row):
         run=self.manager.active if self.manager is not None else None
-        if (run is None or connection is not run.connection or type(run.scope) is not Scope or row.get("actor")!=run.scope.actor or row.get("zone")!=run.scope.anchor
+        if (run is None or getattr(run,"duration",None) is not None or connection is not run.connection or type(run.scope) is not Scope or row.get("actor")!=run.scope.actor or row.get("zone")!=run.scope.anchor
                 or row.get("entity") not in run.scope.lights
                 or not self.manager._allowed(run.connection,run.scope)):return False
         return self.buffer.record_submitted(**row)
@@ -227,6 +227,10 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
 
     @callback
     def stopped(_=None):
+        # The disabled duration seam has no runtime caller. If a reviewed
+        # future owner uses this same manager, these existing lifecycle hooks
+        # also invalidate its idle/pending purpose, not manual evidence.
+        manager.invalidate_duration()
         active=manager.active
         if active is not None:
             manager.failure=profile_key(active.scope)
@@ -240,8 +244,11 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
         hass.bus.async_listen(event_type,stopped)
     @callback
     def actor_changed(event):
+        actor=event.data.get("user_id")
+        duration=manager.duration_grant or manager.duration_pending
+        if duration is not None and actor==duration.purpose.scope.actor:manager.invalidate_duration()
         active=manager.active
-        if active is not None and event.data.get("user_id")==active.scope.actor:stopped()
+        if active is not None and actor==active.scope.actor:stopped()
     for event_type in (EVENT_USER_UPDATED,EVENT_USER_REMOVED):
         hass.bus.async_listen(event_type,actor_changed)
     @callback
@@ -249,6 +256,7 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
         # The motion source already withdraws its witness on Recorder service
         # events; mirror that same boundary in the manager immediately so an
         # invalidated route window cannot still look like active observation.
+        manager.invalidate_duration()
         active=manager.active
         if active is not None and type(active.scope) is RouteScope:stopped()
     hass.bus.async_listen(EVENT_CALL_SERVICE,route_recorder_changed,

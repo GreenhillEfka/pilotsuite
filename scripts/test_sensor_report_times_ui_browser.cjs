@@ -27,7 +27,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const items=rows.map((row,i)=>({entity:row.entity,registry_id:registry[row.entity].id,state_status:i===2?'unknown':'reported',
     time_status:i===0?'observed':i===1?'partial':'unknown',last_changed:i===2?null:stamp(1),last_updated:i===2?null:stamp(2),last_reported:i===0?stamp(3):null}));
    const connection=Object.assign(new EventTarget(),{connected:true});window.panel=el;
-   el.hass={connection,user:{id:'fixture',is_admin:false},entities:registry,states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
+   window.reportWatchers=new Set();window.reportWatchMode='ready';window.reportWatchHeld=[];
+   const watch=invalidate=>{const ticket={invalidate,live:true};reportWatchers.add(ticket);return {ready:reportWatchMode==='held'?new Promise(r=>reportWatchHeld.push(r)):Promise.resolve(reportWatchMode==='ready'),current:()=>ticket.live&&reportWatchers.has(ticket),stop:()=>{ticket.live=false;reportWatchers.delete(ticket);}};};
+   window.invalidateReports=()=>{for(const t of [...reportWatchers])t.invalidate();};
+   window.updateReportHass=(changes)=>{if(app){Object.assign(el.ha,changes);el.hass=el.ha;}else el.hass={...el.ha,...changes};};
+   el.hass={connection,user:{id:'fixture',is_admin:app},...(app?{watchNativeBrainScope:watch}:{entities:registry}),states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
     callWS:async req=>{
      fixtureCalls.push({type:req.type,anchor:req.anchor,keys:Object.keys(req)});
      if(req.type.endsWith('/workspace')){
@@ -39,6 +43,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       if(mode==='foreign')report.items[0].entity='sensor.foreign';
       if(mode==='duplicate')report.items[1].registry_id=report.items[0].registry_id;
       if(mode==='owner')report.owner_registry_id='b'.repeat(32);
+      if(mode==='retag')report.items[0].registry_id=owner;
       if(mode==='wrong-id')report.items[0].registry_id='f'.repeat(32);
       if(mode==='date')report.items[0].last_updated='2026-02-31T05:10:02.123456+00:00';
       if(mode==='future')report.items[0].last_reported=stamp(5);
@@ -47,6 +52,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       if(mode==='extra')report.items[0].score=1;
       if(mode==='partial-roster'){report.coverage='partial_authorized_roster';report.items.pop();}
       if(mode==='truncated'){report.coverage='partial_authorized_roster';report.truncated=true;report.items=[];}
+      if(mode==='repeat')report.items[0].last_reported=stamp(4);
       const data={zone:'Arbeitsbereich',visual_id:'registry:'+owner,presence:'unknown',readings_origin:'existing_zone_summary',
         readings:[mode==='aggregate'?{...rows[0],value:22}:rows[0]],sensors:{items:rows,truncated:false},
         label_membership:{truncated:false,items:rows.map(row=>({entity:row.entity,relation:'assignment',label_ids:['zone']}))},members:[],subrooms:[],scenes:[],
@@ -61,7 +67,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    el.openView('zones',{anchor});
   },packaged);
   const report=host.locator('[data-ps-sensor-report-times]'),temp=host.locator('[data-ps-metric-kind=temperature] [data-ps-sensor-report-times]'),gallery=host.locator('.ps-workspace-sensors [data-ps-sensor-report-times]');
-  const requests=()=>page.evaluate(()=>fixtureCalls.filter(x=>x.type.endsWith('/workspace')&&!x.keys.includes('include_history_sources')&&x.anchor===anchor));
+  const requests=()=>page.evaluate(()=>fixtureCalls.filter(x=>x.type.endsWith('/workspace')&&x.keys.length===2&&x.anchor===anchor));
   const open=async(mode='good')=>{await host.evaluate((el,mode)=>{window.reportMode=mode;el.openView('zones',{anchor});},mode);await host.getByRole('heading',{name:'Arbeitsbereich',exact:true}).waitFor();};
   await temp.waitFor();assert.equal(await report.count(),3);assert.equal(await gallery.count(),2);
   assert.equal((await requests()).length,1);assert.deepEqual((await requests())[0].keys.sort(),['anchor','type']);
@@ -76,14 +82,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   for(const node of await report.all())assert(await node.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1));
   assert.equal(await report.evaluateAll(nodes=>nodes.some(node=>node.outerHTML.includes('a'.repeat(32))||node.outerHTML.includes('1'.repeat(32)))),false);
   // One changed state only withdraws that exact snapshot, never resurrects on restore.
-  await host.evaluate(el=>{el.hass={...el.ha,states:{...baseStates,'sensor.temp':{...baseStates['sensor.temp'],state:'22'}}};});
+  await host.evaluate(el=>{updateReportHass({states:{...baseStates,'sensor.temp':{...baseStates['sensor.temp'],state:'22'}}});});
   await temp.waitFor({state:'detached'});assert.equal(await gallery.count(),2);
-  await host.evaluate(el=>{el.hass={...el.ha,states:baseStates};});assert.equal(await temp.count(),0);assert.deepEqual(await requests(),before);
+  await host.evaluate(el=>{updateReportHass({states:baseStates});});assert.equal(await temp.count(),0);assert.deepEqual(await requests(),before);
   // Current registry replacement withdraws immediately and cannot recover old scope.
-  await host.evaluate(el=>{el.workspaceLabelInteracted=true;el.hass={...el.ha,entities:{...baseRegistry,'sensor.temp':{...baseRegistry['sensor.temp'],id:'f'.repeat(32)}}};});
+  await host.evaluate((el,app)=>{el.workspaceLabelInteracted=true;if(app)invalidateReports();else updateReportHass({entities:{...baseRegistry,'sensor.temp':{...baseRegistry['sensor.temp'],id:'f'.repeat(32)}}});},packaged);
   await report.first().waitFor({state:'detached'});assert.equal(await report.count(),0);
-  await host.evaluate(el=>{el.hass={...el.ha,entities:baseRegistry};});assert.equal(await report.count(),0);
-  for(const invalid of ['old','foreign','duplicate','owner','wrong-id','date','future','status','ordering','extra','truncated']){
+  await host.evaluate((el,app)=>{if(!app)updateReportHass({entities:baseRegistry});},packaged);assert.equal(await report.count(),0);
+  for(const invalid of ['old','foreign','duplicate','owner',...(packaged?['retag']:['wrong-id']),'date','future','status','ordering','extra','truncated']){
    await open(invalid);assert.equal(await report.count(),0,invalid);
   }
   await open('partial-roster');await temp.waitFor();assert.equal(await report.count(),2);
@@ -93,18 +99,40 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await report.first().waitFor({state:'detached'});await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
   assert.equal(await report.count(),0);assert.deepEqual(await requests(),beforeHidden);
   // A different actor/connection or zone clears prior evidence.
-  await open();await temp.waitFor();await host.evaluate(el=>{el.hass={...el.ha,user:{id:'fixture',is_admin:true}};});
-  await report.first().waitFor({state:'detached'});await host.evaluate(el=>{el.hass={...el.ha,user:{id:'fixture',is_admin:false}};});
+  await open();await temp.waitFor();await host.evaluate((el,app)=>{updateReportHass({user:{id:'fixture',is_admin:!app}});},packaged);
+  await report.first().waitFor({state:'detached'});await host.evaluate((el,app)=>{updateReportHass({user:{id:'fixture',is_admin:app}});},packaged);
   assert.equal(await report.count(),0);await open();await temp.waitFor();
   await host.evaluate(el=>el.openView('zones',{anchor:'binary_sensor.bath'}));await host.getByRole('heading',{name:'Badbereich',exact:true}).waitFor();assert.equal(await report.count(),0);
   // A late response cannot capture a replacement registry into old evidence.
   await host.evaluate(el=>{holdWorkspace=true;el.openView('zones',{anchor});});await page.waitForFunction(()=>typeof releaseWorkspace==='function');
-  await host.evaluate(el=>{el.hass={...el.ha,entities:{...baseRegistry}};el.hass={...el.ha,entities:baseRegistry};holdWorkspace=false;releaseWorkspace();releaseWorkspace=null;});
+  await host.evaluate((el,app)=>{if(app)invalidateReports();else{updateReportHass({entities:{...baseRegistry}});updateReportHass({entities:baseRegistry});}holdWorkspace=false;releaseWorkspace();releaseWorkspace=null;},packaged);
   await host.getByRole('heading',{name:'Arbeitsbereich',exact:true}).waitFor();assert.equal(await report.count(),0);
-  // The actual packaged facade currently lacks an entity registry map.
-  // Never present a historical scoped receipt without a current revocation signal.
-  await host.evaluate(el=>{const absent={...el.ha};delete absent.entities;el.hass=absent;});
-  await open();assert.equal(await report.count(),0);
+  // Actual App without registry map uses the shared watch; denied watch only withholds clocks.
+  if(packaged){
+   await open();await temp.waitFor();assert.equal(await page.evaluate(()=>!!panel.ha.entities),false);
+   // Optional exposed App registry must corroborate, never override the
+   // authenticated scope or contradict exact owner/member identity.
+   for(const kind of ['entity-id','entity-tag','owner-id','hidden','disabled']){
+    const count=(await requests()).length;
+    await host.evaluate((el,kind)=>{const rows={...baseRegistry};const id=kind==='owner-id'?anchor:'sensor.temp';rows[id]={...rows[id]};
+      if(kind.endsWith('-id'))rows[id].id='f'.repeat(32);if(kind==='entity-tag')rows[id].labels=['foreign'];
+      if(kind==='hidden')rows[id].hidden_by='user';if(kind==='disabled')rows[id].disabled_by='user';
+      updateReportHass({entities:rows});},kind);
+    assert.equal((await requests()).length,count);await open();assert.equal(await report.count(),0,kind);assert.equal((await requests()).length,count+1);
+   }
+   await host.evaluate(el=>{delete el.ha.entities;el.hass=el.ha;});await open();await temp.waitFor();
+   // Held ordinary response may not attach a prior report to a same-value replacement State.
+   await host.evaluate(el=>{holdWorkspace=true;el.openView('zones',{anchor});});await page.waitForFunction(()=>typeof releaseWorkspace==='function');
+   await host.evaluate(()=>{updateReportHass({states:{...baseStates,'sensor.temp':{...baseStates['sensor.temp']}}});updateReportHass({states:baseStates});holdWorkspace=false;releaseWorkspace();releaseWorkspace=null;});
+   await host.getByRole('heading',{name:'Arbeitsbereich',exact:true}).waitFor();assert.equal(await report.count(),0);
+   await open();await temp.waitFor();
+   const prior=await requests();await page.evaluate(()=>invalidateReports());await report.first().waitFor({state:'detached'});assert.deepEqual(await requests(),prior);
+   await open('repeat');await temp.waitFor();await temp.locator('summary').click();assert.equal(await temp.locator('time').nth(1).getAttribute('datetime'),'2026-12-24T05:10:04.123456+00:00');
+   await page.evaluate(()=>{reportWatchMode='denied';});await open();assert.equal(await report.count(),0);assert.equal(await page.evaluate(()=>reportWatchers.size),0);
+   await page.evaluate(()=>{reportWatchMode='held';});await open();assert.equal(await report.count(),0);assert.equal(await page.evaluate(()=>!!panel.pendingAppReportTimes||!!panel.disposeSensorReportTimes),false);
+   await host.evaluate(el=>{el.withdrawSensorReportTimes();el.disposeZoneBrainReads?.();});
+   assert.equal(await page.evaluate(()=>reportWatchers.size),0);
+  }else{await host.evaluate(el=>{const absent={...el.ha};delete absent.entities;el.hass=absent;});await open();assert.equal(await report.count(),0);}
   assert.equal(await page.evaluate(()=>fixtureCalls.some(x=>x.type==='call_service'||x.type.includes('sensor_report_times'))),false);
   console.log(`${packaged?'App':'Native'} ${width}: exact server snapshot only, concrete reference/gallery, partial/unknown, malformed/foreign/old hidden, state/registry/actor/hidden/zone and late response withdrawal, no new read/service`);await page.close();
  }}finally{await browser.close();}

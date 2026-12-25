@@ -155,3 +155,69 @@ class EnergyTests(unittest.TestCase):
         self.assertEqual(project({'items':[row()],'truncated':True},scope((A,['sensor.watts'])))['devices'],[])
         self.assertEqual(project(read([row()]),None)['devices'],[])
         self.assertEqual(project(read([row()]),scope(('invalid',['sensor.watts'])))['devices'],[])
+
+    def test_foreign_live_classes_with_energy_units_withhold_only_conflicting_axis(self):
+        grouping=scope((A,['sensor.watts','sensor.total']))
+        for unit,kind,entity,other in (('W','power','sensor.watts',dict(row('sensor.total','3','kWh'),device_class='energy',state_class='total')),
+                                      ('kW','power','sensor.watts',dict(row('sensor.total','3','kWh'),device_class='energy',state_class='total')),
+                                      ('Wh','energy','sensor.total',dict(row('sensor.watts','-3','W'),device_class='power',state_class='measurement')),
+                                      ('kWh','energy','sensor.total',dict(row('sensor.watts','-3','W'),device_class='power',state_class='measurement'))):
+            opposite='energy' if kind=='power' else 'power'
+            baseline=project(read([other]),grouping)['devices'][0][opposite]
+            for cls in ('temperature','current','apparent_power',' ','unknown',False,0,[],{}):
+                for raw in ('0','7'):
+                    with self.subTest(unit=unit,cls=cls,raw=raw):
+                        item=project(read([dict(row(entity,raw,unit),device_class=cls),other]),grouping)['devices'][0]
+                        self.assertEqual(item[kind],UNKNOWN)
+                        self.assertEqual(item[opposite],baseline)
+            for cls in (None,'',kind):
+                for raw in ('0','7'):
+                    item=project(read([dict(row(entity,raw,unit),device_class=cls),other]),grouping)['devices'][0]
+                    self.assertEqual(item[kind]['value'],float(raw));self.assertEqual(item[opposite],baseline)
+            proper=dict(row(entity,'0',unit),device_class=kind,state_class='measurement' if kind=='power' else 'total')
+            observed=project(read([proper,other]),grouping)['devices'][0][kind]
+            self.assertEqual(observed['semantics'],'power_measurement' if kind=='power' else 'cumulative_energy')
+
+    def test_actual_workspace_projection_retains_foreign_class_conflict_without_raw_class_export(self):
+        import ast
+        from types import SimpleNamespace as N
+        source=ROOT/'custom_components/pilotsuite_single_action/native.py'
+        node=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='workspace_sensors')
+        anchor='binary_sensor.demo';entities=('sensor.watts','sensor.total')
+        rows={anchor:N(entity_id=anchor,domain='binary_sensor',area_id='zone',labels={'habitus_zone','demo'})}
+        for entity in entities:
+            rows[entity]=N(entity_id=entity,domain='sensor',area_id='zone',labels={'demo'},disabled=False,hidden_by=None,
+                device_class=None,original_device_class=None,unit_of_measurement=None)
+        registry=N(entities=rows,async_get=rows.get)
+        ar=N(async_get=lambda hass:N(async_get_area=lambda area:N(labels={'demo'})))
+        lr=N(async_get=lambda hass:N(async_get_label=lambda tag:True))
+        user=N(permissions=N(check_entity=lambda entity,policy:True))
+        namespace={'ar':ar,'lr':lr,'POLICY_READ':'read'}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(source),'exec'),namespace)
+        workspace=namespace['workspace_sensors'];grouping=scope((A,list(entities)))
+        for unit,kind,entity,sibling in (('W','power',entities[0],entities[1]),('kW','power',entities[0],entities[1]),
+                                        ('Wh','energy',entities[1],entities[0]),('kWh','energy',entities[1],entities[0])):
+            other_kind='energy' if kind=='power' else 'power'
+            other_unit='kWh' if kind=='power' else 'W'
+            other_raw='3' if kind=='power' else '-3'
+            other_attrs={'device_class':other_kind,'unit_of_measurement':other_unit,'state_class':'total' if other_kind=='energy' else 'measurement'}
+            for cls in ('temperature','current','apparent_power',' ','unknown',False,0,[],{},None,'',kind,other_kind):
+                for raw in ('0','7'):
+                    with self.subTest(unit=unit,cls=cls,raw=raw):
+                        attrs={'unit_of_measurement':unit,'state_class':'measurement' if kind=='power' else 'total'}
+                        if cls is not None:attrs['device_class']=cls
+                        states={entity:N(entity_id=entity,state=raw,name='Fixture Meter',attributes=attrs),
+                            sibling:N(entity_id=sibling,state=other_raw,name='Sibling Meter',attributes=other_attrs)}
+                        hass=N(states=states);inventory=workspace(hass,registry,user,anchor)
+                        item=next(r for r in inventory['items'] if r['entity']==entity)
+                        self.assertEqual((item['state'],item['unit']),(raw,unit))
+                        # Only existing power/energy classes may be exported.
+                        if cls not in ('power','energy'):self.assertNotIn('device_class',item)
+                        answer=project(inventory,grouping)['devices'][0]
+                        if cls not in (None,'',kind):
+                            self.assertIs(item.get('energy_candidate_conflict'),True);self.assertEqual(answer[kind],UNKNOWN)
+                            self.assertEqual(item['energy_candidate_dimensions'],sorted({kind,other_kind} if cls==other_kind else {kind}))
+                        else:
+                            self.assertFalse(item.get('energy_candidate_conflict',False));self.assertEqual(answer[kind]['value'],float(raw))
+                        if cls==other_kind:self.assertEqual(answer[other_kind],UNKNOWN)
+                        else:self.assertEqual(answer[other_kind]['value'],float(other_raw))

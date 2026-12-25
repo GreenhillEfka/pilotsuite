@@ -21,21 +21,26 @@ try{
    const state=(entity,value)=>({entity_id:entity,state:value,last_updated:'2026-12-24T05:00:00Z',last_changed:'2026-12-24T05:00:00Z',attributes:{}});
    const states=Object.fromEntries([[anchor,'off'],[scene,'unknown'],...known.map(r=>[r[0],r[2]])].map(([entity,value])=>[entity,state(entity,value)]));
    const data={departure_review_supported:true,visual_id:'registry:'+owner,members:known.map(([entity,name])=>({entity,name})),
-      label_membership:{truncated:false,items:known.map(([entity])=>({entity,relation:'assignment',label_ids:[entity==='light.foreign'?'foreign':tag]}))}};
-   el.ha={user:{id:'fixture',is_admin:true},states,entities,connection:Object.assign(new EventTarget(),{connected:true})};
+      label_membership:{truncated:false,items:[{entity:scene,relation:'assignment',label_ids:[tag]},...known.filter(([entity])=>!app||entity!=='light.foreign').map(([entity])=>({entity,relation:'assignment',label_ids:[entity==='light.foreign'?'foreign':tag]}))]}};
+   const watches=new Set();window.watchMode='ready';window.invalidateDeparture=()=>{for(const t of [...watches])t.invalidate();};
+   const watch=invalidate=>{const t={invalidate,live:true};watches.add(t);return {ready:watchMode==='held'?new Promise(resolve=>window.releaseDepartureWatch=resolve):Promise.resolve(watchMode==='ready'),current:()=>t.live,stop(){t.live=false;watches.delete(t);}};};
+   el.ha={user:{id:'fixture',is_admin:true},states,...(app?{panelContract:{mode:'native',legacy:false},watchDepartureScope:watch}:{entities}),connection:Object.assign(new EventTarget(),{connected:true})};
    el.offline=false;el.anchor=anchor;el.room=null;el.nativeView=null;
    window.reads=[];window.originals=[];window.opened=0;
    el.addEventListener('hass-more-info',event=>originals.push(event.detail.entityId));window.open=()=>{opened++;throw Error('window');};
    el.call=(operation,args)=>new Promise(resolve=>reads.push({operation,args,resolve}));
    window.fixture={el,anchor,scene,rev,data,entities,states,state,known};
-   window.mount=(options={})=>{
-      const {normal=false,capability=true,registry=true}=options;
-      el.ha.user={id:'fixture',is_admin:normal?false:true};
-      el.ha.entities=registry?entities:undefined;
-      const presented={...data,departure_review_supported:capability};
+   window.mount=async(options={})=>{
+      const {normal=false,capability=true,registry=!app,denied=false,route='zone'}=options;
+      el.ha.user={id:'fixture',is_admin:app||!normal};
+      if(registry)el.ha.entities=entities;else delete el.ha.entities;
+      watchMode=denied?'denied':'ready';el.nativeView=route==='scene'?'rules':null;el.rulesAnchor=route==='scene'?anchor:null;el.nativeSection=route==='scene'?'scenes':null;
+      const presented={...data,departure_review_supported:capability,scenes:[{entity:scene}]};
       el.draw('Szenen','Fixture');
       const node=document.createElement('section');el.shadowRoot.append(node);
-      const context=el.departureWorkspaceContext(anchor,presented,el.ha.entities,()=>true);
+      const scope=app?el.captureAppWorkspaceStateScope(anchor,el.seq,{current:()=>true},'departure'):null;
+      if(scope?.ready)await scope.ready;
+      const context=el.departureWorkspaceContext(anchor,presented,el.ha.entities,()=>true,scope);if(scope&&!scope.taken())scope.dispose();
       el.mountScene(anchor,{entity:scene,name:'Abschaltszene',revision:rev,targets:normal?1:2,...(!normal?{dry_only:true}:{})},el.seq,node,{departureContext:context});
       window.report={entity:scene,revision:rev,...(!normal?{dry_only:true}:{}),rows:[
         {entity:'light.covered',name:'Szenenlicht',current:{state:'off'},target:{state:'off'},status:'unchanged'},
@@ -53,7 +58,7 @@ try{
       {entity:'switch.unknown',status:'unknown',current_state:null,scene_target:null},
       {entity:'light.outside',status:'outside-off',current_state:'off',scene_target:null},
       ...(extra?[{entity:'light.foreign',status:'outside-on',current_state:'on',scene_target:null}]:[])]}});
-   window.mount();
+   return window.mount();
   },app);
   const card=host.locator('section.ps-device-frame'),summary=card.getByText('Aktueller Soll-Ist-Abgleich',{exact:true});
   const open=card.getByRole('button',{name:'Abschaltabdeckung prüfen',exact:true});
@@ -121,6 +126,7 @@ try{
   assert.equal(await review.getByText('Außerhalb der Szene · noch an · HA-Zustand: Ein',{exact:true}).count(),0);
   assert.equal(await page.evaluate(()=>reads.length),3);
   await page.evaluate(()=>{fixture.el.ha.states=fixture.states;});
+  if(app){await page.evaluate(()=>mount());await inspect();}
   // Malformed discovery and response must not expose out-of-scope rows.
   await discover(true);await review.getByText('Keine eindeutig bestätigte Abschaltabdeckung verfügbar.',{exact:true}).waitFor();
   assert.equal(await review.getByText('Nicht hier',{exact:true}).count(),0);
@@ -135,6 +141,7 @@ try{
   assert.equal(await review.getByText('Außerhalb der Szene · noch an · HA-Zustand: Ein',{exact:true}).count(),0);
   assert.equal(await page.evaluate(()=>reads.length),n+1);
   await page.evaluate(()=>{fixture.el.ha.states=fixture.states;});
+  if(app){await page.evaluate(()=>mount());await inspect();}
   // Scene State replacement withdraws even a completed result, and requires
   // a fresh ordinary comparison (no unobserved background revision read).
   await discover();await choose();await submit();
@@ -143,13 +150,13 @@ try{
   await page.evaluate(()=>{const {el,state,scene}=fixture;el.ha.states={...el.ha.states,[scene]:state(scene,'unknown')};sync();});
   assert.equal(await review.getByText('Außerhalb der Szene · noch an · HA-Zustand: Ein',{exact:true}).count(),0);
   assert.equal(await open.isDisabled(),true);assert.equal(await page.evaluate(()=>reads.length),n);
-  await page.evaluate(()=>{fixture.el.ha.states=fixture.states;mount();});await inspect();
+  await page.evaluate(()=>{fixture.el.ha.states=fixture.states;return mount();});await inspect();
   // Registry/actor lifecycle invalidates a delayed choice result.
   n=await page.evaluate(()=>reads.length);await open.click();await page.waitForFunction(n=>reads.length===n+1,n);
   await page.evaluate(n=>{fixture.el.ha.user={id:'other',is_admin:true};sync();reads[n].resolve(choiceResponse());},n);
   assert.equal(await review.count(),0);assert.equal(await page.evaluate(()=>reads.length),n+1);
   // No coverage in an older backend or App-like facade with no registry.
-  for(const options of [{capability:false},{registry:false}]){
+  for(const options of [{capability:false},app?{denied:true}:{registry:false}]){
     await page.evaluate(options=>mount(options),options);
     const before=await page.evaluate(()=>reads.length);await summary.click();await page.waitForFunction(n=>reads.length===n+1,before);
     await page.evaluate(n=>reads[n].resolve(report),before);
@@ -158,11 +165,63 @@ try{
   }
   // Existing normal static scene uses identical two deliberate modes, no
   // mixed-only flag or hidden action/overlap invocation.
-  await page.evaluate(()=>mount({normal:true}));await inspect();
+  await page.evaluate(app=>mount({normal:true,route:app?'scene':'zone'}),app);await inspect();
+  await discover();await choose();await submit();await review.getByText('Außerhalb der Szene · noch an · HA-Zustand: Ein',{exact:true}).waitFor();
+  const normalCalls=await page.evaluate(()=>reads.slice(-3).map(r=>r.args));assert(normalCalls.every(args=>!Object.hasOwn(args,'mixed_dry_only')));
+  await page.evaluate(app=>mount({normal:true,route:app?'scene':'zone'}),app);await inspect();
   n=await page.evaluate(()=>reads.length);await open.click();await page.waitForFunction(n=>reads.length===n+1,n);
   const args=await page.evaluate(n=>reads[n].args,n);assert(!Object.hasOwn(args,'mixed_dry_only'));
-  await page.evaluate(n=>{fixture.el.ha.entities={...fixture.el.ha.entities};sync();reads[n].resolve(choiceResponse());},n);
+  await page.evaluate(n=>{if(fixture.el.dataset.pilotAppShell==='true')invalidateDeparture();else fixture.el.ha.entities={...fixture.el.ha.entities};sync();reads[n].resolve(choiceResponse());},n);
   assert.equal(await review.count(),0);
+  if(app){
+    // A real candidate can report unavailable after discovery, before any
+    // selected-state read. Its opaque backend identity remains valid; capture
+    // the actual new state at the deliberate coverage request, not the older
+    // ordinary workspace or discovery receipt. Unselected changes don't
+    // poison the pool. No implicit read, selection or action.
+    await page.evaluate(()=>{fixture.el.ha.states=fixture.states;return mount();});await inspect();const prior=await page.evaluate(()=>reads.length);await discover();
+    await page.evaluate(()=>{const {el,state}=fixture;el.ha.states={...el.ha.states,'switch.charger':state('switch.charger','unavailable'),'switch.target':state('switch.target','on')};sync();});
+    assert.equal(await page.evaluate(()=>reads.length),prior+1);await choose();
+    await compare.click();await page.waitForFunction(n=>reads.length===n+2,prior);
+    await page.evaluate(n=>{const response=coverageResponse();const row=response.departure_coverage.rows.find(r=>r.entity==='switch.charger');row.current_state=null;row.status='unknown';reads[n+1].resolve(response);},prior);
+    await review.getByText('Außerhalb der Szene · Zustand unbekannt · HA-Zustand: Nicht bestätigt',{exact:true}).first().waitFor();
+    assert.equal(await review.getByText('Außerhalb der Szene · Zustand unbekannt · HA-Zustand: Nicht bestätigt',{exact:true}).count(),2);assert.equal(await page.evaluate(()=>reads.length),prior+2);
+    // Held discovery is still sticky even if the exact prior sample returns.
+    await page.evaluate(()=>{fixture.el.ha.states=fixture.states;return mount();});await inspect();const held=await page.evaluate(()=>reads.length);await open.click();await page.waitForFunction(n=>reads.length===n+1,held);
+    await page.evaluate(n=>{const {el,state,states}=fixture;el.ha.states={...states,'switch.charger':state('switch.charger','on')};sync();el.ha.states=states;sync();reads[n].resolve(choiceResponse());},held);
+    assert.equal(await compare.count(),0);assert.equal(await page.evaluate(()=>reads.length),held+1);
+    // Contradictory actual exposed registry never borrows the absent-map fallback.
+    for(const kind of ['owner','scene','target']){
+      await page.evaluate(async kind=>{const {entities,anchor,scene}=fixture,id=kind==='owner'?anchor:kind==='scene'?scene:'light.covered';
+        const original=entities[id];entities[id]={...original,...(kind==='owner'?{id:'0'.repeat(32)}:{labels:['foreign']})};await mount({registry:true});entities[id]=original;},kind);
+      // In-place restoration must not promote the same prior render. Keep the
+      // contradictory row mounted until the ordinary comparison has resolved.
+      // For owner, pool is absent; scene/target contradiction is checked at mount.
+      await page.evaluate(kind=>{const {entities,anchor,scene}=fixture,id=kind==='owner'?anchor:kind==='scene'?scene:'light.covered';window.departureOld=entities[id];entities[id]={...entities[id],...(kind==='owner'?{id:'0'.repeat(32)}:{labels:['foreign']})};},kind);
+      const prior=await page.evaluate(()=>reads.length);await summary.click();await page.waitForFunction(n=>reads.length===n+1,prior);
+      await page.evaluate(n=>reads[n].resolve(report),prior);await card.getByText('Szenenlicht: Aus → Aus · Entspricht dem Ziel',{exact:true}).waitFor();assert.equal(await review.count(),0);assert.equal(await page.evaluate(()=>reads.length),prior+1);
+      await page.evaluate(kind=>{const {entities,anchor,scene}=fixture,id=kind==='owner'?anchor:kind==='scene'?scene:'light.covered';entities[id]=window.departureOld;},kind);
+    }
+    await page.evaluate(()=>mount());await inspect();const before=await page.evaluate(()=>reads.length);await open.click();await page.waitForFunction(n=>reads.length===n+1,before);
+    await page.evaluate(n=>{fixture.el.withdrawDepartureScope();reads[n].resolve(choiceResponse());},before);
+    assert.equal(await review.count(),0);assert.equal(await page.evaluate(()=>reads.length),before+1);
+    // Real selected-route read entrypoints must wait for the existing watch
+    // before ordinary workspace dispatch. A superseded response mounts nothing.
+    for(const route of ['zone','scene']){
+      const start=await page.evaluate(route=>{const {el,anchor}=fixture;el.ha.user={id:'fixture',is_admin:true};delete el.ha.entities;el.ha.states=fixture.states;
+        el.withdrawDepartureScope();watchMode='held';window.releaseDepartureWatch=null;window.routeReads=[];window.routeResponses=[];
+        el.beginHabitusPreviewScope=()=>null;el.call=(op,args)=>{routeReads.push({op,args});return new Promise(resolve=>routeResponses.push(resolve));};
+        if(route==='zone'){el.nativeView=null;el.room=null;el.anchor=anchor;window.routeRun=el.showWorkspace();}
+        else window.routeRun=el.showNativeRules(anchor,null,null,{section:'scenes'});
+        return routeReads.length;},route);
+      assert.equal(start,0);
+      await page.waitForFunction(()=>typeof releaseDepartureWatch==='function');assert.equal(await page.evaluate(()=>routeReads.length),0);
+      await page.evaluate(()=>releaseDepartureWatch(true));await page.waitForFunction(()=>routeReads.some(r=>r.op==='workspace'));
+      const calls=await page.evaluate(()=>routeReads);assert.deepEqual(calls.filter(r=>r.op==='workspace'),[{op:'workspace',args:{anchor:'binary_sensor.demo'}}]);
+      await page.evaluate(async()=>{fixture.el.seq++;fixture.el.withdrawDepartureScope();for(const resolve of routeResponses)resolve({});await routeRun;});
+      assert.equal(await review.count(),0);
+    }
+  }
   if(!app&&width===320){
     // Larger roster is explicitly shortlisted, never silently truncated
     // and never permits arbitrary entity input.
@@ -171,7 +230,7 @@ try{
       for(let i=0;i<30;i++){const entity='light.extra_'+i,name='Zusatz '+i;
         data.members.push({entity,name});data.label_membership.items.push({entity,relation:'assignment',label_ids:['zone']});
         entities[entity]={entity_id:entity,labels:['zone']};states[entity]=state(entity,'off');}
-      fixture.el.ha.states=states;mount();
+      fixture.el.ha.states=states;return mount();
     });
     await inspect();n=await page.evaluate(()=>reads.length);await open.click();
     assert.equal(await page.evaluate(()=>reads.length),n,'shortlist opening performs no read');
@@ -184,7 +243,7 @@ try{
     await page.evaluate(n=>{const v=choiceResponse();v.departure_choices.choices=[{entity:'switch.charger',proof:'a'.repeat(64)},{entity:'light.extra_29',proof:'b'.repeat(64)}];reads[n].resolve(v);},n);
     await compare.waitFor();assert.equal(await review.locator('input:checked').count(),0);
   }
-  console.log((app?'App mirrored (synthetic registry)':'Native')+' '+width+': two deliberate scoped coverage reads, unchecked roles, exact selected/exempt result, no out-of-scope disclosure/action/window/retry, stale state/actor/registry and absent authority withdraw');
+  console.log((app?'App actual-shaped (no registry)':'Native')+' '+width+': two deliberate scoped coverage reads, unchecked roles, exact selected/exempt result, no out-of-scope disclosure/action/window/retry, stale state/actor/registry and absent authority withdraw');
   await page.close();
  }
 }finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});

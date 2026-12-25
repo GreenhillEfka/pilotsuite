@@ -163,6 +163,7 @@
   "native_zone_label_edit.py",
   "parameters.py",
   "percent_proof.py",
+  "presence_civil_hours.py",
   "project_wiki.json",
   "scene.py",
   "scene_config_backup.py",
@@ -208,6 +209,7 @@
   "zone_scene_capture_view.js",
   "zone_scene_save.js",
   "zone_scene_snapshot.py",
+  "zone_schedule_window.py",
   "zone_timeline_run_proof.js",
   "zone_undo.py"
 ]

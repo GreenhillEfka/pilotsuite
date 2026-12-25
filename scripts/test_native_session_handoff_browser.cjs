@@ -54,7 +54,6 @@ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
    await frame.getByText(/Die Verfügbarkeitsprüfung allein meldet diese App nicht an/).waitFor();
    assert.equal(await button.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=el.ownerDocument.defaultView.innerWidth+.5&&el.scrollWidth<=el.clientWidth+2;}),true);
    assert.equal(await connect.isVisible(),protocol==='https','actual existing login is visible immediately in HTTPS, absent on insecure HTTP');
-   assert.equal(await open.isVisible(),trusted,'only actual owner-shaped exact host may offer native navigation');
    assert.deepEqual(checks,[]);await button.click();await frame.getByText(/Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();
    assert.deepEqual(checks,['probe']);assert.equal(await page.evaluate(()=>messages.filter(x=>x.type==='home-assistant/navigate').length),0);
    available=true;await button.click();await frame.getByText(/Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden/).waitFor();
@@ -62,28 +61,42 @@ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
    assert.equal(await page.locator('iframe').count(),1);assert.equal(await page.evaluate(()=>window.frameMounts),1);
    assert.equal(await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).isVisible(),true);
    assert.equal(await button.evaluate(el=>el.ownerDocument.defaultView.popupAttempt||0),0);
-   if(trusted){
-    // Denied and stale opening leave the App frame and existing host intact.
-    available=false;await open.click();await frame.getByText(/Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();
-    assert.deepEqual(checks,['probe','probe','open']);assert.equal(new URL(page.url()).pathname,hostPath);
-    available=true;delayed=true;await open.click();await page.waitForTimeout(20);
-    for(let i=0;!release&&i<100;i++)await page.waitForTimeout(10);assert(release);
-    await page.evaluate(()=>identity.user={id:'b'.repeat(32),is_admin:true});release();
-    await frame.getByText(/Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();
-    assert.deepEqual(checks,['probe','probe','open','open']);assert.equal(await page.evaluate(()=>messages.length),0);
-    // No action/extra probe on a locally revoked role; restore the same
-    // original fixture identity, then test genuine click path in this mock.
-    await page.evaluate(actor=>identity.user={id:actor,is_admin:false},actor);await open.click();
-    await frame.getByText(/Der ursprüngliche native Einstieg ist nicht mehr bestätigt/).waitFor();assert.equal(checks.length,4);
-    await page.evaluate(actor=>identity.user={id:actor,is_admin:true},actor);await open.click();
-    await page.getByText('PilotSuite native destination (host fixture)',{exact:true}).waitFor();
-    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert.deepEqual(checks,['probe','probe','open','open','open']);
-    assert.deepEqual(await page.evaluate(()=>messages),[{type:'home-assistant/navigate',path:'/pilotsuite-zone'}]);assert.equal(await page.locator('iframe').count(),0);
-    await page.goBack();await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).waitFor();
-    assert.equal(new URL(page.url()).pathname,hostPath);assert.equal(await page.evaluate(()=>window.frameMounts),2);assert.equal(checks.length,5,'return does not initiate a connection automatically');
+   if(await open.isVisible()){
+    // Exact prior reproducer: the old primary action migrates the parent
+    // and leaves this App unauthenticated. A regression must fail visibly.
+    assert(trusted);await open.click();await page.getByText('PilotSuite native destination (host fixture)',{exact:true}).waitFor();
+    assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert.deepEqual(checks,['probe','probe','open']);
+    assert.deepEqual(await page.evaluate(()=>messages),[{type:'home-assistant/navigate',path:'/pilotsuite-zone'}]);
+    console.log('RED prior routine connection migrated the parent while App was disconnected',protocol,width);
+    assert.fail('routine connection must not offer native parent migration');
    }
+   assert.equal(await open.count(),0);
+   available=true;delayed=true;await button.click();
+   for(let i=0;!release&&i<100;i++)await page.waitForTimeout(10);assert(release);
+   await page.evaluate(()=>identity.user={id:'b'.repeat(32),is_admin:false});release();
+   await frame.getByText(/Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden/).waitFor();
+   assert.deepEqual(checks,['probe','probe','probe']);assert.equal(await page.evaluate(()=>messages.length),0);
+   assert.equal(await open.count(),0);assert.equal(await page.evaluate(()=>window.frameMounts),1);
+   await page.evaluate(actor=>{identity.user={id:actor,is_admin:true};delete identity.panels['pilotsuite-zone'];},actor);
+   available=false;await button.click();await frame.getByText(/Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();
+   assert.deepEqual(checks,['probe','probe','probe','probe']);assert.equal(await page.evaluate(()=>messages.length),0);
+   assert.equal(await open.count(),0);
+   if(protocol==='https'){
+    assert.equal(await connect.getAttribute('class'),'ps-native-connect-action','the ordinary App authentication is the primary action');
+    assert.equal(await frame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true}).count(),0);
+    await connect.click();await frame.getByText(/Bitte erlaube das Anmeldefenster für Home Assistant/).waitFor();
+    assert.equal(await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.popupAttempt||0),1,'one blocked attempt; no automatic second window');
+   }else{
+    assert.equal(await connect.count(),0);
+    await frame.getByText(/Öffne Home Assistant mit einer vertrauenswürdigen HTTPS-Adresse/i).waitFor();
+    assert.equal(await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.popupAttempt||0),0);
+   }
+   assert.equal(await page.evaluate(()=>messages.length),0);assert.equal(await page.evaluate(()=>window.frameMounts),1);
+   assert.equal(new URL(page.url()).pathname,trusted?hostPath:'/host');
+   assert.equal(await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).isVisible(),true);
+   assert.deepEqual(checks,['probe','probe','probe','probe']);
    assert.equal(context.pages().length,1);assert.equal(unexpected,0);
-   await context.close();console.log(`${protocol} ${width} ${trusted?'owner-shaped host':'generic iframe'}: distinct diagnostic, visible secure login, explicit exact native open only from scoped mock host, denied/stale safe, no popup`);
+   await context.close();console.log(`${protocol} ${width} ${trusted?'owner-shaped host':'generic iframe'}: diagnostic-only, no native migration, secure primary existing login/one blocked attempt, insecure HTTP no popup, same disconnected App`);
   }
  }finally{await browser?.close();if(child.exitCode===null){const exited=once(child,'exit');child.stdin.end();const timer=setTimeout(()=>child.kill('SIGKILL'),15000);try{await exited;}finally{clearTimeout(timer);}}fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(err=>{console.error(err);process.exitCode=1;});

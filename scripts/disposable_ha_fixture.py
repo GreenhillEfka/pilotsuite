@@ -65,18 +65,61 @@ async def main():
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
         reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
+        device_shortcuts_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-device-shortcuts']
+        styx_measurement_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-styx-measurement']
         metric_order_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-metric-order']
         sensor_report_times_test = metric_order_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-sensor-report-times']
         sensor_comparison_test = sensor_report_times_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-sensor-comparison']
-        offmap_original_test = sys.argv[1:] in (['--native-browser','--native-offmap-original'],['--native-browser','--native-app-host','--native-offmap-original'])
+        app_undo_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-witnessed-undo-app']
+        native_undo_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-witnessed-undo-native']
+        undo_host_test = app_undo_test or native_undo_test
+        app_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-qualified-humidity']
+        native_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-qualified-humidity']
+        humidity_test = app_humidity_test or native_humidity_test
+        app_house_weather_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-house-weather-app']
+        app_house_presence_test = app_house_weather_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-house-presence-app']
+        app_work_intent_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-work-intent-app']
+        fixed_daily_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-fixed-daily']
+        rule_operation_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-rule-operation']
+        feedback_ui_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-rule-feedback']
+        blueprint_origin_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-blueprint-origin']
+        roster_focus_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-roster-focus']
+        app_zone_editor_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-zone-editor-app']
+        app_manual_route_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-manual-route-app']
+        app_finite_route_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-staged-finite-route-app']
+        app_route_fixture = app_manual_route_test or app_finite_route_test
+        dense_homonym_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain-homonyms']
+        dense_brain_test = dense_homonym_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain']
+        offmap_original_test = roster_focus_test or dense_brain_test or sys.argv[1:] in (['--native-browser','--native-offmap-original'],['--native-browser','--native-app-host','--native-offmap-original'])
         handoff_app_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app']
-        app_host_test = handoff_app_test or sensor_comparison_test or sys.argv[1:] == ['--native-browser','--native-app-host'] or offmap_original_test and '--native-app-host' in sys.argv
-        browser_test = offmap_original_test or app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        media_sibling_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-media-siblings']
+        schedule_app_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-schedule-windows']
+        schedule_window_test = schedule_app_test or sys.argv[1:] == ['--native-browser','--native-schedule-windows']
+        app_host_test = app_humidity_test or app_house_presence_test or app_undo_test or app_work_intent_test or device_shortcuts_test or fixed_daily_test or styx_measurement_test or app_zone_editor_test or app_route_fixture or feedback_ui_test or rule_operation_test or schedule_app_test or blueprint_origin_test or handoff_app_test or media_sibling_test or sensor_comparison_test or sys.argv[1:] == ['--native-browser','--native-app-host'] or offmap_original_test and '--native-app-host' in sys.argv
+        browser_test = native_humidity_test or native_undo_test or schedule_window_test or offmap_original_test or app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
             src=Path(__file__).resolve().parents[1]/'custom_components'/component
             shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+            if undo_host_test:
+                undo_gate_source=src/'native_direct_undo_timeline.py'
+                undo_gate_copy=Path(temp)/'custom_components'/component/undo_gate_source.name
+                undo_gate_bytes=undo_gate_source.read_bytes()
+                assert undo_gate_bytes.count(b'DIRECT_WITNESSED_UNDO_READY=False')==1 and undo_gate_copy.read_bytes()==undo_gate_bytes
+                undo_gate_expected=undo_gate_bytes.replace(b'DIRECT_WITNESSED_UNDO_READY=False',b'DIRECT_WITNESSED_UNDO_READY=True')
+                undo_gate_copy.write_bytes(undo_gate_expected)
+            if app_finite_route_test:
+                # Explicit test-only disposable copy, never the canonical source.
+                source_gate=src/'native_motion_proposal_source.py';copied_gate=Path(temp)/'custom_components'/component/source_gate.name
+                source_gate_bytes=source_gate.read_bytes();assert source_gate_bytes.count(b'MOTION_PROPOSALS_READY=False')==1
+                assert copied_gate.read_bytes()==source_gate_bytes
+                copied_gate.write_bytes(source_gate_bytes.replace(b'MOTION_PROPOSALS_READY=False',b'MOTION_PROPOSALS_READY=True'))
+
+        if media_sibling_test:
+            fixture_src=Path(__file__).resolve().parent/'fixtures'/'pilotsuite_media_fixture'
+            shutil.copytree(fixture_src,Path(temp)/'custom_components'/'pilotsuite_media_fixture',
+                            ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
         if browser_test:
             # Network interface discovery is blocked in some isolated CI sandboxes.
             # The frontend acceptance needs only the configured loopback server.
@@ -96,6 +139,33 @@ async def main():
                 'input_datetime':{},'timer':{},'template':{},
                 'input_number':{'protocol_test_lux_limit':{'min':0,'max':200,'step':1,'initial':40,'unit_of_measurement':'lx'}},
                 'automation':threshold_rules()}
+        if schedule_window_test:
+            from datetime import datetime, timedelta, timezone
+            from homeassistant.components.schedule.const import WEEKDAY_TO_CONF
+            start=datetime.now(timezone.utc).replace(microsecond=0)
+            interior=start+timedelta(minutes=10);end=start+timedelta(minutes=20)
+            def schedule_blocks(collision=False,*,begin=None,boundary=None,finish=None):
+                start_at=begin or start
+                interior_at=boundary or interior
+                end_at=finish or end
+                cfg={'name':'Fixture schedule collision' if collision else 'Fixture schedule adjacent'}
+                def add(day,a,b):
+                    interval={'from':a,'to':b}
+                    if collision:interval['data']={'next_event':'not the stock boundary'}
+                    cfg.setdefault(WEEKDAY_TO_CONF[day.weekday()],[]).append(interval)
+                if start_at.date()==interior_at.date():
+                    add(start_at,'00:00:00',interior_at.time().isoformat())
+                    add(interior_at,interior_at.time().isoformat(),end_at.time().isoformat() if interior_at.date()==end_at.date() else '24:00:00')
+                else:
+                    add(start_at,'00:00:00','24:00:00')
+                    add(interior_at,'00:00:00',interior_at.time().isoformat())
+                    add(interior_at,interior_at.time().isoformat(),end_at.time().isoformat())
+                if interior_at.date()!=end_at.date():
+                    add(end_at,'00:00:00',end_at.time().isoformat())
+                return cfg
+            config['schedule']={'fixture_schedule_adjacent':schedule_blocks(),
+                'fixture_schedule_collision':schedule_blocks(True),'fixture_schedule_empty':{'name':'Fixture schedule empty'},
+                'fixture_schedule_shared':{'name':'Fixture schedule shared'},'fixture_schedule_foreign':{'name':'Fixture schedule foreign'}}
         trace_test = sys.argv[1:] == ['--trace-sentinel']
         history_test = sys.argv[1:] == ['--brain-recorder']
         if history_test or browser_test:
@@ -224,6 +294,101 @@ async def main():
                     'alias':f'Pilot Native Unfired {index}',
                     'triggers':[{'trigger':'event','event_type':f'pilot_never_fired_{index}'}],
                     'actions':[{'event':'pilot_never_fired_sentinel'}]})
+        if fixed_daily_test:
+            from datetime import datetime, timedelta, timezone
+            daily_deadline=(datetime.now(timezone.utc)+timedelta(seconds=150)).replace(microsecond=0)
+            daily_literal=daily_deadline.strftime('%H:%M:%S')
+            config['automation'].append({'id':'fixture_fixed_daily','alias':'Fixture Fixed Daily',
+                'triggers':[{'trigger':'time','at':daily_literal}],
+                'conditions':[{'condition':'template','value_template':'{{ false }}'}],
+                'actions':[{'stop':'inert fixture'}]})
+        if app_house_weather_test:config['weather']={}
+        if undo_host_test:
+            config['light']={}
+        if app_work_intent_test:
+            config['light']={}
+            config['scene'].append({'id':'fixture_work_intent_scene','name':'Fixture Work Intent Scene',
+                'entities':{'light.fixture_work_intent_light':{'state':'on','color_mode':'onoff'}}})
+        if app_route_fixture:
+            # Genuine stock loaded scene/rule with an inert real LightEntity;
+            # no service is allowed to execute the fixture leaf.
+            config['light']={}
+            config['scene'].append({'id':'fixture_manual_route_arrival','name':'Route manual arrival fixture',
+                'entities':{'light.route_manual_fixture_light':{'state':'on','color_mode':'onoff'}}})
+            config['automation'].append({'id':'fixture_manual_route_existing','alias':'Route manual existing fixture',
+                'triggers':[{'trigger':'event','event_type':'pilot_manual_route_never_fired'}],
+                'actions':[{'action':'scene.turn_on','target':{'entity_id':'scene.route_manual_arrival_fixture'}}]})
+        if dense_brain_test:
+            config['input_boolean']['fixture_dense_brain_helper']={'name':'Fixture Dense Brain Helper','initial':False}
+            config['automation'].append({'id':'pilot_dense_brain_fixture','alias':'Fixture Dense Brain Rule',
+                'triggers':[{'trigger':'state','entity_id':'sensor.fixture_offmap_sensor_00','from':'0','to':'999'}],
+                'conditions':[{'condition':'state','entity_id':'input_boolean.fixture_dense_brain_helper','state':'off'}],
+                'actions':[{'action':'light.turn_off','target':{'entity_id':'light.native_light_2'}}]})
+        if rule_operation_test:
+            for role,mode in (('single','single'),('queued','queued'),('parallel','parallel'),('restart','restart'),('foreign','single'),('hidden','single')):
+                config['automation'].append({'id':'fixture_operation_'+role,'alias':'Fixture Operation '+role.capitalize(),
+                    'mode':mode,**({'max':5} if mode in ('queued','parallel') else {}),
+                    'triggers':[{'trigger':'event','event_type':'ps_operation_fixture_'+role}],
+                    'actions':[{'delay':'00:10:00'}]})
+        if feedback_ui_test:
+            # Exact inert fixture classes and literal rule declarations used by
+            # the already proven stock backend test; no operating devices.
+            import ast
+            from homeassistant.components.light import DATA_COMPONENT as LIGHT_COMPONENT,LightEntity,ColorMode
+            from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT,SwitchEntity
+            from homeassistant.core import Context
+            fixture_source=Path(__file__).with_name('test_disposable_ha_active_path.py')
+            selected=[node for node in ast.parse(fixture_source.read_text()).body if isinstance(node,ast.ClassDef) and
+                node.name in ('InertLight','InertSwitch','AltInertLight')]
+            assert [node.name for node in selected]==['InertLight','InertSwitch','AltInertLight']
+            namespace=dict(globals(),LightEntity=LightEntity,SwitchEntity=SwitchEntity,ColorMode=ColorMode,Context=Context)
+            exec(compile(ast.Module(body=selected,type_ignores=[]),str(fixture_source),'exec'),namespace)
+            X='switch.chain_fixture';Y='light.chain_fixture';FOREIGN='light.alternate_fixture'
+            def feedback_trigger(entity,to,**extras):return {'trigger':'state','entity_id':entity,'from':'off' if to=='on' else 'on','to':to,**extras}
+            def feedback_action(entity,to,**extras):return {'action':entity.split('.')[0]+'.turn_'+to,'target':{'entity_id':entity},**extras}
+            def feedback_rule(key,source,target,enabled=True):return {'id':key,'alias':key,'initial_state':enabled,'triggers':[source],'actions':[target]}
+            feedback_specs=[
+                feedback_rule('feedback_a',feedback_trigger(X,'off'),feedback_action(X,'on')),
+                feedback_rule('feedback_b',feedback_trigger(X,'on'),feedback_action(X,'off')),
+                feedback_rule('feedback_self',feedback_trigger(Y,'on'),feedback_action(Y,'on')),
+                feedback_rule('feedback_off',feedback_trigger(X,'on'),feedback_action(X,'on'),False),
+                feedback_rule('feedback_disabled',feedback_trigger(Y,'on',enabled=False),feedback_action(Y,'on',enabled=False)),
+                feedback_rule('feedback_attr',feedback_trigger(X,'on',attribute='fixture_attribute'),feedback_action(X,'on')),
+                feedback_rule('feedback_dynamic',feedback_trigger(X,'on'),{'action':'switch.turn_on','target':{'entity_id':"{{ 'switch.chain_fixture' }}"}}),
+                feedback_rule('feedback_foreign_rule',feedback_trigger(Y,'on'),feedback_action(Y,'on')),
+                feedback_rule('feedback_foreign_leaf',feedback_trigger(FOREIGN,'on'),feedback_action(FOREIGN,'on')),
+                feedback_rule('feedback_hidden',feedback_trigger(Y,'on'),feedback_action(Y,'on')),
+            ]
+            config['automation'].extend(feedback_specs);config['light']={};config['switch']={}
+        if blueprint_origin_test:
+            blueprint_path='fixture/automation_origin.yaml';blueprint_secret='fixture-input-must-not-leak'
+            blueprint_file=Path(temp)/'blueprints'/'automation'/blueprint_path
+            blueprint_file.parent.mkdir(parents=True)
+            blueprint_file.write_text('''blueprint:
+  name: Disposable origin fixture
+  domain: automation
+  input:
+    marker:
+      name: Fixture input
+triggers:
+  - trigger: event
+    event_type: ps_blueprint_fixture_never_fired
+actions:
+  - event: ps_blueprint_fixture_never_executed
+    event_data:
+      marker: !input marker
+''')
+            blueprint_specs=[('fixture_blueprint_first','Fixture Blueprint Alpha Küche',True),
+                ('fixture_blueprint_second','Fixture Blueprint Beta Büro',False),
+                ('fixture_blueprint_foreign','Fixture Blueprint Foreign',True),
+                ('fixture_blueprint_hidden','Fixture Blueprint Hidden',True)]
+            for key,alias,enabled in blueprint_specs:
+                config['automation'].append({'id':key,'alias':alias,'initial_state':enabled,
+                    'use_blueprint':{'path':blueprint_path,'input':{'marker':blueprint_secret}}})
+            for role,alias in (('ordinary','Fixture Blueprint Ordinary'),('extra_one','Fixture Extra One'),('extra_two','Fixture Extra Two')):
+                config['automation'].append({'id':'fixture_blueprint_'+role,'alias':alias,
+                    'triggers':[{'trigger':'event','event_type':'ps_blueprint_fixture_never_fired'}],
+                    'actions':[{'event':'ps_blueprint_fixture_never_executed'}]})
         if trace_test:
             config['automation'].append({
                 'id':'pilot_trace_fixture','alias':'Pilot Trace Fixture',
@@ -253,7 +418,17 @@ async def main():
                     server.app.middlewares.append(reconnect_gate)
                     await original_start(server)
                 HomeAssistantHTTP.start=start_with_gate
+            if humidity_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
+                # The actual config-entry route must own the workspace. A YAML
+                # sidebar alone is deliberately not native_entry authority.
+                config.pop(component)
             assert await async_from_config_dict(config,hass) is hass
+            if feedback_ui_test:
+                await hass.data[LIGHT_COMPONENT].async_add_entities([namespace['InertLight'](),namespace['AltInertLight']()])
+                await hass.data[SWITCH_COMPONENT].async_add_entities([namespace['InertSwitch']()])
+                assert all(hass.states.get(entity).state=='off' for entity in (X,Y,FOREIGN))
+                feedback_calls=[]
+                hass.bus.async_listen('call_service',lambda event:feedback_calls.append(event.data) if event.data.get('domain') in ('light','switch','automation') else None)
             if app_host_test:
                 # Genuine frontend host; test harness mocks only the isolated
                 # Supervisor metadata/ingress transport, never household access.
@@ -318,6 +493,20 @@ async def main():
                     dashboard_sensors.append(row.entity_id)
                     hass.states.async_set(row.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
+            if humidity_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
+                from test_native_workspace_install_core import enroll,assert_disposable_modules
+                from homeassistant.config_entries import ConfigEntryState
+                from homeassistant.components import frontend
+                await enroll(hass,'native_workspace')  # genuine stock HA menu/confirmation flow
+                from custom_components.pilotsuite_single_action import native_workspace_entry
+                copied=Path(temp,'custom_components',component).resolve()
+                assert_disposable_modules(copied,'','.native','.config_flow')
+                [installed]=hass.config_entries.async_entries(component)
+                assert native_workspace_entry.is_workspace_entry(installed) and installed.state is ConfigEntryState.LOADED
+                installed_source=hass.data[component]
+                assert installed_source.workspace_entry_id==installed.entry_id and installed_source.native_workspace_active and installed_source._active()
+                assert hass.data[native_workspace_entry.YAML_OWNER] is False and frontend.async_panel_exists(hass,'pilotsuite-zone')
+
             if browser_test:
                 # The ephemeral loopback port is deliberate; avoid the unrelated
                 # native HTTP migration confirmation overlay in this UI fixture.
@@ -405,8 +594,9 @@ async def main():
                 async def inert_light_off(call):
                     assert dict(call.data) in ({'entity_id':light},{'entity_id':[light]}),'Unexpected non-fixture command'
                     hass.states.async_set(light,'off',{'supported_features':0},context=call.context)
-                hass.services.async_remove('light','turn_off')
-                hass.services.async_register('light','turn_off',inert_light_off)
+                if not undo_host_test:
+                    hass.services.async_remove('light','turn_off')
+                    hass.services.async_register('light','turn_off',inert_light_off)
                 rule=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
                 zone=registry.async_get(anchor)
                 tag,=zone.labels-{'habitus_zone'}
@@ -621,8 +811,9 @@ async def main():
                 from custom_components.pilotsuite_single_action.brain_provenance import resolved_step_targets
                 assert resolved_step_targets(_fields[detail['last_step']],lambda entity:entity==light)==(light,)
                 # Replace only the isolated Core service; no real light entities are loaded.
-                hass.services.async_remove('light','turn_on')
-                hass.services.async_register('light','turn_on',inert_light_on)
+                if not undo_host_test:
+                    hass.services.async_remove('light','turn_on')
+                    hass.services.async_register('light','turn_on',inert_light_on)
                 binding,_=current(hass,anchor,light)
                 decisions=hass.data[component]
                 for action in ('turn_on','turn_off'):
@@ -641,7 +832,168 @@ async def main():
                 lux_bound,_=current(hass,anchor,native_lux['helper'])
                 for bound,action in ((scene_bound,'turn_on'),(lux_bound,'set_lux')):
                     await hass.async_add_executor_job(decisions._ledger.change,'grant',decisions._key(user.id,bound,action))
+            feedback_ui={}
+            if feedback_ui_test:
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.components.automation.entity import AutomationEntity
+                from homeassistant.helpers.entity_component import DATA_INSTANCES
+                from homeassistant.helpers.entity_registry import RegistryEntryHider
+                from homeassistant.components.trace.util import async_list_traces
+                from aiohttp import ClientSession
+                feedback_owner=registry.async_get(native[2]['anchor']);feedback_other=registry.async_get(native[1]['anchor'])
+                feedback_tag,=feedback_owner.labels-{'habitus_zone'};feedback_other_tag,=feedback_other.labels-{'habitus_zone'}
+                feedback_runtime={};feedback_leaf_rows={}
+                for entity in (X,Y,FOREIGN):
+                    row=registry.async_get(entity);obj=hass.data[DATA_INSTANCES][row.domain].get_entity(entity)
+                    assert obj.hass is hass and obj.entity_id==entity and obj.registry_entry is row and obj.unique_id==row.unique_id
+                    registry.async_update_entity(entity,area_id=feedback_other.area_id if entity==FOREIGN else feedback_owner.area_id,
+                        labels={feedback_other_tag if entity==FOREIGN else feedback_tag})
+                    feedback_runtime[entity]=obj;feedback_leaf_rows[entity]=row.id
+                feedback_automation=hass.data[DATA_INSTANCES]['automation'];feedback_roles={}
+                for cfg in feedback_specs:
+                    key=cfg['id'];entity='automation.'+key;row=registry.async_get(entity);obj=feedback_automation.get_entity(entity)
+                    assert type(obj) is AutomationEntity and obj.hass is hass and obj.entity_id==entity and obj.registry_entry is row
+                    assert row.unique_id==obj.unique_id==key and hass.states.get(entity).attributes['id']==key
+                    registry.async_update_entity(entity,area_id=feedback_other.area_id if key=='feedback_foreign_rule' else feedback_owner.area_id,
+                        labels={feedback_other_tag if key=='feedback_foreign_rule' else feedback_tag},hidden_by=RegistryEntryHider.USER if key=='feedback_hidden' else None)
+                    feedback_roles[key]={'entity':entity,'name':hass.states.get(entity).name,'editor_id':key,'registry_id':row.id}
+                await hass.async_block_till_done()
+                async def feedback_audit():
+                    assert all(hass.states.get(entity).state=='off' for entity in (X,Y,FOREIGN))
+                    trace_counts={cfg['id']:len((await async_list_traces(hass,'automation',cfg['id'])) or []) for cfg in feedback_specs}
+                    exact_fixture={X,Y,FOREIGN,*[role['entity'] for role in feedback_roles.values()]}
+                    targeted=[];service_audit=[]
+                    for event in feedback_calls:
+                        details=event.get('service_data') or {};raw_ids=details.get('entity_id');ids=[raw_ids] if isinstance(raw_ids,str) else raw_ids
+                        direct=bool(isinstance(ids,list) and ids and all(isinstance(item,str) and '.' in item for item in ids)
+                            and not any(details.get(key) for key in ('area_id','device_id','floor_id','label_id')))
+                        service_audit.append({'domain':event.get('domain'),'service':event.get('service'),'entity_id':ids,
+                            'other_scope':{key:details[key] for key in ('area_id','device_id','floor_id','label_id') if key in details},'exact_direct':direct})
+                        if not direct or exact_fixture.intersection(ids):targeted.append(service_audit[-1])
+                    print('genuine feedback service/trace audit: '+json.dumps({'calls':service_audit,'targeted_or_unresolved':targeted,'traces':trace_counts}),file=sys.stderr,flush=True)
+                    traces=sum(trace_counts.values());assert not targeted and traces==0
+                    return {'service_calls':len(targeted),'runs':traces}
+                await feedback_audit()
+                reader=await hass.auth.async_create_user('isolated-feedback-reader',group_ids=[GROUP_ID_READ_ONLY])
+                feedback_reader_refresh=await hass.auth.async_create_refresh_token(reader,client_id=f'http://127.0.0.1:{port}/')
+                async with ClientSession() as web:
+                    async with web.ws_connect(f'http://127.0.0.1:{port}/api/websocket') as sock:
+                        assert (await sock.receive_json())['type']=='auth_required'
+                        await sock.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(feedback_reader_refresh)})
+                        assert (await sock.receive_json())['type']=='auth_ok'
+                        await sock.send_json({'id':1,'type':component+'/brain_topology','anchor':feedback_owner.entity_id})
+                        denied=await sock.receive_json(timeout=20);assert denied.get('success') is False
+                feedback_ui={'anchor':feedback_owner.entity_id,'other_anchor':feedback_other.entity_id,'roles':feedback_roles,'leaves':feedback_leaf_rows,'reader_denied':True}
+            blueprint_origin={}
+            if blueprint_origin_test:
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.components.automation.entity import AutomationEntity
+                from homeassistant.helpers.entity_component import DATA_INSTANCES
+                from homeassistant.helpers.entity_registry import RegistryEntryHider
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from aiohttp import ClientSession
+                owner=registry.async_get(native[2]['anchor']);foreign_owner=registry.async_get(native[1]['anchor'])
+                owner_tag,=owner.labels-{'habitus_zone'};foreign_tag,=foreign_owner.labels-{'habitus_zone'}
+                automation_component=hass.data[DATA_INSTANCES]['automation'];roles={}
+                for role in ('first','second','foreign','hidden','ordinary','extra_one','extra_two'):
+                    key='fixture_blueprint_'+role
+                    entity=registry.async_get_entity_id('automation','automation',key);row=registry.async_get(entity)
+                    runtime=automation_component.get_entity(entity)
+                    assert type(runtime) is AutomationEntity and runtime.hass is hass and runtime.entity_id==entity and runtime.registry_entry is row
+                    assert runtime.unique_id==row.unique_id==hass.states.get(entity).attributes['id']==key
+                    assert runtime.referenced_blueprint==(None if role in ('ordinary','extra_one','extra_two') else blueprint_path)
+                    loc=foreign_owner if role=='foreign' else owner;tag=foreign_tag if role=='foreign' else owner_tag
+                    registry.async_update_entity(entity,area_id=loc.area_id,labels={tag},hidden_by=RegistryEntryHider.USER if role=='hidden' else None)
+                    roles[role]={'entity':entity,'name':hass.states.get(entity).name,'registry_id':row.id,'editor_id':key}
+                await hass.async_block_till_done()
+                blueprint_calls=[];blueprint_runs=[]
+                hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:blueprint_calls.append(event.data.get('domain','?')))
+                hass.bus.async_listen('ps_blueprint_fixture_never_executed',lambda event:blueprint_runs.append(event.context.id))
+                # Actual reader denial on this same stock instance, no auth token leaves fixture.
+                reader=await hass.auth.async_create_user('isolated-blueprint-reader',group_ids=[GROUP_ID_READ_ONLY])
+                reader_refresh=await hass.auth.async_create_refresh_token(reader,client_id=f'http://127.0.0.1:{port}/')
+                async with ClientSession() as web:
+                    async with web.ws_connect(f'http://127.0.0.1:{port}/api/websocket') as sock:
+                        assert (await sock.receive_json())['type']=='auth_required'
+                        await sock.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(reader_refresh)})
+                        assert (await sock.receive_json())['type']=='auth_ok'
+                        await sock.send_json({'id':1,'type':component+'/brain_topology','anchor':owner.entity_id})
+                        denied=await sock.receive_json(timeout=20);assert denied.get('success') is False and blueprint_secret not in json.dumps(denied)
+                blueprint_origin={'anchor':owner.entity_id,'other_anchor':foreign_owner.entity_id,'path':blueprint_path,'roles':roles,'reader_denied':True}
+            rule_operation={}
+            if rule_operation_test:
+                import hashlib
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.components.automation.entity import AutomationEntity
+                from homeassistant.helpers.script import Script
+                from homeassistant.helpers.entity_component import DATA_INSTANCES
+                from homeassistant.helpers.entity_registry import RegistryEntryHider
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from aiohttp import ClientSession
+                from custom_components.pilotsuite_single_action import native as operation_native,brain_topology as operation_topology
+                copied=Path(temp,'custom_components',component).resolve()
+                assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (operation_native,operation_topology))
+                owner=registry.async_get(native[2]['anchor']);foreign_owner=registry.async_get(native[1]['anchor'])
+                owner_tag,=owner.labels-{'habitus_zone'};foreign_tag,=foreign_owner.labels-{'habitus_zone'}
+                automation_component=hass.data[DATA_INSTANCES]['automation'];roles={};operation_runtime={}
+                for role in ('single','queued','parallel','restart','foreign','hidden'):
+                    key='fixture_operation_'+role
+                    entity=registry.async_get_entity_id('automation','automation',key);row=registry.async_get(entity)
+                    runtime=automation_component.get_entity(entity)
+                    assert type(runtime) is AutomationEntity and type(runtime.action_script) is Script and runtime.hass is hass and runtime.entity_id==entity and runtime.registry_entry is row
+                    assert runtime.unique_id==row.unique_id==hass.states.get(entity).attributes['id']==key
+                    loc=foreign_owner if role=='foreign' else owner;tag=foreign_tag if role=='foreign' else owner_tag
+                    registry.async_update_entity(entity,area_id=loc.area_id,labels={tag},hidden_by=RegistryEntryHider.USER if role=='hidden' else None)
+                    roles[role]={'entity':entity,'name':hass.states.get(entity).name,'registry_id':row.id,'editor_id':key}
+                    operation_runtime[role]=runtime
+                await hass.async_block_till_done()
+                operation_calls=[];hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:operation_calls.append(event.data.get('domain','?')))
+                async def wait_count(role,count,after=None,state='on'):
+                    for _ in range(500):
+                        runtime=operation_runtime[role];sample=hass.states.get(runtime.entity_id)
+                        if runtime.action_script.runs==count and sample.attributes['current']==count and sample.state==state and (after is None or sample.attributes['last_triggered']!=after):return sample
+                        await asyncio.sleep(.01)
+                    raise AssertionError((role,count,runtime.action_script.runs,sample.state,dict(sample.attributes)))
+                for role in ('single','queued','parallel','restart'):
+                    hass.bus.async_fire('ps_operation_fixture_'+role);first=await wait_count(role,1)
+                    if role in ('queued','parallel'):
+                        hass.bus.async_fire('ps_operation_fixture_'+role);await wait_count(role,2)
+                    elif role=='restart':
+                        hass.bus.async_fire('ps_operation_fixture_'+role);await wait_count(role,1,after=first.attributes['last_triggered'])
+                await operation_runtime['queued'].async_turn_off(stop_actions=False);await wait_count('queued',2,state='off')
+                def operation_expected():
+                    rows={}
+                    for role in ('single','queued','parallel','restart'):
+                        runtime=operation_runtime[role];sample=hass.states.get(runtime.entity_id);script=runtime.action_script
+                        assert sample.attributes['current']==script.runs and sample.attributes['mode']==script.script_mode
+                        rows[runtime.entity_id]={'mode':script.script_mode,'reported_runs':script.runs,
+                            **({'configured_max':script.max_runs} if script.supports_max else {}),'state_updated_at':sample.last_updated.isoformat(),
+                            'native_state_updated_ms':int(sample.last_updated_timestamp*1000)}
+                    return rows
+                expected=operation_expected()
+                assert [expected[roles[role]['entity']]['reported_runs'] for role in ('single','queued','parallel','restart')]==[1,2,2,1]
+                assert hass.states.get(roles['queued']['entity']).state=='off'
+                reader=await hass.auth.async_create_user('isolated-operation-reader',group_ids=[GROUP_ID_READ_ONLY])
+                reader_refresh=await hass.auth.async_create_refresh_token(reader,client_id=f'http://127.0.0.1:{port}/')
+                async with ClientSession() as web:
+                    async def ask(access,**extra):
+                        async with web.ws_connect(f'http://127.0.0.1:{port}/api/websocket') as sock:
+                            assert (await sock.receive_json())['type']=='auth_required';await sock.send_json({'type':'auth','access_token':access});assert (await sock.receive_json())['type']=='auth_ok'
+                            await sock.send_json({'id':1,'type':component+'/brain_topology','anchor':owner.entity_id,**extra})
+                            return await sock.receive_json(timeout=20)
+                    denied=await ask(hass.auth.async_create_access_token(reader_refresh));assert denied.get('success') is False
+                    normal=await ask(token);assert normal.get('success') is True,normal
+                    sidecar=normal['result']['rule_operations'];assert sidecar['schema']=='pilotsuite/rule-operations/1'
+                    assert {key:sidecar['rows'].get(key) for key in expected}==expected,(sidecar,expected)
+                    assert all(roles[role]['entity'] not in sidecar['rows'] for role in ('foreign','hidden'))
+                    pin=await ask(token,historical_pin_rule='');assert pin.get('success') is True and 'rule_operations' not in pin['result']
+                    assert pin['result']['rules']==normal['result']['rules']
+                assert not operation_calls,operation_calls
+                rule_operation={'anchor':owner.entity_id,'roles':roles,'expected':expected,'reader_denied':True,'historical_shape':True,
+                    'source_hashes':{Path(m.__file__).name:hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest() for m in (operation_native,operation_topology)}}
             offmap={}
+            roster_focus={}
+            dense_brain={}
             if offmap_original_test:
                 from types import MappingProxyType
                 from homeassistant import config_entries
@@ -672,8 +1024,34 @@ async def main():
                 sensors=[fixture_member('sensor',f'fixture_offmap_sensor_{i:02}',str(i),{
                     'friendly_name':f'Fixture Offmap Sensor {i:02}','device_class':'temperature','unit_of_measurement':'°C'}) for i in range(40)]
                 switches=[fixture_member('switch',f'fixture_offmap_switch_{i:02}','off',{
-                    'friendly_name':f'Fixture Offmap Switch {i:02}','device_class':'outlet','supported_features':0}) for i in range(5)]
+                    'friendly_name':'Fixture Dense Identical Outlet' if dense_homonym_test and i>=3 else f'Fixture Offmap Switch {i:02}',
+                    'device_class':'outlet','supported_features':0}) for i in range(5)]
                 offmap={'anchor':owner.entity_id,'device_id':hardware.id,'sensor':sensors[-1],'switch':switches[-1]}
+                if dense_brain_test:
+                    helper=registry.async_get_entity_id('input_boolean','input_boolean','fixture_dense_brain_helper')
+                    rule=registry.async_get_entity_id('automation','automation','pilot_dense_brain_fixture')
+                    assert helper and rule
+                    registry.async_update_entity(helper,area_id=owner.area_id,labels={owner_tag,'pilotsuite_control'})
+                    registry.async_update_entity(rule,area_id=owner.area_id,labels={owner_tag})
+                    foreign_owner=registry.async_get(native[1]['anchor'])
+                    devices.async_update_device(spare.id,area_id=foreign_owner.area_id)
+                    dense_revoked=sensors[-1];dense_prior=registry.async_get(dense_revoked)
+                    dense_brain={'anchor':owner.entity_id,'ids':sensors+switches+[helper,rule,native[2]['light']],
+                        'original':switches[-1],'revoke':dense_revoked,'rule':rule,'helper':helper,
+                        'trigger':sensors[0],'target':native[2]['light'],'registry_id':dense_prior.id}
+                    if dense_homonym_test:
+                        # Actual registry and State objects, deliberately two
+                        # inert original outlets with identical human names.
+                        def dense_homonym_receipt():
+                            rows=[]
+                            for entity in switches[-2:]:
+                                row=registry.async_get(entity);sample=hass.states.get(entity)
+                                assert row.device_id==hardware.id and owner_tag in row.labels and sample.entity_id==row.entity_id==entity
+                                assert row.original_name==sample.attributes['friendly_name']=='Fixture Dense Identical Outlet' and sample.state=='off'
+                                rows.append({'entity':entity,'registry_id':row.id,'name':sample.attributes['friendly_name'],'state':sample.state})
+                            assert len({row['registry_id'] for row in rows})==2 and len({row['entity'] for row in rows})==2
+                            return rows
+                        dense_brain['homonyms']=dense_homonym_receipt()
                 offmap_calls=[];hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:offmap_calls.append(event.data.get('domain','?')))
                 offmap_armed=False;offmap_changed=False
                 original_subrooms=native_module.existing_subrooms
@@ -685,8 +1063,161 @@ async def main():
                         offmap_armed=False;offmap_changed=True
                         registry.async_update_entity(sensors[-1],device_id=spare.id)
                     return value
-                native_module.existing_subrooms=offmap_subrooms
+                if not dense_brain_test and not roster_focus_test:native_module.existing_subrooms=offmap_subrooms
                 await hass.async_block_till_done()
+                if roster_focus_test:
+                    import hashlib
+                    foreign_owner=registry.async_get(native[1]['anchor'])
+                    devices.async_update_device(spare.id,area_id=foreign_owner.area_id)
+                    roster_ids=sensors+switches;roster_prior={entity:registry.async_get(entity) for entity in roster_ids};roster_revoked=None
+                    assert len(roster_prior)==45 and all(row.device_id==hardware.id and owner_tag in row.labels and hass.states.get(entity).entity_id==entity for entity,row in roster_prior.items())
+                    assert native_module.existing_subrooms is original_subrooms  # no product monkeypatch in this mode
+                    roster_focus={'anchor':owner.entity_id,'owner_id':owner.id,'device_id':hardware.id,'ids':roster_ids,
+                        'registry_ids':{entity:row.id for entity,row in roster_prior.items()},'offmap_sensor':sensors[-1],'offmap_switch':switches[-1],
+                        'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','brain_device_scope.py','native_brain.js','zone.js')}}
+                if dense_brain_test:
+                    ordinary=switches+[helper,native[2]['light']]
+                    denied=[entity for entity in ordinary if native_module.current(hass,owner.entity_id,entity,_inventory=True) is None]
+                    assert not denied,('fixture ordinary entity metadata not admitted',denied)
+                    sensor_rows=native_module.workspace_sensors(hass,registry,user,owner.entity_id)
+                    assert not sensor_rows['truncated'] and not set(sensors)-{row['entity'] for row in sensor_rows['items']},('fixture sensors not admitted',sensor_rows)
+            media_siblings={}
+            if media_sibling_test:
+                from types import MappingProxyType
+                from homeassistant import config_entries
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from homeassistant.helpers import device_registry
+                from homeassistant.components.media_player.const import DATA_COMPONENT as MEDIA_COMPONENT
+                from custom_components.pilotsuite_single_action import native as media_native, brain_device_scope
+                copied=Path(temp,'custom_components',component).resolve()
+                assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (media_native,brain_device_scope))
+                fixture_domain='pilotsuite_media_fixture'
+                entry=config_entries.ConfigEntry(data={},domain=fixture_domain,source=config_entries.SOURCE_USER,
+                    version=1,minor_version=1,options={},subentries_data=None,discovery_keys=MappingProxyType({}),
+                    title='Disposable inert media siblings',unique_id='disposable_media_siblings')
+                await hass.config_entries.async_add(entry)
+                await hass.async_block_till_done()
+                assert entry.state is config_entries.ConfigEntryState.LOADED,entry.state
+                from custom_components import pilotsuite_media_fixture as inert_media_module
+                assert Path(inert_media_module.__file__).resolve().is_relative_to(Path(temp,'custom_components','pilotsuite_media_fixture').resolve())
+                media_loaded=hass.data[fixture_domain]['entities']
+                media_component=hass.data[MEDIA_COMPONENT]
+                owner=registry.async_get(native[5]['anchor']);owner_tag,=owner.labels-{'habitus_zone'}
+                foreign_owner=registry.async_get(native[6]['anchor']);foreign_tag,=foreign_owner.labels-{'habitus_zone'}
+                devices=device_registry.async_get(hass)
+                ids={}
+                for role,obj in media_loaded.items():
+                    item=registry.async_get(obj.entity_id)
+                    assert item and item.platform==fixture_domain and item.config_entry_id==entry.entry_id
+                    assert media_component.get_entity(obj.entity_id) is obj and obj.hass is hass
+                    assert obj.registry_entry is item and obj.device_entry is not None and item.device_id==obj.device_entry.id
+                    target=foreign_owner if role=='foreign' else owner
+                    tag=foreign_tag if role=='foreign' else owner_tag
+                    devices.async_update_device(item.device_id,area_id=target.area_id)
+                    fresh=registry.async_update_entity(item.entity_id,area_id=target.area_id,labels={tag},name='Fixture Same Media Name')
+                    ids[role]={'entity':fresh.entity_id,'registry_id':fresh.id,'device_id':fresh.device_id}
+                await hass.async_block_till_done()
+                assert ids['first']['device_id']==ids['second']['device_id']
+                assert len({ids[role]['device_id'] for role in ('first','other','foreign')})==3
+                actual_names=set()
+                for role,obj in media_loaded.items():
+                    item=registry.async_get(obj.entity_id);sample=hass.states.get(obj.entity_id)
+                    assert item and item.id==ids[role]['registry_id'] and item.device_id==ids[role]['device_id']
+                    assert item.name=='Fixture Same Media Name',item
+                    assert media_component.get_entity(obj.entity_id) is obj and sample and sample.entity_id==obj.entity_id
+                    friendly_name=sample.attributes.get('friendly_name')
+                    # HA chooses the live display name (possibly device-prefixed).
+                    # All distinct device identities must still have equal actual names.
+                    assert friendly_name in ('Fixture Same Media Name','Fixture physical device Fixture Same Media Name'),sample
+                    actual_names.add(friendly_name)
+                    ids[role]['friendly_name']=friendly_name
+                    ids[role]['registry_name']=item.name
+                assert len(actual_names)==1,actual_names
+                media_siblings={'anchor':owner.entity_id,'area_id':owner.area_id,'foreign_area_id':foreign_owner.area_id,
+                    'tag':owner_tag,'foreign_tag':foreign_tag,**ids}
+                media_sibling_service_calls=[]
+                hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:media_sibling_service_calls.append(event.data.get('domain','?'))
+                    if event.data.get('domain')=='media_player' else None)
+                def media_sibling_admitted():
+                    return sorted(brain_device_scope.project_players(owner.entity_id,list(registry.entities.values()),
+                        area_registry.async_get(hass).async_get_area,devices.async_get,labels.async_get_label,
+                        lambda entity:user.permissions.check_entity(entity,'read')))
+                assert set(ids[role]['entity'] for role in ('first','second','other'))<=set(media_sibling_admitted())
+                assert ids['foreign']['entity'] not in media_sibling_admitted()
+            schedule_fixture={}
+            if schedule_window_test:
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from homeassistant.components.schedule.const import DATA_SCHEDULE
+                from homeassistant.components.schedule.entity import Schedule
+                owner=registry.async_get(native[2]['anchor']);foreign_owner=registry.async_get(native[3]['anchor'])
+                tag,=owner.labels-{'habitus_zone'};foreign_tag,=foreign_owner.labels-{'habitus_zone'}
+                stock=hass.data[DATA_SCHEDULE].component
+                schedule_rows={}
+                for role in ('adjacent','empty','shared','foreign','collision'):
+                    entity_id='schedule.fixture_schedule_'+role
+                    row=registry.async_get(entity_id);loaded=stock.get_entity(entity_id)
+                    assert type(loaded) is Schedule and loaded.unique_id==row.unique_id and loaded.hass is hass
+                    assert loaded.entity_id==row.entity_id and row.platform=='schedule'
+                    registry.async_update_entity(entity_id,labels=({foreign_tag} if role=='foreign' else
+                        {tag,foreign_tag} if role=='shared' else {tag}))
+                    schedule_rows[role]={'entity':entity_id,'id':row.id}
+                await hass.async_block_till_done()
+                schedule_calls=[]
+                hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:schedule_calls.append(event.data.get('domain','?')))
+                adjacent=hass.states.get(schedule_rows['adjacent']['entity'])
+                empty=hass.states.get(schedule_rows['empty']['entity'])
+                assert adjacent.state=='on' and adjacent.attributes['next_event']<end
+                assert empty.state=='off' and 'next_event' in empty.attributes and empty.attributes['next_event'] is None
+                schedule_fixture={'anchor':owner.entity_id,'owner_id':owner.id,'tag':tag,'rows':schedule_rows,
+                    'boundary':adjacent.attributes['next_event'].isoformat(),'next_change':end.isoformat()}
+                if schedule_app_test:
+                    from custom_components.pilotsuite_single_action import native as schedule_native, zone_schedule_window
+                    copied=Path(temp,'custom_components',component).resolve()
+                    assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (schedule_native,zone_schedule_window))
+                    from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                    reader=await hass.auth.async_create_user('Isolated schedule reader',group_ids=[GROUP_ID_READ_ONLY])
+                    assert not reader.is_admin and reader.permissions.check_entity(schedule_rows['adjacent']['entity'],'read')
+                    assert not reader.permissions.check_entity(schedule_rows['adjacent']['entity'],'control')
+                    reader_refresh=await hass.auth.async_create_refresh_token(reader,client_id=f'http://127.0.0.1:{port}/')
+                    # Only the private fixture pipe; never log this credential.
+                    schedule_fixture['reader_token']=hass.auth.async_create_access_token(reader_refresh)
+            styx_measurement={}
+            if styx_measurement_test:
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from custom_components.pilotsuite_single_action import native as styx_native, dialog as styx_dialog
+                copied=Path(temp,'custom_components',component).resolve()
+                assert all(Path(module.__file__).resolve().is_relative_to(copied) for module in (styx_native,styx_dialog))
+                owner=registry.async_get(native[2]['anchor']);other=registry.async_get(native[3]['anchor'])
+                own_tag,=owner.labels-{'habitus_zone'};other_tag,=other.labels-{'habitus_zone'}
+                areas=area_registry.async_get(hass)
+                own_area=areas.async_update(owner.area_id,name='Arbeitsbereich')
+                other_area=areas.async_get_area(other.area_id)
+                generic=labels.async_create('Fixture shared metadata').label_id
+                registry.async_update_entity(owner.entity_id,labels={own_tag,'habitus_zone',generic})
+                registry.async_update_entity(other.entity_id,labels={other_tag,'habitus_zone',generic})
+                sensor=registry.async_get_or_create('sensor','protocol_test','fixture_styx_temperature',
+                    suggested_object_id='fixture_styx_temperature',original_name='Fixture Styx Temperature',
+                    original_device_class='temperature',unit_of_measurement='°C')
+                registry.async_update_entity(sensor.entity_id,area_id=own_area.id,labels={own_tag,generic})
+                hass.states.async_set(owner.entity_id,'unknown',{'device_class':'occupancy'})
+                hass.states.async_set(sensor.entity_id,'21.5',{'device_class':'temperature','unit_of_measurement':'°C'})
+                await hass.async_block_till_done()
+                styx_calls=[]
+                hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:styx_calls.append(event.data.get('domain','?')))
+                def styx_measurement_receipt():
+                    a,b=registry.async_get(owner.entity_id),registry.async_get(other.entity_id)
+                    source=registry.async_get(sensor.entity_id);sample=hass.states.get(source.entity_id);presence=hass.states.get(a.entity_id)
+                    assert areas.async_get_area(a.area_id).name=='Arbeitsbereich'
+                    assert areas.async_get_area(a.area_id).labels=={own_tag} and other_area.labels=={other_tag}
+                    assert a.labels=={own_tag,'habitus_zone',generic} and b.labels=={other_tag,'habitus_zone',generic}
+                    assert source.labels=={own_tag,generic} and source.area_id==a.area_id
+                    assert source.id==sensor.id and source.entity_id==sample.entity_id and user.permissions.check_entity(source.entity_id,'read')
+                    assert sample.state=='21.5' and sample.attributes['device_class']=='temperature' and sample.attributes['unit_of_measurement']=='°C'
+                    assert presence.state=='unknown' and presence.attributes['device_class']=='occupancy'
+                    return {'anchor':a.entity_id,'owner_id':a.id,'other_owner_id':b.id,'temperature':source.entity_id,'registry_id':source.id,
+                        'area':'Arbeitsbereich','state':sample.state,'unit':sample.attributes['unit_of_measurement'],'presence':presence.state,
+                        'shared_generic':generic in a.labels and generic in b.labels and generic in source.labels,'service_calls':len(styx_calls)}
+                styx_measurement=styx_measurement_receipt()
             comparison_fixture={}
             if sensor_comparison_test:
                 from homeassistant.const import EVENT_CALL_SERVICE
@@ -744,15 +1275,701 @@ async def main():
                         'unit_of_measurement':'°C','private_fixture_marker':'must not be exposed'})
                     await hass.async_block_till_done()
                     await get_instance(hass).async_block_till_done()
+            app_zone_editor={}
+            if app_zone_editor_test:
+                from aiohttp import ClientSession
+                from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                from homeassistant.components import frontend
+                import hashlib
+                assert frontend.async_panel_exists(hass,'pilotsuite-zone')
+                assert hass.data[frontend.DATA_PANELS]['pilotsuite-zone'].show_in_sidebar
+                anchor,other=native[0]['anchor'],native[1]['anchor']
+                candidate=native[1]['light'];owner=registry.async_get(anchor);other_owner=registry.async_get(other)
+                tag,=owner.labels-{'habitus_zone'};other_tag,=other_owner.labels-{'habitus_zone'}
+                meta=label_registry.async_get(hass).async_create('Fixture Editor Metadata').label_id
+                # The actual HA registry groups this inert fixture entity under
+                # a real disposable device. No physical device or service is used.
+                from homeassistant.helpers import device_registry
+                devices=device_registry.async_get(hass)
+                hardware=devices.async_get_or_create(config_entry_id=installed.entry_id,
+                    identifiers={('protocol_test','editor-fixture-device')},name='Fixture Editor Device')
+                hardware=devices.async_update_device(hardware.id,area_id=other_owner.area_id)
+                prior_row=registry.async_get(candidate)
+                row=registry.async_update_entity(candidate,labels=prior_row.labels|{meta},device_id=hardware.id)
+                assert row.id==prior_row.id and row.device_id==hardware.id and devices.async_get(hardware.id) is hardware
+                assert tag not in row.labels and other_tag in row.labels and meta in row.labels and row.area_id==other_owner.area_id==hardware.area_id
+                assert hass.states.get(candidate).state=='off'
+                # Explicit fixture setup is completed before audit subscription.
+                # From here count ALL stock registry and service operations,
+                # not just the chosen light or its direct service target.
+                await hass.async_block_till_done()
+                editor_events=[];editor_services=[]
+                @callback
+                def observe_editor_registry(event):
+                    identity=event.data.get({'entity_registry_updated':'entity_id','device_registry_updated':'device_id',
+                        'area_registry_updated':'area_id','label_registry_updated':'label_id'}[event.event_type])
+                    editor_events.append({'type':event.event_type,'id':identity,'action':event.data.get('action')})
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_editor_registry)
+                @callback
+                def observe_editor_service(event):
+                    editor_services.append({'domain':event.data.get('domain'),'service':event.data.get('service')})
+                hass.bus.async_listen('call_service',observe_editor_service)
+                def editor_snapshot():
+                    row=registry.async_get(candidate);state=hass.states.get(candidate)
+                    return {'entity':row.entity_id,'registry_id':row.id,'labels':sorted(row.labels),'area':row.area_id,
+                            'device':row.device_id,'state':state.state,'context':state.context.id}
+                prior=editor_snapshot()
+                reader=await hass.auth.async_create_user('isolated-zone-editor-reader',group_ids=[GROUP_ID_READ_ONLY])
+                editor_reader=await hass.auth.async_create_refresh_token(reader,client_id=f'http://127.0.0.1:{port}/')
+                assert not reader.is_admin and reader.permissions.check_entity(candidate,'read')
+                async with ClientSession() as web:
+                    async with web.ws_connect(f'http://127.0.0.1:{port}/api/websocket') as sock:
+                        assert (await sock.receive_json())['type']=='auth_required'
+                        await sock.send_json({'type':'auth','access_token':hass.auth.async_create_access_token(editor_reader)})
+                        assert (await sock.receive_json())['type']=='auth_ok'
+                        await sock.send_json({'id':1,'type':component+'/zone_label_membership','anchor':anchor,'entity':candidate,'action':'inspect'})
+                        denied=await sock.receive_json(timeout=20);assert denied.get('success') is False
+                        await sock.send_json({'id':2,'type':component+'/workspace','anchor':anchor,'include_zone_membership_review':True})
+                        reader_scope=await sock.receive_json(timeout=20)
+                        assert reader_scope.get('success') is False or 'zone_membership_review' not in reader_scope.get('result',{})
+                await hass.async_block_till_done()
+                assert editor_events==[] and editor_services==[] and editor_snapshot()==prior
+                app_zone_editor={'anchor':anchor,'other_anchor':other,'tag':tag,'other_tag':other_tag,'metadata':meta,
+                    'candidate':candidate,'before':prior,'reader_denied':True,'reader_review_absent':True,'stock_config_entry_loaded':True,
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','zone.js','zone_membership_review.py')}}
+            app_manual_route={}
+            if app_route_fixture:
+                from datetime import datetime, timezone
+                from time import monotonic
+                import hashlib
+                from homeassistant.components.light import LightEntity,ColorMode,DATA_COMPONENT
+                from homeassistant.components.recorder import get_instance,history
+                from homeassistant.helpers.storage import Store
+                from custom_components.pilotsuite_single_action import native as manual_native,native_finite_learning,native_motion_proposal_source
+                from custom_components.pilotsuite_single_action.brain_motion_routes import Place
+                from custom_components.pilotsuite_single_action.scene_scope import native_scene
+                assert_disposable_modules(copied,'.native','.native_finite_learning','.native_motion_proposal_source','.scene_scope')
+                assert native_finite_learning.MOTION_PROPOSALS_READY is app_finite_route_test and native_motion_proposal_source.MOTION_PROPOSALS_READY is app_finite_route_test
+                gate_file='native_motion_proposal_source.py';gate_bytes=(src/gate_file).read_bytes()
+                assert gate_bytes.count(b'MOTION_PROPOSALS_READY=False')==1
+                expected_gate_bytes=gate_bytes.replace(b'MOTION_PROPOSALS_READY=False',b'MOTION_PROPOSALS_READY=True') if app_finite_route_test else gate_bytes
+                assert (copied/gate_file).read_bytes()==expected_gate_bytes
+                assert native_finite_learning.finite_learning_supported(hass,hass.data[component])
+                manual_pair=(native[11]['anchor'],native[12]['anchor']);manual_sensors=[];manual_tags=[];manual_areas=[]
+                manual_area_registry=area_registry.async_get(hass)
+                for name,anchor in zip(('a','b'),manual_pair,strict=True):
+                    owner=registry.async_get(anchor);owner_tag,=owner.labels-{'habitus_zone'}
+                    assert manual_area_registry.async_get_area(owner.area_id).labels=={owner_tag} and user.permissions.check_entity(anchor,'read')
+                    key=f'route_manual_motion_{name}'
+                    row=registry.async_get_or_create('binary_sensor','protocol_test',key,suggested_object_id=key,original_device_class='motion')
+                    assert row.entity_id=='binary_sensor.'+key
+                    registry.async_update_entity(row.entity_id,area_id=owner.area_id,labels={owner_tag})
+                    hass.states.async_set(row.entity_id,'off',{'device_class':'motion'})
+                    manual_sensors.append(row.entity_id);manual_tags.append(owner_tag);manual_areas.append(owner.area_id)
+                class RouteManualFixtureLight(LightEntity):
+                    _attr_name='Route manual fixture light'
+                    _attr_unique_id='route_manual_fixture_light'
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    async def async_turn_on(self,**kwargs):raise AssertionError('No fixture light action permitted')
+                    async def async_turn_off(self,**kwargs):raise AssertionError('No fixture light action permitted')
+                leaf_obj=RouteManualFixtureLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([leaf_obj]);await hass.async_block_till_done()
+                leaf=leaf_obj.entity_id;assert leaf=='light.route_manual_fixture_light' and registry.async_get(leaf) and leaf_obj.registry_entry is registry.async_get(leaf)
+                scene=registry.async_get_entity_id('scene','homeassistant','fixture_manual_route_arrival')
+                rule=registry.async_get_entity_id('automation','automation','fixture_manual_route_existing')
+                assert scene=='scene.route_manual_arrival_fixture' and rule=='automation.route_manual_existing_fixture'
+                assert labels.async_get_label('pilotsuite_control') and labels.async_get_label('pilotsuite_zone_scene')
+                registry.async_update_entity(leaf,area_id=manual_areas[1],labels={manual_tags[1],'pilotsuite_control'})
+                registry.async_update_entity(scene,area_id=manual_areas[1],labels={manual_tags[1],'pilotsuite_control','pilotsuite_zone_scene'})
+                registry.async_update_entity(rule,area_id=manual_areas[1],labels={manual_tags[1]})
+                await hass.async_block_till_done();manual_recorder=get_instance(hass);await manual_recorder.async_block_till_done()
+                manual_binding=native_scene(hass,manual_pair[1],scene,user)
+                assert manual_binding and manual_binding[2]==(leaf,) and hass.states.get(rule).attributes.get('id')=='fixture_manual_route_existing'
+                assigned=await manual_native.route_assignments(hass,user)
+                assert assigned=={key:Place(anchor,'') for key,anchor in zip(manual_sensors,manual_pair,strict=True)},('Unexpected motion roster; no unrelated registry edits',assigned)
+                # Observe the full manual journey only after the standard
+                # stock fixture's unrelated historical setup and explicit scene
+                # registrations have settled. No assertion about setup services.
+                await hass.async_block_till_done();await manual_recorder.async_block_till_done()
+                manual_registry=[];manual_services=[]
+                @callback
+                def observe_manual_registry(event):
+                    identity=event.data.get({'entity_registry_updated':'entity_id','device_registry_updated':'device_id','area_registry_updated':'area_id','label_registry_updated':'label_id'}[event.event_type])
+                    manual_registry.append({'type':event.event_type,'id':identity,'action':event.data.get('action')})
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_manual_registry)
+                @callback
+                def observe_manual_service(event):
+                    manual_services.append({'domain':event.data.get('domain'),'service':event.data.get('service')})
+                hass.bus.async_listen('call_service',observe_manual_service)
+                def manual_snapshot():
+                    return {key:(hass.states.get(key).state,hass.states.get(key).context.id,registry.async_get(key).id,registry.async_get(key).area_id,sorted(registry.async_get(key).labels)) for key in (*manual_pair,leaf,scene,rule)}
+                manual_before=manual_snapshot();manual_observed=False;finite_observed=False
+                app_manual_route={'pair':manual_pair,'sensors':manual_sensors,'scene':scene,'rule':rule,'leaf':leaf,'gate':app_finite_route_test,
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','native_finite_learning.py','native_motion_proposal_source.py','brain_motion_routes_view.js','zone.js')}}
+            fixed_daily={}
+            if fixed_daily_test:
+                import hashlib,math
+                from homeassistant.components.automation.entity import AutomationEntity
+                from homeassistant.helpers.entity_component import DATA_INSTANCES
+                from custom_components.pilotsuite_single_action import native as daily_native, brain_topology as daily_topology
+                assert_disposable_modules(copied,'.native','.brain_topology')
+                daily_owner=registry.async_get(native[2]['anchor']);daily_tag,=daily_owner.labels-{'habitus_zone'}
+                daily_entity=registry.async_get_entity_id('automation','automation','fixture_fixed_daily')
+                daily_runtime=hass.data[DATA_INSTANCES]['automation'].get_entity(daily_entity)
+                daily_row=registry.async_get(daily_entity)
+                assert type(daily_runtime) is AutomationEntity and daily_runtime.hass is hass and daily_runtime.registry_entry is daily_row
+                assert daily_runtime.unique_id==daily_row.unique_id=='fixture_fixed_daily' and daily_runtime.raw_config['triggers'][0]['at']==daily_literal
+                registry.async_update_entity(daily_entity,labels={daily_tag},area_id=daily_owner.area_id)
+                await hass.async_block_till_done()
+                daily_events=[];daily_services=[]
+                @callback
+                def observe_daily_registry(event):
+                    daily_events.append((event.event_type,event.data.get('action')))
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_daily_registry)
+                hass.bus.async_listen('call_service',lambda event:daily_services.append(event.data.get('domain')))
+                def daily_receipt():
+                    row=registry.async_get(daily_entity);state=hass.states.get(daily_entity)
+                    assert row.id==daily_row.id and row.area_id==daily_owner.area_id and row.labels=={daily_tag}
+                    assert daily_runtime is hass.data[DATA_INSTANCES]['automation'].get_entity(daily_entity) and daily_runtime.is_on and state.state=='on'
+                    assert state.attributes['id']=='fixture_fixed_daily' and state.attributes.get('last_triggered') is None
+                    raw=state.last_updated_timestamp
+                    assert type(raw) in (float,int) and math.isfinite(raw) and raw>0
+                    assert datetime.fromtimestamp(raw,timezone.utc)==state.last_updated
+                    return {'raw_timestamp':raw,'native_ms':int(raw*1000),'mode':state.attributes['mode'],'reported_runs':state.attributes['current'],
+                        'entity':daily_entity,'name':state.name,'registry_id':row.id,'state_updated':state.last_updated.isoformat(),
+                        'context':state.context.id,'state':state.state,'literal':daily_literal,'deadline':daily_deadline.isoformat(),'services':len(daily_services),'registry_events':len(daily_events)}
+                daily_state=hass.states.get(daily_entity)
+                daily_before=daily_receipt()
+                fixed_daily={'anchor':daily_owner.entity_id,'receipt':daily_before,'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','brain_topology.py','native_brain.js','zone.js')}}
+            device_shortcuts={}
+            if device_shortcuts_test:
+                from types import MappingProxyType
+                from homeassistant import config_entries
+                from homeassistant.const import EVENT_CALL_SERVICE
+                from homeassistant.helpers import device_registry
+                owner=registry.async_get(native[0]['anchor'])
+                shortcut_tag,=owner.labels-{'habitus_zone'}
+                shortcut_entry=config_entries.ConfigEntry(data={'kind':'device-shortcuts-browser-fixture'},domain=component,
+                    source=config_entries.SOURCE_IGNORE,version=1,minor_version=1,options={},subentries_data=None,
+                    discovery_keys=MappingProxyType({}),title='Device shortcuts browser fixture',unique_id='device-shortcuts-browser-fixture',
+                    state=config_entries.ConfigEntryState.LOADED)
+                await hass.config_entries.async_add(shortcut_entry)
+                shortcut_devices=device_registry.async_get(hass)
+                shortcut_rows={}
+                shortcut_seeded={};shortcut_returned={}
+                # Existing long light group plus one same-zone inert row. Only
+                # this opt-in mode attaches real stock registry device IDs.
+                for index in range(1,9):
+                    key=f'pilot_inventory_light_{index}'
+                    row=registry.async_get_or_create('light','protocol_test',key,suggested_object_id=f'native_inventory_light_{index}')
+                    dev=shortcut_devices.async_get_or_create(config_entry_id=shortcut_entry.entry_id,
+                        identifiers={('protocol_test',f'shortcut_light_{index}')},name=f'Fixture shortcut light {index}')
+                    dev=shortcut_devices.async_update_device(dev.id,area_id=owner.area_id)
+                    row_id=row.id
+                    seeded=hass.states.get(row.entity_id)
+                    shortcut_seeded[str(index)]=seeded
+                    row=registry.async_update_entity(row.entity_id,area_id=None,labels={shortcut_tag},device_id=dev.id,
+                        config_entry_id=shortcut_entry.entry_id,original_name=f'ZZ Fixture Leuchte {index}')
+                    assert (row.area_id is None and dev.area_id==owner.area_id and
+                            shortcut_devices.async_get(dev.id) is dev and row.original_name==f'ZZ Fixture Leuchte {index}' and
+                            row.id==row_id and row.device_id==dev.id and row.labels=={shortcut_tag} and
+                            row.config_entry_id==shortcut_entry.entry_id)
+                    if index==8:hass.states.async_set(row.entity_id,'off',{'friendly_name':f'ZZ Fixture Leuchte {index}','supported_features':0})
+                    def state_details(sample):
+                        if sample is None:return None
+                        return {'state':sample.state,'name':sample.attributes.get('friendly_name'),
+                            'restored':sample.attributes.get('restored'),'assumed':sample.attributes.get('assumed_state'),
+                            'context_id':sample.context.id}
+                    print('shortcut stock registry immediate '+json.dumps({'index':index,
+                        'returned_is_current':registry.async_get(row.entity_id) is row,
+                        'original_seed':state_details(seeded),'current_state':state_details(hass.states.get(row.entity_id))}),file=sys.stderr,flush=True)
+                    shortcut_returned[str(index)]=row
+                    shortcut_rows[str(index)]={'entity':row.entity_id,'registry_id':row.id,'device_id':dev.id,'label_id':shortcut_tag}
+                await hass.async_block_till_done()
+                for index,expected in shortcut_rows.items():
+                    row=registry.async_get(expected['entity']);dev=shortcut_devices.async_get(expected['device_id']);sample=hass.states.get(expected['entity'])
+                    print('shortcut stock registry settled '+json.dumps({'index':index,'row_id_matches':row.id==expected['registry_id'],
+                        'returned_is_current':shortcut_returned[index] is row,'row_is_current':registry.async_get(row.entity_id) is row,'device_id_matches':row.device_id==expected['device_id'],
+                        'device_is_current':shortcut_devices.async_get(dev.id) is dev,'device_area_matches':dev.area_id==owner.area_id,
+                        'entity_area':row.area_id,'original_name':row.original_name,'config_matches':row.config_entry_id==shortcut_entry.entry_id,
+                        'labels':sorted(row.labels),'original_seed':state_details(shortcut_seeded[index]),
+                        'current_state':state_details(sample)}),file=sys.stderr,flush=True)
+                    assert (registry.async_get(row.entity_id) is row and row.id==expected['registry_id'] and
+                            row.device_id==expected['device_id'] and row.config_entry_id==shortcut_entry.entry_id and
+                            row.labels=={shortcut_tag} and row.original_name==f'ZZ Fixture Leuchte {index}' and
+                            row.area_id is None and dev.area_id==owner.area_id and shortcut_devices.async_get(dev.id) is dev)
+                    assert sample is not None and sample.entity_id==row.entity_id and sample.state=='off' and sample.attributes.get('friendly_name')==f'ZZ Fixture Leuchte {index}' and all(key not in sample.attributes or sample.attributes[key] is False for key in ('restored','assumed_state'))
+                shortcut_services=[]
+                @callback
+                def observe_shortcut_service(event):
+                    shortcut_services.append({'domain':event.data.get('domain'),'service':event.data.get('service')})
+                hass.bus.async_listen(EVENT_CALL_SERVICE,observe_shortcut_service)
+                device_shortcuts={'anchor':owner.entity_id,'owner_id':owner.id,'rows':shortcut_rows}
+            app_undo={}
+            if undo_host_test:
+                import hashlib
+                from aiohttp import ClientSession
+                from homeassistant.components.light import LightEntity,ColorMode,DATA_COMPONENT
+                from homeassistant.components.recorder import get_instance
+                from custom_components.pilotsuite_single_action import native_direct_undo_timeline,native_scene_live_test
+                from custom_components.pilotsuite_single_action.native import current
+                assert_disposable_modules(copied,'.native','.executor','.native_direct_undo_timeline')
+                assert native_direct_undo_timeline.DIRECT_WITNESSED_UNDO_READY is True
+                assert native_scene_live_test.SCENE_LIVE_TEST_READY is native_scene_live_test.DIRECT_UNDO_TIMELINE_READY is native_scene_live_test.ZONE_UNDO_TIMELINE_READY is False
+                assert undo_gate_source.read_bytes()==undo_gate_bytes and undo_gate_copy.read_bytes()==undo_gate_expected
+                undo_owner=registry.async_get(native[11]['anchor']);undo_tag,=undo_owner.labels-{'habitus_zone'}
+                class UndoHostFixtureLight(LightEntity):
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    def __init__(self,index):
+                        self._attr_name=f'Fixture Undo Light {index:02d}'
+                        self._attr_unique_id=f'fixture_undo_light_{index:02d}'
+                    async def async_turn_on(self,**kwargs):
+                        self._attr_is_on=True;self.async_write_ha_state()
+                    async def async_turn_off(self,**kwargs):
+                        self._attr_is_on=False;self.async_write_ha_state()
+                undo_count=2 if native_undo_test else 6
+                undo_lights=[UndoHostFixtureLight(i) for i in range(1,undo_count+1)]
+                await hass.data[DATA_COMPONENT].async_add_entities(undo_lights);await hass.async_block_till_done()
+                undo_entities=[obj.entity_id for obj in undo_lights]
+                assert undo_entities==[f'light.fixture_undo_light_{i:02d}' for i in range(1,undo_count+1)]
+                for obj in undo_lights:
+                    assert obj.registry_entry is registry.async_get(obj.entity_id) and hass.states.get(obj.entity_id).state=='off'
+                    registry.async_update_entity(obj.entity_id,area_id=undo_owner.area_id,labels={undo_tag,'pilotsuite_control'})
+                await hass.async_block_till_done()
+                undo_bindings={e:current(hass,undo_owner.entity_id,e)[0] for e in undo_entities}
+                undo_identity={}
+                for obj in undo_lights:
+                    e=obj.entity_id;row=registry.async_get(e);bound=undo_bindings[e]
+                    assert bound.zone_id==undo_owner.entity_id and bound.member_id==e and bound.registry_id==row.id
+                    assert row.unique_id==obj.unique_id and row.device_id is None and row.area_id==undo_owner.area_id and row.labels=={undo_tag,'pilotsuite_control'}
+                    undo_identity[e]=(row.id,row.unique_id,row.device_id,row.area_id,tuple(sorted(row.labels)),bound.revision)
+                undo_decisions=hass.data[component]
+                undo_grant_keys={(e,a):undo_decisions._key(user.id,bound,a) for e,bound in undo_bindings.items() for a in ('turn_on','turn_off')}
+                assert len(undo_grant_keys)==len(set(undo_grant_keys.values()))==2*undo_count
+                undo_expected_grants=set(undo_grant_keys.values())
+                async def undo_grant_snapshot():
+                    epoch,present=await hass.async_add_executor_job(undo_decisions._ledger.grant_snapshot,tuple(undo_grant_keys.values()))
+                    assert type(epoch) is int and epoch>0 and present==undo_expected_grants
+                    return {'epoch':epoch,'grants':{e:sorted(a for a in ('turn_on','turn_off') if undo_grant_keys[e,a] in present) for e in undo_entities}}
+                async def undo_ws_requests(requests):
+                    async with ClientSession() as web,web.ws_connect(f'http://127.0.0.1:{port}/api/websocket') as sock:
+                        assert (await sock.receive_json())['type']=='auth_required';await sock.send_json({'type':'auth','access_token':token});assert (await sock.receive_json())['type']=='auth_ok'
+                        results=[]
+                        for ident,msg in enumerate(requests,1):
+                            await sock.send_json({'id':ident,**msg});answer=await sock.receive_json(timeout=8)
+                            assert answer['id']==ident and answer['success'] is True,(msg['type'],answer.get('error'))
+                            results.append(answer.get('result'))
+                        return results
+                def undo_grant_message(entity,action,operation='grant'):
+                    bound=undo_bindings[entity]
+                    return {'type':component+'/change','operation':operation,'user_id':user.id,'zone_id':undo_owner.entity_id,'registry_id':bound.registry_id,'binding_revision':bound.revision,'member_id':entity,'action':action}
+                await undo_ws_requests([undo_grant_message(e,a) for e in undo_entities for a in ('turn_on','turn_off')])
+                await hass.async_block_till_done();undo_recorder=get_instance(hass);await undo_recorder.async_block_till_done()
+                undo_grants_before=await undo_grant_snapshot();undo_epoch=undo_grants_before['epoch']
+                undo_events=[];undo_services=[];undo_expected_events=[];undo_registry_revoked=False
+                @callback
+                def observe_undo_registry(event):
+                    identity=event.data.get({'entity_registry_updated':'entity_id','device_registry_updated':'device_id','area_registry_updated':'area_id','label_registry_updated':'label_id'}[event.event_type])
+                    undo_events.append({'type':event.event_type,'id':identity,'action':event.data.get('action')})
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_undo_registry)
+                @callback
+                def observe_undo_service(event):
+                    target=event.data.get('service_data',{}).get('entity_id')
+                    undo_services.append({'domain':event.data.get('domain'),'service':event.data.get('service'),'entity':target,'context':event.context.id})
+                hass.bus.async_listen('call_service',observe_undo_service)
+                def undo_snapshot():
+                    out={}
+                    for obj in undo_lights:
+                        e=obj.entity_id;row=registry.async_get(e);state=hass.states.get(e)
+                        binding=current(hass,undo_owner.entity_id,e)
+                        assert obj.registry_entry is row and row.unique_id==obj.unique_id
+                        if native_undo_test and undo_registry_revoked and e==undo_entities[0]:
+                            assert binding is None and row.labels=={'pilotsuite_control'}
+                            assert (row.id,row.unique_id,row.device_id,row.area_id)==undo_identity[e][:4]
+                            revision=None
+                        else:
+                            bound=binding[0];assert bound==undo_bindings[e]
+                            assert (row.id,row.unique_id,row.device_id,row.area_id,tuple(sorted(row.labels)),bound.revision)==undo_identity[e]
+                            revision=bound.revision
+                        out[e]={'state':state.state,'context':state.context.id,'id':row.id,'unique_id':row.unique_id,
+                            'device':row.device_id,'area':row.area_id,'labels':sorted(row.labels),'revision':revision,'updated':state.last_updated.isoformat()}
+                    return out
+                undo_before=undo_snapshot()
+                undo_hashes={name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','executor.py','native_direct_undo_timeline.py','native_scene_live_test.py','zone.js','zone_activity_panel.js')}
+                app_undo={'anchor':undo_owner.entity_id,'entities':undo_entities,'before':undo_before,'grants_before':undo_grants_before,'source_hashes':undo_hashes,'canonical_gate_hash':hashlib.sha256(undo_gate_bytes).hexdigest(),'staged_gate_hash':hashlib.sha256(undo_gate_expected).hexdigest()}
+            qualified_humidity={}
+            if humidity_test:
+                import hashlib
+                from datetime import datetime,timezone
+                from homeassistant.components.recorder import get_instance,history
+                from custom_components.pilotsuite_single_action.native import workspace_readings,workspace_sensors
+                assert_disposable_modules(copied,'.native')
+                humidity_owner=registry.async_get(native[2]['anchor']);humidity_tag,=humidity_owner.labels-{'habitus_zone'}
+                humidity_slug=humidity_tag+'_luftfeuchtigkeit'
+                humidity_row=registry.async_get_or_create('sensor','protocol_test','fixture_qualified_humidity',suggested_object_id=humidity_slug,original_name='Fixture Qualified Humidity',original_device_class='humidity',unit_of_measurement='%')
+                humidity_entity=humidity_row.entity_id;assert humidity_entity=='sensor.'+humidity_slug
+                from copy import deepcopy
+                from custom_components.pilotsuite_single_action.habitus_views import zone_summary_refs
+                humidity_dashboard=deepcopy(await dash.async_load(False))
+                assert not any(view.get('path')==humidity_tag for view in humidity_dashboard['views'])
+                humidity_dashboard['views'].append({'path':humidity_tag,'title':'Fixture Humidity Zone','cards':[{'type':'tile','entity':humidity_entity}]})
+                await dash.async_save(humidity_dashboard)
+                assert zone_summary_refs(await dash.async_load(False),humidity_tag)=={humidity_entity}
+                registry.async_update_entity(humidity_entity,area_id=humidity_owner.area_id,labels={humidity_tag})
+                humidity_attrs={'friendly_name':'Fixture Qualified Humidity','device_class':'humidity','unit_of_measurement':'%'}
+                humidity_opened=datetime.now(timezone.utc);hass.states.async_set(humidity_entity,'57',humidity_attrs)
+                humidity_recorder=get_instance(hass);await hass.async_block_till_done();await humidity_recorder.async_block_till_done()
+                humidity_events=[];humidity_services=[]
+                @callback
+                def observe_humidity_registry(event):
+                    humidity_events.append(event.event_type)
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_humidity_registry)
+                hass.bus.async_listen('call_service',lambda event:humidity_services.append(event.data.get('domain')))
+                humidity_identity=registry.async_get(humidity_entity)
+                def humidity_snapshot():
+                    row=registry.async_get(humidity_entity);state=hass.states.get(humidity_entity)
+                    assert row is humidity_identity and row.id==humidity_row.id and row.area_id==humidity_owner.area_id and row.labels=={humidity_tag} and state.entity_id==humidity_entity
+                    raw=state.state;valid=raw in ('0','57','100')
+                    measured=[r for r in workspace_readings(hass,registry,user,humidity_owner.entity_id) if r['kind']=='humidity']
+                    assert measured==([{'entity':humidity_entity,'name':'Fixture Qualified Humidity','kind':'humidity','value':float(raw),'unit':'%'}] if valid else []),measured
+                    raw_rows=[r for r in workspace_sensors(hass,registry,user,humidity_owner.entity_id)['items'] if r['entity']==humidity_entity]
+                    assert len(raw_rows)==1 and raw_rows[0]['state']==raw
+                    return {'entity':humidity_entity,'id':row.id,'area':row.area_id,'labels':sorted(row.labels),'state':raw,'context':state.context.id,'updated':state.last_updated.isoformat(),'qualified':measured,'raw':raw_rows[0]['state']}
+                qualified_humidity={'anchor':humidity_owner.entity_id,'owner_id':humidity_owner.id,'initial':humidity_snapshot(),
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','zone.js')}}
+            app_house_presence={}
+            if app_house_presence_test:
+                import hashlib
+                from custom_components.pilotsuite_single_action.native import workspace_listing
+                from custom_components.pilotsuite_single_action.house_presence_observation import project_house_presence
+                assert_disposable_modules(copied,'.native','.house_presence_observation')
+                house_anchors=[row['anchor'] for row in native]
+                assert len(house_anchors)==13 and len(set(house_anchors))==13
+                house_states={entity:('on' if i==0 else 'unavailable' if i==2 else 'off') for i,entity in enumerate(house_anchors)}
+                for entity,state in house_states.items():hass.states.async_set(entity,state,{'device_class':'occupancy'})
+                await hass.async_block_till_done()
+                house_target=house_anchors[0];house_change=house_anchors[1]
+                house_owner=registry.async_get(house_target);house_original_labels=set(house_owner.labels)
+                assert 'habitus_zone' in house_original_labels and len(house_original_labels)==2
+                house_target_state=hass.states.get(house_target);assert house_target_state.state=='on'
+                if app_house_weather_test:
+                    from homeassistant.components.weather import WeatherEntity,DATA_COMPONENT
+                    from homeassistant.const import UnitOfTemperature
+                    from homeassistant.auth.permissions.const import POLICY_READ
+                    from custom_components.pilotsuite_single_action.house_weather_observation import WEATHER_LABEL,WEATHER_LABEL_NAME,project_house_weather
+                    assert_disposable_modules(copied,'.house_weather_observation')
+                    assert labels.async_get_label(WEATHER_LABEL) is None
+                    assert labels.async_create(WEATHER_LABEL_NAME).label_id==WEATHER_LABEL
+                    class HouseWeatherFixture(WeatherEntity):
+                        _attr_name='Fixture Current House Weather'
+                        _attr_unique_id='fixture_current_house_weather'
+                        _attr_condition='sunny'
+                        _attr_native_temperature=21.5
+                        _attr_native_temperature_unit=UnitOfTemperature.CELSIUS
+                        _attr_should_poll=False
+                    weather_obj=HouseWeatherFixture()
+                    await hass.data[DATA_COMPONENT].async_add_entities([weather_obj]);await hass.async_block_till_done()
+                    weather_entity=weather_obj.entity_id
+                    weather_row=registry.async_get(weather_entity)
+                    assert weather_entity=='weather.fixture_current_house_weather' and weather_obj.registry_entry is weather_row
+                    assert not weather_row.labels and not any(WEATHER_LABEL in row.labels for row in registry.entities.values())
+                    registry.async_update_entity(weather_entity,labels={WEATHER_LABEL});await hass.async_block_till_done()
+                    weather_state=hass.states.get(weather_entity);assert weather_state.state=='sunny'
+                    weather_revoked=False
+                    def weather_snapshot():
+                        row=registry.async_get(weather_entity);state=hass.states.get(weather_entity)
+                        assert row.id==weather_row.id and row.unique_id==weather_obj.unique_id and weather_obj.registry_entry is row and state is weather_state
+                        assert row.labels==(set() if weather_revoked else {WEATHER_LABEL})
+                        return {'entity':weather_entity,'id':row.id,'unique_id':row.unique_id,'labels':sorted(row.labels),'area':row.area_id,'device':row.device_id,'state':state.state,'context':state.context.id,'updated':state.last_updated.isoformat()}
+                    def weather_receipt():
+                        claims=[row for row in registry.entities.values() if WEATHER_LABEL in row.labels]
+                        return project_house_weather(claims,label=labels.async_get_label(WEATHER_LABEL),lookup=registry.async_get,can_read=lambda entity:user.permissions.check_entity(entity,POLICY_READ),state_lookup=hass.states.get)
+                    assert weather_receipt()=={'basis':'explicit_native_house_weather_reference','status':'observed','entity':weather_entity,'condition':'sunny'}
+                house_events=[];house_services=[];house_revoked=False
+                @callback
+                def observe_house_registry(event):
+                    identity=event.data.get({'entity_registry_updated':'entity_id','device_registry_updated':'device_id','area_registry_updated':'area_id','label_registry_updated':'label_id'}[event.event_type])
+                    house_events.append({'type':event.event_type,'id':identity,'action':event.data.get('action')})
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_house_registry)
+                hass.bus.async_listen('call_service',lambda event:house_services.append({'domain':event.data.get('domain'),'service':event.data.get('service')}))
+                def house_snapshot():
+                    snapshot={}
+                    for entity in house_anchors:
+                        row=registry.async_get(entity);state=hass.states.get(entity)
+                        snapshot[entity]={'id':row.id,'area':row.area_id,'device':row.device_id,'labels':sorted(row.labels),'state':state.state,'context':state.context.id,'updated':state.last_updated.isoformat()}
+                    assert registry.async_get(house_target).id==house_owner.id and hass.states.get(house_target) is house_target_state
+                    return snapshot
+                def house_receipt():
+                    # Test-only direct server assertion using the existing canonical listing;
+                    # not a new browser request/production lookup path.
+                    result=workspace_listing(hass,registry,user,None)
+                    assert result and isinstance(result['zones'],list)
+                    expected=set(house_anchors)-({house_target} if house_revoked else set())
+                    assert {row['anchor'] for row in result['zones']}==expected and len(result['zones'])==len(expected)
+                    return {'zones':[{k:row[k] for k in ('anchor','state','visual_id')} for row in result['zones']],
+                        'presence_observation':project_house_presence(result['zones'])}
+                house_before=house_snapshot();house_initial=house_receipt()
+                assert house_initial['presence_observation']=={'basis':'authorized_workspace_presence_anchors_only','status':'partial','visible_anchors':13,'present':1,'absent':11,'unknown':1}
+                app_house_presence={'anchors':house_anchors,'target':house_target,'change':house_change,'before':house_before,'receipt':house_initial,
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','house_presence_observation.py','zone.js')}}
+                if app_house_weather_test:
+                    app_house_presence['weather_before']=weather_snapshot()
+                    app_house_presence['weather_receipt']=weather_receipt()
+                    app_house_presence['source_hashes']['house_weather_observation.py']=hashlib.sha256((copied/'house_weather_observation.py').read_bytes()).hexdigest()
+            app_work_intent={}
+            if app_work_intent_test:
+                import hashlib
+                from homeassistant.components.light import LightEntity,ColorMode,DATA_COMPONENT
+                from homeassistant.components.homeassistant.scene import DATA_PLATFORM,HomeAssistantScene
+                from custom_components.pilotsuite_single_action.scene_scope import native_scene
+                from custom_components.pilotsuite_single_action.house_weather_observation import WORK_SCENE_LABEL,WORK_SCENE_LABEL_NAME,WEATHER_LABEL
+                assert_disposable_modules(copied,'.native','.house_weather_observation','.scene_scope')
+                work_owner=registry.async_get(native[11]['anchor']);work_tag,=work_owner.labels-{'habitus_zone'}
+                assert not any(WEATHER_LABEL in row.labels for row in registry.entities.values())
+                class WorkIntentFixtureLight(LightEntity):
+                    _attr_name='Fixture Work Intent Light'
+                    _attr_unique_id='fixture_work_intent_light'
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    async def async_turn_on(self,**kwargs):raise AssertionError('No fixture action permitted')
+                    async def async_turn_off(self,**kwargs):raise AssertionError('No fixture action permitted')
+                work_light=WorkIntentFixtureLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([work_light]);await hass.async_block_till_done()
+                work_leaf=work_light.entity_id;assert work_leaf=='light.fixture_work_intent_light' and work_light.registry_entry is registry.async_get(work_leaf)
+                work_scene=registry.async_get_entity_id('scene','homeassistant','fixture_work_intent_scene')
+                assert work_scene=='scene.fixture_work_intent_scene'
+                work_obj=hass.data[DATA_PLATFORM].entities[work_scene]
+                assert type(work_obj) is HomeAssistantScene and not work_obj.from_service and work_obj.unique_id=='fixture_work_intent_scene'
+                assert set(work_obj.scene_config.states)=={work_leaf} and work_obj.scene_config.states[work_leaf].state=='on'
+                assert labels.async_get_label('pilotsuite_control') and labels.async_get_label('pilotsuite_zone_scene')
+                assert labels.async_get_label(WORK_SCENE_LABEL) is None
+                assert labels.async_create(WORK_SCENE_LABEL_NAME).label_id==WORK_SCENE_LABEL
+                registry.async_update_entity(work_leaf,area_id=work_owner.area_id,labels={work_tag,'pilotsuite_control'})
+                work_base_labels={work_tag,'pilotsuite_control','pilotsuite_zone_scene'}
+                registry.async_update_entity(work_scene,area_id=work_owner.area_id,labels=work_base_labels|{WORK_SCENE_LABEL})
+                await hass.async_block_till_done()
+                work_binding=native_scene(hass,work_owner.entity_id,work_scene,user)
+                assert work_binding and work_binding[2]==(work_leaf,) and hass.states.get(work_leaf).state=='off'
+                work_events=[];work_services=[];work_expected_events=[];work_marked=True
+                @callback
+                def observe_work_registry(event):
+                    identity=event.data.get({'entity_registry_updated':'entity_id','device_registry_updated':'device_id','area_registry_updated':'area_id','label_registry_updated':'label_id'}[event.event_type])
+                    work_events.append({'type':event.event_type,'id':identity,'action':event.data.get('action')})
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_work_registry)
+                hass.bus.async_listen('call_service',lambda event:work_services.append({'domain':event.data.get('domain'),'service':event.data.get('service')}))
+                def work_snapshot():
+                    snapshot={}
+                    for key in (work_owner.entity_id,work_scene,work_leaf):
+                        row=registry.async_get(key);state=hass.states.get(key)
+                        snapshot[key]={'id':row.id,'area':row.area_id,'device':row.device_id,'labels':sorted(row.labels-{WORK_SCENE_LABEL} if key==work_scene else row.labels),
+                            'state':state.state,'context':state.context.id,'updated':state.last_updated.isoformat()}
+                    return snapshot
+                work_before=work_snapshot()
+                app_work_intent={'anchor':work_owner.entity_id,'scene':work_scene,'leaf':work_leaf,'revision':work_binding[0].revision,'snapshot':work_before,
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','scene_scope.py','house_weather_observation.py','zone.js')}}
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
+                   **({'app_undo':app_undo} if undo_host_test else {}),
+                   **({'qualified_humidity':qualified_humidity} if humidity_test else {}),
+                   **({'app_house_presence':app_house_presence} if app_house_presence_test else {}),
+                   **({'app_work_intent':app_work_intent} if app_work_intent_test else {}),
+                   **({'fixed_daily':fixed_daily} if fixed_daily_test else {}),
+                   **({'rule_operation':rule_operation} if rule_operation_test else {}),
+                   **({'feedback_ui':feedback_ui} if feedback_ui_test else {}),
+                   **({'blueprint_origin':blueprint_origin} if blueprint_origin_test else {}),
                    **({'offmap':offmap} if offmap_original_test else {}),
+                   **({'roster_focus':roster_focus} if roster_focus_test else {}),
+                   **({'app_zone_editor':app_zone_editor} if app_zone_editor_test else {}),
+                   **({'app_manual_route':app_manual_route} if app_route_fixture else {}),
+                   **({'dense_brain':dense_brain} if dense_brain_test else {}),
+                   **({'media_siblings':media_siblings} if media_sibling_test else {}),
                    **({'sensor_comparison':comparison_fixture} if sensor_comparison_test else {}),
+                   **({'styx_measurement':styx_measurement} if styx_measurement_test else {}),
+                   **({'device_shortcuts':device_shortcuts} if device_shortcuts_test else {}),
+                   **({'schedule_windows':schedule_fixture} if schedule_window_test else {}),
                    **({'temperature':temperature.entity_id} if history_test else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if device_shortcuts_test and data.get('operation')=='device_shortcut_audit':
+                    mode=data['value'];assert mode in ('audit','revoke','restore')
+                    expected=shortcut_rows['7'];row=registry.async_get(expected['entity'])
+                    assert row.id==expected['registry_id'] and row.device_id==expected['device_id']
+                    if mode=='revoke':registry.async_update_entity(row.entity_id,labels=set())
+                    if mode=='restore':registry.async_update_entity(row.entity_id,labels={shortcut_tag})
+                    await hass.async_block_till_done()
+                    current_row=registry.async_get(expected['entity'])
+                    assert current_row.id==expected['registry_id'] and current_row.device_id==expected['device_id']
+                    reply({'device_shortcut_audit':mode,'admitted':shortcut_tag in current_row.labels,
+                        'registry_id':current_row.id,'states':{key:hass.states.get(item['entity']).state for key,item in shortcut_rows.items()},
+                        'services':shortcut_services});continue
+                if undo_host_test and (data.get('operation') in ('undo-audit','undo-other-socket','undo-revoke','undo-regrant') or native_undo_test and data.get('operation') in ('undo-registry-revoke','undo-registry-restore')):
+                    op=data['operation'];other_empty=None
+                    if op in ('undo-registry-revoke','undo-registry-restore'):
+                        assert native_undo_test and data.get('entity')==undo_entities[0]
+                        desired=op=='undo-registry-revoke';assert desired is not undo_registry_revoked
+                        row=registry.async_get(undo_entities[0])
+                        assert row.labels==({'pilotsuite_control'} if undo_registry_revoked else {undo_tag,'pilotsuite_control'})
+                        changed=registry.async_update_entity(row.entity_id,labels={'pilotsuite_control'} if desired else {undo_tag,'pilotsuite_control'})
+                        assert changed.id==row.id
+                        undo_registry_revoked=desired
+                        undo_expected_events.append({'type':'entity_registry_updated','id':row.entity_id,'action':'update'})
+                    elif op in ('undo-revoke','undo-regrant'):
+                        assert data.get('entity') in undo_entities
+                        key=undo_grant_keys[data['entity'],'turn_off']
+                        assert (key in undo_expected_grants) is (op=='undo-revoke')
+                        await undo_ws_requests([undo_grant_message(data['entity'],'turn_off','revoke' if op=='undo-revoke' else 'grant')])
+                        if op=='undo-revoke':undo_expected_grants.remove(key)
+                        else:undo_expected_grants.add(key)
+                    elif op=='undo-other-socket':
+                        [other]=await undo_ws_requests([{'type':component+'/zone_witnessed_undo','anchor':undo_owner.entity_id}])
+                        assert other['status']=='observed' and other['actions']==[];other_empty=True
+                    await hass.async_block_till_done();await undo_recorder.async_block_till_done();await hass.async_block_till_done()
+                    assert undo_gate_source.read_bytes()==undo_gate_bytes and undo_gate_copy.read_bytes()==undo_gate_expected
+                    assert native_direct_undo_timeline.DIRECT_WITNESSED_UNDO_READY is True
+                    assert native_scene_live_test.SCENE_LIVE_TEST_READY is native_scene_live_test.DIRECT_UNDO_TIMELINE_READY is native_scene_live_test.ZONE_UNDO_TIMELINE_READY is False
+                    if native_undo_test:assert undo_events==undo_expected_events
+                    grant_receipt=await undo_grant_snapshot()
+                    if op in ('undo-revoke','undo-regrant'):
+                        assert grant_receipt['epoch']>undo_epoch
+                        undo_epoch=grant_receipt['epoch']
+                    else:assert grant_receipt['epoch']==undo_epoch
+                    reply({'undo_audit':op,'snapshot':undo_snapshot(),'grants':grant_receipt,'services':undo_services,'registry_events':undo_events,'other_empty':other_empty});continue
+                if humidity_test and data.get('operation') in ('humidity-audit','humidity-change','humidity-history'):
+                    op=data['operation']
+                    if op=='humidity-change':
+                        raw=data.get('value');assert raw in ('-1','0','101','100','999','unknown','57')
+                        old=hass.states.get(humidity_entity);assert old.state!=raw
+                        hass.states.async_set(humidity_entity,raw,humidity_attrs);await hass.async_block_till_done()
+                        assert hass.states.get(humidity_entity) is not old and hass.states.get(humidity_entity).state==raw
+                    await hass.async_block_till_done();await humidity_recorder.async_block_till_done();await hass.async_block_till_done()
+                    assert not humidity_events and not humidity_services
+                    receipt={'humidity_audit':op,'snapshot':humidity_snapshot(),'registry_events':humidity_events,'services':humidity_services}
+                    if op=='humidity-history':
+                        rows=await humidity_recorder.async_add_executor_job(history.get_significant_states,hass,humidity_opened,datetime.now(timezone.utc),[humidity_entity],None,True,False,False,False,False)
+                        receipt['history']=[{'state':row.state,'updated':row.last_updated.isoformat()} for row in rows.get(humidity_entity,[])]
+                    reply(receipt);continue
+                if app_house_weather_test and data.get('operation') in ('weather-audit','weather-rain','weather-revoke','weather-restore'):
+                    op=data['operation']
+                    if op=='weather-rain':
+                        assert weather_state.state=='sunny' and not weather_revoked
+                        weather_obj._attr_condition='rainy';weather_obj.async_write_ha_state();await hass.async_block_till_done()
+                        new_state=hass.states.get(weather_entity);assert new_state.state=='rainy' and new_state is not weather_state
+                        weather_state=new_state
+                    elif op in ('weather-revoke','weather-restore'):
+                        desired=op=='weather-revoke';assert desired is not weather_revoked
+                        row=registry.async_get(weather_entity);assert row.id==weather_row.id and row.labels==(set() if weather_revoked else {WEATHER_LABEL})
+                        updated=registry.async_update_entity(weather_entity,labels=set() if desired else {WEATHER_LABEL});assert updated.id==row.id
+                        weather_revoked=desired
+                    await hass.async_block_till_done()
+                    assert house_snapshot()==house_before
+                    reply({'weather_audit':op,'snapshot':weather_snapshot(),'weather':weather_receipt(),'house':house_receipt(),'registry_events':house_events,'services':house_services,'revoked':weather_revoked});continue
+                if app_house_presence_test and data.get('operation') in ('house-audit','house-change','house-revoke','house-restore'):
+                    op=data['operation']
+                    if op=='house-change':
+                        assert hass.states.get(house_change).state=='off'
+                        hass.states.async_set(house_change,'on',{'device_class':'occupancy'})
+                    elif op in ('house-revoke','house-restore'):
+                        desired=op=='house-revoke';assert desired is not house_revoked
+                        row=registry.async_get(house_target)
+                        assert row.id==house_owner.id and row.labels==house_original_labels-({'habitus_zone'} if house_revoked else set())
+                        updated=registry.async_update_entity(house_target,labels=house_original_labels-({'habitus_zone'} if desired else set()))
+                        assert updated.id==row.id;house_revoked=desired
+                    await hass.async_block_till_done()
+                    reply({'house_audit':op,'snapshot':house_snapshot(),'receipt':house_receipt(),'registry_events':house_events,'services':house_services,'revoked':house_revoked});continue
+                if app_work_intent_test and data.get('operation') in ('work-intent-audit','work-intent-revoke','work-intent-restore'):
+                    op=data['operation']
+                    if op!='work-intent-audit':
+                        desired=op=='work-intent-restore';assert work_marked is not desired
+                        row=registry.async_get(work_scene); assert row.labels==work_base_labels|({WORK_SCENE_LABEL} if work_marked else set())
+                        changed=registry.async_update_entity(work_scene,labels=work_base_labels|({WORK_SCENE_LABEL} if desired else set()))
+                        assert changed.id==row.id
+                        work_marked=desired;work_expected_events.append({'type':'entity_registry_updated','id':work_scene,'action':'update'})
+                    await hass.async_block_till_done()
+                    assert work_snapshot()==work_before and work_events==work_expected_events and not work_services
+                    row=registry.async_get(work_scene);assert row.labels==work_base_labels|({WORK_SCENE_LABEL} if work_marked else set())
+                    binding=native_scene(hass,work_owner.entity_id,work_scene,user);assert binding and binding[2]==(work_leaf,)
+                    assert hass.data[DATA_PLATFORM].entities[work_scene] is work_obj and work_obj.scene_config.states[work_leaf].state=='on'
+                    assert (binding[0].revision==work_binding[0].revision) is work_marked
+                    reply({'work_intent_audit':op,'marked':work_marked,'revision':binding[0].revision,'snapshot':work_snapshot(),'registry_events':work_events,'services':work_services});continue
+                if fixed_daily_test and data=={'operation':'fixed-daily-audit'}:
+                    await hass.async_block_till_done()
+                    current=daily_receipt();assert current==daily_before and hass.states.get(daily_entity) is daily_state and not daily_services and not daily_events
+                    reply({'fixed_daily_audit':current});continue
+                if styx_measurement_test and data=={'operation':'styx_measurement_audit'}:
+                    reply({'styx_measurement_audit':styx_measurement_receipt()});continue
+                if app_finite_route_test and data=={'operation':'observe-finite-route'}:
+                    assert not finite_observed and native_finite_learning.MOTION_PROPOSALS_READY is True
+                    finite_observed=True;opened=monotonic()
+                    # Exact pulse/wait sequence from the passed genuine Native
+                    # --browser-complete-handover fixture; real elapsed time.
+                    async def pulse(key):
+                        await asyncio.sleep(.075);hass.states.async_set(key,'on',{'device_class':'motion'});await hass.async_block_till_done()
+                        await asyncio.sleep(.075);hass.states.async_set(key,'off',{'device_class':'motion'});await hass.async_block_till_done()
+                    for key in (manual_sensors[0],manual_sensors[1],manual_sensors[0],manual_sensors[1],manual_sensors[0]):await pulse(key)
+                    await asyncio.sleep(62)
+                    for key in (manual_sensors[1],manual_sensors[0],manual_sensors[1],manual_sensors[0],manual_sensors[1],manual_sensors[0],manual_sensors[0]):await pulse(key)
+                    while (remaining:=905-(monotonic()-opened))>0:await asyncio.sleep(min(30,remaining))
+                    await manual_recorder.async_block_till_done();await hass.async_block_till_done()
+                    assert manual_registry==[] and manual_services==[] and manual_snapshot()==manual_before
+                    reply({'finite_observed':True,'seconds':int(monotonic()-opened)});continue
+                if app_finite_route_test and data=={'operation':'finite-route-audit'}:
+                    await hass.async_block_till_done();await manual_recorder.async_block_till_done()
+                    raw=await Store(hass,1,component+'.finite_learning',private=True,read_only=True).async_load()
+                    [row]=raw['profiles'].values();review=row['review']
+                    assert set(row)=={'kind','enrolled','pair','windows','last_end','blocked','review'} and row['kind']=='route' and row['windows']==1 and row['enrolled'] is True
+                    assert row['pair']==list(manual_pair) and review['status']=='reconciled_observation',row
+                    assert review['schema']=='pilotsuite-motion-proposals/1' and review['observed_minutes']==15 and review['max_gap_seconds']==45
+                    assert all(p['observed_follows']>=3 and p['distinct_minute_bins']>=2 for p in review['proposals']),review
+                    assert any(p['counterexamples'] for p in review['proposals']),review
+                    assert set((p['from'],p['to']) for p in review['proposals'])=={(manual_pair[0],manual_pair[1]),(manual_pair[1],manual_pair[0])},review
+                    assert all(key not in repr(raw) for key in (*manual_sensors,user.id,refresh.id)), 'raw identity in finite profile'
+                    assert finite_observed and native_finite_learning.MOTION_PROPOSALS_READY is True and native_motion_proposal_source.MOTION_PROPOSALS_READY is True
+                    assert (src/gate_file).read_bytes()==gate_bytes and (copied/gate_file).read_bytes()==expected_gate_bytes
+                    assert manual_snapshot()==manual_before and native_scene(hass,manual_pair[1],scene,user)[0]==manual_binding[0]
+                    assert all(hass.states.get(key).state=='off' for key in manual_sensors)
+                    assert manual_registry==[] and manual_services==[]
+                    reply({'finite_audit':True,'copied_gate':True,'canonical_gate':False,'windows':row['windows'],'proposals':review['proposals'],'registry_updates':manual_registry,'service_calls':len(manual_services)});continue
+                if app_manual_route_test and data=={'operation':'observe-manual'}:
+                    assert not manual_observed
+                    manual_observed=True;opened=datetime.now(timezone.utc)
+                    for key in (manual_sensors[0],manual_sensors[1],manual_sensors[0]):
+                        await asyncio.sleep(.075);hass.states.async_set(key,'on',{'device_class':'motion'});await hass.async_block_till_done()
+                        await asyncio.sleep(.075);hass.states.async_set(key,'off',{'device_class':'motion'});await hass.async_block_till_done()
+                    await manual_recorder.async_block_till_done();await hass.async_block_till_done()
+                    rows=await manual_recorder.async_add_executor_job(history.get_significant_states,hass,opened,datetime.now(timezone.utc),list(manual_sensors),None,True,False,False,False,False)
+                    assert set(rows)==set(manual_sensors) and all(any(row.state=='on' for row in rows[key]) and any(row.state=='off' for row in rows[key]) for key in manual_sensors)
+                    assert manual_registry==[] and manual_services==[] and manual_snapshot()==manual_before
+                    reply({'manual_observed':True,'recorded_inputs':len(rows)});continue
+                if app_manual_route_test and data=={'operation':'manual-audit'}:
+                    await hass.async_block_till_done();await manual_recorder.async_block_till_done()
+                    raw=await Store(hass,1,component+'.finite_learning',private=True,read_only=True).async_load()
+                    assert raw is None or raw.get('profiles')=={},raw
+                    assert manual_observed and native_finite_learning.MOTION_PROPOSALS_READY is False and native_motion_proposal_source.MOTION_PROPOSALS_READY is False
+                    assert (src/gate_file).read_bytes()==gate_bytes and (copied/gate_file).read_bytes()==gate_bytes
+                    assert manual_snapshot()==manual_before and native_scene(hass,manual_pair[1],scene,user)[0]==manual_binding[0]
+                    assert all(hass.states.get(key).state=='off' for key in manual_sensors)
+                    assert manual_registry==[] and manual_services==[]
+                    reply({'manual_audit':True,'gate':False,'profiles':0,'registry_updates':manual_registry,'service_calls':len(manual_services)});continue
+                if app_zone_editor_test and data=={'operation':'native_app_zone_editor_audit'}:
+                    await hass.async_block_till_done()
+                    reply({'native_app_zone_editor_audit':True,'snapshot':editor_snapshot(),'updates':list(editor_events),'service_calls':len(editor_services),'services':list(editor_services)});continue
                 if handoff_app_test and data.get('operation')=='handoff_panel':
                     mode=data['value'];assert mode in ('visible','hidden','wrong_protocol','audit')
                     if mode!='audit':
@@ -766,6 +1983,74 @@ async def main():
                     current_panel=hass.data[frontend.DATA_PANELS]['pilotsuite-zone']
                     reply({'handoff_panel':mode,'visible':current_panel.show_in_sidebar,'protocol':current_panel.config['pilotsuite_control_protocol'],
                            'native_light_calls':len(native_light_calls)});continue
+                if media_sibling_test and data.get('operation')=='native_media_siblings':
+                    mode=data['value'];assert mode in ('audit','move_area','restore','revoke')
+                    second=media_siblings['second']['entity']
+                    if mode=='move_area':
+                        registry.async_update_entity(second,area_id=foreign_owner.area_id)
+                    elif mode=='restore':
+                        registry.async_update_entity(second,area_id=owner.area_id,labels={owner_tag})
+                    elif mode=='revoke':
+                        for refresh_token in list(user.refresh_tokens.values()):
+                            hass.auth.async_remove_refresh_token(refresh_token)
+                    await hass.async_block_till_done()
+                    assert media_component.get_entity(second) is media_loaded['second']
+                    current=registry.async_get(second);assert current.id==media_siblings['second']['registry_id']
+                    reply({'native_media_siblings':mode,'area_id':current.area_id,'admitted':media_sibling_admitted(),
+                           'service_calls':len(media_sibling_service_calls),'entity_calls':len(hass.data[fixture_domain]['calls'])})
+                    continue
+                if schedule_window_test and data.get('operation')=='native_schedule_windows':
+                    mode=data['value'];assert mode in ('audit','revoke','restore','session_revoke') or schedule_app_test and mode in ('arm_short','unload_empty')
+                    entity_id=schedule_rows['adjacent']['entity']
+                    extra={}
+                    if mode=='revoke':
+                        registry.async_update_entity(entity_id,labels=set())
+                    elif mode=='restore':
+                        registry.async_update_entity(entity_id,labels={tag})
+                    elif mode=='session_revoke':
+                        for refresh_token in list(user.refresh_tokens.values()):
+                            hass.auth.async_remove_refresh_token(refresh_token)
+                    elif mode=='arm_short':
+                        now=datetime.now(timezone.utc).replace(microsecond=0)
+                        # Keep the entire short two-block cut on one UTC day.
+                        # At most 110s real wait; no clock changes or simulated time.
+                        midnight=now.replace(hour=0,minute=0,second=0)+timedelta(days=1)
+                        if (midnight-now).total_seconds()<110:
+                            await asyncio.sleep((midnight-datetime.now(timezone.utc)).total_seconds()+1)
+                            now=datetime.now(timezone.utc).replace(microsecond=0)
+                        short_boundary=now+timedelta(seconds=40)
+                        short_end=short_boundary+timedelta(seconds=60)
+                        loaded=stock.get_entity(entity_id)
+                        # Edit only the disposable stock entity's loaded
+                        # configuration; never dispatch a service or fake a State.
+                        await loaded.async_update_config({'id':loaded.unique_id,
+                            **schedule_blocks(begin=now,boundary=short_boundary,finish=short_end)})
+                        assert stock.get_entity(entity_id) is loaded and loaded.registry_entry is registry.async_get(entity_id)
+                        sample=hass.states.get(entity_id)
+                        actual_boundary=sample.attributes['next_event']
+                        assert sample.state=='on' and 20<(actual_boundary-datetime.now(timezone.utc)).total_seconds()<=40
+                        assert actual_boundary<short_end
+                        extra={'boundary':actual_boundary.isoformat(),'next_change':short_end.isoformat()}
+                    elif mode=='unload_empty':
+                        empty_id=schedule_rows['empty']['entity']
+                        loaded=stock.get_entity(empty_id)
+                        row=registry.async_get(empty_id)
+                        assert type(loaded) is Schedule and loaded.registry_entry is row
+                        # Real stock entity lifecycle, preserving the original
+                        # registry identity. It writes its unavailable/restored State.
+                        await stock.async_remove_entity(empty_id)
+                        assert stock.get_entity(empty_id) is None and registry.async_get(empty_id).id==row.id
+                        sample=hass.states.get(empty_id)
+                        assert sample.state=='unavailable' and sample.attributes.get('restored') is True
+                        extra={'empty_entity':empty_id,'empty_registry_id':row.id,'empty_state':sample.state,'empty_restored':True}
+                    await hass.async_block_till_done()
+                    assert type(stock.get_entity(entity_id)) is Schedule
+                    sample=hass.states.get(entity_id)
+                    reply({'native_schedule_windows':mode,'admitted':tag in registry.async_get(entity_id).labels,
+                           'id':registry.async_get(entity_id).id,'service_calls':len(schedule_calls),
+                           **({'state':sample.state,'stock_boundary':sample.attributes['next_event'].isoformat()} if schedule_app_test else {}),
+                           **extra})
+                    continue
                 if sensor_comparison_test and data.get('operation')=='native_sensor_comparison':
                     mode=data['value'];assert mode in ('arm','restore','audit','state_change','repeat_report','restore_value') or sensor_report_times_test and mode in ('attribute_change','registry_revoke','session_revoke') or metric_order_test and mode in ('metric_unknown','metric_registry_revoke')
                     if mode=='arm':
@@ -809,7 +2094,67 @@ async def main():
                            'admitted':comparison_tag in registry.async_get(comparison_peer).labels,'service_calls':len(comparison_calls),
                            'reports':{entity:hass.states.get(entity).last_reported.isoformat() for entity in comparison_attrs},
                            'changes':{entity:{field:getattr(hass.states.get(entity),field).isoformat() for field in ('last_changed','last_updated')} for entity in comparison_attrs},
+                           **({'metric_lux_admitted':comparison_tag in registry.async_get(comparison_lux).labels} if metric_order_test else {}),
                            **({'registry_ids':{entity:registry.async_get(entity).id for entity in comparison_attrs}} if sensor_report_times_test else {})});continue
+                if rule_operation_test and data.get('operation')=='native_rule_operation':
+                    mode=data['value'];assert mode in ('audit','registry_reassign','restore')
+                    entity=roles['queued']['entity']
+                    if mode=='registry_reassign':registry.async_update_entity(entity,labels={foreign_tag},area_id=foreign_owner.area_id)
+                    elif mode=='restore':registry.async_update_entity(entity,labels={owner_tag},area_id=owner.area_id)
+                    await asyncio.sleep(.15)
+                    row=registry.async_get(entity);runtime=automation_component.get_entity(entity)
+                    assert row.id==roles['queued']['registry_id'] and runtime is operation_runtime['queued']
+                    reply({'native_rule_operation':mode,'admitted':owner_tag in row.labels,'same_runtime':True,
+                           'service_calls':len(operation_calls),'expected':operation_expected()});continue
+                if feedback_ui_test and data.get('operation')=='native_feedback_ui':
+                    mode=data.get('value');row=registry.async_get(X);runtime=feedback_runtime[X]
+                    assert row.id==feedback_leaf_rows[X] and hass.data[DATA_INSTANCES]['switch'].get_entity(X) is runtime
+                    if mode in ('registry_reassign','restore'):
+                        moving=mode=='registry_reassign'
+                        registry.async_update_entity(X,area_id=feedback_other.area_id if moving else feedback_owner.area_id,
+                            labels={feedback_other_tag if moving else feedback_tag})
+                        await hass.async_block_till_done();row=registry.async_get(X)
+                    else:assert mode=='audit'
+                    assert row.id==feedback_leaf_rows[X] and hass.data[DATA_INSTANCES]['switch'].get_entity(X) is runtime
+                    reply({'native_feedback_ui':mode,'admitted':feedback_tag in row.labels,'same_runtime':True,**(await feedback_audit())});continue
+                if blueprint_origin_test and data.get('operation')=='native_blueprint_origin':
+                    mode=data['value'];assert mode in ('audit','registry_reassign','restore')
+                    entity=roles['second']['entity']
+                    if mode=='registry_reassign':registry.async_update_entity(entity,labels={foreign_tag},area_id=foreign_owner.area_id)
+                    elif mode=='restore':registry.async_update_entity(entity,labels={owner_tag},area_id=owner.area_id)
+                    await hass.async_block_till_done()
+                    row=registry.async_get(entity);runtime=automation_component.get_entity(entity)
+                    assert row.id==roles['second']['registry_id'] and type(runtime) is AutomationEntity and runtime.unique_id==roles['second']['editor_id']
+                    assert runtime.referenced_blueprint==blueprint_path
+                    reply({'native_blueprint_origin':mode,'admitted':owner_tag in row.labels,'same_runtime':True,
+                           'service_calls':len(blueprint_calls),'runs':len(blueprint_runs)});continue
+                if dense_brain_test and data.get('operation')=='native_dense_brain':
+                    mode=data['value'];assert mode in ('audit','registry_revoke','restore')
+                    if mode=='registry_revoke':
+                        registry.async_update_entity(dense_revoked,labels=set(),area_id=foreign_owner.area_id,device_id=spare.id)
+                    elif mode=='restore':
+                        registry.async_update_entity(dense_revoked,labels=dense_prior.labels,area_id=dense_prior.area_id,device_id=dense_prior.device_id)
+                    await hass.async_block_till_done()
+                    row=registry.async_get(dense_revoked);assert row.id==dense_prior.id
+                    reply({'native_dense_brain':mode,'admitted':owner_tag in row.labels,'same_device':row.device_id==hardware.id,
+                           'service_calls':len(offmap_calls),**({'homonyms':dense_homonym_receipt()} if dense_homonym_test else {})});continue
+                if roster_focus_test and data.get('operation')=='native_roster_focus':
+                    mode=data['value'];assert mode in ('audit','registry_revoke','restore')
+                    if mode=='registry_revoke':
+                        entity=data['entity'];assert roster_revoked is None and entity in roster_prior
+                        saved=roster_prior[entity];row=registry.async_get(entity)
+                        assert row.id==saved.id and row.device_id==hardware.id and owner_tag in row.labels
+                        registry.async_update_entity(entity,labels=set(),area_id=foreign_owner.area_id,device_id=spare.id)
+                        roster_revoked=entity
+                    elif mode=='restore':
+                        assert roster_revoked is not None;entity=roster_revoked;saved=roster_prior[entity]
+                        registry.async_update_entity(entity,labels=saved.labels,area_id=saved.area_id,device_id=saved.device_id)
+                        roster_revoked=None
+                    else:entity=data['entity'];assert entity in roster_prior
+                    await hass.async_block_till_done()
+                    row=registry.async_get(entity);assert row.id==roster_prior[entity].id
+                    reply({'native_roster_focus':mode,'entity':entity,'registry_id':row.id,'admitted':owner_tag in row.labels,
+                           'same_device':row.device_id==hardware.id,'service_calls':len(offmap_calls)});continue
                 if offmap_original_test and data.get('operation')=='native_offmap_original':
                     mode=data['value'];assert mode in ('arm','restore','audit')
                     if mode=='arm':

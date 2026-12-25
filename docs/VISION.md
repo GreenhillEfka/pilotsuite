@@ -1,6 +1,6 @@
 # PilotSuite — das eigene Haus verstehen und bedienen
 
-**Stand 2026-12-23.** Der [Neustart vom September](HABITUS_FOUNDATION_RESET.md)
+**Stand 2026-12-24.** Der [Neustart vom September](HABITUS_FOUNDATION_RESET.md)
 mit Fokus auf Zonenstruktur war die damalige Lieferphase. Seine Regeln für
 Datenhoheit und Sicherheit gelten weiter. Die aktuelle [Roadmap](ROADMAP.md)
 und [gemeinsame Abnahme](NEXT_COMBINED_RELEASE_ACCEPTANCE.md) legen den
@@ -14,7 +14,7 @@ weiteren Umfang fest, nicht ein früherer Installationsbericht.
   Anwendungen. Ältere Einstiege werden erst dann entbehrlich, wenn die
   benötigten Funktionen im gemeinsamen Weg verifiziert sind.
 - Neben Übersicht und 3D-Brain stehen aufklappbare **Habitus-Zonen** mit
-  lesbaren Zonennamen. **Automationen und Szenen**, **Zonen-Editor**, **Styx**,
+  lesbaren Zonennamen. **Automationen**, **Szenen**, **Zonen-Editor**, **Styx**,
   **Einstellungen** und **Diagnose** haben je eine Aufgabe. **Dokumentation**
   vereint Wiki und Änderungsverlauf; **Swagger** bleibt als API-Referenz
   separat. Technische Wartung ist keine zweite Hauptoberfläche oder Anmeldung.
@@ -65,7 +65,7 @@ weiteren Umfang fest, nicht ein früherer Installationsbericht.
    ein Gerät. Kameradetails erst bewusst und berechtigt öffnen, weder
    automatisch laden noch aufzeichnen oder angrenzende Zonen preisgeben.
 
-## Styx, Hermes und späterer Hauszustand
+## Styx, Hermes und Hauszustand
 
 Styx erklärt und gibt lokale Zonenauskunft. Manueller Textchat, ein bestätigter
 Anbieter-/Modellkatalog und ein nativer AI Task sind getrennte Fähigkeiten,
@@ -74,9 +74,14 @@ von Hausdaten. Eine Hermes-Verbindung oder ein Katalogtest erlaubt weder
 Chat noch automatische Analyse oder freie Gerätebefehle. Dokumentation
 und Swagger unterscheiden ausführbare, begrenzte Wege von reiner Referenz.
 
-Der spätere **House State / Equalizer** baut auf verlässlichen Zuständen,
-Berechtigungen und Belegen der fünf Wege auf. Er führt sie zusammen, statt
-eine zweite Konfiguration oder Regelengine zu errichten oder frühere
-Anforderungen zu ersetzen. **Intent, Vorausschau und Systemgesundheit** bilden
-auf diesem gemeinsamen Zustand die ergänzenden Bedien- und Erklärwege;
+Erste lesende **House-State-Achsen** und begrenzte ergänzende Bedienwege
+sind bereits vorhanden. Die Rücknahme der Anwesenheits-Sammelanzeige bei
+Registry-Wechsel ist in isolierten App-Core-Tests auf beiden geprüften
+Versionen belegt; aktuelle Zuordnung, Datenabdeckung und Abnahme am
+Zielsystem bleiben eigenständige Anforderungen. Unbekannt bleibt unbekannt. Der weitere **House State / Equalizer** baut auf diesen
+verlässlich belegten Zuständen und Berechtigungen der fünf Wege auf,
+statt eine zweite Konfiguration oder Regelengine zu errichten.
+**Intent, Vorausschau und Systemgesundheit** werden schrittweise an den
+gemeinsamen Pfaden ergänzt. Ein vollständiger Equalizer, autonome Ableitung
+neuer Regeln oder Ausführung folgen daraus noch nicht;
 [technischer Entwurf und Abnahme](ARCHITECTURE.md#ergänzung-23122026--intent-vorausschau-und-systemgesundheit).

@@ -68,19 +68,19 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
             ROOT_PACKAGE+'.parameters':mod(ROOT_PACKAGE+'.parameters',native_component=lambda _hass,domain:
                 N(get_entity=lambda entity:N(raw_config=fixture.config) if entity in self.rows and self.rows[entity].domain=='automation' else None) if domain=='automation' else None)}
         self.module_patch=patch.dict(sys.modules,modules);self.module_patch.start();self.addCleanup(self.module_patch.stop)
-        tree=ast.parse(NATIVE.read_text());names={'bounded_native_trace_runs','recent_native_trace_candidates','native_brain_trace_bindings','native_active_paths','brain_runs','native_overview_active_paths','brain_overview_active_paths'}
+        tree=ast.parse(NATIVE.read_text());names={'bounded_native_trace_runs','recent_native_trace_candidates','native_brain_trace_bindings','native_active_paths','brain_runs','native_overview_active_paths','brain_overview_active_paths','historical_pin_basis'}
         nodes=[]
         for node in ast.walk(tree):
             if isinstance(node,(ast.AsyncFunctionDef,ast.FunctionDef)) and node.name in names:
                 node=copy.deepcopy(node);node.decorator_list=[];nodes.append(node)
-        self.assertEqual(len(nodes),7)
-        area=N(labels={'zone'});ns={'__package__':ROOT_PACKAGE,'hass':self.hass,'source':source,
+        self.assertEqual(len(nodes),8)
+        area=N(id='zone-area',labels={'zone'});ns={'__package__':ROOT_PACKAGE,'hass':self.hass,'source':source,
             'er':N(async_get=lambda _:self.registry),'ar':N(async_get=lambda _:N(async_get_area=lambda _:area)),
             'lr':N(async_get=lambda _:N(async_get_label=lambda key:key=='zone')),'dr':N(async_get=lambda _:N(async_get=lambda _:None)),
-            'POLICY_READ':'read','POLICY_CONTROL':'control'}
+            'POLICY_READ':'read','POLICY_CONTROL':'control','CORE_VERSION':'2026.12.3','historical_pin_key':b'k'*32}
         self.roster=[self.anchor]
         ns['workspace_listing']=lambda _hass,_registry,user,_anchor: {'zones':[{'anchor':key} for key in self.roster if user.permissions.check_entity(key,'read')]}
-        ns['OVERVIEW_ACTIVE_PATHS_READY']=False
+        ns['OVERVIEW_ACTIVE_PATHS_READY']=False;ns['HISTORICAL_PIN_READY']=False
         self.timer_identity_result=None;self.timer_identity_invocations=[]
         def passive(hass,registry,rows,anchor,user,*,captured_states,identities_out):
             self.timer_identity_invocations.append((anchor,captured_states))
@@ -92,12 +92,69 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
         ns['native_passive_timer_helpers']=passive
         exec(compile(ast.Module(body=nodes,type_ignores=[]),str(NATIVE),'exec'),ns);self.ns=ns
 
-    async def query(self, anchor=None):
+    async def query(self, anchor=None, **options):
         result={}
-        conn=N(send_result=lambda _id,payload:result.update(success=True,result=payload),
+        conn=N(refresh_token_id='fixture-session',send_result=lambda _id,payload:result.update(success=True,result=payload),
                send_error=lambda _id,code,_message:result.update(success=False,code=code))
-        await self.ns['brain_runs'](self.hass,conn,{'id':1,'anchor':anchor or self.anchor})
+        await self.ns['brain_runs'](self.hass,conn,{'id':1,'anchor':anchor or self.anchor,**options})
         return result
+
+    async def test_optin_historical_pin_held_revision_and_identity(self):
+        fixture=self.fixture;self.states[self.rule].attributes['last_triggered']=fixture.when
+        self.rows[self.anchor].id='a'*32;self.rows[self.rule].id='b'*32
+        class StockAutomation:
+            pass
+        runtime=StockAutomation();runtime.hass=self.hass;runtime.entity_id=self.rule
+        runtime.registry_entry=self.rows[self.rule];runtime.unique_id=fixture.binding.native_rule_id
+        runtime.is_on=True;runtime.raw_config=copy.deepcopy(fixture.trace['config'])
+        topology=run_path(str(NATIVE.with_name('brain_topology.py')))
+        yaml=run_path(str(NATIVE.with_name('automation_yaml.py')))
+        modules={
+            'homeassistant.components.automation.entity':mod('homeassistant.components.automation.entity',AutomationEntity=StockAutomation),
+            ROOT_PACKAGE+'.brain_topology':mod(ROOT_PACKAGE+'.brain_topology',**{k:v for k,v in topology.items() if not k.startswith('__')}),
+            ROOT_PACKAGE+'.automation_yaml':mod(ROOT_PACKAGE+'.automation_yaml',revision=yaml['revision']),
+            ROOT_PACKAGE+'.parameters':mod(ROOT_PACKAGE+'.parameters',native_component=lambda _hass,domain:
+                N(get_entity=lambda entity:runtime if entity==self.rule else None) if domain=='automation' else None)}
+        with patch.dict(sys.modules,modules):
+            regular=await self.query();self.assertTrue(regular['success'])
+            self.assertNotIn('historical_pin_revision',regular['result']['runs'][0])
+            matching=await self.query(historical_pin_rule=self.rule)
+            self.assertTrue(matching['success']);marked,=matching['result']['runs']
+            self.assertRegex(marked.pop('historical_pin_revision'),r'^[0-9a-f]{64}$')
+            self.assertEqual(marked,regular['result']['runs'][0])
+            self.assertEqual(matching['result']['active_paths'],regular['result']['active_paths'])
+            trace_module=sys.modules['homeassistant.components.trace.util']
+            original=trace_module.async_get_trace
+            async def held(*args):
+                raw=await original(*args)
+                runtime.raw_config={**runtime.raw_config,'alias':'new loaded revision'}
+                return raw
+            with patch.object(trace_module,'async_get_trace',held):
+                changed=await self.query(historical_pin_rule=self.rule)
+            self.assertTrue(changed['success'])
+            self.assertEqual(changed['result']['runs'],regular['result']['runs'])
+            self.assertNotIn('historical_pin_revision',(await self.query(historical_pin_rule='automation.foreign'))['result']['runs'][0])
+            self.assertEqual(self.restore_count,4)
+            self.assertEqual(len(self.trace_reads),4)
+
+            # Staged UI must supply the live exact nonce on both reads; the
+            # old at-read proof above remains an independent default contract.
+            runtime.raw_config=copy.deepcopy(fixture.trace['config'])
+            valid=True;nonce='b'*32
+            self.ns['HISTORICAL_PIN_READY']=True
+            self.ns['pin_watch_current']=lambda _conn,msg,expected=None:valid and msg.get('historical_pin_nonce')==nonce and msg.get('historical_pin_rule')==self.rule
+            for options in ({'historical_pin_rule':self.rule},{'historical_pin_rule':self.rule,'historical_pin_nonce':'a'*32}, {'historical_pin_nonce':nonce}):
+                self.assertFalse((await self.query(**options))['success'])
+            self.assertEqual(self.restore_count,4);self.assertEqual(len(self.trace_reads),4)
+            staged=await self.query(historical_pin_rule=self.rule,historical_pin_nonce=nonce)
+            self.assertTrue(staged['success']);self.assertIn('historical_pin_revision',staged['result']['runs'][0])
+            async def revoked_during_read(*args):
+                nonlocal valid
+                raw=await original(*args);valid=False;return raw
+            with patch.object(trace_module,'async_get_trace',revoked_during_read):
+                denied=await self.query(historical_pin_rule=self.rule,historical_pin_nonce=nonce)
+            self.assertFalse(denied['success']);self.assertEqual(denied['code'],'unavailable')
+            self.assertEqual(await self.query(),regular)
 
     async def test_old_trace_can_still_prove_current_timer_output_context(self):
         observed=await self.query()

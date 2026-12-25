@@ -17,10 +17,20 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const states=Object.fromEntries(zones.map(row=>[row.anchor,{entity_id:row.anchor,state:row.state,attributes:{device_class:'presence'}}]));
    const presence_observation={basis:'authorized_workspace_presence_anchors_only',status:'partial',visible_anchors:5,present:2,absent:2,unknown:1};
    window.count=0;window.mode=profile?'old':'exact';
-   const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states,entities:{},
-    ...(app?{panelContract:{legacy:false,mode:'native'}}:{}),callWS:async req=>{
+   window.houseWatchMode='allow';window.houseWatches=[];window.holdHouseRead=false;window.heldHouseRead=null;
+   const watchNativeBrainScope=invalidate=>{
+    const w={active:true,invalidate,resolve:null};houseWatches.push(w);
+    const ready=houseWatchMode==='hold'?new Promise(resolve=>{w.resolve=resolve;}):Promise.resolve(houseWatchMode==='allow');
+    return {ready,current:()=>w.active,stop:()=>{w.active=false;}};
+   };
+   window.houseEvent=()=>{for(const w of houseWatches.filter(w=>w.active))w.invalidate();};
+   window.houseWatchStatus=()=>({joined:houseWatches.length,active:houseWatches.filter(w=>w.active).length,waiting:houseWatches.filter(w=>w.active&&w.resolve).length,reads:count,held:!!heldHouseRead});
+   const hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:app},states,entities:{},
+    ...(app?{panelContract:{legacy:false,mode:'native'},watchNativeBrainScope}:{}),callWS:async req=>{
     if(!req.type.endsWith('/workspace')||req.anchor)throw Error('unexpected query');
-    count++;return {zones,...(mode==='old'?{}:{presence_observation:mode==='wrong'?{...presence_observation,present:5}:presence_observation})};
+    count++;const result={zones,...(mode==='old'?{}:{presence_observation:mode==='wrong'?{...presence_observation,present:5}:presence_observation})};
+    if(holdHouseRead){holdHouseRead=false;await new Promise(resolve=>{heldHouseRead=()=>{heldHouseRead=null;resolve();};});}
+    return result;
    }};
    el.hass=hass;
    window.push=()=>{const id=zones[0].anchor;el.hass={...el.ha,states:{...el.ha.states,[id]:{...states[id],attributes:{restored:true}}}};};
@@ -39,6 +49,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    window.restore=()=>{el.hass={...el.ha,states:{...states}};};
    window.revoke=()=>{el.hass={...el.ha,entities:{}};};
    window.openCase=mode=>{window.mode=mode;const c=count;el.openView('zones');return c;};
+   window.houseRole=admin=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:admin}};};
+   window.houseNoWatch=missing=>{el.ha.watchNativeBrainScope=missing?undefined:watchNativeBrainScope;};
+   window.houseVisibility=hidden=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});document.dispatchEvent(new Event('visibilitychange'));};
    el.openView('zones');
   },{app:bundled,profile:process.argv.includes('--presence-attr-profile')});
   if(process.argv.includes('--presence-attr-profile')){
@@ -106,6 +119,28 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.waitForFunction(c=>window.count>c,baseline);
    await host.getByText('5 Habitus-Zonen',{exact:true}).waitFor();
    assert.equal(await scope.count(),0);
+  }
+  if(bundled){
+   const status=()=>page.evaluate(()=>houseWatchStatus());
+   const cards=host.locator('[data-ps-zone-overview] [data-ps-presence-anchor]');
+   const fresh=async()=>{const n=(await status()).reads;await page.evaluate(()=>openCase('exact'));await scope.waitFor();await checkCoverage(4,5);assert.equal((await status()).reads,n+1);assert.equal((await status()).active,1);};
+   const neutral=async()=>{await scope.waitFor({state:'detached'});assert.equal(await coverage.count(),0);assert.equal(await cards.count(),5);assert.equal((await status()).active,0);};
+   await page.evaluate(()=>restore());await fresh();const beforeEvent=await status();await page.evaluate(()=>houseEvent());await neutral();
+   await page.evaluate(()=>{restore();houseEvent();});await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeEvent.reads);
+   // ACK must precede the only ordinary workspace read; denied/missing proofs keep cards but no aggregate.
+   await page.evaluate(()=>{houseWatchMode='hold';openCase('exact');});await page.waitForFunction(()=>houseWatchStatus().waiting===1);assert.equal((await status()).reads,beforeEvent.reads);
+   await page.evaluate(()=>{const w=houseWatches.find(w=>w.active&&w.resolve);const release=w.resolve;w.resolve=null;release(true);houseWatchMode='allow';});await scope.waitFor();await checkCoverage(4,5);assert.equal((await status()).reads,beforeEvent.reads+1);
+   const heldStart=(await status()).reads;await page.evaluate(()=>{holdHouseRead=true;openCase('exact');});await page.waitForFunction(()=>houseWatchStatus().held);assert.equal((await status()).reads,heldStart+1);
+   await page.evaluate(()=>{houseEvent();heldHouseRead();});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,heldStart+1);
+   await fresh();const beforeRole=(await status()).reads;await page.evaluate(()=>houseRole(false));await neutral();await page.evaluate(()=>houseRole(true));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeRole);
+   await fresh();const beforeVisibility=(await status()).reads;await page.evaluate(()=>houseVisibility(true));await neutral();await page.evaluate(()=>houseVisibility(false));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeVisibility);
+   await fresh();const beforePageHide=(await status()).reads;await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await neutral();await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforePageHide);
+   await fresh();const beforeUtility=(await status()).reads;await host.evaluate(el=>el.withdrawHousePresence());await neutral();assert.equal((await status()).reads,beforeUtility);
+   await page.evaluate(()=>{houseWatchMode='deny';openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+1);
+   await page.evaluate(()=>{houseWatchMode='allow';houseNoWatch(true);openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+2);
+   await page.evaluate(()=>{houseNoWatch(false);houseRole(false);openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+3);
+   await page.evaluate(()=>houseRole(true));await fresh();await host.evaluate(el=>el.remove());assert.equal((await status()).active,0);
+   console.log('PASS synthetic App shared house registry witness',width,'ACK before one ordinary read, held reply/revoke/restore, role/hidden/utility/drain, denied/missing/read-only ordinary cards, no extra queries');
   }
   console.log((bundled?'App packed':'Native')+' '+width+': visible-scope presence, explicit unknown, restored evidence and stale roster handled, filter and old backend preserved; no query from display');await page.close();
  }}finally{await browser.close();}

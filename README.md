@@ -9,15 +9,19 @@ Ausführung. Dieses Repository ist die einzige weitergeführte Implementierung.
 
 ## Stand und Grenzen
 
-Die Quellversion steht in [VERSION](VERSION), die zuletzt verifizierte Installation
-in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Ein Release-Receipt ersetzt
-keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nächsten
+Die Quellversion steht in [VERSION](VERSION), historische Installationsbelege
+in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Dessen bisheriger
+`published_source` ist nicht die aktuelle Alpha-141-Publikation; der
+[aktuelle Stand](CURRENT_STATE.md) nennt die separat verifizierte Quelle.
+Ein Release-Receipt ersetzt keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nächsten
 Schritt; [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) trennt vorhandene
 Funktionen von offenen Abnahmen.
 
-Das ausgelieferte Profil liest aus Home Assistant und ändert keine Geräte, Regeln,
-Rollen oder Tags. Zonen und Konfiguration können lokal in PilotSuite gespeichert
-werden. Der Styx-Textchat im bestehenden App-Panel nutzt zwei mitgelieferte lokale
+Das passive Profil liest aus Home Assistant; Öffnen und Anzeigen ändern keine
+Geräte, Regeln, Rollen oder Tags. Vorhandene eng begrenzte native Bedien- und
+Verwaltungspfade verwenden ausschließlich die aktuellen HA-Rechte und eine
+ausdrückliche Bedienentscheidung. Allgemeine automatische Ausführung bleibt
+gesperrt; Zonen und Konfiguration können lokal in PilotSuite gespeichert werden. Der Styx-Textchat im bestehenden App-Panel nutzt zwei mitgelieferte lokale
 Modelle ohne Hausdaten oder Steuerzugriff. Laufinspektor, Styx und Wissensatlas erfinden
 keine Belege: Ohne die für den jeweiligen Pfad erforderliche und separat freigegebene
 Quelle bleibt eine Beleglücke.

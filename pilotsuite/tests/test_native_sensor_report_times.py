@@ -161,7 +161,7 @@ class NativeSensorReportTests(unittest.TestCase):
                'workspace_listing':listing,'existing_subrooms':rooms,'POLICY_READ':'read','MANUAL_LIGHTING_LABEL':'manual',
                'CORE_VERSION':'2026.12.3',
                'managed_scenes':N(writable=lambda _:False),'afterrun_cap_source':None,'witness_buffer':None,
-               'finite_learning':None,'timeline_run_preview':False,'OVERVIEW_ACTIVE_PATHS_READY':False,
+               'finite_learning':None,'timeline_run_preview':False,'OVERVIEW_ACTIVE_PATHS_READY':False,'HISTORICAL_PIN_READY':False,
                'global_zone_status':None,'scene_device_setup':None,'visual_instance_metadata':lambda *a:{},
                'selectable_presentation':lambda _:None}
         exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),space)

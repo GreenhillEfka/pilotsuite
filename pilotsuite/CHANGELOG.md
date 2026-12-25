@@ -4,6 +4,16 @@
 
 Weitere Änderungen nach dieser Fassung folgen hier.
 
+## [0.1.0-alpha.142] - 2026-12-25
+
+Gemeinsamer PilotSuite-Quellstand mit nativer Home-Assistant-Integration 0.1.14 (Kontrollprotokoll 3). App und Integration verwenden getrennte Installationspfade. Lokale isolierte Prüfungen, offizielle CI, Veröffentlichung und Abnahme der tatsächlich geladenen Oberfläche im Haushalt bleiben getrennte Nachweise.
+
+- **Anmeldung und Rückweg:** Die Verfügbarkeitsprüfung bleibt rein diagnostisch und wechselt nicht aus der nicht angemeldeten App. Bewusste HTTPS-PKCE-Anmeldung im vorhandenen App-Kontext und direkter nativer Rückweg zum bestätigten Home-Assistant-Dashboard, auch bei verborgenem Menü. Die isolierten Core- und Browsertests beweisen weder Anmeldung ohne Popup auf dem Telefon noch den vollständigen Ein-Panel-Betrieb im Haushalt.
+- **Brain und Zonen:** Vollständiger benannter Gruppenindex bei hoher Kartendichte, eindeutige Auswahl gleichnamiger Originalentitäten, präziser Fokus und Rückfokus bei Mini-/Full-Brain und Kameradetails. Entzug der aktuellen Registry- oder Benutzerzuordnung verwirft alte Pfade. Historische datierte Regelmarkierungen sind eng auf belegte ausgewählte Regeln und die aktuelle berechtigte Sitzung begrenzt; sie sind keine Live-Ausführung.
+- **Messwerte und Hauszustand:** Qualifizierte Feuchte-, Lux- und Energieachsen ohne Glätten oder heimliches Nullsetzen. Aktuelle Meldung und bloße Aktualisierung bleiben unterscheidbar. Bestätigte Wetter- und Präsenzbasis wird bei Verlust der Zuordnung neutral; historische Label-Navigation zieht alte unberechtigte Daten zurück.
+- **Automationen und Szenen:** Exakte geladene Blueprint-Herkunft, konfigurierte direkte Rückkopplung, begrenzte Zeitfenster und gemeldete Regelinstanzen als Momentaufnahme, ohne Ausführungsprognose. Eng begrenzte ausdrückliche Szenen-Ergebnisprüfung nach bestätigtem Aufruf, mit aktuellem Benutzerbezug; tatsächliche Wirkung wird nicht erfunden. Unveränderte Aktualisierungen vermeiden redundante Timer-Neuanlage. Undo, qualifizierter Nachlaufscore, Wochen-Dauer und globale Live-Pfade bleiben gesperrt.
+- **Qualität und Projektpflege:** Reproduzierbare Paketidentitäten, getrennte lokale und offizielle CI-, Store- und Installationsbelege; Beitragsleitfaden, Sicherheitsmeldungen sowie Fehler- und PR-Vorlagen. Keine neue globale Discovery-Oberfläche, keine Korrektur des erst später reproduzierten Native-Medien-Zeitpräzisionsfehlers und keine Haushaltsdaten oder Zugangsdaten in der Auslieferung.
+
 ## [0.1.0-alpha.141] - 2026-12-24
 
 Manuell angeforderter gemeinsamer PilotSuite-Quellstand mit nativer Home-Assistant-Integration 0.1.13 (Kontrollprotokoll 3). App und Integration verwenden getrennte Installationspfade. Isolierte Core- und Browser-Prüfungen belegen weder Veröffentlichung noch den tatsächlich geladenen nativen Stand im Haushalt.

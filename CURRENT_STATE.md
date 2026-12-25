@@ -1,27 +1,30 @@
 # Current state — public baseline and a separate candidate
 
-**2026-12-23.** The current public source baseline is **Alpha 139**:
-[merged PR #202](https://github.com/GreenhillEfka/pilotsuite/pull/202),
-[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/ee3abec88413164da64fd1ce1fb6894d7cfa6542)
-and [successful main GitHub run 51440171676](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51440171676)
+**2026-12-25.** The current public source baseline is **Alpha 141**:
+[merged PR #204](https://github.com/GreenhillEfka/pilotsuite/pull/204),
+[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/bf82d659de7623ef54629288f684cc0f54d20a85)
+and [successful main GitHub run 51557708471](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51557708471)
 establish the exact tested source tree
-`106876a6375bd5992a371f607893c07ce00ade59` (six required CI jobs).
-The separate native-delivery job verified publication of
-[native 0.1.11](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.11)
-with the exact ZIP and receipt from that same main commit. Their identifiers
-and SHA-256 values are in
-[`RELEASE_STATE.json.published_source`](docs/RELEASE_STATE.json).
-Alpha 138 / PR #201 remains the previous historical publication, not the
-current baseline.
+`42d98a790d6c3b98d8a76dd94945a586f1b071fc` (six required CI jobs).
+The separately verified delivery job `159359388763` published
+[native 0.1.13](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.13),
+release `495928389`, with the exact native ZIP and receipt from the same main
+commit. ZIP SHA-256 `20ba51d73c4a4458ed395c771b0b2a60417a8e705335b169e815229a539d3d7f`;
+receipt SHA-256 `7d81ee3e9fdfa246583eef1cc177bc10e210e8f7662c14d4cad1a725f52d66e1`.
+Alpha 139/140 are prior historical publications, not current baseline.
 
 Publication is not installation or target acceptance. An App Store offer,
 the installed App version, the installed native integration and the browser's
 loaded native build are distinct evidence. The public source/asset receipt
 does not establish an accepted one-panel journey on any target Home Assistant.
+The public App source and native archive publication are verified; the App
+offer was verified separately. This public document does not assert target
+installation, the installed or loaded native build, or the single-login
+journey. Deployment acceptance remains a separate check.
 
 Subsequent local integration and QA work remains an **unversioned candidate**
 for the next review. Its declared App/native versions are still
-`0.1.0-alpha.139` / `0.1.11` until an explicit release freeze performs
+`0.1.0-alpha.141` / `0.1.13` until an explicit release freeze performs
 versioning. Changed native files require the next native version; the
 existing public assets are immutable. Do not equate candidate tests with
 published or target-local functionality.
@@ -29,9 +32,11 @@ published or target-local functionality.
 ## Release cadence
 
 One daily candidate review for publication at **06:00 Europe/Berlin**,
-first planned for 24 December 2026. No routine midnight, midday or evening
-releases. The five-minute technical, design and structure work checkpoints
-continue, without publishing at each checkpoint. Freeze and run the full
+first used on 24 December 2026. No routine midnight, midday or evening
+releases; an explicit owner-authorized extra request follows the same gate.
+Five-minute checkpoints for Technik, Design, Struktur, Gefühl, Integrität
+and Observer use one shared development board, staggered by 50 seconds;
+these are coordination points, not proof of running jobs or publication. Freeze and run the full
 gate early enough for the morning review; use unchanged evidence only where
 its scope and artifact remain valid. A failed gate does not imply publication.
 
@@ -48,15 +53,770 @@ its scope and artifact remain valid. A failed gate does not imply publication.
    contract, not an actual App-only upgrade retaining the same open HA
    session. That end-to-end prerequisite remains open.
 
-The finite scene after-check, selectable witnessed direct Undo timeline and
-qualified Nachlauf score remain staged and disabled in the product; their
-isolated evidence is not runtime availability.
+The separate Devices and Labels editor routes also passed genuine isolated
+stock Core 2026.12.3 App (1280 px) and 2026.12.2 App (320 px) acceptance on
+the existing product. The native workspace was enrolled using the actual
+Home Assistant config-entry flow and was loaded, not authorized by a YAML
+sidebar. Real PKCE sign-in as the isolated administrator established the App's native-entry
+contract and scoped membership review; an actual read-only user was denied
+the editor inspection and did not receive the membership review. Native
+editor evidence from earlier tests remains separate.
 
-The checked-in [release receipt](docs/RELEASE_STATE.json) now records the
-exact Alpha 139 publication in `published_source`, which is the non-PR
-preflight's source fallback. Its other delivery/installation sections remain
-the archival Alpha 77 record (including later historical observations); they
-do not represent current target installation or runtime. Use the actual
-verified public source for new checks and follow the
-[release procedure](docs/RELEASE_RUNBOOK.md). Do not copy candidate or
-target-specific telemetry into a public publication receipt.
+The distinct Devices and Labels headings and actual browser history Back
+retained the same mounted panel/document, actor and authenticated socket.
+One genuine preview response was held while leaving for Labels; it was
+discarded, with no later save control or replay. The deliberately repeated
+preview and single explicit native save added only the chosen existing
+zone tag to the exact original registry entity. The original zone tag and
+generic metadata label remained; the reread identified legitimate shared
+membership, and each of the three label filters retained the same entity.
+The area, exact non-null disposable device registry ID, entity registry ID,
+state and state context were unchanged. From the post-setup audit of all
+entity/device/area/label registry updates and all service calls through the
+final receipt, exactly one candidate entity update and zero service events
+were observed. This is not a global startup or teardown audit. The same
+socket carried one physical authentication and the scoped editor requests;
+one browser tab remained after PKCE and through the checked navigation,
+with no additional popup after sign-in in this fixture. Actual copied native
+source and served App asset identities matched the tested source.
+
+Three earlier fixture-only failures before the save are retained in test
+history (one fixture setup/import failure and two mobile navigation test
+failures), not evidence of product defects or successful writes. The
+narrow App case used desktop warm entry then resize; the real stock
+frontend operated with simulated Supervisor ingress and inert disposable
+registry hardware. No physical hardware, actual Supervisor, target
+installation/loaded build or physical phone acceptance follows. These
+are isolated proofs of the existing product path, not a release or
+installation assertion.
+
+On the 25 December unpublished checkpoint `a08f85fe` (tree
+`2b99950976e414ddf532f08ee81543c482a0dec3`), the same-actor administrator
+withdrawal followed by Browser Back to a former Labels entry was also
+checked synthetically in Native WebKit at 320/1280 px. Both original cases
+showed Devices but incorrectly retained `labels` as the active section.
+The correction normalizes the withdrawn destination to the passive Devices
+editor, replaces only that validated history entry, and selects the Devices
+menu. The withdrawn Labels view does not revive on restoring the role or
+traversing the normalized entry again. Same document, actor and socket;
+no automatic read or write, one deliberate read-only zone request. Seven
+combined targeted WebKit groups passed, including the existing editor,
+label administration/metadata/registry/refresh and standalone utility
+navigation. An additional product-runs navigation case required Chromium;
+its environment lacked the pinned executable and no product assertion ran.
+This is not an eighth passing group, a new genuine Core receipt or target
+acceptance.
+
+A separate genuine isolated role-withdrawal fixture stopped during actor
+setup in r2, then reached stock HA sign-in in r3 but timed out opening the
+closed editor disclosure before changing the role. Its exact r4 test-only
+revision `959bf083c85f55ea8246d957e782504896eed8b9` on product `a08f85fe`
+ran separately on Native stock Core 2026.12.3 and 2026.12.2 at 1280 px,
+both ending with exit 2. In each, the server revoked the same actor's
+administrator role (`serverAdmin=false`), but the stock frontend and
+mounted panel initially still reported administrator. A joint transition
+of both to non-admin was not observed within the bounded 16-second wait. The same active panel, document, connected physical
+socket and server non-admin actor were observed, with one actual revoke
+event and no monitored service or registry events in each run. Actual
+stock role propagation was not observed within either interval; the
+subsequent Browser Back and restoration were not run. No synthetic role
+injection, reauthentication or privileged command attempt was made.
+The distinct raw r4 logs have SHA-256 `.3`
+`91a9a8a1eeadd88e183d505e016208342659c630557f425fa7fd6cbcc8d3d0b3`
+and `.2` `3dcf32f3fc2e1a09bc99df40533bd8411ea8cbdc15792da852bb479b56c7a0ce`.
+This documents stale stock UI authority reporting, not a bypass of a
+product guard. The synthetic navigation proof remains distinct; no
+product or authority change follows from this genuine limitation.
+
+The preceding unpublished combined checkpoint `e830fd7` (tree
+`9b90ec7416aa946fb32b8cf5b9e05423aaebee66`) passed ten targeted synthetic
+WebKit groups: Brain deep/click focus, scene after-check, Brain history
+expand/status, sensor report times, humidity, dense coverage, Mini lifecycle
+and off-map Original. Explicit camera rotation/zoom controls no longer
+dismiss a pinned numeric detail before applying the intended camera action;
+explicit minus/reset keep their existing behavior. The timestamp derived
+from HA `last_updated` says “Letzte Datenaktualisierung”, not a new sensor
+measurement. Unchanged scene feed updates no longer repeatedly cancel and
+recreate the same expiry wake timer; the existing deadlines, authority
+and deliberately requested check stay unchanged. These are local synthetic
+regressions on the combined source, not a new genuine Core or household
+receipt. A prior App 1280 px deep-focus failure remains in the raw history:
+its exact natural cause is unknown. Deliberately holding an actual camera
+animation frame on both the old and corrected products reproduced the
+incomplete pose at the old 600 ms sampling point; releasing that frame
+restored the exact target and one history read in each. The combined
+fixture now waits for observed flight completion and the same exact
+geometry/read conditions; no product change was made to repair that test.
+
+The finite scene after-check is disabled in published Alpha 141
+(`SCENE_AFTERCHECK_READY = False`). In the next unpublished candidate its
+separate narrow gate is enabled on stock Core 2026.12.2/.3 for the current
+human owner or a user belonging exclusively to the stock system administrator
+group, with a normal finite refresh token and the same authenticated socket.
+Only an exact readable original scene, selected zone, loaded revision and
+matching observation record qualify. The existing explicit preview and
+confirmation remain required; the user may deliberately request one result
+after the capture interval and within the finite window, only after the
+actor-bound invalidation watch is acknowledged. The result is evidence
+observed by Home Assistant and checked at that read, not a physical effect
+or a continuously current device state. Revocation, expiry, scope loss or
+navigation withdraws the evidence; there is no automatic retry or polling.
+Four staged browser cases and four API cases (two default-off, two staged-on),
+then two natural-gate browser and two natural-gate API cases, passed in
+isolated genuine Core fixtures on
+the supported pins. The natural-gate browser cases also passed on the
+combined unpublished product (the two earlier natural API receipts remain
+separate). These are bounded candidate proofs, not installation,
+actual Supervisor or target acceptance; silent private authority changes
+(including revoke-and-restore between observations) and physical phone
+acceptance are not established.
+
+The earlier genuine App Brain registry-invalidation failure is retained in
+the test history. Its repair passed genuine isolated Core
+2026.12.3 App (1280 px, normal browser PKCE authentication, simulated
+Supervisor ingress) and 2026.12.2 Native (320 px) cases for both Full and
+Mini Brain, first separately and then on the combined unpublished product: 48 exact admitted entities in each, configured associations
+only, no additional scoped/Recorder reads or service actions from page
+navigation. Each Full Brain opened the exact original Home Assistant
+entity and restored focus in the same authenticated session and document;
+one deliberate App workspace read and no extra Native read were required.
+Real registry withdrawal removed the old view or graph while the owning
+view/disclosure remained mounted; deliberate reread excluded the revoked
+entity, and actual restoration plus deliberate reread recovered it.
+In the final combined genuine Full and Mini cases the request baseline
+was captured before the registry event; no automatic scoped or Recorder
+reread occurred through the measured withdrawal and stale-page click.
+The earlier separate Full measurement began after the neutral view settled
+and remains a distinct, narrower receipt. Synthetic Full cases also
+rejected a held original-detail response. The repaired source and
+deterministic package identity updates are integrated in the unpublished
+candidate; common local regression and representative combined genuine
+Brain and scene browser checks passed. This is not a publication receipt or
+a complete target-system acceptance. Actual Supervisor, target
+installation/loaded build and physical phone acceptance remain open.
+
+The large-device named index in the unpublished candidate can now focus
+an exact mapped entity by moving the existing camera, without activating
+its semantic detail or Original card. Unreachable points retain the named
+list and an explicit fallback. The prior synthetic geometry failure and
+initial genuine fixed-count test failure remain in test history; the
+32-member map supplement is not a total map limit. Synthetic Native/App
+320/1280 px cases passed, as did separate off-map Original and deep-focus
+regressions on those four surface/width combinations.
+Genuine isolated Core 2026.12.3 App (1280 px, normal browser PKCE login
+with simulated Supervisor ingress) and 2026.12.2 Native (320 px, warm
+browser resized from desktop) passed on the reviewed feature source.
+Both received 45 exact admitted device entities: 35 map points (the first
+32 members plus three independently admitted switches) and 10 off-map
+names. Local paging retained all 45. Two representative mapped points
+were actually rotated/clipped and then centered with focus in the same
+selected device, panel, document, actor and socket. Not all 35 camera
+paths were tested. No added monitored workspace/topology/history read,
+service action or Original dialog occurred during presentation. Actual
+registry withdrawal removed old authority; a deliberate fresh selection
+excluded the moved entity (44). Restoration of the same registry identity
+alone did not revive the view or initiate a read; a further deliberate
+selection recovered 45. These are isolated stock-host and inert-state
+fixtures, not physical hardware, actual Supervisor, target installation
+or physical phone acceptance. Wider common candidate regression remains
+a separate check.
+
+The rule-card Blueprint reference is a bounded loaded-configuration
+snapshot, not a file inspection or confirmation of equal behavior.
+Possible configured rule feedback likewise is not evidence of execution.
+In the next candidate the App uses the existing shared authenticated
+registry-event set for those hints; it withdraws them on scope invalidation
+and only an explicit current retry may read the rule structure again.
+The earlier genuine App failure is retained in the test history. Separate
+corrected and subsequently composed genuine Core 2026.12.3 App (1280 px)
+and 2026.12.2 Native (320 px) cases passed: two exact admitted same-path
+rules, filter count one and reset count two without further reads;
+actual registry reassignment left their original runtime identities intact,
+withdrew both old provenance notes without automatic reread, and a
+deliberate fresh selection displayed only the remaining admitted rule
+(count one). A real reader was denied; foreign/hidden rules and raw
+Blueprint inputs were excluded. No Blueprint file/API read by the UI,
+service action or automation run occurred. The YAML retry guard (draft
+retained on stay, in-flight save blocks discard, explicit discard leads to
+one existing fresh read pair) and configured-feedback withdrawal passed
+separate synthetic browser checks. These are not a claim that every
+ordinary editor card stays fresh or that an unreported role loss on a
+stale App facade is detected.
+
+The configured-feedback UI also passed separate genuine isolated stock
+Core 2026.12.3 App (1280 px, normal browser PKCE authentication with
+simulated Supervisor ingress) and 2026.12.2 Native (320 px) tests of the
+unchanged product. Two exact configured chains were shown: opposing
+commands between two rules, and a same-state self-reference. Incompatible
+transitions, disabled, dynamic or attribute-only paths were not promoted
+to edges; reader/foreign/hidden scope was withheld. Rule navigation and
+filtering made no additional scoped reads. A real registry reassignment
+kept the original runtime identity and leaf state unchanged, withdrew the
+old feedback claims/panel without automatic reread, and a deliberate fresh
+zone selection showed only the remaining admitted self-reference (one
+configured chain). All ten dedicated test rules had zero retained traces
+and no targeted or unresolved/broad light, switch or automation service
+call occurred. The audit recorded two unrelated, directly targeted stock
+startup commands on a dummy light, with no further calls during the
+tested UI journey; this is not a global zero-service claim. The earlier
+overbroad startup precondition failed before detailed service logging;
+the subsequent repeated audits establish the bounded evidence, not the
+exact cause of that earlier failure. Earlier backend and synthetic
+feedback tests remain separate. No actual loop, repeated state change,
+execution or physical effect was demonstrated. True Supervisor, household,
+loaded target build and physical phone acceptance remain open.
+
+The App Schedule window now uses the trusted already-received current
+state and exact server membership/registry identity, with a confirmed
+witness on the same shared authenticated registry-event set before the
+ordinary workspace read. Prior Native evidence is separate; standalone
+and composed genuine App cases on both Core 2026.12.2 (320 px) and
+2026.12.3 (1280 px) passed. In the composed cases the display withdrew
+1,998 ms and 1,988 ms before the respective actual stock
+`next_event` ON-to-ON boundary and did not revive at that boundary.
+A later OFF boundary is a configured projection only, not an observed
+transition or executed action. Actual unavailable/restored entity state,
+registry reassignment, zone/session scope loss and a separate read-only
+actor were handled conservatively. Five deliberate same-socket zone reads
+per case, no extra Schedule query, automatic reread or service action.
+The App fixtures used real stock HA login via browser PKCE and simulated
+Supervisor ingress, not a real Supervisor update. Focused composed local
+regressions passed; the wider common requalification remains separate.
+Actual household, loaded target build and physical phone acceptance
+remain open.
+
+The rule-operation display is new in this unpublished candidate, not an
+available feature of published Alpha 141. Its bounded read-only result is a
+sibling of the existing topology rules, never a volatile addition to the
+structural rule list or historical revision. It reports the same loaded
+stock HA Script's mode, instance count and supported configured maximum
+at the server read; a disabled automation may still have reported
+instances. Queued counts combine running/waiting instances, with no
+separate waiting count, executed-path proof, success or physical effect.
+The existing rule cards and the deliberately selected Full Brain rule can
+show that finite snapshot. App corroborates the exact microsecond
+timestamp on the authenticated socket with a current registry watch;
+native on the verified stock Core 2026.12.2/.3 host explicitly labels
+the server-at-read value with only a millisecond frontend time match.
+The latter is not an exact generation or an assertion of continuous
+freshness; unobserved replacement and restoration within the same
+millisecond is not ruled out. The local monotonic lease is at most
+15 seconds from capture, with withdrawal on observed state/scope/registry,
+actor/socket or lifecycle changes and no automatic query, action or
+live-path pulse. This is a finite UI expiry, not a hard real-time
+withdrawal guarantee when the browser event loop is delayed.
+
+Representative genuine isolated Core cases (2026.12.2 Native 320 px,
+2026.12.3 Native 1280 px and 2026.12.3 App 1280 px with stock PKCE and
+simulated Supervisor ingress) passed on the independently reviewed
+feature source: reported single 1, restart 1, parallel 2, and queued 2
+while the automation was off; selected Brain note, ordinary rule cards,
+finite expiry and actual registry withdrawal with no automatic scoped
+read or service action. Reader/foreign/hidden scope was denied and
+historical structural shape remained unchanged. Earlier Native
+fail-closed timestamp mismatch and expiry-fixture failure remain in
+test history. The common pre-freeze qualification is reported below,
+separately from this feature receipt and the final official release gate.
+Actual Supervisor, household/loaded target build and physical phone
+acceptance remain open.
+
+The sensor report-clock disclosure is an at-read HA state-machine
+snapshot (last state change, last update and last report), not a physical
+measurement timestamp, sensor quality or freshness claim. Earlier genuine
+Native Core 2026.12.2 (320 px) and 2026.12.3 (1280 px) proofs for reference
+and gallery sensors remain separate. The genuine App parity probe
+initially failed because the App has no frontend registry map. Its
+corrected path uses the existing shared authenticated registry witness
+before the ordinary workspace read, exact server membership and current
+state corroboration, including any exposed display registry. Genuine Core
+2026.12.2 App 320 px and 2026.12.3 App 1280 px passed on the independently
+reviewed correction (actual stock browser PKCE login, simulated
+Supervisor ingress): three exact admitted sensors with visible timestamps
+equal to the server snapshot. Identical-value repeat reporting advanced
+only the HA report time; the existing display stayed at its previous
+snapshot until a deliberate ordinary reread. Observed attribute-only and
+value changes withdrew the relevant clocks; registry withdrawal, zone
+change and real session revocation also removed stale evidence, and
+restoration alone did not revive it. Four selected primary ordinary
+workspace reads for the tested zone used the same authenticated socket;
+no additional report query or service action. That count is not a
+global count of all workspace reads or background features. The initial
+App RED remains in test history. Actual household/loaded target build,
+true Supervisor and physical phone acceptance remain open.
+
+The zone metric order remains a session-local presentation of existing
+reference cards only, with no persistent profile or device pins. The
+previous Native genuine proofs remain separate. The old synthetic App
+fixture failed on the current product because it supplied a display
+registry without the current authenticated witness; the fixture-only
+correction uses the actual App-shaped absent registry and current
+shared witness. All six synthetic Native/App 320/1280/1920 px cases
+passed. On the existing feature source, genuine isolated Core 2026.12.3
+App 1280 px and 2026.12.2 App 320 px passed (stock browser PKCE login,
+simulated Supervisor ingress; the narrow case used warm desktop entry
+then resize). Exact humidity and illuminance entity/registry identities
+and server timestamp receipts matched the original HA fixture; the
+rendered clock text was not independently re-tested here. Keyboard
+pinning, moving and reset preserved the same two metric card nodes and
+both terminal chart plot/SVG nodes. After existing chart warmup, these
+operations added no outgoing WebSocket request and changed no App iframe
+localStorage; that is an operation-window observation, not a global I/O
+or storage audit. Actual unknown state and registry withdrawal restored
+the original order and removed the controls; restoration alone did not
+revive them, and zone change and session revocation removed stale
+ordering. Four deliberate primary ordinary reads of the selected zone
+used the same authenticated socket. No service event was observed after
+the fixture observer was installed. After PKCE sign-in and at the final
+check, one browser page remained open.
+Startup environment warnings were present; this is not a whole-Core
+setup-clean receipt or independent child process exit proof. The prior
+synthetic RED remains in test history. No product gate, profile
+persistence or device behavior changed. True Supervisor, actual
+household/loaded target build and physical phone acceptance remain open.
+
+Departure coverage remains a deliberate, read-only comparison of selected
+original zone devices with a static OFF-target scene, not an instruction
+to switch anything off or proof of coverage for the whole house. The
+first genuine App probe on stock Core 2026.12.3 at 1280 px failed to show
+the coverage control despite a valid ordinary workspace and scene
+comparison because the App's frontend registry map was absent. That
+initial RED remains in test history; no coverage requests or prohibited
+browser actions had occurred before the failure.
+
+The independently reviewed correction uses the existing authenticated
+registry witness and exact server membership, keeping registry identity
+separate from candidate state at each deliberate operation. Genuine
+isolated stock App Core 2026.12.2 at 320 px and 2026.12.3 at 1280 px
+passed for the normal scene with actual PKCE sign-in and simulated
+Supervisor ingress. An admitted candidate actually became unavailable
+after discovery and before comparison; the result correctly showed
+unknown. Explicitly selected, covered, exempt, outside-on and outside-off
+cases were distinguished, with the foreign device excluded. Initial
+discovery and selected comparison used exactly two deliberate coverage
+reads after the separate ordinary scene comparison; this is not a
+global count of all workspace or background requests. No automatic
+coverage discovery or polling. Actual selected-state change, registry
+withdrawal (including held discovery and comparison responses), zone
+change and session revocation with a held comparison withdrew evidence;
+restoration alone did not authorize stale results. Compatibility without
+the optional capability remained safe. Zero service events were observed
+after fixture setup, Recorder was not configured, and no prohibited
+browser action occurred. Prior genuine Native normal (.2, 320 px) and
+mixed (.3, 1280 px) scene proofs remain separate.
+
+Supplementary genuine stock App cases on Core 2026.12.2 at 320 px and
+2026.12.3 at 1280 px also passed for a static all-off scene containing
+both a light and a switch. Both included targets were explicitly selected
+and both exemption controls remained disabled; exactly two deliberate
+coverage reads carried the mixed dry-only mode after the separate ordinary
+comparison. The separate loaded mixed-domain scene with an ON target and
+an OFF target retained the exact ordinary dry comparison, but offered no
+coverage or discovery (no partial review of its OFF target). The same
+selected/exempt/unavailable/outside and held-response withdrawal checks
+passed; the foreign device remained excluded. No service events after
+fixture setup; Recorder was not configured, and no automatic coverage
+polling or prohibited browser action occurred.
+The two earlier supplementary test-only failures (registry entity-name
+assumption and exact covered exemption label locator) remain in the test
+history, distinct from the original App product RED. These are isolated
+proofs, not an installed product or release assertion. The narrow App cases
+used warm desktop entry then resizing, real PKCE and simulated Supervisor
+ingress, not a physical phone cold start. True Supervisor, actual household/
+loaded target build and physical phone acceptance remain open.
+
+The local Styx zone-answer path was separately verified in genuine isolated
+stock App/Core 2026.12.3 at 1280 px and 2026.12.2 at 320 px. In the inert
+Arbeitsbereich fixture, an exact admitted temperature sensor reported
+21.5 °C while occupancy was unknown and generic non-zone metadata was
+shared between two zone owners. There was no dialog request before the
+explicit German question “Wie hoch ist die Temperatur im Arbeitsbereich?”.
+Exactly one question used the current authenticated App workspace socket;
+the actual response was `measurement` with `choices: []` and the rendered
+answer was 21,5 °C (current uniquely assigned measurement, no device task).
+The three observed bootstrap workspace reads are separate from that one
+question, not a universal count of all requests. The monitored browser
+provider/history/device/service request paths did not forward operations;
+no HA service events occurred after fixture setup. External browser origins
+were blocked; the number of attempted external requests was not asserted.
+The prior narrow .2 fixture failure before any question remains in test
+history. Both corrected actual cases passed with real PKCE and simulated
+Supervisor ingress. The 320 px case used the narrow browser viewport from
+startup and the visible App menu toggle.
+This verifies one local read-only question, not universal backend egress,
+all I/O or child teardown, a Hermes provider/model/chat/AI-task result, true
+Supervisor, a physical phone, or the actual household/loaded target build.
+No Hermes capability change follows from this proof.
+
+Recent evidence on the unpublished candidate remains separated by exact
+source and acceptance scope. The local common pre-freeze qualification of
+`f074ce45` (tree `0b2cc70fb16d1627609c9dfd3942077be6538cce`) passed; it is
+not the frozen candidate's official CI gate. The Mini-Brain control focus
+change `09c17745` subsequently passed the combined local qualification
+(32/32). The preceding common next-only checkpoint `5035292183e1b96a965e97fb2d87154c3491c866`
+(tree `266fa3082beb1f32e39804d9fa60a21bb3436044`) is locally qualified:
+the preceding combined run on the House correction passed 32 of 33 cases;
+the remaining dense-registry browser fixture was corrected to bind the live
+Full Brain watch after startup House, and passed the targeted regression at
+both 320 and 1280 px. The original naturally occurring failure's cause was
+not conclusively established. The corrected checkpoint changes the fixture
+only, and retains the prior exact product evidence. This is not a new whole
+combined genuine Core run, the official six-job freeze gate, or a target
+acceptance. The subsequent local checkpoint
+`4faacde3eab02c634509c084da42d011a6ae9a8d` (tree
+`15c2effbeda7288011ab5eeeb0371e54a1c4bd59`) adds the shared weather/presence
+scope withdrawal. Its eight synthetic browser variants, six combined
+local regression groups, and the two genuine isolated desktop App cases
+specified below passed. The following local checkpoint
+`53fc640e39f63f36de0917441fe4ad69db86b9da` (tree
+`e65ea978db19e0c89c2c37cd0d43f4f76a457dfe`) adds qualified relative humidity;
+its ten combined local regression groups passed. The next combined local
+checkpoint `7a94d452895c002c227fa0aae70394ec4bf99535` (tree
+`ffac1bfba70ce37e1789483eb94e7d7b0d28ba1c`) combines the energy-class and
+Brain inventory corrections: eleven browser regression groups and 41
+pure cases passed. Integration overlapped only the three generated identity
+copies (native `zone.js`, App `zone-v27.js` and `workspace-model.js`). The
+respective genuine isolated feature receipts below remain separate; no
+combined genuine Core rerun was performed. This remains pre-freeze
+qualification, not an official release CI or target result.
+
+- Mini-Brain: the previously inert control now deliberately focuses and
+  scrolls to the existing visible zone control section; it is hidden when
+  no current section is available. The independently tested Core 2026.12.3
+  stock App at 320 px focused the actual quick-actions heading within the
+  existing document, actor, zone, frame, sockets and URLs, with no additional
+  outgoing non-ping WebSocket request, device action or tab. Native/App
+  synthetic browser cases at 320/1280 px additionally verified the original
+  defect, delayed controls, stale element withdrawal and unchanged Full Brain
+  selection. The wider genuine and physical phone cases remain separate.
+- System health: the reviewed App correction withdraws its scoped health,
+  report-clock and pin presentation on actual registry changes. Genuine
+  stock App cases used four exact sensors, live unknown counts and deliberate
+  fresh reads after withdrawal; restoration alone did not revive the old
+  roster. These are HA-reported states, not sensor diagnosis or a quality score.
+- Device shortcuts: session-local deliberate pins and focus use the existing
+  exact device cards. Genuine direct-light cases, including a separate fresh
+  authenticated document with the cold cache, preserved the existing card
+  and focus; no carried pin/search/queued mount in the new document, no
+  automatic action or extra operation-window query/storage change. This
+  does not establish parity for every device type.
+- Configured time: a selected Native rule may show a distinct dated server
+  snapshot when its exact stock millisecond witness is coherent but the
+  frontend cannot attest the server's microseconds. The existing lease is
+  at most 15 seconds, with observed invalidation; no live prognosis or
+  execution assurance. Both pinned Native stock cases passed and the
+  existing exact App note still expired at the actual configured target in
+  a separate genuine .3 App case. No extra scoped read or service.
+- Intention: the existing work/rain comparison now uses the current shared
+  App registry witness and reports a result only after a genuine valid dry
+  comparison. Both pinned genuine App work cases withdrew held matches;
+  a separate .3 case also withdrew a held successful comparison and an
+  already visible comparison on real same-socket registry changes.
+  The rain path and ordinary/hand-over comparison regressions were tested
+  separately in browser fixtures. No scene started.
+- Wegkarte: ordinary manual route and original scene/rule review passed
+  genuine App desktop/mobile cases. A separate staged 905-second finite
+  observation passed on both pinned App cases and earlier Native cases:
+  both directions reconciled with Recorder and local observations, with
+  examples and counterexamples, explicit enrollment and one bounded derived
+  profile in the disposable test. `MOTION_PROPOSALS_READY = False` remains
+  unchanged in the product; this is not available autonomous learning.
+
+The genuine App probes used stock browser PKCE and simulated Supervisor
+ingress, not physical phones or a genuine Supervisor update.
+
+A separate genuine .3 App House State presence probe on the prior candidate
+exposed a registry-invalidation defect: initial 13-anchor and live
+2/10/1 counts were correct, then actual marker removal left the stale
+13-anchor aggregate visible although the server had 12. A deliberate read
+corrected it; restoring the marker left the old 12-anchor aggregate until
+another deliberate read recovered 13. No matching registry notice was
+delivered to the measured App socket, the exact target State/registry identity
+was preserved; exactly two deliberate ordinary reads, no automatic extra
+read or service. That genuine failed observation remains in test history.
+The subsequent House correction (`73f27c0`) passed genuine stock App
+Core 2026.12.2 and .3 tests at 1280 px: on the same socket the scoped
+presence aggregate was withdrawn on actual registry change, ordinary
+zone cards remained, and restoring the marker alone did not revive the
+old aggregate. A deliberate fresh read restored the verified current
+aggregate; no automatic extra read or device action. These bounded tests
+are not a continuous availability guarantee or a complete Equalizer.
+
+The next weather/presence correction `4faacde3` passed genuine stock App
+Core 2026.12.2 and .3 at 1280 px. Inert fixture weather changed from sunny
+to rain with the exact HA state/time and unchanged source identity. Actual
+weather-reference label removal withdrew both the weather report/time and
+presence aggregate in the same authenticated document and socket; the
+ordinary zone cards remained. Exact marker restoration alone did not revive
+old observations. Two deliberate overview reads recovered only current
+verified data, with a single four-event registry watch set per accepted
+scope, no duplicate subscription, extra query, service or provider request.
+The measured App asset receipts for `workspace.js` and `zone-v27.js`
+matched the source. Eight synthetic cases
+at 320/1280 px also covered stale replies, missing/withdrawn scope, and
+weather-only watch behavior. This is not a physical phone, household,
+true Supervisor App or autonomous weather/scene proof.
+
+Relative humidity: the qualified zone summary admits the defined
+0–100 % interval; 0/100 remain valid, -1/101/999 and unknown are not
+confirmed, while the original entity and literal Recorder samples remain
+unaltered (no clamping). Genuine stock App Core 2026.12.3 at 1280 px
+(fixture revision `128505bc`) and Native Core 2026.12.2 at 320 px
+(`0b48543d`) verified real registered entity State and registry identity,
+neutral qualified readouts versus raw readings/history, deliberate reopen
+with an invalid value excluded from the qualified summary, and a valid
+fresh read recovering it. The Native chart warmup comprised exactly three
+scoped Workspace requests (one device/rule projection and two history
+source checks), plus one history read for the exact entity. After this
+warmup, live changes caused no extra scoped read or service. Actor,
+socket and document were unchanged. The equal-timestamp raw-history/live
+value case remains synthetic only. Neither this feature qualification nor
+its two isolated Core cases establish physical phone, household or true
+Supervisor App acceptance.
+
+Qualified illuminance: the unpublished checkpoint `5ad96bd` (tree
+`52282b06e35a1a7eb816b2f05b36eb6d5bf47286`) corrects the deduplication of
+current and raw historical values. When the exact current negative lux
+reading has the same value and timestamp as the raw chart endpoint, its
+qualified “Nicht bestätigt” badge must remain visible; valid matching 0
+and positive values may still deduplicate. The literal raw history and
+individual sensor reading remain intact, including a negative value on
+an invalid fresh reference. Four Native/App synthetic width cases at
+320/1280 px passed, as did six combined targeted local WebKit groups.
+An adjacent unknown-numeric-history script passed its four Native cases
+but failed in the App case while expecting a whole-zone health summary.
+The same failure was reproduced on the preceding exact `a956f8b` source
+with identical test bytes and environment; it was not treated as a pass.
+
+The subsequent unpublished checkpoint `e19537c` (tree
+`1c5283429a63e4aee27ba42d559de561adb4cab0`) changes only that fixture test,
+not product source or authority. The deliberately unprivileged App reader
+lacks the authorized complete membership witness; the restricted whole-zone
+aggregate must be absent, including after registry changes, deliberate
+reopen and stale history. The existing Native aggregate and withdrawal
+assertions, authorized raw individual history, geometry, focus and read
+bounds are retained. The corrected synthetic Native/App matrix (8 cases)
+and label-scroll geometry matrix (4 cases) both ended with exit 0. No
+new authority is granted and no new genuine Core, physical phone,
+household or true Supervisor acceptance follows from these local cases.
+
+Device energy: the correction `771d6d2` keeps an explicit incompatible
+live device class ambiguous on the affected power or energy axis even
+when the reported unit would otherwise identify that dimension. Truly
+classless and correctly classified zero/positive values remain distinct;
+independent signed power (W) and cumulative energy (kWh) are preserved.
+Genuine isolated Core 2026.12.3 and .2 native WebSocket tests each passed
+24 deliberate selected-workspace observations plus one restored read,
+with exact existing read traces and zero services. Each read preserved the
+original registered device and current State object identities, raw values/
+units and unaffected sibling meter; no extra raw class metadata was exported. These are
+native protocol tests with inert fixture States, not browser, physical
+meter or household acceptance.
+
+Brain inventory: the previously indistinguishable same-name entities now
+show the exact ID and distinct accessible action only for colliding names
+within the already admitted inventory, preserving unique names and the
+existing Original routes. Genuine isolated stock App Core 2026.12.3 at
+1280 px (`c420271`, product `e2546a5`) admitted all 48 seeded entities
+(actual admitted scope above 40 and below 100). Two distinct registered
+outlets with identical name/state opened their respective actual stock
+Original dialogs and returned exact keyboard focus in the same actor,
+socket, document and URLs. Opening the group overview added no scoped read; each
+explicit App Original open used exactly one existing scoped read and no
+service. Both measured App assets matched the exact tested source. The
+cross-page and large-device collision coverage remains synthetic at
+320/1280 px Native/App. No physical phone, actual household or true
+Supervisor App acceptance follows.
+
+The selectable witnessed direct Undo timeline has separate staged genuine
+Native/App and pinned protocol fixture evidence, but remains disabled in
+the product. The qualified Nachlauf score and ephemeral weekly duration
+purpose likewise remain staged and disabled; their isolated evidence is
+not runtime availability. The historical Brain pin/watch is not active in
+published Alpha 141. In the next unpublished candidate its narrow gate
+is enabled for deliberate dated historical evidence only (not a live rule
+path), on supported stock Core 2026.12.2/.3, with the current human owner or
+a user belonging exclusively to the stock administrator group, normal finite
+refresh token, exact same socket,
+readable selected zone/rule and a maximum 15-second invalidation watch.
+Five representative genuine isolated Core cases on the combined candidate
+passed (Native and embedded App with simulated Supervisor ingress); page
+Back was observed, but actual mounted BFCache restoration was not observed.
+Synthetic page lifecycle and authority-withdrawal checks are separate.
+Silent private in-place authority changes, actual Supervisor continuity,
+target login/loaded build and physical phone acceptance are not established.
+This remains next-freeze evidence, not publication or target activation.
+
+The published Alpha 141 connection journey remains open. A reported redirect
+trap is consistent with the earlier App source: the former button `Nativen
+PilotSuite-Einstieg öffnen` checked availability and then migrated the
+parent to the native panel while the App remained unauthenticated. The
+diagnostic-only `Nativen Einstieg prüfen (keine Anmeldung)` never navigated.
+The unpublished App correction separates diagnostics from sign-in.
+Availability checks no longer offer parent migration; the primary secure
+App login remains its existing deliberate PKCE flow. The prior synthetic
+failure is retained, and all eight corrected synthetic cases passed across
+two widths, schemes and host shapes.
+
+Both this App correction and the native Dashboard escape are composed in
+the unpublished checkpoint `847b1d1aa55d1ad6c3a7b437109cbc922504956d`
+(tree `7828f37c5ff2476e8287ced6adba7371a0a98f83`). Four serial genuine
+isolated stock cases on that exact combined source ended with exit 0 on
+25 December. The App cases were Core 2026.12.3 at 1280 px (raw SHA-256
+`3e0a8fdab580283a16e344572f71c0e72b1ba206e4eea8d6b80beb3f062b50bb`)
+and Core 2026.12.2 at 320 px (`0db3cc990f6f181874f29fe2173655b76f244fce8dcabb742ce9a73815692dc2`).
+Held/denied diagnostic results did not migrate the parent. One deliberate
+stock PKCE login, using its one existing sign-in popup which closed after
+sign-in, established the App's own actor, authenticated socket and actual
+selected-zone Workspace read. The same mounted App document, App
+connection, parent host/connection and URL were retained; no further login
+or monitored service/action request, with one page remaining. The YAML
+fixture remained `nativeEntry:false`. These are secure loopback fixtures
+with simulated Supervisor transport and availability endpoint, not proof
+of insecure HTTP sign-in, a login-free or popup-free App, actual Supervisor
+continuity, target repair, physical phone acceptance or a single complete UI.
+
+The earlier native exit source lacked a direct dashboard link and hid its
+HA-menu action in wide modal layouts. The prior synthetic RED and actual
+isolated failures are retained: the initial test did not establish the
+visible Lovelace component; in a later actual 320 px case the bare
+Lovelace alias first reached Home and Back, but a subsequent 1280 px
+attempt remained on a visible bare Lovelace panel without `hui-root`.
+The combined unpublished correction uses only the exact admitted stock
+Home descriptor (`/home`) when both matching catalogs report bare
+Lovelace (mode null). Configured storage/YAML Lovelace remains `/lovelace`;
+those branches are synthetic only. The existing HA-menu control now also
+works in a wide hidden-sidebar/modal layout. The combined genuine Native
+Core 2026.12.3 raw SHA-256
+`4e09c0afd5eae4aa4ff667f2fb079ba97ff624946c0979713eb751754ec921e7`
+and 2026.12.2 `38417ba6514aa5b2056a7e6346dcf9b42595dbec51588bfba8ed7a4ee715ce01`
+passed separately: three deliberate repeated exits in each (320 px,
+1280 px and 1280 px with `always_hidden`) reached actual `/home/overview`,
+visible stock `ha-panel-home` and `hui-root`, retaining the same authenticated
+actor, document and physical socket; Browser Back restored the exact prior
+zone each time. The actual wide hidden drawer opened and closed. No
+additional sign-in or page, no monitored action/service request. The
+synthetic scope also covers stale/missing/foreign descriptors and actors;
+not a physical iPhone or external sidebar bridge proof, actual household
+repair, true Supervisor lifecycle or cross-route dirty-draft retention.
+All four combined terminal receipts passed independent raw-evidence review.
+The logs themselves do not print a START commit SHA; their provenance is
+bound by the verified manifest and actual reconstructed source tree.
+These are local qualification receipts, not a release or installation.
+Do not hide the second entry or claim the one-entry journey is complete.
+The regular 06:00 gated publication remains planned; no intermediate
+release is selected for this local correction.
+
+P0 remains open: a read-only target observation on 24 December confirmed
+that two PilotSuite entries were still visible. It did not establish the
+single human login or actual App/native coupling, and is not an assertion
+of a particular installed or loaded version. Independent isolated Supervisor
+preparation is separate from product publication: run `51663095455` passed
+preflight but failed immutable image acquisition/attestation; run
+`51663705063` passed preflight and Supervisor image pull but stopped on
+an image inspection/identity mismatch. The separately approved third run
+`51664493220` reached both exact pinned images and booted the isolated
+stock Supervisor 2026.12.4 and Core 2026.12.3 on 24 December. It ended
+unsuccessfully at the subsequent isolated fixture/onboarding stage, before
+an actual native authentication or loaded-build receipt. The precise
+subfailure of that run is not yet established.
+
+The ninth isolated run `51670026995` (job `159719837056`, final source
+`6330e4d0fee1361bd60d702346e8aefeade06458`) advanced the isolated native
+milestone on 24 December, 22:29 Europe/Berlin. The direct stock Core HTTP
+listener on port 80 was ready without following a redirect. After genuine
+owner onboarding/PKCE, independent non-owner administrator and reader
+connections used fresh real WebSockets, and the isolated native authenticated
+zone/build witness passed. The run nevertheless ended unsuccessfully at
+the later App-start boundary, before `actual_blank_app_process_dns`.
+The exact tested source still used obsolete test command `hassio/api`;
+the pinned Core .3 supports `supervisor/api`. The reviewed test-only
+correction for a subsequent attempt is separate, not a successful actual
+App run or a fix of target authentication.
+
+The twelfth isolated run `51673353656` (job `159730899951`, 24 December)
+passed the native-auth, Store and healthy milestones, but ended
+unsuccessfully with the single explicit App install outcome unknown. The
+observed data directory existed; the expected image and container were
+not observed. No prior baseline established whether the directory had
+already existed, so this is not evidence of why installation failed or of
+a successful/clean install.
+
+The fifteenth isolated run `51677037678` (job `159743016281`, 24 December)
+passed the native-auth and Store evidence and recorded the exact prior
+baseline. The single install reached the build boundary
+(`build_entered=true`) and recorded a build error (`build_error=true`),
+without an observed resulting image, container or App start. The exact
+nested cause was unknown at that checkpoint.
+
+The sixteenth isolated run `51678222435` (job `159746956072`) narrowed the
+failure to `builder_image_pull`. In a distinct read-only registry probe,
+run `51679068029` (job `159749747492`) on actual Ubuntu 26.04, Docker
+Engine 29.4.2, observed HTTP 404 `MANIFEST_UNKNOWN` for the exact stock
+CLI tag. This was the same runner family/image, not a direct observation
+of that earlier run's historical registry request. A separate read-only
+registry probe `51679332884` (job `159750633188`) on actual Ubuntu 24.04,
+Engine 28.0.4, found the corresponding public manifest descriptor for its
+stock CLI tag; no image pull or layer download was performed by the probe.
+
+The seventeenth full isolated run `51679678784` (job `159751781759`)
+verified the exact classic pinned images and native authentication. The
+actual stock builder emitted create, start, die and destroy events, with
+nonzero exit (`build_exit_nonzero`). The earlier missing-tag blocker was
+therefore passed in this run; the exact subprocess failure of that run
+remains unknown.
+
+The eighteenth isolated run `51680560894` (job `159754696380`) advanced
+beyond that boundary: after native authentication, prechecks and the
+explicit actor-bound install were accepted; the stock App was actually
+built, installed and started in the disposable environment. Readiness,
+running container birth, protection and mount observations passed, but
+the subsequent isolation guard failed. This was an actual isolated App
+startup, not a fully accepted isolated installation or target proof.
+
+The nineteenth isolated run `51681394793` (job `159757442902`) again
+started the exact protected App. Its same-birth isolation receipt reports
+`network_mode_allowed=false`, `profile_allowed=false` and
+`security_options_exact=false`. Eight other checks passed, including
+exact sole `hassio` network membership and the namespace, capability and
+device checks. These are bounded Boolean classifications, not evidence
+of a particular raw network-mode, AppArmor or security-option value;
+no unconfined-profile claim follows. Pinned Supervisor 2026.12.4 source
+requires a real connected OS Agent and no unsupported AppArmor finding
+for the host/AppArmor support path. The standard runner has no positive
+OS Agent receipt. Moby 28 default-to-bridge normalization is a plausible
+source-based explanation for the network-mode classification, not a
+verified literal value from the actual run.
+
+Do not relax the isolation gate or repeat the unchanged runner case.
+Further qualification requires a separate actual HAOS/test environment
+with those prerequisites. The expressly authorized one-time capability-only
+probe `51690013495` (job `159785875292`, 25 December; exact diagnostic
+commit `5fac8498f7dcdf06159f9e02c7ad0abe76abb423`, tree `bd5041586fb6b6c2873aa1d75ac2f2da09a051f7`)
+ran on hosted Ubuntu 22.04 and ended fail-closed with exit 1 at
+23:57:04.412 UTC on 24 December (25 December in Europe/Berlin). All five
+offline guards passed. x86_64, KVM character-device presence, at least 40 GiB disk and
+4 GiB RAM were observed; existing KVM read/write access, QEMU and OVMF
+were not available. The public Docker `29.8.2-cli` amd64 registry manifest
+was present and its config descriptor link was verified only; no config
+or layer was fetched. No VM was provisioned, no installation or permission
+change was performed, and neither the host nor the household was changed.
+This consumes the one-time authorization for the capability probe; this
+runner cannot be used for the required HAOS qualification. Do not retry
+on the unchanged runner or relax its guards. A suitable separate test
+environment requires its own express authorization. Neither the prior
+isolated starts nor this capability probe establish a fully accepted
+Supervisor A→B lifecycle, target session/coupling, physical phone or
+single-entry proof. No product, main, release or target change
+follows from these diagnostics. Existing entries are not hidden to
+simulate acceptance.
+
+The checked-in [release receipt](docs/RELEASE_STATE.json) is deliberately
+unchanged here: `published_source` still describes Alpha 139 and is therefore
+an outdated non-PR preflight fallback. Its other delivery/installation sections
+are the archival Alpha 77 record (including historical observations). At
+the next authorized freeze, reconcile the source-only receipt to independently
+verified canonical Alpha 141 evidence; inspect the exact current release intent
+and run the version comparison against `bf82d659`, not the stale fallback.
+An unchanged version with changed product bytes must fail the release check.
+These documentation changes do not reserve a version, change the machine
+receipt or alter the completed Alpha 141 intent. Follow the [release procedure](docs/RELEASE_RUNBOOK.md).

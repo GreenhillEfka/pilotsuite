@@ -12,8 +12,11 @@ kein neues Repository, keine Schattenkonfiguration. Vor jeder Fortsetzung
 Git-/Main-Stand, offene PRs und bei verbundenem HA-MCP die tatsächliche App
 `0d79c5e8_pilotsuite` prüfen.
 
-Ein zusammenhängendes Nutzerpaket gleichzeitig: erst Problem und vorhandenen
-Besitzer belegen, dann Regression, Änderung, Prüfung und überprüfbarer Branch/PR.
+Ein zusammenhängendes Nutzerpaket war die frühere serielle Arbeitsweise.
+Die aktuelle [Arbeitssteuerung](CONTINUOUS_RELEASE_EXECUTION.md) erlaubt klar
+abgegrenzte parallele Arbeit am gemeinsamen Kandidaten mit genau einem
+Integrator. Erst Problem und vorhandenen Besitzer belegen, dann Regression,
+Änderung, Prüfung und überprüfbarer Branch/PR.
 Eine grüne Endpointprüfung ist kein fertiger Nutzerweg. Die
 [ROADMAP](ROADMAP.md) legt die Reihenfolge fest, nicht die historische Zahl
 abgeschlossener Teilpakete. Veraltete Aussagen dürfen mit Begründung korrigiert

@@ -805,10 +805,10 @@ class BrainScene {
 
   // Presentation only; no click, semantic zoom, network, or selection event.
   // Position must come from the already projected exact current scene.
-  flyTo(key=null,{revealNamed=false,onComplete=null}={}) {
+  flyTo(key=null,{revealNamed=false,onComplete=null,current=null,allowMini=false,keepVisible=false}={}) {
     this.cancelFlight();
-    if(!this.stage.hasAttribute('data-brain-primary-viewport')||this.view.hidden||!this.stage.isConnected||
-      this.stage.ownerDocument.hidden||this.stage.hidden||!this.scope)return false;
+    if(!(this.stage.hasAttribute('data-brain-primary-viewport')||allowMini&&this.stage.hasAttribute('data-brain-mini-viewport'))||this.view.hidden||!this.stage.isConnected||
+      this.stage.ownerDocument.hidden||this.stage.hidden||!this.scope||current&&current()!==true)return false;
     const projection=this.lastProjection;
     if(!projection||projection.scope!==this.scope||!projection.nodes.length)return false;
     const {width,height,focal,nodes}=projection;
@@ -830,16 +830,45 @@ class BrainScene {
       // Do not fly toward a guessed or out-of-bounds destination.
       if(Math.abs(target.panX)>.85||Math.abs(target.panY)>.85)return false;
     }
+    let preserveNodes=null;
+    if(keepVisible){
+      // A focused semantic detail should not lose nodes that were actually
+      // visible when entered. Use its already projected scope; no new pick.
+      const visible=nodes.filter(node=>node.button&&!node.button.hidden&&this.regions.contains(node.button)).map(node=>{
+        const rect=node.button.getBoundingClientRect();return {node,rx:rect.width/2,ry:rect.height/2};
+      });
+      const fits=pose=>{const project=brainPerspective(pose,width,height,focal);return visible.every(({node,rx,ry})=>{
+        const p=project(node.world),x=p.x+(pose.panX??0)*width,y=p.y+(pose.panY??0)*height;
+        return Number.isFinite(x)&&Number.isFinite(y)&&p.depth>0&&x>=rx&&x<=width-rx&&y>=ry&&y<=height-ry;
+      });};
+      // If the intended zoom would clip a previously visible point, use a
+      // smaller motion towards the exact destination; otherwise keep the
+      // existing fitted detail pose rather than cropping its graph.
+      if(!visible.length||!fits(start))return false;
+      let fraction=1;
+      while(!fits(target)&&fraction>.0625){fraction/=2;
+        target={...start,distance:start.distance+(Math.min(start.distance,key===null?4.6:4.15)-start.distance)*fraction,
+          panX:start.panX*(1-fraction),panY:start.panY*(1-fraction)};
+        if(key!==null){const p=brainPerspective(target,width,height,focal)(matches[0].world);
+          target.panX=start.panX*(1-fraction)+(width/2-p.x)/width*fraction;
+          target.panY=start.panY*(1-fraction)+(height/2-p.y)/height*fraction;}
+      }
+      if(!fits(target)||fraction<=.0625)return false;
+      preserveNodes=visible.map(({node})=>node.button);
+    }
+    const preserves=()=>!preserveNodes||preserveNodes.every(button=>this.regions.contains(button)&&!button.hidden);
     const win=this.stage.ownerDocument.defaultView;
     if(!win)return false;
     if(win.matchMedia?.('(prefers-reduced-motion: reduce)').matches===true){
-      this.camera=target;this.draw();onComplete?.();return true;
+      this.camera=target;this.draw();
+      if(!preserves()){this.camera=start;this.draw();return false;}
+      onComplete?.();return true;
     }
     const scope=this.scope,started=win.performance.now(),duration=420;
     const flight={win,frame:null};this.flight=flight;this.stage.dataset.brainFlight='active';
     const interpolate=stamp=>{
       if(this.flight!==flight)return;
-      if(this.scope!==scope||!this.stage.isConnected||this.stage.hidden||this.view.hidden||this.stage.ownerDocument.hidden||
+      if(this.scope!==scope||!this.stage.isConnected||this.stage.hidden||this.view.hidden||this.stage.ownerDocument.hidden||current&&current()!==true||
         this.lastProjection?.width!==width||this.lastProjection?.height!==height){
         this.cancelFlight();return;
       }
@@ -849,6 +878,7 @@ class BrainScene {
         panX:start.panX+(target.panX-start.panX)*eased,panY:start.panY+(target.panY-start.panY)*eased};
       this.draw();
       if(this.flight!==flight)return;
+      if(!preserves()){this.cancelFlight();this.camera=start;this.draw();return;}
       if(progress>=1){this.cancelFlight();onComplete?.();return;}
       flight.frame=win.requestAnimationFrame(interpolate);
     };

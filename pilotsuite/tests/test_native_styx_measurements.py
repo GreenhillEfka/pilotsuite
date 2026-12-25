@@ -120,3 +120,34 @@ class NativeStyxMeasurements(unittest.TestCase):
         self.rows['sensor.temperature'].labels.add('habitus_status')
         self.add_sensor('sensor.invalid_marker','humidity','%','40',{'habitus_zone','habitus_status'})
         self.assertEqual(self.answer('Temperatur im Laborbüro')['code'],'measurement_unavailable')
+
+    def test_relative_humidity_reference_bounds_preserve_raw(self):
+        native=sys.modules['fixture_styx_measurements.native']
+        query='Luftfeuchte im Laborbüro'
+        entity='sensor.humidity'
+        state=self.states[entity]
+        anchor=self.rows[self.anchor]
+        for raw in ('-1','101','999','0','57','100'):
+            with self.subTest(raw=raw):
+                state.state=raw;valid=0<=float(raw)<=100
+                rows=[row for row in native.workspace_readings(self.hass,self.registry,self.user,self.anchor) if row['kind']=='humidity']
+                self.assertEqual(len(rows),int(valid))
+                response=self.answer(query)
+                self.assertEqual(response['code'],'measurement' if valid else 'measurement_unavailable')
+                if valid:
+                    self.assertEqual(rows[0]['value'],float(raw));self.assertIn(f'Luftfeuchtigkeit {raw} %',response['answer'])
+                else:self.assertNotIn(f'Luftfeuchtigkeit {raw} %',response['answer'])
+                raw_rows=[row for row in native.workspace_sensors(self.hass,self.registry,self.user,self.anchor)['items'] if row['entity']==entity]
+                self.assertEqual([row['state'] for row in raw_rows],[raw])
+                structural=[row for row in native.workspace_readings(self.hass,self.registry,self.user,self.anchor,references_only=True) if row['kind']=='humidity']
+                self.assertEqual(structural,[{'entity':entity,'kind':'humidity','unit':'%'}])
+        state.state='45';self.states[self.anchor].state='unknown'
+        self.assertEqual(self.answer(query)['code'],'measurement')
+        for flag in ('restored','assumed_state'):
+            state.attributes[flag]=True;self.assertEqual(self.answer(query)['code'],'measurement_unavailable');state.attributes.pop(flag)
+        state.state='unknown';self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        state.state='101';self.add_sensor('sensor.humidity_other','humidity','%','40')
+        self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        state.state='45';self.assertEqual(self.answer(query)['code'],'measurement_unavailable')
+        self.rows.pop('sensor.humidity_other');self.states.pop('sensor.humidity_other')
+        self.assertEqual(self.answer(query)['code'],'measurement')

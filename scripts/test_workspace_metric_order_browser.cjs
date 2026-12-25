@@ -27,7 +27,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const items=rows.map((row,i)=>({entity:row.entity,registry_id:registry[row.entity].id,state_status:'reported',
     time_status:'observed',last_changed:stamp(1),last_updated:stamp(2),last_reported:stamp(3)}));
    const connection=Object.assign(new EventTarget(),{connected:true});window.panel=el;
-   el.hass={connection,user:{id:'fixture',is_admin:false},entities:registry,states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
+   window.metricWatchers=new Set();window.metricWatchMode='ready';
+   const watch=invalidate=>{const ticket={invalidate,live:true};metricWatchers.add(ticket);return {ready:Promise.resolve(metricWatchMode==='ready'),current:()=>ticket.live&&metricWatchers.has(ticket),stop:()=>{ticket.live=false;metricWatchers.delete(ticket);}};};
+   window.invalidateMetric=()=>{for(const t of [...metricWatchers])t.invalidate();};
+   window.updateMetricHass=changes=>{if(app){Object.assign(el.ha,changes);el.hass=el.ha;}else el.hass={...el.ha,...changes};};
+   el.hass={connection,user:{id:'fixture',is_admin:app},...(app?{watchNativeBrainScope:watch}:{entities:registry}),states,panels:{'pilotsuite-zone':{title:'PilotSuite',url_path:'pilotsuite-zone'}},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
     callWS:async req=>{
      fixtureCalls.push({type:req.type,anchor:req.anchor,keys:Object.keys(req)});
      if(req.type.endsWith('/workspace')){
@@ -94,22 +98,23 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await host.getByRole('button',{name:'Messwertansicht zurücksetzen'}).click();assert.deepEqual(await order(),result.original);
   assert.equal(await grid.evaluate(g=>originalMetricCards.every((c,i)=>g.children[i]===c)&&originalCharts.every((c,i)=>[...g.querySelectorAll('.ps-inline-history-plot svg')][i]===c)),true);
   await pin('humidity').click();
-  await host.evaluate(el=>{el.hass={...el.ha,states:{...baseStates,'sensor.humidity':{...baseStates['sensor.humidity'],state:'unknown'}}};});
+  await host.evaluate(()=>{updateMetricHass({states:{...baseStates,'sensor.humidity':{...baseStates['sensor.humidity'],state:'unknown'}}});});
   assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
   assert.deepEqual(await order(),result.original);
   assert.deepEqual(await page.evaluate(()=>fixtureCalls.slice()),baseline);
   assert.equal(await host.evaluate(el=>originalDevice.isConnected&&Array.from(el.shadowRoot.querySelectorAll('ps-zone-action')).includes(originalDevice)),true);
   assert.equal(await page.evaluate(()=>fixtureCalls.some(x=>x.type==='call_service'||x.type.endsWith('/confirm'))),false);
-  const reopen=async()=>{await host.evaluate(el=>{el.hass={...el.ha,user:{id:'fixture',is_admin:false},entities:baseRegistry,states:baseStates};el.openView('zones',{anchor});});await grid.locator('[data-ps-sensor-report-times]').nth(3).waitFor();await pin('humidity').waitFor();await pin('humidity').click();};
-  await reopen();await host.evaluate(el=>{el.workspaceLabelInteracted=true;el.hass={...el.ha,entities:{...baseRegistry,'sensor.humidity':{...baseRegistry['sensor.humidity'],id:'f'.repeat(32)}}};});assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
-  await reopen();await host.evaluate(el=>{el.hass={...el.ha,user:{id:'fixture',is_admin:true}};});assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
+  const reopen=async()=>{await host.evaluate((el,app)=>{updateMetricHass({user:{id:'fixture',is_admin:app},...(app?{}:{entities:baseRegistry}),states:baseStates});el.openView('zones',{anchor});},packaged);await grid.locator('[data-ps-sensor-report-times]').nth(3).waitFor();await pin('humidity').waitFor();await pin('humidity').click();};
+  await reopen();await host.evaluate((el,app)=>{el.workspaceLabelInteracted=true;if(app)invalidateMetric();else updateMetricHass({entities:{...baseRegistry,'sensor.humidity':{...baseRegistry['sensor.humidity'],id:'f'.repeat(32)}}});},packaged);assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
+  await reopen();await host.evaluate((el,app)=>updateMetricHass({user:{id:'fixture',is_admin:!app}}),packaged);assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
   await reopen();await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
   await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
   await reopen();await host.evaluate(el=>el.openView('zones',{anchor:'binary_sensor.bath'}));await host.getByRole('heading',{name:'Badbereich',exact:true}).waitFor();assert.equal(await host.locator('[data-ps-metric-pin]').count(),0);
-  // Real packaged facade can lack registry: no receipt, therefore no pin control.
-  await host.evaluate(el=>{const absent={...el.ha};delete absent.entities;el.hass=absent;el.openView('zones',{anchor});});
+  // Actual App without registry uses current trusted watch. Denied watch
+  // or Native missing registry leaves ordinary cards, no report/pin control.
+  await host.evaluate((el,app)=>{if(app){metricWatchMode='denied';}else{const absent={...el.ha};delete absent.entities;el.hass=absent;}el.openView('zones',{anchor});},packaged);
   await host.getByRole('heading',{name:'Arbeitsbereich',exact:true}).waitFor();assert.equal(await grid.locator('[data-ps-sensor-report-times]').count(),0);assert.equal(await grid.locator('[data-ps-metric-pin]').count(),0);
-  console.log(`${packaged?'App-synthetic registry':'Native'} ${width}: plain original 4 cards, explicit session pins and reset, keyboard focus/tab order retained, unknown receipt withdraws, actual chart SVG and light control identities retained, no extra WS calls (${baseline.length})`);
+  console.log(`${packaged?'App actual-shaped no registry':'Native'} ${width}: plain original 4 cards, explicit session pins and reset, keyboard focus/tab order retained, unknown receipt withdraws, actual chart SVG and light control identities retained, no extra WS calls (${baseline.length})`);
   await page.close();
  }}finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

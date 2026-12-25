@@ -1,5 +1,5 @@
 'use strict';
-// Genuine Home Assistant stock owning host and native custom panel; only
+// Genuine Home Assistant stock owning host and normal App PKCE; only
 // Supervisor ingress metadata/transport and availability HTTP are mocked.
 // Exact server peer/version/actor tests remain the backend API suite.
 const assert=require('node:assert/strict'),{webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
@@ -25,17 +25,17 @@ function start(exe,script,args,prefix){
   b=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const width=Number(process.env.PROBE_WIDTH||1280),c=await b.newContext({viewport:{width:1280,height:900},locale:'en-US'}),p=await c.newPage();p.setDefaultTimeout(25000);
   const writes=[],mock=[],auth=[],oauthHTTP=[],navigation=[],probes=[],probeOpens=[],workspace=[];
-  let probeStatus=200,hold=false,release=null,currentActor=null;
+  let probeStatus=200,hold=false,release=null,currentActor=null,nextSocket=0;
   await c.routeWebSocket(u=>u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
-   const server=socket.connectToServer();socket.onMessage(raw=>{
+   const server=socket.connectToServer(),socketId=++nextSocket;socket.onMessage(raw=>{
     const r=typeof raw==='string'?JSON.parse(raw):null;let result;
     if(r?.type==='supervisor/ingress/session'&&r.slug===slug)result={session:'fixture-only-session'};
     else if(r?.type==='supervisor/ingress/info'&&r.slug===slug)result={name:'Fixture PilotSuite App',slug,state:'started',version:'0.0.0-fixture',ingress_url:ingress};
     else if(r?.type==='supervisor/ingress/validate_session'&&r.session==='fixture-only-session')result={};
     else if(r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
     if(result!==undefined){mock.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;}
-    if(r?.type==='auth')auth.push('auth'); // never retain or log the access token
-    if(r?.type==='pilotsuite_single_action/workspace')workspace.push({anchor:r.anchor??null,keys:Object.keys(r).sort()});
+    if(r?.type==='auth')auth.push(socketId); // never retain or log the access token
+    if(r?.type==='pilotsuite_single_action/workspace')workspace.push({socketId,anchor:r.anchor??null,keys:Object.keys(r).sort()});
     if(r?.type==='call_service'||r?.type?.match(/config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)/)||
       /pilotsuite_single_action\/(?:preview|confirm|parameter|temperature|zone_media_command|vacuum|scene_existing|scene_preview|scene_save|end_preview|confirm_grants)$/.test(r?.type??''))writes.push(r.type);
     server.send(raw);
@@ -68,7 +68,7 @@ function start(exe,script,args,prefix){
   const probe=frame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true}),
     launch=frame.getByRole('button',{name:'Nativen PilotSuite-Einstieg öffnen',exact:true}),
     sign=frame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
-  await sign.waitFor();await probe.waitFor();await launch.waitFor();
+  await sign.waitFor();await probe.waitFor();assert.equal(await launch.count(),0);assert.equal(await sign.getAttribute('class'),'ps-native-connect-action');
   assert.equal(await sign.evaluate(b=>b.ownerDocument.defaultView.isSecureContext),true,'loopback HTTP is secure context; not physical insecure HTTP evidence');
   const sameHost=await p.evaluate(()=>{
    const root=document.querySelector('home-assistant'),hass=root.hass,panel=hass.panels['pilotsuite-zone'];
@@ -86,46 +86,39 @@ function start(exe,script,args,prefix){
   const noNav=async()=>{assert.equal(new URL(p.url()).pathname,'/'+slug);assert.equal(await p.evaluate(()=>handoffEvents.length),0);assert.equal(c.pages().length,1);assert.equal(await frame.locator('body').evaluate(el=>el.ownerDocument.defaultView.handoffAppWitness),'same ingress document until deliberate switch');};
   // Availability alone never changes view or creates a new login.
   await probe.click();await frame.getByText(/Diese App ist dadurch nicht verbunden/).waitFor();await noNav();assert.deepEqual(probes,[200]);
-  // Explicit native open must make a fresh check and deny rather than rely on
-  // a previous successful receipt.
-  probeStatus=403;await launch.click();await frame.getByText(/^Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();await noNav();assert.deepEqual(probes,[200,403]);
-  probeStatus=200;hold=true;await launch.click();const deadline=Date.now()+10000;while(!release&&Date.now()<deadline)await new Promise(ok=>setTimeout(ok,20));assert(release);
+  // Denied/held diagnostic checks never migrate the owning App host.
+  probeStatus=403;await probe.click();await frame.getByText(/^Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();await noNav();assert.deepEqual(probes,[200,403]);
+  probeStatus=200;hold=true;await probe.click();const deadline=Date.now()+10000;while(!release&&Date.now()<deadline)await new Promise(ok=>setTimeout(ok,20));assert(release);
   const hidden=await panelMode('hidden');assert.equal(hidden.visible,false);
-  // Real HA panel registry event changes the current authenticated host
-  // descriptor while the HTTP probe is held. A stale 200 must not navigate.
   await p.waitForFunction(()=>document.querySelector('home-assistant').hass.panels['pilotsuite-zone']?.show_in_sidebar===false);
-  hold=false;release();release=null;await frame.getByText(/^Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();await noNav();assert.deepEqual(probes,[200,403,200]);
+  hold=false;release();release=null;await frame.getByText(/Diese App ist dadurch nicht verbunden/).waitFor();await noNav();assert.deepEqual(probes,[200,403,200]);
   const wrong=await panelMode('wrong_protocol');assert.equal(wrong.protocol,999);
   await p.waitForFunction(()=>document.querySelector('home-assistant').hass.panels['pilotsuite-zone']?.config?.pilotsuite_control_protocol===999);
-  // The control may be hidden or stale visible; a click must not send a new
-  // server probe or host navigation while the actual descriptor is invalid.
-  if(await launch.isVisible()&&await launch.isEnabled())await launch.click();
-  await frame.getByText(/^Der ursprüngliche native Einstieg ist nicht mehr bestätigt/).waitFor();await noNav();assert.deepEqual(probes,[200,403,200]);
+  probeStatus=403;await probe.click();await frame.getByText(/^Kein kompatibler nativer PilotSuite-Einstieg bestätigt/).waitFor();await noNav();
   const restored=await panelMode('visible');assert(restored.visible&&restored.protocol===3);
   await p.waitForFunction(()=>{const row=document.querySelector('home-assistant').hass.panels['pilotsuite-zone'];return row?.show_in_sidebar===true&&row.config?.pilotsuite_control_protocol===3;});
-  // User's next deliberate action, no automatic navigation on restoration.
-  await noNav();
-  if(!await launch.isVisible()){await frame.getByRole('link',{name:'Brain',exact:false}).first().click();await frame.getByRole('link',{name:'Habitus-Zonen',exact:false}).first().click();}
-  await launch.waitFor();await launch.click();
-  await p.waitForURL(origin+'/pilotsuite-zone',{timeout:15000});
-  const native=p.locator('ps-zone-action').first();await native.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-  await native.getByRole('button',{name:/^native presence 0/}).first().click();await native.getByRole('heading',{name:'native presence 0',exact:true}).waitFor();
-  assert.equal(await native.evaluate((el,{anchor,actor})=>el.ha.user.id===actor&&el.ha.connection.connected===true&&el.anchor===anchor,{anchor:data.native[0].anchor,actor:sameHost.actor}),true);
-  assert(workspace.some(x=>x.anchor===data.native[0].anchor),'actual native workspace data absent');
+  await noNav();assert.equal(await launch.count(),0);assert.equal(await sign.getAttribute('class'),'ps-native-connect-action');
+  assert.deepEqual(probes,[200,403,200,403]);assert.deepEqual(probeOpens,[false,false,false,false]);assert.equal(auth.length,baselineAuth);assert.equal(oauthHTTP.length,baselineHTTP);
+  // One deliberate existing stock PKCE login, not a native panel migration.
+  let popupCount=0;p.on('popup',()=>popupCount++);
+  const [login]=await Promise.all([p.waitForEvent('popup'),sign.click()]);
+  await login.waitForURL(u=>u.pathname==='/auth/authorize');const field=login.locator('input[name="username"]');await field.waitFor({timeout:15000});
+  if(await field.isVisible()){await field.fill(data.browser.username);await login.locator('input[name="password"]').fill(data.browser.password);await login.locator('input[name="password"]').press('Enter');}
+  const zone=frame.getByRole('button',{name:/^native presence 0/}).first();await zone.waitFor({timeout:30000});
+  assert.equal(c.pages().length,1);assert.equal(popupCount,1);await noNav();
+  assert.equal(await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).count(),0);
+  const appPanel=frame.locator('ps-zone-action').first();
+  const prior=await appPanel.evaluate(el=>{const w=el.ownerDocument.defaultView;w.actualAppSession={panel:el,document:el.ownerDocument,connection:el.ha.connection,actor:el.ha.user.id};return {actor:el.ha.user.id,connected:el.ha.connection.connected,nativeEntry:el.ha.panelContract?.nativeEntry,mode:el.ha.panelContract?.mode,legacy:el.ha.panelContract?.legacy};});
+  // Existing handoff fixture is YAML-owned, not the native_workspace ConfigEntry.
+  assert.deepEqual(prior,{actor:sameHost.actor,connected:true,nativeEntry:false,mode:'native',legacy:false});
+  assert.equal(auth.length,baselineAuth+1);const appSocket=auth.at(-1);assert(!auth.slice(0,baselineAuth).includes(appSocket));
+  await zone.click();await appPanel.getByRole('heading',{name:'native presence 0',exact:true}).waitFor();
+  assert(workspace.some(x=>x.anchor===data.native[0].anchor&&x.socketId===appSocket),'actual App workspace data absent');
+  assert(await appPanel.evaluate((el,{anchor,actor})=>{const w=el.ownerDocument.defaultView.actualAppSession;return w.panel===el&&w.document===el.ownerDocument&&w.connection===el.ha.connection&&w.actor===actor&&el.ha.user.id===actor&&el.ha.connection.connected===true&&el.anchor===anchor;},{anchor:data.native[0].anchor,actor:sameHost.actor}));
   assert(await p.evaluate(()=>{const root=document.querySelector('home-assistant'),proof=handoffWitness;return root===proof.root&&root.hass.connection===proof.connection&&root.hass.user.id===proof.actor;}));
-  assert.deepEqual(await p.evaluate(()=>handoffEvents),[{path:'/pilotsuite-zone',origin}]);
-  assert.deepEqual(probes,[200,403,200,200]);assert.deepEqual(probeOpens,[false,true,true,true]);assert.equal(auth.length,baselineAuth);assert.equal(oauthHTTP.length,baselineHTTP);assert.deepEqual(writes,[]);assert.equal(c.pages().length,1);
-  // Actual HA return route; no hidden second login or App-connected claim.
-  await p.goBack();
-  console.log('actual first Back path',new URL(p.url()).pathname);
-  assert.equal(new URL(p.url()).pathname,'/pilotsuite-zone');
-  await native.getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
-  assert.equal(await native.evaluate(el=>el.anchor??null),null,'first Back must restore native zone overview');
-  await p.goBack();console.log('actual second Back path',new URL(p.url()).pathname);
-  await p.waitForURL(origin+'/'+slug);await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).waitFor();
-  assert(await p.evaluate(()=>{const root=document.querySelector('home-assistant');return root===handoffWitness.root&&root.hass.connection===handoffWitness.connection;}));
-  assert.equal(auth.length,baselineAuth);assert.equal(oauthHTTP.length,baselineHTTP);assert.equal(c.pages().length,1);assert.deepEqual(writes,[]);
-  console.log(data.version+' genuine stock owning App '+width+': direct secure login visible, availability and failed/stale exact host descriptor never auto navigate, fresh explicit native route preserves actual stock document/actor/connection and real native zonedata; Back explicitly not App-connected, zero extra auth/service/window; Supervisor transport/availability mocked');
+  await noNav();assert.equal(auth.length,baselineAuth+1);assert(oauthHTTP.slice(baselineHTTP).includes('/auth/authorize'));assert(oauthHTTP.slice(baselineHTTP).includes('/auth/token'));
+  assert.equal(popupCount,1);assert.deepEqual(writes,[]);assert.deepEqual(probeOpens,[false,false,false,false]);
+  console.log(data.version+' genuine stock owning App '+width+': diagnostic-only held/denied no migration, one deliberate existing stock PKCE, actual same App document/actor/connection/native workspace data, same parent host and URL, zero service/extra login; Supervisor transport/availability mocked');
   await c.close();
  }finally{await b?.close();for(const f of [core,app]){if(f.child.exitCode===null){f.child.stdin.end();await new Promise(ok=>f.child.once('exit',ok));}}fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(err=>{console.error(err);process.exitCode=1;});
