@@ -898,10 +898,11 @@ class BrainScene {
     this.draw();
   }
 
-  semanticZoom(inward, marker) {
+  semanticZoom(inward, marker, beforeEntry=null) {
     if (!this.scope) return false;
     if (inward && marker && !marker.hidden && marker.getAttribute('aria-hidden')!=='true' && this.regions.contains(marker) &&
         (this.scope.spatialOverview || marker.dataset.nodeType==='rule' || typeof marker.brainZoom==='function')) {
+      beforeEntry?.();
       if(typeof marker.brainZoom==='function')marker.brainZoom();
       else marker.click();
       return true;
@@ -1031,10 +1032,11 @@ class BrainScene {
     },{passive:false});
     stage.addEventListener('wheel', event => {
       if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]')) return;
-      this.cancelFlight(true);
+      // Only a consumed camera gesture may cancel the current flight. Native
+      // page scroll and browser zoom must leave intentional focus intact.
       if(event.ctrlKey){
         if(!acceptsPinch(event))return;
-        event.preventDefault();
+        this.cancelFlight(true);event.preventDefault();
         if(safariScale===null)trackpadZoom(Math.exp(brainClamp(event.deltaY*.012,-.24,.24)),intentionalMarker(event));
         return;
       }
@@ -1047,9 +1049,9 @@ class BrainScene {
         // Only deliberate inward scrolling on one exact visible Full Brain
         // zone opens its scoped read. Blank, unfocused map scroll is native.
         // Control/Safari/touch and keyboard retain their original contracts.
-        if(target){event.preventDefault();trackpadZoom(factor,target,true);return;}
+        if(target){this.cancelFlight(true);event.preventDefault();trackpadZoom(factor,target,true);return;}
         if(!focused)return;
-        event.preventDefault();
+        this.cancelFlight(true);event.preventDefault();
         trackpadZoom(factor,null);
         return;
       }
@@ -1059,10 +1061,10 @@ class BrainScene {
       if(!focused){
         const canEnter=pixels<0&&stage.dataset.cameraZoom!=='continuous'&&marker&&
           !marker.hidden&&marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker);
-        if(canEnter&&this.semanticZoom(true,marker))event.preventDefault();
+        if(canEnter&&this.semanticZoom(true,marker,()=>this.cancelFlight(true)))event.preventDefault();
         return;
       }
-      event.preventDefault();
+      this.cancelFlight(true);event.preventDefault();
       if(stage.dataset.cameraZoom!=='continuous'&&(marker||pixels>0)&&this.semanticZoom(pixels<0,marker))return;
       this.zoom(Math.exp(brainClamp(pixels * .002, -.35, .35)));
     }, {passive:false});

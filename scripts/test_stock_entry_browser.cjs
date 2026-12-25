@@ -13,6 +13,7 @@ async function exercise(directory, phase) {
   const py = spawn(process.env.PYTHON || 'python3', [path.join(__dirname, 'stock_entry_browser_fixture.py'), directory, phase], {
     env: {PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
       PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: path.join(__dirname, '..', 'pilotsuite'),
+      PILOTSUITE_TEST_SYNTHETIC_INVENTORY_OWNER: '1',
       PILOTSUITE_TEST_NATIVE_ZONE_ENTRY: process.argv.includes('--native-zone-entry')?'1':'0'},
     stdio: ['pipe', 'pipe', 'inherit'],
   });

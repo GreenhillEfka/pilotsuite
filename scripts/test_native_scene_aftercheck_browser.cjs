@@ -5,8 +5,11 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const workspace=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/pilotsuite/web/workspace.js'),'utf8');
 const utilitySource=workspace.slice(workspace.indexOf(' function openAppUtility('),workspace.indexOf(' const toggle=B('));
 const navigateSource=workspace.slice(workspace.indexOf(' function navigate(next,'),workspace.indexOf(' function route(hash)'));
+const retirementSource=workspace.slice(workspace.indexOf(' function retireBorrowedFacade('),workspace.indexOf(' function beginBorrowedHost('))+workspace.slice(workspace.indexOf(' function retireDirectOriginal('),workspace.indexOf(' function enableDirectAppOverview('));
+assert(retirementSource.includes('directOriginalOperation=null')&&retirementSource.includes('borrowedGeneration++'));
 assert(utilitySource.includes('nativePanel?.pauseBrainActivity?.()')&&navigateSource.includes('nativeHost.hidden=true'));
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const comparisonOnly=process.argv.includes('--preview-comparison');
 (async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
 try{for(const app of [false,true])for(const width of [320,1280]){
  const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
@@ -20,12 +23,13 @@ try{for(const app of [false,true])for(const width of [320,1280]){
  await page.goto('http://scene-aftercheck.fixture/');
  await page.clock.install({time:new Date('2026-12-24T07:40:00Z')});
  await page.clock.pauseAt(new Date('2026-12-24T07:40:01Z'));
- await page.evaluate(app=>{
+ await page.evaluate(({app,comparisonOnly})=>{
   const anchor='binary_sensor.anchor',revision='a'.repeat(64),actor={id:'fixture',is_admin:true};
   const panel=document.createElement('ps-zone-action');panel.start=()=>{};panel.offline=false;
   if(app)panel.dataset.pilotAppShell='true';window.panel=panel;
   let connection;
   window.calls=[];window.mode='good';window.hold=false;window.releaseReview=null;window.releaseConfirm=null;window.fixtureHidden=false;
+  window.holdPreview=false;window.releasePreview=null;window.comparisonRetire=null;
   window.wire=[];window.watchHooks=new Set();window.watchMode='ready';window.releaseWatch=null;window.oldWatch=null;
   const subscribeWatch=(reference,notify)=>{
     if(JSON.stringify(Object.keys(reference).sort())!==JSON.stringify(['aftercheck_id','anchor','entity','revision']))throw Error('wrong watch shape');
@@ -60,6 +64,15 @@ try{for(const app of [false,true])for(const width of [320,1280]){
         preview.aftercheck_available=mode!=='unsupported';
         if(preview.aftercheck_available)preview.aftercheck_id=mode==='malformed'?'invalid-id':recordId;
       }
+      if(comparisonOnly){
+        preview.comparison={entity:payload.entity,revision,rows:[
+          {entity:'light.one',name:'Arbeitslicht',status:'changed',current:{state:'on',brightness:128},target:{state:'off'}},
+          {entity:'light.two',name:'Leselicht',status:'unknown',current:null,target:{state:'on'}}]};
+        if(mode==='old-comparison')delete preview.comparison;
+        if(mode==='wrong-comparison')preview.comparison.revision='b'.repeat(64);
+        if(mode==='duplicate-comparison')preview.comparison.rows[1]={...preview.comparison.rows[0]};
+        if(holdPreview)return new Promise(resolve=>window.releasePreview=()=>resolve(preview));
+      }
       return Promise.resolve(preview);
     }
     if(op==='confirm'){
@@ -76,6 +89,9 @@ try{for(const app of [false,true])for(const width of [320,1280]){
       if(mode==='duplicate')response.aftercheck.rows[1]={entity:'light.one',status:'reached_then_changed'};
       if(mode==='wrong_scene')response.entity='scene.foreign';
       if(mode==='then_changed'){response.aftercheck.rows[1].status='reached_then_changed';response.aftercheck.status='observed';}
+      if(mode==='unknown_all_reached')response.aftercheck.rows[1].status='reached_then_changed';
+      if(mode==='observed_with_unknown')response.aftercheck.status='observed';
+      if(mode==='all_unknown')response.aftercheck.rows[0].status='unknown';
       if(hold)return new Promise(resolve=>window.releaseReview=()=>resolve(response));
       return Promise.resolve(response);
     }
@@ -83,6 +99,7 @@ try{for(const app of [false,true])for(const width of [320,1280]){
   };
   document.body.append(panel);
   window.reset=(kind='normal')=>{
+    if(comparisonOnly)panel.withdrawDepartureScope();
     panel.sceneAftercheckFlow?.clear();panel.disposeBrain?.();panel.disposeBrain=null;panel.shadowRoot.replaceChildren();panel.seq++;
     connection=Object.assign(new EventTarget(),{connected:true,subscribeMessage:(notify,{type,...reference},options)=>{
       if(type!=='pilotsuite_single_action/scene_aftercheck_watch'||options.resubscribe!==false||options.preCheck()!==true)
@@ -92,21 +109,30 @@ try{for(const app of [false,true])for(const width of [320,1280]){
     panel.ha={user:actor,connection,states:{},entities:{},panels:{},...(app?{watchSceneAftercheck:appWatch}:{})};
     panel.anchor=anchor;panel.room=null;panel.nativeView=null;panel.rulesAnchor=null;panel.offline=false;
     mode='good';hold=false;releaseReview=null;releaseConfirm=null;fixtureHidden=false;calls=[];
+    holdPreview=false;releasePreview=null;comparisonRetire=null;
     wire=[];watchHooks.clear();watchMode='ready';releaseWatch=null;oldWatch=null;
-    const first=row('scene.first','First',kind==='old'?{aftercheck_preview_supported:true}:kind==='no-watch'?{aftercheck_watch_supported:true}:kind==='dashboard'?{from_dashboard:true,view:'fixture',aftercheck_watch_supported:true}:
+    const first=row('scene.first','First',kind==='comparison'?{}:kind==='old'?{aftercheck_preview_supported:true}:kind==='no-watch'?{aftercheck_watch_supported:true}:kind==='dashboard'?{from_dashboard:true,view:'fixture',aftercheck_watch_supported:true}:
       kind==='dry'?{dry_only:true,aftercheck_watch_supported:true}:kind==='copy'?{copy:true,aftercheck_watch_supported:true}:{aftercheck_watch_supported:true});
     if(kind==='no-watch'){if(app)delete panel.ha.watchSceneAftercheck;else delete connection.subscribeMessage;}
-    panel.mountScene(anchor,first,panel.seq);
+    if(kind==='comparison'){
+      panel.ha.panelContract={mode:'native',legacy:false};
+      let live=true,taken=false,retire=null;
+      const appScope={active:()=>live,taken:()=>taken,take:fn=>{if(!live||taken)return false;taken=true;retire=fn;return true;},
+        sync(){},dispose(){if(!live)return;live=false;retire?.();}};
+      window.comparisonRetire=()=>appScope.dispose();
+      const scope=panel.ordinarySavedSceneDryScope({scenes:[first]},()=>true,appScope);
+      panel.mountScene(anchor,first,panel.seq,panel.shadowRoot,{ordinaryDryCurrent:scope?.(first)});
+    }else panel.mountScene(anchor,first,panel.seq);
     if(kind==='normal')panel.mountScene(anchor,row('scene.second','Second',{aftercheck_watch_supported:true}),panel.seq);
   };
   window.withdrawRegistry=()=>{panel.hass={...panel.ha,entities:{}};};
   window.withdrawActor=()=>{panel.hass={...panel.ha,user:{id:'other',is_admin:true}};};
   window.disconnect=()=>{connection.connected=false;connection.dispatchEvent(new Event('disconnected'));};
   window.reset();
- },app);
- if(app)await page.evaluate(({utilitySource,navigateSource})=>{
+ },{app,comparisonOnly});
+ if(app)await page.evaluate(({utilitySource,navigateSource,retirementSource})=>{
   window.sceneShellController=new Function('nativePanel',`
-   let appUtility=null,view='native-scenes';
+   let appUtility=null,view='native-scenes',directOriginalOperation=null,borrowedGeneration=0,pendingDirectOverview=null,borrowedPending=null,nativeConnecting=null;
    const localUtilities=true,appUtilityRoutes={dokumentation:'Dokumentation'},nativeBase=location.origin+'/';
    const settingsMaintenanceLinks=new Map(),nativeRoutes={'native-scenes':'rules'},ingressNative=true;
    const E=(tag,text='',css='')=>{const el=document.createElement(tag);el.textContent=text;el.className=css;return el;};
@@ -119,12 +145,13 @@ try{for(const app of [false,true])for(const width of [320,1280]){
    const markNativeRoute=next=>{view=next;},markNativeZoneSidebar=()=>{},openNativeView=()=>{},nativeLocation=()=>null;
    const returnFromAppUtility=()=>closeAppUtility(),closeAppUtility=()=>{appUtility?.dialog.remove();appUtility=null;};
    const zoneHistory=()=>({}),openNativeSwagger=()=>{};
+   ${retirementSource}
    ${utilitySource}
    ${navigateSource}
    return {utility:()=>openAppUtility('dokumentation',document.body,{push:false}),leave:()=>navigate('cockpit',{hash:false}),
            returned:()=>{closeAppUtility();return navigate('native-scenes',{hash:false});},isUtilityOpen:()=>!!appUtility?.dialog.open};
   `)(panel);
- },{utilitySource,navigateSource});
+ },{utilitySource,navigateSource,retirementSource});
  const read=()=>page.evaluate(()=>calls);
  const watchWire=()=>page.evaluate(()=>wire.slice());
  const reset=async(kind='normal')=>page.evaluate(kind=>reset(kind),kind);
@@ -157,6 +184,51 @@ try{for(const app of [false,true])for(const width of [320,1280]){
  };
  const scope=await page.evaluate(()=>window.scope),id=await page.evaluate(()=>recordId);
  const expected=[['scene_preview',{...scope,observe_aftercheck:true}],['confirm',{proof:'proof-scene.first'}]];
+ if(comparisonOnly){
+  const comparison=()=>card().locator('.ps-scene-confirm details[data-ps-scope-dry]');
+  const commandGroup=()=>card().locator('.ps-scene-confirm');
+  const cancel=()=>card().getByRole('button',{name:'Abbrechen',exact:true}).click();
+  const onlyPreview=()=>read().then(actual=>assert.deepEqual(actual,[['scene_preview',scope]]));
+  const neutral=async()=>{
+   await comparison().getByText('Soll-Ist-Abgleich nicht bestätigt. Keine Gerätewirkung belegt.',{exact:true}).waitFor();
+   assert.equal(await comparison().locator('li').count(),0);
+   assert.equal(await comparison().getByText(/Arbeitslicht|Leselicht/).count(),0);
+   assert.equal(await commandGroup().getByRole('button',{name:'Jetzt starten',exact:true}).count(),1,'existing proof confirmation remains distinct');
+   await onlyPreview();
+  };
+  const visible=async()=>{
+   await comparison().getByText('Arbeitslicht: Ein · 50 % → Aus · Weicht vom Ziel ab',{exact:true}).waitFor();
+   await comparison().getByText('Leselicht: Nicht vergleichbar → Ein · Nicht vergleichbar',{exact:true}).waitFor();
+   await comparison().getByText('Momentaufnahme: Ist → Szenenziel. Noch nicht gestartet; keine Gerätewirkung belegt.',{exact:true}).waitFor();
+   assert.equal(await comparison().locator('li').count(),2);await onlyPreview();
+  };
+  const retire=method=>page.evaluate(method=>{
+   if(method==='hidden'){setHidden(true);setHidden(false);}
+   else if(method==='pagehide')dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+   else if(method==='map'){const map=panel.ha.entities;panel.hass={...panel.ha,entities:undefined};panel.hass={...panel.ha,entities:map};}
+   else if(method==='role'){const user=panel.ha.user;panel.hass={...panel.ha,user:{...user,is_admin:false}};panel.hass={...panel.ha,user};}
+   else if(method==='watch')comparisonRetire();
+   else throw Error('unexpected retirement');
+  },method);
+  await reset('comparison');await open();await visible();await cancel();assert.equal(await commandGroup().count(),0);await onlyPreview();
+  for(const mode of ['old-comparison','wrong-comparison','duplicate-comparison']){
+   await reset('comparison');await page.evaluate(mode=>window.mode=mode,mode);await open();await neutral();await cancel();await onlyPreview();
+  }
+  for(const method of ['hidden','pagehide','map','role',...(app?['watch']:[])])for(const stage of ['held','mounted']){
+   await reset('comparison');if(stage==='held')await page.evaluate(()=>holdPreview=true);
+   await open();
+   if(stage==='held')await page.waitForFunction(()=>!!releasePreview);else await visible();
+   await retire(method);if(stage==='held')await page.evaluate(()=>releasePreview());
+   await neutral();
+   await page.evaluate(()=>{setHidden(false);dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));});
+   await neutral();await cancel();await onlyPreview();
+   assert.equal(await card().locator('details[data-ps-scope-dry]').count(),0,'operation comparison/marker removed after cancel');
+  }
+  await reset('comparison');await open();await visible();await advance(10000);assert.equal(await commandGroup().count(),0);await onlyPreview();
+  assert.equal(await card().locator('details[data-ps-scope-dry]').count(),0);
+  assert.deepEqual(await watchWire(),['scene_preview']);assert.equal(page.context().pages().length,1);
+  console.log((app?'App':'Native')+' '+width+' PASS synthetic mounted scene confirmation current→target, unknown neutral, held/mounted hidden/pagehide/map/role'+(app?'/existing witness':'')+' retirement, explicit fresh read only, no command/watch/extra read');await page.close();continue;
+ }
  await open();assert.deepEqual(await read(),expected.slice(0,1));
  await unchangedFeeds('preview/confirm');assert.deepEqual(await read(),expected.slice(0,1));
  await yes();assert.deepEqual(await read(),expected);
@@ -226,6 +298,30 @@ try{for(const app of [false,true])for(const width of [320,1280]){
   await result().getByText('Nachkontrolle nicht bestätigt. Keine automatische Wiederholung.',{exact:true}).waitFor();
   assert.equal(await result().locator('li').count(),0);assert.equal((await read()).length,3);
  }
+ // The server aggregate relation is an iff, in both directions. No
+ // contradictory row evidence may reach the rendered positive labels.
+ for(const mode of ['unknown_all_reached','observed_with_unknown']){
+  await reset();await page.evaluate(mode=>window.mode=mode,mode);await open();await yes();await advance(2000);
+  assert.deepEqual(await watchWire(),['scene_preview','confirm'],'no proactive observation request');
+  await review().click();
+  await result().getByText('Nachkontrolle nicht bestätigt. Keine automatische Wiederholung.',{exact:true}).waitFor();
+  assert.equal(await result().locator('li').count(),0);
+  assert.equal(await result().getByText(/Ziel .*erreicht|Ziel beobachtet/).count(),0);
+  assert.equal(await review().isDisabled(),true);
+  assert.deepEqual(await read(),[...expected,['scene_difference',{...scope,include_scene_aftercheck:true,aftercheck_id:id}]]);
+  assert.deepEqual(await watchWire(),['scene_preview','confirm','watch','ack','scene_difference','stop']);
+  await review().evaluate(el=>el.dispatchEvent(new Event('click')));
+  await advance(58000);assert.equal(await result().count(),0);
+  assert.equal((await read()).length,3);assert.deepEqual(await watchWire(),['scene_preview','confirm','watch','ack','scene_difference','stop']);
+ }
+ await reset();await page.evaluate(()=>mode='all_unknown');await open();await yes();await advance(2000);await review().click();
+ await result().getByText('Arbeitslicht: Nicht belegt',{exact:true}).waitFor();
+ await result().getByText('Leselicht: Nicht belegt',{exact:true}).waitFor();
+ assert.equal(await result().locator('li').count(),2);assert.equal(await result().getByText(/Ziel .*erreicht|Ziel beobachtet/).count(),0);
+ assert.deepEqual(await read(),[...expected,['scene_difference',{...scope,include_scene_aftercheck:true,aftercheck_id:id}]]);
+ assert.deepEqual(await watchWire(),['scene_preview','confirm','watch','ack','scene_difference']);
+ await advance(58000);assert.equal(await result().count(),0);
+ console.log((app?'App':'Native')+' '+width+' scene reciprocal aggregate contradictions rejected; valid all-unknown retained; exact ACK/read/stop and no retry');
  await reset();await page.evaluate(()=>mode='then_changed');await open();await yes();await advance(2000);
  // Wall-clock jump does not alter monotonic deadline.
  await page.clock.setSystemTime(new Date('2026-12-22T01:00:00Z'));await review().click();

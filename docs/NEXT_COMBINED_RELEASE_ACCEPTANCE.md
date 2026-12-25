@@ -1,17 +1,23 @@
 # Abnahme des nächsten gemeinsamen PilotSuite-Kandidaten
 
 **Stand 2026-12-25.** Dieser Plan supersediert die frühere Abnahmebasis
-`dbd4c95` / Alpha 125, nicht deren historische Testergebnisse. Er reserviert
-keine Versionsnummer und erteilt keine Freigabe. Öffentliche Baseline:
-[Alpha 141 / native 0.1.13](../CURRENT_STATE.md), exakt veröffentlichte
-Quelle und native ZIP-/Receipt-Artefakte. Das ist keine Abnahme der
-installierten Komponenten, des geladenen nativen Standes oder der echten
-Bedienwege. Der nächste Kandidat ist vor Freigabe separat mit Commit,
-App-Paket, nativer Integration und CI-Lauf zu belegen.
-Der einzige tägliche Veröffentlichungspunkt ist 06:00 Uhr (Europe/Berlin);
-Vorbereitung und CI laufen davor, Freigabe nur bei belegtem Ergebnis.
-Zusätzliche, ausdrücklich authentifizierte Anfragen aus dem Development Hub
-folgen demselben [Release-Runbook](RELEASE_RUNBOOK.md).
+`dbd4c95` / Alpha 125, nicht deren historische Testergebnisse. Öffentliche
+Baseline: [Alpha 142 / native 0.1.14](../CURRENT_STATE.md), exakt veröffentlichte
+Quelle und native ZIP-/Receipt-Artefakte. Die ausdrücklich angeforderte
+Zusatzfreigabe bereitet Alpha 143 / native 0.1.15 vor, nicht dessen Veröffentlichung.
+Die lokale Prüfung und Freigabe des exakten Kandidaten bleiben getrennt von
+installierten Komponenten, geladenem nativen Stand und echten Bedienwegen.
+Der tägliche Veröffentlichungspunkt bleibt 06:00 Uhr (Europe/Berlin);
+zusätzliche authentifizierte Anfragen folgen demselben [Release-Runbook](RELEASE_RUNBOOK.md).
+Die unten dokumentierten älteren Prüfergebnisse sind historische Komponentenbelege.
+Der Kandidat bietet im exakt bestätigten gleich-originigen HA-App-Host mit
+aktuell erneut geprüftem menschlichem Administrator einen begrenzten lesenden
+Zonen- oder Inventarzugang und originale, HA-eigene Entitätsdialoge ohne zweite
+App-Anmeldung. Der erkannte eingebettete iOS-WebView öffnet kein nicht
+unterstütztes Zusatzfenster. Ohne solche Bestätigung bleibt die Aktion gesperrt.
+Keine Übernahme von Zugangsdaten, keine allgemeine App-Schaltvollmacht, keine
+vollständige native Funktionsgleichheit. Tatsächlicher Supervisor-, Telefon-
+und Haushaltsabnahmetest bleiben eigenständig erforderlich.
 
 ## P0: Ein Einstieg, ein Rückweg, keine doppelte Bedienung
 

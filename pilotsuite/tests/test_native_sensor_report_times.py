@@ -142,6 +142,9 @@ class NativeSensorReportTests(unittest.TestCase):
     def test_actual_workspace_handler_initial_fresh_unchanged_and_special_modes(self):
         source=ROOT/'native.py';tree=ast.parse(source.read_text())
         register=next(node for node in tree.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        capability=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='admin_discovery_capability')
+        self.assertIn('ADMIN_ZONE_DISCOVERY_READY = False',source.read_text())
+        self.assertIn('NATIVE_MANAGEMENT_WATCH_READY = False',source.read_text())
         fn=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='workspace')
         fn.decorator_list=[]
         results=[];calls=[];user=N(id='user',is_admin=False,permissions=N(check_entity=lambda entity,_policy:entity in self.readable))
@@ -159,12 +162,13 @@ class NativeSensorReportTests(unittest.TestCase):
         space={'__package__':package.__name__,'source':N(_principal=principal,_active=lambda:True),'hass':hass,
                'er':N(async_get=lambda _:reg),'lr':N(async_get=lambda _:N(async_get_label=lambda _tag:None)),
                'workspace_listing':listing,'existing_subrooms':rooms,'POLICY_READ':'read','MANUAL_LIGHTING_LABEL':'manual',
-               'CORE_VERSION':'2026.12.3',
+               'CORE_VERSION':'2026.12.3','ADMIN_ZONE_DISCOVERY_READY':False,'NATIVE_MANAGEMENT_WATCH_READY':False,
+               'native_management_watches':None,
                'managed_scenes':N(writable=lambda _:False),'afterrun_cap_source':None,'witness_buffer':None,
                'finite_learning':None,'timeline_run_preview':False,'OVERVIEW_ACTIVE_PATHS_READY':False,'HISTORICAL_PIN_READY':False,
                'global_zone_status':None,'scene_device_setup':None,'visual_instance_metadata':lambda *a:{},
                'selectable_presentation':lambda _:None}
-        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),space)
+        exec(compile(ast.Module(body=[capability,fn],type_ignores=[]),str(source),'exec'),space)
         with patch.dict(sys.modules,{'homeassistant.util':util}):
             async def invoke(msg):await space['workspace'](hass,conn,{'id':1,'type':'fixture/workspace',**msg})
             asyncio.run(invoke({'anchor':ANCHOR}));self.assertEqual(results[-1][0],'result')

@@ -142,6 +142,181 @@ def literal_ids(value, pattern):
 
 
 
+_DISCOVERY_LITERAL_TARGETS=frozenset({'light.turn_on','light.turn_off','light.toggle','switch.turn_on','switch.turn_off','switch.toggle','fan.turn_on','fan.turn_off','humidifier.turn_on','humidifier.turn_off','scene.turn_on'})
+_DISCOVERY_LITERAL_ENTITY=re.compile(r'[a-z_]{1,64}\.[a-z0-9_]{1,248}')
+_DISCOVERY_LITERAL_LIMIT=128
+
+
+def literal_discovery_refs(config):
+    """Positive syntactic direct subset only; no evaluation or authority.
+
+    Callers must separately attest current stock loaded identities and READ.
+    Unknown/disabled/nested/dynamic clauses never become positive evidence.
+    No values, paths or service names leave this projector.
+    """
+    def empty():return {'refs':(),'incomplete':True}
+    if type(config) is not dict:return empty()
+    def section(plural,singular,required=False):
+        if plural in config and singular in config:return None
+        value=config.get(plural,config.get(singular,() if not required else None))
+        if not required and type(value) is dict:value=[value]
+        if type(value) not in (list,tuple) or len(value)>(64 if required else 32):return None
+        return value
+    triggers=section('triggers','trigger',True);conditions=section('conditions','condition');actions=section('actions','action',True)
+    if triggers is None or conditions is None or actions is None:return empty()
+    refs=set();incomplete=any(key in config for key in ('variables','trigger_variables','use_blueprint'))
+    def literal_value(value):
+        values=(value,) if type(value) is str else value
+        return (type(values) in (tuple,list) and 1<=len(values)<=32 and all(type(v) is str and 0<len(v)<=128
+                and '{' not in v and '}' not in v for v in values))
+    def leaf(row,role):
+        if type(row) is not dict or len(row)>12 or row.get('enabled',True) is not True:return None
+        common={'alias','enabled'}
+        if role=='target':
+            if set(row)-common-{'action','service','target','data'} or ('action' in row)==('service' in row):return None
+            service=row.get('action',row.get('service'));target=row.get('target');data=row.get('data',{})
+            if type(service) is not str or service not in _DISCOVERY_LITERAL_TARGETS or type(target) is not dict or len(target)!=1 or set(target)!={'entity_id'} or type(data) is not dict or data:return None
+            domain=service.split('.',1)[0]
+            return literal_ids(target['entity_id'],re.compile(re.escape(domain)+r'\.[a-z0-9_]{1,128}'))
+        if role=='trigger':
+            if ('trigger' in row)==('platform' in row):return None
+            kind=row.get('trigger',row.get('platform'));base=common|{'trigger','platform','id','entity_id'}
+        else:
+            kind=row.get('condition');base=common|{'condition','entity_id'}
+        if type(kind) is not str:return None
+        if kind=='state':
+            keys={'from','to'} if role=='trigger' else {'state'}
+            if set(row)-base-keys or role=='condition' and 'state' not in row:return None
+            if any(not literal_value(row[key]) for key in keys if key in row):return None
+        elif kind=='numeric_state':
+            keys={'above','below'}
+            if set(row)-base-keys or not keys.intersection(row):return None
+            if any(type(row[key]) not in (int,float) or not -1e12<=row[key]<=1e12 for key in keys if key in row):return None
+        else:return None
+        return literal_ids(row.get('entity_id'),SENSOR)
+    roles=('trigger','condition','target')
+    for role,rows in zip(roles,(triggers,conditions,actions)):
+        for row in rows:
+            ids=leaf(row,role)
+            if ids is None:incomplete=True;continue
+            refs.update((role,entity) for entity in ids)
+            if len(refs)>_DISCOVERY_LITERAL_LIMIT:return empty()
+    return {'refs':tuple(sorted(refs,key=lambda pair:(roles.index(pair[0]),pair[1]))),'incomplete':incomplete}
+
+
+def literal_discovery_scene_members(saved_ids,reported_ids):
+    """IDs only, after the caller validates loaded static scene identity.
+
+    Never accept scene configuration values or expand groups/scenes.
+    """
+    def checked(values):
+        if type(values) not in (tuple,list) or not 1<=len(values)<=_DISCOVERY_LITERAL_LIMIT:return None
+        if any(type(value) is not str or not _DISCOVERY_LITERAL_ENTITY.fullmatch(value) for value in values):return None
+        if len(set(values))!=len(values):return None
+        return set(values)
+    saved=checked(saved_ids);reported=checked(reported_ids)
+    if saved is None or reported is None or saved!=reported:return {'refs':(),'incomplete':True}
+    return {'refs':tuple(('scene_member',entity) for entity in sorted(saved)),'incomplete':False}
+
+
+def loaded_discovery_reference_facts(snapshot,readable,device,*,hass,registry_get,state_get,automation_get,scene_get,automation_type,scene_type,state_type):
+    """Synchronous internal join over the caller's admitted registry snapshot.
+
+    Callers own current native admin/session/READ; no external queries,
+    service, raw configuration export or automatic membership. Inject only
+    pinned stock classes and their current in-memory component lookups.
+    """
+    if (type(snapshot) is not tuple or len(snapshot)>20000 or hass is None
+            or not all(callable(value) for value in (readable,device,registry_get,state_get,automation_get,scene_get))
+            or not all(isinstance(value,type) for value in (automation_type,scene_type,state_type))):return None
+    try:
+        index={};duplicates=set()
+        for row in snapshot:
+            entity=row.entity_id
+            if type(entity) is not str or not _DISCOVERY_LITERAL_ENTITY.fullmatch(entity):continue
+            if entity in index:duplicates.add(entity)
+            index[entity]=row
+        admitted={};samples={}
+        def current(entity):
+            if entity not in admitted:
+                row=index.get(entity);valid=False
+                if (row is not None and entity not in duplicates and row.domain==entity.split('.',1)[0]
+                        and type(row.id) is str and re.fullmatch(r'[a-f0-9]{32}',row.id)
+                        and type(row.unique_id) is str and 0<len(row.unique_id)<=4096
+                        and type(row.platform) is str and row.platform and not row.disabled and not row.hidden_by
+                        and readable(entity) and registry_get(entity) is row):
+                    parent=device(row.device_id) if row.device_id else None
+                    valid=not row.device_id or (parent is not None and parent.id==row.device_id and not parent.disabled_by)
+                admitted[entity]=row if valid else None
+            return admitted[entity]
+        def sample(entity):
+            if entity not in samples:
+                if current(entity) is None:return None
+                if len(samples)>=4096:raise ValueError('configured State read budget')
+                value=state_get(entity)
+                samples[entity]=value if (type(value) is state_type and value.entity_id==entity and type(value.state) is str
+                    and isinstance(value.attributes,Mapping)
+                    and all(key not in value.attributes or value.attributes[key] is False for key in ('restored','assumed_state'))) else None
+            return samples[entity]
+        sources=[]
+        for entity,row in index.items():
+            if (row.domain in ('automation','scene') and 'habitus_zone' not in row.labels and current(entity) is row):
+                sources.append((entity,row))
+                if len(sources)>512:return None
+        budget=4096;clause_budget=4096;result={}
+        def literal_clause_cost(config):
+            # Count only shallow sections the existing pure parser can
+            # traverse. Invalid/oversize sections fail before its leaf loop.
+            if type(config) is not dict:return 0
+            total=0
+            for plural,singular,maximum,required in (('triggers','trigger',64,True),('conditions','condition',32,False),('actions','action',64,True)):
+                if plural in config and singular in config:return 0
+                rows=config.get(plural,config.get(singular,() if not required else None))
+                if not required and type(rows) is dict:total+=1;continue
+                if type(rows) not in (list,tuple) or len(rows)>maximum:return 0
+                total+=len(rows)
+            return total
+        for entity,row in sorted(sources,key=lambda item:item[0]):
+            value=sample(entity)
+            if value is None:continue
+            if row.domain=='automation':
+                obj=automation_get(entity)
+                if value.state!='on' or not loaded_automation_identity(obj,row,value,hass=hass,automation_type=automation_type):continue
+                config=obj.raw_config;cost=literal_clause_cost(config)
+                if cost>clause_budget:return None
+                clause_budget-=cost
+                facts=literal_discovery_refs(config)
+            else:
+                obj=scene_get(entity)
+                if (row.platform!='homeassistant' or type(obj) is not scene_type or obj.hass is not hass
+                        or obj.entity_id!=entity or obj.registry_entry is not row or obj.from_service is not False
+                        or obj.unique_id!=row.unique_id or value.attributes.get('id')!=row.unique_id
+                        or value.state=='unavailable' or obj.scene_config.id!=row.unique_id):continue
+                # The stock never-activated scene may be 'unknown'. Its
+                # timestamp is not used as membership/execution proof.
+                saved=obj.scene_config.states
+                if type(saved) is not dict or not 1<=len(saved)<=_DISCOVERY_LITERAL_LIMIT:continue
+                if len(saved)>clause_budget:return None
+                clause_budget-=len(saved)
+                if any(type(key) is not str or not _DISCOVERY_LITERAL_ENTITY.fullmatch(key) or type(member) is not state_type
+                        or type(member.entity_id) is not str or member.entity_id!=key for key,member in saved.items()):continue
+                facts=literal_discovery_scene_members(tuple(saved),value.attributes.get('entity_id'))
+                if not facts['refs']:continue
+            if len(facts['refs'])>budget:return None
+            budget-=len(facts['refs']);pairs=[];incomplete=facts['incomplete']
+            for role,subject in facts['refs']:
+                target=current(subject);state=sample(subject) if target is not None else None
+                if (subject==entity or target is None or state is None or state.state in ('unknown','unavailable')
+                        or target.domain in ('group','scene','script') or target.platform in ('group','template','mqtt_template','switch_as_x','universal')
+                        or any(key in state.attributes for key in ('entity_id','group','group_members'))
+                        or 'is_hue_group' in state.attributes and state.attributes['is_hue_group'] is not False):
+                    incomplete=True;continue
+                pairs.append((role,subject))
+            result[entity]={'refs':tuple(pairs),'incomplete':incomplete}
+        return result
+    except (AttributeError,KeyError,TypeError,ValueError,OverflowError,RecursionError):return None
+
+
 def verified_target_zone(entity_labels, location_labels, known_zone_tags, owners):
     # Be conservative about competing labels even if the other zone cannot be shown.
     candidates=known_zone_tags & (entity_labels | location_labels)

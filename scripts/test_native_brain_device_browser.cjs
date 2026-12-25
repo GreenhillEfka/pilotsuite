@@ -150,7 +150,7 @@ function show(){brain.showZone(anchor,[],[],true,false,members,inventory);}
 window.pause=()=>{states['media_player.office']={state:'paused',attributes:{}};brain.updateSensors(states)};
 window.overview=()=>brain.showOverview();
 window.presence=(state,attributes={})=>{
-  states[anchor]={state,attributes};brain.updateSensors(states);
+  states[anchor]={entity_id:anchor,state,attributes};brain.updateSensors(states);
 };
 window.manual=(state,attributes={})=>{
   states['input_boolean.test_manual']={state,attributes};brain.updateSensors(states);

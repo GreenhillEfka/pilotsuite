@@ -1,9 +1,11 @@
 'use strict';
 const assert=require('node:assert/strict'),path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const freshRequalifiedCTA=process.argv.includes('--fresh-requalified-cta');
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
  try{for(const width of [320,1280])for(const app of [false,true]){
+  if(process.env.PS_FINITE_ROUTE_CASE&&process.env.PS_FINITE_ROUTE_CASE!==(app?'app':'native')+width)continue;
   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
   const base=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
   const source=app?'zone-v27.js':'zone.js',routeModule=app?'brain-motion-routes-v1.js':'brain_motion_routes_view.js';
@@ -205,12 +207,60 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();
   await page.getByLabel('Zweite Habituszone für den Lernabgleich').selectOption('binary_sensor.demo_b');
   await read.click();await currentReview.waitFor();
+  await currentReview.evaluate(el=>window.registryStaleFiniteCTA=el);
+  await read.evaluate(el=>window.registryStaleFiniteRead=el);
+  await select.evaluate(el=>window.registryStalePeer=el);
+  const registryBaseline=await page.evaluate(()=>calls.length);
   await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;panel.brainSensorFeed?.(panel.ha.states);});
-  await currentReview.click();await page.getByRole('heading',{name:'Vorhandenes Ankunftslicht',exact:true}).waitFor();
-  assert.equal(await page.getByRole('heading',{name:'Zonenübergabe · manueller Automationsentwurf'}).count(),0,'invalidated historical route authority allows plain rule view only');
+  await finiteSection.waitFor({state:'detached'});
+  assert.equal(await select.count(),0);
+  assert.equal(await page.getByText(/3 passende Folgen · 2 Gegenbeispiele/).count(),0);
+  await page.evaluate(()=>{window.registryStaleFiniteCTA.click();window.registryStaleFiniteRead.click();
+    window.registryStalePeer.value='binary_sensor.demo_b';window.registryStalePeer.dispatchEvent(new Event('change'));});
+  assert.equal(await page.evaluate(()=>calls.length),registryBaseline,'retired finite controls make no command/read/editor navigation');
+  await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;panel.brainSensorFeed?.(panel.ha.states);});
+  await routeZone.selectOption('binary_sensor.demo_b');await routeZone.selectOption('binary_sensor.demo_a');
+  assert.equal(await select.count(),0,'registry continuation and navigation alone do not revive the lease');
+  assert.equal(await page.evaluate(()=>calls.length),registryBaseline);
+  await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();await select.waitFor();
+  assert.equal(await page.evaluate(()=>calls.length),registryBaseline+1,'fresh deliberate history only');
+  await select.selectOption('binary_sensor.demo_b');await read.waitFor();
+  assert.equal(await page.evaluate(()=>calls.length),registryBaseline+1,'choose only, no automatic status');
+  await read.click();await currentReview.waitFor();
+  assert.equal(await page.evaluate(()=>calls.length),registryBaseline+2,'deliberate status only');
+  if(freshRequalifiedCTA){
+    // Use this freshly qualified CTA, not an earlier positive route lease.
+    await page.evaluate(()=>window.visibleRule=false);
+    const freshBaseline=await page.evaluate(()=>calls.length);
+    await page.evaluate(()=>window.registryStaleFiniteCTA.click());
+    assert.equal(await page.evaluate(()=>calls.length),freshBaseline,'stale CTA still inert after fresh authority');
+    await currentReview.click();
+    await page.getByRole('heading',{name:'Zonenübergabe · manueller Automationsentwurf'}).waitFor();
+    await finiteChoose.waitFor();
+    const editorReads=await page.evaluate(before=>calls.slice(before),freshBaseline);
+    assert.deepEqual(editorReads.map(row=>row.operation).sort(),['brain_topology','workspace']);
+    assert(editorReads.every(row=>row.args.anchor==='binary_sensor.demo_b'),'one existing target editor pair');
+    await finiteChoose.click();await draft.waitFor();
+    assert.match(await draft.textContent(),/nicht ausführbar.*binary_sensor.demo_b · Aus → Ein.*binary_sensor.demo_a · Aus.*scene.fixture_arrival.*Nicht gespeichert oder aktiviert/);
+    assert.deepEqual(await page.evaluate(before=>calls.slice(before),freshBaseline+2),[
+      {operation:'scene_difference',args:{anchor:'binary_sensor.demo_b',entity:'scene.fixture_arrival',revision:'c'.repeat(64)}}]);
+    assert.equal(await draft.locator('textarea').count(),0);
+    await backToRoute('binary_sensor.demo_a');
+    await page.evaluate(()=>window.visibleRule=true);
+    await page.getByRole('button',{name:'Letzte sechs Stunden laden'}).click();await select.waitFor();
+    await select.selectOption('binary_sensor.demo_b');await read.waitFor();
+    await read.click();await currentReview.waitFor();
+    console.log((app?'App mirror':'Native')+width+': fresh registry-qualified CTA reached exact target/editor and one deliberate dry comparison; old CTA inert, no added commands');
+  }
+  await page.evaluate(()=>{const panel=document.querySelector('ps-zone-action');panel.nativeZoneMenuRegistry=(panel.nativeZoneMenuRegistry??0)+1;panel.brainSensorFeed?.(panel.ha.states);});
+  await finiteSection.waitFor({state:'detached'});
+  await routeZone.selectOption('binary_sensor.demo_b');
+  await page.getByRole('button',{name:'Automationen der Zone Flur öffnen'}).click();
+  await page.getByRole('heading',{name:'Vorhandenes Ankunftslicht',exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Zonenübergabe · manueller Automationsentwurf'}).count(),0,'ordinary deliberate rule navigation remains after invalidation');
   assert.equal(await finiteChoose.count(),0);
 
-  assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').map(row=>row.args.entity)),['scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival','scene.fixture_arrival']);
+  assert.deepEqual(await page.evaluate(()=>calls.filter(row=>row.operation==='scene_difference').map(row=>row.args.entity)),Array(freshRequalifiedCTA?6:5).fill('scene.fixture_arrival'));
   assert.equal(await page.evaluate(()=>calls.some(row=>['scene_preview','scene_existing','confirm','automation_yaml'].includes(row.operation))),false);
   await page.close();console.log((app?'App':'Native')+width+': finite learning and manual scene-based handover, exact dry reads, existing-rule reuse and revocation');
  }}finally{await browser.close();}

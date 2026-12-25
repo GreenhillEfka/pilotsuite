@@ -27,7 +27,7 @@ window.PilotSuiteRooms = (() => {
     if(e.id.startsWith('sensor.')||e.id.startsWith('binary_sensor.'))return 'Nur Anzeige · Sensor';
     return e.review_reason||'Nur Anzeige · keine bestätigte Bedienfunktion';
   }
-  function render(data,linkTo,selected){
+  function render(data,linkTo,selected,originalButton=null){
     const host=node('section','','ps-rooms');host.setAttribute('aria-label','Zonen und Geräte');
     const top=node('div','','ps-room-top');top.append(node('small','HABITUS'),node('h2','Zonen und Geräte'),node('p','Wähle eine Zone, um die wichtigsten Geräte und ihre aktuellen Zustände zu sehen.'));
     const grid=node('div','','ps-room-grid'),nav=node('nav'),main=node('section');nav.setAttribute('aria-label','Zonenauswahl');main.tabIndex=-1;
@@ -68,6 +68,7 @@ window.PilotSuiteRooms = (() => {
           }
         }
         const inventory=node('details','','ps-room-inventory');
+        if(typeof originalButton==='function')inventory.open=true;
         inventory.append(node('summary','Geräte und Messwerte im Detail'));main.append(inventory);
         for(const [name,entries] of groups){
           const section=node('section');section.append(node('h4',name));inventory.append(section);
@@ -76,7 +77,11 @@ window.PilotSuiteRooms = (() => {
             const row=node('div','','ps-room-item'),info=node('div'),action=node('div','','ps-room-value');row.dataset.member=e.id;
             const parent=devices.get(e.device_id);info.append(node('strong',e.name));const type=device?'Gerät':`${types[domain]||domain}${parent&&direct(parent)?' · '+parent.name:''}`;if(type!==e.name)info.append(node('small',type));
             if(device)action.append(node('small',e.disabled?'Deaktiviert':'Gerätezuordnung'));
-            else {action.append(node('b',present(e)));const link=control(z,e);if(link)action.append(link);else if(reason(e)!==present(e))info.append(node('small',reason(e)));}
+            else {
+              action.append(node('b',present(e)));
+              const original=typeof originalButton==='function'&&!e.disabled&&typeof e.id==='string'&&/^[a-z_]+\.[a-z0-9_]{1,248}$/.test(e.id)?originalButton(e.id,e.name):null;
+              const link=original||control(z,e);if(link)action.append(link);else if(reason(e)!==present(e))info.append(node('small',reason(e)));
+            }
             row.append(info,action);section.append(row);
           }
         }

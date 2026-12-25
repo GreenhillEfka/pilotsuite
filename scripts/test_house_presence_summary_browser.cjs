@@ -11,10 +11,15 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.goto('http://presence-summary.fixture/');
   await page.addScriptTag({path:path.join(root,bundled?'zone-v27.js':'zone.js')});
   const host=page.locator('ps-zone-action');
-  await host.evaluate((el,{app,profile})=>{
+  const windowIdentity=process.argv.includes('--window-identity');assert(!windowIdentity||!process.argv.includes('--presence-attr-profile'));
+  await host.evaluate((el,{app,profile,windowIdentity})=>{
    if(app)el.dataset.pilotAppShell='true';
    const zones=(profile?Array.from({length:13},(_,i)=>['on','off','unknown'][i%3]):['on','off','off','unknown','on']).map((state,i)=>({anchor:'binary_sensor.test_zone_'+i,name:'Testzone '+i,state}));
    const states=Object.fromEntries(zones.map(row=>[row.anchor,{entity_id:row.anchor,state:row.state,attributes:{device_class:'presence'}}]));
+   if(windowIdentity){const id='binary_sensor.test_window',exact={entity_id:id,state:'on',attributes:{device_class:'window'}};zones[0].windows=[id];states[id]=exact;
+    window.windowIdentityCase=mode=>{const next={...states};switch(mode){case 'off':next[id]={...exact,state:'off'};break;case 'unknown':next[id]={...exact,state:'unknown'};break;case 'foreign':next[id]={...exact,entity_id:'binary_sensor.foreign_window'};break;case 'missing-id':next[id]={state:'on',attributes:{device_class:'window'}};break;case 'inherited-key':delete next[id];Object.setPrototypeOf(next,{[id]:exact});break;case 'inherited-id':next[id]=Object.assign(Object.create({entity_id:id}),{state:'on',attributes:{device_class:'window'}});break;case 'inherited-state':next[id]=Object.assign(Object.create({state:'on'}),{entity_id:id,attributes:{device_class:'window'}});break;case 'inherited-attributes':next[id]=Object.assign(Object.create({attributes:{device_class:'window'}}),{entity_id:id,state:'on'});break;case 'inherited-class':next[id]={...exact,attributes:Object.create({device_class:'window'})};break;case 'array-row':next[id]=Object.assign([],exact);break;case 'array-attrs':next[id]={...exact,attributes:Object.assign([],{device_class:'window'})};break;case 'restored':next[id]={...exact,attributes:{...exact.attributes,restored:true}};break;case 'assumed':next[id]={...exact,attributes:{...exact.attributes,assumed_state:true}};break;case 'malformed-flag':next[id]={...exact,attributes:{...exact.attributes,restored:0}};break;case 'inherited-flag':next[id]={...exact,attributes:Object.assign(Object.create({assumed_state:false}),exact.attributes)};break;case 'exact':break;default:throw Error('unknown fixture window case');}el.hass={...el.ha,states:next};};
+   }
+
    const presence_observation={basis:'authorized_workspace_presence_anchors_only',status:'partial',visible_anchors:5,present:2,absent:2,unknown:1};
    window.count=0;window.mode=profile?'old':'exact';
    window.houseWatchMode='allow';window.houseWatches=[];window.holdHouseRead=false;window.heldHouseRead=null;
@@ -53,7 +58,18 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    window.houseNoWatch=missing=>{el.ha.watchNativeBrainScope=missing?undefined:watchNativeBrainScope;};
    window.houseVisibility=hidden=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});document.dispatchEvent(new Event('visibilitychange'));};
    el.openView('zones');
-  },{app:bundled,profile:process.argv.includes('--presence-attr-profile')});
+  },{app:bundled,profile:process.argv.includes('--presence-attr-profile'),windowIdentity});
+  if(windowIdentity){
+   const filter=host.getByRole('button',{name:'Nur offene Fenster',exact:true}),badge=host.locator('.ps-zone-window-status'),chip=filter.locator('.ps-zone-filter-count');await filter.waitFor();await badge.waitFor();assert.equal(await badge.count(),1);
+   const positive=async()=>{assert.equal(await badge.isVisible(),true);assert.equal(await badge.textContent(),'Fenster offen');assert.equal(await chip.isVisible(),true);assert.equal(await chip.textContent(),'1');assert.equal(await filter.getAttribute('aria-description'),'1 Zone hat offene Fenster');};
+   const negative=async()=>{assert.equal(await badge.isVisible(),false);assert.equal(await badge.textContent(),'');assert.equal(await chip.isVisible(),false);assert.equal(await filter.getAttribute('aria-description'),null);await host.getByText('Keine passende Zone mit offenen Fenstern.',{exact:true}).waitFor();};
+   await positive();const reads=await page.evaluate(()=>count);await filter.click();await host.getByText('1 Zone mit offenen Fenstern',{exact:true}).waitFor();await positive();
+   const negatives=['off','unknown','foreign','missing-id','inherited-key','inherited-id','inherited-state','inherited-attributes','inherited-class','array-row','array-attrs','restored','assumed','malformed-flag','inherited-flag'];
+   for(const mode of negatives){await page.evaluate(mode=>windowIdentityCase(mode),mode);await negative();assert.equal(await page.evaluate(()=>count),reads);await page.evaluate(()=>windowIdentityCase('exact'));await positive();await host.getByText('1 Zone mit offenen Fenstern',{exact:true}).waitFor();}
+   assert.equal(await page.evaluate(()=>count),reads);assert.equal(await filter.getAttribute('aria-pressed'),'true');await filter.click();assert.equal(await filter.getAttribute('aria-pressed'),'false');await positive();assert.equal(await page.evaluate(()=>count),reads);
+   console.log('PASS window badge/filter exact identity '+JSON.stringify({surface:bundled?'App mirror':'Native',width,negativeCases:negatives.length,exactPositiveRestored:true,unknownNotClosed:true,extraWorkspaceReads:0}));await page.close();continue;
+  }
+
   if(process.argv.includes('--presence-attr-profile')){
    await host.getByText('13 Habitus-Zonen',{exact:true}).waitFor();
    const result=await host.evaluate(async el=>{
@@ -87,7 +103,10 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.match(await scope.textContent(),/^Sichtbare Zonen:/);
   assert(await scope.evaluate(el=>el.clientWidth>=el.scrollWidth));
   const filter=host.getByRole('button',{name:'Nur anwesende Zonen',exact:true});
-  assert.equal(await filter.locator('.ps-zone-filter-count').isVisible(),false);
+  const chip=filter.locator('.ps-zone-filter-count');
+  const chipHidden=async()=>{assert.equal(await chip.isVisible(),false);assert.equal(await filter.getAttribute('aria-description'),null);};
+  const chipReports=async n=>{assert.equal(await chip.isVisible(),true);assert.equal(await chip.textContent(),String(n));assert.equal(await filter.getAttribute('aria-description'),n===1?'1 Zone meldet Anwesenheit':n+' Zonen melden Anwesenheit');};
+  await chipHidden();
   const reads=await page.evaluate(()=>count);
   await page.evaluate(()=>push());assert.deepEqual(await rows.allTextContents(),['1 mit gemeldeter Anwesenheit','2 ohne gemeldete Anwesenheit','2 unbekannt']);
   await checkCoverage(3,5);
@@ -111,31 +130,36 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(()=>push());await checkCoverage(3,5);
   await filter.press('Enter');assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
   await host.getByText('1 anwesende Zone · 2 mit unbekannter Anwesenheit',{exact:true}).waitFor();
+  await chipReports(1);
   await filter.press('Enter');await scope.waitFor();await checkCoverage(3,5);
-  await page.evaluate(()=>revoke());assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);
+  await page.evaluate(()=>revoke());assert.equal(await scope.count(),0);assert.equal(await coverage.count(),0);await chipHidden();
+  // Ordinary cards continue to report State; that is not a new aggregate
+  // authority. Subsequent State updates and filter toggles cannot revive it.
+  await page.evaluate(()=>restore());assert.equal(await host.locator('[data-ps-zone-overview] [data-ps-presence-anchor]').count(),5);assert.equal(await anchorBadge.getAttribute('data-state'),'on');await chipHidden();
+  await filter.press('Enter');await chipHidden();await filter.press('Enter');await chipHidden();assert.equal(await scope.count(),0);
   assert.equal(await page.evaluate(()=>count),reads);
   for(const mode of ['old','wrong']){
    const baseline=await page.evaluate(mode=>openCase(mode),mode);
    await page.waitForFunction(c=>window.count>c,baseline);
    await host.getByText('5 Habitus-Zonen',{exact:true}).waitFor();
-   assert.equal(await scope.count(),0);
+   assert.equal(await scope.count(),0);await chipReports(2);
   }
   if(bundled){
    const status=()=>page.evaluate(()=>houseWatchStatus());
    const cards=host.locator('[data-ps-zone-overview] [data-ps-presence-anchor]');
-   const fresh=async()=>{const n=(await status()).reads;await page.evaluate(()=>openCase('exact'));await scope.waitFor();await checkCoverage(4,5);assert.equal((await status()).reads,n+1);assert.equal((await status()).active,1);};
-   const neutral=async()=>{await scope.waitFor({state:'detached'});assert.equal(await coverage.count(),0);assert.equal(await cards.count(),5);assert.equal((await status()).active,0);};
-   await page.evaluate(()=>restore());await fresh();const beforeEvent=await status();await page.evaluate(()=>houseEvent());await neutral();
-   await page.evaluate(()=>{restore();houseEvent();});await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeEvent.reads);
+   const fresh=async()=>{const n=(await status()).reads;await page.evaluate(()=>openCase('exact'));await scope.waitFor();await checkCoverage(4,5);await chipHidden();assert.equal((await status()).reads,n+1);assert.equal((await status()).active,1);};
+   const neutral=async(retired=false)=>{await scope.waitFor({state:'detached'});assert.equal(await coverage.count(),0);assert.equal(await cards.count(),5);assert.equal((await status()).active,0);if(retired)await chipHidden();};
+   await page.evaluate(()=>restore());await fresh();const beforeEvent=await status();await page.evaluate(()=>houseEvent());await neutral(true);
+   await page.evaluate(()=>{restore();houseEvent();});await page.waitForTimeout(100);assert.equal(await scope.count(),0);await chipHidden();assert.equal((await status()).reads,beforeEvent.reads);
    // ACK must precede the only ordinary workspace read; denied/missing proofs keep cards but no aggregate.
    await page.evaluate(()=>{houseWatchMode='hold';openCase('exact');});await page.waitForFunction(()=>houseWatchStatus().waiting===1);assert.equal((await status()).reads,beforeEvent.reads);
    await page.evaluate(()=>{const w=houseWatches.find(w=>w.active&&w.resolve);const release=w.resolve;w.resolve=null;release(true);houseWatchMode='allow';});await scope.waitFor();await checkCoverage(4,5);assert.equal((await status()).reads,beforeEvent.reads+1);
    const heldStart=(await status()).reads;await page.evaluate(()=>{holdHouseRead=true;openCase('exact');});await page.waitForFunction(()=>houseWatchStatus().held);assert.equal((await status()).reads,heldStart+1);
    await page.evaluate(()=>{houseEvent();heldHouseRead();});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,heldStart+1);
-   await fresh();const beforeRole=(await status()).reads;await page.evaluate(()=>houseRole(false));await neutral();await page.evaluate(()=>houseRole(true));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeRole);
-   await fresh();const beforeVisibility=(await status()).reads;await page.evaluate(()=>houseVisibility(true));await neutral();await page.evaluate(()=>houseVisibility(false));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeVisibility);
-   await fresh();const beforePageHide=(await status()).reads;await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await neutral();await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforePageHide);
-   await fresh();const beforeUtility=(await status()).reads;await host.evaluate(el=>el.withdrawHousePresence());await neutral();assert.equal((await status()).reads,beforeUtility);
+   await fresh();const beforeRole=(await status()).reads;await page.evaluate(()=>houseRole(false));await neutral(true);await page.evaluate(()=>houseRole(true));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeRole);
+   await fresh();const beforeVisibility=(await status()).reads;await page.evaluate(()=>houseVisibility(true));await neutral(true);await page.evaluate(()=>houseVisibility(false));await page.waitForTimeout(100);assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforeVisibility);
+   await fresh();const beforePageHide=(await status()).reads;await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));await neutral(true);await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));assert.equal(await scope.count(),0);assert.equal((await status()).reads,beforePageHide);
+   await fresh();const beforeUtility=(await status()).reads;await host.evaluate(el=>el.withdrawHousePresence());await neutral(true);assert.equal((await status()).reads,beforeUtility);
    await page.evaluate(()=>{houseWatchMode='deny';openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+1);
    await page.evaluate(()=>{houseWatchMode='allow';houseNoWatch(true);openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+2);
    await page.evaluate(()=>{houseNoWatch(false);houseRole(false);openCase('exact');});await cards.last().waitFor();await neutral();assert.equal((await status()).reads,beforeUtility+3);

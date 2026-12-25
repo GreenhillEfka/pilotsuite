@@ -1,6 +1,7 @@
 """Canonical app, disposable SQLite, synthetic HA registry and a counted local write boundary."""
 import asyncio
 import json
+import os
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -47,6 +48,11 @@ async def serve(directory, resume, replacement):
         if request.method == 'GET':
             return await handler(request)
         writes.append({'method': request.method, 'path': request.path})
+        if (os.environ.get('PILOTSUITE_TEST_HERMES_DENIED_ROUTE') == '1'
+                and request.method == 'POST' and request.path == '/api/v1/chat/hermes-models'):
+            response = await handler(request)
+            writes[-1]['status'] = response.status
+            return response
         if request.method != 'PATCH' or request.path not in {f'/api/v1/zones/{z}' for z in ids.values()}:
             raise web.HTTPMethodNotAllowed(request.method, ['GET'])
         response = await handler(request)

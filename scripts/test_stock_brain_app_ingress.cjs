@@ -163,7 +163,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    const guide=summary.locator('..');
    const beforeGuide=calls.length;
    await summary.press('Enter');
-   await guide.getByText(/Haus-Symbol ist der vorgesehene gemeinsame Einstieg.*erst, wenn die benötigten Funktionen dort geprüft sind/).waitFor();
+   await guide.getByText('Die PilotSuite-App ist der gemeinsame Bedienweg. Die zusätzliche Integration liefert derzeit noch technische Funktionen im Hintergrund. Bis der vollständige Wechsel geprüft ist, bleibt der vorhandene Eintrag unverändert.',{exact:true}).waitFor();
    await guide.getByText('Bis dahin lass deine Seitenleiste unverändert. PilotSuite blendet nichts aus und deinstalliert nichts.',{exact:true}).waitFor();
    assert.equal(await guide.getByText(/über den du diese App geöffnet hast|Blende den älteren Einstieg/).count(),0);
    assert.equal(await guide.locator('a').count(),0);

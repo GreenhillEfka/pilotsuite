@@ -10,9 +10,8 @@ Ausführung. Dieses Repository ist die einzige weitergeführte Implementierung.
 ## Stand und Grenzen
 
 Die Quellversion steht in [VERSION](VERSION), historische Installationsbelege
-in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Dessen bisheriger
-`published_source` ist nicht die aktuelle Alpha-141-Publikation; der
-[aktuelle Stand](CURRENT_STATE.md) nennt die separat verifizierte Quelle.
+in [docs/RELEASE_STATE.json](docs/RELEASE_STATE.json). Dessen `published_source` nennt die verifizierte öffentliche Alpha-142-Quelle;
+der [aktuelle Stand](CURRENT_STATE.md) trennt sie vom vorbereiteten Zusatzkandidaten.
 Ein Release-Receipt ersetzt keine aktuelle Live-Prüfung. [CURRENT_STATE.md](CURRENT_STATE.md) nennt den nächsten
 Schritt; [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) trennt vorhandene
 Funktionen von offenen Abnahmen.

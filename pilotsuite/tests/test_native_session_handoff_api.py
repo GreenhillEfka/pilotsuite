@@ -65,7 +65,7 @@ class Handoff(IsolatedAsyncioTestCase):
             response=await client.post(api.PATH,headers=headers);self.assertEqual(await response.json(),{'status':'available'})
             verify.assert_awaited_with(TOKEN,ACTOR,native_panel=True)
             self.assertEqual(response.headers['Cache-Control'],'no-store')
-    async def test_native_open_binds_exact_current_ingress_actor(self):
+    async def test_stale_native_open_headers_never_authorize_parent_redirect(self):
         settings=SimpleNamespace(canonical_build=True,supervisor_token=TOKEN)
         app=web.Application();api.register_native_session_handoff(app,settings)
         client=TestClient(TestServer(app));await client.start_server();self.addAsyncCleanup(client.close)
@@ -77,14 +77,22 @@ class Handoff(IsolatedAsyncioTestCase):
                           opening|{'X-PilotSuite-Host-Actor':'b'*32},opening|{'X-PilotSuite-Host-Actor':'invalid'},
                           opening|{'X-PilotSuite-Open-Native':'false'},
                           [*opening.items(),('X-PilotSuite-Host-Actor',ACTOR)],
-                          [*opening.items(),('X-PilotSuite-Open-Native','1')]):
+                          [*opening.items(),('X-PilotSuite-Open-Native','1')],
+                          {'X-PilotSuite-Open-Native':''},{'X-PilotSuite-Host-Actor':''},
+                          opening):
+                # Exact Alpha141 paired headers previously returned available.
+                # A stale frontend must receive no positive opening receipt,
+                # even if the underlying actor is still an authorized admin.
                 response=await client.post(api.PATH,headers=[*base.items(),*(extra.items() if isinstance(extra,dict) else extra)])
                 self.assertEqual(response.status,403);self.assertEqual(await response.json(),{'status':'unavailable'})
+                self.assertEqual(response.headers['Cache-Control'],'no-store')
             verify.assert_not_awaited()
-            response=await client.post(api.PATH,headers=base|opening)
+            # New Alpha142 diagnostic-only request still works; it reports
+            # availability, not login or permission to navigate the host.
+            response=await client.post(api.PATH,headers=base)
             self.assertEqual(response.status,200);self.assertEqual(await response.json(),{'status':'available'})
             verify.assert_awaited_once_with(TOKEN,ACTOR,native_panel=True)
             verify.return_value=False
-            self.assertEqual((await client.post(api.PATH,headers=base|opening)).status,403)
+            self.assertEqual((await client.post(api.PATH,headers=base)).status,403)
         with patch.object(authority,'ingress_actor',side_effect=[ACTOR,'b'*32]),patch.object(authority,'verify_admin',new_callable=AsyncMock,return_value=True):
-            self.assertEqual((await client.post(api.PATH,headers=base|opening)).status,403)
+            self.assertEqual((await client.post(api.PATH,headers=base)).status,403)

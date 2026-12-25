@@ -47,7 +47,11 @@ class BrainRegistrySearch(unittest.TestCase):
 class BrainRegistryEndpoint(unittest.IsolatedAsyncioTestCase):
     async def test_one_explicit_projection_and_no_mixed_scope(self):
         root=Path(__file__).resolve().parents[2]/'custom_components/pilotsuite_single_action'
-        node=next(n for n in ast.walk(ast.parse((root/'native.py').read_text())) if isinstance(n,ast.AsyncFunctionDef) and n.name=='workspace')
+        tree=ast.parse((root/'native.py').read_text())
+        node=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='workspace')
+        capability=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='admin_discovery_capability')
+        self.assertIn('ADMIN_ZONE_DISCOVERY_READY = False',(root/'native.py').read_text())
+        self.assertIn('NATIVE_MANAGEMENT_WATCH_READY = False',(root/'native.py').read_text())
         node.decorator_list=[]
         seen=[];replies=[]
         async def principal(conn):
@@ -61,8 +65,9 @@ class BrainRegistryEndpoint(unittest.IsolatedAsyncioTestCase):
             seen.append(('registry',kw['anchors']));self.assertTrue(kw['can_read']('sensor.example'));return {'scopes':[],'partial':False}
         context=dict(source=source,hass=object(),er=adapt(registry),ar=adapt(N(async_get_area=lambda a:None)),
             dr=adapt(N(async_get=lambda d:None)),lr=adapt(N(async_get_label=lambda l:None)),
-            workspace_listing=listing,project_brain_search=project,POLICY_READ='read')
-        exec(compile(ast.Module(body=[node],type_ignores=[]),str(root/'native.py'),'exec'),context)
+            workspace_listing=listing,project_brain_search=project,POLICY_READ='read',
+            ADMIN_ZONE_DISCOVERY_READY=False,NATIVE_MANAGEMENT_WATCH_READY=False,native_management_watches=None)
+        exec(compile(ast.Module(body=[capability,node],type_ignores=[]),str(root/'native.py'),'exec'),context)
         conn=N(send_result=lambda *args:replies.append(('result',args)),send_error=lambda *args:replies.append(('error',args)))
         await context['workspace'](context['hass'],conn,{'id':1,'include_brain_search':True})
         self.assertEqual(seen,[('overview',None),('registry',{'binary_sensor.work'})]);self.assertEqual(replies[-1],('result',(1,{'brain_search':{'scopes':[],'partial':False}})))

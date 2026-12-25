@@ -1313,6 +1313,11 @@ async def main():
       if '--scene-aftercheck-browser' in sys.argv:
         # Stock login and actual normal current scene grant; only the browser
         # can explicitly preview/confirm. No test provider or simulated outcome.
+        preview_comparison='--scene-preview-comparison-browser' in sys.argv
+        if preview_comparison:assert natural_aftercheck and not scene_aftercheck_owner and '--scene-aftercheck-app-browser' not in sys.argv
+        if preview_comparison:
+          for name in ('native.py','zone.js','scene_scope.py','zone_scene_snapshot.py'):
+            assert (Path(temp)/'custom_components'/comp/name).read_bytes()==(src/name).read_bytes()
         from secrets import token_urlsafe
         from homeassistant.components.http.config import async_get_and_load_store
         from custom_components.pilotsuite_single_action import native_scene_aftercheck
@@ -1368,13 +1373,19 @@ async def main():
               sidebar_icon='mdi:brain',require_admin=True,config={'addon':'fixture_pilot_app'},update=True)
         native_services=[]
         service_unsub=hass.bus.async_listen('call_service',lambda event:native_services.append((event.data.get('domain'),event.data.get('service'))))
+        comparison_registry_events=[];comparison_registry_unsub=[]
+        if preview_comparison:
+          for event_name in ('entity_registry_updated','area_registry_updated','label_registry_updated','device_registry_updated'):
+            comparison_registry_unsub.append(hass.bus.async_listen(event_name,lambda event:comparison_registry_events.append(event.event_type)))
         targets={light:'on',alt_light:'off'}
         start_states={key:hass.states.get(key) for key in targets}
         try:
           print('PILOTSUITE_PROTOCOL:'+json.dumps({'port':port,'username':username,'password':password,
                  'version':__version__,'staged':staged_aftercheck,'source_ready':source_aftercheck_ready,'natural_ready':natural_aftercheck,
                  'test_override':not natural_aftercheck,'source_sha':aftercheck_source_sha,'natural_checks':natural_aftercheck,
-                 'scope':args,'targets':targets,'owner':admin.is_owner}),flush=True)
+                 'scope':args,'targets':targets,'owner':admin.is_owner,
+                 **({'preview_comparison':True,'preview_sources':{
+                   name:sha256((src/name).read_bytes()).hexdigest() for name in ('native.py','zone.js','scene_scope.py','zone_scene_snapshot.py')}} if preview_comparison else {})}),flush=True)
           while line:=await hass.async_add_executor_job(sys.stdin.readline):
             command=json.loads(line);op=command.get('op');foreign=False;owner_token_removed=False
             if op=='reset':
@@ -1386,7 +1397,7 @@ async def main():
               assert hass.states.get(light).state=='off' and hass.states.get(alt_light).state=='on'
               # Record exact start State objects before a deliberate browser confirmation.
               start_states={key:hass.states.get(key) for key in targets}
-              events.clear();native_services.clear()
+              events.clear();native_services.clear();comparison_registry_events.clear()
             elif op=='foreign':
               ident=command.get('id');assert isinstance(ident,str) and re.fullmatch(r'[a-f0-9]{32}',ident)
               foreign=await read_other(ident)
@@ -1423,8 +1434,11 @@ async def main():
                 'scene_calls':native_services.count(('scene','turn_on')),'event_count':len(events),
                 'exact_reached':len(reached),'targets_current':all(hass.states.get(key).state==value for key,value in targets.items()),
                 'state_listener_delta':hass.bus.async_listeners().get(EVENT_STATE_CHANGED,0)-baseline_listeners,
-                'scope_baseline':scope_counts()==baseline_scope}),flush=True)
+                'scope_baseline':scope_counts()==baseline_scope,
+                **({'postsetup_services':len(native_services),'postsetup_registry':len(comparison_registry_events),
+                    'initial_states_unchanged':all(hass.states.get(key) is sample for key,sample in start_states.items())} if preview_comparison else {})}),flush=True)
         finally:
+          for remove in comparison_registry_unsub:remove()
           service_unsub();unsubscribe()
           await hass.async_stop()
           if natural_aftercheck:assert native_scene_aftercheck.SCENE_AFTERCHECK_READY is source_aftercheck_ready is True

@@ -2,10 +2,23 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.142"
+    "version": "0.1.0-alpha.143"
   },
   "openapi": "3.0.3",
   "paths": {
+    "/api/v1/app-host-session": {
+      "post": {
+        "description": "Diese Route ist in diesem Build registriert. Eine geprüfte Detailbeschreibung ist noch nicht hinterlegt.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_app_host_session",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/app-host-session",
+        "x-pilotsuite-try": false
+      }
+    },
     "/api/v1/architecture": {
       "get": {
         "description": "Immutable architecture and execution guardrails.\n\nIm App-Build geprüft; hier nur Referenz.",
@@ -2453,7 +2466,7 @@
   },
   "x-pilotsuite-coverage": {
     "mode": "reference-only",
-    "registered_operations": 114,
+    "registered_operations": 115,
     "reviewed_read_tests": 0,
     "scope": "canonical-app-build"
   }

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from time import sleep
 from urllib.parse import quote
 
 from native_release_intent import (ASSETS, REPOSITORY, SEMVER, exact_sha, need,
@@ -153,7 +154,18 @@ class GitHubNativeRelease:
             ("body","PilotSuite native integration. Exact tested source: "+commit),("draft",True),("prerelease",False)))
         need(row.get("draft") is True and row.get("tag_name") == tag and row.get("target_commitish") == commit,
              "created GitHub draft mismatch")
-        self._id(row.get("id"))
+        ident=self._id(row.get("id"))
+        for delay in (0, 0.25, 0.75, 1.5):
+            if delay:
+                sleep(delay)
+            need(self._draft(ident) == tag, "created draft identity changed")
+            listed=self.release(tag)
+            if listed is None:
+                continue
+            need(listed == {"id":ident,"tag":tag,"draft":True}, "created draft listing differs")
+            need(self.assets(ident) == {}, "unexpected newly created draft assets")
+            return
+        raise ValueError("created draft remains absent from bounded listing")
 
     def assets(self, ident):
         self._stage("verify")

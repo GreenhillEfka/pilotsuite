@@ -281,7 +281,11 @@ class NativeSensorComparisonTest(unittest.TestCase):
         import ast, asyncio
         from unittest.mock import patch
         source=Path(__file__).resolve().parents[2]/'custom_components/pilotsuite_single_action/native.py'
-        register=next(node for node in ast.parse(source.read_text()).body if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        tree=ast.parse(source.read_text())
+        register=next(node for node in tree.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        capability=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='admin_discovery_capability')
+        self.assertIn('ADMIN_ZONE_DISCOVERY_READY = False',source.read_text())
+        self.assertIn('NATIVE_MANAGEMENT_WATCH_READY = False',source.read_text())
         fn=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='workspace');fn.decorator_list=[]
         calls=[];results=[];self.user=N(id='user',is_admin=False,permissions=N(check_entity=lambda entity,_policy:entity in self.allowed))
         connection=N(refresh_token_id='session',send_error=lambda *args:results.append(('error',args)),send_result=lambda *args:results.append(('result',args)))
@@ -295,8 +299,9 @@ class NativeSensorComparisonTest(unittest.TestCase):
         space={'__package__':package.__name__,'re':__import__('re'),'sensor_comparison_leases':adapter.SensorComparisonLeases(FakeLoop()),'source':N(_principal=principal,_active=lambda:True),'hass':hass,
                'er':N(async_get=lambda _:reg),'dr':N(async_get=lambda _:N(async_get=self.devices.get)),
                'ar':N(async_get=lambda _:N(async_get_area=self.areas.get)),
-               'workspace_listing':listing,'existing_subrooms':rooms,'sensor_comparison_key':KEY,'POLICY_READ':'read'}
-        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),space)
+               'workspace_listing':listing,'existing_subrooms':rooms,'sensor_comparison_key':KEY,'POLICY_READ':'read',
+               'ADMIN_ZONE_DISCOVERY_READY':False,'NATIVE_MANAGEMENT_WATCH_READY':False,'native_management_watches':None}
+        exec(compile(ast.Module(body=[capability,fn],type_ignores=[]),str(source),'exec'),space)
         with patch.dict(sys.modules,{'homeassistant.util':util}):
             async def invoke(msg):await space['workspace'](hass,connection,{'id':1,'anchor':ANCHOR,**msg})
             asyncio.run(invoke({'sensor_comparison_choices':True}));self.assertEqual(calls,['principal','initial','existing_subrooms','principal','fresh']);self.assertEqual(results[-1][0],'result');self.assertEqual(set(results[-1][1][1]),{'sensor_comparison_choices'})

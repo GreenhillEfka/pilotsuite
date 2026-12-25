@@ -204,14 +204,18 @@ class SceneCapabilityTests(unittest.TestCase):
         ns={'__package__':pkg.__name__,'source':observer.source,'hass':hass,'scene_aftercheck':observer,'executor':N(scene_aftercheck=observer),
             'er':N(async_get=lambda _:reg),'lr':N(async_get=lambda _:N(async_get_label=lambda _:None)),
             'workspace_listing':listing,'existing_subrooms':rooms,'POLICY_READ':'read','MANUAL_LIGHTING_LABEL':'manual',
-            'CORE_VERSION':'2026.12.3',
+            'CORE_VERSION':'2026.12.3','ADMIN_ZONE_DISCOVERY_READY':False,'NATIVE_MANAGEMENT_WATCH_READY':False,
+            'native_management_watches':None,
             'workspace_rule_parameters':lambda *a:[],'managed_scenes':N(writable=lambda _:False),
             'afterrun_cap_source':None,'witness_buffer':None,'finite_learning':None,'timeline_run_preview':False,
             'global_zone_status':None,'scene_device_setup':None,'visual_instance_metadata':lambda *a:{},
             'selectable_presentation':lambda _:None}
         ns['source']=N(_active=lambda:True,_principal=principal)
         observer.source=ns['source']
-        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),ns)
+        capability=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='admin_discovery_capability')
+        self.assertIn('ADMIN_ZONE_DISCOVERY_READY = False',source.read_text())
+        self.assertIn('NATIVE_MANAGEMENT_WATCH_READY = False',source.read_text())
+        exec(compile(ast.Module(body=[capability,fn],type_ignores=[]),str(source),'exec'),ns)
         util=N(dt=N(utcnow=lambda:datetime(2026,1,1,tzinfo=timezone.utc)))
         async def invoke(msg):await ns['workspace'](hass,self.conn,{'id':1,'type':'workspace','anchor':self.anchor,**msg})
         with patch.dict(sys.modules,{**self.stubs,pkg.__name__:pkg,'homeassistant.util':util}):
@@ -219,6 +223,7 @@ class SceneCapabilityTests(unittest.TestCase):
                 asyncio.run(invoke({}));assert results[-1][0]=='result'
             ordinary=results[-1][1][1]
             self.assertNotIn('aftercheck_preview_supported',str(ordinary));self.assertNotIn('aftercheck_watch_supported',str(ordinary))
+            self.assertNotIn('admin_zone_discovery_supported',ordinary)
             self.assertIs(ordinary['departure_review_supported'],True)
             with patch.object(M,'SCENE_AFTERCHECK_READY',True):
                 calls.clear();asyncio.run(invoke({}));self.assertEqual(results[-1][0],'result')

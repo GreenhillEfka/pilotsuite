@@ -40,9 +40,12 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   for(const [mode,message] of [['unassigned','Keine Wetterreferenz zugeordnet.'],['conflict','Die Wetterreferenz ist nicht eindeutig. Prüfe das Label im Zonen-Editor.'],['missing','Das Home-Assistant-Label „PilotSuite Wetterreferenz“ fehlt.'],['old','Die Wetterquellen sind mit dieser Anbindung nicht verfügbar.'],['duplicate','Die Wetterquellen sind mit dieser Anbindung nicht verfügbar.']]){
    await page.evaluate(value=>window.mode=value,mode);await read.press('Enter');
    await host.getByText(message,{exact:true}).waitFor();
-   if(mode==='missing')await host.getByRole('button',{name:'Labels im Zonen-Editor öffnen',exact:true}).press('Enter');
+   if(mode==='missing'){
+    assert.deepEqual(await page.evaluate(()=>labels),[],'no passive editor activation before deliberate click');
+    await host.getByRole('button',{name:'Labels im Zonen-Editor öffnen',exact:true}).press('Enter');
+   }
   }
-  assert.deepEqual(await page.evaluate(()=>labels),[{anchor:null,options:{focusLabels:true}}]);
+  assert.deepEqual(await page.evaluate(()=>labels),[{anchor:null,options:{focusLabels:true,managementExplicit:true}}]);
   await page.evaluate(()=>mode='late');await read.press('Enter');await page.waitForFunction(()=>window.late!==null);
   await page.evaluate(()=>{fixture.ha.connection.dispatchEvent(new Event('disconnected'));late();});
   assert.equal(await rows.count(),0);assert.equal(contextPages(),1);

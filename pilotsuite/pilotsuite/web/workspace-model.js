@@ -1,7 +1,7 @@
 /* Presentation-only helpers: no configuration storage, inference or execution authority. */
 (function(root) {
   'use strict';
-  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.14","protocol":3,"backend":"3d1e6472bd8a026cf2d9be3a41320759a34f074bac9bd71a236c7eb6d40d42f1","frontend":"24344d49d0674148508319ab544e0cc268b8c409fe534e080e922e230702cb4a"});
+  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.15","protocol":3,"backend":"5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94","frontend":"19dfa55407a6bd40417817f9e8c3dfbaea7bb054736c9e2b94c9594aad1cb418"});
   const nativeBuildDiagnosis=status=>{
     if(!status||typeof status.backendBuild!=='string'||!/^[a-f0-9]{64}$/.test(status.backendBuild))return 'unknown';
     return status.version===PS_NATIVE_BUILD.version&&status.protocol===PS_NATIVE_BUILD.protocol&&status.backendBuild===PS_NATIVE_BUILD.backend?'expected':'different';
@@ -108,6 +108,12 @@
       'HA-Ereignisstrom derzeit nicht bestätigt':ha.snapshot_fresh!==true?'HA-Bestandsdaten nicht aktuell':'HA-Bereitschaft nicht bestätigt';
     return last?`${cause} · letzter gemeldeter Bestand: ${last} (nicht aktuell)`:`${cause} · noch kein bestätigter Bestand verfügbar`;
   }
+  // A browser session and the service's reported inventory readiness are
+  // separate observations. Neither is evidence for an authenticated coupling.
+  function appConnectionSummary(connected,status){
+    return {session:'Diese PilotSuite-Ansicht (HA-Sitzung): '+(connected===true?'verbunden':'nicht verbunden'),
+      background:'PilotSuite-Hintergrunddienst (zuletzt gemeldet): '+connectionSummary(status)};
+  }
   // These two independent read probes are the only authority for choosing
   // a backend. Denial, timeout or malformed data is not absence.
   async function panelCapability(call){
@@ -137,7 +143,7 @@
     return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF\u200B\u2060]+/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+Zonenpräsenz$/iu,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,''):name;
   }
   const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,nativeBuildDiagnosis,zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
-    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,panelCapability});
+    effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,appConnectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;
 })(typeof window!=='undefined'?window:null);

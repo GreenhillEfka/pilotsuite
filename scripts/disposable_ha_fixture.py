@@ -75,7 +75,20 @@ async def main():
         undo_host_test = app_undo_test or native_undo_test
         app_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-qualified-humidity']
         native_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-qualified-humidity']
+        admin_configured_ui_save_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui-save']
+        admin_configured_ui_test = admin_configured_ui_save_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui']
+        admin_configured_registry_test = admin_configured_ui_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-registry-watch']
+        admin_configured_discovery_test = admin_configured_registry_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery']
+        admin_discovery_registry_test = admin_configured_registry_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-admin-discovery-registry-watch']
+        admin_discovery_watch_test = admin_discovery_registry_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-admin-discovery-watch']
+        admin_discovery_test = admin_configured_discovery_test or admin_discovery_watch_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-admin-discovery']
         humidity_test = app_humidity_test or native_humidity_test
+        temperature_modes={'--native-qualified-temperature-celsius':'°C','--native-qualified-temperature-fahrenheit':'°F'}
+        temperature_flag=sys.argv[-1] if len(sys.argv)>1 and sys.argv[-1] in temperature_modes else None
+        app_temperature_test=temperature_flag is not None and sys.argv[1:]==['--native-browser','--native-sidebar','--native-app-host',temperature_flag]
+        native_temperature_test=temperature_flag is not None and sys.argv[1:]==['--native-browser','--native-sidebar',temperature_flag]
+        temperature_test=app_temperature_test or native_temperature_test
+        temperature_unit=temperature_modes[temperature_flag] if temperature_test else None
         app_house_weather_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-house-weather-app']
         app_house_presence_test = app_house_weather_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-house-presence-app']
         app_work_intent_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-work-intent-app']
@@ -95,13 +108,22 @@ async def main():
         media_sibling_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-media-siblings']
         schedule_app_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-schedule-windows']
         schedule_window_test = schedule_app_test or sys.argv[1:] == ['--native-browser','--native-schedule-windows']
-        app_host_test = app_humidity_test or app_house_presence_test or app_undo_test or app_work_intent_test or device_shortcuts_test or fixed_daily_test or styx_measurement_test or app_zone_editor_test or app_route_fixture or feedback_ui_test or rule_operation_test or schedule_app_test or blueprint_origin_test or handoff_app_test or media_sibling_test or sensor_comparison_test or sys.argv[1:] == ['--native-browser','--native-app-host'] or offmap_original_test and '--native-app-host' in sys.argv
-        browser_test = native_humidity_test or native_undo_test or schedule_window_test or offmap_original_test or app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
+        app_host_test = app_humidity_test or app_temperature_test or app_house_presence_test or app_undo_test or app_work_intent_test or device_shortcuts_test or fixed_daily_test or styx_measurement_test or app_zone_editor_test or app_route_fixture or feedback_ui_test or rule_operation_test or schedule_app_test or blueprint_origin_test or handoff_app_test or media_sibling_test or sensor_comparison_test or sys.argv[1:] == ['--native-browser','--native-app-host'] or offmap_original_test and '--native-app-host' in sys.argv
+        browser_test = admin_discovery_test or native_humidity_test or native_temperature_test or native_undo_test or schedule_window_test or offmap_original_test or app_host_test or wiki_test or zone_history_test or reconnect_test or sys.argv[1:] in (['--native-browser'], ['--native-browser','--native-sidebar'])
         native_test = browser_test or sys.argv[1:] == ['--native-zones']
         component='pilotsuite_single_action'
         if native_test:
             src=Path(__file__).resolve().parents[1]/'custom_components'/component
             shutil.copytree(src,Path(temp)/'custom_components'/component,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+            if admin_discovery_test:
+                discovery_gate_source=src/'native.py';discovery_gate_copy=Path(temp)/'custom_components'/component/'native.py'
+                discovery_gate_bytes=discovery_gate_source.read_bytes()
+                assert discovery_gate_bytes.count(b'ADMIN_ZONE_DISCOVERY_READY = False')==1 and discovery_gate_copy.read_bytes()==discovery_gate_bytes
+                discovery_gate_expected=discovery_gate_bytes.replace(b'ADMIN_ZONE_DISCOVERY_READY = False',b'ADMIN_ZONE_DISCOVERY_READY = True')
+                if admin_discovery_watch_test:
+                    assert discovery_gate_bytes.count(b'NATIVE_MANAGEMENT_WATCH_READY = False')==1
+                    discovery_gate_expected=discovery_gate_expected.replace(b'NATIVE_MANAGEMENT_WATCH_READY = False',b'NATIVE_MANAGEMENT_WATCH_READY = True')
+                discovery_gate_copy.write_bytes(discovery_gate_expected)
             if undo_host_test:
                 undo_gate_source=src/'native_direct_undo_timeline.py'
                 undo_gate_copy=Path(temp)/'custom_components'/component/undo_gate_source.name
@@ -305,6 +327,15 @@ async def main():
         if app_house_weather_test:config['weather']={}
         if undo_host_test:
             config['light']={}
+        if admin_configured_discovery_test:
+            config['light']={}
+            discovery_local='light.fixture_configured_discovery_local';discovery_foreign='light.fixture_configured_discovery_foreign';discovery_hidden='light.fixture_configured_discovery_hidden'
+            config['scene'].append({'id':'fixture_configured_discovery_scene','name':'Fixture Configured Discovery Scene','entities':{key:'off' for key in (discovery_local,discovery_foreign,discovery_hidden)}})
+            discovery_specs=(('local',[discovery_local],True),('cross',[discovery_local,discovery_foreign,discovery_hidden],True),('delete',[discovery_local],True),('disabled',[discovery_local],False),('hidden',[discovery_local],True))
+            for role,targets,enabled in discovery_specs:
+                config['automation'].append({'id':f'fixture_configured_discovery_{role}','alias':f'Fixture Configured Discovery {role.title()}','initial_state':enabled,
+                    'triggers':[{'trigger':'event','event_type':'pilot_configured_discovery_never_fired'}],
+                    'actions':[{'action':'light.turn_on','target':{'entity_id':targets}}]})
         if app_work_intent_test:
             config['light']={}
             config['scene'].append({'id':'fixture_work_intent_scene','name':'Fixture Work Intent Scene',
@@ -418,7 +449,7 @@ actions:
                     server.app.middlewares.append(reconnect_gate)
                     await original_start(server)
                 HomeAssistantHTTP.start=start_with_gate
-            if humidity_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
+            if admin_discovery_test or humidity_test or temperature_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
                 # The actual config-entry route must own the workspace. A YAML
                 # sidebar alone is deliberately not native_entry authority.
                 config.pop(component)
@@ -443,7 +474,11 @@ actions:
                     assert handoff_panel.show_in_sidebar and handoff_panel.require_admin
                     handoff_panel_config=dict(handoff_panel.config)
             if native_test:
+                if admin_discovery_test:
+                    discovery_owner=await hass.auth.async_create_user('isolated-discovery-owner',group_ids=[GROUP_ID_ADMIN])
+                    assert discovery_owner.is_owner and discovery_owner.is_admin and not discovery_owner.system_generated
                 user=await hass.auth.async_create_user('isolated-browser-user',group_ids=[GROUP_ID_ADMIN])
+                if admin_discovery_test:assert user.is_admin and not user.is_owner and not user.system_generated and user.id!=discovery_owner.id
                 refresh=await hass.auth.async_create_refresh_token(user,client_id=f'http://127.0.0.1:{port}/')
             else:
                 user=await hass.auth.async_create_system_user('isolated-pilotsuite',group_ids=[GROUP_ID_ADMIN])
@@ -461,6 +496,15 @@ actions:
                 if (onboarding:=hass.data.get('onboarding')) is not None:
                     onboarding.onboarded=True
                 browser={'username':username,'password':password}
+                if admin_discovery_test:
+                    from homeassistant.auth.const import GROUP_ID_READ_ONLY
+                    discovery_reader=await hass.auth.async_create_user('isolated-discovery-reader',group_ids=[GROUP_ID_READ_ONLY])
+                    assert not discovery_reader.is_admin and not discovery_reader.is_owner and not discovery_reader.system_generated
+                    discovery_reader_username='isolated-discovery-reader';discovery_reader_password=token_urlsafe(24)
+                    await provider.async_add_auth(discovery_reader_username,discovery_reader_password)
+                    discovery_reader_credential=await provider.async_get_or_create_credentials({'username':discovery_reader_username})
+                    await hass.auth.async_link_user(discovery_reader,discovery_reader_credential)
+                    browser['discovery_reader']={'username':discovery_reader_username,'password':discovery_reader_password}
             token=hass.auth.async_create_access_token(refresh)
             events=[]
             @callback
@@ -493,7 +537,7 @@ actions:
                     dashboard_sensors.append(row.entity_id)
                     hass.states.async_set(row.entity_id,'150',{'device_class':'illuminance','unit_of_measurement':'lx'})
             await hass.async_start();await hass.async_block_till_done()
-            if humidity_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
+            if admin_discovery_test or humidity_test or temperature_test or app_house_presence_test or undo_host_test or app_zone_editor_test or app_route_fixture or fixed_daily_test or app_work_intent_test:
                 from test_native_workspace_install_core import enroll,assert_disposable_modules
                 from homeassistant.config_entries import ConfigEntryState
                 from homeassistant.components import frontend
@@ -594,7 +638,7 @@ actions:
                 async def inert_light_off(call):
                     assert dict(call.data) in ({'entity_id':light},{'entity_id':[light]}),'Unexpected non-fixture command'
                     hass.states.async_set(light,'off',{'supported_features':0},context=call.context)
-                if not undo_host_test:
+                if not undo_host_test and not admin_configured_discovery_test:
                     hass.services.async_remove('light','turn_off')
                     hass.services.async_register('light','turn_off',inert_light_off)
                 rule=registry.async_get_entity_id('automation','automation','pilot_native_brain_fixture')
@@ -811,7 +855,7 @@ actions:
                 from custom_components.pilotsuite_single_action.brain_provenance import resolved_step_targets
                 assert resolved_step_targets(_fields[detail['last_step']],lambda entity:entity==light)==(light,)
                 # Replace only the isolated Core service; no real light entities are loaded.
-                if not undo_host_test:
+                if not undo_host_test and not admin_configured_discovery_test:
                     hass.services.async_remove('light','turn_on')
                     hass.services.async_register('light','turn_on',inert_light_on)
                 binding,_=current(hass,anchor,light)
@@ -1074,7 +1118,7 @@ actions:
                     assert native_module.existing_subrooms is original_subrooms  # no product monkeypatch in this mode
                     roster_focus={'anchor':owner.entity_id,'owner_id':owner.id,'device_id':hardware.id,'ids':roster_ids,
                         'registry_ids':{entity:row.id for entity,row in roster_prior.items()},'offmap_sensor':sensors[-1],'offmap_switch':switches[-1],
-                        'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','brain_device_scope.py','native_brain.js','zone.js')}}
+                        'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','brain_device_scope.py','native_brain.js','zone.js','shared_brain_scene.js')}}
                 if dense_brain_test:
                     ordinary=switches+[helper,native[2]['light']]
                     denied=[entity for entity in ordinary if native_module.current(hass,owner.entity_id,entity,_inventory=True) is None]
@@ -1607,6 +1651,113 @@ actions:
                 undo_before=undo_snapshot()
                 undo_hashes={name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','executor.py','native_direct_undo_timeline.py','native_scene_live_test.py','zone.js','zone_activity_panel.js')}
                 app_undo={'anchor':undo_owner.entity_id,'entities':undo_entities,'before':undo_before,'grants_before':undo_grants_before,'source_hashes':undo_hashes,'canonical_gate_hash':hashlib.sha256(undo_gate_bytes).hexdigest(),'staged_gate_hash':hashlib.sha256(undo_gate_expected).hexdigest()}
+            admin_discovery={}
+            if admin_discovery_test:
+                import hashlib
+                from homeassistant.auth.const import GROUP_ID_USER
+                from homeassistant.auth import EVENT_USER_UPDATED
+                from homeassistant.helpers.entity_registry import RegistryEntryHider,RegistryEntryDisabler
+                from custom_components.pilotsuite_single_action import native as discovery_native
+                assert_disposable_modules(copied,'.native')
+                assert discovery_native.ADMIN_ZONE_DISCOVERY_READY is True
+                assert discovery_native.NATIVE_MANAGEMENT_WATCH_READY is admin_discovery_watch_test and discovery_gate_bytes.count(b'NATIVE_MANAGEMENT_WATCH_READY = False')==1
+                assert discovery_gate_source.read_bytes()==discovery_gate_bytes and discovery_gate_copy.read_bytes()==discovery_gate_expected
+                discovery_anchor=registry.async_get(native[2]['anchor']);discovery_other=registry.async_get(native[1]['anchor'])
+                discovery_tag,=discovery_anchor.labels-{'habitus_zone'}
+                discovery_other_tag,=discovery_other.labels-{'habitus_zone'}
+                assert discovery_tag!=discovery_other_tag
+                discovery_entities=[]
+                for i in range(550):
+                    suggested=f'fixture_discovery_{i:03d}'
+                    row=registry.async_get_or_create('light','protocol_test',suggested,suggested_object_id=suggested,original_name=f'Fixture Discovery {i:03d}')
+                    assert row.entity_id=='light.'+suggested
+                    registry.async_update_entity(row.entity_id,area_id=discovery_anchor.area_id,labels={discovery_tag} if i==0 else {discovery_other_tag} if i==1 else set())
+                    discovery_entities.append(row.entity_id)
+                if admin_configured_ui_save_test:
+                    discovery_preserve_label=labels.async_create('Fixture Discovery Preserve').label_id
+                    assert discovery_preserve_label not in (discovery_tag,discovery_other_tag,'habitus_zone')
+                    discovery_save_candidate=registry.async_get('light.fixture_discovery_003')
+                    assert not discovery_save_candidate.labels and discovery_save_candidate.area_id==discovery_anchor.area_id
+                    discovery_save_candidate=registry.async_update_entity(discovery_save_candidate.entity_id,labels={discovery_preserve_label})
+                    assert discovery_save_candidate.labels=={discovery_preserve_label}
+                    assert hass.states.get(discovery_save_candidate.entity_id) is None
+                    discovery_preserve_row=labels.async_get_label(discovery_preserve_label)
+                    assert discovery_preserve_row is not None
+                for suffix,hidden,disabled in [('hidden',RegistryEntryHider.USER,None),('disabled',None,RegistryEntryDisabler.USER)]:
+                    row=registry.async_get_or_create('light','protocol_test',f'fixture_discovery_{suffix}',suggested_object_id=f'fixture_discovery_{suffix}',original_name=f'Fixture Discovery {suffix}')
+                    assert row.entity_id=='light.fixture_discovery_'+suffix
+                    registry.async_update_entity(row.entity_id,area_id=discovery_anchor.area_id,hidden_by=hidden,disabled_by=disabled)
+                await hass.async_block_till_done()
+                assert len(discovery_entities)==550 and len({registry.async_get(key).id for key in discovery_entities})==550
+                discovery_configured={}
+                if admin_configured_discovery_test:
+                    from homeassistant.components.light import LightEntity,ColorMode,DATA_COMPONENT
+                    from homeassistant.components.automation.entity import AutomationEntity
+                    from homeassistant.components.homeassistant.scene import DATA_PLATFORM,HomeAssistantScene
+                    from homeassistant.core import State
+                    from custom_components.pilotsuite_single_action.parameters import native_component
+                    assert_disposable_modules(copied,'.native','.brain_topology','.zone_membership_review')
+                    class DiscoveryFixtureLight(LightEntity):
+                        _attr_supported_color_modes={ColorMode.ONOFF};_attr_color_mode=ColorMode.ONOFF;_attr_is_on=False;_attr_should_poll=False
+                        def __init__(self,role):
+                            self._attr_name='Fixture Configured Discovery '+role.title();self._attr_unique_id='fixture_configured_discovery_'+role
+                        async def async_turn_on(self,**kwargs):raise AssertionError('No fixture action permitted')
+                        async def async_turn_off(self,**kwargs):raise AssertionError('No fixture action permitted')
+                    leaves={role:DiscoveryFixtureLight(role) for role in ('local','foreign','hidden')}
+                    await hass.data[DATA_COMPONENT].async_add_entities(list(leaves.values()));await hass.async_block_till_done()
+                    for role,obj in leaves.items():
+                        entity=f'light.fixture_configured_discovery_{role}';assert obj.entity_id==entity and obj.registry_entry is registry.async_get(entity)
+                        owner=discovery_other if role=='foreign' else discovery_anchor;tag=discovery_other_tag if role=='foreign' else discovery_tag
+                        registry.async_update_entity(entity,area_id=owner.area_id,labels={tag},hidden_by=RegistryEntryHider.USER if role=='hidden' else None)
+                    delete_label=labels.async_get_label('delete') or labels.async_create('delete');assert delete_label.label_id=='delete'
+                    automation_component=native_component(hass,'automation');assert automation_component is not None
+                    sources={};runtime={}
+                    for role,_,enabled in discovery_specs:
+                        uid=f'fixture_configured_discovery_{role}';entity=registry.async_get_entity_id('automation','automation',uid);assert entity==f'automation.fixture_configured_discovery_{role}'
+                        obj=automation_component.get_entity(entity);assert type(obj) is AutomationEntity and obj.unique_id==uid and obj.hass is hass and obj.entity_id==entity
+                        registry.async_update_entity(entity,area_id=None,labels={'delete'} if role=='delete' else set(),hidden_by=RegistryEntryHider.USER if role=='hidden' else None)
+                        sources[role]=entity;runtime[entity]=obj
+                    uid='fixture_configured_discovery_scene';entity=registry.async_get_entity_id('scene','homeassistant',uid);assert entity=='scene.fixture_configured_discovery_scene'
+                    obj=hass.data[DATA_PLATFORM].entities[entity];assert type(obj) is HomeAssistantScene and obj.hass is hass and obj.from_service is False and obj.unique_id==uid
+                    registry.async_update_entity(entity,area_id=None,labels=set());sources['scene']=entity;runtime[entity]=obj
+                    await hass.async_block_till_done()
+                    for role,entity in sources.items():
+                        current=registry.async_get(entity);sample=hass.states.get(entity);obj=runtime[entity]
+                        assert obj.registry_entry is current and type(sample) is State and sample.entity_id==entity and sample.attributes.get('id')==obj.unique_id
+                        assert current.area_id is None and current.labels==({'delete'} if role=='delete' else set())
+                        if role=='scene':
+                            assert set(obj.scene_config.states)=={leaf.entity_id for leaf in leaves.values()}==set(sample.attributes['entity_id'])
+                            assert all(type(member) is State and member.entity_id==key for key,member in obj.scene_config.states.items())
+                        else:assert sample.state==('off' if role=='disabled' else 'on') and obj.is_on is (role!='disabled')
+                    for role,obj in leaves.items():
+                        current=registry.async_get(obj.entity_id);sample=hass.states.get(obj.entity_id);assert obj.registry_entry is current and type(sample) is State and sample.entity_id==obj.entity_id and sample.state=='off'
+                        assert user.permissions.check_entity(obj.entity_id,'read')
+                    configured_before={key:(registry.async_get(key),hass.states.get(key),obj) for key,obj in {**runtime,**{obj.entity_id:obj for obj in leaves.values()}}.items()}
+                    discovery_configured={'sources':sources,'leaves':{role:obj.entity_id for role,obj in leaves.items()},'loaded_sha':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('brain_topology.py','zone_membership_review.py')}}
+                discovery_events=[];discovery_services=[];discovery_roles=[];discovery_registry_mutated=False;discovery_registry_receipts=[]
+                if admin_discovery_registry_test:
+                    @callback
+                    def observe_discovery_registry(event):
+                        discovery_registry_receipts.append((event.data.get('entity_id'),event.data.get('action')))
+                    hass.bus.async_listen('entity_registry_updated',observe_discovery_registry)
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,lambda event:discovery_events.append(event.event_type))
+                hass.bus.async_listen('call_service',lambda event:discovery_services.append(event.event_type))
+                @callback
+                def observe_discovery_role(event):
+                    if event.data.get('user_id')==user.id:discovery_roles.append(event.event_type)
+                hass.bus.async_listen(EVENT_USER_UPDATED,observe_discovery_role)
+                admin_discovery={'anchor':discovery_anchor.entity_id,'actor':user.id,'reader':discovery_reader.id,'visible':discovery_entities,
+                    'canonical_gate_sha':hashlib.sha256(discovery_gate_bytes).hexdigest(),'copied_gate_sha':hashlib.sha256(discovery_gate_expected).hexdigest(),
+                    'projector_sha':hashlib.sha256((copied/'zone_membership_review.py').read_bytes()).hexdigest()}
+                if admin_configured_discovery_test:admin_discovery['configured']=discovery_configured
+                if admin_configured_ui_test:
+                    assert (copied/'zone.js').read_bytes()==(src/'zone.js').read_bytes()
+                    admin_discovery['zone_sha']=hashlib.sha256((copied/'zone.js').read_bytes()).hexdigest()
+                    discovery_ui_candidate=registry.async_get('light.fixture_discovery_002')
+                    assert discovery_ui_candidate.labels==set() and discovery_ui_candidate.area_id==discovery_anchor.area_id
+                    admin_discovery['editor_candidate']={'entity':discovery_ui_candidate.entity_id,'label':discovery_tag,'untagged':True}
+                    if admin_configured_ui_save_test:admin_discovery['editor_save_candidate']={'entity':discovery_save_candidate.entity_id,'label':discovery_tag,'preserve':discovery_preserve_label}
             qualified_humidity={}
             if humidity_test:
                 import hashlib
@@ -1647,6 +1798,47 @@ actions:
                     assert len(raw_rows)==1 and raw_rows[0]['state']==raw
                     return {'entity':humidity_entity,'id':row.id,'area':row.area_id,'labels':sorted(row.labels),'state':raw,'context':state.context.id,'updated':state.last_updated.isoformat(),'qualified':measured,'raw':raw_rows[0]['state']}
                 qualified_humidity={'anchor':humidity_owner.entity_id,'owner_id':humidity_owner.id,'initial':humidity_snapshot(),
+                    'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','zone.js')}}
+            qualified_temperature={}
+            if temperature_test:
+                import hashlib
+                from datetime import datetime,timezone
+                from homeassistant.components.recorder import get_instance,history
+                from custom_components.pilotsuite_single_action.native import workspace_readings,workspace_sensors
+                assert_disposable_modules(copied,'.native')
+                temperature_owner=registry.async_get(native[2]['anchor']);temperature_tag,=temperature_owner.labels-{'habitus_zone'}
+                temperature_slug=temperature_tag+'_temperatur'
+                temperature_row=registry.async_get_or_create('sensor','protocol_test','fixture_qualified_temperature',suggested_object_id=temperature_slug,original_name='Fixture Qualified Temperature',original_device_class='temperature',unit_of_measurement=temperature_unit)
+                temperature_entity=temperature_row.entity_id;assert temperature_entity=='sensor.'+temperature_slug
+                from copy import deepcopy
+                from custom_components.pilotsuite_single_action.habitus_views import zone_summary_refs
+                temperature_dashboard=deepcopy(await dash.async_load(False))
+                assert not any(view.get('path')==temperature_tag for view in temperature_dashboard['views'])
+                temperature_dashboard['views'].append({'path':temperature_tag,'title':'Fixture Temperature Zone','cards':[{'type':'tile','entity':temperature_entity}]})
+                await dash.async_save(temperature_dashboard)
+                assert zone_summary_refs(await dash.async_load(False),temperature_tag)=={temperature_entity}
+                registry.async_update_entity(temperature_entity,area_id=temperature_owner.area_id,labels={temperature_tag})
+                temperature_attrs={'friendly_name':'Fixture Qualified Temperature','device_class':'temperature','unit_of_measurement':temperature_unit}
+                temperature_opened=datetime.now(timezone.utc);hass.states.async_set(temperature_entity,'30',temperature_attrs)
+                temperature_recorder=get_instance(hass);await hass.async_block_till_done();await temperature_recorder.async_block_till_done()
+                temperature_events=[];temperature_services=[]
+                @callback
+                def observe_temperature_registry(event):
+                    temperature_events.append(event.event_type)
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,observe_temperature_registry)
+                hass.bus.async_listen('call_service',lambda event:temperature_services.append(event.data.get('domain')))
+                temperature_identity=registry.async_get(temperature_entity)
+                def temperature_snapshot():
+                    row=registry.async_get(temperature_entity);state=hass.states.get(temperature_entity)
+                    assert row is temperature_identity and row.id==temperature_row.id and row.area_id==temperature_owner.area_id and row.labels=={temperature_tag} and state.entity_id==temperature_entity
+                    raw=state.state;valid=raw!='unknown' and float(raw)>=(-273.15 if temperature_unit=='°C' else -459.67)
+                    measured=[r for r in workspace_readings(hass,registry,user,temperature_owner.entity_id) if r['kind']=='temperature']
+                    assert measured==([{'entity':temperature_entity,'name':'Fixture Qualified Temperature','kind':'temperature','value':float(raw),'unit':temperature_unit}] if valid else []),measured
+                    raw_rows=[r for r in workspace_sensors(hass,registry,user,temperature_owner.entity_id)['items'] if r['entity']==temperature_entity]
+                    assert len(raw_rows)==1 and raw_rows[0]['state']==raw and raw_rows[0]['unit']==temperature_unit
+                    return {'entity':temperature_entity,'id':row.id,'area':row.area_id,'labels':sorted(row.labels),'state':raw,'context':state.context.id,'updated':state.last_updated.isoformat(),'qualified':measured,'raw':raw_rows[0]['state'],'unit':temperature_unit}
+                qualified_temperature={'anchor':temperature_owner.entity_id,'owner_id':temperature_owner.id,'initial':temperature_snapshot(),'unit':temperature_unit,
                     'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','zone.js')}}
             app_house_presence={}
             if app_house_presence_test:
@@ -1785,7 +1977,9 @@ actions:
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
                    **({'app_undo':app_undo} if undo_host_test else {}),
+                   **({'admin_discovery':admin_discovery} if admin_discovery_test else {}),
                    **({'qualified_humidity':qualified_humidity} if humidity_test else {}),
+                   **({'qualified_temperature':qualified_temperature} if temperature_test else {}),
                    **({'app_house_presence':app_house_presence} if app_house_presence_test else {}),
                    **({'app_work_intent':app_work_intent} if app_work_intent_test else {}),
                    **({'fixed_daily':fixed_daily} if fixed_daily_test else {}),
@@ -1807,6 +2001,50 @@ actions:
                 data=json.loads(line)
                 if data=={'operation':'stop'}:
                     reply({'stopping':True});break
+                if admin_discovery_test and data.get('operation') in ('discovery-audit','discovery-revoke','discovery-restore','discovery-registry-mutate'):
+                    operation=data['operation'];assert set(data)=={'operation'}
+                    if operation=='discovery-registry-mutate':
+                        assert admin_discovery_registry_test and not discovery_registry_mutated and user.is_admin and not user.is_owner
+                        assert not discovery_events and not discovery_services and not discovery_registry_receipts
+                        target='light.fixture_discovery_002'
+                        assert target in discovery_entities
+                        before=registry.async_get(target);assert before.name is None
+                        updated=registry.async_update_entity(target,name='Fixture Discovery Renamed')
+                        assert updated.entity_id==target and updated.id==before.id and updated.area_id==before.area_id and updated.labels==before.labels
+                        assert updated.name=='Fixture Discovery Renamed'
+                        discovery_registry_mutated=True
+                    elif operation=='discovery-revoke':
+                        assert user.is_admin and not user.is_owner
+                        await hass.auth.async_update_user(user,group_ids=[GROUP_ID_USER])
+                    elif operation=='discovery-restore':
+                        assert not user.is_admin and not user.is_owner
+                        await hass.auth.async_update_user(user,group_ids=[GROUP_ID_ADMIN])
+                    await hass.async_block_till_done()
+                    current_actor=await hass.auth.async_get_user(user.id)
+                    assert current_actor is user and not user.is_owner and not user.system_generated
+                    assert discovery_gate_source.read_bytes()==discovery_gate_bytes and discovery_gate_copy.read_bytes()==discovery_gate_expected
+                    if admin_configured_discovery_test:
+                        for key,(row,sample,obj) in configured_before.items():
+                            assert registry.async_get(key) is row and hass.states.get(key) is sample and obj.registry_entry is row
+                        assert discovery_gate_source.read_bytes()==discovery_gate_bytes
+                        assert discovery_native.NATIVE_MANAGEMENT_WATCH_READY is admin_discovery_watch_test
+                    assert not discovery_services
+                    if admin_configured_ui_test:
+                        candidate=registry.async_get(discovery_ui_candidate.entity_id)
+                        assert (candidate.id,candidate.unique_id,candidate.device_id,candidate.area_id,candidate.labels)==(discovery_ui_candidate.id,discovery_ui_candidate.unique_id,discovery_ui_candidate.device_id,discovery_ui_candidate.area_id,set())
+                        assert candidate.name==('Fixture Discovery Renamed' if discovery_registry_mutated else discovery_ui_candidate.name)
+                    expected_discovery_receipts=[('light.fixture_discovery_002','update')] if admin_discovery_registry_test and discovery_registry_mutated else []
+                    if admin_configured_ui_save_test:
+                        current_saved=registry.async_get(discovery_save_candidate.entity_id)
+                        assert hass.states.get(current_saved.entity_id) is None and labels.async_get_label(discovery_preserve_label) is discovery_preserve_row
+                        assert (current_saved.id,current_saved.unique_id,current_saved.device_id,current_saved.area_id,current_saved.name)==(discovery_save_candidate.id,discovery_save_candidate.unique_id,discovery_save_candidate.device_id,discovery_save_candidate.area_id,discovery_save_candidate.name)
+                        if ('light.fixture_discovery_003','update') in discovery_registry_receipts:
+                            assert discovery_registry_mutated and current_saved.labels=={discovery_preserve_label,discovery_tag}
+                            expected_discovery_receipts.append(('light.fixture_discovery_003','update'))
+                        else:assert current_saved.labels=={discovery_preserve_label}
+                    assert discovery_registry_receipts==expected_discovery_receipts
+                    assert discovery_events==['entity_registry_updated']*len(expected_discovery_receipts)
+                    reply({'admin_discovery_audit':operation,'admin':user.is_admin,'owner':user.is_owner,'registry_events':len(discovery_events),'services':len(discovery_services),'role_events':len(discovery_roles),'canonical_gate':False,'copied_gate':True});continue
                 if device_shortcuts_test and data.get('operation')=='device_shortcut_audit':
                     mode=data['value'];assert mode in ('audit','revoke','restore')
                     expected=shortcut_rows['7'];row=registry.async_get(expected['entity'])
@@ -1864,6 +2102,20 @@ actions:
                     if op=='humidity-history':
                         rows=await humidity_recorder.async_add_executor_job(history.get_significant_states,hass,humidity_opened,datetime.now(timezone.utc),[humidity_entity],None,True,False,False,False,False)
                         receipt['history']=[{'state':row.state,'updated':row.last_updated.isoformat()} for row in rows.get(humidity_entity,[])]
+                    reply(receipt);continue
+                if temperature_test and data.get('operation') in ('temperature-audit','temperature-change','temperature-history'):
+                    op=data['operation']
+                    if op=='temperature-change':
+                        raw=data.get('value');assert raw in (('-300','-273.16','-273.15','-20','0','unknown','30') if temperature_unit=='°C' else ('-500','-459.68','-459.67','-20','0','unknown','30'))
+                        old=hass.states.get(temperature_entity);assert old.state!=raw
+                        hass.states.async_set(temperature_entity,raw,temperature_attrs);await hass.async_block_till_done()
+                        assert hass.states.get(temperature_entity) is not old and hass.states.get(temperature_entity).state==raw
+                    await hass.async_block_till_done();await temperature_recorder.async_block_till_done();await hass.async_block_till_done()
+                    assert not temperature_events and not temperature_services
+                    receipt={'temperature_audit':op,'snapshot':temperature_snapshot(),'registry_events':temperature_events,'services':temperature_services}
+                    if op=='temperature-history':
+                        rows=await temperature_recorder.async_add_executor_job(history.get_significant_states,hass,temperature_opened,datetime.now(timezone.utc),[temperature_entity],None,True,False,False,False,False)
+                        receipt['history']=[{'state':row.state,'updated':row.last_updated.isoformat()} for row in rows.get(temperature_entity,[])]
                     reply(receipt);continue
                 if app_house_weather_test and data.get('operation') in ('weather-audit','weather-rain','weather-revoke','weather-restore'):
                     op=data['operation']
@@ -1970,6 +2222,12 @@ actions:
                 if app_zone_editor_test and data=={'operation':'native_app_zone_editor_audit'}:
                     await hass.async_block_till_done()
                     reply({'native_app_zone_editor_audit':True,'snapshot':editor_snapshot(),'updates':list(editor_events),'service_calls':len(editor_services),'services':list(editor_services)});continue
+                if handoff_app_test and data=={'operation':'borrowed_original_light_audit'}:
+                    await hass.async_block_till_done()
+                    sample=hass.states.get(native[0]['light'])
+                    reply({'borrowed_original_light_audit':True,'calls':len(native_light_calls),
+                           'matching_readback':len(native_light_calls)==1 and sample.state=='on' and sample.context.id==native_light_calls[0],
+                           'actor_match':sample.context.user_id==user.id});continue
                 if handoff_app_test and data.get('operation')=='handoff_panel':
                     mode=data['value'];assert mode in ('visible','hidden','wrong_protocol','audit')
                     if mode!='audit':

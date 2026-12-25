@@ -1,33 +1,39 @@
 # Current state — public baseline and a separate candidate
 
-**2026-12-25.** The current public source baseline is **Alpha 141**:
-[merged PR #204](https://github.com/GreenhillEfka/pilotsuite/pull/204),
-[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/bf82d659de7623ef54629288f684cc0f54d20a85)
-and [successful main GitHub run 51557708471](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51557708471)
+**2026-12-25.** The current public source baseline is **Alpha 142**:
+[merged PR #205](https://github.com/GreenhillEfka/pilotsuite/pull/205),
+[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b)
+and [successful main GitHub run 51759444413](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51759444413)
 establish the exact tested source tree
-`42d98a790d6c3b98d8a76dd94945a586f1b071fc` (six required CI jobs).
-The separately verified delivery job `159359388763` published
-[native 0.1.13](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.13),
-release `495928389`, with the exact native ZIP and receipt from the same main
-commit. ZIP SHA-256 `20ba51d73c4a4458ed395c771b0b2a60417a8e705335b169e815229a539d3d7f`;
-receipt SHA-256 `7d81ee3e9fdfa246583eef1cc177bc10e210e8f7662c14d4cad1a725f52d66e1`.
-Alpha 139/140 are prior historical publications, not current baseline.
+`2b8831104117ffc47f44daeedff662056aeed73c` (six required CI jobs).
+The separately verified delivery job `160022186178` published
+[native 0.1.14](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.14),
+release `497153564`, with the exact native ZIP and receipt from the same main
+commit. ZIP SHA-256 `3fd05b8b8029114d1eaaadb12cd0fb8d54396b8c055c0f8ece7f200fbf141bc2`;
+receipt SHA-256 `ff1127f87f0f7a4061941246d9b78d50d627fc954f9b93d74ff35639213f87fd`.
+Alpha 141 and earlier are historical publications.
 
 Publication is not installation or target acceptance. An App Store offer,
 the installed App version, the installed native integration and the browser's
 loaded native build are distinct evidence. The public source/asset receipt
 does not establish an accepted one-panel journey on any target Home Assistant.
 The public App source and native archive publication are verified; the App
-offer was verified separately. This public document does not assert target
-installation, the installed or loaded native build, or the single-login
-journey. Deployment acceptance remains a separate check.
+offer was verified separately. Deployment acceptance remains separate.
 
-Subsequent local integration and QA work remains an **unversioned candidate**
-for the next review. Its declared App/native versions are still
-`0.1.0-alpha.141` / `0.1.13` until an explicit release freeze performs
-versioning. Changed native files require the next native version; the
-existing public assets are immutable. Do not equate candidate tests with
-published or target-local functionality.
+The explicitly authorized extra freeze prepares **Alpha 143 / native 0.1.15**
+with control protocol 3. It is not published by this source document. The
+old opening receipt is denied before an admin lookup. The candidate uses an
+exact same-origin owning stock HA App host and freshly correlated current
+administrator for bounded native zone reads or, if that workspace is absent,
+the existing App inventory read. Original entity dialogs are HA-owned; their
+ordinary native permissions still apply. The App receives no host token or
+generic command authority. Unconfirmed hosts fail closed; the detected embedded
+iOS WebView avoids the unsupported secondary popup. The full native feature set,
+actual Supervisor coupling, one accepted target surface and physical-phone
+acceptance remain open. Dormant discovery and management gates remain disabled.
+Exact CI and native delivery must still pass.
+The remaining detailed evidence below includes historical local candidate
+observations and must not be mistaken for current deployment status.
 
 ## Release cadence
 

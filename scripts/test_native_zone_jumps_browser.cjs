@@ -216,6 +216,58 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert.equal(await page.evaluate(()=>history.state.psNativeHostZone.section),'scenes');
   await page.goBack();await title('Automationen').waitFor();await host.getByRole('heading',{name:'Testautomation',exact:true}).waitFor();
   await page.goForward();await title('Szenen').waitFor();await page.goBack();await title('Automationen').waitFor();
+  // Ordinary Settings and Diagnose are also deliberate rule departures.
+  // No new route or write; Stay preserves exact YAML and trigger focus.
+  for(const [caption,destination,section] of [['Einstellungen','Einstellungen',null],['Diagnose','Diagnose','diagnostics']]){
+   const target=main.getByRole('button',{name:caption,exact:true});
+   if(!await field.isVisible())await yaml.press('Enter');
+   await field.fill('alias: Entwurf '+caption+'\n');const originalDraft=await field.inputValue(),before=await page.evaluate(()=>trace.slice());
+   await target.press('Enter');await guard.getByRole('button',{name:'Im Editor bleiben'}).waitFor();
+   assert.equal(await field.inputValue(),originalDraft);assert.deepEqual(await page.evaluate(()=>trace.slice()),before);
+   assert(await guard.getByRole('button',{name:'Im Editor bleiben'}).evaluate(el=>el.getRootNode().activeElement===el));
+   await guard.getByRole('button',{name:'Im Editor bleiben'}).press('Enter');assert(await target.evaluate(el=>el.getRootNode().activeElement===el));
+   assert.equal(await field.inputValue(),originalDraft);assert.deepEqual(await page.evaluate(()=>trace.slice()),before);
+   await target.press('Enter');await guard.getByRole('button',{name:'Entwürfe verwerfen und weiter'}).press('Enter');
+   await title(destination).waitFor();await host.locator('[data-ps-section="'+(section?'native-diagnostics':'settings-habitus-overview')+'"]').waitFor();
+   assert.deepEqual(await page.evaluate(()=>history.state.psNativeHostZone),{view:'settings',anchor:null,room:null,...(section?{section}:{}),actor:'fixture-owner'});
+   const delta=(await page.evaluate(()=>trace.slice())).slice(before.length);
+   assert.deepEqual(delta,[['workspace',null,null,false],...(section?[['workspace_diagnostics',null,null,false]]:[])],caption+' existing intended reads only after deliberate discard');
+   await page.goBack();await host.getByRole('heading',{name:'Testautomation',exact:true}).waitFor();
+   if(!await field.isVisible())await yaml.press('Enter');assert.equal(await field.inputValue(),'alias: Testautomation\n');
+  }
+  // One direct native Habitus-Engine destination; same existing Settings
+  // view, not an extra UI. Old generic Settings and Diagnose remain separate.
+  const engine=main.getByRole('button',{name:'Habitus-Engine',exact:true});
+  assert.equal(await engine.count(),1,'one direct Habitus-Engine native route');
+  const settings=main.getByRole('button',{name:'Einstellungen',exact:true}),diagnose=main.getByRole('button',{name:'Diagnose',exact:true});
+  const viewState=()=>page.evaluate(()=>history.state?.psNativeHostZone??null);
+  const callsNow=()=>page.evaluate(()=>trace.slice());
+  const activeSection=async(anchor)=>{const state=await viewState();assert.equal(state.view,'settings');assert.equal(state.section,'habitus');assert.equal(state.anchor,anchor);assert.equal(await engine.getAttribute('aria-pressed'),'true');assert.equal(await settings.getAttribute('aria-pressed'),'false');assert.equal(await diagnose.getAttribute('aria-pressed'),'false');};
+  if(!await field.isVisible())await yaml.press('Enter');
+  await field.fill('alias: Habitus Entwurf\n');const beforeDirty=await callsNow();
+  await engine.press('Enter');await guard.getByRole('button',{name:'Im Editor bleiben'}).waitFor();
+  assert.equal(await field.inputValue(),'alias: Habitus Entwurf\n');assert.deepEqual(await callsNow(),beforeDirty);
+  await guard.getByRole('button',{name:'Im Editor bleiben'}).press('Enter');assert(await engine.evaluate(el=>el.getRootNode().activeElement===el));
+  await engine.press('Enter');await guard.getByRole('button',{name:'Entwürfe verwerfen und weiter'}).press('Enter');
+  const overview=host.locator('[data-ps-section="settings-habitus-overview"]'),observation=host.locator('[data-ps-section="settings-habitus-observation"]');
+  await overview.waitFor();await activeSection(null);assert(await overview.getByRole('heading',{name:'Habitus-Engine',exact:true}).evaluate(el=>el.getRootNode().activeElement===el));
+  assert.deepEqual((await callsNow()).slice(beforeDirty.length),[['workspace',null,null,false]],'one existing roster read after deliberate discard');
+  const beforeZone=await callsNow();await host.locator('.ps-zone-list').getByRole('button',{name:/^Badbereich/}).click();
+  await observation.waitFor();await activeSection('binary_sensor.bath');assert(await observation.getByRole('heading',{name:'Habitus-Engine',exact:true}).evaluate(el=>el.getRootNode().activeElement===el));
+  assert.deepEqual((await callsNow()).slice(beforeZone.length),[['workspace','binary_sensor.bath',null,false]],'one exact selected-zone read, no Recorder');
+  await page.goBack();await overview.waitFor();await activeSection(null);
+  await page.goForward();await observation.waitFor();await activeSection('binary_sensor.bath');
+  await host.getByRole('button',{name:'Andere Zone einstellen',exact:true}).click();await overview.waitFor();await activeSection(null);
+  await settings.click();await title('Einstellungen').waitFor();await overview.waitFor();assert.equal(await settings.getAttribute('aria-pressed'),'true');assert.equal(await engine.getAttribute('aria-pressed'),'false');
+  const earlierTimelineReads=beforeDirty.filter(([op])=>op==='zone_activity').length;
+  const navigationDelta=(await callsNow()).slice(beforeDirty.length);
+  console.log('Habitus dedicated navigation '+width+'px '+JSON.stringify({earlierOrdinaryTimelineReads:earlierTimelineReads,navigationDelta}));
+  assert.deepEqual(navigationDelta,[['workspace',null,null,false],['workspace','binary_sensor.bath',null,false],
+   ['workspace',null,null,false],['workspace','binary_sensor.bath',null,false],['workspace',null,null,false],['workspace',null,null,false]],
+   'only exact roster/selected-zone reads on dedicated entry, Back, Forward, alternate zone and generic Settings; no Recorder');
+  const engineBox=await engine.boundingBox();assert(engineBox.height>=44&&engineBox.x>=0&&engineBox.x+engineBox.width<=width);
+  assert.equal(page.context().pages().length,1);assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');
+  await main.getByRole('button',{name:'Automationen',exact:true}).click();await title('Automationen').waitFor();
   await reveal.press('Enter');const stale=await jump('Badbereich').elementHandle(),before=await ws();
   await page.evaluate(()=>window.invalidate());
   assert.equal(await reveal.isVisible(),false);

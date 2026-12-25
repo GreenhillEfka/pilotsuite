@@ -25,6 +25,29 @@ function start(script,args,find){
  }
  return {child,ready,ask};
 }
+// Read only the existing page's displayed status receipt; never fetch a new one.
+async function assertSeparateAppConnection(section){
+ await section.getByText('Diese PilotSuite-Ansicht (HA-Sitzung): verbunden',{exact:true}).waitFor();
+ const background=section.getByText(/^PilotSuite-Hintergrunddienst \(zuletzt gemeldet\): /u);
+ await background.waitFor();assert.equal(await background.count(),1);
+ const result=await background.evaluate(node=>{
+  const receipt=typeof dashboardStatus==='undefined'?null:dashboardStatus,ha=receipt?.home_assistant,stamp=ha?.last_refresh_at;
+  const dated=typeof stamp==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(stamp)&&Number.isFinite(Date.parse(stamp));
+  const usable=receipt?.ready===true&&ha?.connected===true&&ha.event_stream_connected===true&&ha.snapshot_fresh===true&&dated;
+  const text=node.textContent;
+  return {usable,dated:!!dated,connected:ha?.connected===true,stream:ha?.event_stream_connected===true,fresh:ha?.snapshot_fresh===true,
+   confirmed:text.includes('geprüfter Bestand:'),historical:text.includes('(nicht aktuell)'),never:text.includes('noch kein bestätigter Bestand verfügbar'),
+   reason:usable?'ready':ha?.connected!==true?'connection':ha.event_stream_connected!==true?'stream':ha.snapshot_fresh!==true?'snapshot':'readiness',
+   cause:text.includes('HA-Verbindung derzeit nicht bestätigt')?'connection':text.includes('HA-Ereignisstrom derzeit nicht bestätigt')?'stream':
+    text.includes('HA-Bestandsdaten nicht aktuell')?'snapshot':text.includes('HA-Bereitschaft nicht bestätigt')?'readiness':
+    text.includes('geprüfter Bestand:')?'ready':'unexpected'};
+ });
+ assert.equal(result.confirmed,result.usable);
+ assert.equal(result.historical,!result.usable&&result.dated);
+ assert.equal(result.never,!result.dated);
+ assert.equal(result.cause,result.reason);
+ await section.getByText('Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.',{exact:true}).waitFor();
+}
 (async()=>{
  const coreScript=menuOnly?'menu_return_core_fixture.py':'disposable_ha_fixture.py';
  const coreArgs=menuOnly?[process.env.PILOTSUITE_TEST_COMPANION_CHECKOUT||root]:sharedHistoryOnly?['--native-browser','--native-sidebar','--native-zone-history']:['--native-browser'];
@@ -290,11 +313,24 @@ function start(script,args,find){
    await menu.click();
    await appSettings.click();
    await appFrame.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).click();
-   await appFrame.getByText('Home Assistant verbunden',{exact:true}).waitFor();
+   await assertSeparateAppConnection(appFrame.locator('#ps-connection-settings'));
    await menu.click();
    await appFrame.getByRole('navigation',{name:'Arbeitsbereiche',exact:true}).getByText('Habitus-Zonen',{exact:true}).click();
    await appFrame.getByRole('link',{name:'Zonenübersicht',exact:true}).click();
    await zone.waitFor();
+   const witness=await zone.evaluate(node=>{
+    const doc=node.ownerDocument,panel=doc.querySelector('ps-zone-action'),connection=panel?.ha?.connection,actor=panel?.ha?.user?.id;
+    doc.menuReturnWitness={panel,connection,actor};
+    return !!panel&&panel.isConnected&&connection?.connected===true&&typeof actor==='string'&&actor.length>0;
+   });
+   assert.equal(witness,true);
+   const retained=()=>zone.evaluate(node=>{
+    const doc=node.ownerDocument,prior=doc.menuReturnWitness,panel=doc.querySelector('ps-zone-action');
+    return !!prior&&prior.panel===panel&&panel.isConnected&&prior.connection===panel.ha?.connection&&
+     prior.connection.connected===true&&prior.actor===panel.ha?.user?.id;
+   });
+   const beforeDiagnose=await zone.evaluate(node=>node.ownerDocument.location.hash);
+   const pagesBefore=context.pages().length;
    await menu.click();
    const diag=appFrame.getByRole('link',{name:'Diagnose',exact:true});
    if(!await diag.isVisible())await appSettings.click();
@@ -307,11 +343,18 @@ function start(script,args,find){
     console.log('REPRO Alpha124 full-document Diagnose → return loses the authenticated App workspace');
     return;
    }
-   const inner=appFrame.frameLocator('main section.ps-app-utility-in-flow iframe[title="Diagnose"]');
+   const utility=appFrame.locator('main > section.ps-app-utility-in-flow[aria-label="Diagnose"]');
+   const inner=utility.frameLocator('iframe[title="Diagnose"]');
    await inner.getByRole('heading',{name:'Versionen & Speicherpunkte'}).waitFor();
-   await inner.getByRole('link',{name:'Zurück zum System'}).click();
-   await appFrame.locator('dialog[open]').waitFor({state:'hidden'});
+   assert.equal(await inner.getByRole('link',{name:'Zurück zum System',exact:true}).isVisible(),false);
+   const back=utility.getByRole('button',{name:'Zurück zu PilotSuite',exact:true});
+   await back.waitFor();assert.equal(await back.count(),1);
+   await back.click();
+   await utility.waitFor({state:'hidden'});
    await zone.waitFor();
+   assert.equal(await zone.evaluate(node=>node.ownerDocument.location.hash),beforeDiagnose);
+   assert.equal(await retained(),true);
+   assert.equal(context.pages().length,pagesBefore);
    assert.equal(await zone.evaluate(node=>node.ownerDocument.defaultView.menuDocumentMarker),'same-workspace');
    assert.equal(await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
    await menu.click();
@@ -391,7 +434,7 @@ function start(script,args,find){
   console.log('PASS overview shows exact dashboard reference temperature and humidity with readable mobile hierarchy');
   const overviewMedia=zone.locator('.ps-zone-media-status');
   const mediaInOverview=appFrame.locator('ul.ps-zone-list .ps-zone-media-status:visible');
-  await overviewMedia.getByText('♫ Musik läuft',{exact:true}).waitFor();
+  await overviewMedia.getByText('Wiedergabe gemeldet',{exact:true}).waitFor();
   assert.equal(await mediaInOverview.count(),1,'only an explicitly assigned speaker appears; no switch needs to be on');
   const setPeer=async value=>assert.equal((await fixture.ask(
     {operation:'native_media_overview_peer',value},'native_media_overview_peer')).calls,0);
@@ -402,18 +445,18 @@ function start(script,args,find){
   const setOverviewMedia=async value=>assert.equal((await fixture.ask(
     {operation:'native_media_observation',value},'native_media_observation')).calls,0);
   await setOverviewMedia('playing');
-  await overviewMedia.getByText('♫ Musik läuft · Isolierter Titel',{exact:true}).waitFor();
+  await overviewMedia.getByText('Wiedergabe gemeldet · Isolierter Titel',{exact:true}).waitFor();
   await setOverviewMedia('paused');
   await overviewMedia.waitFor({state:'hidden'});
   await setOverviewMedia('assumed');
   assert.equal(await overviewMedia.isVisible(),false);
   await setOverviewMedia('plain');
-  await overviewMedia.getByText('♫ Musik läuft',{exact:true}).waitFor();
+  await overviewMedia.getByText('Wiedergabe gemeldet',{exact:true}).waitFor();
   assert.equal(await mediaInOverview.count(),1);
-  const musicFilter=appFrame.getByRole('button',{name:'Nur Zonen mit Musik',exact:true});
+  const musicFilter=appFrame.getByRole('button',{name:'Nur Zonen mit Wiedergabe',exact:true});
   const musicBadge=musicFilter.locator('.ps-zone-filter-count');
   await musicBadge.filter({hasText:/^1$/}).waitFor();
-  assert.equal(await musicFilter.getAttribute('aria-description'),'1 Zone spielt Musik');
+  assert.equal(await musicFilter.getAttribute('aria-description'),'1 Zone meldet Wiedergabe');
   await primary.setViewportSize({width:320,height:780});
   const filterGroup=appFrame.locator('.ps-zone-filter-chips');
   assert.equal(await filterGroup.evaluate(el=>{
@@ -422,16 +465,16 @@ function start(script,args,find){
     return a.height>=44&&b.height>=44&&a.right<=b.left&&b.right<=el.ownerDocument.defaultView.innerWidth&&status.bottom<=a.top;
   }),true,'narrow phone: side-by-side filter chips are touch-sized and clear of the count');
   await musicFilter.press('Enter');
-  await appFrame.getByText('1 Zone mit laufender Musik',{exact:true}).waitFor();
+  await appFrame.getByText('1 Zone mit gemeldeter Wiedergabe',{exact:true}).waitFor();
   assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),1);
   await zone.focus();
   await setOverviewMedia('paused');
-  await appFrame.getByText('Keine passende Zone mit laufender Musik.',{exact:true}).waitFor();
+  await appFrame.getByText('Keine passende Zone mit gemeldeter Wiedergabe.',{exact:true}).waitFor();
   await musicBadge.waitFor({state:'hidden'});
   assert.equal(await musicFilter.getAttribute('aria-description'),null);
   assert.equal(await musicFilter.evaluate(el=>el.getRootNode().activeElement===el),true);
   await setOverviewMedia('plain');
-  await appFrame.getByText('1 Zone mit laufender Musik',{exact:true}).waitFor();
+  await appFrame.getByText('1 Zone mit gemeldeter Wiedergabe',{exact:true}).waitFor();
   await musicFilter.press('Enter');
   assert.equal(await appFrame.locator('ul.ps-zone-list>li:not([hidden])').count(),13);
   console.log('PASS counts reflect only actual explicitly assigned zone states, hide when none, and preserve focus');

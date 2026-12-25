@@ -65,6 +65,29 @@ class FakeGH:
             assert args[-1]=='Accept: application/octet-stream';return subprocess.CompletedProcess(args,0,data,b'')
         raise AssertionError((method,path))
 
+class VisibilityFakeGH(FakeGH):
+    def __init__(self, mode):
+        super().__init__();self.tag=COMMIT;self.mode=mode;self.reads=0
+    def __call__(self,args,**kw):
+        method=args[args.index('--method')+1];path=args[args.index('--method')+2]
+        def response(data,code=200):
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args,0 if code==200 else 1,f'HTTP/2.0 {code} Test\r\n\r\n'.encode()+json.dumps(data).encode(),b'')
+        if method=='GET' and path==PREFIX+'/releases?per_page=100&page=1' and self.draft:
+            self.reads+=1
+            if self.mode=='never' or self.mode=='once' and self.reads==1:return response([])
+            if self.mode=='foreign':return response([dict(self.draft,id=9)])
+            if self.mode=='duplicate':return response([self.draft,dict(self.draft,id=9)])
+            if self.mode=='wrong-tag':return response([dict(self.draft,target_commitish='main')])
+            if self.mode=='malformed':return response({})
+        if method=='GET' and path==PREFIX+'/releases/7' and self.draft:
+            if self.mode=='denied':return response({},403)
+            if self.mode=='direct404':return response({},404)
+            if self.mode=='drift':self.main='c'*40
+            if self.mode=='tag-drift':self.tag='c'*40
+            if self.mode=='foreign-asset':self.files['foreign']=(55,b'not ours')
+        return super().__call__(args,**kw)
+
 class GitHubAdapterTests(unittest.TestCase):
     def setUp(self):
         self.fake=FakeGH(); self.adapter=GitHubNativeRelease(COMMIT,run=self.fake)
@@ -73,6 +96,34 @@ class GitHubAdapterTests(unittest.TestCase):
     def publish(self):
         return publish_verified_draft(self.intent,self.assets,adapter=self.adapter,
             verify=lambda intent, assets:self.assertEqual((intent,assets),(self.intent,self.assets)))
+
+    def test_created_draft_visibility_wait_only_after_confirmed_create(self):
+        for mode,success,reads,waits in [('once',True,2,[.25]),('never',False,4,[.25,.75,1.5]),('foreign',False,1,[]),('duplicate',False,1,[]),('wrong-tag',False,1,[]),('malformed',False,1,[]),('denied',False,0,[]),('direct404',False,0,[]),('drift',False,0,[]),('tag-drift',False,0,[]),('foreign-asset',False,1,[])]:
+            with self.subTest(mode=mode):
+                f=VisibilityFakeGH(mode);a=GitHubNativeRelease(COMMIT,run=f)
+                with patch.object(delivery,'sleep',create=True) as timing:
+                    if success:a.create_draft(TAG,COMMIT)
+                    else:
+                        with self.assertRaises(ValueError):a.create_draft(TAG,COMMIT)
+                self.assertEqual(f.reads,reads);self.assertEqual([x.args[0] for x in timing.call_args_list],waits)
+                self.assertEqual(f.mutations,['draft'])
+                self.assertEqual(sum(args[args.index('--method')+1]=='POST' for args in f.calls),1)
+                self.assertTrue(all(args[args.index('--method')+1]=='GET' or args[args.index('--method')+2]==PREFIX+'/releases' for args in f.calls))
+    def test_existing_draft_and_published_never_enter_visibility_wait(self):
+        for draft in (True,False):
+            with self.subTest(draft=draft):
+                f=FakeGH();f.tag=COMMIT;f.draft={'id':7,'tag_name':TAG,'target_commitish':COMMIT,'draft':draft};f.files={n:(20+i,data) for i,(n,data) in enumerate(self.assets.items())}
+                a=GitHubNativeRelease(COMMIT,run=f)
+                with patch.object(delivery,'sleep',create=True) as timing:
+                    self.assertEqual(publish_verified_draft(self.intent,self.assets,adapter=a,verify=lambda *_:None),'published_verified' if draft else 'already_published')
+                    timing.assert_not_called()
+                self.assertEqual(f.mutations,['publish'] if draft else [])
+    def test_create_visibility_gap_reproduces_baseline_before_any_upload(self):
+        f=VisibilityFakeGH('once');a=GitHubNativeRelease(COMMIT,run=f)
+        with patch.object(delivery,'sleep',create=True):
+            result=publish_verified_draft(self.intent,self.assets,adapter=a,verify=lambda *_:None)
+        self.assertEqual(result,'published_verified')
+        self.assertEqual(f.mutations,['draft',*sorted(ASSETS),'publish'])
 
     def test_create_only_exact_redownload_and_idempotent(self):
         self.assertEqual(self.publish(),'published_verified')

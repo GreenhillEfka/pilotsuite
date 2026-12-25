@@ -9,13 +9,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const mono=()=>performance.now();
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
- const natural=process.argv.includes('--natural-ready'),runtime=process.argv.includes('--staged');
+ const natural=process.argv.includes('--natural-ready'),runtime=process.argv.includes('--staged'),previewComparison=process.argv.includes('--preview-comparison'),combinedBrain=process.argv.includes('--combined-scene-brain');
+ assert(!combinedBrain||previewComparison);
  assert(!(natural&&runtime));const staged=natural||runtime,packaged=process.env.PROBE_SURFACE==='app',ownerCase=process.env.PROBE_CASE==='owner';
- assert(!ownerCase||staged);
+ assert(!ownerCase||staged);assert(!previewComparison||natural&&!packaged&&!ownerCase&&process.env.PROBE_WIDTH==='1280'&&process.env.PILOTSUITE_EXPECTED_CORE==='2026.12.3');
  const root=path.resolve(__dirname,'..');
  const child=spawn(process.env.HA_PROTOCOL_PYTHON,[path.join(__dirname,'test_disposable_ha_active_path.py'),
     '--scene-aftercheck-browser',natural?'--scene-aftercheck-natural-ready':runtime?'--scene-aftercheck-runtime':'--scene-aftercheck',
-    ...(packaged?['--scene-aftercheck-app-browser']:[]),...(ownerCase?['--scene-aftercheck-owner-browser']:[])],{stdio:['pipe','pipe','inherit']});
+    ...(previewComparison?['--scene-preview-comparison-browser']:[]),...(packaged?['--scene-aftercheck-app-browser']:[]),...(ownerCase?['--scene-aftercheck-owner-browser']:[])],{stdio:['pipe','pipe','inherit']});
  const temp=packaged?fs.mkdtempSync(path.join(process.env.TMPDIR||'/tmp','ps-scene-aftercheck-app-host-')):null;
  const app=packaged?spawn(process.env.PYTHON,['scripts/stock_entry_browser_fixture.py',temp,'empty'],
    {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']}):null;
@@ -51,6 +52,11 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   console.log('PASS exact copied scene observer source sha256='+fixture.source_sha+' source_ready='+fixture.source_ready+
    ' natural_ready='+natural+' explicit_test_override='+fixture.test_override);
   const scope=fixture.scope;assert(/^scene\.[a-z0-9_]+$/.test(scope.entity));
+  if(previewComparison){
+   assert.equal(fixture.version,process.env.PILOTSUITE_EXPECTED_CORE);assert.equal(fixture.preview_comparison,true);
+   const names=['native.py','zone.js','scene_scope.py','zone_scene_snapshot.py'];assert.deepEqual(Object.keys(fixture.preview_sources).sort(),names.sort());
+   for(const name of names)assert.equal(fixture.preview_sources[name],require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(root,'custom_components/pilotsuite_single_action',name))).digest('hex'));
+  }
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const widths=process.env.PROBE_WIDTH?[Number(process.env.PROBE_WIDTH)]:[320,1280];
   for(const width of widths){
@@ -58,7 +64,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    const context=await browser.newContext({viewport:{width:Math.max(width,1280),height:900},locale:'en-US'}),page=await context.newPage();
    page.setDefaultTimeout(25000);
    const requests=[],results=[],scenes=[],forbidden=[],watches=new Map(),notices=[];let socketNumber=0,held=false,deliveredAt=0,serverReceiptAt=0,delayConfirm=staged,serial=0;
-   let holdInspection=false,releaseInspection=null;
+   let holdInspection=false,releaseInspection=null,holdPreviewComparison=false,releasePreviewComparison=null;const authenticatedSockets=new Set(),previewWorkspaceRequests=[],previewOverviewReceipts=[],brainRequests=[],brainReceipts=[];
    const serverCloses=[],auths=new Map(),mock=[];
    await context.routeWebSocket(u=>u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
     const n=++socketNumber,server=socket.connectToServer(),tracked=new Map();let queue=[],holding=false;
@@ -75,7 +81,8 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
      else if(packaged&&r?.type==='supervisor/ingress/validate_session'&&r.session==='fixture-only-session')result={};
      else if(packaged&&r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
      if(result!==undefined){mock.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;}
-     if(r?.type==='pilotsuite_single_action/workspace')tracked.set(r.id,{type:r.type,anchor:r.anchor});
+     if(r?.type==='pilotsuite_single_action/workspace'){const req={type:r.type,anchor:r.anchor};if(combinedBrain&&r.include_device_scope===true&&r.include_rule_parameters===true){Object.assign(req,{n,id:r.id,device:true,rules:true});brainRequests.push(req);}tracked.set(r.id,req);if(previewComparison)previewWorkspaceRequests.push(r.anchor??null);}
+     if(combinedBrain&&r?.type==='pilotsuite_single_action/brain_topology'){const req={n,id:r.id,type:r.type,anchor:r.anchor};brainRequests.push(req);tracked.set(r.id,req);}
      if(r&&['pilotsuite_single_action/scene_preview','pilotsuite_single_action/confirm','pilotsuite_single_action/scene_difference','pilotsuite_single_action/scene_aftercheck_watch'].includes(r.type)){
       const req={n,...r,sent:++serial};requests.push(req);tracked.set(r.id,req);
       if(req.type.endsWith('/scene_aftercheck_watch'))watches.set(n+':'+r.id,req);
@@ -87,6 +94,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     server.onMessage(raw=>{
      const decoded=decode(raw),messages=Array.isArray(decoded)?decoded:[decoded];let holdThis=false,heldInspection=null;
      for(const r of messages){
+      if(r?.type==='auth_ok')authenticatedSockets.add(n);
       if(ownerCase&&r?.type==='auth_ok'&&auths.has(n))auths.get(n).confirmed=true;
       if(r?.type==='event'&&watches.has(n+':'+r.id)){
        assert.deepEqual(r.event,{invalidated:true});
@@ -95,12 +103,19 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
       if(r?.type==='result'&&tracked.has(r.id)){
       const req=tracked.get(r.id);tracked.delete(r.id);
       if(req.type.endsWith('/workspace')){
+       if(combinedBrain&&req.device===true&&req.rules===true)brainReceipts.push({req,success:r.success===true,scene:r.result?.scenes?.filter(row=>row.entity===scope.entity),standalone:r.result?.device_scope?.standalone?.filter(x=>x===scope.entity).length,grouped:(r.result?.device_scope?.devices??[]).flatMap(d=>d.entities??[]).filter(x=>x===scope.entity).length});
+       if(previewComparison&&req.anchor===undefined&&r.success&&Array.isArray(r.result?.zones))
+        previewOverviewReceipts.push(r.result.zones.map(row=>({anchor:row.anchor,name:row.name})));
        if(req.anchor===scope.anchor&&r.success){
         const scene=r.result?.scenes?.filter(row=>row.entity===scope.entity);
         if(scene?.length===1)scenes.push({cap:scene[0].aftercheck_watch_supported,legacy:scene[0].aftercheck_preview_supported,revision:scene[0].revision});
        }
-      }else{
+      }else if(combinedBrain&&req.type.endsWith('/brain_topology')){brainReceipts.push({req,success:r.success===true});}
+      else{
        results.push({req,success:r.success,result:r.result,error:r.error?.code,ack:++serial});
+       if(previewComparison&&req.type.endsWith('/scene_preview')&&r.success&&holdPreviewComparison){
+        holdPreviewComparison=false;heldInspection=r;
+       }
        if(req.type.endsWith('/scene_difference')&&r.success&&req.include_scene_aftercheck===true&&holdInspection){
         holdInspection=false;heldInspection=r;
        }
@@ -115,7 +130,8 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
       // elements, in order, and the original array envelope if batched.
       const remaining=messages.filter(item=>item!==heldInspection);
       if(remaining.length)socket.send(JSON.stringify(Array.isArray(decoded)?remaining:remaining[0]));
-      releaseInspection=()=>socket.send(JSON.stringify(Array.isArray(decoded)?[heldInspection]:heldInspection));
+      const release=()=>socket.send(JSON.stringify(Array.isArray(decoded)?[heldInspection]:heldInspection));
+      if(previewComparison)releasePreviewComparison=release;else releaseInspection=release;
       return;
      }
      // Forward the HA frames byte-for-byte, in original order. Only the
@@ -161,7 +177,21 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    if(packaged)await loginApp();
    const panel=()=>view.locator('ps-zone-action').first();
    async function showZone(){
-    if(!packaged)await page.goto(origin+'/pilotsuite-zone?zone='+encodeURIComponent(scope.anchor));
+    if(previewComparison){
+     await page.goto(origin+'/pilotsuite-zone');
+     assert.equal(scope.anchor,'binary_sensor.anchor');
+     const zone=panel().locator('[data-ps-zone-overview] > li > button.ps-zone-open');
+     const exact=zone.filter({has:page.locator('[data-ps-presence-anchor="binary_sensor.anchor"]')});
+     await exact.waitFor();
+     const entry=await panel().evaluate(el=>({hasQuery:!!el.ownerDocument.defaultView.location.search,jumpHost:el.nativeZoneJumpHost(),historyWindow:!!el.nativeZoneHistoryWindow(),sidebarTitle:el.ha.panels?.['pilotsuite-zone']?.title==='PilotSuite',anchorNull:el.anchor==null}));
+     console.log('Scene preview ordinary stock sidebar entry',JSON.stringify(entry));
+     assert.deepEqual(entry,{hasQuery:false,jumpHost:false,historyWindow:true,sidebarTitle:false,anchorNull:true});
+     assert.deepEqual(previewOverviewReceipts.at(-1),[{anchor:scope.anchor,name:'anchor'}]);
+     assert.equal(await zone.count(),1);assert.equal(await exact.count(),1);
+     const title=exact.locator('strong');await title.waitFor();assert.equal(await title.textContent(),'anchor');
+     console.log('Scene preview exact existing overview roster and typed visible anchor matched');
+     await exact.press('Enter');
+    }else if(!packaged)await page.goto(origin+'/pilotsuite-zone?zone='+encodeURIComponent(scope.anchor));
     else{
      const selected=panel().getByRole('heading',{name:'Aftercheck fixture',exact:true}),zone=panel().locator('[data-ps-zone-overview] > li > button.ps-zone-open');
      if(!await selected.isVisible()&&!await zone.first().isVisible()){
@@ -199,6 +229,97 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    await open();const preview=await waitResult(row=>row.req.type===comp('scene_preview'));
    assert.equal(preview.success,true);expectScope(preview.req,staged?true:undefined);
    assert.equal(pick('confirm').length,0);
+   if(previewComparison){
+    const sameHost=()=>panel().evaluate(el=>window.sceneProofPanel===el&&window.sceneProofDocument===el.ownerDocument&&window.sceneProofConnection===el.ha.connection&&el.ha.connection.connected===true);
+    const auditReadOnly=async()=>{const audit=await command('audit');assert.equal(audit.scene_calls,0);assert.equal(audit.event_count,0);
+     assert.equal(audit.postsetup_services,0);assert.equal(audit.postsetup_registry,0);assert.equal(audit.initial_states_unchanged,true);return audit;};
+    const checkWire=receipt=>{
+     assert(receipt.success&&authenticatedSockets.has(receipt.req.n));expectScope(receipt.req,true);
+     assert.equal(receipt.result.aftercheck_available,true);assert.match(receipt.result.aftercheck_id,/^[a-f0-9]{32}$/);
+     assert.equal(receipt.result.targets,2);assert.equal(receipt.result.comparison.entity,scope.entity);assert.equal(receipt.result.comparison.revision,scope.revision);
+     const rows=receipt.result.comparison.rows;assert.deepEqual(rows.map(row=>row.entity).sort(),Object.keys(fixture.targets).sort());
+     for(const row of rows){assert.equal(row.target.state,fixture.targets[row.entity]);assert.equal(row.current.state,row.target.state==='on'?'off':'on');assert.equal(row.status,'changed');}
+     return rows;
+    };
+    const comparison=()=>card().locator('.ps-scene-confirm details[data-ps-scope-dry]');
+    const rows=checkWire(preview);assert.equal(await sameHost(),true);
+    assert.deepEqual(await panel().evaluate((el,ids)=>ids.map(id=>[id,el.ha.states[id].state,el.ha.states[id].attributes.friendly_name??id]),rows.map(r=>r.entity)),
+     rows.map(r=>[r.entity,r.current.state,r.name]));
+    for(const row of rows){const describe=value=>value.state==='off'?'Aus':'Ein'+(Number.isInteger(value.brightness)?' · '+Math.round(value.brightness*100/255)+' %':'');
+     await comparison().getByText(row.name+': '+describe(row.current)+' → '+describe(row.target)+' · Weicht vom Ziel ab',{exact:true}).waitFor();}
+    await comparison().getByText('Momentaufnahme: Ist → Szenenziel. Noch nicht gestartet; keine Gerätewirkung belegt.',{exact:true}).waitFor();
+    assert.equal(await comparison().locator('li').count(),2);await auditReadOnly();
+    await card().getByRole('button',{name:'Abbrechen',exact:true}).press('Enter');assert.equal(await comparison().count(),0);
+    assert.equal(pick('scene_preview').length,1);assert.equal(pick('confirm').length,0);
+    holdPreviewComparison=true;await open();const heldPreview=await waitResult(row=>row.req===pick('scene_preview').at(1));
+    checkWire(heldPreview);assert.equal(heldPreview.req.n,preview.req.n);assert.equal(holdPreviewComparison,false);assert(releasePreviewComparison);
+    assert.equal(await comparison().count(),0,'actual response held before mount');
+    const beforeNav=await card().evaluate(el=>{
+     const panel=el.getRootNode().host,markers=el.querySelectorAll('details[data-ps-scope-dry]');
+     window.sceneOldPreviewCard=el;window.sceneOldPreviewMarker=markers[0];window.sceneOldPreviewSeq=panel.seq;
+     return {hasQuery:!!el.ownerDocument.defaultView.location.search,jumpHost:panel.nativeZoneJumpHost(),historyWindow:!!panel.nativeZoneHistoryWindow(),
+      cardConnected:el.isConnected,markerCount:markers.length,markerHidden:markers[0]?.hidden===true};
+    });
+    console.log('Scene preview before actual overview destination',JSON.stringify(beforeNav));
+    assert.deepEqual(beforeNav,{hasQuery:false,jumpHost:false,historyWindow:true,cardConnected:true,markerCount:1,markerHidden:true});
+    const navWorkspaceBefore=previewWorkspaceRequests.length;
+    // Real deliberate same-document panel navigation. Its normal overview
+    // request is unrelated; no new scene read may be generated by release.
+    await panel().getByRole('navigation',{name:'Navigation in dieser Zone',exact:true}).getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');
+    await panel().getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();
+    await panel().locator('[data-ps-zone-overview]').waitFor();assert.equal(await sameHost(),true);
+    assert.equal(await panel().evaluate(el=>el.ha.user.id),actor);
+    const afterNav=await panel().evaluate(el=>({hasQuery:!!el.ownerDocument.defaultView.location.search,jumpHost:el.nativeZoneJumpHost(),historyWindow:!!el.nativeZoneHistoryWindow(),
+      anchorNull:el.anchor===null,seqChanged:el.seq!==window.sceneOldPreviewSeq,
+      oldCardConnected:window.sceneOldPreviewCard.isConnected,oldMarkerConnected:window.sceneOldPreviewMarker.isConnected,
+      oldRootStillCurrent:window.sceneOldPreviewCard.getRootNode()===el.shadowRoot,rosterVisible:!!el.shadowRoot.querySelector('[data-ps-zone-overview]')?.getClientRects().length,
+      focusInOldCard:window.sceneOldPreviewCard.contains(el.shadowRoot.activeElement)}));
+    const navReads=previewWorkspaceRequests.slice(navWorkspaceBefore);
+    console.log('Scene preview after actual overview destination',JSON.stringify({...afterNav,
+      currentSceneCardCount:await card().count(),currentSceneCardVisible:await card().count()?await card().first().isVisible():false,
+      overviewReads:navReads.filter(anchor=>anchor===null).length,selectedReads:navReads.filter(anchor=>anchor===scope.anchor).length}));
+    assert.deepEqual(afterNav,{hasQuery:false,jumpHost:false,historyWindow:true,anchorNull:true,seqChanged:true,oldCardConnected:false,oldMarkerConnected:false,oldRootStillCurrent:false,rosterVisible:true,focusInOldCard:false});
+    assert.equal(navReads.filter(anchor=>anchor===null).length,1);assert.equal(navReads.filter(anchor=>anchor===scope.anchor).length,0);
+    assert.equal(await card().count(),0);
+    const selectedBeforeRelease=previewWorkspaceRequests.filter(anchor=>anchor===scope.anchor).length;
+    releasePreviewComparison();await page.waitForTimeout(250);
+    assert.equal(previewWorkspaceRequests.filter(anchor=>anchor===scope.anchor).length,selectedBeforeRelease,'no selected scope re-read after held reply');
+    assert.equal(await sameHost(),true);assert.equal(await card().count(),0);assert.equal(await panel().locator('.ps-scene-confirm').count(),0);
+    assert.equal(pick('scene_preview').length,2);assert.equal(pick('confirm').length,0);assert.equal(pick('scene_difference').length,0);assert.equal(pick('scene_aftercheck_watch').length,0);assert.deepEqual(forbidden,[]);
+    const audit=await auditReadOnly();assert.equal(audit.state_listener_delta,before.state_listener_delta);
+    console.log('PASS genuine isolated stock Native scene preview current-to-target '+JSON.stringify({core:fixture.version,width,actualRows:2,sameActorSocketDocument:true,naturalReady:fixture.natural_ready,postsetupServices:0,postsetupRegistry:0,unchangedExactStates:true,explicitPreviewReads:2,heldOriginalReplyRetired:true,observationWatchReads:0,comparisonReadRequests:0,addedSelectedScopeReadsAfterRelease:0,commands:0,deliberateLocalAlleZonenNavigation:true,sidebarTitle:false}));
+    if(combinedBrain){
+     const checkSame=async()=>{assert.equal(await sameHost(),true);assert.deepEqual(await panel().evaluate(el=>[el.ha.user.id,el.ha.user.is_admin]),[actor,true]);assert(authenticatedSockets.has(preview.req.n));assert.equal(socketNumber,preview.req.n);assert.equal(context.pages().length,1);};
+     const checkPair=(from,where)=>{const actual=brainRequests.slice(from).filter(row=>row.anchor===scope.anchor);const workspace=actual.filter(row=>row.device===true&&row.rules===true&&row.type===comp('workspace')),topology=actual.filter(row=>row.type===comp('brain_topology'));
+      assert.equal(workspace.length,1,where+' exact device+rule workspace');assert.equal(topology.length,1,where+' exact topology');assert.equal(actual.length,2,where+' no duplicate selected structural reads');
+      assert(actual.every(row=>row.n===preview.req.n));const w=brainReceipts.find(row=>row.req===workspace[0]),t=brainReceipts.find(row=>row.req===topology[0]);assert(w?.success&&t?.success,where+' actual selected receipts');
+      assert.equal(w.standalone,1);assert.equal(w.grouped,0);assert.equal(w.scene?.length,1);const scene=w.scene[0];assert.deepEqual({entity:scene.entity,name:scene.name,revision:scene.revision,targets:scene.targets,watch:scene.aftercheck_watch_supported},{entity:scope.entity,name:'Aftercheck fixture',revision:scope.revision,targets:2,watch:true});assert(!['from_dashboard','dry_only','copy'].some(key=>Object.hasOwn(scene,key)));return actual.length;};
+     const checkSceneMap=async(where,root)=>{const inventory=root.locator('[data-brain-complete-inventory]'),row=inventory.locator('[data-brain-inventory-entity="'+scope.entity+'"]');await row.waitFor({state:'attached'});assert.equal(await row.count(),1);assert.equal(await row.locator('strong').textContent(),'Aftercheck fixture');assert.equal(await row.locator('button,a,[role="button"]').count(),0);
+      const marker=root.locator('.brain-figure [data-brain-key="'+scope.entity+'"]'),named=root.locator('[data-brain-node-entity="'+scope.entity+'"]');await marker.waitFor({state:'attached'});assert.equal(await marker.count(),1);assert.match(await marker.getAttribute('title'),/^Aftercheck fixture/);assert.equal(await named.count(),1);assert.match(await named.textContent(),/Aftercheck fixture/);assert.equal(await named.locator('button,a,[role="button"]').count(),0);
+      const currentReads=brainRequests.length;if(!await inventory.evaluate(el=>el.open)){await inventory.locator('summary').press('Enter');await row.waitFor({state:'visible'});}else await row.waitFor({state:'visible'});
+      await page.waitForTimeout(250);assert.equal(brainRequests.length,currentReads,where+' passive inventory no structural re-read');await checkSame();};
+     await checkSame();const fullFrom=brainRequests.length;
+     await panel().getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'3D-Brain',exact:true}).press('Enter');
+     await panel().getByRole('heading',{name:'3D-Brain',exact:true}).waitFor();await panel().getByRole('button',{name:'In anchor zoomen',exact:true}).press('Enter');
+     await panel().getByRole('heading',{name:'Zonenkarte: anchor',exact:true}).waitFor();await checkSceneMap('Full',panel());assert.equal(checkPair(fullFrom,'Full'),2);const fullReads=brainRequests.length;
+     await panel().getByRole('navigation',{name:'PilotSuite',exact:true}).getByRole('button',{name:'Habitus-Zonen',exact:true}).press('Enter');
+     await panel().getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();const overview=panel().locator('[data-ps-zone-overview] > li > button.ps-zone-open'),exact=overview.filter({has:page.locator('[data-ps-presence-anchor="binary_sensor.anchor"]')});await exact.waitFor();assert.equal(await overview.count(),1);assert.equal(await exact.count(),1);assert.equal(await exact.locator('strong').textContent(),'anchor');
+     assert.equal(brainRequests.length,fullReads,'ordinary overview not another selected structural query');const miniFrom=brainRequests.length;await exact.press('Enter');
+     const mini=panel().locator('[data-ps-mini-brain]');await mini.waitFor();if(!await mini.evaluate(el=>el.open)){await mini.locator('summary').press('Enter');}
+     await mini.getByRole('heading',{name:'Zonenkarte: anchor',exact:true}).waitFor();const deep=mini.getByRole('button',{name:'Regelstruktur und Gerätegruppen laden',exact:true});if(await deep.isVisible())await deep.press('Enter');
+     const miniInventory=mini.locator('[data-brain-complete-inventory]'),miniRow=miniInventory.locator('[data-brain-inventory-entity="'+scope.entity+'"]'),miniMap=mini.locator('.brain-figure'),miniMarker=miniMap.locator('[data-brain-key="'+scope.entity+'"]');
+     await miniRow.waitFor({state:'attached'});assert.equal(await miniRow.count(),1);assert.equal(await miniRow.locator('strong').textContent(),'Aftercheck fixture');assert.equal(await miniRow.locator('button,a,[role="button"]').count(),0);assert.equal(await miniMarker.count(),0,'default Mini compact map omits standalone scene');
+     assert.equal(checkPair(miniFrom,'Mini compact'),2);await checkSame();const miniDensityReads=brainRequests.length;
+     const density=mini.getByRole('button',{name:'Alle geladenen Entitäten anzeigen',exact:true});await density.waitFor();assert.equal(await density.count(),1);await density.press('Enter');assert.equal(await miniMap.getAttribute('data-brain-coverage-map'),'groups');
+     const other=miniMap.locator('[data-brain-coverage-group="other"]');await other.waitFor();assert.equal(await other.count(),1);await other.press('Enter');assert.equal(await miniMap.getAttribute('data-brain-coverage-map'),'page');
+     await checkSceneMap('Mini density',mini);assert.equal(await miniMarker.getAttribute('data-brain-coverage-role'),'primary');assert.equal(brainRequests.length,miniDensityReads,'deliberate density and group navigation add no structural reads');assert.equal(checkPair(miniFrom,'Mini'),2);await checkSame();
+     console.log('PASS Mini compact inventory and deliberate Other density group '+JSON.stringify({defaultInventory:true,defaultMarkerAbsent:true,exactPrimaryMarker:true,addedStructuralReads:0,sameActorDocumentSocket:true}));
+     const finalBrainReads=brainRequests.length;await panel().getByRole('navigation',{name:'Navigation in dieser Zone',exact:true}).getByRole('button',{name:'Alle Zonen',exact:true}).press('Enter');await panel().getByRole('heading',{name:'Habitus-Zonen',exact:true}).waitFor();await panel().locator('[data-ps-zone-overview]').waitFor();assert.equal(await panel().evaluate(el=>el.anchor===null),true);assert.equal(await mini.count(),0);await page.waitForTimeout(250);assert.equal(brainRequests.length,finalBrainReads);await checkSame();
+     assert.equal(pick('scene_preview').length,2);assert.equal(pick('confirm').length,0);assert.equal(pick('scene_difference').length,0);assert.equal(pick('scene_aftercheck_watch').length,0);assert.deepEqual(forbidden,[]);const combinedAudit=await auditReadOnly();assert.equal(combinedAudit.state_listener_delta,before.state_listener_delta);
+     console.log('PASS genuine combined scene and standalone Brain '+JSON.stringify({core:fixture.version,width,actualSafeScene:true,fullStandaloneScene:true,miniStandaloneScene:true,exactSelectedStructuralReads:{full:2,mini:2},passiveInventoryAddedStructuralReads:0,sameActorDocumentSocket:true,postsetupServices:0,postsetupRegistry:0,unchangedExactStates:true,commands:0,strictSceneReceiptRetained:true,normalViewLifecycleReadsSeparate:true}));
+    }
+    await context.close();continue;
+   }
    if(!staged){
     assert.equal(preview.result.aftercheck_id,undefined);
     assert.equal(preview.result.aftercheck_available,undefined);

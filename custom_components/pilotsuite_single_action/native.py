@@ -30,7 +30,7 @@ from .light_closure import LightNode, verify_light_closure
 from .brain_device_scope import MANUAL_LIGHTING_LABEL, project_devices, project_manual_lighting, project_manual_control, project_players, project_player_domains, camera_membership_keys, project_direct_helper_original_identities, project_device_original_identities, restrict_device_original_identities
 from .brain_entity_labels import project_entity_labels
 from .zone_label_membership import project_zone_label_membership, project_brain_search
-from .zone_membership_review import project_zone_membership_review
+from .zone_membership_review import project_zone_membership_review, admin_discovery_page
 from .native_zone_label_edit import bind_membership, changed_labels, LabelPreviews
 from .brain_motion_routes import Place, recorded_motion_routes
 from .brain_motion_topology import read_confirmed_topology
@@ -39,15 +39,20 @@ from .scene_scope import SCENE_LABEL, native_scene, mixed_scene_dry
 from .native_end_script_revision import loaded_end_script_revision
 from .switch_wrapper import wrapper_proof
 from .zone_activity_evidence import recorder_zone_activity
-from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, androidtv_remote_command, direct_volume_step, matching_androidtv_remote, media_command, sonos_singleton_group
+from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, androidtv_remote_command, direct_volume_step, direct_media_stop, matching_androidtv_remote, media_command, sonos_singleton_group, MediaCommandWitnesses
 from .zone_scene_snapshot import capture_scene, compare_loaded_light_scene, valid_draft_overlap_rows
 from .lux_proof import condition_projection as project_lux_condition
 from .percent_proof import trigger_projection as project_percent_trigger
 
 PANEL = 'pilotsuite-zone'
 NATIVE_CONTROL_PROTOCOL = 3
+# Staged only. No ordinary capability or UI requests this mode; live withdrawal
+# and workspace unload still require genuine acceptance before activation.
+ADMIN_ZONE_DISCOVERY_READY = False
+# Disabled until genuine native management UI role-loss acceptance.
+NATIVE_MANAGEMENT_WATCH_READY = False
 # Generated source build stamp, captured by the loaded module; not a runtime file scan.
-NATIVE_BACKEND_BUILD = "3d1e6472bd8a026cf2d9be3a41320759a34f074bac9bd71a236c7eb6d40d42f1"
+NATIVE_BACKEND_BUILD = "5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94"
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 READ_ONLY_COVER_CLASSES=frozenset(('blind','curtain','shade','shutter'))
 READ_ONLY_COVER_STATES=frozenset(('open','closed','opening','closing'))
@@ -56,6 +61,27 @@ VACUUM_ACTIONS = {'start':VacuumEntityFeature.START,'pause':VacuumEntityFeature.
                   'return_to_base':VacuumEntityFeature.RETURN_HOME}
 from .parameters import (DIM, MINUTES, LUX, PERCENT, brightness, limits, linked_rule, linked_lux_rule, linked_percent_rule,
                          lux_limits, lux_source, minutes_source, percent_limits, percent_source, whole, command)
+
+
+def native_discovery_configured_facts(hass,registry,snapshot,readable,device):
+    """Existing deliberate discovery page only; no external query or grant.
+
+    This is an in-memory stock join on the caller's admitted registry snapshot.
+    Unsupported Core or missing components retains registry-only discovery.
+    """
+    if CORE_VERSION not in ('2026.12.2','2026.12.3'):return None
+    try:
+        from homeassistant.core import State
+        from homeassistant.components.automation.entity import AutomationEntity
+        from homeassistant.components.homeassistant.scene import DATA_PLATFORM,HomeAssistantScene
+        from .parameters import native_component
+        from .brain_topology import loaded_discovery_reference_facts
+        automations=native_component(hass,'automation');scenes=hass.data.get(DATA_PLATFORM)
+        if automations is None or scenes is None:return None
+        return loaded_discovery_reference_facts(snapshot,readable,device,hass=hass,
+            registry_get=registry.async_get,state_get=hass.states.get,automation_get=automations.get_entity,
+            scene_get=scenes.entities.get,automation_type=AutomationEntity,scene_type=HomeAssistantScene,state_type=State)
+    except (ImportError,AttributeError,KeyError,TypeError,ValueError,OverflowError,RecursionError):return None
 
 
 def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _stock_cover=False, _inventory=False, _anchor_index=None):
@@ -385,6 +411,7 @@ def workspace_readings(hass, registry, user, anchor, only=None, *, references_on
             value=float(state.state)
         except (ValueError,TypeError,OverflowError):continue
         if (not isfinite(value) or kind=='illuminance' and value<0
+                or kind=='temperature' and value<(-273.15 if unit=='°C' else -459.67)
                 or kind in ('coverage','humidity') and not 0<=value<=100):continue
         readings[kind].append({'entity':row.entity_id,'kind':kind,'value':value,'unit':unit,'name':state.name})
     # Cardinality is independent of measurement availability. Existing
@@ -1420,6 +1447,224 @@ async def register_styx_panel_preview(hass, authorize):
     register_styx_text_routes(hass,authorize)
 
 
+class NativeManagementWatchLeases:
+    """Bounded, one-shot notification slots, no authority or persisted data."""
+    def __init__(self, clock, schedule, *, cap=16):
+        self.clock,self.schedule,self.cap=clock,schedule,cap
+        self.active={}
+
+    def current(self, connection, anchor=None, *, require_registry=False):
+        # A fresh check of the one existing acknowledged slot, not a new
+        # subscription or an authority grant. A retired slot never revives.
+        lease=self.active.get(id(connection))
+        if lease is None or lease[0] is not connection:return None
+        return lease[3](anchor,require_registry)
+
+    def retire(self, connection):
+        # Only the actual current connection can retire its own live slot.
+        lease=self.active.get(id(connection))
+        if lease is not None and lease[0] is connection:lease[4]()
+
+    def open(self, connection, subscription, deadline, authority, observe, notify, acknowledge, *, registry_enabled=False):
+        key=id(connection);now=self.clock()
+        if (type(subscription) is not int or subscription<=0 or key in self.active
+                or len(self.active)>=self.cap or subscription in connection.subscriptions
+                or type(deadline) not in (int,float) or not isfinite(deadline) or not 0<deadline-now<=600):
+            return False
+        removers=[];live=True;armed=False;registry_anchor=None
+
+        def allowed():
+            try:return live and self.clock()<deadline and authority() is True
+            except Exception:return False
+
+        def finish(*,message=False,owned_slot=True):
+            nonlocal live
+            if not live:return
+            live=False
+            if self.active.get(key) is lease:self.active.pop(key,None)
+            if owned_slot and connection.subscriptions.get(subscription) is closed:
+                connection.subscriptions.pop(subscription,None)
+            if message and armed:
+                try:notify(subscription,{'invalidated':True})
+                except Exception:pass
+            for remove in removers:
+                try:remove()
+                except Exception:pass
+            removers.clear()
+
+        def closed():finish(owned_slot=False) # Stock close/unsubscribe owns slot removal.
+        def invalidate(*_):finish(message=True)
+        witness=object()
+
+        def registry_changed(*_):
+            # Discovery includes the whole readable registry, so any of the
+            # four stock registry events can invalidate its selected scope.
+            # Ordinary unbound management has no discovery data to retire.
+            if registry_anchor is not None:invalidate()
+
+        def current(anchor=None,require_registry=False):
+            nonlocal registry_anchor
+            if not armed:return None
+            if (self.active.get(key) is not lease or connection.subscriptions.get(subscription) is not closed
+                    or not allowed()):
+                invalidate();return None
+            if (require_registry or anchor is not None) and registry_enabled is not True:return None
+            if anchor is not None:
+                # The caller binds only after exact current server admission.
+                if type(anchor) is not str or not anchor:return None
+                if registry_anchor is not None and registry_anchor!=anchor:
+                    invalidate();return None
+                registry_anchor=anchor
+            return witness
+
+        lease=(connection,subscription,closed,current,invalidate)
+        if not allowed():return False
+        connection.subscriptions[subscription]=closed;self.active[key]=lease
+        try:
+            for remove in observe(invalidate,registry_changed):
+                if not live:remove();return False
+                removers.append(remove)
+            remove=self.schedule(max(0,deadline-self.clock()),invalidate)
+            if not live:remove();return False
+            removers.append(remove)
+            if not allowed():finish();return False
+            acknowledge(subscription)
+            armed=True
+            return True
+        except Exception:
+            finish();return False
+
+
+def register_native_management_watch(hass,source,self_admin):
+    """Disabled, native-management-only UI invalidation prototype.
+
+    Request type identifies the narrow intent, not the browser route. The
+    future native UI owns route lifetime; the ACK is not a permission grant.
+    """
+    if NATIVE_MANAGEMENT_WATCH_READY is not True or CORE_VERSION not in ('2026.12.2','2026.12.3'):
+        return
+    from homeassistant.auth import EVENT_USER_UPDATED,EVENT_USER_REMOVED
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from homeassistant.auth.models import TOKEN_TYPE_NORMAL,User
+    from homeassistant.auth.permissions.const import CAT_ENTITIES
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+    from homeassistant.core import callback
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    from .native_workspace_entry import is_workspace_entry,YAML_OWNER
+    from time import time
+    leases=NativeManagementWatchLeases(monotonic,lambda delay,fire:hass.loop.call_later(delay,fire).cancel)
+
+    @ws.require_admin
+    @ws.websocket_command({'type':DOMAIN+'/native_management_watch'})
+    @ws.async_response
+    async def native_management_watch(_hass,connection,msg):
+        unavailable=lambda:connection.send_error(msg['id'],'unavailable','Management watch unavailable')
+        if (NATIVE_MANAGEMENT_WATCH_READY is not True or _hass is not hass
+                or set(msg)!={'id','type'} or msg['type']!=DOMAIN+'/native_management_watch'):
+            unavailable();return
+        session=connection.refresh_token_id
+        auth_close=connection.subscriptions.get('auth')
+        attached=connection.user;actor=getattr(attached,'id',None)
+        if not session or not callable(auth_close) or type(actor) is not str or not actor:
+            unavailable();return
+        try:
+            user=await self_admin(connection)
+            if user is not attached or type(user) is not User or user.id!=actor:
+                unavailable();return
+            groups=user.groups
+            group_ids=tuple(group.id for group in groups)
+            workspace_id=source.workspace_entry_id
+            yaml_owned=hass.data.get(YAML_OWNER)
+            workspace=hass.config_entries.async_get_entry(workspace_id) if workspace_id else None
+            token=hass.auth.async_get_refresh_token(session)
+            initial_expiry=getattr(token,'expire_at',None)
+            if type(initial_expiry) not in (int,float) or not isfinite(initial_expiry):
+                unavailable();return
+            # Conservative monotonic deadline captured before the final synchronous
+            # admission pass; the setup work cannot extend the token/route bound.
+            now=monotonic();duration=min(600,initial_expiry-time());deadline=now+duration
+            if not 0<duration<=600:
+                unavailable();return
+
+            def authority():
+                # Match the existing stock human/sole-system-admin witness.
+                # Silent private policy changes are not a supported event.
+                if (NATIVE_MANAGEMENT_WATCH_READY is not True or not source._active()
+                        or connection.user is not user or user.id!=actor or user.is_active is not True or user.system_generated or user.is_admin is not True
+                        or user.groups is not groups or tuple(group.id for group in user.groups)!=group_ids
+                        or not (user.is_owner is True or len(groups)==1 and groups[0].id==GROUP_ID_ADMIN
+                                and groups[0].system_generated is True and type(groups[0].policy) is dict
+                                and set(groups[0].policy)=={CAT_ENTITIES} and groups[0].policy[CAT_ENTITIES] is True)
+                        or connection.refresh_token_id!=session or connection.subscriptions.get('auth') is not auth_close
+                        or token is None or token.user is not user or token.token_type!=TOKEN_TYPE_NORMAL
+                        or hass.auth.async_get_refresh_token(session) is not token or type(token.expire_at) not in (int,float)
+                        or not isfinite(token.expire_at) or token.expire_at<initial_expiry or token.expire_at<=time()
+                        or source.workspace_entry_id!=workspace_id or hass.data.get(YAML_OWNER) is not yaml_owned
+                        or not (yaml_owned is True and workspace_id is None or yaml_owned is False and workspace_id
+                                and hass.config_entries.async_get_entry(workspace_id) is workspace and is_workspace_entry(workspace))):
+                    return False
+                hass.auth.async_validate_refresh_token(token,connection.remote)
+                return True
+
+            registry_enabled=ADMIN_ZONE_DISCOVERY_READY is True
+
+            def observe(invalidate,registry_changed):
+                @callback
+                def changed(_):invalidate()
+                @callback
+                def registry_update(_):registry_changed()
+                @callback
+                def own_actor(data):return data.get('user_id')==actor
+                @callback
+                def workspace_changed(_change,entry):
+                    if entry.entry_id==workspace_id or entry.domain==DOMAIN:invalidate()
+                for event in (EVENT_USER_UPDATED,EVENT_USER_REMOVED):
+                    yield hass.bus.async_listen(event,changed,event_filter=own_actor)
+                yield hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP,changed)
+                yield async_dispatcher_connect(hass,SIGNAL_CONFIG_ENTRY_CHANGED,workspace_changed)
+                # Same one bounded management subscription; only the staged
+                # discovery bridge observes this fixed set of local events.
+                # No event payload, additional WS subscription or data read.
+                if registry_enabled:
+                    for event in (er.EVENT_ENTITY_REGISTRY_UPDATED,dr.EVENT_DEVICE_REGISTRY_UPDATED,
+                                  ar.EVENT_AREA_REGISTRY_UPDATED,lr.EVENT_LABEL_REGISTRY_UPDATED):
+                        yield hass.bus.async_listen(event,registry_update)
+
+            if not leases.open(connection,msg['id'],deadline,authority,observe,connection.send_event,connection.send_result,registry_enabled=registry_enabled):
+                unavailable()
+        except Exception:
+            unavailable()
+
+    ws.async_register_command(hass,native_management_watch)
+    return leases
+
+
+def admin_discovery_watch_witness(leases,connection,user,source,anchor=None):
+    """No capability or page authority without both staged gates and live ACK."""
+    if (ADMIN_ZONE_DISCOVERY_READY is not True or NATIVE_MANAGEMENT_WATCH_READY is not True
+            or CORE_VERSION not in ('2026.12.2','2026.12.3') or leases is None):return None
+    # The fresh principal and existing watch can independently observe loss.
+    # Retire an observed denial even if no corresponding stock event arrived.
+    if (not source._active() or user is None or connection.user is not user
+            or user.is_admin is not True or user.is_active is not True or user.system_generated):
+        leases.retire(connection);return None
+    return leases.current(connection,anchor,require_registry=True)
+
+
+def admin_discovery_capability(leases,connection,user,source,msg,review):
+    """Reuse the already-authorized exact editor review, no new registry read."""
+    if ADMIN_ZONE_DISCOVERY_READY is not True or NATIVE_MANAGEMENT_WATCH_READY is not True:return None
+    anchor=msg.get('anchor')
+    if (not anchor or set(msg)!={'id','type','anchor','include_zone_membership_review'}
+            or msg.get('include_zone_membership_review') is not True
+            or not isinstance(review,dict) or review.get('schema')!='pilotsuite/zone-membership-review/1'
+            or review.get('anchor')!=anchor or not user.permissions.check_entity(anchor,POLICY_READ)
+            or admin_discovery_watch_witness(leases,connection,user,source,anchor) is None):
+        return None
+    return {'schema':'pilotsuite/admin-zone-discovery/1','anchor':anchor,'page_size':50}
+
+
 async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evidence=False,undo_range_preview=False,undo_range_execute=False,afterrun_cap_source=None,styx_text_preview=False,timeline_run_preview=False):
     # Capture metadata of the loaded integration during native registration,
     # never from an available release file or a later App package manifest.
@@ -1474,6 +1719,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     historical_pin_key=token_bytes(32) # ephemeral, read-only revision correlation
     from .native_sensor_comparison import SensorComparisonLeases
     sensor_comparison_leases=SensorComparisonLeases(asyncio.get_running_loop())
+    media_witnesses=MediaCommandWitnesses(asyncio.get_running_loop()) if CORE_VERSION in ('2026.12.2','2026.12.3') else None
+    admin_discovery_leases=(SensorComparisonLeases(asyncio.get_running_loop())
+        if ADMIN_ZONE_DISCOVERY_READY is True and CORE_VERSION in ('2026.12.2','2026.12.3') else None)
     from .managed_scene_ws import register_managed_scene_routes
     managed_scenes=register_managed_scene_routes(hass,source,
         workspace_listing=workspace_listing,current=current,
@@ -1482,6 +1730,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def self_admin(connection):
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
+
+    native_management_watches=register_native_management_watch(hass,source,self_admin)
 
     from .native_appearance_profile import register_appearance_profile
     register_appearance_profile(hass,self_admin)
@@ -2162,7 +2412,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             scope_for=zone_activity_scope,read_history=read_zone_activity,resolve=current,capable=capable,
             preview_enabled=True,execute_enabled=undo_range_execute)
 
-    media_features={'play':MediaPlayerEntityFeature.PLAY,'pause':MediaPlayerEntityFeature.PAUSE,
+    media_features={'play':MediaPlayerEntityFeature.PLAY,'pause':MediaPlayerEntityFeature.PAUSE,'stop':MediaPlayerEntityFeature.STOP,
                     'volume':MediaPlayerEntityFeature.VOLUME_SET,'volume_up':MediaPlayerEntityFeature.VOLUME_STEP,
                     'volume_down':MediaPlayerEntityFeature.VOLUME_STEP,'source':MediaPlayerEntityFeature.SELECT_SOURCE,
                     'turn_on':MediaPlayerEntityFeature.TURN_ON,'turn_off':MediaPlayerEntityFeature.TURN_OFF}
@@ -2200,6 +2450,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
 
     @ws.websocket_command({'type':DOMAIN+'/zone_media_command',**schema,
                            vol.Required('kind'):vol.In((*COMMANDS,'remote')),vol.Required('revision'):str,
+                           vol.Optional('native_media_witness'):str,
                            vol.Optional('key'):vol.In(tuple(ANDROIDTV_KEYS)),
                            vol.Optional('remote_entity'):str,vol.Optional('remote_registry_id'):str,
                            vol.Optional('value'):vol.Any(float,int),vol.Optional('source'):str})
@@ -2207,6 +2458,15 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     async def zone_media_command(_hass,connection,msg):
         user=await source._principal(connection)
         entity=msg['entity']
+        witnessed='native_media_witness' in msg
+        receipt=None
+        # Attached actor/session identify only the receipt to discard on an
+        # observed principal denial; they never authorize the command. A
+        # subsequently restored principal cannot revive that attempted receipt.
+        attached_actor=getattr(getattr(connection,'user',None),'id',None)
+        if witnessed and media_witnesses is not None and isinstance(attached_actor,str) and attached_actor and connection.refresh_token_id:
+            receipt=media_witnesses.take((connection,attached_actor,connection.refresh_token_id,msg['anchor'],entity),
+                msg['native_media_witness'])
         if (not user or not entity.startswith('media_player.') or
                 entity not in media_scope(user,msg['anchor']) or
                 not user.permissions.check_entity(entity,POLICY_CONTROL)):
@@ -2218,24 +2478,28 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         # are not attested by this one entity's membership or feature mask.
         if not entry or entry.entity_id!=entity or entry.platform=='universal':
             connection.send_error(msg['id'],'unavailable','Direct media control not confirmed');return
+        sample=hass.states.get(entity)
+        if witnessed and (receipt is None or user.is_admin is not True or not MediaCommandWitnesses.matches(
+                receipt,registry.async_get(msg['anchor']),entry,sample,msg['kind'],msg['revision'],MediaPlayerEntityFeature)):
+            connection.send_error(msg['id'],'changed','Refresh required');return
         if msg['kind']=='remote':
             rows=list(registry.entities.values())
             scoped=project_players(msg['anchor'],rows,ar.async_get(hass).async_get_area,dr.async_get(hass).async_get,
                 lr.async_get(hass).async_get_label,lambda key:user.permissions.check_entity(key,POLICY_READ),domain='remote')
             target=media_remote(user,entity,rows,scoped)
-            args=androidtv_remote_command(target,msg,hass.states.get(entity))
+            args=androidtv_remote_command(target,msg,sample)
             if not args:
                 connection.send_error(msg['id'],'changed','Refresh required');return
             domain='remote';service='send_command'
         else:
             kind=msg['kind']
-            sample=hass.states.get(entity)
             if ((entry.platform=='sonos' and kind!='volume' and not sonos_singleton_group(entity,sample,sonos_states(registry))) or
-                (kind in ('volume_up','volume_down') and not direct_volume_step(entity,entry,sample,registered_media_states(registry)))):
+                (kind in ('volume_up','volume_down') and not direct_volume_step(entity,entry,sample,registered_media_states(registry))) or
+                (kind=='stop' and not direct_media_stop(entity,entry,sample,registered_media_states(registry)))):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             plan=media_command(kind,msg.get('source') if kind=='source' else msg.get('value'),sample,msg['revision'],media_features,
                 trusted_feature_type=MediaPlayerEntityFeature)
-            if ('source' in msg)!=(kind=='source') or kind in ('source','volume_up','volume_down') and 'value' in msg or any(field in msg for field in ('key','remote_entity','remote_registry_id')) or not plan or not hass.services.has_service('media_player',plan[0]):
+            if ('source' in msg)!=(kind=='source') or kind in ('source','volume_up','volume_down','stop') and 'value' in msg or any(field in msg for field in ('key','remote_entity','remote_registry_id')) or not plan or not hass.services.has_service('media_player',plan[0]):
                 connection.send_error(msg['id'],'changed','Refresh required');return
             domain='media_player';service,values=plan;args={'entity_id':entity,**values}
         try:
@@ -2293,6 +2557,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
 
     @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool,vol.Optional('include_brain_search'):bool,vol.Optional('include_weather_choices'):bool,vol.Optional('include_atmosphere_preview'):bool,vol.Optional('include_intent_preview'):vol.In(('rain_atmosphere','work')),
+        vol.Optional('native_media_witnesses'):vol.In((True,)),
+        vol.Optional('admin_zone_discovery'):{vol.Optional('query'):str,vol.Optional('domain'):str,
+            vol.Optional('limit'):int,vol.Optional('offset'):int,vol.Optional('revision'):str},
         vol.Optional('sensor_comparison_choices'):vol.In((True,)),
         vol.Optional('sensor_comparison_witness'):vol.In((True,)),
         vol.Optional('sensor_comparison_choices_witness'):vol.In((True,)),
@@ -2304,9 +2571,75 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         # Discovery is read-only. Each actual action still requires inspect,
         # current grants, a short-lived preview, and an explicit confirmation.
         user=await source._principal(connection)
+        if (ADMIN_ZONE_DISCOVERY_READY is True and NATIVE_MANAGEMENT_WATCH_READY is True
+                and native_management_watches is not None
+                and (not user or not source._active() or connection.user is not user
+                    or user.is_admin is not True or user.is_active is not True or user.system_generated)):
+            native_management_watches.retire(connection)
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         latest=user  # The straight overview has no later await/re-authentication.
+        if 'admin_zone_discovery' in msg:
+            # This deliberate special mode is independent of every ordinary
+            # workspace payload. No App facade or caller flag grants authority.
+            session=connection.refresh_token_id
+            anchor=msg.get('anchor')
+            if (admin_discovery_leases is None or not session
+                    or set(msg)!={'id','type','anchor','admin_zone_discovery'}
+                    or not isinstance(anchor,str) or not re.fullmatch(r'binary_sensor\.[a-z0-9_]{1,248}',anchor)):
+                connection.send_error(msg['id'],'unavailable','Discovery scope not confirmed');return
+            # The separately qualified backend-only test mode remains possible
+            # with only discovery staged. When the management gate is also
+            # staged, every page requires its one current acknowledged watch.
+            watch_witness=None
+            if NATIVE_MANAGEMENT_WATCH_READY is True:
+                watch_witness=admin_discovery_watch_witness(native_management_watches,connection,user,source)
+                if watch_witness is None:
+                    connection.send_error(msg['id'],'unavailable','Discovery scope not confirmed');return
+            def deny_discovery():
+                # Current authenticated actor's own offered page may be
+                # retired on observed role/scope loss; no foreign lease taken.
+                admin_discovery_leases.take((connection,user.id,session,anchor,watch_witness),msg['admin_zone_discovery'].get('revision'))
+                connection.send_error(msg['id'],'unavailable','Discovery scope not confirmed')
+            if user.is_admin is not True or not user.permissions.check_entity(anchor,POLICY_READ):
+                deny_discovery();return
+            from itertools import islice
+            from .dialog import visible_rooms
+            registry=er.async_get(hass)
+            if (len(registry.entities)>20000 or sum(row.domain=='binary_sensor' and 'habitus_zone' in row.labels
+                    for row in registry.entities.values())>128):
+                deny_discovery();return
+            areas=list(islice(ar.async_get(hass).async_list_areas(),513))
+            if len(areas)>512 or len({area.id for area in areas})!=len(areas):
+                deny_discovery();return
+            _,_,rooms=visible_rooms(hass,registry,user)
+            visible=[room for room in rooms if room[1].entity_id==anchor
+                and registry.async_get(anchor) is room[1] and room[3].entity_id==anchor]
+            if watch_witness is not None and len(visible)==1:
+                # Bind only the existing server-admitted selected anchor,
+                # never a client-supplied route or an unavailable scope.
+                if admin_discovery_watch_witness(native_management_watches,connection,user,source,anchor) is not watch_witness:
+                    connection.send_error(msg['id'],'unavailable','Discovery scope not confirmed');return
+            devices,labels=dr.async_get(hass),lr.async_get(hass)
+            def configured_reference_reader(snapshot,readable,device):
+                if not source._active() or connection.refresh_token_id!=session or user.is_admin is not True:return None
+                if watch_witness is not None and admin_discovery_watch_witness(native_management_watches,connection,user,source,anchor) is not watch_witness:return None
+                return native_discovery_configured_facts(hass,registry,snapshot,readable,device)
+            result=admin_discovery_page(rows=registry.entities.values(),anchor=anchor,
+                area_labels={area.id:area.labels for area in areas},is_admin=user.is_admin,
+                device_lookup=devices.async_get,can_read=lambda entity:user.permissions.check_entity(entity,POLICY_READ),
+                name_for=lambda row:row.name or row.original_name or row.entity_id,
+                label_exists=lambda key:labels.async_get_label(key) is not None,zone_visible=lambda selected:selected==anchor and len(visible)==1,
+                leases=admin_discovery_leases,connection=connection,actor=user.id,session=session,request=msg['admin_zone_discovery'],watch_witness=watch_witness,configured_reference_reader=configured_reference_reader)
+            # No await in the projection; recheck current local lifecycle fence
+            # before response. The lease is bound to this registered source.
+            if not source._active() or connection.refresh_token_id!=session:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            if result.get('status')!='available':
+                connection.send_error(msg['id'],result['status'],'Discovery scope not confirmed');return
+            if watch_witness is not None and admin_discovery_watch_witness(native_management_watches,connection,user,source,anchor) is not watch_witness:
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            connection.send_result(msg['id'],{'admin_zone_discovery':result});return
         registry=er.async_get(hass)
         anchor=msg.get('anchor')
         search=msg.get('include_brain_search') is True
@@ -2377,6 +2710,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             rooms,summary,scenes,settings=await existing_subrooms(
                 hass,registry,anchor,listing,user,settings=bool(msg.get('include_rule_parameters')))
             latest=await source._principal(connection)
+            if (ADMIN_ZONE_DISCOVERY_READY is True and NATIVE_MANAGEMENT_WATCH_READY is True
+                    and native_management_watches is not None
+                    and (not latest or not source._active() or connection.user is not latest
+                        or latest.is_admin is not True or latest.is_active is not True or latest.system_generated)):
+                native_management_watches.retire(connection)
             if not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active():
                 discard_comparison_lease()
                 connection.send_error(msg['id'],'changed','Refresh required');return
@@ -2554,7 +2892,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 listing['device_scope']['entity_labels']=project_entity_labels(
                     entity_ids|set(players)|set(cameras)|{anchor},
                     get_entity=registry.async_get,get_label=lr.async_get(hass).async_get_label,can_read=can_read)
-                caps={}
+                caps={}; media_receipts={}
+                media_receipt_enabled=(msg.get('native_media_witnesses') is True and media_witnesses is not None and
+                    latest.is_admin is True and bool(connection.refresh_token_id))
                 group_states=None; step_states=None
                 for entity in players:
                     entry=registry.async_get(entity)
@@ -2573,10 +2913,16 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                                 trusted_feature_type=MediaPlayerEntityFeature):
                             if step_states is None:step_states=registered_media_states(registry)
                             step=direct_volume_step(entity,entry,sample,step_states)
+                        stop=False
+                        if entry and entry.platform=='androidtv' and allowed_media(sample.attributes,'stop',media_features,
+                                trusted_feature_type=MediaPlayerEntityFeature):
+                            if step_states is None:step_states=registered_media_states(registry)
+                            stop=direct_media_stop(entity,entry,sample,step_states)
                         caps[entity]={kind:True for kind,service in COMMANDS.items()
                                       if (kind=='volume' or singleton) and allowed_media(sample.attributes,kind,media_features,
                                           trusted_feature_type=MediaPlayerEntityFeature)
                                       and (kind not in ('volume_up','volume_down') or step and sample.state not in ('off','standby'))
+                                      and (kind!='stop' or stop)
                                       and hass.services.has_service('media_player',service)}
                         if sonos:caps[entity]['sonos_group_singleton']=True
                         if entry and entry.platform=='androidtv':
@@ -2584,7 +2930,15 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                             if remote:caps[entity]['remote']={'authorized':True,'anchor':anchor,
                                 'player':entity,**remote,'keys':list(ANDROIDTV_KEYS)}
                             else:caps[entity]['remote_unavailable']=True
+                        if media_receipt_enabled:
+                            kinds=[kind for kind in COMMANDS if caps[entity].get(kind) is True]
+                            if caps[entity].get('remote',{}).get('authorized') is True:kinds.append('remote')
+                            receipt=media_witnesses.issue((connection,latest.id,connection.refresh_token_id,anchor,entity),
+                                registry.async_get(anchor),entry,sample,kinds,MediaPlayerEntityFeature)
+                            if receipt:media_receipts[entity]=receipt
                 listing['device_scope']['media_capabilities']=caps
+                if media_receipt_enabled:
+                    listing['device_scope']['native_media_witnesses']={'schema':'pilotsuite/native-media-witnesses/1','anchor':anchor,'rows':media_receipts}
                 if manual:listing['device_scope']['manual_lighting']=manual
 
             if msg.get('include_rule_parameters'):
@@ -2626,6 +2980,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             dashboard=data.dashboards.get('habitus-zonen') if data else None
             config=await structured_dashboard(dashboard,user)
             latest=await source._principal(connection)
+            if (ADMIN_ZONE_DISCOVERY_READY is True and NATIVE_MANAGEMENT_WATCH_READY is True
+                    and native_management_watches is not None
+                    and (not latest or not source._active() or connection.user is not latest
+                        or latest.is_admin is not True or latest.is_active is not True or latest.system_generated)):
+                native_management_watches.retire(connection)
             if not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active():
                 connection.send_error(msg['id'],'changed','Refresh required');return
             weather_claims=[]
@@ -2686,6 +3045,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 listing['styx_presence_example']=example
         if anchor and latest.is_admin and global_zone_status is not None and msg.get('include_zone_membership_review'):
             listing['global_zone_status_ready']=True
+        # Narrow additive typed readiness in the exact existing editor scope.
+        # The current authorized membership projection above is the owner/tag
+        # witness. No scan, subscription, probe or data read is added here.
+        discovery_capability=admin_discovery_capability(native_management_watches,connection,latest,source,
+            msg,listing.get('zone_membership_review'))
+        if discovery_capability is not None:listing['admin_zone_discovery_supported']=discovery_capability
         if anchor and latest.is_admin and msg.get('include_habitus_availability'):
             # Historical Recorder reads do not attest a complete cohort or
             # produce an approved automation draft. The explicit finite learner
@@ -3653,28 +4018,52 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     @ws.websocket_command({'type':DOMAIN+'/scene_preview',**schema,vol.Required('revision'):str,vol.Optional('observe_aftercheck'):bool})
     @ws.async_response
     async def scene_preview(_hass,connection,msg):
-        user=await source._principal(connection)
+        session=connection.refresh_token_id;user=await source._principal(connection)
         entity=msg['entity']
-        if not user or not source._active() or not entity.startswith('scene.'):
+        if (not user or not source._active() or not session or connection.refresh_token_id!=session
+                or not entity.startswith('scene.')):
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        actor=user.id;admin=user.is_admin
         found=native_scene(hass,msg['anchor'],entity,user)
         if not found or found[0].revision!=msg['revision']:
             connection.send_error(msg['id'],'changed','Refresh required');return
         proof=await executor.prepare(connection,found[0],'turn_on',observed=found[1])
-        if not proof:
+        if not proof or not source._active() or connection.refresh_token_id!=session:
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         result={'proof':proof,'targets':len(found[2]),'name':found[1].name}
         if msg.get('observe_aftercheck') is True:
             result['aftercheck_available']=False
             if scene_aftercheck is not None:
-                session=connection.refresh_token_id;latest=await self_admin(connection)
-                if latest and latest.id==user.id and connection.refresh_token_id==session:
+                latest=await self_admin(connection)
+                if latest and latest.id==actor and latest.is_admin==admin and source._active() and connection.refresh_token_id==session:
                     try:
                         observation_id=scene_aftercheck.arm(connection,found[0],proof,principal=latest)
                         if observation_id is not None:
                             result['aftercheck_available']=True
                             result['aftercheck_id']=observation_id
                     except Exception:pass
+        # Reuse the same admitted static light leaves and pure comparison
+        # used by scene_difference. No second browser request or action;
+        # never export pre-await State or acquire a new control grant.
+        latest=await source._principal(connection)
+        if (not latest or latest.id!=actor or latest.is_admin!=admin
+                or not source._active() or not session or connection.refresh_token_id!=session):
+            connection.send_error(msg['id'],'unavailable','Not confirmed');return
+        fresh=native_scene(hass,msg['anchor'],entity,latest)
+        if fresh and fresh[0]==found[0] and fresh[1] is found[1] and fresh[2]==found[2]:
+            try:
+                from homeassistant.components.homeassistant.scene import DATA_PLATFORM,HomeAssistantScene
+                platform=hass.data.get(DATA_PLATFORM)
+                obj=platform.entities.get(entity) if platform else None
+                if type(obj) is HomeAssistantScene:
+                    live={key:hass.states.get(key) for key in fresh[2]}
+                    changes=compare_loaded_light_scene(obj.scene_config.states,live,fresh[2])
+                    if changes is not None:
+                        result['comparison']={'entity':entity,'revision':fresh[0].revision,'rows':[
+                            {'entity':row.entity,'name':live[row.entity].name[:120] if live[row.entity] is not None
+                             and live[row.entity].entity_id==row.entity and isinstance(live[row.entity].name,str) else row.entity,
+                             'status':row.status,'current':row.current,'target':row.target} for row in changes]}
+            except (AttributeError,KeyError,TypeError,ValueError):pass
         connection.send_result(msg['id'],result)
 
     @ws.websocket_command({'type':DOMAIN+'/scene_existing',**schema,vol.Required('revision'):str,
@@ -4437,6 +4826,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             "pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL,
             "pilotsuite_appearance_profile": True,
             "pilotsuite_appearance_savepoints": True,
+            **({"pilotsuite_media_exact_witness": True} if media_witnesses is not None else {}),
+            **({"pilotsuite_native_management_watch": True} if NATIVE_MANAGEMENT_WATCH_READY is True and CORE_VERSION in ('2026.12.2','2026.12.3') else {}),
             **({"pilotsuite_styx_text_preview": True} if styx_preview else {}),
             "_panel_custom": {
                 "name": "ps-zone-action", "module_url": url, "embed_iframe": False,
