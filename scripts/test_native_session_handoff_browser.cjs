@@ -14,6 +14,7 @@ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
   const app=new URL(info.workspace),prefix=app.pathname;browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   for(const protocol of ['http','https'])for(const width of [320,1280])for(const trusted of [false,true]){
    const context=await browser.newContext({viewport:{width,height:900}}),origin=protocol+'://handoff.fixture';let available=false,delayed=null,release=null,checks=[],unexpected=0;
+   const inventory=[],authRequests=[],sockets=[];
    await context.addInitScript(()=>{window.open=()=>{window.popupAttempt=(window.popupAttempt||0)+1;return null;};});
    await context.route(origin+'/**',async route=>{
     const request=route.request(),url=new URL(request.url());
@@ -40,13 +41,33 @@ const actor='a'.repeat(32),hostPath='/0d79c5e8_pilotsuite';
      if(delayed){await new Promise(resolve=>release=resolve);delayed=null;release=null;}
      return route.fulfill({status:available?200:403,contentType:'application/json',body:JSON.stringify({status:available?'available':'unavailable',path:'https://must-not-follow.invalid/'})});
     }
+    if(/(?:^|\/)auth(?:\/|$)/.test(url.pathname))authRequests.push(request.method());
     if(url.pathname.startsWith(prefix)){
      const response=await fetch(app.origin+url.pathname+url.search,{redirect:'manual'}),headers=Object.fromEntries(response.headers);delete headers['content-encoding'];delete headers['content-length'];
+     if(url.pathname===prefix+'api/v1/habitus-inventory')inventory.push({method:request.method(),status:response.status});
      return route.fulfill({status:response.status,headers,body:Buffer.from(await response.arrayBuffer())});
     }
     unexpected++;return route.abort();
    });
-   const page=await context.newPage();await page.goto(origin+(trusted?hostPath:'/host'));const frame=page.frameLocator('iframe');const close=frame.locator('#app-release-notice[open] #app-release-close');
+   const page=await context.newPage();page.on('websocket',()=>sockets.push(true));await page.goto(origin+(trusted?hostPath:'/host'));const frame=page.frameLocator('iframe');const close=frame.locator('#app-release-notice[open] #app-release-close');
+   // This owner-shaped mock deliberately has no actual authenticated socket,
+   // descriptor or App-owner receipt. Neither it nor insecure HTTP may offer
+   // a second login or fabricate inventory access. Only the ordinary secure
+   // generic frame still exposes the explicit legacy compatibility diagnostic.
+   if(trusted||protocol==='http'){
+    const cockpit=frame.locator('#ps-cockpit');await cockpit.waitFor({state:'visible'});if(await close.count())await close.click();
+    await cockpit.getByText('HA-Bestand nicht lesbar. Die Zahl der Zonen ist unbekannt.',{exact:true}).waitFor();
+    assert.equal(await cockpit.evaluate(el=>el.ownerDocument.defaultView.location.hash),'#ps-cockpit');
+    assert.equal(await cockpit.evaluate(el=>el.ownerDocument.defaultView.isSecureContext),protocol==='https');
+    for(const name of ['Nativen Einstieg prüfen (keine Anmeldung)','Nativen PilotSuite-Einstieg öffnen','Mit Home Assistant verbinden'])assert.equal(await frame.getByRole('button',{name,exact:true}).count(),0,name);
+    assert.equal(await frame.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).count(),0);
+    assert.equal(await cockpit.evaluate(el=>el.ownerDocument.defaultView.popupAttempt||0),0);
+    assert.deepEqual(inventory,[{method:'GET',status:403}]);assert.deepEqual(checks,[]);assert.deepEqual(authRequests,[]);assert.deepEqual(sockets,[]);
+    assert.equal(await page.evaluate(()=>messages.length),0);assert.equal(await page.evaluate(()=>window.frameMounts),1);
+    assert.equal(await page.locator('iframe').count(),1);assert.equal(new URL(page.url()).pathname,trusted?hostPath:'/host');
+    assert.equal(context.pages().length,1);assert.equal(unexpected,0);
+    await context.close();console.log(`${protocol} ${width} ${trusted?'owner-shaped host':'generic iframe'}: same-App overview, denied inventory, no extra login or migration`);continue;
+   }
    const button=frame.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true});await button.waitFor();if(await close.count())await close.click();
    const open=frame.getByRole('button',{name:'Nativen PilotSuite-Einstieg öffnen',exact:true});
    const connect=frame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});

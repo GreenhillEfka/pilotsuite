@@ -5,6 +5,8 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const workspace=fs.readFileSync(path.resolve(__dirname,'../pilotsuite/pilotsuite/web/workspace.js'),'utf8');
 const utilitySource=workspace.slice(workspace.indexOf(' function openAppUtility('),workspace.indexOf(' const toggle=B('));
 const navigateSource=workspace.slice(workspace.indexOf(' function navigate(next,'),workspace.indexOf(' function route(hash)'));
+const retirementSource=workspace.slice(workspace.indexOf(' function retireBorrowedFacade('),workspace.indexOf(' function beginBorrowedHost('))+workspace.slice(workspace.indexOf(' function retireDirectOriginal('),workspace.indexOf(' function enableDirectAppOverview('));
+assert(retirementSource.includes('directOriginalOperation=null')&&retirementSource.includes('borrowedGeneration++'));
 assert(utilitySource.includes('nativePanel?.pauseBrainActivity?.()')&&navigateSource.includes('nativeHost.hidden=true'));
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const comparisonOnly=process.argv.includes('--preview-comparison');
@@ -128,9 +130,9 @@ try{for(const app of [false,true])for(const width of [320,1280]){
   window.disconnect=()=>{connection.connected=false;connection.dispatchEvent(new Event('disconnected'));};
   window.reset();
  },{app,comparisonOnly});
- if(app)await page.evaluate(({utilitySource,navigateSource})=>{
+ if(app)await page.evaluate(({utilitySource,navigateSource,retirementSource})=>{
   window.sceneShellController=new Function('nativePanel',`
-   let appUtility=null,view='native-scenes';
+   let appUtility=null,view='native-scenes',directOriginalOperation=null,borrowedGeneration=0,pendingDirectOverview=null,borrowedPending=null,nativeConnecting=null;
    const localUtilities=true,appUtilityRoutes={dokumentation:'Dokumentation'},nativeBase=location.origin+'/';
    const settingsMaintenanceLinks=new Map(),nativeRoutes={'native-scenes':'rules'},ingressNative=true;
    const E=(tag,text='',css='')=>{const el=document.createElement(tag);el.textContent=text;el.className=css;return el;};
@@ -143,12 +145,13 @@ try{for(const app of [false,true])for(const width of [320,1280]){
    const markNativeRoute=next=>{view=next;},markNativeZoneSidebar=()=>{},openNativeView=()=>{},nativeLocation=()=>null;
    const returnFromAppUtility=()=>closeAppUtility(),closeAppUtility=()=>{appUtility?.dialog.remove();appUtility=null;};
    const zoneHistory=()=>({}),openNativeSwagger=()=>{};
+   ${retirementSource}
    ${utilitySource}
    ${navigateSource}
    return {utility:()=>openAppUtility('dokumentation',document.body,{push:false}),leave:()=>navigate('cockpit',{hash:false}),
            returned:()=>{closeAppUtility();return navigate('native-scenes',{hash:false});},isUtilityOpen:()=>!!appUtility?.dialog.open};
   `)(panel);
- },{utilitySource,navigateSource});
+ },{utilitySource,navigateSource,retirementSource});
  const read=()=>page.evaluate(()=>calls);
  const watchWire=()=>page.evaluate(()=>wire.slice());
  const reset=async(kind='normal')=>page.evaluate(kind=>reset(kind),kind);
