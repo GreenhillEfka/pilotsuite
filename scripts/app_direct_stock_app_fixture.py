@@ -1,0 +1,103 @@
+"""Actual App service against disposable Core. Only Supervisor ingress metadata simulated.
+
+Private stdin carries the disposable Core info. The real App client reads the
+stock registries/Recorder; no snapshot/history response is mocked. Only the
+fixed ingress peer/actor boundary is substituted in this loopback fixture.
+"""
+import asyncio
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+from aiohttp import ClientSession, web
+
+from pilotsuite.app import SERVICE_KEY, create_app
+from pilotsuite.core.settings import Settings
+from pilotsuite import hermes_catalog_api as authority
+from product_evidence_shell_fixture import start_site
+
+PREFIX='/api/hassio_ingress/direct-stock-fixture'
+
+async def main():
+    info=json.loads(await asyncio.to_thread(sys.stdin.readline))
+    assert set(info)=={'port','owner','token','area','temperature','anchor','light'}
+    assert type(info['port']) is int and 0<info['port']<65536 and authority.ACTOR.fullmatch(info['owner'])
+    origin=f"http://127.0.0.1:{info['port']}";core_url=origin.replace('http:','ws:')+'/api/websocket'
+    token=info['token'];actor=info['owner']
+    with tempfile.TemporaryDirectory(prefix='ps-direct-stock-app-') as tmp:
+        root=Path(tmp)
+        settings=Settings(root,root/'options.json',canonical_build=True,supervisor_token=token,
+                          ha_ws_url=core_url,ingress_allowed_peers=('127.0.0.1',),refresh_interval_seconds=3600,
+                          golden_zone_area_ids=(info['area'],))
+        app=create_app(settings);runner=web.AppRunner(app);gateway_runner=None;supervisor_runner=None
+        counts={'attest':0,'inventory':0,'history':0,'owner_checks':0}
+        def ingress_actor(request,current):
+            # ONLY this disposable loopback boundary differs from production.
+            # The runner supplies the exact actual stock browser owner, after
+            # observing its stock authenticated host. No authority is inferred
+            # from an arbitrary supplied actor.
+            peer=request.transport.get_extra_info('peername') if request.transport else None
+            if (current is not settings or request.remote!='127.0.0.1' or not isinstance(peer,tuple) or peer[0]!='127.0.0.1'
+                or request.headers.getall('X-Remote-User-Id',[])!=[actor] or request.headers.getall('X-Remote-User-Groups',[])!=['system-admin']):
+                return None
+            return actor
+        async def supervisor_info(request):
+            if request.headers.get('Authorization')!='Bearer '+token:raise web.HTTPForbidden()
+            counts['owner_checks']+=1
+            return web.json_response({'result':'ok','data':{'supervisor':'2026.12.4','homeassistant':'2026.12.3'}})
+        try:
+            supervisor=web.Application();supervisor.router.add_get('/info',supervisor_info)
+            supervisor_runner=web.AppRunner(supervisor);await supervisor_runner.setup();sup_port=await start_site(supervisor_runner,'127.0.0.1')
+            # Production verify_admin remains the actual function: real stock
+            # Core auth/current user-list, fixed fake Supervisor version reply.
+            with patch.object(authority,'ingress_actor',side_effect=ingress_actor),patch.object(authority,'INFO',f'http://127.0.0.1:{sup_port}/info'),patch.object(authority,'CORE',core_url):
+                await runner.setup();port=await start_site(runner,'127.0.0.1')
+                service=app[SERVICE_KEY]
+                # Seed only an isolated local profile/selection, not native
+                # configuration, role writes or any HA service. Real app
+                # startup populated its world through genuine stock WS.
+                zone,=await service.zones.list();zid=zone['zone_id']
+                definition={k:zone[k] for k in ('name','area_ids','extra_entity_ids','enabled','profile')}
+                definition.update(name='Direct Fixture Zone',enabled=True)
+                await service.zones.save(definition,zid,zone['revision'])
+                inv=await service.selection_inventory(zid)
+                await service.selections.patch(zid,inv['revision'],{info['temperature']:'relevant'})
+                inv=await service.selection_inventory(zid)
+                await service.context.configure(zid,inv['revision'],{'temperature':[info['temperature']]},False)
+                inv=await service.selection_inventory(zid)
+                assert any(row['entity_id']==info['temperature'] and row['decision']=='relevant' for row in inv['items'])
+                async with ClientSession(auto_decompress=False,trust_env=False) as session:
+                    async def forward(request):
+                        path=request.raw_path
+                        if not path.startswith(PREFIX+'/'):raise web.HTTPNotFound()
+                        target=path[len(PREFIX):]
+                        if request.method not in ('GET','POST'):raise web.HTTPMethodNotAllowed(request.method,['GET','POST'])
+                        if request.headers.getall('X-Fixture-Verified-Owner',[])!=[actor]:raise web.HTTPForbidden()
+                        if target=='/api/v1/app-host-session':counts['attest']+=1
+                        elif target=='/api/v1/habitus-inventory':counts['inventory']+=1
+                        elif target==f'/api/v1/zones/{zid}/history':counts['history']+=1
+                        # Forward actual App responses, no JSON/data rewriting.
+                        headers={'X-Remote-User-Id':actor,'X-Remote-User-Groups':'system-admin','X-Ingress-Path':PREFIX}
+                        for key in ('X-PilotSuite-Expected-Actor','Sec-Fetch-Site','Content-Type','X-PilotSuite-Session-Handoff'):
+                            values=request.headers.getall(key,[])
+                            if len(values)>1:raise web.HTTPForbidden()
+                            if values:headers[key]=values[0]
+                        raw=await request.read()
+                        async with session.request(request.method,f'http://127.0.0.1:{port}'+target,headers=headers,
+                            data=raw if raw else None,allow_redirects=False) as response:
+                            returned={k:v for k,v in response.headers.items() if k.lower() not in ('connection','transfer-encoding')}
+                            return web.Response(status=response.status,headers=returned,body=await response.read())
+                    gateway=web.Application();gateway.router.add_route('*','/{tail:.*}',forward)
+                    gateway_runner=web.AppRunner(gateway);await gateway_runner.setup();proxy_port=await start_site(gateway_runner,'127.0.0.1')
+                    print(json.dumps({'workspace':f'http://127.0.0.1:{proxy_port}{PREFIX}/','zone_id':zid,'revision':inv['revision']}),flush=True)
+                    while line:=await asyncio.to_thread(sys.stdin.readline):
+                        if json.loads(line)!={'operation':'audit'}:raise ValueError('Unsupported fixture operation')
+                        print(json.dumps({'audit':dict(counts)}),flush=True)
+        finally:
+            if gateway_runner is not None:await gateway_runner.cleanup()
+            await runner.cleanup()
+            if supervisor_runner is not None:await supervisor_runner.cleanup()
+
+if __name__=='__main__':asyncio.run(main())

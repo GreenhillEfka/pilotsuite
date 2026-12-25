@@ -404,7 +404,7 @@ function psNativeMediaWitnessRead(panel,anchor){
 }
 
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.15","protocol":3,"backend":"5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94","frontend":"fe469c1e2ce89b6c83e1d59907f1f748a76b4941388c9ee5811ad8c1ef86fa9c"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.15","protocol":3,"backend":"5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94","frontend":"19dfa55407a6bd40417817f9e8c3dfbaea7bb054736c9e2b94c9594aad1cb418"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -939,7 +939,89 @@ function mountPsAdminDiscovery({host,anchor,capability,current,canChoose,read,ch
   search.onclick=()=>void request(false);next.onclick=()=>void request(true);controls();
   return {sync,dispose:()=>{retired=true;clearPage();controls();}};
 }
+// One HA-owned original modal lifecycle for the embedded zone and direct
+// App inventory. Callers must supply the already verified exact stock host.
+async function openAppOwnedOriginalHost({view,entity,operation,current,resolveHost,onClosed,onRetired}){
+  if(!current())return 'unavailable';
+  const host=resolveHost();if(!host)return 'unavailable';
+    const {parent,source,panel,root,path,url,connection:hostConnection}=host;
+    const modalTag='ha-more-info-dialog';
+    const modalElement=()=>root.shadowRoot.querySelector(modalTag);
+    const opened=modal=>!!modal?.shadowRoot?.querySelector('ha-adaptive-dialog[open]');
+    // Do not replace an existing host dialog or navigate another host route.
+    try{
+      if(new URL(url).searchParams.has('more-info-entity-id')||new URL(url).searchParams.has('more-info-view')||
+         parent.history.state?.dialog||opened(modalElement()))return 'unavailable';
+    }catch{return 'unavailable';}
+    const sameHost=()=>{
+      const next=resolveHost();
+      return next?.parent===parent&&next.source===source&&next.panel===panel&&next.root===root&&next.path===path;
+    };
+    // Presentation additionally binds the actual host socket object. Keep
+    // the existing original-dialog dispatch and ordinary focus contract.
+    const samePresentationHost=()=>sameHost()&&root.hass?.connection===hostConnection;
+    return new Promise(resolve=>{
+      let bound=null,pollTimer,focusTimer,settled=false,stopped=false,dispatched=false;
+      const finish=value=>{if(settled)return;settled=true;resolve(value);};
+      const cleanup=()=>{
+        if(stopped)return;stopped=true;clearTimeout(pollTimer);clearTimeout(focusTimer);
+        try{operation.presentation?.cancel?.();}catch{}
+        parent.removeEventListener('dialog-closed',closed);
+        parent.removeEventListener('hass-more-info',otherRequest,true);
+        parent.removeEventListener('pointerdown',cancelFocus,true);
+        parent.removeEventListener('keydown',cancelFocus,true);
+        view.removeEventListener('pointerdown',cancelFocus,true);
+        view.removeEventListener('keydown',cancelFocus,true);
+        finish(dispatched?'uncertain':'unavailable');
+        try{onRetired?.(!!bound);}catch{}
+      };
+      const cancelFocus=()=>{clearTimeout(focusTimer);if(settled)cleanup();};
+      const closed=event=>{
+        if(!bound||event.detail?.dialog!==modalTag||!event.composedPath().includes(bound))return;
+        parent.removeEventListener('dialog-closed',closed);
+        // Native HA owns the modal history/URL. Restore only our own exact
+        // opener after stock teardown and only while this scope still lives.
+        focusTimer=setTimeout(()=>{
+          if(stopped||!current()||!sameHost()||parent.location.href!==url||parent.history.state?.dialog){cleanup();return;}
+          const target=operation.origin?.isConnected?operation.origin:operation.restoreFocus?.();
+          if(operation.presentation&&!samePresentationHost())try{operation.presentation.cancel?.();}catch{}
+          onClosed(operation);
+          if(target?.isConnected){view.focus();source.focus({preventScroll:true});target.focus({preventScroll:true});}
+        },100);
+        parent.addEventListener('pointerdown',cancelFocus,true);
+        parent.addEventListener('keydown',cancelFocus,true);
+        view.addEventListener('pointerdown',cancelFocus,true);
+        view.addEventListener('keydown',cancelFocus,true);
+      };
+      const event=new parent.CustomEvent('hass-more-info',{detail:{entityId:entity},bubbles:true,composed:true});
+      const otherRequest=other=>{if(other!==event)cleanup();};
+      const deadline=Date.now()+5000;
+      const check=()=>{
+        if(stopped)return;
+        if(!current()||!sameHost()){cleanup();return;}
+        const modal=modalElement();
+        if(opened(modal)){
+          if((modal._entityId??modal.entityId)!==entity){cleanup();return;}
+          bound=modal;
+          try{operation.presentation?.opened?.(()=>current()&&samePresentationHost()&&modalElement()===bound&&opened(bound)&&
+            (bound._entityId??bound.entityId)===entity);}catch{}finish('opened');return;
+        }
+        if(Date.now()>=deadline){cleanup();return;}
+        pollTimer=setTimeout(check,40);
+      };
+      operation.hostCleanup=cleanup;
+      parent.addEventListener('dialog-closed',closed);
+      parent.addEventListener('hass-more-info',otherRequest,true);
+      if(!current()||!sameHost()||parent.location.href!==url){cleanup();return;}
+      try{
+        dispatched=true;
+        source.dispatchEvent(event);
+        check();
+      }catch{cleanup();}
+    });
+}
 class PilotSuiteAction extends HTMLElement {
+  static openAppOwnedOriginalHost(options){return openAppOwnedOriginalHost(options);}
   constructor(){super(); this.attachShadow({mode:'open'}); this.seq=0;
     this.shadowRoot.addEventListener('focusout',()=>queueMicrotask(()=>{this.queueDeviceRefresh();this.queueWorkspaceLabelRefresh();}));
     // Do not discard an edited draft or an in-progress action even after
@@ -1507,82 +1589,9 @@ class PilotSuiteAction extends HTMLElement {
     // helper and device-identity-only proofs require the modern contract.
     if(this.ha.panelContract?.legacy===true&&
        (operation?.helperPending||operation?.originalOnlyPending||!/^(light|switch|media_player)\.[a-z0-9_]{1,128}$/.test(entity)))return 'unavailable';
-    const view=this.ownerDocument.defaultView,host=this.appOwnedEntityHost(view,actor,entity);
-    if(!host)return 'unavailable';
-    const {parent,source,panel,root,path,url,connection:hostConnection}=host;
-    const modalTag='ha-more-info-dialog';
-    const modalElement=()=>root.shadowRoot.querySelector(modalTag);
-    const opened=modal=>!!modal?.shadowRoot?.querySelector('ha-adaptive-dialog[open]');
-    // Do not replace an existing host dialog or navigate another host route.
-    try{
-      if(new URL(url).searchParams.has('more-info-entity-id')||new URL(url).searchParams.has('more-info-view')||
-         parent.history.state?.dialog||opened(modalElement()))return 'unavailable';
-    }catch{return 'unavailable';}
-    const sameHost=()=>{
-      const next=this.appOwnedEntityHost(view,actor,entity);
-      return next?.parent===parent&&next.source===source&&next.panel===panel&&next.root===root&&next.path===path;
-    };
-    // Presentation additionally binds the actual host socket object. Keep
-    // the existing original-dialog dispatch and ordinary focus contract.
-    const samePresentationHost=()=>sameHost()&&root.hass?.connection===hostConnection;
-    return new Promise(resolve=>{
-      let bound=null,pollTimer,focusTimer,settled=false,stopped=false,dispatched=false;
-      const finish=value=>{if(settled)return;settled=true;resolve(value);};
-      const cleanup=()=>{
-        if(stopped)return;stopped=true;clearTimeout(pollTimer);clearTimeout(focusTimer);
-        try{operation.presentation?.cancel?.();}catch{}
-        parent.removeEventListener('dialog-closed',closed);
-        parent.removeEventListener('hass-more-info',otherRequest,true);
-        parent.removeEventListener('pointerdown',cancelFocus,true);
-        parent.removeEventListener('keydown',cancelFocus,true);
-        view.removeEventListener('pointerdown',cancelFocus,true);
-        view.removeEventListener('keydown',cancelFocus,true);
-        finish(dispatched?'uncertain':'unavailable');
-      };
-      const cancelFocus=()=>{clearTimeout(focusTimer);if(settled)cleanup();};
-      const closed=event=>{
-        if(!bound||event.detail?.dialog!==modalTag||!event.composedPath().includes(bound))return;
-        parent.removeEventListener('dialog-closed',closed);
-        // Native HA owns the modal history/URL. Restore only our own exact
-        // opener after stock teardown and only while this scope still lives.
-        focusTimer=setTimeout(()=>{
-          if(stopped||!current()||!sameHost()||parent.location.href!==url||parent.history.state?.dialog){cleanup();return;}
-          const target=operation.origin?.isConnected?operation.origin:operation.restoreFocus?.();
-          if(operation.presentation&&!samePresentationHost())try{operation.presentation.cancel?.();}catch{}
-          this.closeAppEntityDetails(false,operation);
-          if(target?.isConnected){view.focus();source.focus({preventScroll:true});target.focus({preventScroll:true});}
-        },100);
-        parent.addEventListener('pointerdown',cancelFocus,true);
-        parent.addEventListener('keydown',cancelFocus,true);
-        view.addEventListener('pointerdown',cancelFocus,true);
-        view.addEventListener('keydown',cancelFocus,true);
-      };
-      const event=new parent.CustomEvent('hass-more-info',{detail:{entityId:entity},bubbles:true,composed:true});
-      const otherRequest=other=>{if(other!==event)cleanup();};
-      const deadline=Date.now()+5000;
-      const check=()=>{
-        if(stopped)return;
-        if(!current()||!sameHost()){cleanup();return;}
-        const modal=modalElement();
-        if(opened(modal)){
-          if((modal._entityId??modal.entityId)!==entity){cleanup();return;}
-          bound=modal;
-          try{operation.presentation?.opened?.(()=>current()&&samePresentationHost()&&modalElement()===bound&&opened(bound)&&
-            (bound._entityId??bound.entityId)===entity);}catch{}finish('opened');return;
-        }
-        if(Date.now()>=deadline){cleanup();return;}
-        pollTimer=setTimeout(check,40);
-      };
-      operation.hostCleanup=cleanup;
-      parent.addEventListener('dialog-closed',closed);
-      parent.addEventListener('hass-more-info',otherRequest,true);
-      if(!current()||!sameHost()||parent.location.href!==url){cleanup();return;}
-      try{
-        dispatched=true;
-        source.dispatchEvent(event);
-        check();
-      }catch{cleanup();}
-    });
+    const view=this.ownerDocument.defaultView;
+    return openAppOwnedOriginalHost({view,entity,operation,current,resolveHost:()=>this.appOwnedEntityHost(view,actor,entity),
+      onClosed:()=>this.closeAppEntityDetails(false,operation)});
   }
   closeAppEntityDetails(restore=false,confirmedHostOperation=null){
     const previous=this.appEntityDialog;if(!previous)return;
@@ -1599,12 +1608,14 @@ class PilotSuiteAction extends HTMLElement {
   }
   openAppEntityDetails({anchor,entity,origin,owner=origin,restoreFocus=null,status=null,current:scopeCurrent,verify,originalHelper=false,originalOnly=false,presentation=null}){
     const helper=originalHelper===true&&/^(input_boolean|input_number)\.[a-z0-9_]{1,128}$/.test(entity??'');
-    const deviceOnly=originalOnly===true&&/^(light|switch|fan|sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(entity??'');
+    const borrowed=this.ha.panelContract?.borrowedOriginalOnly===true;
+    const generic=borrowed&&/^[a-z_]+\.[a-z0-9_]{1,248}$/.test(entity??'');
+    const deviceOnly=originalOnly===true&&(generic||/^(light|switch|fan|sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(entity??''));
     const stockOnly=helper||deviceOnly;
     if(originalOnly===true&&!deviceOnly)return;
     if(this.dataset?.pilotAppShell!=='true'||this.offline||!origin?.isConnected||!owner?.isConnected||!scopeCurrent?.()||
        typeof verify!=='function'||!/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')||
-       (!helper&&!/^(light|switch|sensor|binary_sensor|media_player|climate|vacuum|fan)\.[a-z0-9_]{1,128}$/.test(entity??''))||
+       (!helper&&!generic&&!/^(light|switch|sensor|binary_sensor|media_player|climate|vacuum|fan)\.[a-z0-9_]{1,128}$/.test(entity??''))||
        (stockOnly&&(this.ha.panelContract?.legacy===true||this.appEntityDialog?.helperPending||this.appEntityDialog?.helperOriginalOpened||
          this.appEntityDialog?.originalOnlyPending||this.appEntityDialog?.originalOnlyOpened)))return;
     this.closeAppEntityDetails();
@@ -2953,7 +2964,7 @@ class PilotSuiteAction extends HTMLElement {
     };
     if(room)add(back,'Zur ganzen Zone: '+this.workspaceZoneMenuName(data.zone),()=>this.selectWorkspaceLocation(anchor));
     add(back,'Alle Zonen',()=>this.selectWorkspaceLocation(null));
-    if(!room){
+    if(!room&&this.ha.panelContract?.borrowedOriginalOnly!==true){
       const views=document.createElement('div');views.className='ps-location-views';
       views.setAttribute('role','group');views.setAttribute('aria-label','Ansichten dieser Zone');
       add(views,'Diese Zone im Brain',()=>this.showNativeBrain(anchor));
@@ -3185,7 +3196,7 @@ class PilotSuiteAction extends HTMLElement {
         data.subrooms.some(item=>item?.path===room&&Array.isArray(item.entities)&&item.entities.filter(entity=>entity===entry.entity).length===1)));
   }
   workspaceHistoryButton(anchor,room,row){
-    if(!this.historySource(row))return null;
+    if(this.ha.panelContract?.borrowedOriginalOnly===true||!this.historySource(row))return null;
     const link=document.createElement('button');
     link.type='button';link.className='ps-sensor-history-link';link.textContent='Verlauf';
     link.setAttribute('aria-label','Verlauf: '+row.name);
@@ -3869,17 +3880,17 @@ class PilotSuiteAction extends HTMLElement {
       const retire=()=>{retired=true;details.disabled=true;details.title='Zonenzuordnung nicht mehr bestätigt. Öffne die Zone erneut.';};
       const nativeCurrent=()=>{if(nativeAuthority&&!retired&&!nativeAuthority())retire();return !retired;};
       if(nativeAuthority){details.syncNativeSensorOriginalScope=nativeCurrent;details.retireNativeSensorOriginalScope=retire;nativeDetails.push(details);}
-      if(this.dataset?.pilotAppShell==='true'){details.disabled=this.ha.panelContract?.legacy===true||typeof this.ha.verifyZoneDetails!=='function';details.textContent=details.disabled?'Originaldialog hier nicht verfügbar':'Details in PilotSuite';if(!details.disabled)details.setAttribute('aria-label','Details in PilotSuite: '+row.name);details.setAttribute('aria-description',details.textContent);}
+      if(this.dataset?.pilotAppShell==='true'){details.disabled=this.ha.panelContract?.legacy===true||typeof this.ha.verifyZoneDetails!=='function';details.textContent=details.disabled?'Originaldialog hier nicht verfügbar':'Details in PilotSuite';if(!details.disabled)details.setAttribute('aria-label','Details in PilotSuite: '+row.name);if(this.ha.panelContract?.borrowedOriginalOnly===true&&!details.disabled){details.textContent='Original in Home Assistant';details.setAttribute('aria-label','Home-Assistant-Details: '+row.name);}details.setAttribute('aria-description',details.textContent);}
       details.onclick=()=>{
         const current=()=>this.seq===seq&&actor&&this.ha.user?.id===actor&&this.ha.connection===connection&&connection?.connected!==false&&
           this.anchor===anchor&&(this.room??null)===(room??null)&&details.isConnected&&nativeCurrent();
         if(!current())return;
-        if(this.dataset?.pilotAppShell==='true'&&!details.disabled)this.openAppEntityDetails({anchor,entity:row.entity,origin:details,current:()=>!!current(),verify:req=>this.ha.verifyZoneDetails(req)});
+        if(this.dataset?.pilotAppShell==='true'&&!details.disabled)this.openAppEntityDetails({anchor,entity:row.entity,origin:details,current:()=>!!current(),originalOnly:this.ha.panelContract?.borrowedOriginalOnly===true,verify:req=>this.ha.verifyZoneDetails(req)});
         else this.openNativeEntity(row.entity,details);
       };
       action.append(details);item.append(action);
       if(link){item.dataset.historyAvailable='';action.append(link);}
-      const descriptor=this.historyDescriptor(row);
+      const descriptor=this.ha.panelContract?.borrowedOriginalOnly===true?null:this.historyDescriptor(row);
       const numeric=typeof row.state==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(row.state.trim())&&Number.isFinite(Number(row.state));
       // A temporarily missing current measurement does not erase its real
       // prior Recorder samples. Keep current unknown/unavailable separate
@@ -4032,7 +4043,7 @@ class PilotSuiteAction extends HTMLElement {
           // Normal state readback redraws a card's button. The stable scoped
           // card, not a transient button, owns its exact integrated dialog.
           current:()=>current()&&control.isConnected&&control.embedded?.anchor===anchor&&control.embedded?.entity===entity,
-          restoreFocus:()=>control.shadowRoot.querySelector('.ps-device-original-detail'),verify:req=>this.ha.verifyZoneDetails(req)});
+          restoreFocus:()=>control.shadowRoot.querySelector('.ps-device-original-detail'),originalOnly:this.ha.panelContract?.borrowedOriginalOnly===true,verify:req=>this.ha.verifyZoneDetails(req)});
         else this.openNativeEntity(entity,origin);
       };
     }
@@ -5543,7 +5554,47 @@ class PilotSuiteAction extends HTMLElement {
       }catch{/* Default native rendering remains intact. */}
     })();
   }
+  async showBorrowedWorkspace({focus=false,focusGuard=null}={}){
+    // Same workspace/card renderer, deliberately read-only until full App
+    // transport parity. HA itself owns the original modal and its controls.
+    this.setNativeWorkspaceView('zones');this.room=null;
+    const seq=++this.seq,anchor=this.anchor,ha=this.ha,connection=ha.connection,actor=ha.user?.id,doc=this.ownerDocument;
+    const current=()=>this.isConnected&&this.seq===seq&&this.anchor===anchor&&this.ha===ha&&ha.connection===connection&&
+      ha.user?.id===actor&&connection.connected===true&&!this.offline&&!doc.hidden;
+    this.draw('Habitus-Zonen','Vorhandene Home-Assistant-Sitzung wird geprüft …');
+    const expectedFocus=focus?doc.activeElement:null;
+    const focusLocation=()=>{if(!expectedFocus||doc.activeElement!==expectedFocus||(focusGuard&&!focusGuard()))return;const title=this.shadowRoot.querySelector('h1');if(title?.getClientRects().length){title.tabIndex=-1;title.focus({preventScroll:true});}};
+    try{
+      const data=await this.call('workspace',anchor?{anchor}:{});if(!current())return;
+      if(!anchor){
+        if(!Array.isArray(data?.zones))throw Error('Zonenbestand nicht bestätigt');
+        this.setNativeZoneMenuRows(data.zones,this.nativeZoneJumpBasis());
+        this.dispatchEvent(new CustomEvent('ps-native-zone-menu',{detail:data.zones}));
+        this.draw('Habitus-Zonen','Bestehende HA-Sitzung · Zonen lesen und HA-Originaldialoge öffnen.');
+        this.workspaceZoneCards(data.zones);focusLocation();return;
+      }
+      if(typeof data?.zone!=='string'||!Array.isArray(data.members))throw Error('Zone nicht bestätigt');
+      this.draw(this.workspaceZoneMenuName(data.zone),'Werte beim Abruf · Bedienelemente im Home-Assistant-Originaldialog. Weitere PilotSuite-Funktionen sind hier noch nicht bestätigt.');
+      this.mountWorkspaceLocationNav(anchor,data,null);
+      if(Array.isArray(data.readings)&&data.readings.length){
+        const values=document.createElement('dl');values.className='metric-grid';values.setAttribute('aria-label','Zonenwerte');
+        for(const row of data.readings){if(!Number.isFinite(row?.value)||typeof row.name!=='string')continue;const card=document.createElement('div'),label=document.createElement('dt'),value=document.createElement('dd');label.textContent=row.name;this.mountWorkspaceReading(value,row,{metric:true});card.append(label,value);values.append(card);}this.shadowRoot.append(values);
+      }
+      if(Array.isArray(data.sensors?.items)&&data.sensors.items.length)this.mountWorkspaceSensors(data.sensors.items,{anchor,room:null,additional:false,truncated:!!data.sensors.truncated});
+      const admitted=new Map();
+      for(const row of [...data.members,...(data.thermostats??[]),...(data.vacuums??[]),...(data.covers??[]),...(data.scenes??[]),...(data.dry_scenes??[])])if(typeof row?.entity==='string'&&/^[a-z_]+\.[a-z0-9_]{1,248}$/.test(row.entity)&&!admitted.has(row.entity))admitted.set(row.entity,row);
+      const groups=[['Licht','light',row=>row.entity.startsWith('light.')],['Schalter und Steckdosen','switch',row=>row.entity.startsWith('switch.')],['Weitere Originalentitäten','other',row=>! /^(light|switch|sensor|binary_sensor)\./.test(row.entity)]];
+      for(const [caption,kind,includes] of groups){
+        const rows=[...admitted.values()].filter(includes);
+        if(!rows.length)continue;
+        const {body}=this.workspaceSection(caption,kind,{grid:true});
+        for(const row of rows){const control=this.createWorkspaceDeviceControl(anchor,row,current,{guardParent:true,requireState:false,openDetails:true});if(control)body.append(control);}
+      }
+      focusLocation();
+    }catch{if(current())this.draw('Habitus-Zonen','Zonenbestand nicht bestätigt. Öffne die Zone erneut.');}
+  }
   async showWorkspace({focus=false,device=null,focusGuard=null}={}){
+    if(this.ha.panelContract?.borrowedOriginalOnly===true)return this.showBorrowedWorkspace({focus,focusGuard});
     this.setNativeWorkspaceView('zones');
     const seq=++this.seq,anchor=this.anchor,scopeActor=this.ha.user?.id,scopeConnection=this.ha.connection,basis=this.nativeZoneJumpBasis();
     clearTimeout(this.workspaceLabelTimer);
@@ -12437,7 +12488,7 @@ class PilotSuiteAction extends HTMLElement {
       .device-controls button[data-device-undo],.device-controls button[data-device-refresh]{background:transparent;color:var(--secondary-text-color,#3c5a5c);box-shadow:none;font-size:.81rem;text-decoration:underline;text-underline-offset:.2rem;padding-inline:.35rem}
       .device-note{margin:0;font-size:.84rem;color:var(--secondary-text-color,#3c5a5c)}.dim-level{margin:.35rem 0 0}.dim-level input{height:44px}`);
       const fan=this.scope?.entity?.startsWith('fan.');
-      const kind=add('small',fan?'Lüfter':this.scope?.entity?.startsWith('light.')?'Licht':'Schalter');kind.className='device-kind';
+      const kind=add('small',fan?'Lüfter':this.scope?.entity?.startsWith('light.')?'Licht':this.scope?.entity?.startsWith('switch.')?'Schalter':this.ha?.panelContract?.borrowedOriginalOnly===true?'Entität':'Schalter');kind.className='device-kind';
       const glyph=psZoneGlyph();glyph.dataset.psDeviceKindGlyph='';kind.prepend(glyph);psSetEntityGlyph(glyph,psEntityGlyph(this.scope?.entity,this.ha?.states?.[this.scope?.entity]));
       add('h2',title);
       if(this.embedded.openDetails){const details=add('button','Entitätsdetails');details.type='button';details.className='ps-device-original-detail';details.setAttribute('aria-label','Entitätsdetails: '+title);details.onclick=()=>{if(details.isConnected)this.embedded.openDetails(details);};}
@@ -12575,6 +12626,10 @@ class PilotSuiteAction extends HTMLElement {
   }
   async read(receipt,prior,preservedFeedback,returnFocus=false){
     const seq=++this.seq,scope=this.scope,everyday=this.ordinaryDevice(),fan=scope?.entity?.startsWith('fan.');
+    if(this.ha.panelContract?.borrowedOriginalOnly===true&&this.embedded?.inline){
+      const observation=workspaceMemberPresentation({entity:scope.entity,name:this.embedded.name},this.ha.states);
+      this.draw(this.embedded.name||scope.entity,'HA-Zustand beim Abruf: '+(observation?.readable?[observation.state,observation.unit].filter(Boolean).join(' '):'Nicht verfügbar')+' · Bedienung im Home-Assistant-Originaldialog.');return;
+    }
     this.draw(this.embedded?.name||prior?.name||'Gerätestatus',receipt?'Auftrag übergeben. Zustand wird separat gelesen …':'Zustand und Rechte werden geprüft …');
     const pendingFocus=returnFocus&&this.focusOrdinaryStatus();
     const restoreFocus=()=>pendingFocus&&this.shadowRoot.activeElement===pendingFocus&&

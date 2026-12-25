@@ -10,9 +10,14 @@ installierten Komponenten, geladenem nativen Stand und echten Bedienwegen.
 Der tägliche Veröffentlichungspunkt bleibt 06:00 Uhr (Europe/Berlin);
 zusätzliche authentifizierte Anfragen folgen demselben [Release-Runbook](RELEASE_RUNBOOK.md).
 Die unten dokumentierten älteren Prüfergebnisse sind historische Komponentenbelege.
-Der erkannte eingebettete iOS-WebView vermeidet im Kandidaten das nicht
-unterstützte Anmeldefenster; das ist keine Anmeldung, kein Nachweis einer
-einheitlichen Oberfläche und keine neue Supervisor-Vertrauensbrücke.
+Der Kandidat bietet im exakt bestätigten gleich-originigen HA-App-Host mit
+aktuell erneut geprüftem menschlichem Administrator einen begrenzten lesenden
+Zonen- oder Inventarzugang und originale, HA-eigene Entitätsdialoge ohne zweite
+App-Anmeldung. Der erkannte eingebettete iOS-WebView öffnet kein nicht
+unterstütztes Zusatzfenster. Ohne solche Bestätigung bleibt die Aktion gesperrt.
+Keine Übernahme von Zugangsdaten, keine allgemeine App-Schaltvollmacht, keine
+vollständige native Funktionsgleichheit. Tatsächlicher Supervisor-, Telefon-
+und Haushaltsabnahmetest bleiben eigenständig erforderlich.
 
 ## P0: Ein Einstieg, ein Rückweg, keine doppelte Bedienung
 

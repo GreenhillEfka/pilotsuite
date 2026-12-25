@@ -217,7 +217,16 @@ class RuleGraphTest(IsolatedAsyncioTestCase):
                 before = {p.name:p.read_bytes() for p in root.glob('*.sqlite*')}
                 self.assertTrue(before)
                 inventory_path = '/api/v1/habitus-inventory'
-                response = await client.get(inventory_path)
+                # Loopback stock projection fixture has no Supervisor ingress authority.
+                # Mock only the explicit actor lookup for these existing inventory reads.
+                async def verified_inventory():
+                    from pilotsuite import hermes_catalog_api as authority
+                    from unittest.mock import AsyncMock
+                    with patch.object(authority,'ingress_actor',return_value='a'*32), patch.object(authority,'verify_admin',AsyncMock(return_value=True)) as verify:
+                        response=await client.get(inventory_path)
+                        self.assertEqual(verify.await_count,2)
+                        return response
+                response = await verified_inventory()
                 body = await response.json()
                 self.assertEqual(response.status, 200)
                 self.assertTrue(body['items'])
@@ -233,7 +242,7 @@ class RuleGraphTest(IsolatedAsyncioTestCase):
 
                 # The cap must not look like a checked zone with no helper.
                 with patch('pilotsuite.core.zone_light_configuration.MAX_RULES', 0):
-                    limited_rules = await client.get(inventory_path)
+                    limited_rules = await verified_inventory()
                     self.assertEqual(limited_rules.status, 200)
                     limited_zone = (await limited_rules.json())['items'][0]
                     self.assertEqual(limited_zone['light_configuration'],
@@ -247,7 +256,7 @@ class RuleGraphTest(IsolatedAsyncioTestCase):
 
                 with patch('pilotsuite.core.habitus_inventory.LIVE_INVENTORY_RESPONSE_BUDGET', 50000), patch(
                         'pilotsuite.core.zone_light_configuration.project_zone_light_configuration', large_projection):
-                    trimmed = await client.get(inventory_path)
+                    trimmed = await verified_inventory()
                     self.assertEqual(trimmed.status, 200)
                     trimmed_body = await trimmed.json()
                     self.assertNotIn('light_configuration', trimmed_body['items'][0])

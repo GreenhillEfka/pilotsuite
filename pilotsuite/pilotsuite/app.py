@@ -168,6 +168,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     register_workspace(app, WEB_DIR)
     from .native_session_handoff_api import register_native_session_handoff
     register_native_session_handoff(app, resolved)
+    from .app_host_session_api import register_app_host_session
+    register_app_host_session(app, resolved)
     register_zone_presence(app, SERVICE_KEY)
     from .zone_evidence_api import register_zone_evidence
     register_zone_evidence(app, service, brain_evidence_source)
@@ -251,7 +253,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.router.add_get("/api/v1/architecture", _architecture)
     app.router.add_get("/api/v1/areas", _areas)
     app.router.add_get('/api/v1/zones', _zones)
-    app.router.add_get('/api/v1/habitus-inventory', _habitus_inventory, allow_head=False)
+    app.router.add_get('/api/v1/habitus-inventory', _owner_habitus_inventory, allow_head=False)
     app.router.add_get('/api/v1/habitus-guidance', _habitus_guidance, allow_head=False)
     app.router.add_get('/api/v1/zones/export', _zone_export)
     app.router.add_get('/api/v1/zones/{zone_id}', _zone_detail)
@@ -262,7 +264,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
     app.router.add_post('/api/v1/zone-candidates', _zone_candidates)
     app.router.add_get('/api/v1/zone-labels/{label_id}', _zone_labels)
     app.router.add_get('/api/v1/zones/{zone_id}/structure', _zone_structure)
-    app.router.add_post('/api/v1/zones/{zone_id}/history', _history_view)
+    app.router.add_post('/api/v1/zones/{zone_id}/history', _owner_history_view)
     app.router.add_post('/api/v1/zones/{zone_id}/history/import', _history_import)
     app.router.add_get('/api/v1/zones/{zone_id}/context', _context_get)
     app.router.add_get('/api/v1/zones/{zone_id}/daily-brief', _daily_brief_get)
@@ -411,6 +413,32 @@ async def _habitus_guidance(request: web.Request) -> web.Response:
         pin = settings.atlas_editorial_sha256 if not settings.atlas_editorial_transport else 'invalid'
         guidance = await asyncio.to_thread(load_habitus_guidance, settings.data_dir, pin)
     return web.json_response(guidance, headers={'Cache-Control': 'no-store'})
+
+
+async def _ingress_owner_direct_read(request, reader):
+    from .hermes_catalog_api import ingress_actor,verify_admin
+    settings=request.app[SERVICE_KEY].settings
+    if not settings.canonical_build:
+        return await reader(request)
+    denied=lambda:web.json_response({'error':'authority_unavailable'},status=403,headers={'Cache-Control':'no-store'})
+    if not settings.supervisor_token:return denied()
+    actor=ingress_actor(request,settings)
+    transport=request.transport
+    def current():
+        return (actor is not None and request.app[SERVICE_KEY].settings is settings and request.transport is transport
+                and transport is not None and not transport.is_closing() and ingress_actor(request,settings)==actor)
+    if not current() or request.headers.getall('Sec-Fetch-Site',[]) not in ([],['same-origin']):
+        return denied()
+    if not await verify_admin(settings.supervisor_token,actor) or not current():return denied()
+    response=await reader(request)
+    if not current() or not await verify_admin(settings.supervisor_token,actor) or not current():return denied()
+    return response
+
+async def _owner_habitus_inventory(request):
+    return await _ingress_owner_direct_read(request,_habitus_inventory)
+
+async def _owner_history_view(request):
+    return await _ingress_owner_direct_read(request,_history_view)
 
 
 async def _habitus_inventory(request: web.Request, *, projection_locked: bool = False) -> web.Response:

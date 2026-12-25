@@ -70,14 +70,23 @@ class ZoneFavoriteTests(IsolatedAsyncioTestCase):
         def configure(document):
             raw = json.dumps(document).encode()
             (service.settings.data_dir / 'zone-sonos-favorite-evidence.json').write_bytes(raw)
-            service.settings = replace(service.settings, canonical_build=True, zone_sonos_favorite_sha256=sha256(raw).hexdigest())
+            service.settings = replace(service.settings, canonical_build=True, supervisor_token='fixture', zone_sonos_favorite_sha256=sha256(raw).hexdigest())
+
+        async def verified_inventory():
+            # This canonical projection fixture has no real Supervisor.
+            # Only the existing local snapshot/stock replay is read.
+            from pilotsuite import hermes_catalog_api as authority
+            with patch.object(authority,'ingress_actor',return_value='a'*32), patch.object(authority,'verify_admin',AsyncMock(return_value=True)) as verify:
+                response=await self.client.get(path)
+                self.assertEqual(verify.await_count,2)
+                return response
 
         async def read(fetch, definition=None):
             definition = definition or definitions.__getitem__
             with (patch.object(service.client, 'snapshot', AsyncMock(side_effect=fetch)) as state_read,
                   patch.object(service.client, 'automation_config', AsyncMock(side_effect=definition)) as automation_read,
                   patch.object(service.client, 'script_config', AsyncMock(side_effect=definition)) as script_read):
-                response = await self.client.get(path)
+                response = await verified_inventory()
                 data = await response.json()
                 return response, data, (state_read.await_count, automation_read.await_count, script_read.await_count)
 
@@ -128,7 +137,7 @@ class ZoneFavoriteTests(IsolatedAsyncioTestCase):
             client = HomeAssistantClient(str(endpoint.make_url('/ws').with_scheme('ws')), 'replay', read_only=True)
             try:
                 with patch.object(service, 'client', client):
-                    response = await self.client.get(path)
+                    response = await verified_inventory()
                     self.assertEqual(response.status, 200)
                     parsed = await response.json()
                     self.assertEqual(next(row['sonos_favorite'] for row in parsed['items'] if row['anchor_id'] == anchor), good)

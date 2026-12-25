@@ -22,12 +22,16 @@ offer was verified separately. Deployment acceptance remains separate.
 
 The explicitly authorized extra freeze prepares **Alpha 143 / native 0.1.15**
 with control protocol 3. It is not published by this source document. The
-old opening receipt is denied before an admin lookup, and the recognized
-embedded iOS WebView avoids a known unsupported popup route without claiming
-the App is authenticated. Normal browser and native-menu access are still
-separate paths; actual Supervisor coupling, one accepted target surface and
-physical-phone acceptance remain open. No trust boundary or dormant discovery
-or management gate is activated. Exact CI and native delivery must still pass.
+old opening receipt is denied before an admin lookup. The candidate uses an
+exact same-origin owning stock HA App host and freshly correlated current
+administrator for bounded native zone reads or, if that workspace is absent,
+the existing App inventory read. Original entity dialogs are HA-owned; their
+ordinary native permissions still apply. The App receives no host token or
+generic command authority. Unconfirmed hosts fail closed; the detected embedded
+iOS WebView avoids the unsupported secondary popup. The full native feature set,
+actual Supervisor coupling, one accepted target surface and physical-phone
+acceptance remain open. Dormant discovery and management gates remain disabled.
+Exact CI and native delivery must still pass.
 The remaining detailed evidence below includes historical local candidate
 observations and must not be mistaken for current deployment status.
 

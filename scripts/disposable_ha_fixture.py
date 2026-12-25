@@ -2222,6 +2222,12 @@ actions:
                 if app_zone_editor_test and data=={'operation':'native_app_zone_editor_audit'}:
                     await hass.async_block_till_done()
                     reply({'native_app_zone_editor_audit':True,'snapshot':editor_snapshot(),'updates':list(editor_events),'service_calls':len(editor_services),'services':list(editor_services)});continue
+                if handoff_app_test and data=={'operation':'borrowed_original_light_audit'}:
+                    await hass.async_block_till_done()
+                    sample=hass.states.get(native[0]['light'])
+                    reply({'borrowed_original_light_audit':True,'calls':len(native_light_calls),
+                           'matching_readback':len(native_light_calls)==1 and sample.state=='on' and sample.context.id==native_light_calls[0],
+                           'actor_match':sample.context.user_id==user.id});continue
                 if handoff_app_test and data.get('operation')=='handoff_panel':
                     mode=data['value'];assert mode in ('visible','hidden','wrong_protocol','audit')
                     if mode!='audit':

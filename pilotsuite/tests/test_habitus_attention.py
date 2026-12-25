@@ -216,7 +216,16 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                     before = {p.name: p.read_bytes() for p in root.glob('*.sqlite*')}
                     self.assertTrue(before)
                     path = '/api/v1/habitus-inventory'
-                    first = await client.get(path)
+                    # Loopback stock projection fixture has no Supervisor ingress authority.
+                    # Mock only the explicit actor lookup for these existing inventory reads.
+                    async def verified_inventory():
+                        from pilotsuite import hermes_catalog_api as authority
+                        from unittest.mock import AsyncMock
+                        with patch.object(authority,'ingress_actor',return_value='a'*32), patch.object(authority,'verify_admin',AsyncMock(return_value=True)) as verify:
+                            response=await client.get(path)
+                            self.assertEqual(verify.await_count,2)
+                            return response
+                    first = await verified_inventory()
                     self.assertEqual((first.status, first.headers['Cache-Control']), (200, 'no-store'))
                     data = await first.json()
                     self.assertEqual(data['items'][0]['member_coverage'], {
@@ -227,7 +236,7 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                         anchor_id=anchor, entity_id=sensor, reason='state_unavailable',
                         destination=dict(anchor_id=anchor, entity_id=sensor))]})
                     source_online = False
-                    failure = await client.get(path)
+                    failure = await verified_inventory()
                     self.assertEqual(failure.status, 503)
                     lost = await failure.json()
                     self.assertEqual(lost.get('attention'), {'status': 'unavailable', 'items': []})
@@ -235,7 +244,7 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(lost['native_objects'], [])
                     source_online = True
                     snapshot['get_states'][1] = reading(sensor, '0', reported=OLD)
-                    recovered = await client.get(path)
+                    recovered = await verified_inventory()
                     self.assertEqual(recovered.status, 200)
                     readback = await recovered.json()
                     self.assertEqual(readback.get('attention'), {'status': 'current', 'items': []})
@@ -255,7 +264,7 @@ class HabitusAttentionHttpTest(unittest.IsolatedAsyncioTestCase):
                     for spare in (0, 60):
                         snapshot['get_states'][1] = reading(sensor, 'unavailable')
                         with patch('pilotsuite.core.habitus_inventory.LIVE_INVENTORY_RESPONSE_BUDGET', ceiling + spare):
-                            limited = await client.get(path)
+                            limited = await verified_inventory()
                             self.assertEqual(limited.status, 200)
                             self.assertLessEqual(len(await limited.read()), ceiling + spare)
                             limited_data = await limited.json()

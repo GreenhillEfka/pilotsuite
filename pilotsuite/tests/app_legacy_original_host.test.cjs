@@ -5,7 +5,8 @@ const files=['custom_components/pilotsuite_single_action/zone.js','pilotsuite/pi
 for(const file of files){
  const src=fs.readFileSync(path.resolve(__dirname,'../..',file),'utf8');
  const start=src.indexOf('  appOwnedEntityHost('),end=src.indexOf('  closeAppEntityDetails(',start);assert(start>=0&&end>start);
- const C=vm.runInNewContext('class X{'+src.slice(start,end)+'}; X',{URL,Date,setTimeout,clearTimeout});
+ const helperStart=src.indexOf('async function openAppOwnedOriginalHost('),helperEnd=src.indexOf('class PilotSuiteAction extends HTMLElement',helperStart);assert(helperStart>=0&&helperEnd>helperStart);
+ const C=vm.runInNewContext(src.slice(helperStart,helperEnd)+'\nclass X{'+src.slice(start,end)+'}; X',{URL,Date,setTimeout,clearTimeout});
  function fixture(entity,{legacy=true,foreign=false,blocked=false,role=false}={}){
   const actor='fixture-actor',c=new C(),connection={connected:true},user={id:actor,is_admin:true};
   c.ha={user,panelContract:{legacy},connection,states:{[entity]:{entity_id:entity}}};
