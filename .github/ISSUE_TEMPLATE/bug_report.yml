@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible PilotSuite problem with safe, minimal evidence.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a **public** issue. Do not include credentials, tokens, private household data, device identifiers, Home Assistant addresses, private configurations or unredacted logs/screenshots.
+
+        For a suspected security vulnerability, do not submit details here. Follow the [security policy](https://github.com/GreenhillEfka/pilotsuite/blob/main/SECURITY.md) for private reporting.
+  - type: input
+    id: app_version
+    attributes:
+      label: PilotSuite App version
+      description: Exact observed App version, or unknown / not applicable.
+      placeholder: "0.1.0-alpha.xxx, unknown, or not applicable"
+    validations:
+      required: true
+  - type: input
+    id: native_version
+    attributes:
+      label: Native integration version
+      description: Exact observed native version or loaded build, if known; otherwise unknown / not applicable.
+      placeholder: "0.1.x, unknown, or not applicable"
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: Where the problem was observed
+      description: "App or native panel; offered, installed or loaded version if known; browser and Home Assistant version; local test or actual installation. No private addresses or identifiers."
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected and actual behavior
+      description: What should happen, and what did you actually observe? Separate observations from assumptions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Safe reproduction steps
+      description: Minimal steps, whether the problem repeats, and any relevant sanitized setup. Prefer a disposable test; do not switch real devices or change permissions merely to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: additional_evidence
+    attributes:
+      label: Additional sanitized evidence (optional)
+      description: A small redacted excerpt, screenshot, public commit or test result may help. Leave empty if safe sharing is not possible. Never attach backups, credentials, private configuration, household identifiers or exploit details.
