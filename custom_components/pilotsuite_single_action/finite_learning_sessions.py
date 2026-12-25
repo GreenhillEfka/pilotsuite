@@ -1,13 +1,14 @@
 """One explicitly enrolled finite cohort; persist only aggregate evidence."""
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
 
 from .arrival_observation import Episode, Scope
 from . import finite_motion_profile as route
 from .finite_learning_review import review_stats,valid_stats,extend_stats,qualified_review
+from .presence_civil_hours import DurationPurpose,DurationAggregate,CompletedArrivalWindow
 
 _MAX_PROFILES=32
 _MAX_WINDOWS=64
@@ -107,16 +108,38 @@ class Active:
     finish: object
     cancel: object
     stop_timer: object=None
+    duration: object=None
+
+
+@dataclass
+class DurationPending:
+    connection: object
+    purpose: DurationPurpose
+    operation: str
+    live: bool=True
+
+
+@dataclass
+class DurationGrant:
+    connection: object
+    purpose: DurationPurpose
+    aggregate: DurationAggregate
+    key: object
+    disconnected: object=None
 
 
 class FiniteLearningSessions:
-    def __init__(self,*,store,resolve,allowed,start_observer,schedule,now=lambda:datetime.now(timezone.utc),seconds=900,review_projection=qualified_review):
+    def __init__(self,*,store,resolve,allowed,start_observer,schedule,now=lambda:datetime.now(timezone.utc),seconds=900,review_projection=qualified_review,
+                 duration_authority=None,start_duration_observer=None):
         self.store,self.resolve,self.allowed,self.start_observer,self.schedule=store,resolve,allowed,start_observer,schedule
         self.now,self.seconds=now,seconds
         self.review_projection=review_projection
         self.lock=asyncio.Lock();self.active=None;self.profiles=None
         self.subscription_key=("pilotsuite","finite-learning",id(self))
         self.failure=None
+        # Private optional seam only. No production constructor enables it.
+        self.duration_authority=duration_authority;self.start_duration_observer=start_duration_observer
+        self.duration_grant=None;self.duration_pending=None
 
     async def _load(self):
         if self.profiles is not None:return True
@@ -141,14 +164,178 @@ class FiniteLearningSessions:
         try:return self.allowed(connection,scope) is True
         except Exception:return False
 
-    def cancel(self,connection=None):
-        active=self.active
-        if active is None or connection is not None and active.connection is not connection:return
+    def _cancel_active(self,active):
+        if self.active is not active:return
         self.active=None
-        active.connection.subscriptions.pop(self.subscription_key,None)
+        if active.duration is None:active.connection.subscriptions.pop(self.subscription_key,None)
         try:
             if active.stop_timer is not None:active.stop_timer()
         finally:active.cancel()
+
+    def cancel(self,connection=None):
+        active=self.active
+        if active is None or connection is not None and active.connection is not connection:return
+        if active.duration is not None:
+            self.invalidate_duration(connection=active.connection)
+        else:self._cancel_active(active)
+
+    def invalidate_duration(self,*,connection=None,grant=None,disconnect=False):
+        """Fixture/future lifecycle owner synchronously latches observed loss.
+
+        Must be invoked for consent, role/ACL, registry, workspace, timezone,
+        connection or Recorder invalidations even when no cut is active.
+        Never await the manager lock before clearing the old generation.
+        A later restored scope cannot revive the old grant or aggregate.
+        """
+        old=self.duration_grant
+        if grant is not None and old is not grant:return
+        pending=self.duration_pending
+        if pending is not None and (connection is None or pending.connection is connection):
+            pending.live=False
+        if old is None or connection is not None and old.connection is not connection:return
+        self.duration_grant=None
+        old.aggregate.clear()
+        if not disconnect and old.connection.subscriptions.get(old.key) is old.disconnected:
+            old.connection.subscriptions.pop(old.key)
+        if self.active is not None and self.active.duration is old:self._cancel_active(self.active)
+
+    def _duration_allowed(self,connection,purpose):
+        try:
+            return (self.seconds==900 and callable(self.duration_authority) and callable(self.start_duration_observer)
+                    and type(purpose) is DurationPurpose and type(purpose.scope) is Scope and purpose.matches(purpose.scope)
+                    and self._allowed(connection,purpose.scope) and self.duration_authority(connection,purpose) is True)
+        except Exception:return False
+
+    def _duration_current(self,grant):
+        if self.duration_grant is not grant:return False
+        if (grant.connection.subscriptions.get(grant.key) is not grant.disconnected
+                or not self._duration_allowed(grant.connection,grant.purpose)):
+            self.invalidate_duration(grant=grant);return False
+        return self.duration_grant is grant
+
+    async def duration_command(self,connection,purpose,operation,*,confirmed=False):
+        """Unregistered private purpose operations; never load/save light Store.
+
+        The trusted caller supplies the exact current DurationPurpose and
+        independently attested purpose authority. Existing manual enrollment
+        neither creates nor consumes this session-local grant.
+        """
+        if type(purpose) is not DurationPurpose or not isinstance(getattr(connection,"subscriptions",None),dict):
+            return None
+        existing=self.duration_grant
+        if operation=="revoke":
+            # Exact same grant/socket only. A matching explicit revoke
+            # latches before lock/await, including during delayed finish.
+            if confirmed is not True:return None
+            if existing is not None and existing.connection is connection and existing.purpose is purpose:
+                self.invalidate_duration(grant=existing)
+                return {"status":"revoked"}
+            pending=self.duration_pending
+            if (existing is None and pending is not None and pending.connection is connection
+                    and pending.purpose is purpose and pending.operation=="enroll"):
+                self.invalidate_duration(connection=connection)
+                return {"status":"revoked"}
+            return None
+        if operation not in ("enroll","status","start","stop"):return None
+        if operation=="enroll":
+            if confirmed is not True or existing is not None:return None
+        elif existing is None or existing.connection is not connection or existing.purpose is not purpose or not self._duration_current(existing):
+            return None
+        pending=self.subscription_key+("duration-pending",)
+        if pending in connection.subscriptions or self.duration_pending is not None:return None
+        request=DurationPending(connection,purpose,operation)
+        self.duration_pending=request
+        def disconnected():
+            request.live=False
+            self.invalidate_duration(connection=connection,disconnect=True)
+        connection.subscriptions[pending]=disconnected
+        def current_request():
+            return (request.live and self.duration_pending is request
+                    and connection.subscriptions.get(pending) is disconnected)
+        def current_operation():
+            return (current_request() and (self._duration_allowed(connection,purpose) and self.duration_grant is None
+                      if operation=="enroll" else self._duration_current(existing)) and current_request())
+        try:
+            if not current_operation():return None
+            async with self.lock:
+                if not current_operation():return None
+                try:fresh=await self.resolve(connection,purpose.scope.anchor)
+                except Exception:
+                    if existing is not None:self.invalidate_duration(grant=existing)
+                    return None
+                if not current_operation() or fresh!=purpose.scope:
+                    if existing is not None:self.invalidate_duration(grant=existing)
+                    return None
+                if operation=="enroll":
+                    grant=DurationGrant(connection,purpose,DurationAggregate(purpose),self.subscription_key+("duration",))
+                    if grant.key in connection.subscriptions:return None
+                    def grant_disconnected():
+                        self.invalidate_duration(grant=grant,disconnect=True)
+                    grant.disconnected=grant_disconnected
+                    connection.subscriptions[grant.key]=grant_disconnected;self.duration_grant=grant
+                else:grant=existing
+                if not self._duration_current(grant):return None
+                if operation=="start":
+                    if self.active is not None:return None
+                    opened=self.now()
+                    if not self._duration_current(grant):return None
+                    try:observer=self.start_duration_observer(purpose,lambda wanted:wanted is purpose and self._duration_current(grant))
+                    except Exception:return None
+                    if observer is None:return None
+                    try:
+                        finish,cancel=observer
+                        started,ended=observer.start,observer.end
+                        observed_at=self.now()
+                        if (not self._duration_current(grant) or any(type(value) is not datetime or value.utcoffset()!=timedelta(0)
+                                for value in (opened,observed_at,started,ended))
+                                or not opened<=started<=observed_at or observed_at-opened>timedelta(seconds=2)
+                                or ended-started!=timedelta(seconds=900)
+                                or grant.aggregate.last_end is not None and started<grant.aggregate.last_end):
+                            cancel();return None
+                    except (ValueError,TypeError,AttributeError):
+                        if callable(getattr(observer,"cancel",None)):observer.cancel()
+                        return None
+                    active=Active(connection,purpose.scope,started,ended,finish,cancel,duration=grant)
+                    self.active=active
+                    try:active.stop_timer=self.schedule(900.25,lambda:self.complete(active))
+                    except Exception:self._cancel_active(active);return None
+                elif operation=="stop" and self.active is not None and self.active.duration is grant:
+                    self._cancel_active(self.active)
+                if not current_request() or not self._duration_current(grant):return None
+                summary=grant.aggregate.snapshot(self.now())
+                if summary is None:
+                    self.invalidate_duration(grant=grant);return None
+                if not self._duration_current(grant):return None
+                return {"status":"observing" if self.active is not None and self.active.duration is grant else "enrolled",
+                        "summary":summary}
+        finally:
+            if connection.subscriptions.get(pending) is disconnected:connection.subscriptions.pop(pending,None)
+            if self.duration_pending is request:self.duration_pending=None
+
+    async def _complete_duration(self,active):
+        grant=active.duration
+        if self.active is not active or not self._duration_current(grant):return
+        try:result=await active.finish()
+        except Exception:result=None
+        if self.active is not active or not self._duration_current(grant):return
+        async with self.lock:
+            try:
+                if self.active is not active or not self._duration_current(grant):return
+                fresh=await self.resolve(active.connection,grant.purpose.scope.anchor)
+                if self.active is not active or not self._duration_current(grant) or fresh!=grant.purpose.scope:
+                    self.invalidate_duration(grant=grant);return
+                # Retain exclusively the duration receipt; the original
+                # manual Episodes are transient and never enter a profile.
+                if type(result) is CompletedArrivalWindow:
+                    now=self.now()
+                    if (self._duration_current(grant) and type(now) is datetime and now.utcoffset()==timedelta(0)
+                            and timedelta(0)<=now-active.ended<=timedelta(seconds=10)):
+                        grant.aggregate.append(result.duration,start=active.started,end=active.ended,now=now)
+                        self._duration_current(grant)
+            except Exception:
+                self.invalidate_duration(grant=grant)
+            finally:
+                if self.active is active:self._cancel_active(active)
 
     def _status(self,scope,connection,*,include_observation_accounting=False):
         key=profile_key(scope);profile=self.profiles.get(key)
@@ -172,7 +359,7 @@ class FiniteLearningSessions:
                 accounting=cohort_observation_accounting(profile,scope,stored_key=key)
                 if accounting is not None:result["summary"]["observation_accounting"]=accounting
         active=self.active
-        if active is not None and active.connection is connection and active.scope==scope:
+        if active is not None and active.duration is None and active.connection is connection and active.scope==scope:
             result["status"]="observing";result["ends_at"]=active.ended.isoformat()
         elif self.failure==key and profile and profile["enrolled"]:result["status"]="incomplete"
         return result
@@ -211,7 +398,7 @@ class FiniteLearningSessions:
             if operation=="status":return self._status(scope,connection,include_observation_accounting=True)
             if revision!=scope.revision:return None
             if operation=="stop":
-                if self.active is not None and self.active.connection is connection and self.active.scope==scope:
+                if self.active is not None and self.active.duration is None and self.active.connection is connection and self.active.scope==scope:
                     self.cancel(connection)
                 return self._status(scope,connection)
             if operation=="enroll":
@@ -223,7 +410,7 @@ class FiniteLearningSessions:
                     if not await self._save(scope,connection,{**self.profiles,key:{**self.profiles[key],"enrolled":True}}):return None
             elif operation=="revoke":
                 if confirmed is not True or key not in self.profiles:return None
-                if self.active is not None and profile_key(self.active.scope)==key:self.cancel()
+                if self.active is not None and self.active.duration is None and profile_key(self.active.scope)==key:self.cancel()
                 if not await self._save(scope,connection,{**self.profiles,key:{**self.profiles[key],"enrolled":False}}):return None
             elif operation=="start":
                 if (self.active is not None or key not in self.profiles or not self.profiles[key]["enrolled"]
@@ -278,6 +465,7 @@ class FiniteLearningSessions:
 
     async def complete(self,active):
         if self.active is not active:return
+        if active.duration is not None:return await self._complete_duration(active)
         try:episodes=await active.finish()
         except Exception:episodes=None
         async with self.lock:

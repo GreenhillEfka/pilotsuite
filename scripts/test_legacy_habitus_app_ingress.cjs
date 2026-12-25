@@ -275,6 +275,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     row.include_start_time_state===false&&row.significant_changes_only===false&&Date.parse(row.end_time)-Date.parse(row.start_time)===7200000;
   const otherHistoryRead=row=>row.type==='history/history_during_period'&&!zoneTimelineRead(row);
   const calls=[],subscriptions=new Map(),nativeSwaggerVisits=[],brainOriginalVisits=[];
+  const pathDiagnostic=pathTransport&&process.env.PS_PATH_TRANSPORT_DIAGNOSTIC==='1';
+  const pathDiagnosticStart=process.hrtime.bigint();let pathPhase='before-connect';
+  const pathMark=phase=>{pathPhase=phase;if(pathDiagnostic)console.log('pathTransport phase '+JSON.stringify({phase,ms:Number((process.hrtime.bigint()-pathDiagnosticStart)/1000000n)}));};
   const cameraRequests=[];let cameraRevokeAfterSnapshot=false,holdCameraAccess=false,releaseCameraAccess=null,cameraInvalidNext=false;
   if(cameraOriginal){
    context.on('request',request=>{if(/camera_proxy|\/api\/hls\//.test(new URL(request.url()).pathname))cameraRequests.push(request.url());});
@@ -336,6 +339,8 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    active=socket;socketCount++;socket.send(JSON.stringify({type:'auth_required'}));
    socket.onMessage(msg=>{
     const row=JSON.parse(msg);calls.push(row);
+    if(pathDiagnostic&&['pilotsuite_single_action/workspace','pilotsuite_single_action/brain_topology','pilotsuite_single_action/brain_runs'].includes(row.type))
+     console.log('pathTransport wire '+JSON.stringify({phase:pathPhase,ms:Number((process.hrtime.bigint()-pathDiagnosticStart)/1000000n),type:row.type,id:Number.isSafeInteger(row.id)?row.id:null,anchor:row.anchor===anchor?anchor:row.anchor==null?null:'other'}));
     if(row.type==='auth'){socket.send(JSON.stringify({type:recoveryAuthInvalid?'auth_invalid':'auth_ok'}));return;}
     const send=(result,error)=>socket.send(JSON.stringify({id:row.id,type:'result',success:!error,result,error}));
     if(row.type==='auth/current_user')send({id:recoveryActor,is_admin:!labelsDenied});
@@ -398,7 +403,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     }
     else if(row.type==='pilotsuite_single_action/workspace'&&editorMode==='stock')
      send(undefined,{code:'unknown_command',message:'not installed in fixture'});
-    else if((brainStyxMode==='legacy'||registrySearchMode==='legacy'||(brainControl&&!miniControl)||miniControl==='legacy'||miniTop==='legacy'||powerReadings==='legacy'||zoneMedia==='legacy')&&row.type==='pilotsuite_single_action/workspace'&&
+    else if((brainStyxMode==='legacy'||registrySearchMode==='legacy'||(brainControl&&!miniControl&&!pathTransport)||miniControl==='legacy'||miniTop==='legacy'||powerReadings==='legacy'||zoneMedia==='legacy')&&row.type==='pilotsuite_single_action/workspace'&&
      ['include_device_scope','include_zone_membership_review'].some(key=>Object.hasOwn(row,key)))
      send(undefined,{code:'invalid_format',message:'Unsupported in legacy companion'});
     else if(registrySearchMode&&row.type==='pilotsuite_single_action/workspace'&&row.include_brain_search===true){
@@ -447,7 +452,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
       members:[],sensors:{items:[{entity:originalEntity,name:'Testtemperatur',state:'21.5',unit:'°C'}],truncated:false}});
     }
     else if(row.type==='pilotsuite_single_action/workspace')send(row.anchor===anchor?{
-     zone:officeName,...(brainControl?{}:{anchor}),...(anatomyBound?{visual_id:visualOffice,visual_instance_id:scopedInstance,...(anatomyShared?{visual_slot_mapping:sharedProjection(scopedInstance,[visualOffice])}:{})}:{}),presence:stored[anchor].state,subrooms:inlineRooms(),scenes:brainSceneSearch?(brainSceneRevoked?[]:sceneRows):sceneMode?sceneRows:[],thermostats:climateOriginal&&!originalRevoked?[{entity:originalEntity,name:'Testthermostat',revision:'a'.repeat(64)}]:[],vacuums:vacuumOriginal&&!originalRevoked?[{entity:originalEntity,name:'Teststaubsauger',state:stored[originalEntity].state,revision:'a'.repeat(64),actions:vacuumDialog?[...vacuumActions]:[]}]:[],
+     zone:officeName,...((brainControl&&!pathTransport)?{}:{anchor}),...(anatomyBound?{visual_id:visualOffice,visual_instance_id:scopedInstance,...(anatomyShared?{visual_slot_mapping:sharedProjection(scopedInstance,[visualOffice])}:{})}:{}),presence:stored[anchor].state,subrooms:inlineRooms(),scenes:brainSceneSearch?(brainSceneRevoked?[]:sceneRows):sceneMode?sceneRows:[],thermostats:climateOriginal&&!originalRevoked?[{entity:originalEntity,name:'Testthermostat',revision:'a'.repeat(64)}]:[],vacuums:vacuumOriginal&&!originalRevoked?[{entity:originalEntity,name:'Teststaubsauger',state:stored[originalEntity].state,revision:'a'.repeat(64),actions:vacuumDialog?[...vacuumActions]:[]}]:[],
      ...(existingObservation?{manual_light_observation:true}:{}),
      members:fixtureMembers.filter(entity=>!originalRevoked||entity!==(fanDialog?originalEntity:light))
       .map(entity=>({entity,name:stored[entity].attributes.friendly_name})),
@@ -829,6 +834,7 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await nativeLabels.getAttribute('href'),null);
    assert.equal(await nativeLabels.isVisible(),false);
   }
+  pathMark('connect-click');
   await connect.click();
   if(labelsDenied){
    await page.getByText('PilotSuite-Zonen sind in diesem Ingress-Panel nur für Administrierende zugänglich.',{exact:true}).waitFor();
@@ -2986,6 +2992,9 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await card.getByRole('button',{name:'Standbild verkleinern'}).click();assert.equal(snapshots(),1);assert.equal(accesses(),3);assert.equal(await receipt.textContent(),shown);
    const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id);active.send(JSON.stringify({id,type:'event',event:{data}}));};
    emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});await page.waitForTimeout(100);assert.equal(await still.count(),1);
+   emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{name:'Renamed'}});
+   emit('area_registry_updated',{action:'update',area_id:'elsewhere',changes:{name:'Old area name'}});await page.waitForTimeout(100);
+   assert.equal(await still.count(),1);assert.equal(await still.getAttribute('src'),src);assert.equal(snapshots(),1);assert.equal(accesses(),3);
    originalRevoked=true;emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});await still.waitFor({state:'detached'});
    await card.getByRole('button',{name:'Standbild anzeigen'}).click();await card.getByText('Standbild nicht verfügbar.',{exact:true}).waitFor();assert.equal(snapshots(),1);
    originalRevoked=false;holdCameraAccess=true;await card.getByRole('button',{name:'Standbild anzeigen'}).click();
@@ -3001,6 +3010,27 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.equal(await still.count(),0);assert.equal(await card.locator('.ps-camera-detail').count(),0);
    await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),3);
    assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);
+   // An unknown notice is not independent dependency evidence: fail closed.
+   // HA registry update events expose old values; an unrelated prior
+   // label/area cannot disprove a newly competing owner. The old picture
+   // must retire, with no background validation/snapshot or automatic retry.
+   const uncertainty=[
+    ['entity_registry_updated',{action:'update',entity_id:'binary_sensor.foreign',changes:{labels:['elsewhere']}}],
+    ['entity_registry_updated',{action:'update',entity_id:'sensor.renamed',old_entity_id:'binary_sensor.foreign',changes:{entity_id:'binary_sensor.foreign'}}],
+    ['entity_registry_updated',{action:'update',entity_id:'binary_sensor.foreign',changes:{disabled_by:'user'}}],
+    ['area_registry_updated',{action:'update',area_id:'elsewhere',changes:{labels:['elsewhere']}}],
+    ['entity_registry_updated',{action:'create',entity_id:'binary_sensor.foreign'}],
+    ['area_registry_updated',{action:'create',area_id:'elsewhere'}],
+    ['entity_registry_updated',{action:'update',registry_id:'foreign-registry',changes:{name:'Old name'}}],
+    ['entity_registry_updated',{action:'update',old_entity_id:'camera.foreign',changes:{name:'Old name'}}],
+    ['entity_registry_updated',{action:'update'}],
+   ];
+   for(const [type,notice] of uncertainty){
+    const before={access:accesses(),snapshots:snapshots()};emit(type,notice);await still.waitFor({state:'detached'});
+    assert.deepEqual({access:accesses(),snapshots:snapshots()},before);
+    await card.getByRole('button',{name:'Standbild anzeigen'}).click();await still.waitFor();assert.equal(snapshots(),before.snapshots+1);
+    assert.equal(accesses(),before.access+3,'exact fresh current camera authorization only');
+   }
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});assert.equal(await still.count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
    assert(!calls.some(row=>realCommands.has(row.type)||row.type.endsWith('/zone_camera_stream')));assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);
@@ -3023,37 +3053,60 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),1);
    await pin.press('+');assert.equal(stream(),1);
    const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id,'expected live camera registry watch');active.send(JSON.stringify({id,type:'event',event:{data}}));};
-   const unchanged=calls.length;
+   const unchanged=calls.length,mini=cameraSemantic==='mini';let miniExtra=0;
+   const projections=()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+   const cameraAccesses=()=>calls.filter(row=>row.type.endsWith('/zone_camera_access')).length;
+   const cameraBeforeNotice=()=>({projection:projections(),access:cameraAccesses(),stream:stream(),requests:cameraRequests.length});
+   const beforeNotice=cameraBeforeNotice(),firstVideo=await video.elementHandle();
+   const retiredMini=async(before,old=null)=>{
+    await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).waitFor();
+    assert.equal(await detail.count(),0);assert.equal(await device.count(),0);assert.equal(await pin.count(),0);
+    if(old)assert.equal(await old.getAttribute('src'),null);
+    assert.deepEqual(cameraBeforeNotice(),before,'retiring the old grouped projection never starts a camera/structure read');
+   };
+   const reopenMini=async()=>{
+    const before=cameraBeforeNotice();await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();await device.waitFor();
+    assert.deepEqual(cameraBeforeNotice(),{...before,projection:before.projection+1},'one deliberate fresh device projection and no camera read before selection');
+    await device.press('+');await still.waitFor();
+   };
    emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});
    emit('area_registry_updated',{action:'update',area_id:'elsewhere',changes:{labels:['office']}});
    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{name:'Renamed'}});
-   await page.waitForTimeout(100);assert.equal(await video.count(),1);assert.equal(calls.length,unchanged);
+   await page.waitForTimeout(100);
+   if(mini){
+    // The complete grouped Mini authority is retired by any registry notice;
+    // never keep its old nodes/stream alive merely because this camera's
+    // own dependencies were unaffected. The standalone Full camera below
+    // retains its exact dependency filter and the old positive assertion.
+    await retiredMini(beforeNotice,firstVideo);await reopenMini();
+    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),2);miniExtra=1;
+   }else{assert.equal(await video.count(),1);assert.equal(calls.length,unchanged);}
    const oldVideo=await video.elementHandle();await pin.press('-');assert.equal(await video.count(),0);assert.equal(await oldVideo.getAttribute('src'),null);await still.waitFor();
    // An exact focused trackpad gesture opens the same live cycle, not a route.
    await scope.locator('.brain-camera [data-camera="reset"]').click();
    await pin.evaluate(el=>{el.focus();for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:-50}));});
-   await video.waitFor({state:'attached'});assert.equal(stream(),2);
+   await video.waitFor({state:'attached'});assert.equal(stream(),2+miniExtra);
    await pin.evaluate(el=>{for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:50}));});
-   await still.waitFor();assert.equal(await video.count(),0);assert.equal(stream(),2);
+   await still.waitFor();assert.equal(await video.count(),0);assert.equal(stream(),2+miniExtra);
    // Returning while the scoped fresh authorization is outstanding fences it.
    holdCameraAccess=true;await pin.press('+');
    for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
-   emit('area_registry_updated',{action:'update',area_id:'office-area',changes:{labels:['office']}});
-   await detail.getByText('Kamerazugriff oder Zuordnung geändert. Standbild bei Bedarf erneut öffnen.',{exact:true}).waitFor();
-   assert.equal(await detail.locator('video,img').count(),0);
+   const heldBefore=cameraBeforeNotice();emit('area_registry_updated',{action:'update',area_id:'office-area',changes:{labels:['office']}});
+   if(mini)await retiredMini(heldBefore);
+   else{await detail.getByText('Kamerazugriff oder Zuordnung geändert. Standbild bei Bedarf erneut öffnen.',{exact:true}).waitFor();assert.equal(await detail.locator('video,img').count(),0);}
    releaseCameraAccess();await page.waitForTimeout(150);
-   assert.equal(stream(),2);assert.equal(await video.count(),0);
+   assert.equal(stream(),2+miniExtra);assert.equal(await video.count(),0);
    assert.equal(subscriptions.has('entity_registry_updated'),false);
-   await pin.press('+');assert.equal(stream(),2);
-   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),3);
-   const liveHandle=await video.elementHandle();originalRevoked=true;
+   if(mini){await retiredMini(heldBefore);await reopenMini();}
+   else{await pin.press('+');assert.equal(stream(),2+miniExtra);await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();}
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),3+miniExtra);
+   const liveHandle=await video.elementHandle(),revokedBefore=cameraBeforeNotice();originalRevoked=true;
    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});
    await video.waitFor({state:'detached'});assert.equal(await liveHandle.getAttribute('src'),null);assert.equal(await detail.locator('img').count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
-   await pin.press('+');assert.equal(stream(),3);
-   originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),4);
+   if(mini){await retiredMini(revokedBefore,liveHandle);originalRevoked=false;await reopenMini();}
+   else{await pin.press('+');assert.equal(stream(),3+miniExtra);originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();}
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),4+miniExtra);
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
    assert.equal(await detail.locator('video,img').count(),0);
    const before=cameraRequests.length;
@@ -3071,16 +3124,16 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
    }
    await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
-   await pin.press('+');assert.equal(stream(),4);
+   await pin.press('+');assert.equal(stream(),4+miniExtra);
    assert.equal(await detail.locator('img,video').count(),0);
    originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5);
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5+miniExtra);
    const roleVideo=await video.elementHandle();
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});
    assert.equal(await panel.locator('.ps-camera-detail video,.ps-camera-detail img').count(),0);
-   assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(stream(),5);
+   assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(stream(),5+miniExtra);
    assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);assert(!calls.some(row=>realCommands.has(row.type)));
-   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom and exact registry invalidation, unrelated stable, late/revoked/role release');return;
+   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom, '+(mini?'retired grouped projection and deliberate fresh read':'exact registry invalidation, unrelated stable')+', late/revoked/role release');return;
   }
   if(cameraMini){
    const mini=panel.locator('[data-ps-mini-brain]');if(!await mini.evaluate(el=>el.open))await mini.locator('summary').first().click();
@@ -3469,15 +3522,59 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
    assert.deepEqual(reads().map(row=>row.anchor),startupPaths==='stale'?[anchor,anchor,anchor]:[anchor,anchor]);
    assert.equal(await full.getByText(/Neu bestätigt:|Letzter bestätigter Lauf:/).count(),0);
    assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
-   assert.deepEqual([...subscriptions.keys()],['state_changed']);
-   console.log(width+': actual App selected-zone automatic shared Mini plus Full startup with '+startupPaths+'; no untargeted reads, observer or writes');
+   // The reviewed shared registry hub is required for scope withdrawal in
+   // the selected Mini/Full view. Replay physical IDs, not just the fixture's
+   // per-event Map (which would conceal overlapping duplicate subscriptions).
+   const registeredEvents=['area_registry_updated','device_registry_updated','entity_registry_updated','label_registry_updated','state_changed'];
+   const checkSubscriptions=expected=>{
+    console.log(width+': raw startup subscription operations '+JSON.stringify(calls.filter(row=>['subscribe_events','unsubscribe_events'].includes(row.type)).map(row=>row.type==='subscribe_events'?['subscribe',row.id,row.event_type]:['unsubscribe',row.id,row.subscription])));
+    const activeById=new Map(),trace=[];
+    for(const row of calls){
+     if(row.type==='subscribe_events'){
+      trace.push(['subscribe',row.id,row.event_type]);
+      assert(registeredEvents.includes(row.event_type),'unexpected event subscription');
+      assert(!activeById.has(row.id),'reused active subscription ID');
+      assert(![...activeById.values()].includes(row.event_type),'overlapping subscription '+row.event_type);
+      activeById.set(row.id,row.event_type);
+     }else if(row.type==='unsubscribe_events'){
+      trace.push(['unsubscribe',row.subscription,activeById.get(row.subscription)]);
+      assert(activeById.has(row.subscription),'unknown unsubscribe');activeById.delete(row.subscription);
+     }
+    }
+    console.log(width+': startup subscription trace '+JSON.stringify(trace));
+    assert.deepEqual([...activeById.values()].sort(),expected);
+    assert.deepEqual([...subscriptions.keys()].sort(),expected);
+    assert.equal(calls.filter(row=>row.type==='subscribe_events'&&row.event_type==='state_changed').length,1);
+   };
+   checkSubscriptions(registeredEvents);
+   const beforeLeave=reads().length;
+   await page.evaluate(()=>location.hash='#ps-native-settings');
+   await panel.getByRole('heading',{name:'Einstellungen',exact:true}).first().waitFor();
+   await page.clock.runFor(250);
+   checkSubscriptions(['state_changed']);
+   assert.equal(reads().length,beforeLeave);
+   assert.equal(calls.filter(row=>row.type==='auth').length,1);
+   assert.equal(context.pages().length,1);
+   assert.deepEqual(calls.filter(row=>realCommands.has(row.type)),[]);
+   console.log(width+': actual App selected-zone automatic shared Mini plus Full startup with '+startupPaths+'; one shared registry watch, retired on leave; no untargeted reads or writes');
    return;
   }
   if(brainControl){
    const heading=panel.getByRole('heading',{name:'Laborbüro',exact:true}).first();
    await heading.waitFor();
+   pathMark('selected-zone-heading-before-full-click');
+   if(pathCue&&pathTransport){
+    const mini=panel.locator('[data-ps-mini-brain]');
+    assert.equal(await panel.evaluate(el=>el.ha?.panelContract?.legacy),false,'modern contract before Mini receipt');
+    await mini.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
+    await mini.locator('.brain-active-path-cue').getByText('1 belegter, laufender Pfad · Zur Pfadliste',{exact:true}).waitFor();
+    assert.deepEqual(calls.filter(row=>row.type==='pilotsuite_single_action/brain_runs').map(row=>row.anchor),[anchor],'exactly one settled automatic Mini snapshot before Full click');
+    pathMark('mini-startup-one-settled');
+   }
    await panel.getByRole('button',{name:'Diese Zone im Brain',exact:true}).click();
+   pathMark('full-click-returned');
    await panel.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
+   pathMark('full-zone-heading');
    if(brainDevices){
     const pin=id=>panel.locator('.brain-region[data-brain-key="'+id+'"]');
     const glyph=async(id,kind,icon)=>{
@@ -3629,8 +3726,15 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
     return;
    }
    if(pathCue&&pathTransport){
+    assert.equal(await panel.evaluate(el=>el.ha?.panelContract?.legacy),false,'pathTransport fixture must use the modern native contract');
     const live=panel.getByRole('button',{name:'Live beobachten',exact:true});
     const scans=()=>calls.filter(row=>row.type==='pilotsuite_single_action/brain_runs');
+    const exactScans=n=>assert.deepEqual(scans().map(row=>row.anchor),Array(n).fill(anchor));
+    const full=panel.locator('.brain-panel[data-brain-layout="primary"]');
+    await full.locator('.brain-active-path-cue').getByText('1 belegter, laufender Pfad · Zur Pfadliste',{exact:true}).waitFor();
+    await full.getByText('Aktive Pfade beim Öffnen geprüft',{exact:true}).waitFor();
+    exactScans(2);
+    pathMark('full-startup-two-settled');
     let awaitSocket=0;
     while(!active&&awaitSocket++<50)await new Promise(resolve=>setTimeout(resolve,10));
     assert.ok(active);
@@ -3645,30 +3749,33 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
         check();
       }),[entity,new_state.context.id]);
     };
-    assert.equal(scans().length,0);
+    pathMark('before-explicit-live');
+    exactScans(2);
+    await page.clock.runFor(4500);exactScans(2);
+    pathMark('passive-still-two');
+    pathMark('explicit-live-click');
     await live.click();
     await panel.getByText('Keine bestätigte Regelspur in den letzten 15 Minuten.',{exact:true}).waitFor();
-    assert.equal(scans().length,1);
+    exactScans(3);
     await report(anchor,{...stored[anchor],state:'on',context:{id:'raw-presence'}});
-    await page.clock.runFor(4500);assert.equal(scans().length,1);
+    await page.clock.runFor(4500);exactScans(3);
     await report(timerId,{...stored[timerId],context:{id:'next-timer'}});
     await page.clock.runFor(1500);
-    for(let i=0;scans().length<2&&i<50;i++)await new Promise(resolve=>setTimeout(resolve,10));
-    assert.equal(scans().length,2);
-    assert.deepEqual(scans().map(row=>row.anchor),[anchor,anchor]);
+    for(let i=0;scans().length<4&&i<50;i++)await new Promise(resolve=>setTimeout(resolve,10));
+    exactScans(4);
     await report(timerId,{...stored[timerId]});
-    await page.clock.runFor(4500);assert.equal(scans().length,2);
+    await page.clock.runFor(4500);exactScans(4);
     const menu=page.locator('.ps-menu-toggle'),wiki=page.getByRole('navigation',{name:'Wiki und API',exact:true}).getByRole('link',{name:'Dokumentation',exact:true});
     if(!await wiki.isVisible()&&await menu.isVisible())await menu.click();
     await wiki.click();await page.getByRole('dialog',{name:'Dokumentation',exact:true}).waitFor();
     await report(timerId,{...stored[timerId],context:{id:'hidden-timer'}});
-    await page.clock.runFor(4500);assert.equal(scans().length,2);
+    await page.clock.runFor(4500);exactScans(4);
     assert.equal(calls.filter(row=>row.type==='auth').length,1);
     assert.deepEqual([...subscriptions.keys()],['state_changed']);
     assert(!calls.some(row=>realCommands.has(row.type)));
     await active.close();
-    await page.clock.runFor(4500);assert.equal(scans().length,2);
-    console.log(width+': actual App modern timer-only trace wake: baseline once, no raw sensor/duplicate/utility/disconnect reads, exactly one scoped timer refresh');
+    await page.clock.runFor(4500);exactScans(4);
+    console.log(width+': actual App modern timer-only trace wake: exact Mini+Full startup 2, passive 2, explicit Live 3, no raw sensor/duplicate/utility/disconnect reads, exactly one scoped timer refresh 4');
     return;
    }
    if(pathCue){

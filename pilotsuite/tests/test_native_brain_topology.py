@@ -2,6 +2,9 @@ from pathlib import Path
 from runpy import run_path
 import unittest
 from datetime import datetime, timezone
+from types import MappingProxyType, SimpleNamespace as N, ModuleType
+from unittest.mock import patch
+import ast,asyncio,sys
 
 topology=run_path(str(Path(__file__).resolve().parents[2] /
                       'custom_components/pilotsuite_single_action/brain_topology.py'))
@@ -141,6 +144,155 @@ class RuleOperation(unittest.TestCase):
             self.assertIsNone(self.normalize('off',{'mode':mode,'current':6,'max':5}))
             self.assertEqual(self.normalize('on',{'mode':mode,'current':2**53-1,'max':2**53-1}),
                              {'mode':mode,'reported_runs':2**53-1,'configured_max':2**53-1})
+
+
+class LoadedRuleOperation(unittest.TestCase):
+    def setUp(self):
+        class Automation:pass
+        class Script:pass
+        self.automation=Automation;self.script=Script
+        self.hass=N()
+        self.entry=N(entity_id='automation.fixture',domain='automation',platform='automation',hidden_by=None,
+            disabled=False,unique_id='fixture-id',id='registry-id',area_id='zone',device_id=None,labels={'tag'})
+        self.state=N(entity_id=self.entry.entity_id,state='off',last_updated=datetime(2026,12,24,tzinfo=timezone.utc),
+            attributes=MappingProxyType({'id':'fixture-id','mode':'queued','current':3,'max':5,'private':'never'}))
+        self.runtime=Automation();self.runtime.hass=self.hass;self.runtime.registry_entry=self.entry
+        self.runtime.entity_id=self.entry.entity_id;self.runtime.unique_id=self.entry.unique_id;self.runtime.is_on=False
+        self.runtime.action_script=Script();self.runtime.raw_config={'trigger':[],'action':[]};self.runtime.referenced_blueprint=None
+        self.runtime.action_script.script_mode='queued';self.runtime.action_script.runs=3
+        self.runtime.action_script.supports_max=True;self.runtime.action_script.max_runs=5
+        self.project=topology['loaded_rule_operation']
+
+    def read(self,**kwargs):
+        return self.project(self.runtime,self.entry,self.state,**({'hass':self.hass,'automation_type':self.automation,
+            'script_type':self.script,'editor_id':self.entry.unique_id}|kwargs))
+
+    def test_exact_mappingproxy_queued_off_nonzero_and_restart(self):
+        self.assertEqual(self.read(),{'mode':'queued','reported_runs':3,'configured_max':5,
+            'state_updated_at':'2026-12-24T00:00:00+00:00'})
+        self.assertNotIn('private',str(self.read()))
+        self.state.attributes=MappingProxyType({'id':'fixture-id','mode':'restart','current':2})
+        script=self.runtime.action_script;script.script_mode='restart';script.runs=2;script.supports_max=False
+        self.assertEqual(self.read(),{'mode':'restart','reported_runs':2,'state_updated_at':'2026-12-24T00:00:00+00:00'})
+        for mode in ('single','parallel'):
+            script.script_mode=mode;script.runs=1;script.supports_max=(mode=='parallel')
+            self.state.attributes=MappingProxyType(dict(id='fixture-id',mode=mode,current=1,**({'max':5} if mode=='parallel' else {})))
+            self.assertEqual(self.read()['reported_runs'],1)
+            self.assertEqual('configured_max' in self.read(),mode=='parallel')
+
+    def test_fail_closed_runtime_mismatch_bad_identity_and_counts(self):
+        script=self.runtime.action_script
+        for field,bad in (('script_mode','restart'),('runs',2),('runs',True),('supports_max',False),
+                          ('supports_max',1),('max_runs',True),('max_runs',4)):
+            old=getattr(script,field);setattr(script,field,bad)
+            self.assertIsNone(self.read(),field);setattr(script,field,old)
+        self.runtime.action_script=N(script_mode='queued',runs=3,supports_max=True,max_runs=5)
+        self.assertIsNone(self.read());self.runtime.action_script=script
+        for name,value in [('registry_entry',object()),('unique_id','other'),('is_on',True),('hass',object()),('entity_id','automation.other')]:
+            prior=getattr(self.runtime,name);setattr(self.runtime,name,value)
+            self.assertIsNone(self.read(),name);setattr(self.runtime,name,prior)
+        for key,bad in [('hidden_by','user'),('disabled',True),('platform','other'),('domain','sensor')]:
+            prior=getattr(self.entry,key);setattr(self.entry,key,bad)
+            self.assertIsNone(self.read(),key);setattr(self.entry,key,prior)
+        for value in (None,'other','',True):
+            self.assertIsNone(self.read(editor_id=value))
+        self.assertIsNone(self.read(automation_type=N));self.assertIsNone(self.read(script_type=N))
+
+    def test_native_timeclip_uses_original_stock_float_not_rounded_datetime(self):
+        raw=1798126054.6919997
+        self.state.last_updated_timestamp=raw
+        self.state.last_updated=datetime.fromtimestamp(raw,timezone.utc)
+        self.assertEqual(self.state.last_updated.isoformat(),'2026-12-24T15:27:34.692000+00:00')
+        self.assertEqual(self.read()['native_state_updated_ms'],1798126054691)
+        self.assertNotEqual(int(self.state.last_updated.timestamp()*1000),self.read()['native_state_updated_ms'])
+        # Raw milliseconds are optional and independently validated. Inexact
+        # or unsupported input never supplies a Native witness; App's exact
+        # existing UTC timestamp remains available.
+        for malformed in (True,False,None,'1798126054.6919997',float('nan'),float('inf'),float('-inf'),0,-1,10**1000,8640000000001,1798126054.6909997):
+            self.state.last_updated_timestamp=malformed
+            result=self.read();self.assertIsNotNone(result,repr(malformed));self.assertNotIn('native_state_updated_ms',result)
+            self.assertEqual(result['state_updated_at'],self.state.last_updated.isoformat())
+        self.state.last_updated_timestamp=raw
+        self.state.last_updated=datetime(2026,12,24,tzinfo=timezone.utc)
+        self.assertNotIn('native_state_updated_ms',self.read())
+        self.state.last_updated_timestamp=1798156800
+        self.state.last_updated=datetime.fromtimestamp(self.state.last_updated_timestamp,timezone.utc)
+        self.assertEqual(self.read()['native_state_updated_ms'],1798156800000)
+
+    def test_bad_state_and_timestamp_and_no_state_read(self):
+        original=self.state.attributes
+        for key,bad in [('id','other'),('mode','single'),('current',False),('max',3.0),
+                        ('restored',True),('restored',None),('assumed_state',0)]:
+            self.state.attributes=MappingProxyType({**original,key:bad});self.assertIsNone(self.read(),key)
+        self.state.attributes=original
+        self.state.state='unavailable';self.assertIsNone(self.read());self.state.state='off'
+        self.state.last_updated=datetime(2026,12,24);self.assertIsNone(self.read())
+        self.state.last_updated=datetime(2026,12,24,tzinfo=timezone.utc)
+        class NoReads:
+            @property
+            def states(self):raise AssertionError('no additional State lookup')
+        self.hass=NoReads();self.runtime.hass=self.hass
+        self.assertEqual(self.read()['reported_runs'],3)
+
+    def test_real_handler_sidecar_preserves_rule_shape_and_cached_reads(self):
+        source=Path(__file__).resolve().parents[2]/'custom_components'/'pilotsuite_single_action'/'native.py'
+        tree=ast.parse(source.read_text())
+        register=next(node for node in tree.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        fn=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='brain_topology')
+        fn.decorator_list=[]
+        area=N(id='zone',labels={'tag'})
+        anchor=N(entity_id='binary_sensor.anchor',id='anchor-reg',area_id=area.id,domain='binary_sensor',
+            labels={'habitus_zone','tag'},disabled=False,hidden_by=None)
+        presence=N(entity_id=anchor.entity_id,state='on',attributes={'device_class':'presence'})
+        self.state.name='Fixture rule'
+        self.state.last_updated_timestamp=self.state.last_updated.timestamp()
+        rows={anchor.entity_id:anchor,self.entry.entity_id:self.entry};states={anchor.entity_id:presence,self.entry.entity_id:self.state}
+        reads=[];outputs=[];op_calls=[];control=True
+        def read(id):reads.append(id);return states.get(id)
+        def control_read(id,policy):return control or policy!='control'
+        self.hass.states=N(get=read);self.hass.config=N(time_zone='UTC')
+        reg=N(entities=rows,async_get=rows.get)
+        areas=N(async_get_area=lambda id:area if id==area.id else None,async_list_areas=lambda:[area])
+        user=N(permissions=N(check_entity=control_read))
+        async def principal(_):return user
+        conn=N(refresh_token_id='fixture',send_result=lambda _,value:outputs.append(value),
+            send_error=lambda *args:outputs.append({'error':args}))
+        pkg=ModuleType('ps_rule_operation_handler_fixture');pkg.__path__=[]
+        def module(name,**attrs):
+            m=ModuleType(name);m.__dict__.update(attrs);return m
+        enabled=True
+        def operation(*args,**kwargs):
+            op_calls.append(kwargs.get('editor_id'))
+            return self.project(*args,**kwargs) if enabled else None
+        mod_topology=module(pkg.__name__+'.brain_topology',**{k:v for k,v in topology.items() if not k.startswith('__') and k!='loaded_rule_operation'},loaded_rule_operation=operation)
+        modules={pkg.__name__:pkg,pkg.__name__+'.brain_topology':mod_topology,
+            pkg.__name__+'.parameters':module(pkg.__name__+'.parameters',native_component=lambda *a:N(get_entity=lambda id:self.runtime)),
+            'homeassistant.components.automation.entity':module('homeassistant.components.automation.entity',AutomationEntity=self.automation),
+            'homeassistant.helpers.script':module('homeassistant.helpers.script',Script=self.script)}
+        ns={'__package__':pkg.__name__,'hass':self.hass,'CORE_VERSION':'2026.12.3','HISTORICAL_PIN_READY':True,
+            'self_admin':principal,'pin_watch_current':lambda *a:object(),'historical_pin_basis':lambda *a:None,
+            'er':N(async_get=lambda _:reg),'ar':N(async_get=lambda _:areas),'lr':N(async_get=lambda _:N(async_get_label=lambda _:True)),
+            'dr':N(async_get=lambda _:N()),'datetime':datetime,'timezone':timezone,'POLICY_READ':'read','POLICY_CONTROL':'control'}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),ns)
+        async def ask(**extra):await ns['brain_topology'](self.hass,conn,{'id':1,'anchor':anchor.entity_id,**extra})
+        with patch.dict(sys.modules,modules):
+            enabled=False;asyncio.run(ask());baseline=outputs[-1];baseline_reads=reads[:]
+            enabled=True;reads.clear();asyncio.run(ask());actual=outputs[-1]
+            self.assertEqual(reads,baseline_reads,'sidecar must not add State.get')
+            self.assertEqual(actual['rules'],baseline['rules'])
+            self.assertEqual(actual['feedback_review'],baseline['feedback_review'])
+            self.assertEqual(actual['rule_operations'],{'schema':'pilotsuite/rule-operations/1',
+                'rows':{self.entry.entity_id:self.read()}})
+            op_calls.clear();asyncio.run(ask(historical_pin_rule=self.entry.entity_id,historical_pin_nonce='a'*32))
+            self.assertEqual(op_calls,[]);self.assertNotIn('rule_operations',outputs[-1])
+            self.assertEqual(outputs[-1]['rules'],baseline['rules'],'historical structural rule shape unchanged')
+            for pin_fields in ({'historical_pin_rule':''},{'historical_pin_nonce':'a'*32},{'historical_pin_nonce':''}):
+                op_calls.clear();reads.clear();asyncio.run(ask(**pin_fields))
+                self.assertEqual(op_calls,[],pin_fields);self.assertNotIn('rule_operations',outputs[-1])
+                self.assertEqual(outputs[-1]['rules'],baseline['rules'],pin_fields)
+                self.assertEqual(reads,baseline_reads,pin_fields)
+            control=False;asyncio.run(ask());self.assertNotIn('rule_operations',outputs[-1])
+            self.assertNotIn('editor_id',outputs[-1]['rules'][0])
 
 
 class FixedDaily(unittest.TestCase):

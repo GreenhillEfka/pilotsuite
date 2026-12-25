@@ -332,7 +332,7 @@
   // Home Assistant's authorize screen needs the query string of a top-level window.
   // Reserve a fresh window in the click event, before the asynchronous SHA-256 step.
   const popup=embedded?window.open('about:blank','_blank','popup'):null;
-  if(embedded&&!popup)throw Error('Bitte erlaube das Anmeldefenster für Home Assistant und versuche es erneut.');
+  if(embedded&&!popup)throw Error('Bitte erlaube das Anmeldefenster für Home Assistant und versuche es erneut. Falls das in der Home-Assistant-App nicht möglich ist, öffne Home Assistant im normalen Browser über HTTPS und rufe dort PilotSuite auf.');
   nativeAuthInFlight=true;if(popup)nativeAuthWindow=popup;
   try{
    const state=(popup?popupStatePrefix:'')+randomUrl(24),verifier=randomUrl(32);
@@ -381,12 +381,57 @@
    throw Error('Home-Assistant-Anmeldung nicht bestätigt.');
   return await exchangeNativeAuth(code,draft.verifier);
  }
+ // One physical registry event set per current authenticated App socket.
+ // Consumer callbacks retain their existing filters; the Brain consumer
+ // receives only an invalidation, never registry event contents.
+ function createSharedRegistryWatch(start,isCurrent){
+  let hub=null;
+  const stopHub=value=>{
+   if(!value||value.stopped)return;
+   value.stopped=true;if(hub===value)hub=null;value.listeners.clear();value.settle(false);
+   try{value.physical?.stop();}catch{}
+  };
+  const join=invalidate=>{
+   if(typeof invalidate!=='function'||!isCurrent())return {ready:Promise.resolve(false),current:()=>false,stop(){}};
+   let value=hub,fresh=!value;
+   if(fresh){let settle;const ready=new Promise(resolve=>{settle=resolve;});
+    value={listeners:new Set(),physical:null,ready,settle,stopped:false,confirmed:false};hub=value;}
+   const listener={invalidate};value.listeners.add(listener);let stopped=false;
+   if(fresh){
+    try{
+     const physical=start((type,data)=>{
+      if(hub!==value||value.stopped)return;
+      if(!isCurrent()){stopHub(value);return;}
+      for(const row of [...value.listeners])if(value.listeners.has(row))try{row.invalidate(type,data);}catch{}
+     });
+     value.physical=physical;
+     // A consumer can synchronously withdraw while a physical watch starts.
+     if(value.stopped)try{physical?.stop();}catch{}
+     void Promise.resolve(physical?.ready).then(ok=>{
+      if(ok!==true||hub!==value||value.stopped||!isCurrent()){stopHub(value);return;}value.confirmed=true;value.settle(true);
+     },()=>stopHub(value));
+    }catch{stopHub(value);}
+   }
+   const current=()=>{
+    if(stopped||hub!==value||value.stopped||!value.listeners.has(listener))return false;
+    if(!isCurrent()){stopHub(value);return false;}
+    return value.confirmed;
+   };
+   return {ready:value.ready.then(ok=>ok&&current()),current,stop(){
+    if(stopped)return;stopped=true;value.listeners.delete(listener);if(!value.listeners.size)stopHub(value);
+   }};
+  };
+  return {join,stop:()=>stopHub(hub)};
+ }
  async function nativeSocket(access,{expectedActor=null,signal}={}){
   if(signal?.aborted)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
   const conn=new EventTarget();conn.connected=false;
   const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/websocket');
   let serial=0,subscribeId=null,authReady,authFailed,facade,authorizationRejected=false;
   const pending=new Map(),buffer=[],registryHooks=new Map();
+  const registryAuthorityCurrent=()=>conn.connected&&!!facade&&facade===nativeFacade&&typeof facade.user?.id==='string'&&facade.user.id===registryActor&&facade.user.is_admin===true;
+  const registryWatch=createSharedRegistryWatch(invalidate=>watchRegistryTypes(['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'],invalidate),registryAuthorityCurrent);
+  let registryActor=null,registryDrain=null;
   let historyStreamComplete=true,habitusSession=null,habitusFactory=null;
   const complete=new Promise((ok,no)=>{authReady=ok;authFailed=no;});
   const abort=()=>socket.close();signal?.addEventListener('abort',abort,{once:true});
@@ -394,7 +439,7 @@
   socket.onclose=event=>{
    clearTimeout(authDeadline);signal?.removeEventListener('abort',abort);access=null;conn.connected=false;authFailed(Error('Home-Assistant-Verbindung getrennt.'));
    for(const slot of pending.values()){clearTimeout(slot.timer);slot.reject(Error('Verbindung getrennt. Kein Neuversuch.'));}
-   pending.clear();registryHooks.clear();habitusSession?.cancel();conn.dispatchEvent(new Event('disconnected'));
+   pending.clear();registryWatch.stop();registryHooks.clear();habitusSession?.cancel();conn.dispatchEvent(new Event('disconnected'));
    if(facade&&facade===nativeFacade){
     const code=event?.code;
     if(facade===nativeFacade)nativeCloseDetail=code===1006?'WebSocket unerwartet getrennt (1006). Der Browser kennt den Grund nicht.':
@@ -451,17 +496,57 @@
     catch(error){clearTimeout(timer);pending.delete(id);registryHooks.delete(id);reject(error);}
    });
   }
-  function watchHabitusRegistry(invalidate){
-   const types=['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'];
-   const ids=new Set();let stopped=false;
+  function watchHabitusRegistry(invalidate){return registryWatch.join(invalidate);}
+  function watchRegistryTypes(types,invalidate){
+   // A stopped logical owner must not overlap a replacement physical set.
+   // A prior subscribe may already be registered in HA while its ACK is late.
+   // Fence every generation on its predecessor's exact removal receipts.
+   const prior=registryDrain;let settleDrain,settleReady;
+   registryDrain=new Promise(resolve=>{settleDrain=resolve;});
+   const ready=new Promise(resolve=>{settleReady=resolve;});
+   const ids=new Set(),removals=[];let stopped=false,settled=false,finished=false,certain=true;
    const remove=id=>{
-    if(!registryHooks.delete(id)||!conn.connected)return;
-    void call({type:'unsubscribe_events',subscription:id}).catch(()=>{});
+    const active=registryHooks.delete(id);
+    if(!active||!conn.connected){certain=false;return;}
+    removals.push(call({type:'unsubscribe_events',subscription:id}).then(()=>true,()=>false));
    };
-   const stop=()=>{stopped=true;for(const id of ids)remove(id);ids.clear();};
-   const ready=Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:data=>{
-    if(!stopped)invalidate(event_type,data);
-   }}).then(id=>{if(stopped)remove(id);else ids.add(id);}))).then(()=>!stopped,()=>{stop();return false;});
+   const finish=()=>{
+    if(!stopped||!settled||finished)return;
+    finished=true;
+    void Promise.all(removals).then(results=>settleDrain(certain&&results.every(ok=>ok===true)));
+   };
+   const stop=()=>{
+    if(stopped)return;
+    stopped=true;settleReady(false);for(const id of ids)remove(id);ids.clear();finish();
+   };
+   const start=priorCleared=>{
+    if(priorCleared!==true||!conn.connected){certain=false;settled=true;stop();finish();return false;}
+    if(stopped||!registryAuthorityCurrent()){settled=true;stop();finish();return false;}
+    return Promise.all(types.map(event_type=>call({type:'subscribe_events',event_type},{invalidate:data=>{
+     if(!stopped)invalidate(event_type,data);
+    }}).then(id=>{if(stopped)remove(id);else ids.add(id);return true;},error=>{
+     // A definite stock rejection created no subscription. Timeout or an
+     // unexpected/unknown transport result cannot prove physical cleanup.
+     if(!conn.connected||!['unauthorized','invalid_format'].includes(error?.code))certain=false;
+     stop();return false;
+    }))).then(results=>{settled=true;finish();settleReady(!stopped&&results.every(ok=>ok===true));});
+   };
+   void Promise.resolve(prior?prior.then(start):start(true));
+   return {ready,stop};
+  }
+  function watchHistoricalPinScope({anchor,rule,nonce},invalidate){
+   return watchFixedNotice({type:'pilotsuite_single_action/historical_pin_watch',anchor,rule,nonce},invalidate);
+  }
+  function watchSceneAftercheckScope({anchor,entity,revision,aftercheck_id},invalidate){
+   return watchFixedNotice({type:'pilotsuite_single_action/scene_aftercheck_watch',anchor,entity,revision,aftercheck_id},invalidate);
+  }
+  function watchFixedNotice(message,invalidate){
+   let stopped=false,subscription=null;
+   const remove=id=>{if(registryHooks.delete(id)&&conn.connected)void call({type:'unsubscribe_events',subscription:id}).catch(()=>{});};
+   const stop=()=>{if(stopped)return;stopped=true;if(subscription!==null)remove(subscription);};
+   const ready=call(message,{invalidate:()=>{
+    if(!stopped){stop();invalidate();}
+   }}).then(id=>{subscription=id;if(stopped){remove(id);return false;}return true;},()=>{stop();return false;});
    return {ready,stop};
   }
   try{
@@ -469,6 +554,7 @@
    const user=await call({type:'auth/current_user'});
    if(user?.is_admin!==true)throw Error('PilotSuite-Zonen sind in diesem Ingress-Panel nur für Administrierende zugänglich.');
    if(typeof user.id!=='string'||!user.id||expectedActor!==null&&user.id!==expectedActor||signal?.aborted)throw Error('Home-Assistant-Sitzung nicht bestätigt.');
+   registryActor=user.id;
    await call({type:'subscribe_events',event_type:'state_changed'});
    const [config,items]=await Promise.all([call({type:'get_config'}),call({type:'get_states'})]);
    // 0.1.7 rejects two newer optional workspace fields. Only a format
@@ -623,10 +709,45 @@
     }catch{return null;}
     finally{cancel();try{await reader?.cancel();}catch{}clearTimeout(timer);signal.removeEventListener('abort',cancel);conn.removeEventListener('disconnected',cancel);}
    };
+   // Closed internal view families share the existing authenticated registry
+   // event hub. Only an invalidation crosses to the respective panel feature.
+   const watchNativeViewRegistry=(allowedViews,invalidate)=>{
+    const expectedView=view,current=()=>facade===nativeFacade&&conn.connected&&facade.user?.id===registryActor&&facade.user?.is_admin===true&&
+     panelContract.mode==='native'&&panelContract.legacy!==true&&allowedViews.includes(expectedView)&&
+     view===expectedView&&!document.hidden&&!appUtility;
+    if(!current()||typeof invalidate!=='function')return null;
+    let watch,stopped=false;
+    const stop=()=>{if(stopped)return;stopped=true;watch?.stop();};
+    watch=watchHabitusRegistry(()=>{if(!stopped){if(current())invalidate();else stop();}});
+    if(stopped)watch.stop();
+    const live=()=>{
+     if(stopped)return false;
+     if(!current()){stop();return false;}
+     return watch?.current?.()===true;
+    };
+    return {ready:watch.ready.then(ok=>ok&&!stopped&&current()),current:live,stop};
+   };
    facade={connection:conn,user,config,states:Object.fromEntries(items.map(row=>[row.entity_id,row])),callWS,panelContract,
     readScopedCameraSnapshot,
     watchCameraRegistry:invalidate=>facade===nativeFacade&&conn.connected&&panelContract.mode==='native'&&
      panelContract.legacy!==true&&!document.hidden&&!appUtility?watchHabitusRegistry(invalidate):null,
+    watchNativeBrainScope:invalidate=>watchNativeViewRegistry(['native-brain','native-zones'],invalidate),
+    watchNativeRuleScope:invalidate=>watchNativeViewRegistry(['native-rules'],invalidate),
+    watchDepartureScope:invalidate=>watchNativeViewRegistry(['native-zones','native-scenes','native-rules'],invalidate),
+    watchHistoricalPin:({anchor,rule,nonce}={},invalidate)=>facade===nativeFacade&&conn.connected&&user.is_admin===true&&panelContract.mode==='native'&&
+     panelContract.legacy!==true&&!document.hidden&&!appUtility&&typeof invalidate==='function'&&
+     /^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor??'')&&/^automation\.[a-z0-9_]{1,128}$/.test(rule??'')&&/^[a-f0-9]{32}$/.test(nonce??'')?
+     watchHistoricalPinScope({anchor,rule,nonce},invalidate):null,
+    watchSceneAftercheck:(reference,invalidate)=>{
+     if(!reference||typeof reference!=='object'||Array.isArray(reference)||
+        Object.keys(reference).length!==4||!['anchor','entity','revision','aftercheck_id'].every(key=>Object.hasOwn(reference,key)))return null;
+     const {anchor,entity,revision,aftercheck_id}=reference;
+     return facade===nativeFacade&&conn.connected&&user.is_admin===true&&panelContract.mode==='native'&&
+      panelContract.legacy!==true&&!document.hidden&&!appUtility&&typeof invalidate==='function'&&
+      typeof anchor==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(anchor)&&typeof entity==='string'&&/^scene\.[a-z0-9_]{1,128}$/.test(entity)&&
+      typeof revision==='string'&&/^[a-f0-9]{64}$/.test(revision)&&typeof aftercheck_id==='string'&&/^[a-f0-9]{32}$/.test(aftercheck_id)?
+      watchSceneAftercheckScope({anchor,entity,revision,aftercheck_id},invalidate):null;
+    },
     watchStockBrainScope:invalidate=>facade===nativeFacade&&conn.connected&&panelContract.mode==='stock'&&
      !document.hidden&&!appUtility?watchHabitusRegistry(invalidate):null,
     prepareLegacyHabitusObservation:async request=>(await getHabitusSession())?.prepare(request)??null,
@@ -736,86 +857,37 @@
       /^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(pick.unit)))return {anchor,room,entity:pick.entity,unit:pick.unit};
   return pick.rule==null&&pick.entity==null?{anchor}:null;
  }
- // The native availability probe does not authenticate the App. An explicit
- // user-click may instead open the canonical visible native HA main panel
- // through the actual owning stock App iframe's existing navigation contract.
+ // The native availability probe is diagnostic only. It never authenticates
+ // this App, transfers a host session, or navigates the owning HA window.
  function canNativeSessionHandoff(){
   try{return ingressNative&&window.parent!==window&&window.parent===window.top&&window.parent.location.origin===location.origin;}
   catch{return false;}
  }
- function nativeOpenHost(){
-  if(!canNativeSessionHandoff())return null;
-  try{
-   const parent=window.parent,source=window.frameElement,panel=source?.getRootNode()?.host;
-   const root=parent.document.querySelector('home-assistant'),hass=root?.hass,path=parent.location.pathname;
-   const entry=hass?.panels?.['pilotsuite-zone'],c=entry?.config,custom=c?._panel_custom;
-   const actor=hass?.user?.id,connection=hass?.connection;
-   // Read only exact identity, connection and public panel metadata. Never
-   // access the host's authentication object, credentials or token storage.
-   if(source?.localName!=='iframe'||!source.isConnected||source.contentWindow!==window||source.ownerDocument!==parent.document||
-      panel?.localName!=='ha-panel-app'||!panel.isConnected||panel.shadowRoot?.querySelector('iframe')!==source||
-      !root?.isConnected||!root.shadowRoot||connection?.connected!==true||hass.user?.is_admin!==true||
-      typeof actor!=='string'||!/^[a-f0-9]{32}$/.test(actor)||hass.kioskMode===true||
-      !['2026.12.2','2026.12.3'].includes(hass.config?.version)||
-      path!=='/0d79c5e8_pilotsuite'||panel.panel?.url_path!==path.slice(1)||panel.panel?.component_name!=='app'||
-      panel.panel?.config?.addon!=='0d79c5e8_pilotsuite'||new URL(source.src,parent.location.href).origin!==location.origin||
-      new URL(source.src,parent.location.href).pathname!==location.pathname||
-      entry?.url_path!=='pilotsuite-zone'||entry.component_name!=='custom'||entry.title!=='PilotSuite'||
-      entry.require_admin!==true||entry.default_visible!==true||entry.show_in_sidebar!==true||
-      c?.pilotsuite_control_protocol!==3||custom?.name!=='ps-zone-action'||custom.module_url!=='/pilotsuite-single-action/zone-v27.js'||
-      custom.embed_iframe!==false||custom.trust_external!==false)return null;
-   return {parent,source,panel,root,connection,actor,url:parent.location.href};
-  }catch{return null;}
- }
- function sameNativeOpenHost(expected){
-  const fresh=nativeOpenHost();return !!fresh&&Object.keys(expected).every(key=>fresh[key]===expected[key]);
- }
- async function nativeAvailability(signal,host=null){
-  const headers={'X-PilotSuite-Session-Handoff':'1',...(host?{'X-PilotSuite-Open-Native':'1','X-PilotSuite-Host-Actor':host.actor}:{})};
-  const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,signal});
+ async function nativeAvailability(signal){
+  const response=await fetch(new URL('api/v1/native-session-handoff',nativeBase),{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'X-PilotSuite-Session-Handoff':'1'},signal});
   const result=response.ok?await response.json():null;
   return result?.status==='available';
  }
  function mountNativeSessionHandoff(card,active){
-  if(!canNativeSessionHandoff())return false;
+  if(!canNativeSessionHandoff())return;
   const status=E('p','','ps-native-connect-hint');status.setAttribute('role','status');
-  const initialHost=nativeOpenHost(),open=initialHost?B('Nativen PilotSuite-Einstieg öffnen',()=>void check(true)):null;
-  const diagnostic=B('Nativen Einstieg prüfen (keine Anmeldung)',()=>void check(false));
-  let pending=false,dispatched=false;
-  async function check(opening){
-   if(pending||dispatched||!active()||!canNativeSessionHandoff()||document.hidden)return;
-   const host=opening?nativeOpenHost():null,button=opening?open:diagnostic;
-   if(opening&&(!host||!sameNativeOpenHost(initialHost)||dirty()||nativeAuthInFlight||nativeFacade)){
-    status.textContent='Der ursprüngliche native Einstieg ist nicht mehr bestätigt. Öffne PilotSuite direkt im Home-Assistant-Menü oder nutze die angebotene Anmeldung.';return;
-   }
-   pending=true;diagnostic.disabled=true;if(open)open.disabled=true;
-   const current=()=>active()&&button.isConnected&&!document.hidden&&canNativeSessionHandoff();
-   status.textContent=opening?'Die zugehörige Home-Assistant-Sitzung und der native Einstieg werden geprüft …':'Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
+  const diagnostic=B('Nativen Einstieg prüfen (keine Anmeldung)',()=>void check());
+  let pending=false;
+  async function check(){
+   const current=()=>active()&&diagnostic.isConnected&&!document.hidden&&canNativeSessionHandoff()&&!nativeAuthInFlight&&!nativeFacade;
+   if(pending||!current())return;
+   pending=true;diagnostic.disabled=true;
+   status.textContent='Verfügbarkeit prüfen (keine Anmeldung und kein Ansichtswechsel) …';
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
    try{
-    if(!await nativeAvailability(controller.signal,host))throw Error('unavailable');
+    if(!await nativeAvailability(controller.signal))throw Error('unavailable');
     if(!current()||controller.signal.aborted)return;
-    if(!opening){status.textContent='Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden. Die Prüfung meldet dich nicht an.';return;}
-    if(!sameNativeOpenHost(host)||dirty()||nativeAuthInFlight||nativeFacade)throw Error('changed');
-    // Fixed stock HA navigation, never a URL from the availability response.
-    // Native HA authenticates and authorizes its own panel independently.
-    status.textContent='Der native PilotSuite-Einstieg wird in Home Assistant geöffnet. Die App selbst bleibt nicht angemeldet. Falls die Ansicht nicht wechselt, öffne PilotSuite direkt im Home-Assistant-Menü.';
-    host.parent.postMessage({type:'home-assistant/navigate',path:'/pilotsuite-zone'},location.origin);
-    dispatched=true;card.dataset.psNativeOpening='true';
+    status.textContent='Nativer PilotSuite-Einstieg bestätigt. Diese App ist dadurch nicht verbunden. Die Prüfung meldet dich nicht an.';
    }catch{
-    if(current())status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Du bleibst in dieser PilotSuite-App. Öffne in Home Assistant Einstellungen → Geräte & Dienste die PilotSuite-Integration und prüfe den aktivierten nativen PilotSuite-Seitenpanel-Einstieg. Die App-Aktualisierung allein installiert oder aktualisiert ihn nicht. Keine neue Anmeldung gestartet.';
-   }finally{clearTimeout(timer);pending=false;if(diagnostic.isConnected)diagnostic.disabled=dispatched;if(open?.isConnected)open.disabled=dispatched;}
+    if(current())status.textContent='Kein kompatibler nativer PilotSuite-Einstieg bestätigt. Du bleibst in dieser PilotSuite-App. Die Prüfung meldet dich nicht an. Prüfe bei Bedarf die PilotSuite-Integration unter Einstellungen → Geräte & Dienste.';
+   }finally{clearTimeout(timer);pending=false;if(diagnostic.isConnected)diagnostic.disabled=false;}
   }
-  if(open){open.className='ps-native-connect-action';card.append(open);}
-  diagnostic.className='ps-native-connect-diagnostic';card.append(diagnostic,status);return !!open;
- }
- function sameAppBrowserLink(next){
-  if(window.top===window||!ingressNative||!globalThis.isSecureContext||!Object.hasOwn(nativeRoutes,next))return null;
-  const url=new URL(location.href);
-  url.search='';url.hash='#ps-'+next;
-  const link=E('a','Diese PilotSuite im Browser öffnen');
-  link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
-  return link;
+  diagnostic.className='ps-native-connect-diagnostic';card.append(diagnostic,status);
  }
  async function requirePanelCapability(facade){
   const c=facade.panelContract;
@@ -886,14 +958,12 @@
   if(nativePanel&&nativeFacade?.panelContract.mode==='native'){openAppPanelView(next,locationHint);syncNativeRender(nativeFacade);markNativeZoneSidebar();return;}
   clearStockView();nativeHost.replaceChildren();
   if(!nativeConnecting&&!nativeFacade){
-   const secure=globalThis.isSecureContext;
+   const secure=globalThis.isSecureContext===true&&!!globalThis.crypto?.subtle;
    const card=E('section','','panel ps-native-connect');
    const heading=E('h3','Home Assistant nicht verbunden');
-   const embedded=canNativeSessionHandoff();
-   card.append(heading,E('p',embedded?
-    'Öffne den nativen PilotSuite-Haupteinstieg mit deiner bestehenden Home-Assistant-Sitzung, wenn er hier bestätigt werden kann. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.':secure?
-    'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in PilotSuite zu nutzen.':
-    'Öffne PilotSuite über die bestehende native Home-Assistant-Oberfläche. Eine neue App-Anmeldung ist nur über eine sichere Verbindung möglich.',
+   card.append(heading,E('p',secure?
+    'Melde dich in Home Assistant an, um freigegebene Zonen, Geräte und Automatisierungen in dieser PilotSuite-App zu nutzen. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.':
+    'Diese PilotSuite-App kann hier nicht sicher angemeldet werden. Öffne Home Assistant mit einer vertrauenswürdigen HTTPS-Adresse im normalen Browser. Die Verfügbarkeitsprüfung allein meldet diese App nicht an.',
     'ps-native-connect-hint'));
    if(nativeAuthError){
     const error=E('p',nativeAuthError,'ps-native-connect-error');
@@ -903,17 +973,13 @@
     const details=E('details');details.append(E('summary','Verbindungsdetails'),E('p',nativeCloseDetail));
     card.append(details);
    }
-   const nativeOpen=embedded&&mountNativeSessionHandoff(card,active);
-   if(embedded&&!nativeOpen)card.append(E('p','Der native PilotSuite-Haupteinstieg ist in diesem Fenster nicht sicher bestätigt. Öffne den sichtbaren PilotSuite-Eintrag direkt im Home-Assistant-Menü. Falls dieser fehlt, prüfe die PilotSuite-Integration unter Einstellungen → Geräte & Dienste.','ps-native-connect-hint'));
    if(secure){
-    // Keep the existing PKCE login immediately actionable, not hidden under
-    // a diagnostic disclosure. It is the fallback to the native HA main view.
-    if(window.parent!==window)card.append(E('p','Alternativ kannst du diese App separat bei Home Assistant anmelden. Das öffnet ein Anmeldefenster, das in der HA-App gesperrt sein kann.','ps-native-connect-hint'));
-    const connect=B('Mit Home Assistant verbinden',()=>{if(card.dataset.psNativeOpening!=='true')void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);});});
-    connect.className=nativeOpen?'ps-native-connect-diagnostic':'ps-native-connect-action';card.append(connect);
-    const fallback=sameAppBrowserLink(next);
-    if(fallback){fallback.classList.add('ps-native-connect-fallback');card.append(fallback);}
-   }else if(embedded)card.append(E('p','Eine separate App-Anmeldung benötigt HTTPS. Verwende den nativen Einstieg oder öffne Home Assistant mit einer vertrauenswürdigen HTTPS-Adresse.','ps-native-connect-hint'));
+    // One ordinary App login; existing PKCE owns its own authenticated session.
+    if(window.parent!==window)card.append(E('p','Die Anmeldung öffnet einmal das Home-Assistant-Anmeldefenster und kehrt in diese App zurück.','ps-native-connect-hint'));
+    const connect=B('Mit Home Assistant verbinden',()=>void startNativeAuth().catch(error=>{nativeAuthError=error.message;if(active())openNativeView(next);}));
+    connect.className='ps-native-connect-action';card.append(connect);
+   }
+   mountNativeSessionHandoff(card,active);
    nativeHost.append(card);
    return;
   }
@@ -1128,7 +1194,7 @@
   }
   if(maintenanceSection||wikiSection)target.hash=maintenanceSection||wikiSection;
   else if(brainChat)target.hash='#styx-brain-draft';
-  cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
+  cancelNativeRecovery();nativePanel?.sceneAftercheckFlow?.clear();nativePanel?.ruleOperationProof?.clear();nativePanel?.pendingRuleFeedback?.clear();nativePanel?.ruleBlueprints?.clear();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
   const inFlow=route==='maintenance';
   const dialog=E(inFlow?'section':'dialog','',inFlow?'ps-app-utility ps-app-utility-in-flow':'ps-app-utility'),header=E('header','','ps-app-utility-bar');
   const label=E(inFlow?'h2':'strong',appUtilityRoutes[route]),back=B('Zurück zu PilotSuite',returnFromAppUtility);
@@ -1146,6 +1212,7 @@
   }
   dialog.append(frame);
   const navigation=inFlow?[...sidebar.querySelectorAll('a')].map(link=>[link,link.getAttribute('aria-current')]):[];
+  nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();nativePanel?.withdrawDepartureScope?.();
   appUtility={route,section:utilitySection,dialog,opener,frame,label,back,inFlow,navigation,localStyx:null,localStyxOpener:null,swagger};
   if(inFlow){
    for(const [link] of navigation){
@@ -2852,6 +2919,8 @@
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'})),a=E('a');a.href=url;a.download='pilotsuite-zone-'+selectionZone+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
  function markNativeRoute(next,locationHint=nativeLocation(next)){
+  if(view==='native-zones'&&next!==view){nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();}
+  if(['native-zones','native-scenes','native-rules'].includes(view)&&next!==view)nativePanel?.withdrawDepartureScope?.();
   const labels=next==='native-editor'&&locationHint?.section==='labels';
   nativeRulesSection=next==='native-scenes'?'scenes':next==='native-rules'&&locationHint?.section==='rules'?'rules':null;
   view=next;title.textContent=next==='native-scenes'?'Szenen':next==='native-rules'?(nativeRulesSection==='rules'?'Automationen':'Automationen & Szenen'):next==='native-brain'?'3D-Brain':next==='native-settings'?(locationHint?.section==='habitus'?'Habitus-Engine':'Zoneneinstellungen'):next==='native-editor'?(labels?'Labelverwaltung':'Geräte verwalten'):next==='native-styx'?'Styx · Zonenauskunft':'Habituszonen';
@@ -2889,8 +2958,8 @@
   next=M.primaryView(next);if(operatorPreview&&next==='config')next='cockpit';
   if((next!==view||openZone)&&dirty()){say('Offene Änderungen zuerst speichern oder abbrechen.');return false;}
   if(appUtility?.inFlow)closeAppUtility({switching:true});
-  cancelNativeRecovery();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
-  nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
+  cancelNativeRecovery();nativePanel?.sceneAftercheckFlow?.clear();nativePanel?.ruleOperationProof?.clear();nativePanel?.pendingRuleFeedback?.clear();nativePanel?.ruleBlueprints?.clear();nativePanel?.pauseBrainActivity?.();nativeFacade?.cancelLegacyHabitusObservation?.();clearStockView();
+  nativePanel?.withdrawScheduleWindows?.();nativePanel?.withdrawSensorReportTimes?.();nativePanel?.withdrawSensorHealth?.();nativePanel?.withdrawHousePresence?.();nativePanel?.withdrawDepartureScope?.();nativeHost.hidden=true;updateSceneEditorHandoff();context.hidden=false;subtitle.textContent='Bereiche und Tags zu einer klaren Zonenstruktur verbinden.';if(connectionSection)connectionSection.hidden=next!=='config';if(next==='config')updateConnectionSettings();
   if(next!==view)say('');if(next!=='documentation')clearGraphReturn();view=next;prefs.view=view;savePrefs();title.textContent=canonical&&view==='config'?'Einstellungen':names[view];cockpit.hidden=view!=='cockpit';setup.hidden=view!=='config';docs.hidden=view!=='documentation';
   $('zone-tabs').hidden=view==='cockpit';$('zone-heading').hidden=view==='cockpit';
   for(const a of sidebar.querySelectorAll('a')){if(a.hash==='#ps-'+view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}

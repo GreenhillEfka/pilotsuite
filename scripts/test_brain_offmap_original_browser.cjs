@@ -18,7 +18,7 @@ assert(start>=0&&end>start);const verifier=source.slice(start,end);
   const host=page.locator('ps-zone-action');
   await host.evaluate((el,{packaged,verifier})=>{
    const anchor='binary_sensor.office',device='d'.repeat(32),otherDevice='e'.repeat(32),owner='a'.repeat(32),target='sensor.fixture_039',shared='sensor.fixture_038';
-   const roster=Array.from({length:40},(_,i)=>({entity:(i===0?'light.':i>=33&&i<=37?'switch.':'sensor.')+'fixture_'+String(i).padStart(3,'0'),name:'Fixture '+String(i).padStart(3,'0')}));
+   const roster=Array.from({length:40},(_,i)=>({entity:(i===0?'light.':i>=33&&i<=37?'switch.':'sensor.')+'fixture_'+String(i).padStart(3,'0'),name:[36,37].includes(i)?'Gleichnamiger Schalter':[1,32].includes(i)?'Seitenübergreifend':'Fixture '+String(i).padStart(3,'0')}));
    const states=Object.fromEntries(roster.map((row,i)=>[row.entity,{entity_id:row.entity,state:i===0||i>=33&&i<=37?'on':String(i),attributes:i===0||i>=33&&i<=37?{friendly_name:row.name}:{friendly_name:row.name,device_class:'temperature',unit_of_measurement:'°C'}}]));
    states['sensor.foreign']={entity_id:'sensor.foreign',state:'999',attributes:{friendly_name:'Fremdgerät',unit_of_measurement:'°C'}};
    window.fixture={ops:[],originals:[],release:null,hold:false,mode:'normal',hostUnavailable:false,verifierWrapperReads:0};
@@ -75,7 +75,22 @@ assert(start>=0&&end>start);const verifier=source.slice(start,end);
    await panel.getByRole('heading',{name:'Gerätekarte: Arbeitsplatz'}).waitFor();
   }
   async function pageThree(){for(let i=0;i<2;i++)await inventory.getByRole('button',{name:'Weitere Geräteentitäten'}).press('Enter');await inventory.getByText('33–40 von 40').waitFor();}
-  await enterDevice();const initial=await reads();await pageThree();assert.equal(await reads(),initial);
+  await enterDevice();const initial=await reads();
+  const identity=async id=>{const item=row(id),label=item.locator('.brain-inventory-identity');await label.waitFor();assert.equal(await label.textContent(),id);assert(await item.evaluate(el=>{const a=el.querySelector('.brain-inventory-identity').getBoundingClientRect(),b=el.getBoundingClientRect(),button=el.querySelector('button');return a.left>=b.left-.5&&a.right<=b.right+.5&&el.scrollWidth<=el.clientWidth+2&&(!button||button.getBoundingClientRect().height>=44);}),id);};
+  await identity('sensor.fixture_001');assert.equal(await row('sensor.fixture_032').count(),0);assert.equal(await row('light.fixture_000').locator('.brain-inventory-identity').count(),0);
+  assert.match(await row('sensor.fixture_001').getByRole('button').getAttribute('aria-label'),/Seitenübergreifend \(sensor\.fixture_001\)$/);
+  await pageThree();assert.equal(await reads(),initial);await identity('sensor.fixture_032');assert.equal(await row('sensor.fixture_001').count(),0);
+  for(const id of ['switch.fixture_036','switch.fixture_037']){
+   await identity(id);const item=row(id),button=item.getByRole('button',{name:'Originalentität öffnen: Gleichnamiger Schalter ('+id+')',exact:true});
+   assert.equal(await item.locator('strong').textContent(),'Gleichnamiger Schalter');assert.equal(await item.locator('.brain-inventory-value').textContent(),'Ein');
+   const n=await originalCount(),before=await reads(),beforeTotal=await total();await button.press('Enter');await page.waitForFunction(count=>fixture.originals.length===count,n+1);
+   assert.equal(await page.evaluate(()=>fixture.originals.at(-1)),id);assert.equal(await reads(),before+1);assert.equal(await total(),beforeTotal+1);
+   if(packaged)await page.evaluate(()=>panel.closeAppEntityDetails(true));
+   assert.equal(await button.evaluate(el=>el.getRootNode().activeElement===el),true);
+  }
+  await page.evaluate(()=>fixture.originals=[]);
+  console.log(packaged?'App':'Native',width,'large-device inventory exact IDs visible and accessible across pages, two homonyms each one existing scoped Original read and correct focus; unique unchanged');
+  if(process.env.PS_INVENTORY_HOMONYM_ONLY){await page.close();continue;}
   await target.waitFor();assert.equal(await row('sensor.fixture_038').getByRole('button').count(),0);assert.equal(await row('sensor.foreign').count(),0);
   assert.equal(await row('sensor.fixture_039').locator('.brain-inventory-value').textContent(),'39 °C');
   let before=await reads(),priorTotal=await total();await target.press('Enter');await page.waitForFunction(()=>fixture.originals.length===1);
@@ -109,7 +124,7 @@ assert(start>=0&&end>start);const verifier=source.slice(start,end);
    await page.evaluate(kind=>{if(kind==='actor')panel.ha.user=oldActor;else if(kind==='socket')panel.ha.connection=oldConnection;else if(kind==='legacy')panel.ha.panelContract.legacy=false;else panel.ha.states[ids.target]=oldState;},kind);
   }
   await page.evaluate(()=>{fixture.hostUnavailable=true;});before=await reads();priorTotal=await total();
-  const switchOriginal=row('switch.fixture_037').getByRole('button',{name:'Originalentität öffnen: Fixture 037',exact:true});
+  const switchOriginal=row('switch.fixture_037').getByRole('button',{name:'Originalentität öffnen: Gleichnamiger Schalter (switch.fixture_037)',exact:true});
   await switchOriginal.press('Enter');await page.waitForFunction(()=>fixture.originals.length===2);
   assert.equal(await reads(),before+1);assert.equal(await total(),priorTotal+1,'stock-only switch must not inspect/create a fallback control');
   if(packaged){await host.getByText('Home-Assistant-Originaldialog hier nicht verfügbar.').waitFor();assert.equal(await host.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'}).count(),0);}

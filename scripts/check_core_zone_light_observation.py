@@ -166,7 +166,7 @@ async def run(expected_core):
                     await ws.send_json({'id':ident,'type':DOMAIN+'/workspace',**fields})
                     answer=await ws.receive_json(timeout=8);assert answer['id']==ident
                     return answer
-                async def selected(ws,ident,selected_anchor=anchor,**fields):
+                async def selected(ws,ident,selected_anchor=anchor,*,include_raw=False,**fields):
                     before=len(observed);before_sensors=len(sensor_reads)
                     answer=await rpc(ws,ident,anchor=selected_anchor,**fields)
                     assert answer['success'],answer
@@ -189,7 +189,7 @@ async def run(expected_core):
                             assert missing['unit'] is None and missing['energy_candidate_dimensions']==['power'],missing
                             assert missing['state']==('unavailable' if ident==104 else 'unknown'),missing
                         assert result==project_device_energy_observation(value['sensors'],value['device_scope'])
-                        return result
+                        return (result,value['sensors']) if include_raw else result
                     assert 'energy_observation' not in value
                     return value['light_observation']
                 admin_ws=await login(actor);limited_ws=await login(reader)
@@ -482,6 +482,64 @@ async def run(expected_core):
                         live_generic=(await selected(admin_ws,114,include_device_scope=True))['devices'][0]
                         assert live_generic['power']['value']==live_generic['energy']['value']==0
 
+                        # Real registry-backed device meters with no registry
+                        # unit/class: an explicit foreign live class makes only
+                        # its recognized unit axis ambiguous. Keep the original
+                        # raw State, unit, static scope and the independent meter.
+                        meter_ids={e:registry.async_get(e).id for e in (watts,energy)}
+                        for e in meter_ids:
+                            row=registry.async_get(e)
+                            assert row.device_id==device.id and row.labels=={tag,other_tag}
+                            assert row.unit_of_measurement is row.original_device_class is row.device_class is None
+                        baseline_calls=len(calls)
+                        new_id=114;read_count=0
+                        for entity,kind,unit,sibling,other_kind,other_unit,other_value in (
+                            (watts,'power','W',energy,'energy','kWh','1.25'),
+                            (energy,'energy','kWh',watts,'power','W','-12.5')):
+                            other_semantics='cumulative_energy' if other_kind=='energy' else 'power_measurement'
+                            sibling_attrs={'device_class':other_kind,'unit_of_measurement':other_unit,
+                                'state_class':'total' if other_kind=='energy' else 'measurement'}
+                            hass.states.async_set(sibling,other_value,sibling_attrs)
+                            sibling_state=hass.states.get(sibling)
+                            for cls in ('temperature','current','apparent_power',None,'',kind):
+                                for raw in ('0','7'):
+                                    attrs={'unit_of_measurement':unit,'state_class':'measurement' if kind=='power' else 'total'}
+                                    if cls is not None:attrs['device_class']=cls
+                                    hass.states.async_set(entity,raw,attrs)
+                                    sample=hass.states.get(entity)
+                                    new_id+=1
+                                    projected,inventory=await selected(admin_ws,new_id,include_device_scope=True,include_raw=True)
+                                    read_count+=1
+                                    assert len(projected['devices'])==1 and projected['devices'][0]['device_id']==device.id
+                                    both=projected['devices'][0]
+                                    source=next(r for r in inventory['items'] if r['entity']==entity)
+                                    assert (source['state'],source['unit'])==(raw,unit),source
+                                    if cls not in (None,'',kind):
+                                        assert source['energy_candidate_dimensions']==[kind],source
+                                        assert source.get('energy_candidate_conflict') is True and 'device_class' not in source,source
+                                        assert both[kind]=={'status':'unknown'},both
+                                    else:
+                                        assert 'energy_candidate_dimensions' not in source and not source.get('energy_candidate_conflict',False),source
+                                        if cls!=kind:assert 'device_class' not in source,source
+                                        semantics=('power_measurement' if kind=='power' else 'cumulative_energy') if cls==kind else (
+                                            'power_dimension_semantics_unknown' if kind=='power' else 'energy_amount_cumulative_unknown')
+                                        assert both[kind]=={'status':'observed','entity':entity,'unit':unit,'value':float(raw),'semantics':semantics},both
+                                    assert both[other_kind]=={'status':'observed','entity':sibling,'unit':other_unit,
+                                        'value':float(other_value),'semantics':other_semantics},both
+                                    assert hass.states.get(entity) is sample and hass.states.get(sibling) is sibling_state
+                                    for e,opaque in meter_ids.items():
+                                        row=registry.async_get(e)
+                                        assert row.id==opaque and row.device_id==device.id and row.labels=={tag,other_tag}
+                                        assert row.unit_of_measurement is row.original_device_class is row.device_class is None
+                        hass.states.async_set(watts,'0',{'device_class':'power','state_class':'measurement','unit_of_measurement':'W'})
+                        hass.states.async_set(energy,'1.25',{'device_class':'energy','state_class':'total','unit_of_measurement':'kWh'})
+                        new_id+=1
+                        restored=(await selected(admin_ws,new_id,include_device_scope=True))['devices'][0]
+                        assert restored['power']=={'status':'observed','entity':watts,'unit':'W','value':0.,'semantics':'power_measurement'}
+                        assert restored['energy']=={'status':'observed','entity':energy,'unit':'kWh','value':1.25,'semantics':'cumulative_energy'}
+                        assert read_count==24 and new_id==139 and len(calls)==baseline_calls
+                        print(f'PASS genuine Core {expected_core}: 24 exact deliberate selected workspace energy-class observations plus one restored read; original registered device/State identity and raw units, foreign class unknown only on affected axis, classless/exact zero and positive, independent signed power/cumulative energy, exact existing read traces and zero services')
+
                         # Actual registry-backed candidates remain structural
                         # candidates when their present value/State disappears.
                         # The conventional explicit dashboard refs are still
@@ -511,7 +569,7 @@ async def run(expected_core):
                             if has_dashboard:assert trace[2][0]=='workspace',trace
                             assert sensor_reads[before_sensors:]==direct+[('workspace_listing','scope_for')]
                             return listing
-                        one=await candidates_read(115)
+                        one=await candidates_read(200)
                         assert {row['kind']:row['entity'] for row in one['readings']}==references,one['readings']
                         assert one['light_observation']['illuminance']['value']==0
                         for kind,unit,_,value in classes:
@@ -526,33 +584,33 @@ async def run(expected_core):
                             raw={row['entity']:row for row in listing['sensors']['items']}
                             assert all(key in raw for key in (*references.values(),*alternates.values()))
                             assert all(raw[key]['state']==raw_state for key in alternates.values()),raw
-                        await assert_ambiguous(116,'unavailable')
+                        await assert_ambiguous(201,'unavailable')
                         for kind,unit,_,_ in classes:
                             hass.states.async_set(alternates[kind],'7',{'device_class':kind,'unit_of_measurement':unit})
-                        await assert_ambiguous(117,'7')
+                        await assert_ambiguous(202,'7')
                         for kind,_,_,_ in classes:
                             hass.states.async_remove(alternates[kind])
-                        await assert_ambiguous(118,'unknown')
+                        await assert_ambiguous(203,'unknown')
                         # Real disposable dashboard creation/save through HA
                         # WS; no production dashboard or user data involved.
                         async def dashboard_call(ident,command,**fields):
                             await admin_ws.send_json({'id':ident,'type':command,**fields})
                             answer=await admin_ws.receive_json(timeout=8)
                             assert answer['id']==ident and answer['success'],answer
-                        await dashboard_call(119,'lovelace/dashboards/create',url_path='habitus-zonen',
+                        await dashboard_call(204,'lovelace/dashboards/create',url_path='habitus-zonen',
                                             title='Fixture reference dashboard',show_in_sidebar=False)
-                        await dashboard_call(120,'lovelace/config/save',url_path='habitus-zonen',
+                        await dashboard_call(205,'lovelace/config/save',url_path='habitus-zonen',
                             config={'views':[{'path':tag,'title':'Fixture',
                                 'cards':[{'type':'entities','entities':list(references.values())}]}]})
                         await hass.async_block_till_done()
-                        chosen=await candidates_read(121,has_dashboard=True)
+                        chosen=await candidates_read(206,has_dashboard=True)
                         assert chosen['readings_origin']=='existing_zone_summary',chosen
                         assert {row['kind']:row['entity'] for row in chosen['readings']}==references,chosen['readings']
                         assert chosen['light_observation']['illuminance']['value']==0
                         assert all(key in {row['entity'] for row in chosen['sensors']['items']} for key in alternates.values())
                         for kind,unit,_,_ in classes:
                             hass.states.async_set(alternates[kind],'7',{'device_class':kind,'unit_of_measurement':unit})
-                        still=await candidates_read(122,has_dashboard=True)
+                        still=await candidates_read(207,has_dashboard=True)
                         assert still['readings']==chosen['readings'],still['readings']
                         # Core's str-enum metadata is an ordinary valid class
                         # and unit, not an unsupported or guessed kind.
@@ -560,11 +618,11 @@ async def run(expected_core):
                         from homeassistant.const import UnitOfTemperature
                         hass.states.async_set(references['temperature'],'21.5',
                             {'device_class':SensorDeviceClass.TEMPERATURE,'unit_of_measurement':UnitOfTemperature.CELSIUS})
-                        enum=await candidates_read(123,has_dashboard=True)
+                        enum=await candidates_read(208,has_dashboard=True)
                         assert enum['readings']==chosen['readings'],enum['readings']
                         hass.states.async_set(references['illuminance'],'7',
                             {'device_class':'humidity','unit_of_measurement':'%'})
-                        conflict=await candidates_read(124,has_dashboard=True)
+                        conflict=await candidates_read(209,has_dashboard=True)
                         assert {row['kind'] for row in conflict['readings']}=={'temperature'},conflict['readings']
                         assert conflict['light_observation']['illuminance']=={'status':'unknown'}
                         assert not calls,calls

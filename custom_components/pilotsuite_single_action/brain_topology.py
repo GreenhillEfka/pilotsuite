@@ -1,6 +1,8 @@
 """Read-only inventory of literal topology. Configured links do not prove execution."""
 import re
+import math
 from datetime import datetime, time, timedelta, timezone
+from collections.abc import Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SENSOR=re.compile(r'(?:binary_sensor|sensor|input_boolean|input_number|input_select|timer)\.[a-z0-9_]{1,128}')
@@ -8,6 +10,126 @@ TARGET=re.compile(r'(?:light|switch|climate|media_player|fan|vacuum|scene|cover|
 TIMER=re.compile(r'timer\.[a-z0-9_]{1,128}')
 CALL=re.compile(r'[a-z_]+\.[a-z_0-9]+')
 VIRTUAL=frozenset({'time','time_pattern','sun','event','device','template','webhook','calendar','tag','zone','homeassistant'})
+
+
+def blueprint_reference_path(value):
+    """Display one exact bounded relative YAML path, never resolve/read it."""
+    if type(value) is not str or len(value)>240 or not value.endswith('.yaml'):
+        return None
+    parts=value.split('/')
+    if not 1<=len(parts)<=8 or any(not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}',part) for part in parts):
+        return None
+    return value
+
+
+def loaded_automation_identity(runtime, entry, state, *, hass, automation_type):
+    """The already admitted exact current stock AutomationEntity."""
+    return (type(runtime) is automation_type and runtime.hass is hass
+            and runtime.entity_id==entry.entity_id and runtime.registry_entry is entry
+            and entry.domain=='automation' and entry.platform=='automation' and not entry.hidden_by and not entry.disabled
+            and bool(entry.unique_id) and runtime.unique_id==entry.unique_id and state.entity_id==entry.entity_id
+            and state.attributes.get('id')==entry.unique_id and state.state in ('on','off')
+            and runtime.is_on is (state.state=='on')
+            and all(key not in state.attributes or state.attributes[key] is False for key in ('restored','assumed_state')))
+
+
+def loaded_blueprint_reference(runtime, entry, state, *, hass, automation_type):
+    """Caller has already admitted the exact existing rule in its read scope.
+
+    Trust only stock loaded AutomationEntity, never unavailable/invalid
+    automation subclasses, raw configuration fields, or other references.
+    """
+    if not loaded_automation_identity(runtime,entry,state,hass=hass,automation_type=automation_type):
+        return None
+    try:
+        return blueprint_reference_path(runtime.referenced_blueprint)
+    except (AttributeError,TypeError,KeyError,ValueError):
+        return None
+
+
+_FEEDBACK_ENTITY=re.compile(r'(?:light|switch)\.[a-z0-9_]{1,128}')
+_FEEDBACK_RULE=re.compile(r'automation\.[a-z0-9_]{1,128}')
+_FEEDBACK_LIMIT=8
+
+
+def _feedback_trigger(row,index,admit):
+    """One direct explicit to-state trigger; no attributes/wildcards/for."""
+    if set(row)-{'trigger','platform','entity_id','from','to','enabled','alias','id'} or ('trigger' in row and 'platform' in row):
+        return None
+    entity=row.get('entity_id');value=row.get('to')
+    if (row.get('trigger',row.get('platform'))!='state' or row.get('enabled',True) is not True
+            or type(entity) is not str or not _FEEDBACK_ENTITY.fullmatch(entity)
+            or type(value) is not str or value not in ('on','off')
+            or ('from' in row and (type(row['from']) is not str or row['from'] not in ('on','off') or row['from']==value))
+            or not admit(entity)):
+        return None
+    return {'entity':entity,'to':value,'index':index}
+
+
+def _feedback_action(row,path,admit):
+    """One direct top-level turn_on/off with no service data or expansion."""
+    if (set(row)-{'action','service','target','data','alias','enabled'} or ('action' in row and 'service' in row)
+            or row.get('enabled',True) is not True or row.get('data',{})!={}):
+        return None
+    service=row.get('action',row.get('service'));target=row.get('target')
+    if type(service) is not str or service not in ('light.turn_on','light.turn_off','switch.turn_on','switch.turn_off'):
+        return None
+    if type(target) is not dict or set(target)!={'entity_id'}:return None
+    entity=target['entity_id'];domain,direction=service.split('.')
+    if type(entity) is not str or not _FEEDBACK_ENTITY.fullmatch(entity) or not entity.startswith(domain+'.') or not admit(entity):
+        return None
+    return {'entity':entity,'to':'on' if direction=='turn_on' else 'off','path':path}
+
+
+def configured_feedback_review(facts, *, scope_incomplete=False):
+    """Bounded exact syntactic cycles, never prove a state transition or execution.
+
+    Facts come only from the same authorized loaded enabled rule projection.
+    An edge means a direct action proposes the same state that another
+    literal trigger names, not that it changes state or that guards pass.
+    """
+    valid=type(facts) is dict and len(facts)<=64
+    result={'schema':'pilotsuite/configured-feedback/1','coverage':'loaded_enabled_direct_subset',
+            'reviewed_rules':0,'incomplete':True,'truncated':False,'cycles':[]}
+    if not valid:return result
+    result['reviewed_rules']=len(facts)
+    result['incomplete']=bool(scope_incomplete or not facts or any(fact['incomplete'] for fact in facts.values()))
+    incoming={}
+    for rule in sorted(facts):
+        if not _FEEDBACK_RULE.fullmatch(rule):return result
+        for row in facts[rule]['inputs']:
+            incoming.setdefault((row['entity'],row['to']),[]).append((rule,row['index']))
+    edges={rule:[] for rule in facts};edge_count=0
+    for rule in sorted(facts):
+        for row in facts[rule]['outputs']:
+            for dest,index in incoming.get((row['entity'],row['to']),()):
+                edge_count+=1
+                if edge_count>256:result['truncated']=True;return result
+                edges[rule].append((rule,dest,row['entity'],row['to'],row['path'],index))
+    found=set();budget=4096
+    for start in sorted(edges):
+        stack=[(start,(start,),())]
+        while stack:
+            node,visited,chain=stack.pop();budget-=1
+            if budget<0:result['truncated']=True;return result
+            for edge in sorted(edges[node],reverse=True):
+                target=edge[1];path=chain+(edge,)
+                if target==start:
+                    # Equivalent rotations of one directed cycle share a key.
+                    canonical=min(path[i:]+path[:i] for i in range(len(path)))
+                    if canonical in found:continue
+                    found.add(canonical)
+                    if len(found)>12:result['truncated']=True;return result
+                    states={}
+                    for source,dest,entity,value,step,index in canonical:states.setdefault(entity,set()).add(value)
+                    result['cycles'].append({'opposing_states':any(len(values)==2 for values in states.values()),
+                        'edges':[{'from_rule':source,'to_rule':dest,'entity':entity,'to':value,'action_path':step,'trigger_index':index}
+                                 for source,dest,entity,value,step,index in canonical]})
+                elif target not in visited:
+                    if len(path)<4:stack.append((target,visited+(target,),path))
+                    elif edges.get(target):result['truncated']=True
+    result['cycles'].sort(key=lambda row:tuple((edge['from_rule'],edge['to_rule'],edge['entity'],edge['to'],edge['action_path'],edge['trigger_index']) for edge in row['edges']))
+    return result
 
 
 def literal_ids(value, pattern):
@@ -66,6 +188,51 @@ def project_rule_operation(state, attributes):
     return result
 
 
+def loaded_rule_operation(runtime, entry, state, *, hass, automation_type, script_type, editor_id):
+    """At-read stock HA count, corroborated against the same loaded Script.
+
+    The caller has already admitted the rule and existing editor ID. No new
+    State, registry, trace or execution read. The count is HA Script.runs,
+    including queued waits; it is not a running-path or effect receipt.
+    """
+    try:
+        if (type(editor_id) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',editor_id)
+                or editor_id!=entry.unique_id or not isinstance(state.attributes,Mapping)
+                or not loaded_automation_identity(runtime,entry,state,hass=hass,automation_type=automation_type)):
+            return None
+        operation=project_rule_operation(state.state,dict(state.attributes))
+        if operation is None:return None
+        script=runtime.action_script
+        if type(script) is not script_type:return None
+        mode,runs,supports_max=script.script_mode,script.runs,script.supports_max
+        if (type(mode) is not str or mode!=operation['mode'] or type(runs) is not int
+                or runs!=operation['reported_runs'] or type(supports_max) is not bool
+                or supports_max!=('configured_max' in operation)):
+            return None
+        if supports_max:
+            maximum=script.max_runs
+            if type(maximum) is not int or maximum!=operation['configured_max']:return None
+        updated=state.last_updated
+        if type(updated) is not datetime or updated.utcoffset() is None:return None
+        utc_updated=updated.astimezone(timezone.utc)
+        result={**operation,'state_updated_at':utc_updated.isoformat()}
+        # Stock subscribe_entities exposes this original numeric timestamp,
+        # not datetime.timestamp() reconstructed after microsecond rounding.
+        # Native frontend Date TimeClip keeps only milliseconds. This is a
+        # presentation witness, never an exact generation or freshness proof.
+        try:
+            raw=getattr(state,'last_updated_timestamp',None)
+            if (type(raw) in (int,float) and math.isfinite(raw) and 0<raw<=8640000000000
+                    and datetime.fromtimestamp(raw,timezone.utc)==utc_updated):
+                clipped=int(raw*1000)
+                if 0<clipped<=8640000000000000:result['native_state_updated_ms']=clipped
+        except (AttributeError,TypeError,ValueError,RuntimeError,OverflowError,OSError):
+            pass  # exact ISO result remains independently valid for App.
+        return result
+    except (AttributeError,TypeError,KeyError,ValueError,RuntimeError,OverflowError):
+        return None
+
+
 def project_fixed_daily(config, now, zone):
     """One literal daily wall-clock trigger, never an execution forecast."""
     if type(config) is not dict or type(now) is not datetime or now.tzinfo is None:
@@ -118,7 +285,7 @@ def project_fixed_daily(config, now, zone):
         return None
 
 
-def configured_topology(config, readable, scoped_timer=lambda _entity:False):
+def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, feedback_admit=None):
     """Do not evaluate templates, recurse through scripts, or expand indirect targets."""
     if type(config) is not dict:
         return None
@@ -127,6 +294,10 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
     if type(triggers) not in (list,tuple) or len(triggers)>64 or type(actions) not in (list,tuple):
         return None
     sources=set();targets=set();steps={};timers=set();unresolved=False
+    feedback={'inputs':[],'outputs':[],'incomplete':bool(config.get('conditions',config.get('condition')) or config.get('variables') or config.get('trigger_variables'))} if feedback_admit else None
+    def add_feedback(key,value):
+        if value is None or len(feedback[key])>=_FEEDBACK_LIMIT:feedback['incomplete']=True
+        else:feedback[key].append(value)
     conditions=[]; condition_budget=64; incomplete_conditions=False
     def add_conditions(rows,path):
         nonlocal condition_budget,incomplete_conditions
@@ -199,8 +370,10 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
     if 'conditions' in config or 'condition' in config:
         add_conditions(config.get('conditions',config.get('condition')),'global')
 
-    for row in triggers:
+    for index,row in enumerate(triggers):
         if type(row) is not dict:return None
+        if feedback is not None and row.get('enabled') is not False:
+            add_feedback('inputs',_feedback_trigger(row,index,feedback_admit))
         kind=row.get('trigger',row.get('platform'))
         if type(kind) is not str:
             unresolved=True
@@ -221,7 +394,10 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
         if budget<0 or depth>12:return None
         if type(row) is not dict:
             unresolved=True
+            if feedback is not None:feedback['incomplete']=True
             continue
+        if feedback is not None and depth==0 and row.get('enabled') is not False:
+            add_feedback('outputs',_feedback_action(row,path,feedback_admit))
         if 'condition' in row:add_conditions(row,path)
         if 'if' in row:add_conditions(row['if'],path+'/if')
         service=row.get('action',row.get('service'))
@@ -264,7 +440,9 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False):
                          for index,branch in reversed(list(enumerate(branches))))
         if len(targets)>64 or len(sources)>64:return None
     if len(steps)>64:return None
-    return {**({'conditions':conditions} if conditions else {}),
+    if feedback is not None and (not feedback['inputs'] or not feedback['outputs']):feedback['incomplete']=True
+    return {**({'_feedback_facts':feedback} if feedback is not None else {}),
+            **({'conditions':conditions} if conditions else {}),
             **({'conditions_incomplete':True} if incomplete_conditions else {}),
             **({'timer_targets':sorted(timers)} if timers else {}),'steps':[{'path':path,'targets':members} for path,members in sorted(steps.items())],
             'sources':[{'kind':kind,**({'entity':entity} if entity else {})}

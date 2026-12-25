@@ -28,8 +28,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     {scope:'global',items:[{kind:'template',entities:[id]},{kind:'state',entities:[other]}]}]};
    window.ops=[];window.originals=[];window.mode='good';window.fixture=el;window.late=null;let failed=false;
    document.addEventListener('hass-more-info',event=>window.originals.push(event.detail.entityId));
-   el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,entities:{},
-    ...(app?{panelContract:{legacy:false,mode:'native'},verifyBrainDetails:async req=>{
+   el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,...(app?{}:{entities:{}}),
+    ...(app?{panelContract:{legacy:false,mode:'native'},watchNativeBrainScope:invalidate=>{let live=true;return {ready:Promise.resolve(true),current:()=>live,stop:()=>{live=false;}};},verifyBrainDetails:async req=>{
      window.originals.push(req.entity);return req.anchor===anchor&&req.entity===id&&req.isCurrent();
     }}:{}),callWS:async req=>{
      ops.push(req);const op=req.type.split('/').pop();
@@ -38,7 +38,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       if(req.anchor!==anchor)throw Error('wrong anchor');
       const subrooms=[{path:room,name:'Arbeitszimmer',entities:[id]}];
       if(req.include_history_sources)return {history_sources:[sensor,otherSensor],subrooms};
-      return {zone:'Testzone',presence:'off',sensors:{items:[sensor,otherSensor],truncated:false},members:[],subrooms};
+      return {zone:'Testzone',presence:'off',visual_id:'registry:'+'a'.repeat(32),label_membership:{truncated:false,items:[sensor,otherSensor].map(row=>({entity:row.entity,relation:'assignment',label_ids:['zone']}))},sensors:{items:[sensor,otherSensor],truncated:false},members:[],subrooms};
      }
      if(op==='brain_topology'){
       if(req.anchor!==anchor)throw Error('wrong anchor');

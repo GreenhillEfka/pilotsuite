@@ -20,11 +20,17 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    const states={[anchor]:{entity_id:anchor,state:'off',attributes:{device_class:'presence'}},[present]:{entity_id:present,state:'on',attributes:{device_class:'presence'}},
     [unclear]:{entity_id:unclear,state:'unknown',attributes:{device_class:'presence'}},[id]:{entity_id:id,state:'sunny',last_changed:'2026-12-23T10:00:00Z',last_reported:'2026-12-23T12:40:00Z',last_updated:'2026-12-23T12:34:56.123456Z',attributes:{temperature:987}},[other]:{entity_id:other,state:'fog'},'weather.mirror':{entity_id:'weather.mirror',state:'rainy'},
      'sensor.local_rain_gauge':{entity_id:'sensor.local_rain_gauge',state:'unavailable'}};
-   window.ops=[];window.mode='good';
-   el.hass={connection,user:{id:'fixture',is_admin:false},config:{time_zone:'Europe/Berlin'},states,entities:{},...(app?{panelContract:{legacy:false,mode:'native'}}:{}),
+   window.ops=[];window.mode='good';window.houseWatches=[];
+   const watchNativeBrainScope=invalidate=>{
+    const w={active:true,invalidate};houseWatches.push(w);
+    return {ready:Promise.resolve(true),current:()=>w.active,stop:()=>{w.active=false;}};
+   };
+   window.houseRegistryEvent=()=>{for(const w of houseWatches.filter(w=>w.active))w.invalidate();};
+   window.houseWatchCount=()=>({joined:houseWatches.length,active:houseWatches.filter(w=>w.active).length});
+   el.hass={connection,user:{id:'fixture',is_admin:app},config:{time_zone:'Europe/Berlin'},states,entities:{},...(app?{panelContract:{legacy:false,mode:'native'},watchNativeBrainScope}:{}),
     callWS:async req=>{
      ops.push(req);if(!req.type.endsWith('/workspace')||req.anchor)throw Error('unexpected query');
-     const result={zones,presence_observation,...(mode==='old'?{}:{weather_observation:mode==='unknown'?
+     const result={zones,...(mode==='weather-only'?{}:{presence_observation}),...(mode==='old'?{}:{weather_observation:mode==='unknown'?
        {basis,status:'unknown'}:{basis,status:'observed',entity:id,condition:'sunny'}})};
      if(window.holdOverview)return new Promise(resolve=>window.releaseOverview=()=>resolve(result));
      return result;
@@ -45,7 +51,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    window.withdraw=()=>{el.hass={...el.ha,entities:{}};};
    window.openCase=mode=>{window.mode=mode;const previous=ops.length;el.openView('zones');return previous;};
    window.openHeld=()=>{window.holdOverview=true;window.releaseOverview=null;openCase('good');};
-   window.finishHeld=reason=>{if(reason==='missing')missingRegistry();else withdraw();window.holdOverview=false;releaseOverview();};
+   window.finishHeld=reason=>{if(reason==='missing')missingRegistry();else if(reason==='registry')houseRegistryEvent();else withdraw();window.holdOverview=false;releaseOverview();};
+   window.houseRole=admin=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:admin}};};
+   window.houseNoWatch=missing=>{el.ha.watchNativeBrainScope=missing?undefined:watchNativeBrainScope;};
    el.openView('zones');
   },bundled);
   const weather=host.locator('[data-ps-house-weather]');
@@ -60,6 +68,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   assert(await weather.evaluate(el=>el.clientWidth>=el.scrollWidth));
   assert.doesNotMatch(await weather.textContent(),/987|Nebel/);
   const reads=await page.evaluate(()=>ops.length);
+  if(bundled){assert.deepEqual(await page.evaluate(()=>houseWatchCount()),{joined:2,active:1});assert.deepEqual(await page.evaluate(()=>houseWatches.map(w=>w.active)),[false,true]);}
   await page.evaluate(()=>change('rainy',{forecast:[{condition:'sunny'}]},'2026-12-23T13:35:00+01:00'));await weather.getByText('Regen',{exact:true}).waitFor();
   assert.equal(await time.getAttribute('datetime'),'2026-12-23T13:35:00+01:00');assert.match(await time.textContent(),/13:35:00/);
   assert.doesNotMatch(await weather.textContent(),/Sonnig|Nebel|rain_gauge|mirror/);
@@ -104,7 +113,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.waitForFunction(count=>ops.length>count,baseline);await host.getByRole('button',{name:/^Testzone/}).waitFor();
    if(mode==='unknown'){await weather.getByText('Nicht verfügbar',{exact:true}).waitFor();assert.equal(await stamp.isVisible(),false);assert.equal(await time.getAttribute('datetime'),null);}else assert.equal(await weather.count(),0);
   }
-  for(const reason of ['missing','replacement']){
+  for(const reason of ['missing','replacement',...(bundled?['registry']:[])]){
    await page.evaluate(()=>openHeld());await page.waitForFunction(()=>!!window.releaseOverview);
    const count=await page.evaluate(()=>ops.length);
    await page.evaluate(reason=>finishHeld(reason),reason);
@@ -118,6 +127,30 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.evaluate(()=>openCase('good'));await weather.getByText('Sonnig',{exact:true}).waitFor();
    await coverage.getByText('Datenabdeckung: 2/3 sichtbare Zonen mit bekanntem Anwesenheitszustand',{exact:true}).waitFor();
    assert.equal(await page.evaluate(()=>ops.length),count+1);
+  }
+  if(bundled){
+   const count=()=>page.evaluate(()=>houseWatchCount());
+   const cards=host.locator('[data-ps-zone-overview] [data-ps-presence-anchor]');
+   const withdrawn=async()=>{
+    assert.equal(await weather.getByText('Nicht verfügbar',{exact:true}).count(),1,'old weather reference must withdraw in the existing same-socket registry callback');
+    assert.equal(await stamp.isVisible(),false);assert.equal(await time.getAttribute('datetime'),null);assert.equal(await time.textContent(),'');
+    assert.equal(await coverage.count(),0);assert.equal(await cards.count(),3);assert.equal((await count()).active,0);
+   };
+   const fresh=async(mode='good')=>{
+    const before=await count(),reads=await page.evaluate(()=>ops.length);await page.evaluate(mode=>openCase(mode),mode);
+    await weather.getByText('Sonnig',{exact:true}).waitFor();assert.equal(await page.evaluate(()=>ops.length),reads+1);
+    assert.equal((await count()).joined,before.joined+1);assert.equal((await count()).active,1);
+    if(mode==='weather-only')assert.equal(await coverage.count(),0);else await coverage.waitFor();
+   };
+   assert.equal((await count()).active,1);const beforeEvent=await page.evaluate(()=>ops.length),beforeWatch=await count();
+   await page.evaluate(()=>houseRegistryEvent());await withdrawn();
+   await page.evaluate(()=>{weatherIdentityCase('exact');houseRegistryEvent();});await withdrawn();assert.equal(await page.evaluate(()=>ops.length),beforeEvent);assert.equal((await count()).joined,beforeWatch.joined);
+   await fresh('weather-only');const beforeOnly=await page.evaluate(()=>ops.length);await page.evaluate(()=>houseRegistryEvent());await withdrawn();assert.equal(await page.evaluate(()=>ops.length),beforeOnly);
+   await fresh();const beforeReader=await page.evaluate(()=>ops.length);await page.evaluate(()=>houseRole(false));await withdrawn();
+   await page.evaluate(()=>openCase('good'));await cards.last().waitFor();await withdrawn();assert.equal(await page.evaluate(()=>ops.length),beforeReader+1);
+   await page.evaluate(()=>{houseRole(true);houseNoWatch(true);openCase('good');});await cards.last().waitFor();await withdrawn();assert.equal(await page.evaluate(()=>ops.length),beforeReader+2);
+   await page.evaluate(()=>houseNoWatch(false));await fresh();await host.evaluate(el=>el.remove());assert.equal((await count()).active,0);
+   console.log('PASS synthetic single shared House watcher for measured weather and presence axes',width,'held reply/mounted marker invalidate, exact condition/time neutral and no revive, weather-only one watch, missing/read-only neutral, no added query');
   }
   assert(await page.evaluate(()=>ops.every(req=>req.type.endsWith('/workspace')&&!req.anchor)));
   console.log((bundled?'App packed':'Native')+' '+width+': authorized observed weather, actual HA-state update time and timezone, missing/invalid/restored/revoked/old fallback, unchanged condition status, no extra query');await page.close();

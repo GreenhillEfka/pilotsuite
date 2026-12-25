@@ -38,14 +38,46 @@ function start(script,args,find){
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const context=await browser.newContext({hasTouch:true,viewport:{width:393,height:852}});
   const sceneRequests=[];
+  const scopedReadAudit=[];
+  // Diagnostic-only normalized fixture traffic. Never retain auth/proof
+  // values or raw messages. A real request is pending until its matching
+  // existing server result is actually observed on that physical socket.
+  const scopedTrace=[],scopedPending=new Map(),traceEpoch=performance.now(),registryEventAudit=[],browserMutationAudit=[];
+  let tracePhase='ordinary',traceSocket=0,traceSequence=0;
+  const traceTime=()=>Math.round(performance.now()-traceEpoch);
+  const phase=name=>{tracePhase=name;scopedTrace.push({phase:name,ms:traceTime(),event:'phase'});};
+  const quiet=async name=>{
+   const deadline=performance.now()+8000;let last=scopedTrace.length,stable=0;
+   while(performance.now()<deadline){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    if(!scopedPending.size&&scopedTrace.length===last){if(++stable===3){phase(name);return;}}
+    else{stable=0;last=scopedTrace.length;}
+   }
+   throw Error('bounded existing scoped read warmup did not settle: '+name);
+  };
   const deviceWrites=[];
   let holdConfig=false,heldConfig=0,failHistory=false,historyCalls=0,failBrainRead=null,failedBrainReads=0,failZoneEvidence=null;
   let failZoneEditorRead=false,failEditorTopology=false,zoneEditorReads=0,holdHistory=false,heldHistory=null;
   const historyRequests=[];
   await context.routeWebSocket(url=>url.host===new URL(origin).host&&url.pathname==='/api/websocket',socket=>{
-   const server=socket.connectToServer();
+   const server=socket.connectToServer(),socketNumber=++traceSocket,registrySubscriptions=new Map();
    socket.onMessage(message=>{
     const request=typeof message==='string'?JSON.parse(message):null;
+    if(request?.type==='subscribe_events'&&request.event_type==='entity_registry_updated'&&Number.isSafeInteger(request.id))registrySubscriptions.set(request.id,false);
+    if(request?.type==='call_service'||request?.type?.match(/config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)/)||
+       /^pilotsuite_single_action\/(?:preview|confirm|parameter|temperature|zone_media_command|vacuum|scene_existing|scene_preview|scene_save|end_preview|confirm_grants|automation_yaml|native_zone_buttons|managed_scene_device_setup|managed_scene_device_grant|managed_scene_automation_link)$/.test(request?.type??''))browserMutationAudit.push(request.type);
+    let scopedEntry=null;
+    if(request?.type==='history/history_during_period'||/^pilotsuite_single_action\/(?:workspace|brain_topology|brain_runs|brain_overview_active_paths|brain_motion_routes|zone_activity)$/.test(request?.type??'')){
+      scopedReadAudit.push({type:request.type,anchor:request.anchor??null});
+      const safeID=id=>typeof id==='string'&&/^(?:sensor|binary_sensor|automation)\.[a-z0-9_]{1,128}$/.test(id);
+      scopedEntry={event:'request',phase:tracePhase,sequence:++traceSequence,ms:traceTime(),socket:socketNumber,id:Number.isSafeInteger(request.id)?request.id:null,type:request.type,
+       anchor:safeID(request.anchor)?request.anchor:null,fieldCount:Object.keys(request).length,fields:Object.keys(request).filter(key=>/^[a-z_]{1,64}$/.test(key)).sort(),
+       entityCount:Array.isArray(request.entity_ids)?request.entity_ids.length:null,entities:Array.isArray(request.entity_ids)?request.entity_ids.filter(safeID).slice(0,8):[],
+       recorderFlagsExact:request.type==='history/history_during_period'&&['include_start_time_state','significant_changes_only','minimal_response','no_attributes'].every(key=>request[key]===false),
+       historySources:request.include_history_sources===true,
+       historyHours:request.type==='history/history_during_period'?([6,24].includes((Date.parse(request.end_time)-Date.parse(request.start_time))/3600000)?(Date.parse(request.end_time)-Date.parse(request.start_time))/3600000:null):null};
+      scopedTrace.push(scopedEntry);
+    }
     if(['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(request?.type))
       deviceWrites.push(request.type);
     if(holdConfig&&request?.type==='get_config'){heldConfig++;return;}
@@ -95,7 +127,26 @@ function start(script,args,find){
       return;
      }
     }
+    if(scopedEntry&&scopedEntry.id!==null)scopedPending.set(socketNumber+':'+scopedEntry.id,scopedEntry);
     server.send(message);
+   });
+   server.onMessage(message=>{
+    // Observe actual singleton/coalesced result IDs without changing or
+    // retaining any response body. Forward the original frame exactly once.
+    try{
+     const decoded=typeof message==='string'?JSON.parse(message):Buffer.isBuffer(message)?JSON.parse(message.toString('utf8')):null;
+     for(const row of Array.isArray(decoded)?decoded:[decoded]){
+      if(row?.type==='result'&&Number.isSafeInteger(row.id)){
+       const key=socketNumber+':'+row.id,entry=scopedPending.get(key);
+       if(entry){scopedPending.delete(key);scopedTrace.push({event:'result',phase:tracePhase,sequence:entry.sequence,ms:traceTime(),socket:socketNumber,id:row.id,success:row.success===true});}
+       if(registrySubscriptions.has(row.id))registrySubscriptions.set(row.id,row.success===true);
+      }
+      if(row?.type==='event'&&registrySubscriptions.get(row.id)===true&&row.event?.event_type==='entity_registry_updated'&&
+        row.event?.data?.action==='update'&&typeof row.event.data.entity_id==='string'&&/^automation\.[a-z0-9_]{1,128}$/.test(row.event.data.entity_id))
+       registryEventAudit.push({socket:socketNumber,phase:tracePhase,ms:traceTime(),entity:row.event.data.entity_id,action:'update'});
+     }
+    }catch{scopedTrace.push({event:'unclassified-result-frame',phase:tracePhase,ms:traceTime()});}
+    socket.send(message);
    });
   });
   await context.route(origin+'/pilot-release-test',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><title>Supervisor test frame</title><iframe title="PilotSuite" src="${ingress}" style="width:100%;height:100vh"></iframe>`}));
@@ -114,23 +165,32 @@ function start(script,args,find){
   await appFrame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   if(await close.count())await close.click();
   if(!menuOnly&&!sharedHistoryOnly){
+  // The old App browser/migration link was intentionally removed. The
+  // secure embedded login and diagnostic must remain in this App document.
   const fallback=appFrame.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true});
-  await fallback.waitFor();
   const connectCard=appFrame.locator('.ps-native-connect');
   await connectCard.getByRole('heading',{name:'Home Assistant nicht verbunden',exact:true}).waitFor();
+  assert.equal(await fallback.count(),0);
+  assert.equal(await connectCard.getByRole('link').count(),0,'no migration or browser-launch link');
+  await connectCard.getByRole('button',{name:'Nativen Einstieg prüfen (keine Anmeldung)',exact:true}).waitFor();
   await primary.setViewportSize({width:320,height:780});
   assert.equal(await connectCard.evaluate(el=>{
-    const button=el.querySelector('button').getBoundingClientRect(),link=el.querySelector('a').getBoundingClientRect();
+    const button=el.querySelector('button.ps-native-connect-action').getBoundingClientRect(),diagnostic=el.querySelector('button.ps-native-connect-diagnostic').getBoundingClientRect();
     const width=el.ownerDocument.defaultView.innerWidth;
-    return button.height>=44&&link.height>=44&&button.left>=0&&button.right<=width&&link.right<=width&&button.bottom<=link.top;
+    return button.height>=44&&diagnostic.height>=44&&button.left>=0&&button.right<=width&&diagnostic.left>=0&&diagnostic.right<=width&&button.bottom<=diagnostic.top;
   }),true);
   await primary.setViewportSize({width:393,height:852});
-  const fallbackUrl=new URL(await fallback.getAttribute('href'));
-  assert.equal(fallbackUrl.origin,origin);
-  assert.equal(fallbackUrl.pathname,ingress);
-  assert.equal(fallbackUrl.hash,'#ps-native-zones');
-  assert.equal(fallbackUrl.search,'');
-  const [fullApp]=await Promise.all([context.waitForEvent('page'),fallback.click()]);
+  const parentLocation=primary.url();
+  await connectCard.evaluate(el=>{el.ownerDocument.defaultView.stockIngressFixtureDocument=el.ownerDocument;});
+  // Independently exercise the supported direct, top-level browser URL.
+  // This is explicit fixture navigation to the already-known test ingress,
+  // not a page or native-panel redirect initiated by the product.
+  const directUrl=new URL(ingress,origin);directUrl.hash='ps-native-zones';
+  assert.equal(directUrl.origin,origin);assert.equal(directUrl.pathname,ingress);assert.equal(directUrl.search,'');
+  assert.equal(context.pages().length,1);
+  const fullApp=await context.newPage();await fullApp.goto(directUrl.href);
+  assert.equal(primary.url(),parentLocation);
+  assert.equal(await connectCard.evaluate(el=>el.ownerDocument.defaultView.stockIngressFixtureDocument===el.ownerDocument),true);
   await fullApp.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
   assert.equal(await fullApp.evaluate(()=>self===top&&!window.opener),true);
   assert.equal(await fullApp.getByRole('link',{name:'Diese PilotSuite im Browser öffnen',exact:true}).count(),0);
@@ -182,6 +242,8 @@ function start(script,args,find){
   await fixture.ask({operation:'native_window_overview',value:'off'},'native_window_overview');
   console.log('PASS same-tab overview filter selection survives a reload and clears without removing the search');
   await fullApp.close();
+  assert.equal(context.pages().length,1);assert.equal(primary.url(),parentLocation);
+  assert.equal(await connectCard.evaluate(el=>el.ownerDocument.defaultView.stockIngressFixtureDocument===el.ownerDocument),true);
   const invalidReturn=await context.newPage();
   await invalidReturn.goto(origin+ingress+'?code=rejected&state=not-an-issued-state');
   await invalidReturn.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).waitFor();
@@ -600,7 +662,10 @@ function start(script,args,find){
   };
   await zoneReading.filter({hasText:/^20,5 °C$/}).waitFor();
   const sensors=appFrame.locator('.ps-workspace-sensors');
-  await sensors.locator('summary').waitFor();
+  // Nested per-sensor report timestamps have their own disclosure; only
+  // the existing enclosing sensor roster summary is the target here.
+  const sensorSummary=sensors.locator(':scope > summary').filter({hasText:/^Weitere Sensorwerte$/});
+  await sensorSummary.waitFor();assert.equal(await sensorSummary.count(),1);
   assert.equal(await sensors.evaluate(el=>el.open),true,'sensor values and visible histories open automatically');
   const searchSensors=sensors.getByRole('searchbox',{name:'Sensorwerte suchen',exact:true});
   await searchSensors.waitFor();
@@ -617,7 +682,7 @@ function start(script,args,find){
   await sensors.getByRole('button',{name:'Suche leeren',exact:true}).click();
   assert.ok(await sensorRows.count()>6);
   assert.equal(await searchSensors.evaluate(el=>el.getRootNode().activeElement===el),true);
-  await sensors.locator('summary').click();
+  await sensorSummary.click();
   assert.equal(await sensors.evaluate(el=>el.open),false,'the user can deliberately collapse the sensor list');
   await primary.setViewportSize({width:393,height:852});
   const brainLink=appFrame.getByRole('button',{name:'Diese Zone im Brain',exact:true});
@@ -925,18 +990,75 @@ function start(script,args,find){
   const jumpToRule=()=>zoneEvidence.getByRole('button',{name:/Regelschritt im Brain ansehen · Pilot Native Brain Fixture/}).first().click();
   const ruleBinding=async value=>assert.equal((await fixture.ask(
    {operation:'native_brain_rule_binding',value},'native_brain_rule_binding')).native_brain_rule_binding,value);
+  // Registry invalidation now retires the rendered historical row before
+  // any stale click can start a drill. Test that specific same-view guard
+  // and separately the actual server exclusion, without faking a receipt.
+  const selectedPanel=appFrame.locator('ps-zone-action').first();
+  const oldJump=await firstEvidence.getByRole('button',{name:'Regelschritt im Brain ansehen · Pilot Native Brain Fixture',exact:true}).elementHandle();
+  assert(oldJump);const hostPath=primary.url(),hostHistory=await primary.evaluate(()=>history.length);
+  const owner=await selectedPanel.evaluate(node=>{
+   const w=node.ownerDocument.defaultView,h=node.ha,anchor=node.anchor;
+   const rules=Object.values(h.states??{}).filter(row=>row.entity_id?.startsWith('automation.')&&row.attributes?.friendly_name==='Pilot Native Brain Fixture');
+   if(!h.user?.id||h.user.is_admin!==true||h.connection?.connected!==true||anchor!=='binary_sensor.native_presence_0'||rules.length!==1)throw Error('wrong actual selected owner or rule');
+   w.staleRunFixtureOwner={node,doc:node.ownerDocument,connection:h.connection,actor:h.user.id,seq:node.seq,anchor};
+   return {anchor,rule:rules[0].entity_id,path:w.location.pathname,hash:w.location.hash,seq:node.seq};
+  });
+  const sameOwner=()=>selectedPanel.evaluate((node,expected)=>{
+   const h=node.ha,w=node.ownerDocument.defaultView,p=w.staleRunFixtureOwner;
+   return p?.node===node&&p.doc===node.ownerDocument&&p.connection===h.connection&&p.actor===h.user.id&&h.connection.connected===true&&h.user.is_admin===true&&node.seq===expected.seq&&node.anchor===expected.anchor&&w.location.pathname===expected.path&&w.location.hash===expected.hash;
+  },owner);
+  const priorWrites=deviceWrites.length,priorScenes=sceneRequests.length;
+  phase('warmup-before-removal');
+  try{
+  await quiet('warmup-settled');phase('actual-registry-removal');
   await ruleBinding('removed');
-  await jumpToRule();
-  await appFrame.locator('.brain-historical-selection').getByText(
-   'Der gewählte Regelschritt ist nicht mehr bestätigt oder nicht lesbar.',{exact:true}).waitFor();
+  await zoneEvidence.getByText('Regelspuren nicht aktuell.',{exact:true}).waitFor();
+  await zoneEvidence.locator('.ps-run-list').waitFor({state:'detached'});
+  assert.equal(await oldJump.evaluate(node=>node.isConnected),false);
+  assert.equal(await sameOwner(),true);
+  await quiet('removal-settled');
+  const priorReads=scopedReadAudit.length;
+  phase('detached-old-click');await oldJump.evaluate(node=>node.click());
+  assert.equal(scopedReadAudit.length,priorReads,'detached historical button cannot read or drill');
+  await quiet('detached-click-settled');
+  assert.equal(scopedReadAudit.length,priorReads,'detached historical button cannot schedule a later read');
+  assert.equal(deviceWrites.length,priorWrites);assert.equal(sceneRequests.length,priorScenes);
+  assert.equal(primary.url(),hostPath);assert.equal(await primary.evaluate(()=>history.length),hostHistory);
+  assert.equal(await sameOwner(),true);
   assert.equal(await appFrame.locator('.brain-panel[data-brain-level=rule]').count(),0);
   assert.equal(await appFrame.locator('.brain-drawing .brain-verified-live').count(),0);
-  await ruleBinding('restored');
-  await primary.evaluate(()=>history.back());
-  await zoneDevice.waitFor();
-  await checkZoneNavigation();
-  await openEvidence();
+  // Independent deliberate fixture-only read, never triggered by the stale
+  // click. Current stock actor/socket and existing read-only command only.
+  phase('separate-deliberate-server-read');
+  const excluded=await selectedPanel.evaluate(async(node,{anchor,rule})=>{
+   const proof=await node.ha.callWS({type:'pilotsuite_single_action/brain_runs',anchor});
+   if(!Array.isArray(proof?.runs)||!Array.isArray(proof?.active_paths))throw Error('missing current stock run response');
+   return !proof.runs.some(row=>row.rule===rule)&&!proof.active_paths.some(row=>row.rule===rule);
+  },owner);
+  assert.equal(excluded,true,'actual current historical and active proof exclude removed rule');
+  await quiet('separate-deliberate-server-read-settled');
+  assert.deepEqual(scopedReadAudit.slice(priorReads),[{type:'pilotsuite_single_action/brain_runs',anchor:owner.anchor}]);
+  assert.equal(deviceWrites.length,priorWrites);assert.equal(sceneRequests.length,priorScenes);
+  const beforeRestoreReads=scopedReadAudit.length;
+  phase('actual-registry-restoration');await ruleBinding('restored');
+  assert.equal(await sameOwner(),true);assert.equal(await oldJump.evaluate(node=>node.isConnected),false);
+  await zoneEvidence.getByText('Regelspuren nicht aktuell.',{exact:true}).waitFor();
+  assert.equal(await zoneEvidence.locator('.ps-run-list').count(),0);
+  await quiet('restoration-settled');
+  assert.equal(scopedReadAudit.length,beforeRestoreReads,'registry restore alone cannot replay the retired read');
+  assert.equal(deviceWrites.length,priorWrites);assert.equal(sceneRequests.length,priorScenes);
+  }finally{
+   const first=scopedTrace.findIndex(row=>row.phase==='warmup-before-removal');
+   const start=Math.max(0,first<0?scopedTrace.length-40:first-40);
+   console.log('Scoped historical fixture diagnostic',JSON.stringify({trace:scopedTrace.slice(start).slice(-160),pending:[...scopedPending.values()].slice(0,16).map(row=>({sequence:row.sequence,socket:row.socket,id:row.id,type:row.type,phase:row.phase}))}));
+   phase('post-historical-diagnostic');
+  }
+  await selectedPanel.evaluate(node=>{delete node.ownerDocument.defaultView.staleRunFixtureOwner;});
+  // Deliberately reread the existing zone; restoration is not a new grant.
+  await appFrame.getByRole('button',{name:'Alle Zonen',exact:true}).click();await zone.waitFor();await zone.click();
+  await zoneDevice.waitFor();await checkZoneNavigation();await openEvidence();
   await jumpToRule();
+  console.log('PASS actual stale historical row withdrawn on registry removal; detached original inert, separate backend exclusion, restore stays retired, deliberate fresh zone drill');
   await appFrame.locator('.brain-historical-selection').getByText(/Historischer Regelschritt: Native Brain Probe/).waitFor();
   await appFrame.locator('.brain-panel[data-brain-level=rule] [data-brain-key="branch:action/9"]').waitFor({state:'attached'});
   await appFrame.locator('.brain-drawing .brain-verified-edge').first().waitFor({state:'visible'});
@@ -1403,7 +1525,9 @@ function start(script,args,find){
   await sensorJump.press('Enter');
   const currentSensorList=appFrame.locator('details.ps-workspace-sensors');
   assert.equal(await currentSensorList.evaluate(el=>el.open),true);
-  assert.equal(await currentSensorList.locator('summary').evaluate(el=>el.getRootNode().activeElement===el),true);
+  const currentSensorSummary=currentSensorList.locator(':scope > summary').filter({hasText:/^Weitere Sensorwerte$/});
+  assert.equal(await currentSensorSummary.count(),1);
+  assert.equal(await currentSensorSummary.evaluate(el=>el.getRootNode().activeElement===el),true);
   assert.equal(await primary.evaluate(()=>history.length),oldHistory,'sensor jump stays in the exact zone');
   // The detail jump may bring automatically hydrated, confirmed sensor
   // histories into view. It must not request the bulk/no-unit/foreign
@@ -1687,6 +1811,25 @@ function start(script,args,find){
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'quick history does not reposition the map');
   await tempMarker.press('Escape');
   await quickHistory.waitFor({state:'hidden'});
+  // Trusted Enter now deliberately focuses the exact sensor. The passive
+  // hover above must remain stationary; pinned period changes preserve the
+  // new camera and Escape restores the original zone bookmark.
+  await quiet('passive-history-settled');
+  const beforePinReads=scopedReadAudit.length,beforePinWrites=deviceWrites.length,beforePinScenes=sceneRequests.length;
+  const beforePinHash=await appHash(),pinTraceStart=scopedTrace.length;
+  const pinEntity='sensor.native_brain_temperature',pinAnchor='binary_sensor.native_presence_0';
+  const passive= [...scopedTrace].reverse().find(row=>row.event==='request'&&row.type==='history/history_during_period'&&row.entities.length===1&&row.entities[0]===pinEntity&&row.historyHours===6);
+  assert(passive,'prior genuine passive sensor history on the current App socket');
+  const pinPanel=appFrame.locator('ps-zone-action').first();
+  const pinOwner=await pinPanel.evaluate(node=>{
+   const w=node.ownerDocument.defaultView,h=node.ha;
+   if(!h?.user?.id||h.connection?.connected!==true)throw Error('wrong genuine App actor/socket');
+   w.pinChartFixtureOwner={node,doc:node.ownerDocument,actor:h.user.id,connection:h.connection,seq:node.seq};
+   return true;
+  });assert(pinOwner);
+  const samePinOwner=()=>pinPanel.evaluate(node=>{const p=node.ownerDocument.defaultView.pinChartFixtureOwner,h=node.ha;return p?.node===node&&p.doc===node.ownerDocument&&p.actor===h.user.id&&p.connection===h.connection&&h.connection.connected===true&&p.seq===node.seq;});
+  phase('pinned-chart-6');
+  try{
   await tempMarker.press('Enter');
   const pinnedHistory=panel.getByRole('region',{name:'Verlauf: Native Brain Temperature',exact:true});
   await pinnedHistory.waitFor();
@@ -1694,6 +1837,16 @@ function start(script,args,find){
   await quickRange.waitFor();
   assert.equal(await quickRange.inputValue(),'6');
   assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
+  await panel.locator('.brain-figure:not([data-brain-flight])').waitFor({state:'attached'});
+  assert.equal(await stage.getAttribute('data-brain-flight'),null);
+  const pinnedBookmark=await scopeGeometry();
+  assert.notDeepEqual(pinnedBookmark,zoneBookmark,'trusted sensor pin deliberately changes the camera');
+  assert.equal(await panel.getAttribute('data-brain-level'),'zone');assert.equal(await appHash(),beforePinHash);
+  // Wait for the actual initial pinned chart, not only its selector, before
+  // changing periods. Each complete chart must retain its scope pre/post.
+  await pinnedHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 6 Stunden',exact:true}).waitFor();
+  await quiet('pinned-chart-6-settled');assert.equal(await samePinOwner(),true);
+  phase('pinned-chart-24');
   await quickRange.dispatchEvent('pointerdown',{button:0,pointerId:51,pointerType:'touch'});
   await quickRange.dispatchEvent('pointerup',{button:0,pointerId:51,pointerType:'touch'});
   assert.equal(await quickRange.evaluate(el=>el.getRootNode().activeElement===el),true);
@@ -1702,11 +1855,43 @@ function start(script,args,find){
   assert.equal(await pinnedHistory.getByRole('status').count(),1,'only pinned history announces load status');
   assert.equal(await pinnedHistory.locator('.brain-sensor-current').getAttribute('role'),null);
   assert.equal(await panel.getAttribute('data-brain-level'),'zone');
-  assert.deepEqual(await scopeGeometry(),zoneBookmark,'changing the pinned history period does not reposition the map');
-  await quickRange.press('Escape');
+  assert.deepEqual(await scopeGeometry(),pinnedBookmark,'changing the pinned history period does not reposition the newly focused map');
+  await quiet('pinned-chart-24-settled');assert.equal(await samePinOwner(),true);
+  phase('pinned-chart-escape');await quickRange.press('Escape');
   await pinnedHistory.waitFor({state:'hidden'});
+  assert.equal(await stage.getAttribute('data-brain-flight'),null);
+  assert.deepEqual(await scopeGeometry(),zoneBookmark,'Escape restores the exact original pre-focus zone bookmark');
   assert.equal(await tempMarker.evaluate(el=>el.getRootNode().activeElement===el),true);
-  console.log('PASS pinned quick history changes 6/24 hours on the same Brain map and restores focus');
+  assert.equal(await panel.getAttribute('data-brain-level'),'zone');assert.equal(await appHash(),beforePinHash);
+  assert.equal(deviceWrites.length,beforePinWrites);assert.equal(sceneRequests.length,beforePinScenes);
+  await quiet('pinned-chart-escape-settled');assert.equal(await samePinOwner(),true);
+  const addedPinReads=scopedReadAudit.slice(beforePinReads),pinTrace=scopedTrace.slice(pinTraceStart);
+  const requests=pinTrace.filter(row=>row.event==='request'),results=pinTrace.filter(row=>row.event==='result');
+  // Exact existing `showBrainSensorDetail`: scope-before, exact Recorder
+  // request, scope-after, for each selected period. No other workspace
+  // mode, sensor, route, or extra map request is allowed.
+  const scopeFields=['anchor','id','include_history_sources','type'];
+  const historyFields=['end_time','entity_ids','id','include_start_time_state','minimal_response','no_attributes','significant_changes_only','start_time','type'];
+  assert.equal(requests.length,6);assert.equal(results.length,6);
+  assert.deepEqual(addedPinReads, [6,24].flatMap(()=>[{type:'pilotsuite_single_action/workspace',anchor:pinAnchor},{type:'history/history_during_period',anchor:null},{type:'pilotsuite_single_action/workspace',anchor:pinAnchor}]));
+  for(const [index,hours] of [6,24].entries()){
+   const [pre,history,post]=requests.slice(index*3,index*3+3),phaseName='pinned-chart-'+hours;
+   for(const row of [pre,post]){assert.equal(row.type,'pilotsuite_single_action/workspace');assert.equal(row.anchor,pinAnchor);assert.equal(row.historySources,true);assert.deepEqual(row.fields,scopeFields);assert.equal(row.fieldCount,scopeFields.length);assert.equal(row.entityCount,null);assert.deepEqual(row.entities,[]);}
+   assert.equal(history.type,'history/history_during_period');assert.equal(history.anchor,null);assert.equal(history.entityCount,1);assert.deepEqual(history.entities,[pinEntity]);assert.equal(history.historyHours,hours);assert.deepEqual(history.fields,historyFields);assert.equal(history.fieldCount,historyFields.length);assert.equal(history.recorderFlagsExact,true);
+   for(const row of [pre,history,post]){
+    assert.equal(row.phase,phaseName);assert.equal(row.socket,passive.socket);
+    const matching=results.filter(answer=>answer.sequence===row.sequence&&answer.id===row.id&&answer.socket===row.socket&&answer.success===true);assert.equal(matching.length,1);
+    assert(pinTrace.indexOf(row)<pinTrace.indexOf(matching[0]));
+   }
+   assert(pinTrace.indexOf(results.find(row=>row.sequence===pre.sequence))<pinTrace.indexOf(history));
+   assert(pinTrace.indexOf(results.find(row=>row.sequence===history.sequence))<pinTrace.indexOf(post));
+  }
+  }finally{
+   console.log('Pinned chart fixture diagnostic',JSON.stringify({trace:scopedTrace.slice(pinTraceStart).slice(-80),pending:[...scopedPending.values()].slice(0,16).map(row=>({sequence:row.sequence,socket:row.socket,id:row.id,type:row.type,phase:row.phase}))}));
+   await pinPanel.evaluate(node=>{delete node.ownerDocument.defaultView.pinChartFixtureOwner;});
+   phase('post-pinned-chart');
+  }
+  console.log('PASS pinned quick history changes 6/24 hours on the same Brain map and restores focus; exact scope-before/Recorder/scope-after for each period');
   await appFrame.getByText('Sensoren und Regeln als Liste',{exact:true}).click();
   const historyCallsBefore=historyCalls;
   failHistory=true;
@@ -1926,16 +2111,92 @@ function start(script,args,find){
   await liveStep.getByText('Neu bestätigt',{exact:true}).waitFor({state:'attached'});
   const routeCaption=appFrame.locator('.brain-route-caption');
   await routeCaption.getByText(/Neu bestätigter Regelschritt:.*Wirkung nicht belegt/).waitFor();
-  await ruleBinding('removed');
-  await wakeObservedTrace();
-  await routeCaption.getByText(/Letzter bestätigter Lauf: Earlier Input Sensor/).waitFor({timeout:15000});
-  assert.equal(await newRun.count(),0,'an older exposed trace is not a new live run');
-  assert.equal(await stage.locator('.brain-verified-live').count(),0);
-  await ruleBinding('restored');
-  await wakeObservedTrace();
-  await routeCaption.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor({timeout:15000});
-  assert.equal(await newRun.count(),0,'restoring an already seen trace is not a new live run');
-  assert.equal(await stage.locator('.brain-verified-live').count(),0);
+  // The actual App registry watcher retires this selected drill. A timer
+  // event alone must not resurrect its current rule/edges or schedule a
+  // reread from the retired selected scope. The historical negative and
+  // current older/restored receipts are tested after deliberate fresh reads.
+  const livePanel=appFrame.locator('ps-zone-action').first();
+  const retryScope=appFrame.getByRole('button',{name:'Zone im Brain neu lesen',exact:true});
+  const readCurrentRuns=appFrame.getByRole('button',{name:'Regelspuren lesen',exact:true});
+  const selectedAnchor='binary_sensor.native_presence_0',timerEntity='timer.native_brain_fixture';
+  const liveOwner=await livePanel.evaluate((node,{rule,timerEntity})=>{
+   const w=node.ownerDocument.defaultView,h=node.ha;
+   if(!h?.user?.id||h.user.is_admin!==true||h.connection?.connected!==true||!h.states[rule]||h.states[timerEntity]?.state!=='active')throw Error('wrong actual selected live proof');
+   w.liveRevokeFixtureOwner={node,doc:node.ownerDocument,actor:h.user.id,connection:h.connection,seq:node.seq};
+   return true;
+  },{rule:owner.rule,timerEntity});assert(liveOwner);
+  const sameLiveOwner=()=>livePanel.evaluate(node=>{const p=node.ownerDocument.defaultView.liveRevokeFixtureOwner,h=node.ha;return p?.node===node&&p.doc===node.ownerDocument&&p.actor===h.user.id&&p.connection===h.connection&&h.connection.connected===true&&h.user.is_admin===true&&p.seq===node.seq;});
+  const mode=async()=>({level:await panel.getAttribute('data-brain-level'),retry:await retryScope.isVisible(),ruleCards:await liveRule.count(),liveEdges:await stage.locator('.brain-verified-live:visible').count(),timerVisible:await status.isVisible(),jumpVisible:await newRun.isVisible(),watch:await resumedEvidence.getAttribute('aria-pressed')});
+  const waitRegistry=async before=>{
+   const deadline=performance.now()+8000;
+   while(!registryEventAudit.slice(before).some(row=>row.socket===passive.socket&&row.entity===owner.rule)&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,100));
+   const matches=registryEventAudit.slice(before).filter(row=>row.socket===passive.socket&&row.entity===owner.rule);
+   assert(matches.length>=1,'real observed exact stock registry event on original authenticated App socket');
+  };
+  const waitTimer=async (state,finishes=null)=>{
+   const deadline=performance.now()+8000;
+   const current=()=>livePanel.evaluate((node,{timerEntity,state,finishes})=>{
+    const sample=node.ha.states[timerEntity];return sample?.state===state&&(!finishes||Date.parse(sample.attributes?.finishes_at)===Date.parse(finishes));
+   },{timerEntity,state,finishes});
+   while(!await current()&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,100));
+   assert(await current(),'actual original App socket has received exact inert stock Timer State');
+  };
+  await quiet('live-revoke-ordinary-settled');
+  const liveTraceStart=scopedTrace.length,liveEventStart=registryEventAudit.length,beforeMutation=browserMutationAudit.length;
+  const modeReceipts=[{phase:'before-removal',...await mode()}];
+  try{
+   phase('live-rule-remove');await ruleBinding('removed');await waitRegistry(liveEventStart);
+   await retryScope.waitFor();await status.waitFor({state:'hidden'});
+   modeReceipts.push({phase:'after-removal',...await mode()});
+   assert.equal(await sameLiveOwner(),true);assert.equal(await stage.locator('.brain-verified-live:visible').count(),0);
+   assert.equal(await newRun.isVisible(),false);assert.equal(browserMutationAudit.length,beforeMutation);
+   await quiet('live-withdrawal-settled');
+   const beforeWake=scopedReadAudit.length;
+   phase('retired-scope-timer-stimulus');await setTestTimer('idle');await waitTimer('idle');
+   const retiredTimer=await setTestTimer('active');await waitTimer('active',retiredTimer.finishes_at);
+   // Existing App event scan may schedule a read up to 1250ms from its
+   // last request. Observe past that actual documented bound, then require
+   // matching results settled. Never treat a shortened window as proof.
+   await new Promise(resolve=>setTimeout(resolve,1500));await quiet('retired-scope-timer-settled');
+   modeReceipts.push({phase:'after-retired-timer',...await mode()});
+   assert.equal(await sameLiveOwner(),true);assert.equal(await status.isVisible(),false);
+   assert.equal(await endTime(retiredTimer.finishes_at).count(),0);
+   assert.equal(await stage.locator('.brain-verified-live:visible').count(),0);assert.equal(await newRun.isVisible(),false);
+   assert.equal(scopedReadAudit.length,beforeWake,'retired selected scope must not schedule a new scoped read from its stale timer marker');
+   assert.equal(browserMutationAudit.length,beforeMutation);
+   // Deliberate current-scope read only after withdrawal was proven. The
+   // earlier run is historical, not a new execution; ordinary current
+   // backend response excludes the removed exact rule and any active path.
+   phase('explicit-fresh-removed-scope');await retryScope.click();
+   await panel.locator('[data-brain-level="zone"]').or(panel.locator('.brain-figure')).first().waitFor({state:'attached'});
+   await appFrame.getByRole('heading',{name:'Zonenkarte: native presence 0',exact:true}).waitFor();
+   await retryScope.waitFor({state:'hidden'});
+   if(await resumedEvidence.getAttribute('aria-pressed')==='true')await resumedEvidence.click();
+   await readCurrentRuns.click();await routeCaption.getByText(/Letzter bestätigter Lauf: Earlier Input Sensor/).waitFor({timeout:15000});
+   assert.equal(await newRun.count(),0,'an older exposed trace is not a new live run');
+   assert.equal(await stage.locator('.brain-verified-live').count(),0);
+   const excluded=await livePanel.evaluate(async(node,{anchor,rule})=>{const proof=await node.ha.callWS({type:'pilotsuite_single_action/brain_runs',anchor});return Array.isArray(proof?.runs)&&Array.isArray(proof?.active_paths)&&!proof.runs.some(row=>row.rule===rule)&&!proof.active_paths.some(row=>row.rule===rule);},{anchor:selectedAnchor,rule:owner.rule});
+   assert.equal(excluded,true);await quiet('removed-current-read-settled');
+   const beforeRestore=registryEventAudit.length,beforeRestoreRead=scopedReadAudit.length;
+   phase('live-rule-restore');await ruleBinding('restored');await waitRegistry(beforeRestore);
+   await retryScope.waitFor();await status.waitFor({state:'hidden'});await quiet('restored-withdrawal-settled');
+   modeReceipts.push({phase:'after-restore',...await mode()});
+   assert.equal(await sameLiveOwner(),true);assert.equal(await newRun.isVisible(),false);
+   assert.equal(await stage.locator('.brain-verified-live:visible').count(),0);
+   assert.equal(scopedReadAudit.length,beforeRestoreRead,'restoration alone cannot reread the retired selected scope');
+   phase('explicit-fresh-restored-scope');await retryScope.click();
+   await appFrame.getByRole('heading',{name:'Zonenkarte: native presence 0',exact:true}).waitFor();await retryScope.waitFor({state:'hidden'});
+   if(await resumedEvidence.getAttribute('aria-pressed')==='true')await resumedEvidence.click();
+   await readCurrentRuns.click();await routeCaption.getByText(/Letzter bestätigter Lauf: Native Brain Probe/).waitFor({timeout:15000});
+   assert.equal(await newRun.count(),0,'restoring an already seen trace is not a new live run');
+   assert.equal(await stage.locator('.brain-verified-live').count(),0);
+   assert.equal(browserMutationAudit.length,beforeMutation);
+  }finally{
+   modeReceipts.push({phase:'terminal-observation',...await mode()});
+   console.log('Selected live registry fixture diagnostic',JSON.stringify({modes:modeReceipts,events:registryEventAudit.slice(liveEventStart).slice(-16),trace:scopedTrace.slice(liveTraceStart).slice(-100),pending:[...scopedPending.values()].slice(0,16).map(row=>({sequence:row.sequence,socket:row.socket,id:row.id,type:row.type,phase:row.phase}))}));
+   phase('post-live-registry-diagnostic');
+  }
+  await livePanel.evaluate(node=>{delete node.ownerDocument.defaultView.liveRevokeFixtureOwner;});
   assert.equal(await current('brain'),'page');
   await appFrame.getByRole('button',{name:'native presence 0',exact:true}).click();
   const related=appFrame.getByRole('region',{name:'Konfigurierte Zielzonen'});

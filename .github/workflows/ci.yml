@@ -671,6 +671,19 @@ jobs:
           bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
           .ha-core123-env/bin/python -c 'import json; import homeassistant; from pathlib import Path; print("\n".join(json.loads((Path(homeassistant.__file__).parent/"components/recorder/manifest.json").read_text())["requirements"]))' > .ha-core123-env/recorder-requirements.txt
           .ha-core123-env/bin/python -m pip install --disable-pip-version-check -r .ha-core123-env/recorder-requirements.txt
+      - name: Verify default-off and staged direct witnessed Undo on both pinned Core versions
+        if: ${{ !cancelled() && steps.recorder122.outcome == 'success' && steps.recorder123.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          PYTHONPATH: ".:pilotsuite"
+        run: |
+          source scripts/ci_collect.sh
+          bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
+          ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --direct-undo-timeline-default
+          ci_check .ha-wrapper-env/bin/python scripts/test_disposable_ha_active_path.py --direct-undo-timeline
+          ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_active_path.py --direct-undo-timeline-default
+          ci_check .ha-core123-env/bin/python scripts/test_disposable_ha_active_path.py --direct-undo-timeline
+          ci_finish
       - name: Verify native response-only actions and dormant scene boundaries on pinned Core 2026.12.3
         if: ${{ !cancelled() && steps.recorder123.outcome == 'success' }}
         timeout-minutes: 4

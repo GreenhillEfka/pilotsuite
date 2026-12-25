@@ -45,6 +45,7 @@ class Fixture:
         self.scope=M._Scope('actor','session',self.binding,'digest',object(),(M._Leaf(N(member_id='light.one'),'on',state),))
         self.check=M.NativeSceneAftercheck(self.hass,None,registry=None,resolve=None,scene_snapshot=None,clock=lambda:self.now)
         self.check._scope=lambda *_:self.scope
+        self.check._authority=lambda *_:lambda:True
     def arm(self):
         self.observation_id=self.check.arm(self.conn,self.binding,'proof')
         return self.observation_id
@@ -78,7 +79,7 @@ class Deadlines(unittest.TestCase):
         f.check.discard_review(f.conn,second);self.assertEqual(f.review(),{'status':'unknown'})
 
     def test_rejected_arm_or_current_scope_loss_never_yields_receipt(self):
-        self.assertFalse(M.SCENE_AFTERCHECK_READY)
+        self.assertIs(M.SCENE_AFTERCHECK_READY,True) # exact private natural-ready source
         f=Fixture();f.check._scope=lambda *_:None
         self.assertIsNone(f.arm());self.assertFalse(f.check.records)
         f=Fixture();reference=f.arm();record=f.begin();f.check.submitted(f.conn,record,True)
@@ -146,7 +147,7 @@ class SceneCapabilityTests(unittest.TestCase):
                 'anchor':self.anchor,'claim':(self.row,self.binding,self.state,(self.leaf,))}|kwargs))
 
     def test_gate_and_current_human_scope_no_arm_or_queries(self):
-        self.assertFalse(self.supported())
+        with patch.object(M,'SCENE_AFTERCHECK_READY',False):self.assertFalse(self.supported())
         with patch.object(M,'SCENE_AFTERCHECK_READY',True):
             self.assertTrue(self.supported())
             self.assertFalse(self.check.records);self.assertEqual(self.check.invalidators,[])
@@ -214,26 +215,191 @@ class SceneCapabilityTests(unittest.TestCase):
         util=N(dt=N(utcnow=lambda:datetime(2026,1,1,tzinfo=timezone.utc)))
         async def invoke(msg):await ns['workspace'](hass,self.conn,{'id':1,'type':'workspace','anchor':self.anchor,**msg})
         with patch.dict(sys.modules,{**self.stubs,pkg.__name__:pkg,'homeassistant.util':util}):
-            asyncio.run(invoke({}));assert results[-1][0]=='result'
+            with patch.object(M,'SCENE_AFTERCHECK_READY',False):
+                asyncio.run(invoke({}));assert results[-1][0]=='result'
             ordinary=results[-1][1][1]
-            self.assertNotIn('aftercheck_preview_supported',str(ordinary))
+            self.assertNotIn('aftercheck_preview_supported',str(ordinary));self.assertNotIn('aftercheck_watch_supported',str(ordinary))
             self.assertIs(ordinary['departure_review_supported'],True)
             with patch.object(M,'SCENE_AFTERCHECK_READY',True):
                 calls.clear();asyncio.run(invoke({}));self.assertEqual(results[-1][0],'result')
                 marked=results[-1][1][1]
                 self.assertEqual(calls,['principal','ordinary','dashboard','principal','fresh_claims'])
-                self.assertIs(marked['scenes'][0].pop('aftercheck_preview_supported'),True)
+                self.assertNotIn('aftercheck_preview_supported',str(marked));self.assertIs(marked['scenes'][0].pop('aftercheck_watch_supported'),True)
                 self.assertEqual(marked,ordinary,'all original fields unchanged')
                 calls.clear();asyncio.run(invoke({'include_habitus_availability':True}))
-                self.assertNotIn('aftercheck_preview_supported',str(results[-1][1][1]));self.assertNotIn('fresh_claims',calls)
+                self.assertNotIn('aftercheck_watch_supported',str(results[-1][1][1]));self.assertNotIn('fresh_claims',calls)
                 self.assertNotIn('departure_review_supported',results[-1][1][1])
                 # Same observer object but disconnected from the actual executor.
                 ns['executor'].scene_aftercheck=None;asyncio.run(invoke({}))
-                self.assertNotIn('aftercheck_preview_supported',str(results[-1][1][1]))
+                self.assertNotIn('aftercheck_watch_supported',str(results[-1][1][1]))
                 ns['executor'].scene_aftercheck=observer
                 async def changed_session(*a,**kw):self.conn.refresh_token_id='new';return [],None,[dashboard],()
                 ns['existing_subrooms']=changed_session;asyncio.run(invoke({}))
-                self.assertNotIn('aftercheck_preview_supported',str(results[-1][1][1]))
+                self.assertNotIn('aftercheck_watch_supported',str(results[-1][1][1]))
         self.assertFalse(observer.records);self.assertEqual(self.conn.subscriptions,{})
+
+class SceneWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.f=Fixture();self.check=self.f.check;self.conn=self.f.conn
+        self.user=N(id='actor');self.conn.user=self.user
+        self.binding=N(zone_id='binary_sensor.anchor',member_id='scene.fixture',revision='a'*64)
+        self.f.binding=self.binding
+        self.f.scope=M._Scope('actor','session',self.binding,'digest',object(),self.f.scope.leaves)
+        self.allowed=True;self.check._authority=lambda *_:lambda:self.allowed
+        self.events=[];self.conn.send_event=lambda *a:self.events.append(a)
+        self.workspace=[]
+        def workspace(fn):
+            self.workspace.append(fn)
+            return lambda:self.workspace.remove(fn)
+        self.check.watch_workspace=workspace
+
+    def ready(self):
+        reference=self.f.arm();self.assertIsNotNone(reference);record=self.f.complete(self.f.now+3)
+        return reference,record
+
+    def candidate(self,reference,**kw):
+        return self.check.watch_candidate(self.conn,kw.get('anchor',self.binding.zone_id),
+             kw.get('entity',self.binding.member_id),kw.get('revision',self.binding.revision),reference)
+
+    def test_exact_watch_ack_one_read_and_fixed_invalidation(self):
+        ref,record=self.ready()
+        self.assertEqual(self.check.review_watched(self.conn,self.binding,ref),{'status':'unknown'})
+        self.assertIs(self.candidate(ref),record);self.assertEqual(len(self.workspace),1)
+        self.assertTrue(self.check.attach_watch(self.conn,7,record,self.user))
+        self.assertFalse(self.check.attach_watch(self.conn,8,record,self.user))
+        self.assertEqual(self.check.review_watched(self.conn,self.binding,ref)['aftercheck_id'],ref)
+        self.assertEqual(self.check.review_watched(self.conn,self.binding,ref),{'status':'unknown'})
+        self.check._changed_actor(N(data={'user_id':'other'}));self.assertEqual(self.events,[])
+        self.check._changed_actor(N(data={'user_id':'actor','name':'private'}))
+        self.assertEqual(self.events,[(7,{'invalidated':True})]);self.assertFalse(self.check.records)
+        self.assertEqual(self.conn.subscriptions,{});self.assertEqual(self.workspace,[])
+        self.check._changed_actor(N(data={'user_id':'actor'}));self.assertEqual(len(self.events),1)
+
+    def test_foreign_stale_and_replaced_record(self):
+        ref,record=self.ready()
+        for bad in (None,'0'*32,self.f.context.id):self.assertIsNone(self.candidate(bad))
+        for field,bad in (('anchor','binary_sensor.foreign'),('entity','scene.other'),('revision','b'*64)):
+            self.assertIsNone(self.candidate(ref,**{field:bad}))
+        other=type('Connection',(),{})();other.subscriptions={};other.user=self.user
+        self.assertIsNone(self.check.watch_candidate(other,self.binding.zone_id,self.binding.member_id,self.binding.revision,ref))
+        self.assertFalse(self.check.attach_watch(other,7,record,self.user))
+        # Simulate the record replaced during async principal resolution.
+        next_ref,next_record=self.ready();self.assertNotEqual(ref,next_ref)
+        self.assertFalse(self.check.attach_watch(self.conn,7,record,self.user))
+        self.assertIs(self.check.records[self.conn],next_record)
+        self.assertFalse(self.check.attach_watch(self.conn,7,next_record,N(id='actor')))
+        self.assertFalse(self.check.attach_watch(self.conn,True,next_record,self.user))
+        self.conn.subscriptions[7]=lambda:None
+        self.assertFalse(self.check.attach_watch(self.conn,7,next_record,self.user))
+        self.assertTrue(self.check.attach_watch(self.conn,8,next_record,self.user))
+        self.check.discard_review(self.conn,ref);self.assertIs(self.check.records[self.conn],next_record)
+        self.assertEqual(self.check.review_watched(self.conn,self.binding,ref),{'status':'unknown'})
+        self.assertFalse(next_record.review_spent)
+
+    def test_actual_handler_late_principal_and_absent_gate(self):
+        import ast,asyncio
+        source=ROOT/'native.py';tree=ast.parse(source.read_text())
+        register=next(node for node in tree.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        fn=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='scene_aftercheck_watch');fn.decorator_list=[]
+        refs=[];self.conn.send_result=lambda *args:refs.append(('result',args))
+        self.conn.send_error=lambda *args:refs.append(('error',args))
+        ref,record=self.ready()
+        async def late(_):
+            self.check._changed_scope(None)
+            self.ready() # same actor and binding, entirely new observation
+            return self.user
+        ns={'scene_aftercheck':self.check,'executor':N(scene_aftercheck=self.check),'self_admin':late}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),'exec'),ns)
+        msg={'id':7,'anchor':self.binding.zone_id,'entity':self.binding.member_id,'revision':self.binding.revision,'aftercheck_id':ref}
+        asyncio.run(ns['scene_aftercheck_watch'](None,self.conn,msg))
+        self.assertEqual(refs[-1][0],'error');current=self.check.records[self.conn]
+        self.assertIsNot(current,record);self.assertIsNone(current.watch_id)
+        async def ready(_):return self.user
+        ns['self_admin']=ready;msg['aftercheck_id']=current.observation_id
+        asyncio.run(ns['scene_aftercheck_watch'](None,self.conn,msg))
+        self.assertEqual(refs[-1],('result',(7,)))
+        ns['scene_aftercheck']=None
+        asyncio.run(ns['scene_aftercheck_watch'](None,self.conn,msg))
+        self.assertEqual(refs[-1][0],'error')
+        self.assertNotIn('private',str(refs))
+        # Public difference handler uses strict one-watch consumption, not the
+        # internal capture-only review seam.
+        review=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='scene_difference')
+        self.assertTrue(any(isinstance(node,ast.Attribute) and node.attr=='review_watched' for node in ast.walk(review)))
+        self.assertFalse(any(isinstance(node,ast.Attribute) and node.attr=='review' for node in ast.walk(review)))
+
+    def test_scope_and_expiry_and_aba_latch(self):
+        for kind in ('registry','reload','workspace','expiry','authority'):
+            with self.subTest(kind=kind):
+                self.setUp();ref,record=self.ready();self.assertTrue(self.check.attach_watch(self.conn,7,record,self.user))
+                if kind in ('registry','reload'):self.check._changed_scope(N(data={'private':'not disclosed'}))
+                elif kind=='workspace':self.workspace[0](None)
+                elif kind=='expiry':self.f.now=record.review_until
+                elif kind=='authority':self.allowed=False
+                self.assertEqual(self.check.review_watched(self.conn,self.binding,ref),{'status':'unknown'})
+                self.assertEqual(self.events,[(7,{'invalidated':True})])
+                self.allowed=True # observed invalidation never revives
+                self.assertEqual(self.check.review_watched(self.conn,self.binding,ref),{'status':'unknown'})
+                self.assertEqual(self.workspace,[]);self.assertFalse(self.conn.subscriptions)
+
+    def test_pending_scope_loss_and_cancel_cleanup(self):
+        ref=self.f.arm();record=self.f.begin();self.check.submitted(self.conn,record,True)
+        self.assertIsNone(self.candidate(ref));self.assertFalse(self.check.attach_watch(self.conn,7,record,self.user))
+        self.f.now+=3;self.check._finish(self.conn,record)
+        self.check._scope=lambda *_:None
+        self.assertFalse(self.check.attach_watch(self.conn,7,record,self.user))
+        self.check._scope=lambda *_:self.f.scope
+        self.assertTrue(self.check.attach_watch(self.conn,7,record,self.user))
+        # Actual HA unsubscribe pops the numeric subscription first.
+        self.conn.subscriptions.pop(7)()
+        self.assertFalse(self.conn.subscriptions);self.assertFalse(self.check.records);self.assertEqual(self.events,[])
+        ref,record=self.ready();self.assertTrue(self.check.attach_watch(self.conn,7,record,self.user))
+        # Actual HA close iterates over tuple snapshot then deletes each slot.
+        for key,close in list(self.conn.subscriptions.items()):
+            close();del self.conn.subscriptions[key]
+        self.assertFalse(self.check.records);self.assertFalse(self.conn.subscriptions);self.assertEqual(self.events,[])
+
+    def test_cap_and_failed_workspace_registration(self):
+        self.check.watch_workspace=lambda _:(lambda:None)
+        with patch.object(M,'_MAX_OPEN',1):
+            self.f.arm()
+            other=type('Connection',(),{})();other.subscriptions={}
+            self.assertIsNone(self.check.arm(other,self.binding,'proof'))
+        self.check.discard_review(self.conn,self.f.observation_id)
+        def fail(_):raise RuntimeError('fixture registration failure')
+        self.check.watch_workspace=fail
+        self.assertIsNone(self.f.arm());self.assertFalse(self.check.records);self.assertFalse(self.check.invalidators)
+        self.assertFalse(self.conn.subscriptions);self.assertEqual(len(self.f.listeners),1)
+
+
+class ExactStockAuthorityTests(unittest.TestCase):
+    def test_owner_and_sole_stock_admin_group_and_token_identity(self):
+        User=type('User',(),{})
+        f=Fixture();check=f.check
+        check._authority=M.NativeSceneAftercheck._authority.__get__(check)
+        user=User();user.id='actor';user.is_active=True;user.system_generated=False;user.is_admin=True
+        group=N(id='admin',system_generated=True,policy={'entities':True})
+        user.groups=[group];user.is_owner=False
+        conn=f.conn;conn.user=user;conn.refresh_token_id='session';conn.remote='127.0.0.1';conn.subscriptions['auth']=lambda:None
+        token=N(user=user,token_type='normal',expire_at=1000.)
+        tokens={'session':token};check.hass.data={'yaml_owner':True};check.hass.config_entries=N(async_get_entry=lambda _:None)
+        check.source=N(_active=lambda:True,workspace_entry_id=None)
+        check.hass.auth=N(async_get_refresh_token=tokens.get,async_validate_refresh_token=lambda *_:None)
+        modules={'homeassistant.auth.const':N(GROUP_ID_ADMIN='admin'),
+            'homeassistant.auth.models':N(User=User,TOKEN_TYPE_NORMAL='normal'),
+            'homeassistant.auth.permissions.const':N(CAT_ENTITIES='entities'),
+            PKG+'.native_workspace_entry':N(YAML_OWNER='yaml_owner',is_workspace_entry=lambda _:False)}
+        with patch.dict(sys.modules,modules),patch.object(M,'time',lambda:100.),patch.object(M,'SCENE_AFTERCHECK_READY',True):
+            lease=check._authority(conn,user);self.assertIsNotNone(lease);self.assertTrue(lease())
+            user.groups=[group,N(id='other')];self.assertFalse(lease());self.assertIsNone(check._authority(conn,user))
+            user.is_owner=True;self.assertIsNotNone(check._authority(conn,user))
+            user.is_owner=False;user.groups=[group];group.policy={'entities':True,'evil':True};self.assertIsNone(check._authority(conn,user))
+            group.policy={'entities':True};self.assertIsNotNone(check._authority(conn,user))
+            saved=conn.subscriptions['auth'];conn.subscriptions['auth']=lambda:None;self.assertFalse(lease())
+            conn.subscriptions['auth']=saved;tokens['session']=N(user=user,token_type='normal',expire_at=1000.);self.assertFalse(lease())
+            tokens['session']=token;token.expire_at=171.;self.assertIsNone(check._authority(conn,user))
+            token.expire_at=1000.;self.assertIsNone(check._authority(conn,object()))
+            user.system_generated=True;self.assertIsNone(check._authority(conn,user))
+            user.system_generated=False;check.hass.data['yaml_owner']=False;self.assertIsNone(check._authority(conn,user))
 
 if __name__=='__main__':unittest.main()

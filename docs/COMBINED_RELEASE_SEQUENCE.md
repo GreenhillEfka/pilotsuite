@@ -1,6 +1,6 @@
-# PilotSuite: fünf Arbeitspakete, ein Home-Assistant-Rollout
+# PilotSuite: fünf Arbeitspakete, historischer Ablauf vor Alpha 123
 
-> Aktuell: Die echte Systemabnahme erfolgt auf dem vorhandenen Home Assistant des Nutzers, nicht auf einer separaten Instanz. Gezieltes Schalten ist dort bei Bedarf erlaubt, aber kein Pflichtkriterium. Bei Abweichungen zur älteren Reihenfolge gelten der [aktuelle Releaseplan](NEXT_COMBINED_RELEASE_ACCEPTANCE.md) und die [Arbeitssteuerung](CONTINUOUS_RELEASE_EXECUTION.md).
+> Historischer Plan, nicht der heutige Releaseauftrag. Die frühere Alpha-123-Sperre, separate Vorabversion und fünf vorgeschriebenen Reviewrunden sind durch den aktuellen täglichen Morgenslot mit exakter gemeinsamer CI und ausdrücklich autorisierten Zusatzfreigaben ersetzt. Die Paketgrenzen bleiben als Design-Historie erhalten. Maßgeblich: [aktueller Releaseplan](NEXT_COMBINED_RELEASE_ACCEPTANCE.md), [Arbeitssteuerung](CONTINUOUS_RELEASE_EXECUTION.md) und [Runbook](RELEASE_RUNBOOK.md).
 
 ## Neue Reihenfolge
 

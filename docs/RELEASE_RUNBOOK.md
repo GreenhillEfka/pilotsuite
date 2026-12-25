@@ -5,12 +5,12 @@ CURRENT_STATE.md and docs/RELEASE_STATE.json first, then this procedure.
 Latest receipts supersede older blockers. Never restart project discovery from chat.
 One canonical repository, one app: GreenhillEfka/pilotsuite / 0d79c5e8_pilotsuite.
 
-## Current release cadence (2026-12-23)
+## Current release cadence (2026-12-24)
 
 There is one planned morning publication gate per day, **06:00 Europe/Berlin**,
-first planned for 24 December 2026, replacing the 00:00/12:00/18:00 slots.
-Five-minute technical/design/structure reviews prepare the candidate; they do
-not independently publish it. Bind CI to the exact candidate before the
+first used on 24 December 2026, replacing the 00:00/12:00/18:00 slots.
+Five-minute Technik/Design/Struktur/Gefühl/Integrität/Observer checkpoints
+on the same board prepare the candidate; they do not independently publish it. Bind CI to the exact candidate before the
 morning review. Do not retry unchanged checks without evidence of a transient
 failure; after a fix, re-run the affected scope and final exact release gate.
 If the morning candidate misses a release criterion, report the blocker rather
@@ -18,8 +18,11 @@ than publishing an unverified artifact. Publication is independent of Store
 availability, Home Assistant auto-update and explicit installation. See the
 [current state](../CURRENT_STATE.md) for the public baseline; old examples in
 this runbook and the historical installation sections of the JSON receipt
-are not current install facts. Its separate `published_source` records
-the latest independently verified public source and native asset delivery.
+are not current install facts. Its separate `published_source` is a source-only fallback, currently stale
+at Alpha 139; the independently verified public Alpha 141 source is
+`bf82d659de7623ef54629288f684cc0f54d20a85`. Reconcile that receipt at the next
+authorized freeze without modifying the archived installation sections. Do not
+use the stale fallback to treat changes under version 141 as a release.
 An extra release can be prepared from an explicit, authenticated owner request
 recorded in the Development Hub. The request keeps the usual source, test and
 publication checks; a task entry or work in progress is not a live release.
@@ -158,7 +161,7 @@ they coincide. It also checks the App Wiki target/DOCS heading and the changed
 native's embedded Wiki source and API version against that exact commit.
 
 At the authorized freeze, version only the frozen candidate, never the active
-installation or historical receipts. The App Alpha139/native 0.1.11 delivery
+installation or historical receipts. The App Alpha141/native 0.1.13 delivery
 has been published (see [current state](../CURRENT_STATE.md)); do not modify
 its immutable assets. For the next release revalidate the exact previous
 canonical source and freeze SHA before these ordered local changes (protocol

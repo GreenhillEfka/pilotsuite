@@ -55,9 +55,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await list.waitFor();
   // Ordinary workspace mount uses the existing complete visible-zone roster,
   // not just the separately admitted history sources or a subroom subset.
+  // The App reader deliberately has no authorized membership witness.
   const health=host.locator('[data-ps-zone-sensor-health]');
   const extraCount=progressive?10:0;
   if(room)assert.equal(await health.count(),0,'whole-zone sensor status must not appear in a subroom');
+  else if(isApp)assert.equal(await health.count(),0,'App reader without a membership witness must not mount the aggregate');
   else await health.getByText(extraCount+' gemeldet · 2 nicht verfügbar · 3 unbekannt ('+(5+extraCount)+' zugeordnete Sensoren).',{exact:true}).waitFor();
   for(const id of [power,co2]){await graph(id).scrollIntoViewIfNeeded();await graph(id).locator('svg').waitFor();assert.equal(await graph(id).locator('circle').count(),2);assert.equal((await graph(id).locator('path').getAttribute('d')).match(/M/g).length,2);}
   const current=id=>list.locator(`[data-ps-sensor-reading="${id}"]`);
@@ -98,8 +100,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       dimensions,afterDimensions:cards.map(card=>[card.getBoundingClientRect().height,card.getBoundingClientRect().width]),geometry:charts.every((chart,i)=>Math.abs(chart.getBoundingClientRect().height-heights[i])<=1)};
    });
    console.log(`label-scroll ${isApp?'App':'Native'} ${width}: ${measured.labelBefore.y} -> ${measured.labelAfter.y}, ${measured.charts} cleared charts, no new reads`);
-   await health.getByText('Sensorstatus nicht mehr aktuell.',{exact:true}).waitFor();
-   assert.equal((await health.locator('span').allTextContents()).join(''),'','old sensor counts and hint are withdrawn');
+   if(isApp)assert.equal(await health.count(),0,'App reader still has no authorized aggregate after registry mutation');
+   else{
+    await health.getByText('Sensorstatus nicht mehr aktuell.',{exact:true}).waitFor();
+    assert.equal((await health.locator('span').allTextContents()).join(''),'','old sensor counts and hint are withdrawn');
+   }
    assert.deepEqual(measured.afterDimensions,measured.dimensions);
    assert(measured.before.y>0);assert.deepEqual(measured.after,measured.before);assert.equal(measured.value,'71 W');assert.equal(measured.reads,0);
    assert(Math.abs(measured.labelAfter.y-measured.labelBefore.y)<=1);assert(Math.abs(measured.labelAfter.target-measured.labelBefore.target)<=1);
@@ -115,6 +120,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.evaluate(()=>window.reopen());await graph(power).scrollIntoViewIfNeeded();await graph(power).locator('svg').waitFor();
    assert.equal(await host.evaluate(el=>[...el.shadowRoot.querySelectorAll('[data-ps-sensor-compact]')].some(chart=>chart.style.minBlockSize||chart.closest('[data-compact-history]')?.style.minBlockSize)),false);
    assert.equal(await graph(power).locator('circle').count(),2);
+   if(isApp)assert.equal(await health.count(),0,'App reader deliberate reopen must not grant an aggregate');
    assert.equal((await page.evaluate(()=>ops)).filter(req=>['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(req.type)).length,0);
    await page.close();continue;
   }
@@ -123,13 +129,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await chartLink.focus();
   assert(await chartLink.evaluate(el=>el.getRootNode().activeElement===el&&el.getBoundingClientRect().height>=44&&el.getBoundingClientRect().right<=innerWidth),'history entry is reachable and fits the viewport');
   await page.evaluate(()=>window.recover());await current(power).getByText('15 W',{exact:true}).waitFor();assert.equal((await calls()).length,seen.length);
-  if(room)assert.equal(await health.count(),0);
+  if(room||isApp)assert.equal(await health.count(),0);
   else await health.getByText((1+extraCount)+' gemeldet · 2 nicht verfügbar · 2 unbekannt ('+(5+extraCount)+' zugeordnete Sensoren).',{exact:true}).waitFor();
   assert.equal(await graph(power).locator('circle').count(),2,'recovery does not fabricate a new sample or query');
   await page.evaluate(()=>{window.hold=true;window.reopen();});await graph(power).scrollIntoViewIfNeeded();await page.waitForFunction(()=>!!window.release);
   await page.evaluate(()=>{window.scopeLost=true;window.hold=false;window.release();window.release=null;});
   await graph(power).getByText('Verlauf nicht bestätigt',{exact:true}).waitFor();assert.equal(await graph(power).locator('svg').count(),0);
   assert.equal(await graph(power).locator('circle').count(),0);
+  if(isApp)assert.equal(await health.count(),0,'App reader held history must not grant an aggregate');
   assert.equal((await page.evaluate(()=>ops)).filter(req=>['call_service','pilotsuite_single_action/preview','pilotsuite_single_action/confirm'].includes(req.type)).length,0);
   console.log(`${isApp?'App':'Native'} ${room?'subroom':'zone'} ${width}: unknown/unavailable numeric prior history, exact scoped lease, recovery no extra read, stale scope denies`);await page.close();
  }}finally{await browser.close();}

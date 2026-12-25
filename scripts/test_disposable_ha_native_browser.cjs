@@ -25,6 +25,35 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     const mobile=devices['iPhone 13'];
     const page=await browser.newPage({hasTouch:true,viewport:{width:1250,height:844},locale:'en-US'});
     page.setDefaultTimeout(20000);
+    // Diagnostic-only bounded wire evidence. Keep opaque proof/id in memory
+    // for matching actual replies, never log it or a complete frame.
+    let sceneDiagnostic=false,sceneProof=null,scenePreviewSocket=null;
+    const sceneWire=[],sceneResults=[];
+    page.on('websocket',socket=>{
+      const pending=new Map();
+      const decode=frame=>{if(typeof frame.payload!=='string')return [];try{const value=JSON.parse(frame.payload);return Array.isArray(value)?value:[value];}catch{return [];}};
+      socket.on('framesent',frame=>{for(const r of decode(frame)){
+        if(!sceneDiagnostic||!r||!Number.isInteger(r.id))continue;
+        const op=r.type==='pilotsuite_single_action/scene_preview'&&r.entity==='scene.native_scene_fixture'?'preview':
+          r.type==='pilotsuite_single_action/confirm'?'confirm':
+          r.type==='pilotsuite_single_action/scene_aftercheck_watch'?'watch':
+          r.type==='pilotsuite_single_action/scene_difference'&&r.include_scene_aftercheck===true?'review':null;
+        if(!op)continue;
+        const record={op,...(op==='preview'?{observe:r.observe_aftercheck===true}:op==='confirm'?{
+          previewProofMatches:typeof sceneProof==='string'&&r.proof===sceneProof,samePreviewSocket:scenePreviewSocket===socket}:{})};
+        sceneWire.push(record);pending.set(r.id,record);
+      }});
+      socket.on('framereceived',frame=>{for(const r of decode(frame)){
+        if(!sceneDiagnostic||r?.type!=='result'||!pending.has(r.id))continue;
+        const record=pending.get(r.id);pending.delete(r.id);const v=r.result;
+        if(record.op==='preview'&&r.success===true){sceneProof=v?.proof;scenePreviewSocket=socket;}
+        sceneResults.push({op:record.op,success:r.success===true,...(record.op==='preview'?{
+          available:v?.aftercheck_available===true?'true':v?.aftercheck_available===false?'false':'absent_or_other',
+          idPresent:!!v&&Object.hasOwn(v,'aftercheck_id'),
+          proofPresent:typeof v?.proof==='string',targetsOne:v?.targets===1
+        }:record.op==='confirm'?{submitted:v?.status==='submitted'}:{})});
+      }});
+    });
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
     await page.goto(origin+'/profile/general');
@@ -251,7 +280,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
       await partRoom.waitFor();
       const roomHistory=page.getByRole('button',{name:'Verlauf: Fixture subroom temperature',exact:true});
       await roomHistory.first().tap();
-      const roomValue=page.getByText(/19,5 °C · Letzte Meldung:/);
+      const roomValue=page.getByText(/19,5 °C · Letzte Datenaktualisierung:/);
       await roomValue.waitFor();
       await page.evaluate(()=>history.back());
       await partRoom.waitFor();
@@ -331,7 +360,7 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     });
     await tempRow.getByRole('button',{name:'Verlauf: Native Brain Temperature',exact:true}).tap();
     await page.locator('.brain-panel[data-brain-level="sensor"]').waitFor();
-    await page.getByText(/19,75 °C · Letzte Meldung:/).waitFor();
+    await page.getByText(/19,75 °C · Letzte Datenaktualisierung:/).waitFor();
     await page.getByRole('img',{name:/Native Brain Temperature · Verlauf/}).waitFor();
     const curve=page.locator('.brain-native-history-curve');
     await curve.waitFor({state:'attached'});
@@ -445,9 +474,35 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     await sceneCard.getByText('Momentaufnahme: Ist → Szenenziel. Dieser Vergleich startet nichts und belegt nicht, ob die Ziele nach einem Start erreicht wurden.',{exact:true}).waitFor();
     assert.equal(await captureSceneState(),beforeCompare);
     await sceneCard.getByText('Aktueller Soll-Ist-Abgleich',{exact:true}).tap();
-    await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).tap();
-    await page.getByRole('button',{name:'Jetzt starten',exact:true}).tap();
-    await page.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',{exact:true}).waitFor();
+    sceneDiagnostic=true;
+    try{
+      await page.getByRole('button',{name:'Szenenvorschau öffnen: Native Scene Fixture',exact:true}).tap();
+      await page.getByRole('button',{name:'Jetzt starten',exact:true}).tap();
+      // The registry-only fixture leaf cannot establish the qualified
+      // on/off observation. A real submission must not imply device effect.
+      await sceneCard.getByText('Szenenaufruf übergeben. Gerätewirkung nicht bestätigt. Nachkontrolle nicht verfügbar.',{exact:true}).waitFor();
+      assert.deepEqual(sceneWire,[{op:'preview',observe:true},{op:'confirm',previewProofMatches:true,samePreviewSocket:true}]);
+      assert.deepEqual(sceneResults,[{op:'preview',success:true,available:'false',idPresent:false,proofPresent:true,targetsOne:true},
+        {op:'confirm',success:true,submitted:true}]);
+      assert.equal(await sceneCard.getByRole('button',{name:'Ergebnis prüfen',exact:true}).count(),0);
+    }finally{
+      sceneDiagnostic=false;sceneProof=null;scenePreviewSocket=null;
+      const candidateStatuses=[
+        'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt.',
+        'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt. Nachkontrolle nicht verfügbar.',
+        'Szenenaufruf übergeben. Gerätewirkung nicht bestätigt. Nachkontrolle nicht mehr im Zeitfenster möglich.',
+        'Nachkontrolle nicht mehr aktuell. Gerätewirkung nicht bestätigt.',
+        'Voriger Szenenaufruf bleibt unbestätigt. Kein automatischer Neuversuch.',
+        'Auftrag nicht bestätigt. Kein automatischer Neuversuch.',
+        'Szenenvorschau nicht bestätigt. Es wurde nichts gestartet.',
+        'Zeitfenster für die Nachkontrolle abgelaufen. Gerätewirkung nicht bestätigt.'
+      ];
+      const shown=await sceneCard.getByRole('status').allTextContents();
+      const known=shown.filter(text=>candidateStatuses.includes(text));
+      console.log('SCENE_STATUS_DIAGNOSTIC',JSON.stringify({wire:sceneWire,results:sceneResults,
+        knownStatus:known,unclassifiedStatusCount:shown.length-known.length,
+        reviewButtonCount:await sceneCard.getByRole('button',{name:'Ergebnis prüfen',exact:true}).count()}));
+    }
     await page.getByText('Native Lux fixture',{exact:true}).tap();
     const lux=page.getByRole('spinbutton',{name:/Vorhandene Lux-Grenze/});
     assert.equal(await lux.inputValue(),'40');

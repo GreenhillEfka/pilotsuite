@@ -18,15 +18,16 @@ function start(exe,script,args,prefix){
 }
 (async()=>{
  let browser;
- const reveal=process.env.PROBE_BRAIN_REVEAL==='1';
+ const reveal=process.env.PROBE_BRAIN_REVEAL==='1',siblings=process.env.PROBE_MEDIA_SIBLINGS==='1';assert(!(reveal&&siblings));
  const mode=process.env.PROBE_SURFACE||'both',widths=process.env.PROBE_WIDTH?[Number(process.env.PROBE_WIDTH)]:[320,1280];
- const core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/disposable_ha_fixture.py',['--native-browser','--native-app-host',reveal?'--native-sensor-report-times':'--native-sensor-comparison'],PREFIX);
+ const core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/disposable_ha_fixture.py',['--native-browser','--native-app-host',siblings?'--native-media-siblings':reveal?'--native-sensor-report-times':'--native-sensor-comparison'],PREFIX);
  const app=mode==='native'?null:start(process.env.PYTHON,'scripts/stock_entry_browser_fixture.py',[tmp,'empty'],'{"workspace"');
  try{
   const [data,ap]=await Promise.all([core.ready,app?.ready??Promise.resolve(null)]),origin='http://127.0.0.1:'+data.port,
    appURL=ap?new URL(ap.workspace):null,ingress=appURL?.pathname,scope=data.sensor_comparison;
-  assert(['2026.12.2','2026.12.3'].includes(data.version));assert(scope&&scope.ref&&scope.peer);
+  assert(['2026.12.2','2026.12.3'].includes(data.version));if(siblings)assert(data.media_siblings);else assert(scope&&scope.ref&&scope.peer);
   const fixture=async value=>{const reply=core.wait(row=>row.native_sensor_comparison===value,10000);core.child.stdin.write(JSON.stringify({operation:'native_sensor_comparison',value})+'\n');return reply;};
+  const mediaFixture=async value=>{const reply=core.wait(row=>row.native_media_siblings===value,10000);core.child.stdin.write(JSON.stringify({operation:'native_media_siblings',value})+'\n');return reply;};
   if(reveal){
    const ready=core.wait(row=>row.native_visual_cache_ready===true,10000);
    core.child.stdin.write(JSON.stringify({operation:'native_visual_cache_ready'})+'\n');await ready;
@@ -34,11 +35,11 @@ function start(exe,script,args,prefix){
   }
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   for(const packaged of [false,true].filter(appSurface=>mode==='both'||mode===(appSurface?'app':'native')))for(const width of widths){
-   const restored=await fixture('restore');assert(restored.admitted&&restored.service_calls===0);
+   if(siblings){const restored=await mediaFixture('restore');assert(restored.service_calls===0&&restored.entity_calls===0);}else{const restored=await fixture('restore');assert(restored.admitted&&restored.service_calls===0);}
    const context=await browser.newContext({viewport:{width,height:900},locale:'en-US'}),page=await context.newPage();page.setDefaultTimeout(25000);
-   const requests=[],results=[],writes=[],mock=[],recorder=[],brainWire=[];let popupCount=0,holdComparison=false,held=null;
+   const requests=[],results=[],writes=[],mock=[],recorder=[],brainWire=[],mediaEvidence=[];let popupCount=0,holdComparison=false,held=null;
    await context.routeWebSocket(u=>u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
-    const server=socket.connectToServer(),scoped=new Map();
+    const server=socket.connectToServer(),scoped=new Map(),mediaScopes=new Map();
     socket.onMessage(raw=>{
      const r=typeof raw==='string'?JSON.parse(raw):null;let result;
      if(r?.type==='supervisor/ingress/session'&&r.slug==='fixture_pilot_app')result={session:'fixture-only-session'};
@@ -46,20 +47,25 @@ function start(exe,script,args,prefix){
      else if(r?.type==='supervisor/ingress/validate_session'&&r.session==='fixture-only-session')result={};
      else if(r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
      if(result!==undefined){mock.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;}
-     if(r?.type==='pilotsuite_single_action/workspace'&&r.anchor===scope.anchor){
+     if(!siblings&&r?.type==='pilotsuite_single_action/workspace'&&r.anchor===scope.anchor){
       const request={choices:r.sensor_comparison_choices===true,choicesWitness:r.sensor_comparison_choices_witness===true,witness:r.sensor_comparison_witness===true,lease:typeof r.sensor_comparison_lease==='string'&&/^[0-9a-f]{64}$/.test(r.sensor_comparison_lease),pair:r.sensor_comparison?{reference:r.sensor_comparison.reference.entity,peer:r.sensor_comparison.peer.entity}:null};
       if(request.choices||request.pair){requests.push(request);scoped.set(r.id,request);}
      }
      if(r?.type==='history/history_during_period'||r?.type?.endsWith('/zone_activity'))recorder.push(r.type);
      if(r?.type==='call_service'||r?.type?.match(/config\/(?:entity|device|area|label)_registry\/(?:create|update|delete|remove)/)||
         /pilotsuite_single_action\/(?:preview|confirm|parameter|temperature|zone_media_command|vacuum|scene_existing|scene_preview|scene_save|end_preview|confirm_grants)$/.test(r?.type??''))writes.push(r.type);
-     if(reveal&&(r?.type==='history/history_during_period'||/^pilotsuite_single_action\/(?:workspace|brain_topology|brain_runs|brain_overview_active_paths|zone_activity|brain_motion_routes)$/.test(r?.type??'')))brainWire.push({type:r.type,anchor:r.anchor??null});
+     if((reveal||siblings)&&(r?.type==='history/history_during_period'||/^pilotsuite_single_action\/(?:workspace|brain_topology|brain_runs|brain_overview_active_paths|zone_activity|brain_motion_routes)$/.test(r?.type??'')))brainWire.push({type:r.type,anchor:r.anchor??null});
+     if(siblings&&r?.type==='pilotsuite_single_action/workspace'&&r.anchor===data.media_siblings.anchor&&r.include_device_scope===true)mediaScopes.set(r.id,true);
      server.send(raw);
     });
     server.onMessage(raw=>{
      // Stock HA may coalesce a registry event and its response in a JSON
      // array. Observe each exact result without changing the forwarded frame.
      const decoded=typeof raw==='string'?JSON.parse(raw):Buffer.isBuffer(raw)?JSON.parse(raw.toString('utf8')):null;
+     if(siblings)for(const r of Array.isArray(decoded)?decoded:[decoded])if(r?.type==='result'&&mediaScopes.has(r.id)){
+      const ds=r.result?.device_scope;
+      mediaEvidence.push({success:r.success,players:ds?.players,devices:ds?.devices,capabilities:ds?.media_capabilities,labels:r.result?.label_membership,members:r.result?.members});mediaScopes.delete(r.id);
+     }
      for(const r of Array.isArray(decoded)?decoded:[decoded])if(r?.type==='result'&&scoped.has(r.id)){
       const request=scoped.get(r.id);
       results.push({request,success:r.success,error:r.error?.code??null,witness:r.result?.sensor_comparison_witness??null,choiceWitness:r.result?.sensor_comparison_choices_witness?{items:r.result.sensor_comparison_choices_witness.items,expires:r.result.sensor_comparison_choices_witness.expires_in_seconds}:null});scoped.delete(r.id);
@@ -95,6 +101,10 @@ function start(exe,script,args,prefix){
    }
    page.on('popup',()=>popupCount++);
    const panel=view.locator('ps-zone-action').first();
+   if(siblings){
+    await require('./assert_disposable_ha_media_siblings.cjs')({page,view,panel,packaged,width,actor,data,mediaFixture,brainWire,mediaEvidence,writes,context,mock});
+    await context.close();continue;
+   }
    if(reveal){
     await require('./assert_disposable_ha_brain_named_reveal.cjs')({page,view,panel,packaged,width,actor,data,fixture,brainWire,writes,context,mock});
     await context.close();continue;

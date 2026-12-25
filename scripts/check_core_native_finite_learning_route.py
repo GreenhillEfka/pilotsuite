@@ -12,6 +12,7 @@ from importlib.metadata import version
 from pathlib import Path
 import shutil
 import socket
+import sys
 import tempfile
 from time import monotonic
 from datetime import datetime, timedelta, timezone
@@ -47,12 +48,369 @@ def exact_witness_connection(finite):
     assert len(rows)==1 and rows[0]['context_id']==ctx.id and 'session' not in rows[0]
 
 
-async def run(expected_core,complete_window=False):
+async def duration_fixture(hass,recorder,source,admin,reader,ws,login,ok,anchor,light,registry,tag,general,copied,port,expected_core):
+    """Test-only private purpose owner: no product caller or persisted grant.
+
+    The test's separate purpose lease owns lifecycle invalidation, not the
+    disabled source seam by itself. All authority/transport and observations
+    are genuine isolated Core; the purpose grant is explicitly fixture-local.
+    """
+    from homeassistant.auth import EVENT_USER_UPDATED,EVENT_USER_REMOVED
+    from homeassistant.auth.const import GROUP_ID_READ_ONLY
+    from homeassistant.auth.models import TOKEN_TYPE_NORMAL,User
+    from homeassistant.auth.permissions.const import CAT_ENTITIES
+    from aiohttp import WSMsgType
+    from homeassistant.const import EVENT_CALL_SERVICE,EVENT_CORE_CONFIG_UPDATE
+    from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED
+    from homeassistant.core import callback
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    from time import time
+    from custom_components.pilotsuite_single_action.arrival_observation import Scope,Episode
+    from custom_components.pilotsuite_single_action.manual_light_witnesses import ManualLightWitnesses
+    from custom_components.pilotsuite_single_action.native_reconciled_arrivals import start_reconciled_arrivals
+    from custom_components.pilotsuite_single_action.presence_civil_hours import DurationPurpose,CompletedArrivalWindow
+    from custom_components.pilotsuite_single_action.native import current
+    from custom_components.pilotsuite_single_action.native_workspace_entry import is_workspace_entry
+    from test_native_workspace_install_core import assert_disposable_modules
+    assert_disposable_modules(copied,'','.native_finite_learning','.native_reconciled_arrivals','.presence_civil_hours')
+    workspace_id=source.workspace_entry_id
+    workspace=hass.config_entries.async_get_entry(workspace_id)
+    assert is_workspace_entry(workspace) and hass.config.time_zone=='UTC'
+    store=Store(hass,1,DOMAIN+'.finite_learning',private=True,read_only=True)
+    assert await store.async_load() is None
+    calls=[]
+    remove_calls=hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:calls.append(event.data.get('domain','?')))
+    pending=[]
+    ident=20000
+    active_client=ws
+    stock_group=await hass.auth.async_get_group(GROUP_ID_ADMIN)
+    assert stock_group is not None and stock_group.system_generated
+    assert not admin.is_owner and admin.id!=reader.id
+    # This fixture proves the observable stock admin contract only. Direct
+    # in-place private ACL mutations/expiry-setting ABA have no complete Core
+    # event hook; no operational duration grant is implemented here.
+    def stock_admin(principal):
+        return (type(principal) is User and not principal.is_owner and principal.is_active
+                and not principal.system_generated and principal.is_admin
+                and len(principal.groups)==1 and principal.groups[0] is stock_group
+                and stock_group.policy=={CAT_ENTITIES:True})
+    assert stock_admin(admin)
+    auth_events=(EVENT_USER_UPDATED,EVENT_USER_REMOVED)
+    def auth_listener_counts():
+        listeners=hass.bus.async_listeners()
+        return tuple(listeners.get(event,0) for event in auth_events)
+    baseline_auth_listeners=auth_listener_counts()
+
+    async def stock_request(client,kind):
+        nonlocal ident
+        ident+=1
+        await client.send_json({'id':ident,'type':kind})
+        reply=await client.receive_json()
+        assert reply['id']==ident and reply['success'],reply
+        return reply.get('result')
+    async def prove_stable_http(client):
+        config=await stock_request(client,'http/config')
+        if config['active_config_type']=='pending':
+            assert config['pending']['server_host']==['127.0.0.1'] and config['pending']['server_port']==port
+            await stock_request(client,'http/config/promote')
+            config=await stock_request(client,'http/config')
+        assert config['active_config_type']=='stable' and config['pending'] is None and config['revert_at'] is None
+        assert config['stable']['server_host']==['127.0.0.1'] and config['stable']['server_port']==port
+
+    async def actual_status(client):
+        # Temporary pass-through only to identify the actual authenticated
+        # server-side ActiveConnection for the private fixture purpose owner.
+        # No auth replacement, no new route and no production wrapper persists.
+        nonlocal ident
+        seen=[]
+        original=source._principal
+        async def capture(connection):
+            principal=await original(connection)
+            if principal is not None and principal.id==admin.id:seen.append(connection)
+            return principal
+        source._principal=capture
+        try:
+            ident+=1
+            reply=await ok(client,ident,operation='status')
+        finally:source._principal=original
+        assert seen and all(connection is seen[0] for connection in seen)
+        connection=seen[0]
+        principal=await original(connection)
+        assert principal is not None and principal.id==admin.id and principal.is_admin
+        assert reply['status']=='available' and reply['duration_seconds']==900 and reply['lights']==[light]
+        assert 'duration' not in reply and 'summary' not in reply
+        scope=Scope(admin.id,connection.refresh_token_id,reply['revision'],anchor,(light,))
+        return connection,scope
+
+    async def open_cut(client,grant=True,*,supported_stock=True):
+        connection,scope=await actual_status(client)
+        owner=registry.async_get(anchor)
+        leaf=registry.async_get(light)
+        binding=current(hass,anchor,light)[0]
+        purpose=DurationPurpose(scope,workspace_id,owner.id,hass.config.time_zone)
+        assert purpose.matches(scope)
+        token=hass.auth.async_get_refresh_token(connection.refresh_token_id)
+        assert token is not None and token.user.id==admin.id and token.token_type==TOKEN_TYPE_NORMAL
+        initial_expiry=token.expire_at
+        assert initial_expiry is not None and initial_expiry>time()+910
+        cohort=None
+        live=True
+        opted_in=grant
+        removers=[]
+        reasons=[]
+        subscription_key=('fixture-duration-purpose',id(purpose))
+
+        @callback
+        def withdraw(reason):
+            nonlocal live
+            if not live:return
+            live=False
+            reasons.append(reason)
+            if cohort is not None:cohort.cancel()
+
+        @callback
+        def disconnected():
+            withdraw('disconnect')
+        @callback
+        def actor_changed(event):
+            if event.data.get('user_id')==scope.actor:withdraw('actor')
+        @callback
+        def registry_changed(event):
+            # Revoke any selected anchor/leaf registry edit without relying
+            # on a later read; restoration cannot re-admit the old cut.
+            if event.data.get('entity_id') in (anchor,light):withdraw('registry')
+        @callback
+        def timezone_changed(event):
+            if 'time_zone' in event.data:withdraw('timezone')
+        @callback
+        def workspace_changed(_change,entry):
+            if entry.entry_id==workspace_id:withdraw('workspace')
+
+        def same_scope(candidate):
+            if not live or candidate!=scope:return False
+            try:
+                current_token=hass.auth.async_get_refresh_token(connection.refresh_token_id)
+                principal=current_token.user if current_token else None
+                if (current_token is not token or connection.refresh_token_id!=scope.session or connection.user.id!=scope.actor
+                        or current_token.token_type!=TOKEN_TYPE_NORMAL or current_token.expire_at is None or current_token.expire_at<=time()
+                        or principal.id!=scope.actor or not stock_admin(principal)
+                        or current_token.expire_at<initial_expiry
+                        or not source._active() or hass.config_entries.async_get_entry(workspace_id) is not workspace
+                        or not is_workspace_entry(workspace)
+                        or registry.async_get(anchor) is not owner or registry.async_get(light) is not leaf
+                        or not all(principal.permissions.check_entity(entity,'read') for entity in (anchor,light))
+                        or not principal.permissions.check_entity(light,'control')
+                        or current(hass,anchor,light)[0]!=binding):
+                    withdraw('scope');return False
+                hass.auth.async_validate_refresh_token(current_token,connection.remote)
+                return True
+            except Exception:
+                withdraw('scope');return False
+
+        def purpose_lease(candidate):
+            if (not opted_in or candidate is not purpose or hass.config.time_zone!=purpose.timezone_name
+                    or not same_scope(scope)):
+                withdraw('purpose');return False
+            return live
+
+        def set_consent(value):
+            nonlocal opted_in
+            opted_in=value
+            if not value:withdraw('consent')
+
+        def cleanup():
+            nonlocal live
+            live=False
+            if cohort is not None:cohort.cancel()
+            for remove in removers:remove()
+            removers.clear()
+            if connection.subscriptions.get(subscription_key) is disconnected:
+                connection.subscriptions.pop(subscription_key)
+
+        connection.subscriptions[subscription_key]=disconnected
+        removers.extend([hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED,registry_changed),
+            hass.bus.async_listen(EVENT_CORE_CONFIG_UPDATE,timezone_changed),
+            async_dispatcher_connect(hass,SIGNAL_CONFIG_ENTRY_CHANGED,workspace_changed),
+            *(hass.bus.async_listen(event,actor_changed) for event in auth_events)])
+        try:
+            await recorder.async_block_till_done()
+            cohort=start_reconciled_arrivals(hass,scope,opted_in=True,still_authorized=same_scope,
+                witnesses=ManualLightWitnesses(),duration_purpose=purpose,duration_lease=purpose_lease)
+            if grant and supported_stock:
+                assert cohort is not None and cohort.end-cohort.start==timedelta(seconds=900)
+                assert purpose_lease(purpose)
+            else:assert cohort is None and reasons==(['purpose'] if not grant else ['scope'])
+            return SimpleNamespace(cohort=cohort,purpose=purpose,lease=purpose_lease,consent=set_consent,
+                                   cleanup=cleanup,reasons=reasons,scope=scope)
+        except BaseException:
+            cleanup();raise
+
+    async def withdrawn(cut,reason):
+        assert cut.reasons and cut.reasons[0]==reason,cut.reasons
+        assert not cut.lease(cut.purpose)
+        assert await cut.cohort.finish() is None  # immediate, then recheck after actual endpoint below
+        pending.append((reason,cut.cohort))
+        cut.cleanup()
+        assert auth_listener_counts()==baseline_auth_listeners
+
+    try:
+        await prove_stable_http(active_client)
+        denied=await open_cut(active_client,grant=False);denied.cleanup()
+        assert auth_listener_counts()==baseline_auth_listeners
+        # An admin with additional groups is outside this exact stock-only
+        # purpose contract, even though the ordinary native admin path works.
+        try:
+            await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN,GROUP_ID_READ_ONLY])
+            assert admin.is_admin and not stock_admin(admin)
+            assert admin.permissions.check_entity(light,'control')
+            denied=await open_cut(active_client,supported_stock=False);denied.cleanup()
+            assert auth_listener_counts()==baseline_auth_listeners
+        finally:
+            await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN])
+        assert stock_admin(admin)
+
+        cut=await open_cut(active_client)
+        unchanged={entity:hass.states.get(entity) for entity in (anchor,light)}
+        # Unrelated stock user event must not invalidate this exact actor.
+        old_name=reader.name
+        try:
+            await hass.auth.async_update_user(reader,name='Fixture unrelated update')
+            assert cut.lease(cut.purpose) and not cut.reasons
+        finally:await hass.auth.async_update_user(reader,name=old_name)
+        assert cut.lease(cut.purpose) and not cut.reasons
+        original_connection,original_scope=await actual_status(active_client)
+        try:
+            # Genuine stock role and ACL loss; no anchor/leaf edge, no
+            # synthetic event, no direct mutation of auth-store objects.
+            await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_READ_ONLY])
+            assert not admin.is_admin and admin.permissions.check_entity(anchor,'read')
+            assert not admin.permissions.check_entity(light,'control')
+            assert cut.reasons==['actor'] and not cut.lease(cut.purpose)
+        finally:await hass.auth.async_update_user(admin,group_ids=[GROUP_ID_ADMIN])
+        assert stock_admin(admin) and admin.permissions.check_entity(light,'control')
+        restored_connection,restored_scope=await actual_status(active_client)
+        assert restored_connection is original_connection and restored_scope==original_scope==cut.scope
+        assert all(hass.states.get(entity) is state for entity,state in unchanged.items())
+        await withdrawn(cut,'actor')
+
+        cut=await open_cut(active_client)
+        revoked_session=cut.scope.session
+        revoked_token=hass.auth.async_get_refresh_token(revoked_session)
+        assert revoked_token is not None
+        hass.auth.async_remove_refresh_token(revoked_token)
+        assert hass.auth.async_get_refresh_token(revoked_session) is None
+        # Stock transport's own revoke callback closes the exact socket.
+        # No separate auth callback, forced client-close or token restore.
+        message=await active_client.receive(timeout=10)
+        assert message.type in (WSMsgType.CLOSE,WSMsgType.CLOSED,WSMsgType.CLOSING),message.type
+        await hass.async_block_till_done()
+        await withdrawn(cut,'disconnect')
+        await active_client.close()
+        active_client=await login(admin)
+        _,new_scope=await actual_status(active_client)
+        assert new_scope.actor==admin.id and new_scope.session!=revoked_session
+        print(f'Core {expected_core}: stock role/ACL revoke-restore irreversibly denied despite exact restored scope; other actor unaffected; actual token removed and stock socket closed; unsupported extra policy denied',flush=True)
+        cut=await open_cut(active_client)
+        cut.consent(False);cut.consent(True)
+        await withdrawn(cut,'consent')
+
+        cut=await open_cut(active_client)
+        old_session=cut.scope.session
+        await active_client.close();await hass.async_block_till_done()
+        await withdrawn(cut,'disconnect')
+        active_client=await login(admin)
+        new_connection,new_scope=await actual_status(active_client)
+        assert new_scope.session!=old_session and new_scope.actor==admin.id
+
+        cut=await open_cut(active_client)
+        # Actual registry event and restoration before a single anchor edge.
+        registry.async_update_entity(anchor,labels=set())
+        registry.async_update_entity(anchor,labels={tag,general})
+        await hass.async_block_till_done()
+        await withdrawn(cut,'registry')
+
+        cut=await open_cut(active_client)
+        await hass.config.async_update(time_zone='Europe/Berlin')
+        await hass.config.async_update(time_zone='UTC')
+        await hass.async_block_till_done()
+        assert hass.config.time_zone=='UTC'
+        await withdrawn(cut,'timezone')
+
+        cut=await open_cut(active_client)
+        # Actual existing config entry changes and restores. No new entry,
+        # no application install or household action in this disposable Core.
+        assert hass.config_entries.async_update_entry(workspace,options={'fixture_duration_revoked':True})
+        assert not source._serving()
+        assert hass.config_entries.async_update_entry(workspace,options={})
+        await hass.async_block_till_done()
+        assert source._serving()
+        await withdrawn(cut,'workspace')
+        assert len(pending)==7
+        print(f'Core {expected_core}: distinct disabled purpose rejected; seven early fixture leases irreversibly withdrawn; old finish receipts retained for post-end denial',flush=True)
+
+        # The sole genuine complete window starts only after all older cuts
+        # are canceled. No artificial clock, no light command, no service.
+        opened=monotonic()
+        valid=await open_cut(active_client)
+        try:
+            assert await valid.cohort.finish() is None
+            print(f'Core {expected_core}: genuine private duration window started; end={valid.cohort.end.isoformat()}',flush=True)
+            async def ping():
+                nonlocal ident
+                ident+=1;await active_client.send_json({'id':ident,'type':'ping'})
+                assert await active_client.receive_json()=={'id':ident,'type':'pong'}
+            async def wait(seconds):
+                until=monotonic()+seconds
+                while (remaining:=until-monotonic())>0:
+                    await asyncio.sleep(min(25,remaining))
+                    await ping()
+            async def state(value):
+                hass.states.async_set(anchor,value,{'device_class':'occupancy'})
+                await hass.async_block_till_done()
+                return hass.states.get(anchor).last_updated
+            await asyncio.sleep(.2)
+            first_on=await state('on');await wait(34);first_off=await state('off')
+            await asyncio.sleep(.3)
+            second_on=await state('on');await wait(34);second_off=await state('off')
+            expected_on=((first_off-first_on)+(second_off-second_on))//timedelta(microseconds=1)
+            assert expected_on>60_000_000 and hass.states.get(light).state=='off'
+            await recorder.async_block_till_done()
+            print(f'Core {expected_core}: two actual complete negative arrivals; waiting for real window endpoint with stock transport ping only',flush=True)
+            remaining=(valid.cohort.end-datetime.now(timezone.utc)).total_seconds()
+            assert remaining>0
+            await wait(remaining+.4)
+            assert monotonic()-opened>=900
+            result=await valid.cohort.finish()
+            assert type(result) is CompletedArrivalWindow and result.episodes==(Episode(()),Episode(())),result
+            duration=result.duration
+            assert duration.start_utc==valid.cohort.start and duration.end_utc==valid.cohort.end
+            assert duration.binding==valid.purpose.aggregate_identity() and duration.timezone_name=='UTC'
+            assert sum(row.present_microseconds for row in duration.civil_hours)==expected_on
+            assert sum(row.absent_microseconds for row in duration.civil_hours)==900_000_000-expected_on
+            assert all(key not in repr(duration) for key in (anchor,light,admin.id,valid.scope.session,valid.scope.revision))
+            assert await valid.cohort.finish() is None
+            for reason,old in pending:
+                assert datetime.now(timezone.utc)>=old.end
+                assert await old.finish() is None,reason
+            assert await store.async_load() is None
+            assert not calls,calls
+            print(f'PASS genuine Core {expected_core}: elapsed={monotonic()-opened:.2f}s exact anchor ON={expected_on}us OFF={900_000_000-expected_on}us; two accepted arrivals, seven older canceled cuts denied after their actual endpoints, no schedule/action/Store or product activation',flush=True)
+        finally:
+            valid.cleanup()
+            assert auth_listener_counts()==baseline_auth_listeners
+    finally:
+        remove_calls()
+        if active_client is not ws:await active_client.close()
+
+
+async def run(expected_core,complete_window=False,duration_window=False):
     assert version('homeassistant')==expected_core
     network.async_load_adapters=no_adapters
     with tempfile.TemporaryDirectory(prefix='ps-finite-route-core-') as temp:
-        shutil.copytree(ROOT/'custom_components'/DOMAIN,Path(temp)/'custom_components'/DOMAIN,
+        copied=Path(temp)/'custom_components'/DOMAIN
+        shutil.copytree(ROOT/'custom_components'/DOMAIN,copied,
                         ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        if duration_window:sys.path.insert(0,temp)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         hass=HomeAssistant(temp);loader.async_setup(hass)
@@ -68,7 +426,7 @@ async def run(expected_core,complete_window=False):
             assert prompt['type'] is FlowResultType.FORM
             from custom_components.pilotsuite_single_action import native_finite_learning as finite
             assert expected_core in finite.SUPPORTED_FINITE_CORE_VERSIONS
-            if not complete_window:exact_witness_connection(finite)
+            if not complete_window and not duration_window:exact_witness_connection(finite)
             result=await hass.config_entries.flow.async_configure(prompt['flow_id'],{'confirm':True})
             assert result['type'] is FlowResultType.CREATE_ENTRY,result
             await hass.async_block_till_done()
@@ -76,7 +434,11 @@ async def run(expected_core,complete_window=False):
             assert finite.finite_learning_supported(hass,source)
             assert not finite.finite_learning_supported(hass,source,core_version='2026.12.4')
             assert not finite.MOTION_PROPOSALS_READY
+            if duration_window:
+                owner_user=await hass.auth.async_create_user('Fixture distinct owner',group_ids=[GROUP_ID_ADMIN])
+                assert owner_user.is_owner
             admin=await hass.auth.async_create_user('Synthetic admin',group_ids=[GROUP_ID_ADMIN])
+            if duration_window:assert not admin.is_owner and admin.id!=owner_user.id
             reader=await hass.auth.async_create_user('Synthetic reader',group_ids=[GROUP_ID_USER])
             labels=lr.async_get(hass);tag=labels.async_create('Fixture learning').label_id
             general=labels.async_create('Habitus Zone').label_id
@@ -142,6 +504,9 @@ async def run(expected_core,complete_window=False):
                     return reply['result']
                 ws=await login(admin)
                 try:
+                    if duration_window:
+                        await duration_fixture(hass,recorder,source,admin,reader,ws,login,ok,anchor,light,registry,tag,general,copied,port,expected_core)
+                        return
                     workspace=await ok(ws,1,'workspace',include_habitus_availability=True)
                     assert workspace.get('habitus_finite_learning') is True,workspace.keys()
                     assert inherited in {row['entity'] for row in workspace['members']}
@@ -320,12 +685,14 @@ async def legacy_gate(expected_core):
 
 
 async def main(args):
-    await run(args.expected_core,args.complete_window)
-    if not args.complete_window:await legacy_gate(args.expected_core)
+    await run(args.expected_core,args.complete_window,args.duration_window)
+    if not args.complete_window and not args.duration_window:await legacy_gate(args.expected_core)
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--expected-core',required=True)
-    parser.add_argument('--complete-window',action='store_true')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--complete-window',action='store_true')
+    mode.add_argument('--duration-window',action='store_true',help='Test-only private duration source, one real 900s cut; no enrollment/API/Store')
     args=parser.parse_args()
-    asyncio.run(asyncio.wait_for(main(args),990 if args.complete_window else 90))
+    asyncio.run(asyncio.wait_for(main(args),1050 if args.duration_window else 990 if args.complete_window else 90))

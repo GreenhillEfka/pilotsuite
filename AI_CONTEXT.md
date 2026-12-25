@@ -1,6 +1,6 @@
 # PilotSuite continuation context
 
-**Current handoff: 2026-12-23.** Canonical repository: `GreenhillEfka/pilotsuite`;
+**Current handoff: 2026-12-24.** Canonical repository: `GreenhillEfka/pilotsuite`;
 Home Assistant App: `0d79c5e8_pilotsuite`. Continue existing modules; preserve
 unrelated local work. Read [Current state](CURRENT_STATE.md), [Vision](docs/VISION.md),
 [Roadmap](docs/ROADMAP.md), [Acceptance](docs/NEXT_COMBINED_RELEASE_ACCEPTANCE.md)

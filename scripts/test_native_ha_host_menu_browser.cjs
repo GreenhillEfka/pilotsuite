@@ -23,6 +23,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
     assert(data.version.startsWith('2026.12.'));
     browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
     const page=await browser.newPage({hasTouch:true,viewport:{width:1250,height:844},locale:'en-US'});
+    const dashboardExit=process.env.PS_NATIVE_DASHBOARD_EXIT==='1',exitWrites=[];
+    if(dashboardExit)page.on('websocket',socket=>socket.on('framesent',event=>{try{const req=JSON.parse(event.payload);if(req.type==='call_service'||/^pilotsuite_single_action\/(preview|confirm|scene_save|zone_media_command|parameter|temperature|end_preview)$/.test(req.type))exitWrites.push(req.type);}catch{}}));
     page.setDefaultTimeout(20000);
     const origin='http://127.0.0.1:'+data.port;
     await page.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
@@ -105,6 +107,51 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT
     assert.equal(page.context().pages().length,pagesBefore);
     assert.deepEqual(secondLogins,[]);
     console.log('1280 desktop unchanged; actual native Core mobile host drawer opens, HA Settings stays in same window/session, Back returns to exact PilotSuite zone.');
+    if(dashboardExit){
+      const descriptors=await page.evaluate(async()=>{const ha=document.querySelector('home-assistant'),panels=await ha.hass.callWS({type:'get_panels'});
+        if(!(ha.hass.connection.socket instanceof WebSocket)||ha.hass.connection.socket.readyState!==WebSocket.OPEN)throw Error('expected authenticated physical socket');
+        window.exitWitness={document,root:ha,connection:ha.hass.connection,socket:ha.hass.connection.socket,actor:ha.hass.user.id};
+        const describe=row=>row?{component:row.component_name,path:row.url_path,admin:row.require_admin,mode:row.config?.mode??null}:null;
+        return {lovelace:describe(panels.lovelace),home:describe(panels.home)};});
+      console.log('Actual stock dashboard descriptors '+JSON.stringify(descriptors));
+      const {mode,...lovelace}=descriptors.lovelace??{};
+      assert.deepEqual(lovelace,{component:'lovelace',path:'lovelace',admin:false},'exact actual authorized stock dashboard descriptor');
+      assert([null,'storage','yaml'].includes(mode),'known stock Lovelace mode');
+      // Bare Lovelace is a one-time redirect alias on this pinned frontend;
+      // the verified stock Home is now the deliberate direct destination.
+      // Both stock parent components render a real hui-root on success.
+      const alias=mode===null,component=alias?'ha-panel-home':'ha-panel-lovelace';
+      if(alias){const {mode:homeMode,...home}=descriptors.home??{};assert.deepEqual(home,{component:'home',path:'home',admin:false},'bare Lovelace alias requires actual admitted stock Home target');}
+      const expectedPath=alias?/^\/home(?:\/|$)/:/^\/lovelace(?:\/|$)/;
+      const exit=panel.getByRole('link',{name:'Zum Home Assistant-Dashboard',exact:true});
+      const sameHost=()=>page.evaluate(()=>{const root=document.querySelector('home-assistant'),proof=exitWitness;return document===proof.document&&root===proof.root&&root?.hass?.connection===proof.connection&&root.hass.connection.socket===proof.socket&&proof.socket.readyState===WebSocket.OPEN&&root.hass.connection.connected===true&&root.hass.user.id===proof.actor;});
+      const checkExit=async width=>{
+        await exit.waitFor();assert.equal(await exit.getAttribute('href'),alias?'/home':'/lovelace');assert.equal(await exit.getAttribute('target'),null);assert((await exit.boundingBox()).height>=44);
+        assert(await sameHost());await exit.press('Enter');
+        try{
+          await page.waitForURL(url=>url.origin===origin&&expectedPath.test(url.pathname),{timeout:60000});
+          const destination=page.locator(component);await destination.waitFor({state:'visible',timeout:60000});
+          await destination.locator('hui-root').waitFor({state:'visible',timeout:60000});
+          assert(await sameHost(),'stock route retains document/host/socket/actor');assert.equal(page.context().pages().length,pagesBefore);assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
+        }catch(error){
+          const measured=await Promise.all(['ha-panel-home','ha-panel-lovelace','hui-root','ps-zone-action'].map(async name=>{const loc=page.locator(name),count=await loc.count(),visible=count>0&&await loc.first().isVisible();return {name,count,visible,bounds:visible?await loc.first().boundingBox({timeout:1000}).catch(()=>null):null};}));
+          console.error('Native dashboard destination limited '+JSON.stringify({width,expected:component,path:new URL(page.url()).pathname,components:measured,sameHost:await sameHost(),pages:page.context().pages().length,writes:exitWrites.length,logins:secondLogins.length}));throw error;
+        }
+        const path=new URL(page.url()).pathname;await page.goBack();await zone.waitFor();assert.equal(new URL(page.url()).pathname,'/pilotsuite-zone');assert(await sameHost());assert.equal(page.context().pages().length,pagesBefore);assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
+        console.log('Native Dashboard exit '+width+'px actual '+path+', mode '+String(mode)+', visible stock '+component+' and hui-root, same document/socket/actor; Back exact zone');
+      };
+      await checkExit(320);
+      await page.setViewportSize({width:1280,height:900});await page.waitForFunction(()=>document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main')?._sidebarNarrow===false);
+      await checkExit(1280);
+      // Stock frontend preference event in the isolated host only; does not
+      // change the household, auth credentials, device configuration or product.
+      await page.evaluate(()=>document.querySelector('home-assistant').dispatchEvent(new CustomEvent('hass-dock-sidebar',{detail:{dock:'always_hidden'},bubbles:true,composed:true})));
+      await page.waitForFunction(()=>{const ha=document.querySelector('home-assistant');return ha.hass.dockedSidebar==='always_hidden'&&ha.shadowRoot.querySelector('home-assistant-main')?._sidebarNarrow===true;});
+      await hostMenu.waitFor();assert.equal(await panel.evaluate(el=>el.narrow),false,'wide host modal, not viewport narrow');await hostMenu.press('Enter');await page.locator('ha-drawer[open]').waitFor();
+      await page.keyboard.press('Escape');await page.locator('ha-drawer[open]').waitFor({state:'hidden'});
+      await checkExit('1280 always_hidden');assert.deepEqual(exitWrites,[]);assert.deepEqual(secondLogins,[]);
+      console.log('Actual stock wide hidden sidebar opens via existing HA menu; direct authorized dashboard works after close; zero monitored action/service requests, no additional sign-in or page.');
+    }
   }finally{
     await browser?.close();
     if(child.exitCode===null){

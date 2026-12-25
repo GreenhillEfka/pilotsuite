@@ -78,7 +78,7 @@ def project_device_energy_observation(sensors, device_scope):
             if (membership[entity] != 1 or reading_counts[entity] != 1 or unit not in _UNITS[kind]
                     or row.get("energy_candidate_conflict") is True
                     or metadata is not None and metadata != [kind]
-                    or row.get("device_class") in ("power","energy") and row["device_class"]!=kind
+                    or row.get("device_class") not in (None,"",kind)
                     or type(state) is not str or len(state) > 96 or _NUMBER.fullmatch(state) is None):
                 continue
             try:

@@ -49,6 +49,7 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
    await setWorkspace(1);
    await page.getByRole('heading',{name:'Zonenkarte: Testzone',exact:true}).waitFor();
    assert.equal(await page.locator('ps-zone-action .brain-panel').count(),1);
+   assert.equal(await page.getByRole('button',{name:'Zur Zonensteuerung',exact:true}).isVisible(),false,'unknown presence has no valid zone-control jump');
    const miniSize=await page.locator('ps-zone-action .brain-figure').evaluate(el=>({h:el.getBoundingClientRect().height,min:parseFloat(getComputedStyle(el).minHeight),w:el.getBoundingClientRect().width,layout:el.closest('.brain-panel').dataset.brainLayout,host:el.getRootNode().host.hasAttribute('data-ps-brain-workspace')}));
    assert.equal(miniSize.layout,'mini');assert.equal(miniSize.host,false);
    assert(miniSize.min>=(width===320?480:550)&&Math.abs(miniSize.h-miniSize.min)<=2&&miniSize.w>0&&miniSize.w<=width,
@@ -62,6 +63,64 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
    await page.waitForFunction(()=>!panel.shadowRoot.querySelector('.brain-panel'));
    assert.equal(await page.locator('ps-zone-action .brain-panel').count(),0);
    assert.ok(await page.evaluate(()=>commands.every(([op,args])=>['workspace','brain_topology','zone_activity','brain_runs'].includes(op)&&args.anchor===panel.anchor)));
+   await page.close();
+  }
+  for(const app of [false,true])for(const width of [320,1280]){
+   const root=path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
+   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
+   const origin='http://mini-control.fixture';
+   await page.route(origin+'/**',route=>{
+    const name=new URL(route.request().url()).pathname.split('/').pop();
+    const file=app?name:({'brain-v7.js':'native_brain.js','brain-scene-v5.js':'shared_brain_scene.js','zone-activity-v2.js':'zone_activity_panel.js'})[name];
+    return name==='fixture'?route.fulfill({contentType:'text/html',body:'<meta charset=utf-8>'}):
+      file?route.fulfill({contentType:'text/javascript',path:path.join(root,file)}).catch(()=>route.abort()):route.abort();
+   });
+   await page.route(url=>url.origin!==origin,route=>route.abort());
+   await page.goto(origin+'/fixture');await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
+   await page.evaluate(app=>{
+    const panel=document.createElement('ps-zone-action'),anchor='binary_sensor.fixture_zone';
+    panel.start=()=>{};if(app)panel.dataset.pilotAppShell='true';
+    const connection=Object.assign(new EventTarget(),{connected:true});
+    panel.ha={user:{id:'fixture',is_admin:false},connection,states:{[anchor]:{entity_id:anchor,state:'on',attributes:{}}},panelContract:{legacy:false}};
+    panel.anchor=anchor;panel.workspace=true;panel.offline=false;
+    window.panel=panel;window.commands=[];window.pendingButtons=[];
+    window.scope={zone:'Testzone',presence:'on',members:[],sensors:{items:[]}};
+    panel.call=(op,args)=>{commands.push([op,args]);if(args.anchor!==anchor)throw Error('wrong anchor');
+      if(op==='workspace')return Promise.resolve(scope);if(op==='zone_buttons')return new Promise(resolve=>pendingButtons.push(resolve));
+      if(op==='end_status')return Promise.resolve({available:false});if(op==='brain_topology')return Promise.resolve({rules:[]});
+      if(op==='brain_runs')return Promise.resolve({runs:[],active_paths:[]});if(op==='zone_activity')return Promise.resolve({timeline:[],actions:[]});
+      throw Error('unexpected command '+op);};
+    document.body.append(panel);return panel.showWorkspace();
+   },app);
+   const mini=page.locator('[data-ps-mini-brain]'),jump=mini.getByRole('button',{name:'Zur Zonensteuerung',exact:true});
+   await mini.getByRole('heading',{name:'Zonenkarte: Testzone',exact:true}).waitFor();
+   assert.equal(await mini.getByRole('button',{name:'Zone bedienen',exact:true}).count(),0,'no inert Full Brain action in Mini');
+   assert.equal(await jump.isVisible(),false,'unavailable until actual controls mount');
+   await page.waitForFunction(()=>pendingButtons.length===1);
+   await page.evaluate(()=>pendingButtons.shift()({actions:['start']}));
+   await jump.waitFor();
+   const before=await page.evaluate(()=>({calls:commands.slice(),seq:panel.seq,anchor:panel.anchor,url:location.href}));
+   await jump.press('Enter');
+   const heading=page.getByRole('heading',{name:'Schnellaktionen',exact:true});
+   assert(await heading.evaluate(el=>el.getRootNode().activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().top<innerHeight),'same section heading receives real focus and scroll');
+   assert.deepEqual(await page.evaluate(()=>({calls:commands.slice(),seq:panel.seq,anchor:panel.anchor,url:location.href})),before);
+   assert.equal(page.context().pages().length,1);
+   await page.evaluate(()=>{window.oldJump=panel.shadowRoot.querySelector('[data-ps-embedded-zone-control]');panel.ha={...panel.ha,user:{id:'other',is_admin:false}};panel.syncMiniOriginalScope();});
+   await jump.waitFor({state:'hidden'});
+   await page.evaluate(()=>{oldJump.click();});
+   assert.deepEqual(await page.evaluate(()=>commands),before.calls,'detached action makes no request');
+   assert.equal(await page.evaluate(()=>panel.shadowRoot.activeElement?.textContent==='Schnellaktionen'),true,'detached shortcut cannot move focus');
+   // The separate Full Brain callback still names and selects the exact zone.
+   await page.evaluate(async()=>{
+    const ui=await import('./brain-v7.js');const host=document.createElement('div');document.body.append(host);
+    window.fullHost=host;window.fullSelected=[];
+    const brain=ui.mountNativeBrain(host,[{anchor:panel.anchor,name:'Testzone'}],{onSelect:id=>fullSelected.push(id),onDrill:()=>{}});
+    brain.showZone(panel.anchor,[],[],false,false,[],{});
+   });
+   const full=page.getByRole('button',{name:'Zone bedienen',exact:true});await full.press('Enter');
+   assert.deepEqual(await page.evaluate(()=>fullSelected),[before.anchor]);
+   assert.deepEqual(await page.evaluate(()=>commands),before.calls);
+   console.log((app?'App':'Native')+' '+width+': Mini focuses actual delayed zone controls, no new WS/navigation/command; stale inert and Full unchanged');
    await page.close();
   }
   console.log('WebKit: selected-zone automatic Mini-Brain, close before reply, one map, disposal and session guard');
