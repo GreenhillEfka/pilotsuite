@@ -60,26 +60,48 @@ The detailed implementation security contract is [docs/SECURITY.md](docs/SECURIT
 Historical implementation notes and staged designs are not evidence that all
 protections are active in a released or installed system.
 
-- Use supported Home Assistant authentication and Ingress/native routes. Ingress
-  is not a substitute for the current authenticated human's native authority.
-  Forwarded headers, names, labels or browser-held state do not grant rights.
-  Do not copy HA access/refresh tokens, Supervisor tokens or cookies between
-  services, expose generic proxies, or bypass role or scope checks. Respect
-  session expiry, actor and registry changes, and fail closed on withdrawn or
-  unverifiable authority. A Supervisor runtime token has capabilities; it is not
-  inherently read-only.
-- Enable only controls explicitly supported by the current authenticated user,
-  actual device capabilities and exact selected entity. Data access, relevance,
-  learning and read-only previews are separate from writes. Unknown is not off;
-  no view or history request must silently act on a device. Supported intentional
-  writes require fresh preconditions, bounded targets and independently observed
-  outcomes. An uncertain result is not a reason to retry a write blindly.
+- Use supported Home Assistant authentication and the verified Supervisor/HA
+  trust boundary for Ingress and native routes. A supported authenticated session
+  or delegated session may be reused without a second login when the current user
+  and relevant authority are actually established. Trusted authenticated proxy
+  metadata may be used after verifying its origin and binding to the current
+  session and role. Arbitrary forwarded headers, names, labels or browser-held
+  state do not independently grant rights. Ingress availability or access alone
+  does not automatically establish native human authority in every context.
+  Respect expiry, actor and registry changes; fail closed on withdrawn or
+  unverifiable authority.
+- Supported secure service authentication, explicitly owner-approved narrowly
+  scoped internal credentials, or supported delegated session mechanisms may be
+  used for their intended authorized operation. Use secure transport and
+  protected storage appropriate to the credential. Do not extract raw secrets
+  from unrelated contexts, indiscriminately transfer tokens/cookies between
+  services, expose credentials to frontend code or public documents, or log them.
+  Do not expose a generic unauthenticated proxy or bypass role or scope checks.
+  A Supervisor runtime token has capabilities; it is not inherently read-only.
+- Owner-authorized developer/administrator read-only inspection and discovery may
+  include the entire available, authorized HA scope: registries, current states,
+  available history and configured automation/scene references. This includes
+  untagged or incorrectly tagged entities, without requiring a Habitus label or
+  relevance selection first. Discovery may propose missing or corrected zone
+  membership, never automatically apply it or operate a device. Use only the
+  interfaces and permissions actually authorized; do not infer missing data.
+  Such development access is distinct from ordinary product-user permissions and
+  does not give other users global access, new privileges or automatic execution.
+- Real original entities may be surfaced and controlled by an authenticated
+  eligible user through supported native APIs, with current rights, actual device
+  capabilities and exact selected scope. Data access, relevance, learning and
+  read-only previews are separate from writes. Unknown is not off; no view or
+  history request must silently act on a device. Supported intentional writes
+  require an explicit action, fresh preconditions, bounded targets and independently
+  observed outcomes. An uncertain result is not a reason to retry a write blindly.
 - Preserve TLS certificate and peer-identity verification for dedicated secure
   channels and provider connections. Do not silently downgrade transport, accept
   an unverified certificate, user-supplied execution URL or unsafe redirect, or
   treat an App-reported build digest as a standalone trust root. Do not weaken
   host confinement or expose a development endpoint to work around an error.
-- Minimize data to the approved task and authorized entity scope. Preserve actual
+- Keep data use and retention proportionate to the approved task and available
+  authorization; this does not impose a Habitus-label filter on authorized
+  development discovery. Preserve actual
   raw values, timestamps, units and unknown states without fabricating evidence.
   Keep secrets out of source, Git history, logs, screenshots, issue attachments,
   public fixtures and AI prompts. Do not send HA data to external providers
