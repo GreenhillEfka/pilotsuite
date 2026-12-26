@@ -82,18 +82,35 @@ for(const [surface,brainPath,scenePath] of [['Native',native+'native_brain.js',n
   assert.equal(text(3,8,2),'3 bekannte konfigurierte Verbindungen · 2 in dieser Perspektive eingezeichnet · 8 weitere bekannte Verbindungen dieser Entitäten in anderen Ausschnitten.');
   assert.match(text(3,8,null),/^3 bekannte konfigurierte Verbindungen · Zeichnung nicht verfügbar · 8 weitere/);
   assert.match(text(3,8,4),/Zeichnung nicht verfügbar/);
-  assert.match(s,/renderer\.onHitGeometryChanged=\(\)=>\{checkHitChoice\(\);presenceArrival\.prune\(\);refreshLegend\(\);\}/);
+  const start='renderer.onHitGeometryChanged=';assert.equal(s.split(start).length,2);
+  const assignment=block(s,start,'        renderer.closeInlineDetail=');
   assert.match(s,/if\(inMap\)\{\s*if\(!mapped\.has\(path\.rule\)\)/,'logical active badge preserved');
   assert.match(s,/belegten Pfade bleiben in der Liste/);
   // In actual legend code, empty paths do not count as a drawn visual example.
   const refresh=block(s,'  const refreshLegend=()=>{','  legendHelp.addEventListener');
   const item=k=>({dataset:{legendKind:k},hidden:false}),active=item('active-path'),configured=item('configured'),pulse=item('pulse'),status={hidden:false};
   const attrs=Object.fromEntries([['.active',[{localName:'path',getAttribute:()=>''}]],['.configured',[{localName:'path',getAttribute:()=> 'M0 0 L6 0'}]],['.pulse',[{localName:'circle'}]]]);
-  const run=new Function('legendRows','svg','regions','zone','legendHelp','legendStatus','mapActions','scene','mapFailed','stage','brainCoverageLinkSummary',refresh+'refreshLegend();');
-  const note={dataset:{brainCoverageKnown:'3',brainCoverageOther:'8'},textContent:''},svg={querySelectorAll:s=>s==='.brain-rule-association'?attrs['.configured']:attrs[s],querySelector:s=>attrs[s]?.[0]};
-  const args=[[{selector:'.active',item:active},{selector:'.configured',item:configured},{selector:'.pulse',item:pulse}],svg,{}, {},{open:false},status,{querySelector:()=>note},{},false,{hidden:false},text];
-  run(...args);assert.equal(active.hidden,true);assert.equal(configured.hidden,false);assert.equal(pulse.hidden,false);assert.match(note.textContent,/1 in dieser Perspektive/);
-  attrs['.configured']=[];run(...args);assert.equal(configured.hidden,true);assert.match(note.textContent,/0 in dieser Perspektive/);assert.equal(status.hidden,true,'valid pulse not hidden');
+  // The actual renderer geometry callback must update this real legend
+  // implementation, rather than manually calling refreshLegend in the test.
+  const bind=source=>new Function('legendRows','svg','regions','zone','legendHelp','legendStatus','mapActions','scene','mapFailed','stage','brainCoverageLinkSummary',
+   'checkHitChoice','presenceArrival','nativeQuickPeek','quickPinned','quickOwner','syncQuickPeek',
+   refresh+'const renderer={};'+source+'return renderer.onHitGeometryChanged;');
+  const calls=[],note={dataset:{brainCoverageKnown:'3',brainCoverageOther:'8'},textContent:''},svg={querySelectorAll:s=>s==='.brain-rule-association'?attrs['.configured']:attrs[s],querySelector:s=>attrs[s]?.[0]};
+  const stage={hidden:false};
+  const args=[[{selector:'.active',item:active},{selector:'.configured',item:configured},{selector:'.pulse',item:pulse}],svg,{}, {},{open:false},status,
+   {querySelector:selector=>{assert.equal(selector,'[data-brain-coverage-known]');calls.push('legend');return note;}},{},false,stage,text];
+  const run=(source,nativePeek,pinned,owner)=>{
+   calls.length=0;
+   const callback=bind(source)(...args,()=>calls.push('hit'),{prune:()=>calls.push('prune')},nativePeek,pinned,owner,()=>calls.push('peek'));
+   assert.equal(typeof callback,'function');callback();
+   assert.deepEqual(calls,['hit','prune','legend',...(nativePeek&&!pinned&&owner?['peek']:[])],'renderer must refresh the legend exactly once after cue pruning');
+  };
+  run(assignment,false,false,null);assert.equal(active.hidden,true);assert.equal(configured.hidden,false);assert.equal(pulse.hidden,false);assert.match(note.textContent,/1 in dieser Perspektive/);
+  attrs['.configured']=[];run(assignment,true,false,{});assert.equal(configured.hidden,true);assert.equal(note.textContent,text(3,8,0));assert.equal(status.hidden,true,'valid pulse not hidden');
+  stage.hidden=true;run(assignment,true,true,{});assert.equal(note.textContent,text(3,8,null),'hidden projection is unavailable, not zero');
+  stage.hidden=false;run(assignment,true,false,null);assert.equal(note.textContent,text(3,8,0));
+  assert.throws(()=>run('renderer.onHitGeometryChanged=()=>{checkHitChoice();presenceArrival.prune();};',false,false,null),/renderer must refresh the legend exactly once after cue pruning/);
+  assert.throws(()=>run('renderer.onHitGeometryChanged=()=>{checkHitChoice();refreshLegend();presenceArrival.prune();};',false,false,null),/renderer must refresh the legend exactly once after cue pruning/);
  });
  test(surface+' P2 arrival is bounded, canceled on hiding/reduced motion and never replayed by preference change',()=>{
   const helper=block(s,'function brainPresenceArrivalPulse(','function brainCoverageLinkSummary(');

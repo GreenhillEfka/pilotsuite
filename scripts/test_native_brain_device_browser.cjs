@@ -320,7 +320,7 @@ const server=http.createServer(async(req,res)=>{
         // visible zone hover is the deliberate new zoom target, no click.
         assert.equal(await stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-12,bubbles:true,cancelable:true}))),true,'blank scroll stays native');
         assert.deepEqual(await volumeData(),returnedView);
-        await page.getByText('Über einem Zonennamen nach innen scrollen',{exact:false}).waitFor();
+        await page.getByText('Über einem Zonennamen oder einer farbigen Modellregion nach innen scrollen, um stufenlos in diese Zone zu zoomen.',{exact:false}).waitFor();
         assert.equal(await wheel(-12),false,'inward scroll over exact zone is consumed');
         const zoom1=await volumeData();
         assert.notDeepEqual(zoom1,returnedView);

@@ -146,7 +146,7 @@ for(const [surface,file] of [
   assert.match(highlight,/receipt\?\.scopedObserved===true&&receipt\.live/);
   assert(highlight.indexOf('renderCompletedRunCue()')>highlight.indexOf('performance.now()>=receipt.until'));
   const reset=excerpt(src,'  function reset(){','  function showOverview(');assert.match(reset,/clearCompletedRunCue\(false\)/);
-  assert.match(src,/dispose\(\)\{clearCompletedRunCue\(false\);withdrawDenseCoverage/);
+  assert.match(src,/dispose\(\)\{retireSymbolicAssignment\(\);clearCompletedRunCue\(false\);withdrawDenseCoverage\(false\);/);
   const append=excerpt(src,'  view.append(...(embedded?','  view.append(assistantSlot');assert.match(append,/embedded\?\[activeCue,stage,camera/);assert.match(append,/\[instructions,mapActions,activeCue,completedRunCue,densityNote,stage,camera\]/);
   assert.match(src,/\.brain-completed-run-cue:not\(\[hidden\]\)\{[^}]*min-height:44px/);
   const show=excerpt(src,'  function showRule(rule,','  function revealRuleList');assert.match(show,/returnStep\?\(rule.steps\?\?\[\]\).findIndex\(step=>step.path===returnStep\)/);assert.match(show,/stepPage=Math.floor\(Math.max\(0,index\)\/stepPageSize\);drawLevel\(true\)/);

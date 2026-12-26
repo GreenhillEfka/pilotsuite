@@ -1575,8 +1575,25 @@ async function assertSeparateAppConnection(section){
   // The detail jump may bring automatically hydrated, confirmed sensor
   // histories into view. It must not request the bulk/no-unit/foreign
   // inventory or an unbounded interval from Recorder.
+  // The fixture directly assigns dashboard lux _0 to native zone 0 (and
+  // _1 to zone 1). Confirm the exact admitted current card before including
+  // this one visible-history candidate; never broaden to its foreign peer.
+  const localDashboardLux='sensor.fixture_dashboard_lux_0',foreignDashboardLux='sensor.fixture_dashboard_lux_1';
+  const luxIdentity=await currentSensorList.evaluate((detail,{entity,foreign})=>{
+   const panel=detail.getRootNode().host,h=panel?.ha,states=h?.states;
+   const reading=detail.querySelectorAll(`[data-ps-sensor-reading="${entity}"]`),chart=detail.querySelectorAll(`[data-ps-sensor-compact="${entity}"]`);
+   const card=reading.length===1?reading[0].closest('dl>div'):null,sample=states&&Object.hasOwn(states,entity)?states[entity]:null,attrs=sample?.attributes;
+   return {scope:panel?.isConnected===true&&panel.ownerDocument===detail.ownerDocument&&panel.anchor==='binary_sensor.native_presence_0'&&(panel.room??null)===null&&h?.connection?.connected===true,
+    readings:reading.length,charts:chart.length,sameCard:!!card&&chart.length===1&&card.contains(chart[0]),
+    visible:!!card&&chart.length===1&&card.isConnected&&chart[0].isConnected&&detail.open===true&&!card.closest('[hidden]')&&!chart[0].closest('[hidden]')&&
+     card.getClientRects().length>0&&chart[0].getClientRects().length>0&&getComputedStyle(chart[0]).visibility==='visible',
+    sample:sample?.entity_id===entity&&Object.hasOwn(sample,'entity_id')&&Object.hasOwn(sample,'attributes')&&typeof sample.state==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(sample.state.trim())&&Number.isFinite(Number(sample.state))&&attrs?.unit_of_measurement==='lx'&&attrs?.device_class==='illuminance'&&Object.hasOwn(attrs,'unit_of_measurement')&&Object.hasOwn(attrs,'device_class')&&
+     ['restored','assumed_state'].every(key=>!(key in attrs)||Object.hasOwn(attrs,key)&&attrs[key]===false),
+    foreign:panel.shadowRoot.querySelectorAll(`[data-ps-sensor-reading="${foreign}"],[data-ps-sensor-compact="${foreign}"]`).length};
+  },{entity:localDashboardLux,foreign:foreignDashboardLux});
+  assert.deepEqual(luxIdentity,{scope:true,readings:1,charts:1,sameCard:true,visible:true,sample:true,foreign:0});
   const allowedAutoHistory=new Set(['sensor.native_zone_00_temperatur','sensor.native_zone_00_luftfeuchtigkeit',
-   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux']);
+   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux',localDashboardLux]);
   const assertAutoHistory=()=>{
    const reads=historyRequests.slice(oldRecorderCalls),entities=reads.flatMap(read=>read.entity_ids);
    assert.equal(new Set(entities).size,entities.length,'visible automatic histories are not fetched twice within the same zone view');

@@ -212,6 +212,12 @@ async function assertSeparateAppConnection(section){
    stored['scene.foreign']=state('scene.foreign','unknown',{friendly_name:'Fremde Testszene'});
   }
   if(pathCue){
+   // The scoped topology below already admits these exact automation IDs.
+   // Their current enabled interval must strictly predate the timer report.
+   // No configuration, role or membership is granted by a State sample.
+   const enabledAt=new Date(Date.parse(reports)-60000).toISOString();
+   stored[rule]={...state(rule,'on',{friendly_name:'Nachlaufregel'}),last_changed:enabledAt,last_updated:enabledAt};
+   if(startupPaths)stored[idleRule]={...state(idleRule,'on',{friendly_name:'Nur aktivierte Regel'}),last_changed:enabledAt,last_updated:enabledAt};
    stored[timerId]={...state(timerId,'active',{finishes_at:expires}),last_updated:reports,context:{id:'timer-path-context'}};
    if(startupPaths)stored[idleTimer]={...state(idleTimer,'idle',{finishes_at:expires}),last_updated:reports,context:{id:'idle-context'}};
    stored[light]={...state(light,'on',{friendly_name:'Testlicht'}),last_updated:reports,context:{id:'light-path-context'}};
@@ -3125,87 +3131,77 @@ async function assertSeparateAppConnection(section){
    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),1);
    await pin.press('+');assert.equal(stream(),1);
    const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id,'expected live camera registry watch');active.send(JSON.stringify({id,type:'event',event:{data}}));};
-   const unchanged=calls.length,mini=cameraSemantic==='mini';let miniExtra=0;
+   const mini=cameraSemantic==='mini';
    const projections=()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+   const topologies=()=>calls.filter(row=>row.type.endsWith('/brain_topology')).length;
    const cameraAccesses=()=>calls.filter(row=>row.type.endsWith('/zone_camera_access')).length;
-   const cameraBeforeNotice=()=>({projection:projections(),access:cameraAccesses(),stream:stream(),requests:cameraRequests.length});
+   const business=()=>calls.filter(row=>!['subscribe_events','unsubscribe_events','ping'].includes(row.type));
+   const cameraBeforeNotice=()=>({projection:projections(),topology:topologies(),access:cameraAccesses(),stream:stream(),requests:cameraRequests.length,business:business().length});
    const beforeNotice=cameraBeforeNotice(),firstVideo=await video.elementHandle();
-   const retiredMini=async(before,old=null)=>{
-    await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).waitFor();
+   const retry=scope.getByRole('button',{name:mini?'Zonenstruktur neu lesen':'Zone im Brain neu lesen',exact:true});
+   const retiredScope=async(before,old=null)=>{
+    await retry.waitFor();
+    if(!mini)await scope.getByText('Zonenzuordnung nicht mehr bestätigt',{exact:true}).waitFor();
     assert.equal(await detail.count(),0);assert.equal(await device.count(),0);assert.equal(await pin.count(),0);
     if(old)assert.equal(await old.getAttribute('src'),null);
-    assert.deepEqual(cameraBeforeNotice(),before,'retiring the old grouped projection never starts a camera/structure read');
+    assert.deepEqual(cameraBeforeNotice(),before,'retired selected projection never starts a camera/structure/business read');
    };
-   const reopenMini=async()=>{
-    const before=cameraBeforeNotice();await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();await device.waitFor();
-    assert.deepEqual(cameraBeforeNotice(),{...before,projection:before.projection+1},'one deliberate fresh device projection and no camera read before selection');
-    await device.press('+');await still.waitFor();
+   const readScope=async()=>{
+    const before=cameraBeforeNotice();await retry.click();await device.waitFor();
+    assert.deepEqual(cameraBeforeNotice(),{...before,projection:before.projection+1,topology:before.topology+1,business:before.business+2},'one deliberate fresh device and topology projection, no camera read before selection');
+    assert.deepEqual(business().slice(before.business).map(row=>[row.type,row.anchor]).sort(),[
+     ['pilotsuite_single_action/brain_topology',anchor],['pilotsuite_single_action/workspace',anchor]]);
    };
+   const reopenScope=async()=>{await readScope();await device.press('+');await still.waitFor();};
    emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});
    emit('area_registry_updated',{action:'update',area_id:'elsewhere',changes:{labels:['office']}});
    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{name:'Renamed'}});
    await page.waitForTimeout(100);
-   if(mini){
-    // The complete grouped Mini authority is retired by any registry notice;
-    // never keep its old nodes/stream alive merely because this camera's
-    // own dependencies were unaffected. The standalone Full camera below
-    // retains its exact dependency filter and the old positive assertion.
-    await retiredMini(beforeNotice,firstVideo);await reopenMini();
-    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),2);miniExtra=1;
-   }else{assert.equal(await video.count(),1);assert.equal(calls.length,unchanged);}
+   // Both current selected-device views retire their enclosing registry
+   // proof, even if the camera's independent dependency filter would not
+   // invalidate these three events. No old graph, stream or automatic read.
+   await retiredScope(beforeNotice,firstVideo);await reopenScope();
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),2);
    const oldVideo=await video.elementHandle();await pin.press('-');assert.equal(await video.count(),0);assert.equal(await oldVideo.getAttribute('src'),null);await still.waitFor();
    // An exact focused trackpad gesture opens the same live cycle, not a route.
    await scope.locator('.brain-camera [data-camera="reset"]').click();
    await pin.evaluate(el=>{el.focus();for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:-50}));});
-   await video.waitFor({state:'attached'});assert.equal(stream(),2+miniExtra);
+   await video.waitFor({state:'attached'});assert.equal(stream(),3);
    await pin.evaluate(el=>{for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:50}));});
-   await still.waitFor();assert.equal(await video.count(),0);assert.equal(stream(),2+miniExtra);
+   await still.waitFor();assert.equal(await video.count(),0);assert.equal(stream(),3);
    // Returning while the scoped fresh authorization is outstanding fences it.
    holdCameraAccess=true;await pin.press('+');
    for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
    const heldBefore=cameraBeforeNotice();emit('area_registry_updated',{action:'update',area_id:'office-area',changes:{labels:['office']}});
-   if(mini)await retiredMini(heldBefore);
-   else{await detail.getByText('Kamerazugriff oder Zuordnung geändert. Standbild bei Bedarf erneut öffnen.',{exact:true}).waitFor();assert.equal(await detail.locator('video,img').count(),0);}
+   await retiredScope(heldBefore);
    releaseCameraAccess();await page.waitForTimeout(150);
-   assert.equal(stream(),2+miniExtra);assert.equal(await video.count(),0);
+   assert.equal(stream(),3);assert.equal(await video.count(),0);
    assert.equal(subscriptions.has('entity_registry_updated'),false);
-   if(mini){await retiredMini(heldBefore);await reopenMini();}
-   else{await pin.press('+');assert.equal(stream(),2+miniExtra);await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();}
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),3+miniExtra);
+   await retiredScope(heldBefore);await reopenScope();
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),4);
    const liveHandle=await video.elementHandle(),revokedBefore=cameraBeforeNotice();originalRevoked=true;
    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});
    await video.waitFor({state:'detached'});assert.equal(await liveHandle.getAttribute('src'),null);assert.equal(await detail.locator('img').count(),0);
    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
-   if(mini){await retiredMini(revokedBefore,liveHandle);originalRevoked=false;await reopenMini();}
-   else{await pin.press('+');assert.equal(stream(),3+miniExtra);originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();}
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),4+miniExtra);
+   await retiredScope(revokedBefore,liveHandle);originalRevoked=false;await reopenScope();
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5);
+   const hiddenBefore=cameraBeforeNotice(),hiddenVideo=await video.elementHandle();
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
    assert.equal(await detail.locator('video,img').count(),0);
-   const before=cameraRequests.length;
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   if(cameraSemantic==='mini'){
-    assert.equal(await detail.count(),0,'hidden Mini must discard its old scoped graph');
-    const priorReads=calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
-    await scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true}).click();
-    await device.waitFor();
-    assert.equal(calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length,priorReads+1);
-    assert.equal(cameraRequests.length,before);
-    originalRevoked=true;await device.press('+');
-   }else{
-    await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).waitFor();assert.equal(cameraRequests.length,before);
-    originalRevoked=true;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
-   }
+   await retiredScope(hiddenBefore,hiddenVideo);await readScope();
+   originalRevoked=true;await device.press('+');
    await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
-   await pin.press('+');assert.equal(stream(),4+miniExtra);
+   await pin.press('+');assert.equal(stream(),5);
    assert.equal(await detail.locator('img,video').count(),0);
    originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5+miniExtra);
+   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),6);
    const roleVideo=await video.elementHandle();
    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});
    assert.equal(await panel.locator('.ps-camera-detail video,.ps-camera-detail img').count(),0);
-   assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(stream(),5+miniExtra);
+   assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(stream(),6);
    assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);assert(!calls.some(row=>realCommands.has(row.type)));
-   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom, '+(mini?'retired grouped projection and deliberate fresh read':'exact registry invalidation, unrelated stable')+', late/revoked/role release');return;
+   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom, retired selected projection, deliberate exact fresh read, late/revoked/role release');return;
   }
   if(cameraMini){
    const mini=panel.locator('[data-ps-mini-brain]');if(!await mini.evaluate(el=>el.open))await mini.locator('summary').first().click();
@@ -3564,7 +3560,16 @@ async function assertSeparateAppConnection(section){
    await heading.waitFor();
    const initialMini=panel.locator('[data-ps-mini-brain]');
    await initialMini.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
-   if(startupPaths!=='idle')await initialMini.locator('.brain-active-path-cue').waitFor();
+   const initialCue=initialMini.locator('.brain-active-path-cue');
+   if(startupPaths!=='idle'){
+    await initialCue.getByText('1 belegter, laufender Pfad · Zur Pfadliste',{exact:true}).waitFor();
+    assert.equal(await initialMini.locator('.brain-active-path-row').count(),1);
+    assert.equal(await initialMini.locator('.brain-active-path-list').getByText(/Nur aktivierte Regel/).count(),0);
+   }else{
+    await initialMini.getByText('Kein aktueller Live-Stand verfügbar.',{exact:true}).waitFor();
+    assert.equal(await initialCue.isVisible(),false);
+    assert.equal(await initialMini.locator('.brain-active-path-row').count(),0);
+   }
    assert.deepEqual(reads().map(row=>row.anchor),[anchor]);
    await page.clock.install();
    await panel.getByRole('button',{name:'Diese Zone im Brain',exact:true}).click();

@@ -7,7 +7,10 @@ const extract=slice('  function flyToArrivedZone(','  const searchResultKeys=')+
  slice('  function cancelSearchFlight(){','  function clearSearchSelection(){')+
  slice('  const destination=','  const graph=')+
  slice('  const marker=(node,index)=>{','  // A local chooser');
-const listBinding=slice('          const entry=button(li,text,()=>node.quick?showSensor(node.quick,true):node.open(entry));','          if(node.quick)entry.dataset.brainSensorHistoryLaunch=node.key;');
+// Include the complete actual list entry, including the independent local
+// sensor history binding. The next helper-entry branch is the exact boundary.
+const listBinding=slice('          const entry=button(li,text,()=>node.quick?showSensor(node.quick,true):node.open(entry));','          if(node.binding)entry.dataset.brainHelperEntry=node.key;');
+const bindEntry=(ctx,node)=>{ctx.testListNode=node;return vm.runInContext('((node)=>{'+listBinding+';return entry;})(testListNode)',ctx);};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture({embedded=false,authority=true}={}){
  const source={key:'binary_sensor.source',label:'Source'},target={key:'binary_sensor.target',label:'Target'},clean=[source,target],
@@ -23,8 +26,8 @@ function fixture({embedded=false,authority=true}={}){
   hitAuthorized:()=>ctx.authority&&view.isConnected,hitVisible:marker=>marker.isConnected===true};
  vm.createContext(ctx);vm.runInContext(extract+'\n;this.outputNode=outputNode;this.marker=marker',ctx);
  const node=ctx.outputNode(rule,'light.fixture'),marker=ctx.marker(node,0);
- ctx.node=node;ctx.li={};ctx.text='Exact configured target';
- const entry=vm.runInContext(listBinding+'\n;entry',ctx);
+ ctx.li={};ctx.text='Exact configured target';
+ const entry=bindEntry(ctx,node);
  return {ctx,node,marker,entry,source,target,rule,scene,drills,flights,arrive:async()=>{ctx.zone=target;ctx.selected=null;release();await tick();}};
 }
 test('trusted mapped cross-zone marker uses exactly one existing drill then camera arrival',async()=>{
@@ -63,6 +66,23 @@ test('current authorized named list remains navigable with no reachable map',asy
  const f=fixture();f.ctx.hitAuthorized=()=>false;
  f.entry.onclick({isTrusted:true});await f.arrive();
  assert.deepEqual(f.drills,[f.target.key]);assert.equal(f.flights.length,0);
+});
+test('independent deliberate sensor-history list binding cannot become a cross-zone navigation',async()=>{
+ const f=fixture(),history=[],fallback=[],notOpened=[];
+ const row={entity:'sensor.fixture',unit:'°C'};
+ f.ctx.prepareSensorHistory=()=>{throw Error('not a cross-zone callback');};
+ f.ctx.launchSensorHistory=(item,origin,event)=>history.push({item,origin,event});
+ f.ctx.showSensor=(item,fromIndex)=>fallback.push({item,fromIndex});
+ const ordinary=bindEntry(f.ctx,f.node),event={isTrusted:true};
+ assert.equal(ordinary.dataset.brainSensorHistoryLaunch,undefined);ordinary.onclick(event);await f.arrive();
+ assert.deepEqual(f.drills,[f.target.key]);assert.equal(f.flights.length,1);assert.deepEqual(history,[]);assert.deepEqual(fallback,[]);
+ // Even a synthetic test row carrying both hints cannot use its target-zone
+ // callback when the actual entry is a local sensor-history launch.
+ const local={key:row.entity,quick:row,targetZone:f.source.key,open:()=>notOpened.push(true)};
+ const quick=bindEntry(f.ctx,local);assert.equal(quick.dataset.brainSensorHistoryLaunch,row.entity);const click={isTrusted:true};quick.onclick(click);
+ assert.deepEqual(history,[{item:row,origin:quick,event:click}]);assert.deepEqual(fallback,[]);assert.deepEqual(notOpened,[]);assert.deepEqual(f.drills,[f.target.key]);assert.equal(f.flights.length,1);
+ f.ctx.prepareSensorHistory=null;const legacy=bindEntry(f.ctx,local);assert.equal(legacy.dataset.brainSensorHistoryLaunch,row.entity);legacy.onclick({isTrusted:true});
+ assert.deepEqual(fallback,[{item:row,fromIndex:true}]);assert.equal(history.length,1);assert.deepEqual(notOpened,[]);assert.deepEqual(f.drills,[f.target.key]);assert.equal(f.flights.length,1);
 });
 const staleCrossZoneCases=[['detached origin',(f,node)=>node.isConnected=false],['authority withdrawal',f=>f.ctx.authority=false],
  ['replaced rule roster',f=>f.ctx.rules=[]],['changed target mapping',f=>f.rule.target_zones['light.fixture']='binary_sensor.source'],

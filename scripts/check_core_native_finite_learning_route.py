@@ -511,20 +511,20 @@ async def run(expected_core,complete_window=False,duration_window=False):
                     assert workspace.get('habitus_finite_learning') is True,workspace.keys()
                     members={row['entity'] for row in workspace['members']}
                     assert light in members and inherited not in members
-                    review=(await ok(ws, 19, 'workspace', include_zone_membership_review=True))['zone_membership_review']
+                    review=(await ok(ws, 2, 'workspace', include_zone_membership_review=True))['zone_membership_review']
                     assert inherited in {row['entity'] for row in review['candidates']}
                     assert any(row['entity']==inherited and 'Gerät trägt das Zonen-Tag' in row['reason']
                                for row in review['suggestions'])
                     assert inherited not in {row['entity'] for row in workspace['label_membership']['items']}
-                    status=await ok(ws,2,operation='status');revision=status['revision']
+                    status=await ok(ws,3,operation='status');revision=status['revision']
                     assert status['status']=='available' and status['lights']==[light] and status['duration_seconds']==900
-                    assert not (await request(ws,3,operation='start',revision=revision))['success']
-                    assert not (await request(ws,4,operation='enroll',revision=revision,confirmed=False))['success']
-                    status=await ok(ws,5,operation='enroll',revision=revision,confirmed=True)
+                    assert not (await request(ws,4,operation='start',revision=revision))['success']
+                    assert not (await request(ws,5,operation='enroll',revision=revision,confirmed=False))['success']
+                    status=await ok(ws,6,operation='enroll',revision=revision,confirmed=True)
                     assert status['status']=='enrolled' and status['summary']['windows']==0
                     assert 'observation_accounting' not in status['summary']
-                    assert not (await request(ws,6,operation='start',revision='0'*64))['success']
-                    enrolled_status=await ok(ws,7,operation='status')
+                    assert not (await request(ws,7,operation='start',revision='0'*64))['success']
+                    enrolled_status=await ok(ws,8,operation='status')
                     accounting=enrolled_status['summary']['observation_accounting']
                     assert accounting['enrolled_lights']==1 and accounting['completed_windows']==accounting['accepted_arrival_episodes']==0,accounting
                     assert accounting['continuous_coverage']==accounting['performance_quality']=='unavailable'

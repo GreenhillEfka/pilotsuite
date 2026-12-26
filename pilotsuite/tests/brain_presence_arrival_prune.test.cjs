@@ -36,7 +36,31 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
  });
  test(file+' existing renderer callback prunes only active cue lifecycle after actual visibility changes; view/map guard attached',()=>{
   assert.match(raw,/presenceArrival=brainPresenceArrivalPulse\(doc,pin=>!mapFailed&&view\.isConnected&&stage\.isConnected&&!view\.hidden&&!stage\.hidden&&regions\.contains\(pin\)\)/);
-  assert.match(raw,/renderer\.onHitGeometryChanged=\(\)=>\{checkHitChoice\(\);presenceArrival\.prune\(\);refreshLegend\(\);\}/);
+  // Execute the actual callback installed on the existing renderer. Later
+  // geometry consumers may coexist, but cannot skip or reorder cue retirement.
+  const start='renderer.onHitGeometryChanged=';assert.equal(raw.split(start).length,2);
+  const assignment=block(raw,start,'        renderer.closeInlineDetail=');
+  const verify=source=>{
+   const bind=new Function('checkHitChoice','presenceArrival','refreshLegend','nativeQuickPeek','quickPinned','quickOwner','syncQuickPeek',
+    'const renderer={};'+source+'return renderer.onHitGeometryChanged;');
+   for(const [nativePeek,pinned,owner] of [[false,false,{}],[true,true,{}],[true,false,null],[true,false,{}]]){
+    const f=fixture(raw),a=f.makePin(),b=f.makePin(),events=[];
+    f.cue.update(a,'off','on');f.cue.update(b,'off','on');f.tick(100);a.hidden=true;
+    const callback=bind(()=>events.push('hit'),{prune(){events.push('prune');f.cue.prune();}},()=>{
+     assert.equal(f.has(a),false,'legend must observe retired hidden cue');assert.equal(f.has(b),true,'other active cue stays');events.push('legend');
+    },nativePeek,pinned,owner,()=>events.push('peek'));
+    assert.equal(typeof callback,'function');callback();
+    assert.deepEqual(events,['hit','prune','legend',...(nativePeek&&!pinned&&owner?['peek']:[])],'exact renderer callback order and optional quick peek');
+    assert.equal(f.callbacks.size,1);a.hidden=false;events.length=0;callback();
+    assert.equal(f.has(a),false,'reveal does not replay a retired cue');assert.equal(f.has(b),true);assert.equal(f.callbacks.size,1);
+    f.cue.dispose();assert.equal(f.callbacks.size,0);
+   }
+  };
+  verify(assignment);
+  // Deliberately broken callbacks must fail the same behavioral oracle.
+  assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();refreshLegend();};'),/legend must observe retired hidden cue/);
+  assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();refreshLegend();presenceArrival.prune();};'),/legend must observe retired hidden cue/);
+  assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();presenceArrival.prune();refreshLegend();syncQuickPeek();};'),/exact renderer callback order and optional quick peek/);
   const helper=block(raw,'function brainPresenceArrivalPulse(','function brainCoverageLinkSummary(');
   assert.match(helper,/prune\(\)\{for\(const pin of pulses\.keys\(\)\)if\(!visible\(pin\)\)retire\(pin\);\}/);
   assert.equal((helper.match(/setTimeout\(/g)||[]).length,1);assert(!helper.includes('querySelector'));assert(!helper.includes('MutationObserver'));

@@ -156,21 +156,50 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     check(observed,expected('unknown'),kind+' must not light or animate an unrelated zone');
     await stateFeed('exact');check(await presence(),expected('on'),kind+' valid return from unknown must not imply arrival');
   }
-  if(await presencePin.evaluate(el=>el.hidden)){
-    await page.getByRole('button',{name:'One auf Karte zeigen',exact:true}).click();await page.clock.runFor(600);await presencePin.waitFor({state:'visible'});
-  }
+  const pinVisible=()=>presencePin.evaluate(el=>{
+    const rect=el.getBoundingClientRect(),stage=el.closest('.brain-figure'),bounds=stage?.getBoundingClientRect(),style=getComputedStyle(el);
+    return !!bounds&&el.isConnected&&!el.hidden&&!el.closest('[hidden]')&&!document.hidden&&
+      style.display!=='none'&&style.visibility==='visible'&&rect.width>0&&rect.height>0&&
+      rect.left<bounds.right&&rect.right>bounds.left&&rect.top<bounds.bottom&&rect.bottom>bounds.top;
+  });
+  const revealPresence=async()=>{
+    if(!await pinVisible()){
+      await page.getByRole('button',{name:'One auf Karte zeigen',exact:true}).click();
+      await page.clock.runFor(600);await presencePin.waitFor({state:'visible'});
+    }
+    assert.equal(await pinVisible(),true,'exact projected presence marker must be visible before a real transition');
+  };
+  // The actual product retires arrival cues on matchMedia change. Wait for
+  // native media-change delivery (not just one virtual-clock millisecond)
+  // before making a fresh off→on transition on the already admitted marker.
+  const setMotion=async value=>{
+    await page.evaluate(value=>{
+      const query=matchMedia('(prefers-reduced-motion: no-preference)'),wanted=value==='no-preference';
+      const observation={query,wanted,delivered:query.matches===wanted};
+      window.fixtureMotionObservation=observation;
+      if(!observation.delivered)query.addEventListener('change',event=>{
+        observation.delivered=event.matches===wanted;
+      },{once:true});
+    },value);
+    await page.emulateMedia({reducedMotion:value});
+    await page.waitForFunction(()=>{const row=window.fixtureMotionObservation;
+      return row?.delivered===true&&row.query.matches===row.wanted;});
+    await page.clock.runFor(34);
+  };
   for(const motion of ['reduce','no-preference']){
-    await page.emulateMedia({reducedMotion:motion});
-    // Let the local preference-change listener retire any previous cue.
-    await page.clock.runFor(1);
-    await stateFeed('off');await stateFeed('exact');check(await presence(),expected('on',motion==='no-preference'),'exact off→on; static presence without an animation in reduced motion');
+    await setMotion(motion);await revealPresence();
+    await stateFeed('off');check(await presence(),expected('off'),'exact visible off before arrival');
+    assert.equal(await pinVisible(),true,'off feed must not retire the projected marker');
+    await stateFeed('exact');check(await presence(),expected('on',motion==='no-preference'),'exact off→on; static presence without an animation in reduced motion');
+    assert.equal(await pinVisible(),true,'on feed must keep the projected marker visible');
+    assert.equal(await presencePin.getAttribute('data-presence-arrival')!==null,motion==='no-preference','fresh visible normal-motion cue must really be armed');
     const animation=await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName);
     assert.equal(animation,motion==='reduce'?'none':'ps-zone-arrival');
     if(motion==='reduce'){
-      await page.emulateMedia({reducedMotion:'no-preference'});await page.clock.runFor(1);
+      await setMotion('no-preference');
       check(await presence(),expected('on'),'changing preference never replays an old arrival');
       assert.equal(await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName),'none');
-      await page.emulateMedia({reducedMotion:'reduce'});await page.clock.runFor(1);
+      await setMotion('reduce');
     }else{
       await page.clock.runFor(1001);check(await presence(),expected('on'),'arrival retires at the existing one-second visual duration');
       assert.equal(await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName),'none');

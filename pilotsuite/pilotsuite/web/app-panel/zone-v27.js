@@ -525,7 +525,7 @@ function psNativeMediaWitnessRead(panel,anchor){
 }
 
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"bdc63b96915325e18be9106d74d8a8fa68525b7e73bbbee916598088ae16a3c0"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"3130d2311a28db28281e74fb9a3cae7b787582921ee96982843142862e28f7e1"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -1358,8 +1358,20 @@ async function psAttachVolumeAtlasRoster(presentation,owner,active){
   if(!presentation||active?.()!==true||owner?.()!==true)return null;
   const result={...presentation,volumeAtlasRequired:true};
   // Every new admission must come from this exact current complete roster.
-  delete result.volumeAtlasToken;delete result.volumeAtlasBind;
-  if(presentation.volumeRosterComplete!==true)return result;
+  const offered=Object.hasOwn(presentation,'volumeAtlasToken')||Object.hasOwn(presentation,'volumeAtlasBind');
+  delete result.volumeAtlasToken;delete result.volumeAtlasBind;delete result.symbolicAssignmentOnly;delete result.symbolicUnavailableOnly;
+  if(presentation.volumeRosterComplete!==true){
+    // Only the already verified partial assignment, never an attempted or
+    // retired complete volume admission, can supply symbolic colours.
+    if(!offered&&presentation.volumeRosterComplete===false&&presentation.record&&
+      ['shared','browser','browser-session'].includes(presentation.source)&&Array.isArray(presentation.presenceSlots)&&presentation.presenceSlots.length&&psSymbolicPaletteMatches(presentation))
+      result.symbolicAssignmentOnly=true;
+    else if(!offered&&presentation.source==='shared-unavailable'&&presentation.record===null&&
+      Array.isArray(presentation.visualIds)&&presentation.visualIds.length===0&&Array.isArray(presentation.palette)&&presentation.palette.length&&
+      presentation.palette.every(row=>Array.isArray(row)&&row.length===2&&row[1]==='#8291a8'))
+      result.symbolicUnavailableOnly=true;
+    return result;
+  }
   try{
     const renderer=await import('./brain-anatomy-renderer-v1.js');
     if(active()!==true||owner()!==true)return null;
@@ -1369,13 +1381,49 @@ async function psAttachVolumeAtlasRoster(presentation,owner,active){
   }catch{if(active()!==true||owner()!==true)return null;}
   return result;
 }
+// Static integrity pin of the packaged canonical segment colours. Symbolic
+// presentation never derives a second preference or loads another asset.
+const PS_SYMBOLIC_SLOT_HUES=Object.freeze(["#66b0f3","#24b6a6","#997feb","#ecc761","#879cbf","#dc895e","#e16f87","#a98ddd","#82d582","#6c93ef","#48c9ce","#e9a1d0","#e8a34d","#8291a8"]);
+const psSymbolicSlotHueMatches=(slot,hue)=>Number.isInteger(slot)&&slot>=0&&slot<13&&hue===PS_SYMBOLIC_SLOT_HUES[slot];
+function psSymbolicPaletteMatches(presentation){
+  const slots=new Map(),used=new Set();
+  for(const row of presentation.presenceSlots){
+    if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||slots.has(row[0])||used.has(row[1])||
+      !Number.isInteger(row[1])||row[1]<0||row[1]>=13)return false;
+    slots.set(row[0],row[1]);used.add(row[1]);
+  }
+  if(!Array.isArray(presentation.palette))return false;
+  const seen=new Set();
+  for(const row of presentation.palette){
+    if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||seen.has(row[0])||
+      row[1]!==PS_SYMBOLIC_SLOT_HUES[slots.get(row[0])??13])return false;
+    seen.add(row[0]);
+  }
+  return [...slots.keys()].every(anchor=>seen.has(anchor));
+}
+
 // Reuse only the exact already-confirmed overview assignment for a fresh
 // selected workspace visual identity. No second preference read or grant.
 function psSelectedBrainAnatomy(data,scope,anchor,prior,current){
   try{
     const validId=value=>typeof value==='string'&&/^registry:[0-9a-f]{32}$/.test(value),validInstance=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
-    if(current?.()!==true||prior?.overviewCurrent?.()!==true||!Array.isArray(data?.zones)||data.zones.length>13||!validId(scope?.visual_id)||
-       !Array.isArray(prior.visualIds)||prior.visualIds.length!==data.zones.length||!Array.isArray(prior.palette)||!Array.isArray(prior.presenceSlots))return null;
+    const symbolic=prior?.volumeAtlasRequired===true&&Object.hasOwn(prior,'symbolicAssignmentOnly')&&prior.symbolicAssignmentOnly===true&&
+      prior.volumeRosterComplete===false&&!Object.hasOwn(prior,'volumeAtlasToken')&&!Object.hasOwn(prior,'volumeAtlasBind');
+    if(current?.()!==true||prior?.overviewCurrent?.()!==true||!Array.isArray(data?.zones)||data.zones.length>(symbolic?100:13)||!validId(scope?.visual_id)||
+       !Array.isArray(prior.visualIds)||!symbolic&&prior.visualIds.length!==data.zones.length||!Array.isArray(prior.palette)||!Array.isArray(prior.presenceSlots))return null;
+    if(symbolic){
+      // A deliberately partial symbolic roster projects only current unique
+      // registry identities. Another unknown or duplicated row stays neutral
+      // without discarding the exact known selected identity's assigned hue.
+      const anchors=new Set(),counts=new Map();
+      for(const row of data.zones){
+        if(typeof row?.anchor!=='string'||!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(row.anchor)||anchors.has(row.anchor))return null;
+        anchors.add(row.anchor);
+        if(validId(row.visual_id))counts.set(row.visual_id,(counts.get(row.visual_id)??0)+1);
+      }
+      const ids=new Set([...counts].filter(([,n])=>n===1).map(([id])=>id));
+      if(ids.size!==prior.visualIds.length||new Set(prior.visualIds).size!==ids.size||prior.visualIds.some(id=>!ids.has(id)))return null;
+    }
     const rows=data.zones.filter(row=>row?.anchor===anchor),id=scope.visual_id;
     if(rows.length!==1||rows[0].visual_id!==id||data.zones.filter(row=>row?.visual_id===id).length!==1||prior.visualIds.filter(value=>value===id).length!==1)return null;
     const hasInstance=Object.hasOwn(data,'visual_instance_id'),hasSelectedInstance=Object.hasOwn(scope,'visual_instance_id');
@@ -1397,6 +1445,10 @@ function psSelectedBrainAnatomy(data,scope,anchor,prior,current){
     const selected={record:prior.record,selectedVisualId:id,selectedColor:p[0][1],source:prior.source,revision:prior.revision};
     if(prior.volumeAtlasRequired===true){
       selected.volumeAtlasRequired=true;
+      if(symbolic){
+        if(!psSymbolicSlotHueMatches(slots[0][1],selected.selectedColor))return null;
+        selected.symbolicAssignmentOnly=true;
+      }
       if(prior.volumeAtlasToken&&typeof prior.volumeAtlasBind==='function'){
         const token=prior.volumeAtlasBind(prior.volumeAtlasToken,{...selected,isCurrent:()=>current()===true&&prior.overviewCurrent()===true});
         if(token)selected.volumeAtlasToken=token;
@@ -1404,6 +1456,197 @@ function psSelectedBrainAnatomy(data,scope,anchor,prior,current){
     }
     return current()===true&&prior.overviewCurrent()===true?selected:null;
   }catch{return null;}
+}
+// Failed or retired complete offers are deny-only navigation lineage. Keep
+// no roster, color, token, or registry subscription here. A fresh complete
+// source may replace the denial; a same-destination reread may not.
+const PS_MINI_ATLAS_DENIED=Object.freeze({bind:()=>null});
+function psMiniAtlasOfferedLineage(panel){
+  const seq=panel.seq,view=panel.nativeView??'zones',doc=panel.ownerDocument,actor=panel.ha?.user?.id,connection=panel.ha?.connection;
+  let destination=null;
+  const current=()=>panel.isConnected&&panel.ownerDocument===doc&&!!actor&&panel.ha?.user?.id===actor&&panel.ha?.connection===connection&&
+    (destination===null?panel.seq===seq&&(panel.nativeView??'zones')===view:
+      (panel.nativeView??'zones')==='zones'&&panel.anchor===destination&&!panel.room);
+  return Object.freeze({current,select:(anchor,room)=>{
+    if(!current()||!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(anchor??'')||room)return false;
+    if(destination!==null)return destination===anchor;
+    destination=anchor;return true;
+  }});
+}
+function psMiniAtlasAncestry(panel){
+    const nodes=[],seen=new Set();let node=panel;
+    while(node){
+      if(seen.has(node)||nodes.length>=64||!node.isConnected)return null;
+      nodes.push(node);seen.add(node);
+      const owner=node.ownerDocument,win=owner?.defaultView;
+      if(!owner||!win||owner.hidden||owner.visibilityState==='hidden')return null;
+      const style=win.getComputedStyle(node);
+      if(node.hidden||node.getAttribute('aria-hidden')==='true'||style.display==='none'||['hidden','collapse'].includes(style.visibility)||style.contentVisibility==='hidden'||style.opacity==='0')return null;
+      const parent=node.parentElement??node.getRootNode()?.host;
+      if(parent){node=parent;continue;}
+      if(win.parent===win)break;
+      node=win.frameElement;if(!node||!node.getClientRects().length)return null;
+    }
+    return panel.getClientRects().length?nodes:null;
+}
+// Pin the actual full workspace read before its first await. A later Full
+// geometry retry may still use the old response, but cannot mint a new Mini
+// handoff after an observed registry/visibility/authority ABA.
+function psMiniAtlasReadBasis(panel,seq){
+  panel.pendingMiniAtlasRead?.retire();
+  const authority=panel.brainOriginalAuthority(seq),doc=panel.ownerDocument,connection=panel.ha?.connection,
+    ha=panel.ha,app=panel.dataset?.pilotAppShell==='true',view=panel.nativeView??'zones',maps=['entities','areas','devices','labels'].map(key=>[key,panel.ha?.[key]]),
+    contract=['mode','legacy','borrowedOriginalOnly','nativeEntry'].map(key=>[key,panel.ha?.panelContract?.[key]]);
+  let closed=false,observer=null,nodes=null,events=[];
+  const retire=()=>{if(closed)return;closed=true;observer?.disconnect();observer=null;nodes=null;
+    for(const [owner,event,fn] of events)try{owner.removeEventListener?.(event,fn);}catch{}events=[];
+    if(panel.pendingMiniAtlasRead===basis)panel.pendingMiniAtlasRead=null;};
+  const current=()=>{try{if(!closed&&(!authority()||(panel.nativeView??'zones')!==view||panel.ha?.user?.is_admin!==true||
+    panel.ha?.panelContract?.legacy===true||panel.ha?.panelContract?.borrowedOriginalOnly===true||panel.nativeRetirementScopeCurrent()!==true||
+    (app?panel.ha!==ha||ha.panelContract?.mode!=='native':panel.nativeZoneHistoryWindow()!==doc.defaultView)||
+    maps.some(([key,value])=>panel.ha?.[key]!==value)||contract.some(([key,value])=>panel.ha?.panelContract?.[key]!==value)))retire();}catch{retire();}
+    return !closed;};
+  const basis={current,retire};panel.pendingMiniAtlasRead=basis;
+  const notice=(owner,event,fn)=>{owner?.addEventListener?.(event,fn);if(owner)events.push([owner,event,fn]);};
+  try{
+    if(!current()||!(nodes=psMiniAtlasAncestry(panel)))throw Error('source');
+    observer=new doc.defaultView.MutationObserver(records=>{if(records.some(row=>row.type==='attributes'||[...row.removedNodes??[]].some(node=>nodes?.includes(node))))retire();});
+    for(const node of nodes){observer.observe(node,{childList:true,attributes:true,attributeFilter:['hidden','aria-hidden','style','class']});
+      if(node.parentNode?.nodeType===11)observer.observe(node.parentNode,{childList:true});}
+    for(const owner of new Set(nodes.map(node=>node.ownerDocument))){
+      notice(owner,'visibilitychange',retire);
+      notice(owner.defaultView,'pagehide',retire);
+      notice(owner.defaultView,'resize',()=>{try{const next=psMiniAtlasAncestry(panel);if(!next||!nodes||next.length!==nodes.length||next.some((node,i)=>node!==nodes[i]))retire();}catch{retire();}});
+    }
+    notice(connection,'disconnected',retire);
+  }catch{retire();}
+  return basis;
+}
+// A separate geometry-only witness for one deliberate full-roster to Mini
+// handoff. Never extend the old Full renderer's view-bound token or infer a
+// roster from selected/local assignments. No new HA read or registry grant.
+function psMiniAtlasHandoff(panel,data,presentation,sourceCurrent,house=null,sourceLease=null){
+  const seq=panel.seq,view=panel.nativeView??'zones',ha=panel.ha,doc=panel.ownerDocument,connection=ha?.connection,
+    actor=ha?.user?.id,app=panel.dataset?.pilotAppShell==='true',registry=panel.nativeZoneMenuRegistry??0,generation=panel.historyScopeGeneration??0,
+    maps=['entities','areas','devices','labels'].map(key=>[key,ha?.[key]]),contract=['mode','legacy','borrowedOriginalOnly','nativeEntry'].map(key=>[key,ha?.panelContract?.[key]]);
+  let closed=false,target=null,entered=false,prior=null,roster=null,watch=null,observer=null,events=[];
+  const retire=()=>{if(closed)return;closed=true;prior=roster=full=null;observer?.disconnect();observer=null;try{watch?.stop();}catch{}watch=null;
+    for(const [owner,event,fn] of events)try{owner.removeEventListener?.(event,fn);}catch{}events=[];nodes=null;};
+  const sourceRoute=()=>panel.seq===seq&&(panel.nativeView??'zones')===view;
+  const adjacent=()=>sourceRoute()||target!==null&&panel.seq===seq+1&&(panel.nativeView??'zones')==='zones'&&panel.anchor===target&&!panel.room;
+  // A connected iframe's own visibilityState can stay visible when its host
+  // is CSS-hidden. Capture only the bounded current composed ancestry, and
+  // retire on a visibility-affecting mutation (including hide/show ABA).
+  let nodes=null;
+  const visible=()=>{try{const next=psMiniAtlasAncestry(panel);return !!next&&!!nodes&&next.length===nodes.length&&next.every((node,i)=>node===nodes[i]);}catch{return false;}};
+  const current=()=>{
+    if(closed)return false;
+    try{
+      const stage=target===null?sourceRoute()&&(view!=='zones'||!panel.anchor&&!panel.room)&&(!sourceLease||sourceLease()===true):
+        panel.anchor===target&&!panel.room&&((panel.nativeView??'zones')==='zones'&&panel.seq===seq+1||
+          !entered&&panel.seq===seq&&[view,'zones'].includes(panel.nativeView??'zones'));
+      if(!stage||!panel.isConnected||panel.ownerDocument!==doc||panel.offline||doc.hidden||doc.visibilityState==='hidden'||
+        panel.nativeRetirementScopeCurrent()!==true||panel.ha?.user?.id!==actor||panel.ha?.user?.is_admin!==true||
+        panel.ha?.connection!==connection||connection?.connected!==true||(panel.historyScopeGeneration??0)!==generation||
+        (panel.nativeZoneMenuRegistry??0)!==registry||maps.some(([key,value])=>panel.ha?.[key]!==value)||
+        contract.some(([key,value])=>panel.ha?.panelContract?.[key]!==value)||
+        (app?panel.ha!==ha||watch?.current?.()!==true:panel.nativeZoneHistoryWindow()!==doc.defaultView))retire();
+    }catch{retire();}
+    return !closed;
+  };
+  const notice=(owner,event,fn)=>{owner?.addEventListener?.(event,fn);if(owner)events.push([owner,event,fn]);};
+  const own=(object,key)=>{const d=object&&Object.getOwnPropertyDescriptor(object,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+  const dense=(value,size)=>Array.isArray(value)&&value.length===size&&Reflect.ownKeys(value).length===size+1&&
+    Array.from({length:size},(_,i)=>own(value,String(i))!==undefined).every(Boolean);
+  const pairs=(value,size)=>dense(value,size)&&value.every(row=>dense(row,2));
+  const copyPairs=value=>Object.freeze(value.map(row=>Object.freeze([...row])));
+  let full=null,seal=null;
+  const sourceSeal=()=>{
+    try{
+      const p=presentation,r=p?.record,shared=Object.hasOwn(data,'visual_slot_mapping'),mapping=shared&&data.visual_slot_mapping;
+      if(p?.volumeRosterComplete!==true||!dense(data.zones,13)||!dense(p.visualIds,13)||!pairs(p.presenceSlots,13)||
+         !pairs(p.palette,13)||Reflect.ownKeys(r??{}).length!==3||!pairs(own(r,'assignments'),13)||
+         shared&&(!mapping||Reflect.ownKeys(mapping).length!==5||Reflect.ownKeys(mapping.record??{}).length!==3||!pairs(mapping.record?.assignments,13)))return null;
+      return JSON.stringify([data.visual_instance_id,data.zones.map(row=>[own(row,'anchor'),own(row,'visual_id')]),shared?mapping:null,
+        r,p.visualIds,p.presenceSlots,p.palette,p.source,p.revision]);
+    }catch{return null;}
+  };
+  try{
+    if(sourceCurrent?.()!==true||presentation?.volumeRosterComplete!==true||
+       !['zones','brain'].includes(view)||typeof actor!=='string'||!actor||ha?.user?.is_admin!==true||
+       ha?.panelContract?.legacy===true||ha?.panelContract?.borrowedOriginalOnly===true||connection?.connected!==true||
+       !/^[0-9a-f]{64}$/.test(data?.visual_instance_id??'')||!dense(data?.zones,13)||!dense(presentation.visualIds,13)||
+       !pairs(presentation.presenceSlots,13)||!pairs(presentation.palette,13)||
+       Reflect.ownKeys(presentation.record??{}).length!==3||own(presentation.record,'schema')!==1||
+       !pairs(own(presentation.record,'assignments'),13))throw Error('roster');
+    const rows=data.zones.map((row,i)=>{
+      const anchor=own(row,'anchor'),visual_id=own(row,'visual_id');
+      if(!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(anchor??'')||!/^registry:[a-f0-9]{32}$/.test(visual_id??'')||
+         presentation.visualIds[i]!==visual_id||presentation.presenceSlots[i][0]!==anchor||
+         presentation.palette[i][0]!==anchor||!/^#[0-9a-f]{6}$/i.test(presentation.palette[i][1]??''))throw Error('roster row');
+      return Object.freeze({anchor,visual_id});
+    });
+    if(new Set(rows.map(row=>row.anchor)).size!==13||new Set(rows.map(row=>row.visual_id)).size!==13)throw Error('roster');
+    roster=Object.freeze({zones:Object.freeze(rows),visual_instance_id:data.visual_instance_id,
+      ...(Object.hasOwn(data,'visual_slot_mapping')?{visual_slot_mapping:true}:{})});
+    full={record:Object.freeze({schema:1,meshRevision:own(presentation.record,'meshRevision'),assignments:copyPairs(presentation.record.assignments)}),
+      visualIds:Object.freeze([...presentation.visualIds]),presenceSlots:copyPairs(presentation.presenceSlots),palette:copyPairs(presentation.palette),
+      source:presentation.source,revision:presentation.revision,volumeRosterComplete:true,overviewCurrent:current};
+    seal=sourceSeal();if(!seal)throw Error('roster seal');
+    nodes=psMiniAtlasAncestry(panel);if(!nodes)throw Error('visibility');
+    if(app){
+      // The owning App has no registry map. Join only the already-confirmed
+      // House watch in this same outer Zones route; no new physical watch.
+      if(view!=='zones'||ha.panelContract?.mode!=='native'||house?.current()!==true||typeof ha.watchNativeBrainScope!=='function')throw Error('registry');
+      const handle=ha.watchNativeBrainScope(retire);watch=handle;
+      if(closed){handle?.stop();watch=null;throw Error('registry');}
+      if(watch?.current?.()!==true||house.current()!==true)throw Error('registry');
+    }else if(!ha.entities||typeof ha.entities!=='object'||Array.isArray(ha.entities)||panel.nativeZoneHistoryWindow()!==doc.defaultView)throw Error('registry');
+    if(!current())throw Error('owner');
+    observer=new doc.defaultView.MutationObserver(records=>{if(records.some(row=>row.type==='attributes'||[...row.removedNodes??[]].some(node=>nodes?.includes(node))))retire();});
+    for(const node of nodes){observer.observe(node,{childList:true,attributes:true,attributeFilter:['hidden','aria-hidden','style','class']});
+      if(node.parentNode?.nodeType===11)observer.observe(node.parentNode,{childList:true});}
+    for(const owner of new Set(nodes.map(node=>node.ownerDocument))){
+      notice(owner,'visibilitychange',retire);
+      notice(owner.defaultView,'pagehide',retire);
+      notice(owner.defaultView,'resize',()=>{if(!visible())retire();});
+    }
+    notice(connection,'disconnected',retire);
+  }catch{retire();}
+  const ticket={adjacent,retire,sync:current,
+    prime:async()=>{
+      if(!full||!current()||sourceSeal()!==seal){retire();return false;}
+      try{const admitted=await psAttachVolumeAtlasRoster(full,current,()=>current()&&sourceCurrent()===true);
+        if(!admitted?.volumeAtlasToken||!current()||sourceCurrent()!==true||sourceSeal()!==seal){retire();return false;}
+        prior=admitted;full=null;return true;
+      }catch{retire();return false;}
+    },
+    claim:anchor=>{
+      if(!sourceRoute()||target!==null)return null;
+      if(!current()||!visible()||!prior||sourceSeal()!==seal||roster?.zones.filter(row=>row.anchor===anchor).length!==1)retire();
+      target=anchor;queueMicrotask(()=>{if(!entered)retire();});return ticket;
+    },
+    enter:(anchor,next)=>{
+      if(entered||target!==anchor||next!==seq+1||!current()||!visible()){retire();return false;}
+      entered=true;return true;
+    },
+    bind:(ordinary,scope,single,currentSelection)=>{
+      const active=()=>entered&&current()&&currentSelection?.()===true;
+      try{
+        if(!active()||!visible()||!prior||!single){retire();return null;}
+        const first=psSelectedBrainAnatomy(roster,ordinary,target,prior,active);
+        const selected=ordinary===scope?first:psSelectedBrainAnatomy(roster,scope,target,prior,active);
+        const expected=selected?.record?.assignments?.find(row=>row[0]===selected.selectedVisualId);
+        if(!first?.volumeAtlasToken||!selected?.volumeAtlasToken||selected.selectedVisualId!==single.selectedVisualId||
+           selected.selectedColor!==single.selectedColor||selected.source!==single.source||selected.revision!==single.revision||
+           (selected.source==='shared'?single.record?.meshRevision!==selected.record.meshRevision||
+             !pairs(single.record?.assignments,1)||single.record.assignments[0][0]!==expected?.[0]||single.record.assignments[0][1]!==expected?.[1]:
+             JSON.stringify(selected.record)!==JSON.stringify(single.record))||!active()){retire();return null;}
+        return selected;
+      }catch{retire();return null;}
+    }
+  };
+  return ticket;
 }
 class PilotSuiteAction extends HTMLElement {
   static loadedPackageIdentity(){return PS_NATIVE_BUILD;}
@@ -1472,6 +1715,8 @@ class PilotSuiteAction extends HTMLElement {
     if(old&&old.entities&&hass.entities&&old.entities!==hass.entities){
       this.nativeZoneMenuRegistry=(this.nativeZoneMenuRegistry??0)+1;
     }
+    this.pendingMiniAtlasRead?.current();this.miniAtlasHandoff?.sync();
+    if(this.miniAtlasOffered&&!this.miniAtlasOffered.current())this.miniAtlasOffered=null;
     this.syncExistingTimerSettings?.();
     this.syncNativeZoneJumps?.();
     this.syncHouseWeatherChoices?.();
@@ -2536,7 +2781,7 @@ class PilotSuiteAction extends HTMLElement {
     row.syncState(this.ha?.states);this.shadowRoot.append(row);
     return sourceCurrent&&reported!==null;
   }
-  workspaceZoneCards(rows,{onSelect=null,presenceObservation=null,presenceWitness=null,overviewOptical=null,opticalItems=null}={}){
+  workspaceZoneCards(rows,{onSelect=null,presenceObservation=null,presenceWitness=null,overviewOptical=null,opticalItems=null,miniAtlasSource=null}={}){
     const overview=!onSelect;
     const scopeSearchCurrent=()=>this.ha?.panelContract?.borrowedOriginalOnly!==true||overviewOptical?.current()===true;
     const actor=this.ha?.user?.id,connection=this.ha?.connection,scope=this.historyScopeGeneration??0,
@@ -2638,7 +2883,7 @@ class PilotSuiteAction extends HTMLElement {
         }
         if(climate.childElementCount)card.append(climate);
       }
-      card.onclick=()=>{if(!card.isConnected||this.offline)return;(onSelect??(anchor=>this.selectWorkspaceLocation(anchor)))(row.anchor);};
+      card.onclick=()=>{if(!card.isConnected||this.offline)return;(onSelect??(anchor=>miniAtlasSource?this.selectWorkspaceLocation(anchor,null,null,null,miniAtlasSource.claim(anchor)):this.selectWorkspaceLocation(anchor)))(row.anchor);};
       const name=this.workspaceSearchKey(row.name),rooms=[],devices=[];
       entry.append(card);list.append(entry);entries.push({entry,presence,anchor:row.anchor,name,rooms,devices});
       if(overview&&scopeSearchCurrent())for(const {items,kind,labelText,cardType,pattern} of [
@@ -3572,14 +3817,14 @@ class PilotSuiteAction extends HTMLElement {
       this.nativeHistoryLocation=this.nativeZoneHistoryState(win.history.state);
     }catch{ /* navigation still works if browser history is unavailable */ }
   }
-  selectWorkspaceLocation(anchor,room=null,device=null,sensorFocus=null){
+  selectWorkspaceLocation(anchor,room=null,device=null,sensorFocus=null,miniAtlasOffer=null){
     if(this.offline)return;
     const before=this.workspaceLocation();
     this.anchor=anchor;this.room=room;
     if(!this.nativeView)this.rememberNativeZoneHistory(before,this.workspaceLocation());
     if((before.anchor!==anchor||before.room!==room)&&!this.nativeView&&!this.embedded&&this.isConnected&&typeof CustomEvent==='function')
       this.dispatchEvent(new CustomEvent('ps-native-workspace-location',{detail:{before,after:this.workspaceLocation()}}));
-    this.showWorkspace({focus:true,device,...(sensorFocus?{sensorFocus}:{})});
+    this.showWorkspace({focus:true,device,...(sensorFocus?{sensorFocus}:{}),...(miniAtlasOffer?{miniAtlasOffer}:{})});
   }
   mountWorkspaceLocationNav(anchor,data,room,borrowedCurrent=null){
     const navigation=document.createElement('nav'),back=document.createElement('div');
@@ -4347,7 +4592,7 @@ class PilotSuiteAction extends HTMLElement {
     }catch{dispose();}
     return scope;
   }
-  withdrawHousePresence(){this.pendingHousePresence?.dispose();this.mountedHousePresence?.dispose();}
+  withdrawHousePresence(){this.miniAtlasOffered=null;this.pendingMiniAtlasRead?.retire();this.miniAtlasHandoff?.retire();this.pendingHousePresence?.dispose();this.mountedHousePresence?.dispose();}
   captureAppWorkspaceStateScope(anchor,seq,requestScope,feature){
     // App intentionally has no HA frontend registry map. Use the existing
     // own authenticated socket's shared registry-event witness BEFORE the
@@ -4852,6 +5097,19 @@ class PilotSuiteAction extends HTMLElement {
       return {presentation:{record,visualIds,palette:assigned.map(([key,value])=>[key,value.color]),presenceSlots:assigned.map(([key,value])=>[key,value.slot]),source:'browser-session',revision:null,volumeRosterComplete:rows.length===13&&assigned.length===13}};
     }catch{return null;}
   }
+  startMiniAtlasOffer(){
+    this.miniAtlasHandoff?.retire();this.miniAtlasHandoff=null;
+    return this.miniAtlasOffered=psMiniAtlasOfferedLineage(this);
+  }
+  async captureMiniAtlasHandoff(data,presentation,current,house=null,sourceLease=null,lineage=null){
+    if(presentation?.volumeRosterComplete!==true||current?.()!==true)return null;
+    if(lineage&&this.miniAtlasOffered!==lineage)return null;
+    if(!lineage)this.startMiniAtlasOffer();
+    const ticket=psMiniAtlasHandoff(this,data,presentation,current,house,sourceLease);
+    this.miniAtlasHandoff=ticket;
+    await ticket.prime();
+    return this.miniAtlasHandoff===ticket?ticket:null;
+  }
   async prepareNativeAnatomy(data,current,{full=false,signal}={}){
     const actor=this.ha?.user?.id,connection=this.ha?.connection,instance=data?.visual_instance_id;
     const validId=value=>typeof value==='string'&&/^registry:[0-9a-f]{32}$/.test(value);
@@ -4883,9 +5141,10 @@ class PilotSuiteAction extends HTMLElement {
         const slots=await import('./brain-anatomy-slots-v1.js');
         if(!loaded||!loaded.record||!shared&&loaded.status!=='ready'||!active())return null;
         const assigned=slots.readZoneSlot(loaded.record,data.visual_id,segments);
-        if(!assigned.assigned)return null;
+        if(!assigned.assigned||!Number.isInteger(assigned.slot)||assigned.slot<0||assigned.slot>=13||
+          !psSymbolicSlotHueMatches(assigned.slot,assigned.color)||segments.filter(row=>row.id===assigned.slot&&row.color===assigned.color).length!==1)return null;
         return {record:loaded.record,selectedVisualId:data.visual_id,selectedColor:assigned.color,
-          source:shared?'shared':'browser',revision:shared?loaded.revision:null,volumeAtlasRequired:true};
+          source:shared?'shared':'browser',revision:shared?loaded.revision:null,volumeAtlasRequired:true,symbolicAssignmentOnly:true};
       }
       const anchors=new Set(),counts=new Map();
       let complete=true;
@@ -5258,7 +5517,7 @@ class PilotSuiteAction extends HTMLElement {
     }catch{message('Zuordnung des Original-Helfers nicht mehr bestätigt.');}
     finally{if(origin?.isConnected)origin.disabled=false;}
   }
-  mountNativeMiniBrain(anchor,data,seq,shared=null,baseAuthority=this.brainOriginalAuthority(seq),publishShortcuts=null){
+  mountNativeMiniBrain(anchor,data,seq,shared=null,baseAuthority=this.brainOriginalAuthority(seq),publishShortcuts=null,miniAtlasOffer=null){
     const actor=this.ha.user?.id,connection=this.ha.connection;
     const details=document.createElement('details'),summary=document.createElement('summary');
     const body=document.createElement('div'),status=document.createElement('p'),expand=document.createElement('button'),
@@ -5422,8 +5681,11 @@ class PilotSuiteAction extends HTMLElement {
         if(data.visual_id===scope.visual_id&&data.visual_instance_id===scope.visual_instance_id&&
           Object.hasOwn(data,'visual_slot_mapping')===Object.hasOwn(scope,'visual_slot_mapping')){
           anatomyController=new AbortController();
-          const presentation=!deep?assigned:await this.prepareNativeAnatomy(scope,current,{signal:anatomyController.signal});
+          const singleton=!deep?assigned:await this.prepareNativeAnatomy(scope,current,{signal:anatomyController.signal});
           if(!current())return;
+          // A failed offered full handoff must stay neutral, never fall back
+          // to an intentional symbolic singleton or a stale full token.
+          const presentation=miniAtlasOffer?miniAtlasOffer.bind(data,scope,singleton,current):singleton;
           // An inconsistent shared color for the same stable identity is a
           // conflict, never silently change the displayed selected segment.
           const conflict=assigned?.source==='shared'&&presentation?.source==='shared'&&assigned.selectedColor!==presentation.selectedColor;
@@ -6732,13 +6994,21 @@ class PilotSuiteAction extends HTMLElement {
       focusLocation(data,mount,admitted,(entity,guard)=>groupedReveals.get(entity)?.(guard));
     }catch{if(current()){const again=this.draw(title,'Zonenbestand nicht bestätigt. Öffne die Zone erneut.');if(scopedSection){again('Erneut lesen',()=>{if(current())this.showNativeRules(anchor,null,null,{section});});if(anchor)again('Andere Zone wählen',()=>choose(null));}}}
   }
-  async showWorkspace({focus=false,device=null,focusGuard=null,sensorFocus=null}={}){
-    if(this.ha.panelContract?.borrowedOriginalOnly===true)return this.showBorrowedWorkspace({focus,device,focusGuard,sensorFocus});
+  async showWorkspace({focus=false,device=null,focusGuard=null,sensorFocus=null,miniAtlasOffer=null}={}){
+    const previousAtlas=this.miniAtlasHandoff,offered=previousAtlas?.adjacent()?previousAtlas:null;
+    const denySymbolic=this.miniAtlasOffered?.select(this.anchor,this.room)===true;
+    if(!denySymbolic)this.miniAtlasOffered=null;
+    const explicit=!!miniAtlasOffer&&miniAtlasOffer===previousAtlas;
+    if(!explicit){previousAtlas?.retire();this.miniAtlasHandoff=null;}
+    if(this.ha.panelContract?.borrowedOriginalOnly===true){previousAtlas?.retire();this.miniAtlasHandoff=null;this.miniAtlasOffered=null;return this.showBorrowedWorkspace({focus,device,focusGuard,sensorFocus});}
     this.setNativeWorkspaceView('zones');
     const seq=++this.seq,anchor=this.anchor,scopeActor=this.ha.user?.id,scopeConnection=this.ha.connection,basis=this.nativeZoneJumpBasis();
+    const miniAtlasSelection=anchor&&!this.room?(explicit?miniAtlasOffer:offered??(denySymbolic?PS_MINI_ATLAS_DENIED:null)):null;
+    if(explicit)miniAtlasOffer.enter(anchor,seq);
     clearTimeout(this.workspaceLabelTimer);
     this.workspaceLabelPending=null;this.workspaceLabelInteracted=false;this.workspaceLabelScope=null;
     this.draw('Habitus-Zonen','Zonen und Geräte werden geprüft …');
+    const miniAtlasRead=!anchor?psMiniAtlasReadBasis(this,seq):null;
     const habitusPreviewScope=this.beginHabitusPreviewScope(anchor,seq),miniReadAuthority=this.brainOriginalAuthority(seq),doc=this.ownerDocument;
     let miniReadHidden=false,reportTimes=null,nativeGroupContinuationStop=null,nativeGroupContinuationKept=false;
     const reportAuthority=this.workspaceHistoryAuthority(seq),reportEntities=this.ha?.entities,reportRegistry=this.nativeZoneMenuRegistry??0;
@@ -6823,8 +7093,12 @@ class PilotSuiteAction extends HTMLElement {
           // callback ineligible to write through the preference's own gate.
           const timeout=setTimeout(anatomyOverview.cancel,1200);
           try{
-            await Promise.race([anatomyOverview.withdrawn,this.prepareNativeAnatomy(data,anatomyOverview.current,
-              {full:true,signal:anatomyOverview.controller.signal})]);
+            const prepare=async()=>{
+              const presentation=await this.prepareNativeAnatomy(data,anatomyOverview.current,{full:true,signal:anatomyOverview.controller.signal});
+              if(presentation?.volumeRosterComplete===true&&anatomyOverview.current())
+                await this.captureMiniAtlasHandoff(data,presentation,anatomyOverview.current,appHousePresence,()=>miniAtlasRead?.current()===true);
+            };
+            await Promise.race([anatomyOverview.withdrawn,prepare()]);
           }finally{clearTimeout(timeout);anatomyOverview.cancel();
             if(this.pendingAnatomyOverview===anatomyOverview)this.pendingAnatomyOverview=null;}
           if(seq!==this.seq||this.offline)return;
@@ -6854,7 +7128,7 @@ class PilotSuiteAction extends HTMLElement {
         // its reserved reference marker remains unique/current.
         const weatherMounted=this.mountHouseWeather(data.weather_observation,{sourceCurrent:presenceCurrent,houseWitness:appHousePresence});
         const presenceMounted=this.workspaceZoneCards(data.zones,{presenceObservation:presenceCurrent?data.presence_observation:null,
-          presenceWitness:appHousePresence});
+          presenceWitness:appHousePresence,miniAtlasSource:this.miniAtlasHandoff});
         if(presenceCurrent&&(presenceMounted||weatherMounted)&&appHousePresence){
           appHousePresence.take(()=>this.syncWorkspacePresence());
           this.syncWorkspacePresence();
@@ -6887,7 +7161,7 @@ class PilotSuiteAction extends HTMLElement {
       if(!room){
         overview.presence.classList.add('ps-zone-presence-first');
         this.shadowRoot.append(overview.presence);this.syncWorkspacePresence();
-        syncMiniControl=this.mountNativeMiniBrain(anchor,data,seq,shared,miniOriginalAuthority,publishShortcuts);
+        syncMiniControl=this.mountNativeMiniBrain(anchor,data,seq,shared,miniOriginalAuthority,publishShortcuts,miniAtlasSelection);
         this.mountWorkspaceLocationNav(anchor,data,room);
         this.shadowRoot.append(primaryBoundary,overview.context);
       }else this.shadowRoot.append(primaryBoundary);
@@ -12525,6 +12799,7 @@ class PilotSuiteAction extends HTMLElement {
       {rule:requestedDetail.rule}:this.nativeHistorySensor(requestedDetail)??{})}:null;
     this.setNativeWorkspaceView('brain',preselect,requestedDetail);this.setBrainWorkspaceSelection();const seq=++this.seq,basis=this.nativeZoneJumpBasis();
     this.draw('3D-Brain','Habituszonen werden gelesen …');
+    const miniAtlasRead=psMiniAtlasReadBasis(this,seq);
     try{
       const [data,ui]=await Promise.all([this.call('workspace',{}),import('./brain-v7.js')]);
       if(this.seq!==seq||this.offline)return;
@@ -13058,8 +13333,13 @@ class PilotSuiteAction extends HTMLElement {
           let presentation=await this.prepareNativeAnatomy(data,active,{full:true,signal});
           if(!presentation&&active()&&!Object.hasOwn(data,'visual_instance_id')&&!Object.hasOwn(data,'visual_slot_mapping'))presentation=(await this.prepareBorrowedTransientAnatomy(data,active,{signal}))?.presentation??null;
           if(!presentation||!active())return null;
+          const lineage=presentation.volumeRosterComplete===true?this.startMiniAtlasOffer():null;
           const admitted=await psAttachVolumeAtlasRoster({...presentation,overviewCurrent},overviewCurrent,active);
-          if(!admitted||!active())return null;anatomyOverview=admitted;return anatomyOverview;
+          if(!admitted||!active())return null;anatomyOverview=admitted;
+          // The Full token remains bound to its old view. Prepare a distinct
+          // presentation-only one-hop witness while that owner is still live.
+          if(lineage&&admitted.volumeAtlasToken&&this.miniAtlasOffered===lineage)await this.captureMiniAtlasHandoff(data,presentation,active,null,()=>overviewCurrent()&&miniAtlasRead.current(),lineage);
+          return active()?anatomyOverview:null;
         },
         mountSceneCard:(anchor,row,slot,selected)=>{
           const scope=sceneSearchScope,current=()=>searchCurrent()&&sceneSearchScope===scope&&scope?.anchor===anchor&&selected();
@@ -13184,7 +13464,8 @@ class PilotSuiteAction extends HTMLElement {
         observePaths:this.ha.user?.is_admin===true,
         onSelect:anchor=>{
           if(this.seq!==seq||this.offline)return;
-          this.anchor=anchor;this.room=null;this.showWorkspace({focus:true});
+          const miniAtlasOffer=this.miniAtlasHandoff?.claim(anchor);
+          this.anchor=anchor;this.room=null;this.showWorkspace({focus:true,...(miniAtlasOffer?{miniAtlasOffer}:{})});
         },
         memberName:entity=>this.ha.states?.[entity]?.attributes?.friendly_name||entity.split('.').at(-1).replaceAll('_',' '),
         onSensorDetail:(anchor,row,host,options)=>{
@@ -13939,6 +14220,8 @@ class PilotSuiteAction extends HTMLElement {
     }catch{if(current())loading.textContent='Ansicht ist gerade nicht verfügbar.';}
   }
   draw(title,text,{shellHeading=false,preserveRuleOperation=null}={}){
+    this.pendingMiniAtlasRead?.current();this.miniAtlasHandoff?.sync();
+    if(this.miniAtlasOffered&&!this.miniAtlasOffered.current())this.miniAtlasOffered=null;
     if(this.workspaceRetirementObserved()){this.retireWorkspacePresentation();return ()=>this.ownerDocument.createElement('button');}
     this.nativeManagementLease?.stop(false);
     this.disposeNativeHostExit?.();this.disposeNativeHostExit=null;this.syncNativeHostExit=null;

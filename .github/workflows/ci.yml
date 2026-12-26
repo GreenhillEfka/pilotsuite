@@ -267,6 +267,7 @@ jobs:
           ci_check node scripts/test_zone_media_detail_browser.cjs
           ci_check node scripts/test_zone_camera_detail_browser.cjs
           ci_check node scripts/test_native_brain_active_timer_browser.cjs
+          ci_check node scripts/test_native_brain_active_timer_browser.cjs --active-marker-layout
           ci_check node scripts/test_native_manual_observation_panel.cjs
           ci_check node scripts/test_native_scene_grant_view_browser.cjs
           ci_check node scripts/test_native_scene_aftercheck_browser.cjs

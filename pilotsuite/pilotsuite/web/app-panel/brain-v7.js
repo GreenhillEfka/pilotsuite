@@ -1068,6 +1068,59 @@ function brainOverviewFocusDelivery(render){
   };
 }
 
+// An intentional, positively verified partial assignment is a colour key
+// for the existing symbolic presentation only. A missing volume token is
+// not itself evidence (a failed complete admission is tokenless too).
+function brainSymbolicAssignmentEntries(presentation,rows,anchor=null){
+  try{
+    // Match the exact immutable packaged segment colour, not merely a
+    // plausible hex value or another known slot's hue.
+    const hues=Object.freeze(["#66b0f3","#24b6a6","#997feb","#ecc761","#879cbf","#dc895e","#e16f87","#a98ddd","#82d582","#6c93ef","#48c9ce","#e9a1d0","#e8a34d","#8291a8"]);
+    if(presentation?.symbolicUnavailableOnly===true){
+      if(!Object.hasOwn(presentation,'symbolicUnavailableOnly')||anchor!==null||presentation.symbolicAssignmentOnly===true||
+        presentation.volumeAtlasRequired!==true||presentation.volumeRosterComplete===true||Object.hasOwn(presentation,'volumeAtlasToken')||Object.hasOwn(presentation,'volumeAtlasBind')||
+        presentation.source!=='shared-unavailable'||presentation.record!==null||!Array.isArray(presentation.visualIds)||presentation.visualIds.length||
+        !Array.isArray(rows)||!rows.length||rows.length>100||!Array.isArray(presentation.palette)||presentation.palette.length!==rows.length)return null;
+      const keys=new Set(rows.map(row=>row?.anchor)),palette=new Map();
+      if(keys.size!==rows.length||[...keys].some(key=>typeof key!=='string'||!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(key)))return null;
+      for(const row of presentation.palette){if(!Array.isArray(row)||row.length!==2||!keys.has(row[0])||palette.has(row[0])||row[1]!==hues[13])return null;palette.set(...row);}
+      return [...palette];
+    }
+    if(presentation?.symbolicAssignmentOnly!==true||!Object.hasOwn(presentation,'symbolicAssignmentOnly')||presentation.volumeAtlasRequired!==true||
+       Object.hasOwn(presentation,'volumeAtlasToken')||Object.hasOwn(presentation,'volumeAtlasBind')||
+       !['shared','browser','browser-session'].includes(presentation.source)||
+       (presentation.source==='shared'?(typeof presentation.revision!=='string'||!/^[a-f0-9]{64}$/.test(presentation.revision)):presentation.revision!==null))return null;
+    const validId=id=>typeof id==='string'&&/^registry:[a-f0-9]{32}$/.test(id),validAnchor=id=>typeof id==='string'&&/^binary_sensor\.[a-z0-9_]{1,160}$/.test(id);
+    const durableId=id=>typeof id==='string'&&/^(?:area|registry|zone):[a-zA-Z0-9._-]{1,128}$/.test(id);
+    const color=value=>typeof value==='string'&&/^#[a-f0-9]{6}$/i.test(value);
+    const record=presentation.record,assignments=record?.assignments;
+    if(record?.schema!==1||record.meshRevision!=='hra-exterior-v1.3-z13-quadric-v1'||!Array.isArray(assignments)||!assignments.length||assignments.length>13)return null;
+    const slots=new Map(),used=new Set();
+    for(const row of assignments){if(!Array.isArray(row)||row.length!==2||!durableId(row[0])||!Number.isInteger(row[1])||row[1]<0||row[1]>=13||slots.has(row[0])||used.has(row[1]))return null;slots.set(row[0],row[1]);used.add(row[1]);}
+    if(anchor!==null)return presentation.volumeRosterComplete!==true&&!Object.hasOwn(presentation,'palette')&&validAnchor(anchor)&&validId(presentation.selectedVisualId)&&slots.has(presentation.selectedVisualId)&&presentation.selectedColor===hues[slots.get(presentation.selectedVisualId)]?[[anchor,presentation.selectedColor]]:null;
+    if(presentation.volumeRosterComplete!==false||Object.hasOwn(presentation,'selectedVisualId')||!Array.isArray(rows)||!rows.length||rows.length>100||
+       !Array.isArray(presentation.palette)||presentation.palette.length!==rows.length||!Array.isArray(presentation.visualIds)||presentation.visualIds.length>100||
+       !Array.isArray(presentation.presenceSlots)||!presentation.presenceSlots.length||presentation.presenceSlots.length>13)return null;
+    const byAnchor=new Map(),counts=new Map();
+    for(const row of rows){if(!validAnchor(row?.anchor)||byAnchor.has(row.anchor))return null;byAnchor.set(row.anchor,row.visual_id);if(validId(row.visual_id))counts.set(row.visual_id,(counts.get(row.visual_id)??0)+1);}
+    const ids=new Set(presentation.visualIds);
+    if(ids.size!==presentation.visualIds.length||ids.size!==[...counts.values()].filter(n=>n===1).length||!presentation.visualIds.every(id=>validId(id)&&counts.get(id)===1))return null;
+    const present=new Map(),assigned=new Set();
+    for(const row of presentation.presenceSlots){if(!Array.isArray(row)||row.length!==2||!byAnchor.has(row[0])||present.has(row[0])||assigned.has(row[1])||
+      !Number.isInteger(row[1])||!ids.has(byAnchor.get(row[0]))||!slots.has(byAnchor.get(row[0]))||slots.get(byAnchor.get(row[0]))!==row[1])return null;present.set(row[0],row[1]);assigned.add(row[1]);}
+    if(present.size!==presentation.visualIds.filter(id=>slots.has(id)).length)return null;
+    const palette=new Map();
+    for(const row of presentation.palette){if(!Array.isArray(row)||row.length!==2||!byAnchor.has(row[0])||palette.has(row[0])||!color(row[1])||
+      row[1]!==hues[present.get(row[0])??13])return null;palette.set(row[0],row[1]);}
+    return [...palette];
+  }catch{return null;}
+}
+function brainSymbolicAssignmentText(presentation,selected=false){
+  if(presentation.symbolicUnavailableOnly===true)return 'Gemeinsame Zuordnung nicht bestätigt · neutrale symbolische Karte; keine räumliche Atlaszuordnung.';
+  const source=presentation.source==='shared'?'aus bestätigter gemeinsamer PilotSuite-Zuordnung':presentation.source==='browser-session'?'aus aktueller Zonenliste (nur diese Sitzung, nicht gespeichert)':'aus bestätigter Browser-Zuordnung';
+  return (selected?'Zonenfarbe ':'Zonenfarben ')+source+' · Symbolische Karte; keine räumliche Atlaszuordnung.';
+}
+
 // Local presentation continuity only: a loaded exact selected Atlas stays
 // bound to its original admitted zone, never to a different owner or scope.
 // This neither grants a device nor establishes its physical position.
@@ -1209,10 +1262,27 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   anatomyToggle.append(anatomyCheckbox,elem('span','','Anatomische Kontur (neutrale Vorschau)'));anatomyToggle.hidden=true;
   anatomyStatus.setAttribute('role','status');anatomyStatus.hidden=true;
   if(!embedded)camera.append(anatomyToggle,anatomyStatus);
-  let anatomyPreparation=null,anatomyDisabledByUser=false,overviewAnatomy=null;
+  let anatomyPreparation=null,anatomyDisabledByUser=false,overviewAnatomy=null,overviewSymbolic=null,symbolicPaint=null,miniAnatomy=null;
+  const symbolicOwnerCurrent=owner=>{try{return typeof owner==='function'&&owner()===true&&view.isConnected&&!view.hidden&&!doc.hidden&&doc.visibilityState!=='hidden';}catch{return false;}};
+  const clearSymbolicPaint=()=>{
+    const old=symbolicPaint;if(!old)return;symbolicPaint=null;applyAnatomicalPalette(null);
+    if(old.note===anatomyStatus)anatomyStatus.hidden=true;else old.note?.remove();
+  };
+  const retireSymbolicAssignment=()=>{
+    // Retire the pending preparation before any late result can paint.
+    cancelAnatomyPreparation();overviewSymbolic=null;if(miniAnatomy?.presentation?.symbolicAssignmentOnly===true)miniAnatomy=null;clearSymbolicPaint();
+  };
+  const syncSymbolicAssignment=()=>{
+    if(overviewSymbolic&&!symbolicOwnerCurrent(overviewSymbolic.overviewCurrent)||
+       miniAnatomy?.presentation?.symbolicAssignmentOnly===true&&!symbolicOwnerCurrent(miniAnatomy.current)){retireSymbolicAssignment();return;}
+    if(symbolicPaint&&(view.dataset.brainLevel!==symbolicPaint.level||symbolicPaint.level==='zone'&&zone?.key!==symbolicPaint.anchor))clearSymbolicPaint();
+  };
+  const paintSymbolicAssignment=(entries,note,level,anchor=null)=>{
+    clearSymbolicPaint();applyAnatomicalPalette(entries);symbolicPaint={note,level,anchor};
+  };
   const cancelAnatomyPreparation=()=>{const old=anatomyPreparation;anatomyPreparation=null;if(old){old.abort();onOverviewAnatomySettled?.();}};
   anatomyCheckbox.addEventListener('change',async()=>{
-    anatomyDisabledByUser=!anatomyCheckbox.checked;overviewAnatomy=null;
+    anatomyDisabledByUser=!anatomyCheckbox.checked;overviewAnatomy=null;retireSymbolicAssignment();
     delete stage.dataset.anatomyFullyBound;
     if(!scene||embedded||view.dataset.brainLevel!=='overview')return;
     cancelAnatomyPreparation();
@@ -1226,6 +1296,15 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     let presentation=null;
     try{if(typeof prepareAnatomy==='function')presentation=await prepareAnatomy({signal:controller.signal,isCurrent:current});}catch{/* Neutral fallback. */}
     if(!current())return;
+    if(presentation?.symbolicAssignmentOnly===true||presentation?.symbolicUnavailableOnly===true){
+      const entries=brainSymbolicAssignmentEntries(presentation,rows);
+      scene.setAnatomicalSurface(false);anatomyCheckbox.checked=false;
+      if(entries&&symbolicOwnerCurrent(presentation.overviewCurrent)){
+        overviewSymbolic=presentation;paintSymbolicAssignment(entries,anatomyStatus,'overview');
+        anatomyStatus.hidden=false;anatomyStatus.textContent=brainSymbolicAssignmentText(presentation);
+      }else{applyAnatomicalPalette(null);anatomyStatus.textContent='Anatomische Kontur nicht verfügbar. Symbolische Karte bleibt aktiv.';}
+      cancelAnatomyPreparation();return;
+    }
     scene.setAnatomicalSurface(true,result=>{
       if(!current())return;
       if(result==='loading')anatomyStatus.textContent='Anatomische Kontur wird geladen …';
@@ -1778,7 +1857,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     searchRegistry.disabled=false;searchRegistryStatus.textContent='';refreshSearch();};
   const withdrawnSchedules=new WeakSet();
   let configuredNextExpiry=null;
-  const stopRegistryWatch=watchRegistrySearch?.(()=>{withdrawDenseCoverage();clearPassiveTimers();clearConfiguredNextTime();scopedScenes=[];scopedSearchRuleBindings=[];cancelSearchFlight();clearSearchSelection();resetRegistry();});
+  const stopRegistryWatch=watchRegistrySearch?.(()=>{retireSymbolicAssignment();withdrawDenseCoverage();clearPassiveTimers();clearConfiguredNextTime();scopedScenes=[];scopedSearchRuleBindings=[];cancelSearchFlight();clearSearchSelection();resetRegistry();});
   searchRegistry.onclick=async()=>{
     if(!loadRegistrySearch||registryLoading||!searchKey(searchInput.value).trim()||!view.isConnected)return;
     clearTimeout(registryExpiry);registryExpiry=null;const generation=++registryGeneration;registryLoading=true;searchRegistry.disabled=true;registrySearch=[];registryStatus='';
@@ -1845,7 +1924,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     // Retain only its still-current, already bound single anatomical segment.
     const keepSelected=retainSelectedAnatomy===true&&!switching&&!overview&&view.isConnected&&view.dataset.brainLevel==='zone'&&
       key==='zone:'+zone?.key&&miniAnatomy?.anchor===zone?.key&&!!miniAnatomy.presentation?.selectedVisualId&&
-      miniAnatomy.current()===true&&stage.dataset.anatomyMini==='true';
+      miniAnatomy.presentation.symbolicAssignmentOnly!==true&&miniAnatomy.current()===true&&stage.dataset.anatomyMini==='true';
         scene.setScope(overview?'P':null,switching&&(!previous||!!adopt)&&!keepAnatomical&&!keepAtlas,false,overview,goUp,adopt,...(keepSelected||keepAtlas?[true]:[]));
     if(adopt){
       stage.classList.remove('brain-semantic-arrival');
@@ -2690,7 +2769,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   function paintSelectedSegmentProof(active){
     let current=false;
     try{current=active===true&&view.isConnected&&!view.hidden&&view.dataset.brainLevel==='zone'&&!!zone&&
-      miniAnatomy?.anchor===zone.key&&!!miniAnatomy.presentation?.selectedVisualId&&miniAnatomy.presentation.segmentOnly!==true&&miniAnatomy.current()===true;}catch{}
+      miniAnatomy?.anchor===zone.key&&!!miniAnatomy.presentation?.selectedVisualId&&miniAnatomy.presentation.segmentOnly!==true&&miniAnatomy.presentation.symbolicAssignmentOnly!==true&&miniAnatomy.current()===true;}catch{}
     scene?.setSelectedCurrentPath?.(current);
   }
   function resetActivePaths(){
@@ -2709,7 +2788,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const current=snapshotMarker(state);
     return captured.every((value,index)=>value===null||current[index]===value);
   };
-  const clearOnHidden=()=>{if(doc.hidden||doc.visibilityState==='hidden'){if(nativeQuickPeek&&!quickPinned&&quickOwner)closeQuick();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();}if(doc.hidden){clearConfiguredNextTime();closeAssistant();cancelSearchFlight();resetActivePaths();highlight();for(const entry of deepCameras.values())entry.suspend?.();}updateCountdowns();};
+  const clearOnHidden=()=>{if(doc.hidden||doc.visibilityState==='hidden'){retireSymbolicAssignment();if(nativeQuickPeek&&!quickPinned&&quickOwner)closeQuick();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();}if(doc.hidden){clearConfiguredNextTime();closeAssistant();cancelSearchFlight();resetActivePaths();highlight();for(const entry of deepCameras.values())entry.suspend?.();}updateCountdowns();};
   doc.addEventListener('visibilitychange',clearOnHidden);
   // A scroll can clip a focused peek without moving its local map point.
   const quickPeekScroll=()=>{if(nativeQuickPeek&&!quickPinned&&quickOwner)syncQuickPeek();};
@@ -3130,6 +3209,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
 
   let ruleComparison=null;
   function reset(){
+    syncSymbolicAssignment();clearSymbolicPaint();
     finishDeviceListFocus();closeHitChoice(false);cancelConfiguredNextExpiry();focusInventorySearch=null;
     passiveTimerSection=null;passiveTimerRows.clear();liveTimerPins.clear();liveTimerEdges=[];
     ruleComparison?.dispose();ruleComparison=null;
@@ -3169,7 +3249,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     index.hidden=!!selectedSensor;if(mapFailed&&!selectedSensor)index.open=true;
   }
   function showOverview(focus=false){
-    anatomicalArrival=null;overviewAnatomy=null;miniAnatomy=null;
+    retireSymbolicAssignment();anatomicalArrival=null;overviewAnatomy=null;miniAnatomy=null;
     const returnKey=focus&&!embedded?zone?.key:null;
     denseWithdrawn=false;withdrawDenseCoverage(false);clearPassiveTimers();clearSceneSearchCard();scopedScenes=[];scopedSearchRuleBindings=[];
     ruleListReturn=null;
@@ -3308,14 +3388,22 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   // One selected-zone presentation belongs to this mounted Full or Mini scope.
   // Semantic leaf navigation may rebuild its graph, but a fresh workspace
   // scope or a revoked owner must not inherit the previous segment.
-  let miniAnatomy=null;
   function restoreMiniAnatomy(){
     if(!scene||!['zone','device'].includes(view.dataset.brainLevel)||!miniAnatomy)return;
     const binding=miniAnatomy,level=view.dataset.brainLevel;
     const current=()=>{try{return binding.anchor===zone?.key&&binding.current()===true;}catch{return false;}};
-    const withdraw=()=>{if(miniAnatomy!==binding)return;miniAnatomy=null;if(!embedded)delete stage.dataset.anatomyMini;scene.setAnatomicalSurface(false);applyAnatomicalPalette(null);binding.note?.remove();};
+    const withdraw=()=>{if(miniAnatomy!==binding)return;if(binding.presentation?.symbolicAssignmentOnly===true)retireSymbolicAssignment();else miniAnatomy=null;if(!embedded)delete stage.dataset.anatomyMini;scene.setAnatomicalSurface(false);applyAnatomicalPalette(null);binding.note?.remove();};
     if(!current()){withdraw();return;}
     const presentation=binding.presentation,verified=!!presentation?.selectedVisualId;
+    if(presentation?.symbolicAssignmentOnly===true){
+      if(level!=='zone')return;
+      const entries=brainSymbolicAssignmentEntries(presentation,null,zone.key);
+      if(!entries||!symbolicOwnerCurrent(binding.current)){withdraw();return;}
+      scene.setAnatomicalSurface(false);if(!embedded)delete stage.dataset.anatomyMini;
+      delete stage.dataset.anatomyFullyBound;binding.result='symbolic';binding.renderer=null;
+      const note=elem('p','brain-mini-anatomy-status');note.setAttribute('role','status');note.textContent=brainSymbolicAssignmentText(presentation,true);
+      paintSymbolicAssignment(entries,note,'zone',zone.key);mapActions.append(note);binding.note=note;return;
+    }
     const keepAtlas=brainRetainSelectedAtlas({binding,scene,stage,anchor:zone?.key,level,scope:cameraScope,device:selectedDevice,devices:scopedDevices,concrete:scopedConcrete});
     // Only the already loaded exact selected geometry can cross into this
     // device card. Never initialize a new atlas there or reuse old fallback.
@@ -5220,7 +5308,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   const updateSensors=states=>{
     if(passiveStatus)checkPassiveStatus(passiveServiceHits(currentOverview()));
     checkGateways();
-    latestStates=states;if(denseWithdrawn||(directDeviceSelectionRetired()||(denseProjection||scopedStandaloneInventory.size)&&!denseScopeCurrent(denseProjection))&&withdrawDenseCoverage())return;checkHitChoice();if(deviceListFocus&&!deviceListFocus.current())finishDeviceListFocus();if(clickFocus&&!hitAuthorized())closeQuick();updateInventory(states);updatePassiveTimers(states);
+    latestStates=states;if(denseWithdrawn||(directDeviceSelectionRetired()||(denseProjection||scopedStandaloneInventory.size)&&!denseScopeCurrent(denseProjection))&&withdrawDenseCoverage())return;checkHitChoice();syncSymbolicAssignment();if(deviceListFocus&&!deviceListFocus.current())finishDeviceListFocus();if(clickFocus&&!hitAuthorized())closeQuick();updateInventory(states);updatePassiveTimers(states);
     for(const [pin,{item,open}] of binaryHistoryPins){
       const eligible=!!psBinaryHistoryKind(item.entity,states?.[item.entity],item.unit);
       if(eligible!==!!pin.brainInlineDetail){
@@ -5538,18 +5626,19 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     clearTopology(){scene?.setConfiguredRoute(null);refreshLegend();},
     showMiniAnatomy(presentation,current){
       if(!embedded||!scene||view.dataset.brainLevel!=='zone'||!zone||typeof current!=='function'||!current())return;
-      miniAnatomy={anchor:zone.key,presentation,current};
+      clearSymbolicPaint();miniAnatomy={anchor:zone.key,presentation,current};
       restoreMiniAnatomy();
     },
     showZoneAnatomy(presentation,current){
-      if(embedded||!scene||view.dataset.brainLevel!=='zone'||!zone||typeof current!=='function'||!current()||!overviewAnatomy?.overviewCurrent?.()||!brainSelectedAnatomyMatches(overviewAnatomy,presentation,zone.key))return false;
-      const prior=overviewAnatomy;miniAnatomy={anchor:zone.key,presentation,current:()=>current()&&prior.overviewCurrent()};restoreMiniAnatomy();return true;
+      const prior=presentation?.symbolicAssignmentOnly===true?overviewSymbolic:overviewAnatomy;
+      if(embedded||!scene||view.dataset.brainLevel!=='zone'||!zone||typeof current!=='function'||!current()||!prior?.overviewCurrent?.()||!brainSelectedAnatomyMatches(prior,presentation,zone.key))return false;
+      clearSymbolicPaint();miniAnatomy={anchor:zone.key,presentation,current:()=>current()&&prior.overviewCurrent()};restoreMiniAnatomy();return true;
     },
     clearZoneAnatomy(){
-      if(embedded)return;overviewAnatomy=null;miniAnatomy=null;cancelAnatomyPreparation();delete stage.dataset.anatomyFullyBound;anatomyCheckbox.checked=false;anatomyStatus.hidden=true;delete stage.dataset.anatomyMini;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);mapActions.querySelector('.brain-mini-anatomy-status')?.remove();
+      retireSymbolicAssignment();if(embedded)return;overviewAnatomy=null;miniAnatomy=null;cancelAnatomyPreparation();delete stage.dataset.anatomyFullyBound;anatomyCheckbox.checked=false;anatomyStatus.hidden=true;delete stage.dataset.anatomyMini;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);mapActions.querySelector('.brain-mini-anatomy-status')?.remove();
     },
-    pauseCameras(){presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();for(const entry of deepCameras.values())entry.suspend?.();},
-    dispose(){clearCompletedRunCue(false);withdrawDenseCoverage(false);finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);if(nativeQuickPeek){doc.removeEventListener('scroll',quickPeekScroll,true);if(scope!==doc)scope.removeEventListener('scroll',quickPeekScroll,true);}presenceArrival.dispose();clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
+    pauseCameras(){retireSymbolicAssignment();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();for(const entry of deepCameras.values())entry.suspend?.();},
+    dispose(){retireSymbolicAssignment();clearCompletedRunCue(false);withdrawDenseCoverage(false);finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);if(nativeQuickPeek){doc.removeEventListener('scroll',quickPeekScroll,true);if(scope!==doc)scope.removeEventListener('scroll',quickPeekScroll,true);}presenceArrival.dispose();clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
   };
 }
 

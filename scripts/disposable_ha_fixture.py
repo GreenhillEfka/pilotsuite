@@ -59,9 +59,30 @@ async def check_threshold(hass, events):
     assert events==['entry','crossing'],'only measured-entity update starts the numeric trigger'
 
 
+def historical_presence_storage(area_id):
+    """Exact old owned role names; stock Core storage fixtures, never a create RPC."""
+    import hashlib
+    prefix='ps_'+hashlib.sha256(area_id.encode()).hexdigest()[:12]+'_'
+    roles={role:domain+'.'+prefix+role for role,domain in (
+        ('anwesenheit_intern','input_boolean'),('entscheidung_gueltig','input_boolean'),
+        ('gueltig_bis','input_datetime'),('nachlauf','timer'))}
+    existing_timer='timer.'+prefix+'fixture_existing_timer'
+    def item(eid,**fields):
+        name=eid.split('.',1)[1]
+        return dict(id=name,name=name,**fields)
+    storage={
+        'input_boolean':[item(roles[role]) for role in ('anwesenheit_intern','entscheidung_gueltig')],
+        'input_datetime':[item(roles['gueltig_bis'],has_date=True,has_time=True)],
+        'timer':[item(roles['nachlauf'],duration='0:00:02',restore=True),
+                 item(existing_timer,duration='0:03:00',restore=True)],
+    }
+    return roles,existing_timer,storage
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
+        historical_presence_test = sys.argv[1:] == ['--zone-presence-existing-package']
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
         reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
@@ -151,6 +172,17 @@ async def main():
             async def no_external_adapters():
                 return []
             network.async_load_adapters=no_external_adapters
+        if historical_presence_test:
+            # Core 2026.9.3 stock Store v1/minor 1, data.items. Initialize a
+            # fresh temporary historical installation before Core starts.
+            # No stock timer/create, no copied household data or owner grant.
+            assert __version__=='2026.9.3'
+            historical_roles,historical_existing_timer,storage=historical_presence_storage('protocol_room')
+            store_dir=Path(temp)/'.storage'
+            store_dir.mkdir(exist_ok=True)
+            for domain,items in storage.items():
+                with (store_dir/domain).open('x') as stream:
+                    json.dump({'version':1,'minor_version':1,'key':domain,'data':{'items':items}},stream)
         hass=HomeAssistant(temp)
         # Match Core bootstrap: initialize loader caches after config_dir is set.
         loader.async_setup(hass)
@@ -573,6 +605,25 @@ actions:
                                                suggested_object_id='protocol_presence')
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
+            if historical_presence_test:
+                assert area.id=='protocol_room'
+                # The actual stock storage loader, not a synthetic registry
+                # row or State writer, must have created these five helpers.
+                for eid in [*historical_roles.values(),historical_existing_timer]:
+                    domain,name=eid.split('.',1)
+                    row=registry.async_get(eid)
+                    assert row and row.unique_id==name and row.platform==domain and row.disabled_by is None
+                    assert [r.entity_id for r in registry.entities.values()
+                            if r.platform==domain and r.unique_id==name]==[eid]
+                    state=hass.states.get(eid)
+                    assert state and state.attributes.get('editable') is True
+                    if domain=='input_boolean':assert state.state=='off'
+                    if domain=='input_datetime':
+                        assert state.attributes.get('has_date') is True and state.attributes.get('has_time') is True
+                    if domain=='timer':
+                        assert state.state=='idle' and state.attributes.get('restore') is True
+                        assert state.attributes.get('duration')==('0:03:00' if eid==historical_existing_timer else '0:00:02')
+                historical_presence_fixture={'roles':historical_roles,'existing_timer':historical_existing_timer}
             native=[]
             native_lux={}
             native_end={}
@@ -2033,6 +2084,7 @@ actions:
                 if climate_overview_test:optical_fixture['climate']={kind:row[0] for kind,row in optical_climate.items()}
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
+                   **({'historical_presence_fixture':historical_presence_fixture} if historical_presence_test else {}),
                    **({'app_undo':app_undo} if undo_host_test else {}),
                    **({'admin_discovery':admin_discovery} if admin_discovery_test else {}),
                    **({'optical_overview':optical_fixture} if optical_overview_test else {}),
