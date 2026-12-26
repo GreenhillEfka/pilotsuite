@@ -83,6 +83,38 @@ function assertStockSelectedAtlasFrame(frame,expected){
    typeof pos==='string'&&/^translate\((-?[\d.eE+-]+) (-?[\d.eE+-]+)\)$/.exec(pos)?.slice(1).every(value=>Number.isFinite(Number(value)))));
  return frame;
 }
+// The anatomical slot and prior arbitrary camera pose are deliberately real.
+// A selected marker can be present in the exact graph yet physically hidden
+// by the renderer's reachability/occlusion rule. Use only its ordinary yaw
+// controls to reveal it (the same bounded policy as the genuine Mini fixture).
+async function revealStockTemperatureMarker({marker,markerState,initial,readFrame,turn,settle,counts,report=()=>{}}){
+ const key='sensor.native_brain_temperature';
+ assert.equal(initial.markers.filter(row=>row[0]===key&&row[1]==='input').length,1,'exact configured temperature marker missing from selected geometry');
+ const baseline=counts();
+ const current=async()=>{
+  const frame=await readFrame();
+  assert.deepEqual(frame.markers,initial.markers,'temperature reveal keeps the actual selected marker roster');
+  assert.equal(await marker.count(),1,'exact selected temperature marker missing or duplicated');
+  const state=await markerState();
+  assert(state&&typeof state.hidden==='boolean'&&typeof state.ready==='boolean','exact physical marker and selected owner are current');
+  assert.equal(await marker.isVisible(),!state.hidden,'only the renderer’s deliberate hidden flag admits yaw');
+  assert(state.hidden||state.ready,'visible marker is genuinely interactive');
+  assert.deepEqual(counts(),baseline,'ordinary camera reveal sends no scoped read, history, action or new socket');
+  return {frame,hidden:state.hidden};
+ };
+ let shown=await current(),turns=0;
+ report(shown.hidden?'initial-renderer-hidden':'initial-visible',0);
+ for(;turns<24&&shown.hidden;turns++){
+  await turn();await settle();
+  const next=await current();
+  assert.notDeepEqual(next.frame.pose.rotation,shown.frame.pose.rotation,'ordinary yaw activation changes the actual selected camera');
+  shown=next;
+ }
+ report(shown.hidden?'still-hidden':'visible',turns);
+ assert.equal(shown.hidden,false,'exact temperature marker remains unreachable after one bounded yaw sweep');
+ assert.deepEqual(counts(),baseline,'no new traffic while revealing the exact marker');
+ return shown.frame;
+}
 function start(script,args,find){
  const isCore=script==='disposable_ha_fixture.py'||script==='menu_return_core_fixture.py';
  const fixturePath=path.join(root,'scripts',script);
@@ -2014,9 +2046,38 @@ async function assertSeparateAppConnection(section){
 
 
   await turnCamera();
-  const zoneBookmarkFrame=await settledSelectedFrame(),zoneBookmark=zoneBookmarkFrame.geometry;
-  const tempMarker=panel.locator('.native-brain-markers').getByRole('button',{name:/Native Brain Temperature/});
+  const selectedBeforeReveal=await settledSelectedFrame();
+  const revealFigure=await stage.elementHandle();assert(revealFigure);
+  const temperatureKey=panel.locator('.native-brain-markers button[data-brain-key="sensor.native_brain_temperature"]');
+  assert.equal(await temperatureKey.count(),1,'exact selected temperature marker missing or duplicated');
+  const revealMarker=await temperatureKey.elementHandle();assert(revealMarker);
+  const revealSeq=await revealFigure.evaluate(figure=>figure.getRootNode().host?.seq);
+  assert(Number.isSafeInteger(revealSeq));
+  const revealHash=await appHash();
+  await quiet('temperature-marker-reveal-start');
+  const zoneBookmarkFrame=await revealStockTemperatureMarker({
+   marker:temperatureKey,initial:selectedBeforeReveal,
+   markerState:()=>temperatureKey.evaluate((el,{original,figure,seq,anchor})=>{
+    const host=figure.getRootNode().host,doc=figure.ownerDocument,witness=doc.stockCameraOwnerWitness;
+    if(el!==original||!el.isConnected||!figure.isConnected||!figure.contains(el)||el.ownerDocument!==doc||el.dataset.brainKey!=='sensor.native_brain_temperature'||
+       el.dataset.nodeType!=='input'||host!==witness?.host||host.anchor!==anchor||host.seq!==seq||host.nativeView!=='brain'||host.room!==null||
+       host.ha?.user?.id!==witness.actor||host.ha?.user?.is_admin!==true||host.ha?.connection!==witness.connection||witness.connection?.connected!==true||
+       (witness.connection.socket??null)!==witness.socket||witness.socket&&witness.socket.readyState!==1||doc.hidden)return null;
+    const style=doc.defaultView.getComputedStyle(el),box=el.getBoundingClientRect();
+    return {hidden:el.hidden,ready:!el.hidden&&!el.disabled&&el.tabIndex>=0&&el.getAttribute('aria-hidden')!=='true'&&
+     style.display!=='none'&&style.visibility==='visible'&&box.width>0&&box.height>0};
+   },{original:revealMarker,figure:revealFigure,seq:revealSeq,anchor:cameraAnchor}),
+   readFrame:async()=>assertStockSelectedAtlasFrame(await revealFigure.evaluate(inspectStockSelectedAtlasFrame),expectedSelectedAtlas),
+   turn:()=>cameraBar.getByRole('button',{name:'Rechts drehen',exact:true}).click({timeout:2500}),
+   settle:settleBrainSize,
+   counts:()=>[scopedReadAudit.length,historyCalls,deviceWrites.length,sceneRequests.length,browserMutationAudit.length,traceSocket],
+   report:(state,turns)=>console.log('Stock selected temperature marker',JSON.stringify({state,turns})),
+  }),zoneBookmark=zoneBookmarkFrame.geometry;
+  assert.equal(await appHash(),revealHash,'ordinary yaw keeps the exact selected route');
+  const tempMarker=temperatureKey.and(panel.locator('.native-brain-markers').getByRole('button',{name:/Native Brain Temperature/}));
+  assert.equal(await tempMarker.count(),1,'exact visible temperature pin retains its accessible name');
   await tempMarker.focus();
+  assert.equal(await tempMarker.evaluate(el=>el.getRootNode().activeElement===el),true);
   const quickHistory=panel.getByRole('tooltip');
   await quickHistory.getByRole('img',{name:'Native Brain Temperature · Verlauf der letzten 6 Stunden',exact:true}).waitFor();
   await quickHistory.locator('.brain-sensor-current').getByText('18,75 °C',{exact:true}).waitFor();
