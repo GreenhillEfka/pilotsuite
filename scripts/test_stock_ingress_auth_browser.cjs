@@ -4,6 +4,85 @@ const {spawn}=require('node:child_process'), readline=require('node:readline'), 
 const root=path.resolve(__dirname,'..'), python=process.env.HA_PROTOCOL_PYTHON;
 const menuOnly=process.env.PILOTSUITE_AUTH_MENU_ONLY==='1';
 const sharedHistoryOnly=process.env.PILOTSUITE_TEST_SHARED_DISPLAY_HISTORY==='1';
+
+function inspectStockSelectedAtlasFrame(figure){
+ const doc=figure.ownerDocument,host=figure.getRootNode().host,witness=doc.stockCameraOwnerWitness,
+  panel=figure.closest('.brain-panel'),seq=host?.seq,canvases=[...figure.querySelectorAll('canvas.brain-anatomy-underlay')],
+  status=panel?.querySelectorAll('.brain-mini-anatomy-status');
+ if(!witness||witness.host!==host||witness.doc!==doc||!host?.isConnected||host.ha?.user?.id!==witness.actor||host.ha?.user?.is_admin!==true||doc.hidden||doc.visibilityState==='hidden'||
+    host.ha?.connection!==witness.connection||witness.connection?.connected!==true||
+    (witness.connection.socket??null)!==witness.socket||witness.socket&&witness.socket.readyState!==1||
+    !Number.isSafeInteger(seq)||host.nativeView!=='brain'||host.offline!==false||host.closest('[hidden]')||
+    !panel?.isConnected||panel.hidden||panel.closest('[hidden]')||panel.dataset.brainLevel!=='zone'||!figure.isConnected||figure.hidden||figure.dataset.anatomyMini!=='true'||
+    figure.dataset.anatomyUnderlay!=='true'||canvases.length!==1||status?.length!==1||status[0].hidden||
+    !/^Dieselbe anatomische Zone(?: · (?:gemeinsame PilotSuite-Zuordnung|aktuelle Zonenliste \(nicht gespeichert\)))? · Zugeordnete Entitäten auf diesem Modellsegment \(symbolisch, keine physischen Geräteorte\); Gruppen und Regelstruktur schematisch\./.test(status[0].textContent))return null;
+ const canvas=canvases[0],style=doc.defaultView.getComputedStyle(canvas),box=canvas.getBoundingClientRect(),
+  crumb=panel.querySelectorAll('.native-brain-crumbs [aria-current="location"] .brain-overview-swatch[data-zone-key]');
+ const panelStyle=doc.defaultView.getComputedStyle(panel),panelBox=panel.getBoundingClientRect();
+ if(crumb.length!==1||panelStyle.display==='none'||panelStyle.visibility!=='visible'||!(panelBox.width>0&&panelBox.height>0)||canvas.hidden||!canvas.isConnected||style.display==='none'||style.visibility!=='visible'||
+    !(box.width>0&&box.height>0&&canvas.width>0&&canvas.height>0))return null;
+ const selected=crumb[0].dataset.zoneKey;
+ const current=()=>{try{const location=host.workspaceLocation();return host.seq===seq&&host.nativeView==='brain'&&host.offline===false&&
+   host.ha?.user?.id===witness.actor&&host.ha?.user?.is_admin===true&&host.ha?.connection===witness.connection&&
+   witness.connection.connected===true&&(witness.connection.socket??null)===witness.socket&&
+   (!witness.socket||witness.socket.readyState===1)&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+   host.isConnected&&!host.closest('[hidden]')&&panel.isConnected&&!panel.hidden&&!panel.closest('[hidden]')&&
+   figure.isConnected&&!figure.hidden&&figure.dataset.anatomyUnderlay==='true'&&figure.dataset.anatomyMini==='true'&&
+   location?.anchor===selected&&location.room===null&&host.anchor===selected&&host.seq===seq;}catch{return false;}};
+ if(!current())return null;
+ // The already populated renderer has a current linked program and bound
+ // buffers. Observe its existing values, without creating or changing a draw.
+ const gl=canvas.getContext('webgl'),program=gl?.getParameter(gl.CURRENT_PROGRAM);
+ if(!program||gl.isContextLost()||!gl.getProgramParameter(program,gl.LINK_STATUS)||
+    !gl.getParameter(gl.ARRAY_BUFFER_BINDING)||!gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING))return null;
+ const uniform=name=>{const location=gl.getUniformLocation(program,name);return location?gl.getUniform(program,location):null;};
+ const vector=(name,length)=>{const value=uniform(name);return value?.length===length?[...value]:null;};
+ const rotation=vector('rotation',4),lens=vector('lens',3),pan=vector('pan',2),
+  center=vector('modelCenter',3),scale=uniform('modelScale');
+ if(!rotation||!lens||!pan||!center||![...rotation,...lens,...pan,...center,scale].every(Number.isFinite)||scale<=0)return null;
+ const svg=figure.querySelector('.brain-drawing'),viewBox=svg?.getAttribute('viewBox')?.split(' ').map(Number);
+ if(viewBox?.length!==4||!viewBox.every(Number.isFinite)||viewBox[0]!==0||viewBox[1]!==0||viewBox[2]<=0||viewBox[3]<=0||
+    lens[0]<Math.fround(3.2)||lens[0]>8||Math.abs(Math.hypot(rotation[0],rotation[1])-1)>1e-6||Math.abs(Math.hypot(rotation[2],rotation[3])-1)>1e-6)return null;
+ const focal=1.15*Math.max(viewBox[2],viewBox[3]);
+ if(lens[1]!==Math.fround(2*focal/viewBox[2])||lens[2]!==Math.fround(2*focal/viewBox[3]))return null;
+ const buttons=[...figure.querySelectorAll('.native-brain-markers > button[data-brain-key]')],
+  markers=buttons.map(el=>[el.dataset.brainKey,el.dataset.nodeType]),
+  geometry=[...figure.querySelectorAll('.brain-objects circle')].map(circle=>[circle.getAttribute('r'),circle.parentNode.getAttribute('transform')]),
+  layer=figure.querySelector('.brain-objects'),groups=[...layer?.children??[]],used=new Set(),keyed=[];
+ if(!buttons.length||groups.length!==buttons.length||geometry.length!==buttons.length)return null;
+ const pixel=value=>typeof value==='string'&&/^-?(?:\d+(?:\.\d*)?|\.\d+)px$/.test(value)?Number.parseFloat(value):NaN;
+ for(const [index,button] of buttons.entries()){
+  const z=button.style.zIndex;if(!/^[1-9]\d*$/.test(z)||Number(z)>groups.length||used.has(z))return null;used.add(z);
+  const group=groups[Number(z)-1],circle=group?.children?.[0],raw=geometry[Number(z)-1];
+  if(group?.localName!=='g'||group.parentNode!==layer||group.children.length!==1||circle?.localName!=='circle'||
+     circle.parentNode!==group||circle.getAttribute('r')!==raw[0]||group.getAttribute('transform')!==raw[1])return null;
+  const point=/^translate\((-?[\d.eE+-]+) (-?[\d.eE+-]+)\)$/.exec(raw[1])?.slice(1).map(Number),
+   x=pixel(button.style.left),y=pixel(button.style.top);
+  // Only CSS serialization of the HTML position can round; raw SVG
+  // geometry stays exact. A swapped key/position never matches its circle.
+  if(!point||![...point,x,y].every(Number.isFinite)||Math.abs(x-point[0])>.01||Math.abs(y-point[1])>.01)return null;
+  keyed.push([...markers[index],...raw]);
+ }
+ const frame={anchor:selected,hue:crumb[0].querySelector('circle')?.getAttribute('fill'),markers,geometry,keyed,
+  pose:{rotation,lens,pan},center,scale,vertexBytes:gl.getBufferParameter(gl.ARRAY_BUFFER,gl.BUFFER_SIZE),
+  indexBytes:gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER,gl.BUFFER_SIZE)};
+ return current()&&canvases[0]===figure.querySelector('canvas.brain-anatomy-underlay')&&canvas.isConnected&&!canvas.hidden?frame:null;
+}
+function assertStockSelectedAtlasFrame(frame,expected){
+ assert(frame,'exact current verified selected anatomical surface is ready');
+ assert.equal(frame.anchor,expected.anchor);assert.equal(frame.hue,expected.hue);
+ assert.equal(frame.vertexBytes,expected.vertexBytes);assert.equal(frame.indexBytes,expected.indexBytes);
+ assert.deepEqual(frame.center,expected.center);assert.equal(frame.scale,expected.scale);
+ assert(frame.markers.length>0&&frame.markers.every(([key,kind])=>typeof key==='string'&&key&&typeof kind==='string'&&kind));
+ assert.equal(new Set(frame.markers.map(([key])=>key)).size,frame.markers.length);
+ assert.equal(frame.geometry.length,frame.markers.length,'one raw geometry row per actual marker');
+ assert.equal(frame.keyed.length,frame.markers.length);
+ assert.deepEqual(frame.keyed.map(row=>row.slice(0,2)),frame.markers,'exact marker identity in keyed geometry');
+ assert.deepEqual(frame.keyed.map(row=>JSON.stringify(row.slice(2))).sort(),frame.geometry.map(row=>JSON.stringify(row)).sort(),'every keyed raw row belongs to the exact rendered frame');
+ assert(frame.geometry.every(([radius,pos])=>typeof radius==='string'&&Number(radius)>0&&Number.isFinite(Number(radius))&&
+   typeof pos==='string'&&/^translate\((-?[\d.eE+-]+) (-?[\d.eE+-]+)\)$/.exec(pos)?.slice(1).every(value=>Number.isFinite(Number(value)))));
+ return frame;
+}
 function start(script,args,find){
  const isCore=script==='disposable_ha_fixture.py'||script==='menu_return_core_fixture.py';
  const fixturePath=path.join(root,'scripts',script);
@@ -1690,6 +1769,48 @@ async function assertSeparateAppConnection(section){
     return geometry;
   };
   const initialOverview=await settledOverviewGeometry();
+  // Bind the genuine selected volume to the exact already admitted overview
+  // color, rather than expecting the incident's random fixture registry slot.
+  const atlasRoot=path.join(root,'pilotsuite/pilotsuite/web/app-panel');
+  const hashAsset=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex');
+  const manifestRaw=fs.readFileSync(path.join(atlasRoot,'brain-volume-r48-v1-manifest.json'));
+  assert.equal(hashAsset(manifestRaw),'e0e3b8991b80c711c8542e8c59aac8bdb49e0fbce0cbcd9fb29487fea0092a20');
+  const manifest=JSON.parse(manifestRaw),paletteRaw=fs.readFileSync(path.join(atlasRoot,'brain-anatomy-segments-v1.json'));
+  assert.equal(hashAsset(paletteRaw),manifest.sourceAssetPins['brain-anatomy-segments-v1.json']);
+  const palette=JSON.parse(paletteRaw).slice(0,13).map((row,slot)=>{assert.equal(row.id,slot);return row.color.toLowerCase();});
+  const cameraAnchor='binary_sensor.native_presence_0',swatch=mapCard.locator('.brain-overview-swatch[data-zone-key="'+cameraAnchor+'"] circle');
+  assert.equal(await swatch.count(),1);
+  const hue=(await swatch.getAttribute('fill')).toLowerCase(),slot=palette.indexOf(hue);
+  assert(slot>=0&&palette.lastIndexOf(hue)===slot,'selected zone has one actually assigned canonical anatomical color');
+  const asset='brain-volume-r48-v1-slot-'+slot,files=manifest.views['slot-'+slot].files,
+   vertex=fs.readFileSync(path.join(atlasRoot,asset+'.vertices.bin'));
+  assert.equal(vertex.length,files[asset+'.vertices.bin'].bytes);
+  assert.equal(hashAsset(vertex),files[asset+'.vertices.bin'].sha256);
+  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(let i=0;i<vertex.length;i+=24)for(let k=0;k<3;k++){
+   const v=vertex.readFloatLE(i+k*4);lo[k]=Math.min(lo[k],v);hi[k]=Math.max(hi[k],v);
+  }
+  const expectedSelectedAtlas={anchor:cameraAnchor,hue,center:hi.map((n,k)=>Math.fround((n+lo[k])/2)),
+   scale:Math.fround(Math.min(1.6,1.8/Math.max(...hi.map((n,k)=>n-lo[k])))),
+   vertexBytes:vertex.length,indexBytes:files[asset+'.indices.bin'].bytes};
+  assert(await appFrame.locator('ps-zone-action').first().evaluate(host=>{
+   const doc=host.ownerDocument,actor=host.ha?.user?.id,connection=host.ha?.connection;
+   if(!host.isConnected||!actor||host.ha?.user?.is_admin!==true||connection?.connected!==true)return false;
+   doc.stockCameraOwnerWitness={host,doc,actor,connection,socket:connection.socket??null};return true;
+  }));
+  const settledSelectedFrame=async()=>{
+   const zone=appFrame.getByRole('region',{name:'Zonenkarte: native presence 0',exact:true});
+   const figure=zone.locator('.brain-figure[data-anatomy-mini="true"][data-anatomy-underlay="true"]:has(canvas.brain-anatomy-underlay:not([hidden]))');
+   await figure.waitFor({state:'visible',timeout:30000});
+   await zone.locator('.brain-mini-anatomy-status').filter({hasText:/^Dieselbe anatomische Zone.*Zugeordnete Entitäten auf diesem Modellsegment/}).waitFor({state:'visible',timeout:30000});
+   await settleBrainSize();
+   return assertStockSelectedAtlasFrame(await figure.evaluate(inspectStockSelectedAtlasFrame),expectedSelectedAtlas);
+  };
+  const sameSelectedCamera=(frame,bookmark)=>{
+   assert.deepEqual(frame.markers,bookmark.markers,'same exact selected marker identities');
+   assert.deepEqual(frame.keyed,bookmark.keyed,'same exact raw geometry for each selected marker');
+   assert.deepEqual(frame.pose,bookmark.pose,'same current selected renderer camera uniforms');
+  };
   const tilt=cameraBar.getByRole('group',{name:'Neigen',exact:true});
   assert.equal(await tilt.getByRole('button').count(),2);
   for(const width of [1280,320,393]){
@@ -1769,6 +1890,9 @@ async function assertSeparateAppConnection(section){
   await retryBrain.click();
   await retryBrain.waitFor({state:'hidden'});
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
+  // The actual successful retry must rebind the previously confirmed full
+  // assignment; a merely visible symbolic grid is not a selected atlas.
+  await settledSelectedFrame();
   const stage=appFrame.locator('.brain-figure');
   await stage.focus();
   const panel=appFrame.locator('.brain-panel');
@@ -1890,7 +2014,7 @@ async function assertSeparateAppConnection(section){
 
 
   await turnCamera();
-  const zoneBookmark=await scopeGeometry();
+  const zoneBookmarkFrame=await settledSelectedFrame(),zoneBookmark=zoneBookmarkFrame.geometry;
   const tempMarker=panel.locator('.native-brain-markers').getByRole('button',{name:/Native Brain Temperature/});
   await tempMarker.focus();
   const quickHistory=panel.getByRole('tooltip');
@@ -2156,13 +2280,15 @@ async function assertSeparateAppConnection(section){
   assert.equal(await hasFocus(appFrame.locator('.brain-index summary')),true,'expired shared shortcut restores focus in the native shadow root');
   await turnCamera();await zoomCamera();
   await appFrame.getByRole('button',{name:'native presence 0',exact:true}).click();
-  assert.deepEqual(await scopeGeometry(),zoneBookmark,'returning from a rule restores zone geometry');
+  const returnedZoneFrame=await settledSelectedFrame();sameSelectedCamera(returnedZoneFrame,zoneBookmarkFrame);
+  assert.deepEqual(returnedZoneFrame.geometry,zoneBookmark,'returning from a rule restores zone geometry');
   assert.equal(await stage.evaluate(el=>el.getRootNode().activeElement===el),true);
   await appFrame.getByRole('button',{name:'Gesamtübersicht',exact:true}).click();
   assert.deepEqual(await settledOverviewGeometry(),overviewBookmark,'returning restores overview orientation and zoom');
   await mapCard.getByRole('button',{name:'In native presence 0 zoomen',exact:true}).click();
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
-  assert.deepEqual(await scopeGeometry(),zoneBookmark,'reopening the same zone keeps its separate view');
+  const reopenedZoneFrame=await settledSelectedFrame();sameSelectedCamera(reopenedZoneFrame,zoneBookmarkFrame);
+  assert.deepEqual(reopenedZoneFrame.geometry,zoneBookmark,'reopening the same zone keeps its separate view');
   const newRun=appFrame.getByRole('button',{name:'Zum neu bestätigten Regelschritt',exact:true});
   const resumedEvidence=appFrame.getByRole('button',{name:'Live beobachten',exact:true});
   await resumedEvidence.waitFor();

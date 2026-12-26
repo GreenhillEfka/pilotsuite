@@ -1262,7 +1262,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   anatomyToggle.append(anatomyCheckbox,elem('span','','Anatomische Kontur (neutrale Vorschau)'));anatomyToggle.hidden=true;
   anatomyStatus.setAttribute('role','status');anatomyStatus.hidden=true;
   if(!embedded)camera.append(anatomyToggle,anatomyStatus);
-  let anatomyPreparation=null,anatomyDisabledByUser=false,overviewAnatomy=null,overviewSymbolic=null,symbolicPaint=null,miniAnatomy=null;
+  let anatomyPreparation=null,anatomyDisabledByUser=false,overviewAnatomy=null,overviewReadySurface=null,overviewSymbolic=null,symbolicPaint=null,miniAnatomy=null;
   const symbolicOwnerCurrent=owner=>{try{return typeof owner==='function'&&owner()===true&&view.isConnected&&!view.hidden&&!doc.hidden&&doc.visibilityState!=='hidden';}catch{return false;}};
   const clearSymbolicPaint=()=>{
     const old=symbolicPaint;if(!old)return;symbolicPaint=null;applyAnatomicalPalette(null);
@@ -1282,7 +1282,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   };
   const cancelAnatomyPreparation=()=>{const old=anatomyPreparation;anatomyPreparation=null;if(old){old.abort();onOverviewAnatomySettled?.();}};
   anatomyCheckbox.addEventListener('change',async()=>{
-    anatomyDisabledByUser=!anatomyCheckbox.checked;overviewAnatomy=null;retireSymbolicAssignment();
+    anatomyDisabledByUser=!anatomyCheckbox.checked;overviewAnatomy=null;overviewReadySurface=null;retireSymbolicAssignment();
     delete stage.dataset.anatomyFullyBound;
     if(!scene||embedded||view.dataset.brainLevel!=='overview')return;
     cancelAnatomyPreparation();
@@ -1320,6 +1320,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           new Set(slots.values()).size===clean.length;
         stage.toggleAttribute('data-anatomy-fully-bound',fullyBound);
         overviewAnatomy=fullyBound&&stage.hasAttribute('data-anatomy-anchored')&&presentation?.overviewCurrent?.()===true?presentation:null;
+        const canvases=stage.querySelectorAll('.brain-anatomy-underlay');
+        overviewReadySurface=overviewAnatomy&&canvases.length===1?
+          {presentation:overviewAnatomy,renderer:scene.anatomyRenderer,scope:scene.scope,canvas:canvases[0],load:scene.anatomyLoad,controller}:null;
         onOverviewAnatomySettled?.();
         anatomyStatus.textContent=presentation?
         (presentation.source==='shared'?'Anatomische Zonenfarben aus bestätigter gemeinsamer PilotSuite-Zuordnung':
@@ -1330,7 +1333,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           ' HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.':
         'Neutrale Anatomie · Zonenpositionen weiterhin symbolisch. HRA, Kristen Browne/Heidi Schlehlein (2023), CC BY 4.0 · DOI 10.48539/HBM929.XKCL.339.';
       }
-      if(result==='fallback'){overviewAnatomy=null;delete stage.dataset.anatomyFullyBound;applyAnatomicalPalette(null);anatomyCheckbox.checked=false;anatomyStatus.textContent='Anatomische Kontur nicht verfügbar. Symbolische Karte bleibt aktiv.';cancelAnatomyPreparation();}
+      if(result==='fallback'){overviewAnatomy=null;overviewReadySurface=null;delete stage.dataset.anatomyFullyBound;applyAnatomicalPalette(null);anatomyCheckbox.checked=false;anatomyStatus.textContent='Anatomische Kontur nicht verfügbar. Symbolische Karte bleibt aktiv.';cancelAnatomyPreparation();}
     },presentation);
   });
   const tagDisplays=[];
@@ -3250,8 +3253,51 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(selectedSensor)clearActiveCue();
     index.hidden=!!selectedSensor;if(mapFailed&&!selectedSensor)index.open=true;
   }
+  // A failed preselection must not discard an independently admitted Full
+  // surface that never left the overview. Capture its physical identities
+  // before the read; never reconstruct a retired proof from checkbox state.
+  function failedDrillOverviewCurrent(witness){
+    try{
+      const canvas=witness?.canvas,renderer=witness?.renderer,prior=witness?.presentation;
+      const visible=node=>{
+        const box=node.getBoundingClientRect(),css=doc.defaultView.getComputedStyle(node);
+        return [box.left,box.top,box.right,box.bottom,box.width,box.height].every(Number.isFinite)&&
+          box.width>0&&box.height>0&&css.display!=='none'&&css.visibility==='visible';
+      };
+      return !!witness&&witness===overviewReadySurface&&!embedded&&!mapFailed&&!zone&&!selected&&!selectedDevice&&!selectedSensor&&
+        host.isConnected&&!host.hidden&&host.ownerDocument===doc&&view.parentElement===host&&
+        view.isConnected&&!view.hidden&&view.ownerDocument===doc&&view.dataset.brainLevel==='overview'&&stage.isConnected&&!stage.hidden&&
+        stage.ownerDocument===doc&&stage.parentElement===view&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+        cameraScope==='overview'&&anatomyCheckbox.checked&&!anatomyDisabledByUser&&witness.controller===anatomyPreparation&&
+        !!anatomyPreparation&&!anatomyPreparation.signal.aborted&&prior===overviewAnatomy&&prior.volumeAtlasRequired===true&&
+        prior.volumeRosterComplete===true&&!!prior.volumeAtlasToken&&typeof prior.volumeAtlasBind==='function'&&prior.overviewCurrent?.()===true&&
+        !!scene&&scene.view===view&&scene.stage===stage&&scene.lifetime?.signal.aborted===false&&scene.scope===witness.scope&&
+        scene.scope?.spatialOverview===true&&scene.anatomyMini===false&&witness.load===scene.anatomyLoad&&scene.anatomyLoad?.signal.aborted===false&&
+        !!renderer&&scene.anatomyRenderer===renderer&&renderer.geometryMode==='brain-volume-r48-v1'&&
+        stage.dataset.anatomyUnderlay==='true'&&stage.hasAttribute('data-anatomy-anchored')&&stage.hasAttribute('data-anatomy-fully-bound')&&
+        !!canvas&&canvas.isConnected&&!canvas.hidden&&canvas.ownerDocument===doc&&canvas.parentElement===stage&&
+        stage.querySelectorAll('.brain-anatomy-underlay').length===1&&stage.querySelector('.brain-anatomy-underlay')===canvas&&visible(stage)&&visible(canvas);
+    }catch{return false;}
+  }
+  function captureFailedDrillOverview(){
+    const witness=overviewReadySurface;return failedDrillOverviewCurrent(witness)?witness:null;
+  }
+  function recoverFailedDrillOverview(witness){
+    if(failedDrillOverviewCurrent(witness)){
+      // No selected rows were published, so leave the current Full renderer,
+      // original proof and camera alone. Only retire failed navigation cues.
+      anatomicalArrival=null;scene.zoomTransfer=null;cancelSearchFlight();clearSearchSelection();closeHitChoice(false);
+      clearPassiveTimers();resetActivePaths();clearCompletedRunCue(false);refreshOverviewPresence();refreshLegend();return;
+    }
+    // A selected, changed, hidden or retired surface cannot be recovered
+    // from old data. Keep the error's fallback neutral until explicit entry.
+    overviewReadySurface=null;cancelAnatomyPreparation();anatomyCheckbox.checked=false;anatomyStatus.hidden=true;
+    delete stage.dataset.anatomyFullyBound;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);
+    showOverview(false,false);
+  }
   function showOverview(focus=false){
-    retireSymbolicAssignment();anatomicalArrival=null;overviewAnatomy=null;miniAnatomy=null;
+    const autoAnatomy=arguments[1]!==false; // Only the explicit failed-drill neutral fallback suppresses the default.
+    retireSymbolicAssignment();anatomicalArrival=null;overviewAnatomy=null;overviewReadySurface=null;miniAnatomy=null;
     const returnKey=focus&&!embedded?zone?.key:null;
     denseWithdrawn=false;withdrawDenseCoverage(false);clearPassiveTimers();clearSceneSearchCard();scopedScenes=[];scopedSearchRuleBindings=[];
     ruleListReturn=null;
@@ -3357,7 +3403,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     }
     refreshSearch();
     setCameraScope('overview',true);refreshOverviewPresence();refreshLegend();
-    if(defaultAnatomy&&!anatomyDisabledByUser&&!anatomyToggle.hidden&&!anatomyCheckbox.checked){
+    if(autoAnatomy&&defaultAnatomy&&!anatomyDisabledByUser&&!anatomyToggle.hidden&&!anatomyCheckbox.checked){
       anatomyCheckbox.checked=true;anatomyCheckbox.dispatchEvent(new Event('change'));
     }
     // Return to the exact named zone, not its namesake or a hidden map
@@ -3433,6 +3479,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     catch{return false;}
   };
   function showZone(anchor, inventory, assigned=[], focus=true, preservePage=false, members=null, deviceScope=null){
+    overviewReadySurface=null;
     if(!embedded&&!zone&&scene&&stage.dataset.anatomyUnderlay==='true'&&stage.hasAttribute('data-anatomy-anchored')&&clean.some(row=>row.key===anchor))anatomicalArrival=anchor;
     else if(zone?.key!==anchor)anatomicalArrival=null;
     if(denseWithdrawn&&(members===null||deviceScope===null||selectionScopeCurrent?.(anchor)!==true))return;
@@ -5482,7 +5529,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     refreshLegend();
   };
   return {
-    showZone,showOverview,updateSensors,clearConfiguredNextTime,refreshRuleOperation,
+    showZone,showOverview,captureFailedDrillOverview,recoverFailedDrillOverview,updateSensors,clearConfiguredNextTime,refreshRuleOperation,
     refreshMedia(){for(const entry of deepMedia.values())entry.update?.();},
     refreshZoneControl(){
       const jump=controls.querySelector('[data-ps-embedded-zone-control]');
@@ -5637,7 +5684,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       clearSymbolicPaint();miniAnatomy={anchor:zone.key,presentation,current:()=>current()&&prior.overviewCurrent()};restoreMiniAnatomy();return true;
     },
     clearZoneAnatomy(){
-      retireSymbolicAssignment();if(embedded)return;overviewAnatomy=null;miniAnatomy=null;cancelAnatomyPreparation();delete stage.dataset.anatomyFullyBound;anatomyCheckbox.checked=false;anatomyStatus.hidden=true;delete stage.dataset.anatomyMini;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);mapActions.querySelector('.brain-mini-anatomy-status')?.remove();
+      retireSymbolicAssignment();if(embedded)return;overviewAnatomy=null;overviewReadySurface=null;miniAnatomy=null;cancelAnatomyPreparation();delete stage.dataset.anatomyFullyBound;anatomyCheckbox.checked=false;anatomyStatus.hidden=true;delete stage.dataset.anatomyMini;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);mapActions.querySelector('.brain-mini-anatomy-status')?.remove();
     },
     pauseCameras(){retireSymbolicAssignment();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();for(const entry of deepCameras.values())entry.suspend?.();},
     dispose(){retireSymbolicAssignment();clearCompletedRunCue(false);withdrawDenseCoverage(false);finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);if(nativeQuickPeek){doc.removeEventListener('scroll',quickPeekScroll,true);if(scope!==doc)scope.removeEventListener('scroll',quickPeekScroll,true);}presenceArrival.dispose();clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},

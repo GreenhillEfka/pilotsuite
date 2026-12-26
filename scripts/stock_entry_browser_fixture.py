@@ -91,10 +91,202 @@ def camera_media_arrival(counts, path):
         counts['foreign'] = min(2, counts['foreign'] + 1)
 
 
+CAMERA_FIFTH_PATH = '/api/hls/'+'b'*64+'/master_playlist.m3u8'
+
+
+def camera_media_path(path):
+    return 'camera_proxy' in path or '/api/hls/' in path
+
+
+class CameraGatewayHold:
+    """Disposable semantic-camera wire fence. Never a real HA media proxy."""
+
+    def __init__(self, counts, emit):
+        self.counts = counts
+        self.emit = emit
+        self.host = None
+        self.phase = 'before'
+        self.stats = dict(arm=0, fence=0, release=0, before=0, authorized=0, after=0,
+                          held=0, released_hold=0, forbidden=0, forward_attempts=0,
+                          write_faults=0, early_terminal=0, faults=0)
+        self.held_at_fence = False
+        self.open_at_fence = False
+        self.transport_outcome = 'none'
+        self.transport = None
+        self.writer = None
+        self.release_event = asyncio.Event()
+        self.done = asyncio.Event()
+
+    def bump(self, key):
+        self.stats[key] = min(2, self.stats[key] + 1)
+
+    def event(self, event):
+        self.emit(json.dumps({'camera_hold_event': event}, separators=(',', ':')))
+
+    def zero_writer(self, writer):
+        try:
+            if type(writer.output_size) is int and writer.output_size == 0:
+                return True
+        except Exception:
+            pass
+        self.bump('write_faults')
+        return False
+
+    def abort(self, transport, writer):
+        # aiohttp's CancelledError handler does not finish_response. The
+        # exact captured HTTP transport is closed without generating even
+        # an error response or handing bytes to an upstream handler.
+        self.zero_writer(writer)
+        try:
+            if transport is None:
+                self.bump('faults')
+                return 'unconfirmed'
+            old = transport.is_closing()
+            if type(old) is not bool:
+                self.bump('faults')
+                return 'unconfirmed'
+            if not old:
+                transport.abort()
+            if transport.is_closing() is True:
+                return 'already-closing' if old else 'aborted'
+        except Exception:
+            pass
+        finally:
+            self.zero_writer(writer)
+        self.bump('faults')
+        return 'unconfirmed'
+
+    def reject(self, request):
+        self.bump('forbidden')
+        try:
+            self.abort(request.transport, request.writer)
+        except Exception:
+            self.bump('faults')
+        raise asyncio.CancelledError
+
+    def arrival(self, path):
+        camera_media_arrival(self.counts, path)
+        if path == CAMERA_FIFTH_PATH:
+            self.bump('before' if self.phase == 'before' else 'authorized' if self.phase == 'armed' else 'after')
+
+    async def expect(self, request, default):
+        # aiohttp runs the route Expect handler BEFORE middleware. The
+        # default may emit 100 Continue (and reset output_size) or return
+        # an error without reaching the camera ledger. Deny these media
+        # requests at that earlier boundary, once, without any response.
+        if camera_media_path(request.path):
+            self.arrival(request.path)
+            self.reject(request)
+        return await default(request)
+
+    async def media(self, request, handler):
+        path = request.path
+        if not camera_media_path(path):
+            return await handler(request)
+        self.arrival(path)
+        if self.phase != 'armed' or self.stats['held'] != 0 or self.stats['faults'] or self.stats['forbidden']:
+            self.reject(request)
+        try:
+            transport, writer = request.transport, request.writer
+            local = transport.get_extra_info('peername') if transport is not None else None
+            exact = (path == CAMERA_FIFTH_PATH and request.raw_path == CAMERA_FIFTH_PATH
+                     and request.method == 'GET' and request.headers.get('Host') == self.host
+                     and request.headers.get('Content-Length') in (None, '0')
+                     and 'Transfer-Encoding' not in request.headers and 'Expect' not in request.headers
+                     and request.can_read_body is False and isinstance(local, tuple) and len(local) == 2
+                     and local[0] == '127.0.0.1' and type(local[1]) is int and 0 < local[1] < 65536
+                     and transport.is_closing() is False and self.zero_writer(writer))
+        except Exception:
+            exact = False
+        if not exact:
+            self.reject(request)
+        self.transport, self.writer = transport, writer
+        self.bump('held')
+        try:
+            self.event('held')
+            await self.release_event.wait()
+            if self.phase == 'released':
+                self.bump('released_hold')
+            else:
+                self.bump('early_terminal')
+        except asyncio.CancelledError:
+            self.bump('early_terminal')
+        except Exception:
+            self.bump('faults')
+        finally:
+            self.transport_outcome = self.abort(transport, writer)
+            self.done.set()
+        raise asyncio.CancelledError
+
+    def forward_guard(self, request):
+        # Independent fail-closed gate at the one upstream forwarding
+        # function. No camera path may ever reach the real fixture app.
+        if camera_media_path(request.path):
+            self.bump('forward_attempts')
+            self.reject(request)
+
+    async def control(self, line):
+        if line == 'arm5\n' and self.phase == 'before' and isinstance(self.host, str) and self.host.startswith('127.0.0.1:') and not any(self.counts.values()) and not self.stats['faults']:
+            self.bump('arm')
+            self.phase = 'armed'
+            self.event('armed')
+        elif line == 'fence5\n' and self.phase == 'armed' and not self.stats['faults']:
+            self.bump('fence')
+            self.phase = 'fenced'
+            self.held_at_fence = self.stats['held'] == 1 and not self.done.is_set() and not self.release_event.is_set()
+            try:
+                self.open_at_fence = self.held_at_fence and self.transport.is_closing() is False and self.zero_writer(self.writer)
+            except Exception:
+                self.bump('faults')
+            self.event('fenced')
+        elif line == 'release5\n' and self.phase == 'fenced' and not self.stats['faults']:
+            self.bump('release')
+            self.phase = 'released'
+            self.release_event.set()
+            if self.stats['held']:
+                await self.done.wait()
+            self.event('released')
+        else:
+            self.bump('faults')
+            self.event('fault')
+
+    async def eof(self):
+        # On an earlier RED, let the exact owned transport close naturally
+        # through cleanup, but never manufacture a successful release ACK.
+        if self.phase != 'released':
+            self.phase = 'cleanup'
+            self.release_event.set()
+        if self.stats['held']:
+            await self.done.wait()
+
+    def audit(self):
+        return {**self.stats, 'phase': self.phase, 'held_at_fence': self.held_at_fence,
+                'open_at_fence': self.open_at_fence, 'transport': self.transport_outcome}
+
+
+def install_camera_gateway_routes(gateway, hold, forward):
+    # Retain the exact aiohttp default Expect behavior for ordinary
+    # nonmedia traffic. This reference router is never attached or run.
+    default = web.UrlDispatcher().add_get('/{tail:.*}', forward, allow_head=False).handle_expect_header
+
+    async def expect(request):
+        return await hold.expect(request, default)
+
+    async def deny_other_method(request):
+        # The old GET-only router returned this exact 405 for non-GET.
+        # A deny-only method route is necessary because SystemRoute
+        # otherwise uses its default Expect handler before middleware.
+        raise web.HTTPMethodNotAllowed(request.method, ['GET'])
+
+    gateway.router.add_get('/{tail:.*}', forward, allow_head=False, expect_handler=expect)
+    gateway.router.add_route('*', '/{tail:.*}', deny_other_method, expect_handler=expect)
+
+
 async def serve(directory, phase):
     import os
     audit_camera = phase == 'empty' and os.environ.get('PILOTSUITE_TEST_CAMERA_SEMANTIC') in ('mini','full')
     camera_media = dict(fifth=0, other=0, snapshot=0, foreign=0)
+    hold = CameraGatewayHold(camera_media, lambda line: print(line, flush=True)) if audit_camera else None
 
     data = Path(directory)
     os.environ.update(PILOTSUITE_CANONICAL_BUILD='1', PILOTSUITE_DATA_DIR=directory,
@@ -227,6 +419,8 @@ async def serve(directory, phase):
         backend = await start_site(app_runner, '127.0.0.1')
         async with ClientSession(auto_decompress=False, trust_env=False) as session:
             async def forward(request):
+                if hold is not None:
+                    hold.forward_guard(request)
                 if not request.raw_path.startswith(PREFIX + '/'):
                     raise web.HTTPNotFound()
                 if request.method != 'GET':
@@ -240,15 +434,19 @@ async def serve(directory, phase):
             if audit_camera:
                 @web.middleware
                 async def camera_origin_audit(request, handler):
-                    camera_media_arrival(camera_media, request.path)
-                    return await handler(request)
+                    return await hold.media(request, handler)
                 gateway = web.Application(middlewares=[camera_origin_audit])
             else:
                 gateway = web.Application()
-            gateway.router.add_get('/{tail:.*}', forward, allow_head=False)
+            if hold is not None:
+                install_camera_gateway_routes(gateway, hold, forward)
+            else:
+                gateway.router.add_get('/{tail:.*}', forward, allow_head=False)
             proxy = web.AppRunner(gateway)
             await proxy.setup()
             port = await start_site(proxy, '127.0.0.1')
+            if hold is not None:
+                hold.host = f'127.0.0.1:{port}'
             print(json.dumps({'workspace': f'http://127.0.0.1:{port}{PREFIX}/',
                               'root': f'http://127.0.0.1:{backend}/'}), flush=True)
             if phase in ('attention','status-list','galaxy'):
@@ -280,6 +478,10 @@ async def serve(directory, phase):
                         raise ValueError(command)
                     print(json.dumps({'applied': command}), flush=True)
                 assert {p.name:p.read_bytes() for p in data.glob('*.sqlite*')} == before
+            elif hold is not None:
+                while line := await asyncio.to_thread(sys.stdin.readline):
+                    await hold.control(line)
+                await hold.eof()
             else:
                 await asyncio.to_thread(sys.stdin.buffer.read)
             assert await service.zones.list() == expected, 'Native reads must not create or alter local profiles'
@@ -296,6 +498,7 @@ async def serve(directory, phase):
             assert not service.client._token
     if audit_camera:
         print(json.dumps({'camera_media_audit': camera_media}), flush=True)
+        print(json.dumps({'camera_hold_audit': hold.audit()}, separators=(',', ':')), flush=True)
 
 
 if __name__ == '__main__':

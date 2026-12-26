@@ -23,7 +23,9 @@ for(const [surface,scenePath,renderPath,brainPath,zonePath] of [
  // The current Full owner has a separate single-use history launch. Both
  // authorities must be retired before clearRun can synchronously redraw.
  const makeBorrowed=source=>new Function('env',`let selection=env.ticket,historyLaunch=env.historyLaunch;const brain=env.brain,activityButton=null,activityInfo=null;`+source+`;return {stop,current:()=>selection===env.ticket,historyRetired:()=>historyLaunch===null};`);
- const defaultAnatomy=new Function('mapFailed',`let changes=0;const defaultAnatomy=true,anatomyDisabledByUser=false,anatomyToggle={hidden:mapFailed},anatomyCheckbox={checked:false,dispatchEvent:event=>{if(event.type==='change')changes++;}},Event=class{constructor(type){this.type=type;}};`+cut(b,'    if(defaultAnatomy&&!anatomyDisabledByUser','    // Return to the exact named zone')+`;return changes;`);
+ const defaultAnatomy=new Function('mapFailed','args',`let changes=0;const defaultAnatomy=true,anatomyDisabledByUser=false,anatomyToggle={hidden:mapFailed},anatomyCheckbox={checked:false,dispatchEvent:event=>{if(event.type==='change')changes++;}},Event=class{constructor(type){this.type=type;}};function showOverview(focus=false){`+
+  cut(b,'    const autoAnatomy=arguments[1]!==false;','    retireSymbolicAssignment();')+
+  cut(b,'    if(autoAnatomy&&defaultAnatomy&&!anatomyDisabledByUser','    // Return to the exact named zone')+`};showOverview(...args);return changes;`);
  assert.match(b,/anatomyToggle\.hidden=embedded\|\|view\.dataset\.brainLevel!=='overview'\|\|mapFailed/);
  function setup({mode='zone',point=()=>[.3,.2,.1],initialRenderer=true,borrowedStop=stopSrc}={}){
   const nodes=[{button:{dataset:{brainKey:'binary_sensor.fixture',nodeType:'input'}}},{button:{dataset:{brainKey:'automation.fixture',nodeType:'rule'}}}];
@@ -39,7 +41,7 @@ for(const [surface,scenePath,renderPath,brainPath,zonePath] of [
   const ticket={traceVisible:true,flashTimer:null,ticket:{stop(){witnessed('ticket');env.stops++;}},activityFeed:{stop(){witnessed('activity');env.stops++;}}};
   const historyLaunch={t:ticket,launch:{}};
   borrowed=makeBorrowed(borrowedStop)({ticket,historyLaunch,brain:{clearRun(){witnessed('clearRun');clearRun();},clearActivePaths(){witnessed('clearActivePaths');}}});
-  return {scene,env,nodes,f,borrowed,renderer,setAdmitted:fn=>{admitted=fn;},symbolic:()=>nodes.map(n=>n.world),canReload:()=>defaultAnatomy(f.isFailed())};
+  return {scene,env,nodes,f,borrowed,renderer,setAdmitted:fn=>{admitted=fn;},symbolic:()=>nodes.map(n=>n.world),canReload:(...args)=>defaultAnatomy(f.isFailed(),args)};
  }
  const baseline=()=>{const x=setup({initialRenderer:false});x.scene.scopeLayout(320);return x.symbolic();};
  const assertRetiredBeforeCleanup=x=>assert.deepEqual(x.env.teardown,['clearRun','clearActivePaths','activity','ticket'].map(step=>({step,selectionRetired:true,historyRetired:true})));
@@ -47,6 +49,12 @@ for(const [surface,scenePath,renderPath,brainPath,zonePath] of [
   const x=setup();x.setAdmitted(x.borrowed.current);assert(x.borrowed.current());assert.equal(x.borrowed.historyRetired(),false);x.borrowed.stop();
   assert.equal(x.borrowed.current(),false);assert.equal(x.borrowed.historyRetired(),true);assertRetiredBeforeCleanup(x);assert.equal(x.env.stops,2);assert.equal(x.scene.anatomyRenderer,null);assert.equal(x.env.removed,1);assert.deepEqual(x.env.failures,['fallback']);
   assert.equal(x.f.isFailed(),false,'retired selected enhancement must not kill the whole scene');assert.equal(x.env.destroyed,0);assert.equal(x.env.presenceClears,0);assert.equal(x.env.legendRefreshes,0);assert.equal(x.canReload(),1,'default current overview anatomy is still eligible');assert.deepEqual(x.symbolic(),baseline());
+ });
+ test(surface+' explicit failed-drill neutral overview alone suppresses default anatomy, genuine map failure still blocks all modes',()=>{
+  const ready=setup();assert.equal(ready.canReload(),1,'ordinary omitted option');assert.equal(ready.canReload(false,true),1,'ordinary explicit true');
+  assert.equal(ready.canReload(false,false),0,'explicit neutral failed-drill return must not auto-reactivate');
+  const broken=setup({point(){throw Error('real geometry failure');}});broken.scene.setVerifiedRoute(null);assert.equal(broken.f.isFailed(),true);
+  assert.equal(broken.canReload(),0);assert.equal(broken.canReload(false,true),0);assert.equal(broken.canReload(false,false),0);
  });
  test(surface+' teardown oracle detects a missing or too-late history retirement even if selected geometry retires',()=>{
   const before='selection=null;historyLaunch=null;clearTrace(old)';

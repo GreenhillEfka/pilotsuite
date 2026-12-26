@@ -525,7 +525,7 @@ function psNativeMediaWitnessRead(panel,anchor){
 }
 
 // Generated package expectation. The frontend field identifies this loaded zone entry module.
-const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"6608dfa5e0a8b8bfcec6b516c4e028e2cef64e74f6437b8c38ea0f603f9f1965"});
+const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"449d39b5c9387561280cdc6161bdf6c15dfbbd595489a2cabcaae25fc67c6482"});
 // Generated from the workspace.css token blocks; parity tested. Scoped to PilotSuite, not HA dialogs.
 const PILOT_WORKSPACE_THEME=`:host([data-ps-native-theme]){--ps-bg:#F3F6FB;--ps-panel:#FFF;--ps-soft:#E9EFF9;--ps-line:#BAC8DF;--ps-text:#162238;--ps-muted:#4C5F7B;--ps-accent:#17617E;--ps-tint:#E2F3F8;--ps-brand-violet:#6747AE;--ps-warn:#82430b;--ps-warning-bg:#fff1dd;--ps-shadow:0 6px 28px #16223808;--ps-gap:20px;--ps-pad:24px;}:host([data-ps-native-theme="dark"]){--ps-bg:#0A152C;--ps-panel:#111D37;--ps-soft:#1A2946;--ps-line:#425574;--ps-text:#F6F8FF;--ps-muted:#B9C9E2;--ps-accent:#43E7FF;--ps-tint:#173B52;--ps-brand-violet:#D89AFF;--ps-warn:#ffcf8d;--ps-warning-bg:#443321;--ps-shadow:0 6px 28px #0002;}:host([data-ps-native-theme]){--ps-title:clamp(1.55rem,2.5vw,2.1rem);--ps-section-title:1.15rem;--ps-card-title:1rem;
  --ps-weight-heading:750;--ps-weight-action:650;--ps-line-height:1.55;
@@ -13151,6 +13151,7 @@ class PilotSuiteAction extends HTMLElement {
           if(!current())return;
           const operationRead=operationLease=!wanted&&nativeAdmin===true?psRuleOperationRead(this,anchor,originalCurrent,{app:inAppShell,watchCurrent:()=>!inAppShell||originalTicket.registryReady===true&&originalTicket.registryCurrent?.()===true}):null;
           retryDrill.hidden=true;retryDrill.onclick=null;
+          const failedOverview=brain.captureFailedDrillOverview();let selectedAttempted=false;
           if(!observing)setHistoricalStatus(wanted?'Historischer Beleg wird erneut geprüft …':detail?.rule?'Regelzuordnung wird geprüft …':detail?'Sensorzuordnung wird geprüft …':'Zonendaten werden gelesen …');
           try{
             if(inAppShell&&this.ha.panelContract?.legacy!==true&&typeof this.ha.watchNativeBrainScope==='function'){
@@ -13235,7 +13236,7 @@ class PilotSuiteAction extends HTMLElement {
                 rows.push(...zone.device_scope.cameras.filter(id=>typeof id==='string'&&/^camera\.[a-z0-9_]{1,128}$/.test(id)));
               originalScope={anchor,entities:new Set(rows.filter(id=>rows.indexOf(id)===rows.lastIndexOf(id))),helpers,projection:zone,current:originalCurrent};
             }
-            originalTicket.received=true;
+            selectedAttempted=true;originalTicket.received=true;
             brain.showZone(anchor,available?graph.rules:[],zone.sensors?.items??[],true,false,zone.members??[],
               {...zone.device_scope,parameters:zone.rule_parameters??[],covers:zone.covers??[],legacyMemberCards,scenes:sceneSearchScope?.rows??[],inventoryScenes:zone.scenes,inventoryThermostats:zone.thermostats,inventoryVacuums:zone.vacuums,searchRuleParameters:sceneEpoch===sceneSearchEpoch,inventoryCoverage:{sensorsIncomplete:zone.sensors?.truncated===true||!Array.isArray(zone.sensors?.items),topologyUnavailable:!available,denseScopeWatched:!inAppShell||this.ha.panelContract?.legacy!==true&&originalTicket.registryReady===true,
                 gatewayCurrent:()=>inAppShell?originalTicket.registryCurrent?.()===true:!!gatewayEpoch&&gatewayEpoch===this.gatewayEpoch,
@@ -13287,7 +13288,7 @@ class PilotSuiteAction extends HTMLElement {
           }catch{operationRead?.clear();originalTicket.received=false;if(current()){
             this.setBrainWorkspaceSelection();stopDrillRegistry(originalTicket);if(observing)observing.finish(null);
             pauseObservation?.();
-            brain.showOverview();
+            brain.recoverFailedDrillOverview(selectedAttempted?null:failedOverview);
             setHistoricalStatus('Die Zone konnte nicht geladen werden. Es werden keine alten Zonendaten angezeigt.');
             allowRead(anchor,observing?null:wanted,detail);
           }}
