@@ -2406,6 +2406,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const m=button(regions,node.label,node.original?()=>scopedCameras.includes(node.key)&&(cameraAdapter||stockOriginalOnly&&cameraOriginalNotice&&canEntityDetails?.(node.key)===true)?openCameraDevice(node.key):canEntityDetails?.(node.key)?onEntityDetails(node.key,m):onOriginalEntity(node.key,m):node.open?()=>node.open(m):()=>{});m.className='brain-region';
     m.title=node.label;m.dataset.brainKey=node.key;m.dataset.brainMarker=String(index+1);
     if(node.kind)m.dataset.nodeType=node.kind;
+    // Name the existing actionable rule, not its decorative caption, glyph or path number.
+    if(node.kind==='rule'&&typeof node.open==='function'&&!node.original)m.setAttribute('aria-label',node.label);
     if(node.original&&!node.quick&&inlineEntityDetailsMode==='app'&&!scopedCameras.includes(node.key)){
       const existing=m.onclick;
       m.onclick=event=>{if(!view.isConnected)return;

@@ -334,19 +334,44 @@ const server=http.createServer(async(req,res)=>{
         ]);
         assert.deepEqual(roundHull(await volumeData()),roundHull(returnedView));
         returnedView=await volumeData();
-        assert.equal(await wheel(-80),false);
-        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
-        assert.equal(await wheel(-80),false);
+        // One continuous authored hover transaction: keep the original
+        // physical pointer and dispatch both steps without a locator/heading
+        // round trip that can move it to a new gesture or exceed 350 ms.
+        const entryGesture=await pin.evaluate(el=>{
+          const hulls=()=>[...el.ownerDocument.querySelectorAll('.brain-zone-hull')].map(p=>[
+            p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
+          ]);
+          const box=el.getBoundingClientRect(),clientX=box.left+box.width/2,clientY=box.top+box.height/2;
+          const before=hulls(),tick=()=>el.dispatchEvent(new WheelEvent('wheel',{
+            deltaY:-80,bubbles:true,cancelable:true,clientX,clientY
+          }));
+          const started=performance.now(),first=tick(),middle=hulls();
+          const middleLevel=el.ownerDocument.querySelector('.brain-panel').getAttribute('data-brain-level');
+          const middleDrills=(window.drilledZones??[]).slice(),elapsed=performance.now()-started;
+          const second=tick();
+          return {before,middle,first,second,middleLevel,middleDrills,elapsed};
+        });
+        assert.deepEqual(entryGesture.before,returnedView,'overview pose at start of continuous hover');
+        assert.equal(entryGesture.first,false);
+        assert.equal(entryGesture.middleLevel,'overview');
+        assert.deepEqual(entryGesture.middleDrills,[],'first inward step does not drill');
+        assert.notDeepEqual(entryGesture.middle,entryGesture.before,'first inward step changes the map');
+        assert(entryGesture.elapsed<350,'continuous hover fixture must exercise the same bounded gesture');
+        assert.equal(entryGesture.second,false);
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
         assert.deepEqual(await page.evaluate(()=>window.drilledZones),['binary_sensor.work'],'exact hovered zone only');
         assert.equal(await page.evaluate(()=>window.sent.length),0,'navigation is not a device action');
-        const priorOrbit=await page.evaluate(()=>window.beforeDrill);
+        const thresholdOrbit=await page.evaluate(()=>window.beforeDrill);
+        // onDrill runs AFTER the final inward draw. That transient entry
+        // pose must not replace the exact pregesture overview bookmark.
+        assert.notDeepEqual(thresholdOrbit,entryGesture.before,'threshold draw differs from overview before gesture');
+        assert.notDeepEqual(thresholdOrbit,entryGesture.middle,'second inward step changes the map before drill');
         await stage.focus();
         const zoomOut=()=>stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:160,bubbles:true,cancelable:true})));
         assert.equal(await zoomOut(),false);
         assert.equal(await zoomOut(),false);
         await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
-        assert.deepEqual(await volumeData(),priorOrbit,'outward threshold restores exact overview orbit');
+        assert.deepEqual(await volumeData(),entryGesture.before,'outward threshold restores exact pregesture overview orbit');
         returnedView=await volumeData();
         await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();

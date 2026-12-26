@@ -96,9 +96,38 @@ const assetsOK=x=>own(x,PATHS)&&PATHS.every(k=>own(x[k],['bytes','sha256'])&&Num
 function receiptPass(x){return own(x,['schema','surface','status','stage','frames','layout','assets','transport','contextClosed','browserClosed','server','error'])&&x.schema==='pilotsuite/authored-active-marker-layout/1'&&['native','packaged-app'].includes(x.surface)&&x.status==='PASS_LAYOUT_ONLY'&&x.stage==='done'&&x.error===null&&Array.isArray(x.frames)&&x.frames.length===4&&x.frames.every(frameRecordOK)&&statusOK(x.layout)&&assetsOK(x.assets)&&transportOK(x.transport,x.assets)&&x.contextClosed===true&&x.browserClosed===true&&serverClosedOK(x.server);}
 const boundedReceipt=x=>Buffer.byteLength(JSON.stringify(x),'utf8')<=65536;
 function fixedError(error){return error?.name==='AssertionError'?'assertion':error?.name==='TimeoutError'?'timeout':'other';}
+// RED-only categorical failure location. The existing PASS/cleanup receipt
+// and every layout assertion stay unchanged; never echo a thrown message.
+const FRAME_STEPS=Object.freeze(['frame-geometry','frame-reduced','frame-normal','frame-keyframes','frame-receipt']);
+const LAYOUT_STEPS=Object.freeze(['initial-page','initial-drill','initial-map','initial-owner','initial-roster','initial-viewport','initial-identity','initial-proof','publish','two-roster',...FRAME_STEPS,'two-return','retire-first','remaining-roster','remaining-return','final-owner','final-receipt']);
+const ASSERTION_CODES=Object.freeze({
+ 'exact authored viewport':'viewport','exact fixture path state':'path-state',
+ 'actual stage client/rounded clip, not whole stage viewport':'stage-clip',
+ 'exact two authored rule observations':'row-roster','exact current badge roster':'badge-roster',
+ 'exact physical rule marker and full accessible name':'marker-identity',
+ 'visual-only direct caption and real label':'caption-identity',
+ 'actual visible hit within viewport and every ancestor clip':'hit-clip',
+ 'actual visible caption within viewport and every ancestor clip':'caption-clip',
+ 'actual visible label within viewport and every ancestor clip':'label-clip',
+ 'preserve 44px marker hit target':'hit-size','label within caption (ellipsis allowed)':'label-bounds',
+ 'exact visual-only badge':'badge-identity','badge real bounds and ancestor clips':'badge-clip',
+ 'distinct badge/label do not overlap':'badge-label-overlap','retired rule cannot retain the badge':'stale-badge',
+ 'adjacent visible authored rule captions do not overlap':'adjacent-caption-overlap',
+ 'actual authored rule handle':'initial-handle','full original accessible name before active badge':'initial-name',
+ 'same named rule before active badge':'initial-identity','same measured stage after resize':'resize-frame',
+ 'exact bounded actual frame':'frame-receipt'
+});
+function layoutFailureDiagnostic(step,accepted,error){
+ const phase=LAYOUT_STEPS.includes(step)?step:'unmarked';
+ const frames=Number.isSafeInteger(accepted)&&accepted>=0&&accepted<=CASES.length?accepted:null;
+ const c=FRAME_STEPS.includes(phase)&&frames!==null?CASES[frames]:null;
+ let assertion=null;try{if(error?.name==='AssertionError')assertion=typeof error.message==='string'&&Object.hasOwn(ASSERTION_CODES,error.message)?ASSERTION_CODES[error.message]:'unclassified';}catch{assertion='unclassified';}
+ return {schema:'pilotsuite/authored-active-marker-layout-failure/1',phase,acceptedFrames:frames,frame:c?{width:c[0],active:c[1]}:null,assertion};
+}
 const passText=surface=>'PASS '+(surface==='packaged-app'?'packaged App renderer':'Native renderer')+' actual browser layout of separate authored synthetic two/one receipts: 320/1280, same two physical accessible markers, client/ancestor/rounded clips, adjacent captions and badge/label nonoverlap; no stock HA or timer qualification';
 async function runAuthoredLayoutOnly({webkit,surface,source,files,html,exercise}){
- const book=transport(),track={sockets:new Set(),pending:new Set(),closeEvents:0},bodyTasks=new Set();let server,browser,context,page,host=null,stage='preload',error=null,layout=null,assets=null;const frames=[];
+ const book=transport(),track={sockets:new Set(),pending:new Set(),closeEvents:0},bodyTasks=new Set();let server,browser,context,page,host=null,stage='preload',error=null,layout=null,assets=null,layoutStep='unmarked',layoutFailure=null;const frames=[];
+ const markLayout=step=>{layoutStep=LAYOUT_STEPS.includes(step)?step:'unmarked';};
  const acceptFrame=row=>{assert(frameRecordOK(row,frames.length)&&Buffer.byteLength(JSON.stringify([...frames,row]))<60000,'exact bounded actual frame');frames.push(row);};
  try{
   const ciWebKit=pinnedCIWebKit(webkit);assert(['native','packaged-app'].includes(surface));const expectedSource=path.resolve(__dirname,surface==='native'?'../custom_components/pilotsuite_single_action':'../pilotsuite/pilotsuite/web/app-panel');assert.equal(source,expectedSource);const expectedFiles={'/native_brain.js':surface==='native'?'native_brain.js':'brain-v7.js','/brain-scene-v5.js':surface==='native'?'shared_brain_scene.js':'brain-scene-v5.js'};assert.deepEqual(files,expectedFiles);
@@ -113,8 +142,8 @@ async function runAuthoredLayoutOnly({webkit,surface,source,files,html,exercise}
   stage='context-open';context=await browser.newContext({viewport:{width:320,height:780},serviceWorkers:'block',reducedMotion:'no-preference'});page=await context.newPage();page.setDefaultTimeout(3000);
   context.on('page',other=>{if(other!==page)increment(book,'popups');});context.on('serviceworker',()=>increment(book,'serviceWorkers'));context.on('requestfailed',()=>increment(book,'requestFailed'));context.on('response',r=>{const task=observeResponse(book,page,origin,r,assets);bodyTasks.add(task);void task.then(()=>bodyTasks.delete(task),()=>{bodyTasks.delete(task);increment(book,'responseFaults');});});context.on('requestfinished',r=>observeFinished(book,page,origin,r));page.on('pageerror',()=>increment(book,'pageErrors'));page.on('crash',()=>increment(book,'pageCrashes'));page.on('websocket',()=>increment(book,'wsObserved'));
   stage='route-install';await context.route('**/*',createRouteHandler(book,page,origin));await context.routeWebSocket(()=>true,socket=>{increment(book,'wsBlocked');try{void socket.close({code:1008,reason:'authored fixture'}).catch(()=>increment(book,'routeErrors'));}catch{increment(book,'routeErrors');}});
-  stage='layout';const measuredLayout=await exercise(page,origin,acceptFrame);assert(statusOK(measuredLayout));layout=measuredLayout;await Promise.all([...bodyTasks]);assert(frames.length===4&&context.pages().length===1&&page.frames().length===1&&context.serviceWorkers().length===0&&transportOK(book,assets));
- }catch(e){error=fixedError(e);}
+  stage='layout';const measuredLayout=await exercise(page,origin,acceptFrame,markLayout);markLayout('final-receipt');assert(statusOK(measuredLayout));layout=measuredLayout;await Promise.all([...bodyTasks]);assert(frames.length===4&&context.pages().length===1&&page.frames().length===1&&context.serviceWorkers().length===0&&transportOK(book,assets));
+ }catch(e){error=fixedError(e);if(stage==='layout')layoutFailure=layoutFailureDiagnostic(layoutStep,frames.length,e);}
  // Independently attempt EVERY owned cleanup, including earlier failures. No
  // PASS before the final actual cleanup and transport observations agree.
  const observedStage=stage,closed=await finishOwned(context,browser,server,track);await Promise.all([...bodyTasks]);
@@ -123,6 +152,6 @@ async function runAuthoredLayoutOnly({webkit,surface,source,files,html,exercise}
  if(!passed){row.status='RED';row.stage=error?observedStage:'cleanup';row.error=error??'cleanup';}
  // Exact categorical receipt is bounded and contains no URL/header/body/error text.
  if(!boundedReceipt(row)){row.status='RED';row.stage='receipt';row.error='overflow';row.frames=[];}
- console.log('ATLAS_MARKER_LAYOUT_CLEANUP '+JSON.stringify(row));if(passed)console.log(passText(surface));return passed;
+ console.log('ATLAS_MARKER_LAYOUT_CLEANUP '+JSON.stringify(row));if(!passed&&layoutFailure)console.log('ATLAS_MARKER_LAYOUT_FAILURE '+JSON.stringify(layoutFailure));if(passed)console.log(passText(surface));return passed;
 }
-module.exports={browserRequestPath,serverRequestPath,createRouteHandler,createServerHandler,observeResponse,observeFinished,transport,transportOK,frameRecordOK,closeContext,closeBrowser,closeServer,finishOwned,receiptPass,boundedReceipt,runAuthoredLayoutOnly,passText,pinnedCIWebKit};
+module.exports={browserRequestPath,serverRequestPath,createRouteHandler,createServerHandler,observeResponse,observeFinished,transport,transportOK,frameRecordOK,closeContext,closeBrowser,closeServer,finishOwned,receiptPass,boundedReceipt,runAuthoredLayoutOnly,passText,pinnedCIWebKit,layoutFailureDiagnostic};

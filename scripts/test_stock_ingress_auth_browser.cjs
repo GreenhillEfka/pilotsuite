@@ -1761,6 +1761,7 @@ async function assertSeparateAppConnection(section){
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
   const expectedLegend=[
     ['configured','Nur konfiguriert','.brain-configured-edge'],
+    ['association','Konfigurierter Bedingungs- oder Helferbezug · keine Ausführung bestätigt','.brain-rule-association'],
     ['pulse','Sensorwert geändert','.brain-live-input-pulse'],
     ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
     ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
@@ -1776,7 +1777,7 @@ async function assertSeparateAppConnection(section){
   const checkVisibleLegend=async()=>assert.deepEqual(...await legend.evaluate((node,kinds)=>{
     const drawing=node.parentElement.querySelector('.brain-drawing');
     const actual=[...node.querySelectorAll('.brain-legend-list > li:not([hidden])')].map(li=>li.dataset.legendKind);
-    const expected=kinds.filter(([, ,selector])=>drawing.querySelector(selector)).map(([kind])=>kind);
+    const expected=kinds.filter(([, ,selector])=>[...drawing.querySelectorAll(selector)].some(shape=>shape.localName!=='path'||!!shape.getAttribute('d')?.trim())).map(([kind])=>kind);
     return [actual,expected];
   },expectedLegend),'collapsed legend contains only types drawn in this view');
   await checkVisibleLegend();
@@ -1790,6 +1791,7 @@ async function assertSeparateAppConnection(section){
     else await legend.getByText(label,{exact:true}).waitFor();
   }
   assert.equal(await legendRows.count(),expectedLegend.length,'only the expected semantic legend kinds');
+  assert.deepEqual(await legendRows.evaluateAll(rows=>rows.map(row=>row.dataset.legendKind)),expectedLegend.map(([kind])=>kind),'exact ordered semantic legend identities without duplicates');
   assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),selectedZoneLegend.length);
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});

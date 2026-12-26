@@ -55,13 +55,19 @@ function callWitness(actor,admin,op,fields={}){return {actor,admin,request:{type
 function assertPriorSymbolicCalls(rows,actor,anchor){
  // The earlier synthetic fixture has only these existing normal read
  // shapes (including initial House and automatic selected-zone reads).
+ // The single normal full-zone visit also mounts its existing Zonenende
+ // status section, even with no configured controls or automation runs.
+ // This is the one read-only end_status, not end_preview or execution.
+ const endRead=callWitness(actor,true,'end_status',{anchor});
  const allowed=[callWitness(actor,true,'workspace'),callWitness(actor,true,'workspace',{include_overview_context:true}),
   callWitness(actor,true,'workspace',{anchor}),callWitness(actor,true,'workspace',{anchor,include_device_scope:true,include_rule_parameters:true}),
   callWitness(actor,true,'brain_topology',{anchor}),callWitness(actor,true,'brain_runs',{anchor}),
-  callWitness(actor,true,'zone_activity',{anchor}),callWitness(actor,true,'zone_buttons',{anchor})];
+  callWitness(actor,true,'zone_activity',{anchor}),callWitness(actor,true,'zone_buttons',{anchor}),endRead];
  const exact=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(key=>a[key]===b[key]);
- assert(rows.length>0&&rows.every(row=>allowed.some(w=>row&&Object.keys(row).length===3&&row.actor===w.actor&&row.admin===w.admin&&exact(row.request,w.request))),
+ const matches=(row,w)=>row&&Object.keys(row).length===3&&row.actor===w.actor&&row.admin===w.admin&&exact(row.request,w.request);
+ assert(rows.length>0&&rows.every(row=>allowed.some(w=>matches(row,w))),
   'earlier symbolic fixture may only dispatch its exact old-actor passive reads');
+ assert.equal(rows.filter(row=>matches(row,endRead)).length,1,'one existing selected-zone end status read');
 }
 function assertHeldMetadataTerminal(state){
  assert.equal(state.events.length,1,'one exact held Request terminal event');

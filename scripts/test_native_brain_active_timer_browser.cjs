@@ -108,43 +108,43 @@ const source=path.resolve(__dirname,usePackagedApp?'../pilotsuite/pilotsuite/web
   const files={'/native_brain.js':usePackagedApp?'brain-v7.js':'native_brain.js','/brain-scene-v5.js':usePackagedApp?'brain-scene-v5.js':'shared_brain_scene.js'};
   if(layoutOnly){
     const {runAuthoredLayoutOnly}=require('./brain_active_marker_layout_runtime.cjs');
-    const passed=await runAuthoredLayoutOnly({webkit,surface:usePackagedApp?'packaged-app':'native',source,files,html:selectedFixture,exercise:async(page,origin,acceptFrame)=>{
-        await page.goto(origin+'/');const panel=page.locator('.brain-panel'),scene=panel.locator('.brain-figure');
-        await panel.getByRole('button',{name:'In Layoutzone zoomen',exact:true}).click();
+    const passed=await runAuthoredLayoutOnly({webkit,surface:usePackagedApp?'packaged-app':'native',source,files,html:selectedFixture,exercise:async(page,origin,acceptFrame,mark)=>{
+        mark('initial-page');await page.goto(origin+'/');const panel=page.locator('.brain-panel'),scene=panel.locator('.brain-figure');
+        mark('initial-drill');await panel.getByRole('button',{name:'In Layoutzone zoomen',exact:true}).click();
         await panel.getByRole('heading',{name:'Zonenkarte: Layoutzone',exact:true}).waitFor();
-        assert.equal(await scene.getAttribute('data-brain-complete-map'),'');assert.equal(await scene.getAttribute('data-brain-coverage-map'),null);
+        mark('initial-map');assert.equal(await scene.getAttribute('data-brain-complete-map'),'');assert.equal(await scene.getAttribute('data-brain-coverage-map'),null);
         assert.equal(await panel.getAttribute('data-brain-level'),'zone');
-        assert.deepEqual(await page.evaluate(()=>window.layoutReceipt.status()),{drills:1,phase:0,current:true});
-        assert.deepEqual((await scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(els=>els.map(e=>e.dataset.brainKey))).sort(),LAYOUT_RULES.map(r=>r.key));
+        mark('initial-owner');assert.deepEqual(await page.evaluate(()=>window.layoutReceipt.status()),{drills:1,phase:0,current:true});
+        mark('initial-roster');assert.deepEqual((await scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(els=>els.map(e=>e.dataset.brainKey))).sort(),LAYOUT_RULES.map(r=>r.key));
         assert.equal(await scene.locator('.brain-rule-node-caption > .brain-rule-node-caption-label').count(),2);
-        await page.waitForFunction(()=>window.innerWidth===320&&Math.abs(document.querySelector('.brain-drawing').viewBox.baseVal.width-document.querySelector('.brain-figure').getBoundingClientRect().width)<1);
-        const identity=await captureActiveMarkerIdentity(scene);
+        mark('initial-viewport');await page.waitForFunction(()=>window.innerWidth===320&&Math.abs(document.querySelector('.brain-drawing').viewBox.baseVal.width-document.querySelector('.brain-figure').getBoundingClientRect().width)<1);
+        mark('initial-identity');const identity=await captureActiveMarkerIdentity(scene);
         try{
-          const mapView=await scene.locator('.brain-drawing').getAttribute('viewBox');
+          mark('initial-proof');const mapView=await scene.locator('.brain-drawing').getAttribute('viewBox');
           const pulses=()=>scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(nodes=>nodes.filter(n=>getComputedStyle(n).animationName==='ps-brain-current-proof-pulse').map(n=>n.dataset.brainKey).sort());
           assert.deepEqual(await pulses(),[]);assert.equal(await scene.locator('.brain-live-path-number').count(),0);
-          assert.equal(await page.evaluate(()=>window.layoutReceipt.publish()),true);
+          mark('publish');assert.equal(await page.evaluate(()=>window.layoutReceipt.publish()),true);
           const numbers=scene.locator('.brain-live-path-number'),list=panel.locator('.brain-active-paths');
-          assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 1','Pfad 2']);
+          mark('two-roster');assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 1','Pfad 2']);
           for(const width of [1280,320]){
-            await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'two'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r0','1'],['automation.r1','2']]);
-            assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
-            await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,LAYOUT_RULES.map(r=>r.key));
-            const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r0','1'],['automation.r1','2']]);assert.equal(keyframes,true);
-            acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
+            mark('frame-geometry');await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'two'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r0','1'],['automation.r1','2']]);
+            mark('frame-reduced');assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
+            mark('frame-normal');await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,LAYOUT_RULES.map(r=>r.key));
+            mark('frame-keyframes');const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r0','1'],['automation.r1','2']]);assert.equal(keyframes,true);
+            mark('frame-receipt');acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
           }
-          const twoMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(twoMapViewRestored,true);
-          await page.evaluate(()=>window.layoutReceipt.retireFirst());
-          assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 2']);
+          mark('two-return');const twoMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(twoMapViewRestored,true);
+          mark('retire-first');await page.evaluate(()=>window.layoutReceipt.retireFirst());
+          mark('remaining-roster');assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 2']);
           for(const width of [1280,320]){
-            await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'remaining'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r1','2']]);
-            assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
-            await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,['automation.r1']);
-            const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r1','2']]);assert.equal(keyframes,true);
-            acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
+            mark('frame-geometry');await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'remaining'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r1','2']]);
+            mark('frame-reduced');assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
+            mark('frame-normal');await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,['automation.r1']);
+            mark('frame-keyframes');const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r1','2']]);assert.equal(keyframes,true);
+            mark('frame-receipt');acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
           }
-          const oneMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(oneMapViewRestored,true);
-          const layoutStatus=await page.evaluate(()=>window.layoutReceipt.status());assert.deepEqual(layoutStatus,{drills:1,phase:2,current:true});
+          mark('remaining-return');const oneMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(oneMapViewRestored,true);
+          mark('final-owner');const layoutStatus=await page.evaluate(()=>window.layoutReceipt.status());assert.deepEqual(layoutStatus,{drills:1,phase:2,current:true});
           return {...layoutStatus,twoMapViewRestored,oneMapViewRestored};
         }finally{await identity.dispose();}
     }});if(!passed)process.exitCode=1;return;

@@ -57,3 +57,15 @@ test('portable authored mode uses only pinned installed CI WebKit and never a pr
  assert(driver.includes('layoutOnly?\'playwright\':process.env.PILOTSUITE_PLAYWRIGHT||\'playwright\''));assert(driver.includes('!process.env.PILOTSUITE_WEBKIT_PATH'));
  const compact='ci_check node scripts/test_native_brain_active_timer_browser.cjs',layout=compact+' --active-marker-layout';assert.equal(ci.split('\n').filter(l=>l.trim()===layout).length,1);assert(ci.includes(compact+'\n          '+layout+'\n'));
 });
+
+test('RED-only layout failure records exact closed phase/frame and assertion category, never raw values',()=>{
+ const assertFailure=(message)=>Object.assign(new Error(message),{name:'AssertionError'});
+ const f=h.layoutFailureDiagnostic('frame-geometry',0,assertFailure('actual visible label within viewport and every ancestor clip'));
+ assert.deepEqual(f,{schema:'pilotsuite/authored-active-marker-layout-failure/1',phase:'frame-geometry',acceptedFrames:0,frame:{width:1280,active:'two'},assertion:'label-clip'});
+ assert.deepEqual(h.layoutFailureDiagnostic('frame-normal',1,assertFailure('PRIVATE actual 123 / URL')).frame,{width:320,active:'two'});
+ const late=h.layoutFailureDiagnostic('frame-receipt',3,assertFailure('exact bounded actual frame'));assert.equal(late.assertion,'frame-receipt');assert.deepEqual(late.frame,{width:320,active:'remaining'});
+ const early=h.layoutFailureDiagnostic('initial-owner',0,assertFailure('PRIVATE raw'));assert.equal(early.frame,null);assert.equal(early.assertion,'unclassified');assert(!JSON.stringify(early).includes('PRIVATE'));
+ for(const step of ['__proto__','constructor','raw diagnostic',{},null]){const x=h.layoutFailureDiagnostic(step,999,assertFailure('constructor'));assert.equal(x.phase,'unmarked');assert.equal(x.acceptedFrames,null);assert.equal(x.frame,null);assert.equal(x.assertion,'unclassified');assert(!JSON.stringify(x).includes('raw diagnostic'));assert(Buffer.byteLength(JSON.stringify(x))<512);}
+ assert.equal(h.layoutFailureDiagnostic('frame-geometry',0,new Error('exact current badge roster')).assertion,null);
+ assert.equal(h.layoutFailureDiagnostic('frame-receipt',4,assertFailure('exact bounded actual frame')).frame,null);
+});
