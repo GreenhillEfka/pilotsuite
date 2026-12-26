@@ -64,6 +64,32 @@ for(const [surface,brainPath,scenePath] of [['Native',native+'native_brain.js',n
   const compact=make();compact.querySelector=()=>null;exec(new Map([['automation.b',compact]]),new Map([['automation.b',[1]]]),elem);assert.equal(compact.children[0].textContent,'1','no-caption control keeps existing number');
   assert.match(s,/caption\.append\(elem\('span','brain-rule-node-caption-label',node\.pathLabel\|\|node\.label\)\)/);
  });
+ test(surface+' retired rule keeps the same constrained caption label after its active number is removed',()=>{
+  // The actual badge lifecycle removes only the badge. A direct label span
+  // must still be a shrinkable flex item without that transient sibling.
+  const text='Sichtbare Laufregel',label={kind:'brain-rule-node-caption-label',textContent:text};
+  const caption={children:[label],prepend(v){this.children.unshift(v);}};
+  const marker={querySelector:q=>q==='.brain-rule-node-caption'?caption:caption.children.find(c=>c.kind==='brain-live-path-number')};
+  const elem=(tag,kind,textContent)=>({tag,kind,textContent,setAttribute(){},remove(){caption.children.splice(caption.children.indexOf(this),1);}});
+  const paint=block(s,'    for(const [key,node] of visibleRules){','    const signature=JSON.stringify(rows);');
+  const paintBadge=new Function('visibleRules','mapped','elem',paint),visible=new Map([['automation.a',marker]]);
+  paintBadge(visible,new Map([['automation.a',[1]]]),elem);
+  assert.deepEqual(caption.children.map(x=>x.kind),['brain-live-path-number','brain-rule-node-caption-label']);
+  paintBadge(visible,new Map(),elem);
+  assert.equal(caption.children.length,1);assert.equal(caption.children[0],label);assert.equal(label.textContent,text);
+  const flex=rule(s,'.brain-rule-node-caption:has(>.brain-rule-node-caption-label),.brain-rule-node-caption:has(>.brain-live-path-number)');
+  const child=rule(s,'.brain-rule-node-caption>.brain-rule-node-caption-label');
+  assert.equal(flex.display,'flex');assert.equal(flex['align-items'],'center');
+  assert.equal(child['min-width'],'0');assert.equal(child.overflow,'hidden');
+  assert.equal(child['text-overflow'],'ellipsis');assert.equal(child['white-space'],'nowrap');
+  // Keep the existing 84px mobile cap and one-line height. A long label
+  // must shrink within that cap, not rely on its parent clipping its box.
+  assert.match(s,/@media\(max-width:600px\)\{\.brain-rule-node-caption\{max-width:84px;font-size:\.64rem\}\}/);
+  const cap=rule(s,'.brain-rule-node-caption');assert.equal(cap.width,'max-content');
+  assert.equal(cap['max-width'],'clamp(64px,12vw,145px)');assert.equal(cap['line-height'],'1.2');
+  // Nothing here changes the actual browser oracle, full accessible name,
+  // exact path numbering, stage/caption clip, or marker hit target.
+ });
  test(surface+' P1 collapsed semantic edge is not a rendered path; rotation recovers same proof class',()=>{
   const x=geometryHarness(sceneSource),pair=[x.a,x.b];
   for(const [proof,klass] of [[{running:[pair]},'brain-running-path'],[{pairs:[pair],live:true},'brain-verified-edge brain-verified-live'],[{activeTimers:[pair]},'brain-timer-active'],[{configuration:[pair]},'brain-rule-association'],[{},'brain-configured-edge']]){

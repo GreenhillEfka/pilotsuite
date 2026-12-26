@@ -33,6 +33,12 @@ async function assertSeparateAppConnection(section){
  let browser,timer;
  try{
   const lines=readline.createInterface({input:proc.stdout});
+  const cameraOriginReceipt={count:0,valid:true};
+  if(['mini','full'].includes(process.env.PILOTSUITE_TEST_CAMERA_SEMANTIC))lines.on('line',line=>{
+   if(!line.includes('camera_media_audit'))return;
+   cameraOriginReceipt.count=Math.min(2,cameraOriginReceipt.count+1);
+   cameraOriginReceipt.valid=cameraOriginReceipt.valid&&line==='{"camera_media_audit": {"fifth": 0, "other": 0, "snapshot": 0, "foreign": 0}}';
+  });
   const data=await new Promise((ok,fail)=>{
    timer=setTimeout(()=>fail(Error('Disposable fixture timeout')),15000);
    proc.once('exit',code=>fail(Error('Disposable fixture exited '+code)));
@@ -327,10 +333,22 @@ async function assertSeparateAppConnection(section){
      const validOrigin=url.origin===app.origin&&!url.search&&!url.hash&&!url.username&&!url.password;
      let frame=null;try{frame=request.frame();}catch{}
      cameraLifecycle.requests.push({request,kind:validOrigin?cameraCategory(url.pathname):'foreign-camera-or-hls',
-      method:request.method(),bodyAbsent:request.postData()===null,frame,fifthPath:url.pathname===fifthPlaylist,phase:cameraLifecycle.phase,routePhase:null,routeCount:0});
+      method:request.method(),bodyAbsent:request.postData()===null,frame,fifthPath:url.pathname===fifthPlaylist,phase:cameraLifecycle.phase,
+      routePhase:null,routeCount:0,responseCount:0,terminalCount:0,terminal:null,terminalPhase:null});
      cameraLifecycle.notify?.();
     }
    });
+   if(cameraLifecycle){
+    // Playwright WebKit can publish a pending, never-intercepted Request
+    // when it receives loadingFailed or responseReceived. A success is
+    // never inferred from routeCount=0: retain the exact Request terminal.
+    const receiptFor=request=>cameraLifecycle.requests.find(r=>r.request===request);
+    context.on('response',response=>{const r=receiptFor(response.request());if(r){r.responseCount++;cameraLifecycle.notify?.();}});
+    const terminal=(request,kind)=>{const r=receiptFor(request);if(r){r.terminalCount++;r.terminal=kind;r.terminalPhase=cameraLifecycle.phase;cameraLifecycle.notify?.();}};
+    context.on('requestfinished',request=>terminal(request,'finished'));
+    context.on('requestfailed',request=>terminal(request,
+      ['Load request cancelled','cancelled'].includes(request.failure()?.errorText)?'cancelled':'other-failure'));
+   }
    await context.route(app.origin+'/api/camera_proxy/'+originalEntity,route=>{
     assert.equal(route.request().method(),'GET');assert.equal(route.request().headers().authorization,'Bearer isolated-fixture-access');
     assert.equal(new URL(route.request().url()).search,'');
@@ -3222,28 +3240,48 @@ async function assertSeparateAppConnection(section){
    await retiredScope(revokedBefore,liveHandle);originalRevoked=false;await reopenScope();
    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5);
    // Snapshot before any additional wait. The fifth stream reply was issued
-   // only after its snapshot and authorization; no other camera request is
-   // admissible from that reply onward. Keep all other counters exact.
+   // only after its snapshot and authorization; no other path or authority
+   // is admissible from that reply onward. Keep all other counters exact.
    const drainBefore=cameraBeforeNotice(),drainBoundary=cameraLifecycle.requests.length;
    assert(Number.isInteger(cameraLifecycle.fifthStart)&&cameraLifecycle.fifthStart>=0&&cameraLifecycle.fifthStart<=drainBoundary);
    const fifthFrame=host.mainFrame();
-   const fifthDiagnostic=()=>cameraLifecycle.requests.slice(cameraLifecycle.fifthStart).map(
-    ({kind,method,bodyAbsent,frame,phase,routePhase,routeCount})=>({kind,method,bodyAbsent,mainFrame:frame===fifthFrame,phase,routePhase,routeCount}));
+   const noRedirect=r=>r.request.redirectedFrom()===null&&r.request.redirectedTo()===null;
+   const safeFifthRow=({kind,method,bodyAbsent,frame,phase,routePhase,routeCount,responseCount,terminalCount,terminal,terminalPhase,request})=>({
+    kind,method,bodyAbsent,mainFrame:frame===fifthFrame,phase,routePhase,routeCount,responseCount,terminalCount,terminal,terminalPhase,
+    noRedirect:request.redirectedFrom()===null&&request.redirectedTo()===null});
+   const fifthDiagnostic=()=>cameraLifecycle.requests.slice(cameraLifecycle.fifthStart).map(safeFifthRow);
    const fifthReceiptCurrent=receipt=>receipt.fifthPath===true&&receipt.kind==='stream5-playlist'&&
     receipt.method==='GET'&&receipt.bodyAbsent===true&&receipt.frame===fifthFrame&&
-    receipt.phase==='fifth-authorized'&&((receipt.routeCount===0&&receipt.routePhase===null)||
+    receipt.phase==='fifth-authorized'&&noRedirect(receipt)&&receipt.responseCount===0&&receipt.terminalCount<=1&&
+    receipt.terminal!=='finished'&&((receipt.routeCount===0&&receipt.routePhase===null)||
      (receipt.routeCount===1&&receipt.routePhase==='fifth-authorized'));
+   const cancelledBeforeRoute=r=>r.routeCount===0&&r.terminalCount===1&&r.terminal==='cancelled'&&r.terminalPhase==='fifth-authorized';
+   // A conservative, source-proven WebKit pending-event branch: at most
+   // one separate bare Request may be terminally cancelled before its
+   // route existed. It must precede the one independently held route.
+   // Two actual routes, a response, an uncertain terminal, redirect, or
+   // duplicated Request object are never this branch.
+   const settledFifth=exact=>{
+    const reason='fifth admitted playlist fence · '+JSON.stringify(exact.map(safeFifthRow));
+    assert(exact.length<=2&&new Set(exact.map(r=>r.request)).size===exact.length,reason);
+    assert(exact.every(fifthReceiptCurrent),reason);
+    for(const r of exact)if(r.routeCount===0&&r.terminalCount!==0)assert(cancelledBeforeRoute(r),reason);
+    if(exact.length===2){
+     const [cancelled,held]=exact;
+     assert.equal(cancelled.routeCount,0,reason);
+     return cancelledBeforeRoute(cancelled)&&held.routeCount===1;
+    }
+    return exact[0]?.routeCount===1;
+   };
    const checkFifth=()=>{
     const exact=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart);
     const reason='fifth admitted playlist fence · '+JSON.stringify(fifthDiagnostic());
     assert(!cameraLifecycle.requests.slice(0,cameraLifecycle.fifthStart).some(r=>r.fifthPath===true),
      'fifth playlist requested before its admitted stream reply');
     assert.equal(cameraLifecycle.phase,'fifth-authorized',reason);
-    assert(exact.length<=1,reason);
-    const receipt=exact[0];
-    if(receipt)assert(fifthReceiptCurrent(receipt),reason);
+    const settled=settledFifth(exact);
     assert.deepEqual(cameraBeforeNotice(),{...drainBefore,requests:drainBefore.requests+cameraLifecycle.requests.length-drainBoundary},reason);
-    return receipt?.routeCount===1;
+    return settled;
    };
    const hiddenVideo=await video.elementHandle();assert(hiddenVideo);
    assert.equal(await hiddenVideo.getAttribute('src'),fifthPlaylist);
@@ -3269,21 +3307,18 @@ async function assertSeparateAppConnection(section){
    if(requiresFifth){await drainFifth();assert(checkFifth(),'fifth route witness lost');}
    else assert.equal(cameraLifecycle.requests.length,cameraLifecycle.fifthStart,'unexpected unwitnessed fifth request');
    const hiddenBefore=cameraBeforeNotice(),hiddenBoundary=cameraLifecycle.requests.length;
-   const retiredFifth=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart,hiddenBoundary)[0]??null;
-   const retiredFifthRequest=retiredFifth?.request;
+   const retiredFifth=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart,hiddenBoundary);
+   const retiredFifthRequests=retiredFifth.map(r=>r.request);
    // The unique fifth path must never be fetched before its exact grant or
    // revived by later ordinary reads, the sixth stream or closing the page.
-   // Preserve the single physical Request receipt, not just the URL/count.
+   // Preserve the exact physical Request receipts, not only URL/count.
    const assertFifthLifetime=()=>{
     const fifth=cameraLifecycle.requests.flatMap((receipt,index)=>receipt.fifthPath===true?[{receipt,index}]:[]);
-    const reason='fifth playlist lifetime · '+JSON.stringify(fifth.map(({receipt,index})=>({
-     index,kind:receipt.kind,method:receipt.method,phase:receipt.phase,routePhase:receipt.routePhase,routeCount:receipt.routeCount})));
-    assert.equal(fifth.length,retiredFifth?1:0,reason);
-    if(retiredFifth){
-     const {receipt,index}=fifth[0];
-     assert(index>=cameraLifecycle.fifthStart&&index<hiddenBoundary&&receipt===retiredFifth&&
-      receipt.request===retiredFifthRequest&&fifthReceiptCurrent(receipt)&&receipt.routeCount===1,reason);
-    }
+    const reason='fifth playlist lifetime · '+JSON.stringify(fifth.map(({receipt,index})=>({index,...safeFifthRow(receipt)})));
+    assert.equal(fifth.length,retiredFifth.length,reason);
+    assert(fifth.every(({receipt,index},i)=>index>=cameraLifecycle.fifthStart&&index<hiddenBoundary&&
+     receipt===retiredFifth[i]&&receipt.request===retiredFifthRequests[i]),reason);
+    if(fifth.length)assert(settledFifth(fifth.map(({receipt})=>receipt)),reason);
    };
    cameraLifecycle.phase='fifth-retiring';
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
@@ -3311,7 +3346,17 @@ async function assertSeparateAppConnection(section){
    assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);assert(!calls.some(row=>realCommands.has(row.type)));
    // Context closure is the terminal observation boundary, not a second run.
    await context.close();assertFifthLifetime();
-   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom, retired selected projection, deliberate exact fresh read, late/revoked/role release');return;
+   // An un-intercepted canceled Request is not by itself proof that no
+   // HTTP reached the origin. Drain the existing disposable gateway via
+   // its normal stdin EOF and exact final receipt after child cleanup.
+   assert.equal(proc.exitCode,null,'camera gateway closed before origin audit');
+   await new Promise((resolve,reject)=>{
+    const bounded=setTimeout(()=>reject(Error('camera gateway cleanup not confirmed')),10000);
+    proc.once('close',(code,signal)=>{clearTimeout(bounded);if(code===0&&signal===null)resolve();else reject(Error('camera gateway cleanup failed'));});
+    proc.stdin.end();
+   });
+   assert(cameraOriginReceipt.count===1&&cameraOriginReceipt.valid,'camera media must never reach the isolated origin; exact zero audit required');
+   console.log(width+': actual App '+cameraSemantic+' semantic camera zoom, retired selected projection, deliberate exact fresh read, late/revoked/role release; isolated origin camera media zero');return;
   }
   if(cameraMini){
    const mini=panel.locator('[data-ps-mini-brain]');if(!await mini.evaluate(el=>el.open))await mini.locator('summary').first().click();

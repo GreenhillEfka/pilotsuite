@@ -77,8 +77,24 @@ for entity, name, value, attrs in (
     SNAPSHOT['states'].append({'entity_id':entity, 'state':value, 'attributes':attrs})
 
 
+def camera_media_arrival(counts, path):
+    # Exact same isolated paths as the browser fixture; no request payload,
+    # credentials, remote URL or media bytes are retained. The gateway's
+    # existing forward/404 behavior is unchanged by the audit.
+    if path == '/api/hls/'+'b'*64+'/master_playlist.m3u8':
+        counts['fifth'] = min(2, counts['fifth'] + 1)
+    elif path == '/api/hls/'+'a'*64+'/master_playlist.m3u8':
+        counts['other'] = min(2, counts['other'] + 1)
+    elif path == '/api/camera_proxy/camera.fixture_camera':
+        counts['snapshot'] = min(2, counts['snapshot'] + 1)
+    elif 'camera_proxy' in path or '/api/hls/' in path:
+        counts['foreign'] = min(2, counts['foreign'] + 1)
+
+
 async def serve(directory, phase):
     import os
+    audit_camera = phase == 'empty' and os.environ.get('PILOTSUITE_TEST_CAMERA_SEMANTIC') in ('mini','full')
+    camera_media = dict(fifth=0, other=0, snapshot=0, foreign=0)
 
     data = Path(directory)
     os.environ.update(PILOTSUITE_CANONICAL_BUILD='1', PILOTSUITE_DATA_DIR=directory,
@@ -221,7 +237,14 @@ async def serve(directory, phase):
                                if k.lower() not in ('connection', 'transfer-encoding')}
                     return web.Response(status=response.status, headers=headers, body=await response.read())
 
-            gateway = web.Application()
+            if audit_camera:
+                @web.middleware
+                async def camera_origin_audit(request, handler):
+                    camera_media_arrival(camera_media, request.path)
+                    return await handler(request)
+                gateway = web.Application(middlewares=[camera_origin_audit])
+            else:
+                gateway = web.Application()
             gateway.router.add_get('/{tail:.*}', forward, allow_head=False)
             proxy = web.AppRunner(gateway)
             await proxy.setup()
@@ -271,6 +294,8 @@ async def serve(directory, phase):
             owner_fixture.close()
             service.settings = settings
             assert not service.client._token
+    if audit_camera:
+        print(json.dumps({'camera_media_audit': camera_media}), flush=True)
 
 
 if __name__ == '__main__':

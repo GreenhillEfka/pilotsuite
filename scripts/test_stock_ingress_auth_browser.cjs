@@ -1665,17 +1665,31 @@ async function assertSeparateAppConnection(section){
   await presence('unknown','Anwesenheit unbekannt',mapStatus);
   assert.equal(await mapPin.getAttribute('data-zone-presence'),'unknown');
   await presence('on','Anwesend',mapStatus);
-  const scopeGeometry=()=>appFrame.locator('.brain-objects').evaluate(root=>
+  const scopeGeometry=(objects=appFrame.locator('.brain-objects'))=>objects.evaluate(root=>
    [...root.querySelectorAll('circle')].map(circle=>[circle.getAttribute('r'),circle.parentNode.getAttribute('transform')]));
   const turnCamera=()=>appFrame.getByRole('button',{name:'Links drehen',exact:true}).click();
   const zoomCamera=()=>appFrame.getByRole('button',{name:'Heranzoomen',exact:true}).click();
-  const initialOverview=await scopeGeometry();
   const cameraBar=appFrame.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
   await cameraBar.getByRole('group',{name:'Drehen',exact:true}).waitFor();
   await cameraBar.getByRole('group',{name:'Zoom',exact:true}).waitFor();
   const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
     const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
   }));
+  // A Full overview first lays out the symbolic points, then redraws the
+  // same saved camera with the asynchronous current anatomical assignment.
+  // Compare only the actual complete settled surface, not a transient layout.
+  const settledOverviewGeometry=async()=>{
+    const figure=appFrame.locator('.brain-panel[data-brain-level="overview"] .brain-figure[data-anatomy-underlay="true"][data-anatomy-anchored][data-anatomy-fully-bound]:has(canvas.brain-anatomy-underlay:not([hidden]))');
+    await figure.waitFor({state:'visible',timeout:30000});
+    const canvas=figure.locator('canvas.brain-anatomy-underlay:not([hidden])');
+    await canvas.waitFor({state:'visible',timeout:30000});
+    assert.equal(await canvas.count(),1,'one current complete overview surface');
+    await settleBrainSize();
+    const geometry=await scopeGeometry(figure.locator('.brain-objects'));
+    assert.equal(geometry.length,13,'complete overview marker geometry');
+    return geometry;
+  };
+  const initialOverview=await settledOverviewGeometry();
   const tilt=cameraBar.getByRole('group',{name:'Neigen',exact:true});
   assert.equal(await tilt.getByRole('button').count(),2);
   for(const width of [1280,320,393]){
@@ -1704,7 +1718,7 @@ async function assertSeparateAppConnection(section){
   assert.notDeepEqual(rotated,initialOverview,'keyboard activates the rotation button');
   await cameraBar.getByRole('button',{name:'Heranzoomen',exact:true}).tap();
   assert.notDeepEqual(await scopeGeometry(),rotated,'the touch zoom button still changes the camera');
-  const overviewBookmark=await scopeGeometry();
+  const overviewBookmark=await settledOverviewGeometry();
   assert.notDeepEqual(overviewBookmark,initialOverview,'overview zoom and rotation move the marks');
   const brainSearch=appFrame.locator('.brain-zone-search');
   const findBrainZone=brainSearch.getByRole('searchbox',{name:'Brain durchsuchen',exact:true});
@@ -2145,7 +2159,7 @@ async function assertSeparateAppConnection(section){
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'returning from a rule restores zone geometry');
   assert.equal(await stage.evaluate(el=>el.getRootNode().activeElement===el),true);
   await appFrame.getByRole('button',{name:'Gesamtübersicht',exact:true}).click();
-  assert.deepEqual(await scopeGeometry(),overviewBookmark,'returning restores overview orientation and zoom');
+  assert.deepEqual(await settledOverviewGeometry(),overviewBookmark,'returning restores overview orientation and zoom');
   await mapCard.getByRole('button',{name:'In native presence 0 zoomen',exact:true}).click();
   await appFrame.getByRole('button',{name:'Zone bedienen',exact:true}).waitFor();
   assert.deepEqual(await scopeGeometry(),zoneBookmark,'reopening the same zone keeps its separate view');
