@@ -111,7 +111,7 @@ try{for(const width of [320,1280]){
  // for global readiness; membership candidates and edit handlers are never mounted.
  await page.evaluate(()=>void panel.showNativeSettings(anchor));await region.waitFor();
  await host.getByRole('heading',{name:'Globale Lesezugriffe für Automationen',exact:true}).waitFor();
- assert.deepEqual((await calls()).at(-1),{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.anchor',include_rule_parameters:true,include_zone_membership_review:true});
+ assert.deepEqual((await calls()).at(-1),{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.anchor',include_rule_parameters:true,include_zone_membership_review:true,include_existing_timers:true});
  assert.equal(await inspect.count(),0);assert.equal(await edit.count(),0);assert.equal(await host.getByText('Nur Admin Kandidat',{exact:true}).count(),0);assert.equal(await count(),revoked+1);
  // Even a held Settings reply containing the former admin candidate list
  // cannot mount handlers after role change or restore; no data minimization claim.

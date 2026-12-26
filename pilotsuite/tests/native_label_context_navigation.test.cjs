@@ -8,10 +8,11 @@ for(const file of sources){
  const end=source.indexOf("          nav.append(editor);",start);
  assert(start>=0&&end>start);
  const install=vm.runInNewContext('(function(navButton,editor,selectedView){'+source.slice(start,end)+'})');
- const directStart=source.indexOf("    if(id==='editor'&&this.nativeZoneEditorAvailable()){");
- const directEnd=source.indexOf("    if(id==='settings'){",directStart);
- assert(directStart>=0&&directEnd>directStart);
- const direct=vm.runInNewContext('(function(id){'+source.slice(directStart,directEnd)+'})');
+ const directStart=source.indexOf('  openView(id,location=null){');
+ const directEnd=source.indexOf('  mountNativeEditorHabitusDraft(',directStart);
+ const locationStart=source.indexOf('  workspaceLocation(){'),locationEnd=source.indexOf('  navigationLocation(',locationStart);
+ assert(directStart>=0&&directEnd>directStart&&locationStart>=0&&locationEnd>locationStart);
+ const methods=vm.runInNewContext('(class {'+source.slice(locationStart,locationEnd)+source.slice(directStart,directEnd)+'})').prototype,direct=methods.openView;
  const helperStart=source.indexOf('  nativeEditorContextAnchor(){');
  let helper;
  if(helperStart>=0){
@@ -20,7 +21,7 @@ for(const file of sources){
  }
  function host(view,historyAnchor,admin=true){
   let history={view,anchor:historyAnchor},click,shown=[];
-  const h={ha:{user:{is_admin:admin}},nativeView:view,nativeSection:null,anchor:a,zoneEditorAnchor:null,
+  const h={ha:{user:{is_admin:admin}},nativeView:view,nativeSection:null,anchor:view==='brain'?historyAnchor:a,zoneEditorAnchor:null,brainNavigationReceipt:view==='brain'?{anchor:historyAnchor,current:()=>true}:null,workspaceLocation:methods.workspaceLocation,
    nativeZoneEditorAvailable:()=>true,nativeZoneHistoryWindow:()=>({history:{state:history}}),nativeZoneHistoryState:value=>value,
    nativeEditorContextAnchor:helper,navigationLocation:()=>({anchor:a}),
    showNativeZoneEditor(anchor,options){
@@ -38,6 +39,7 @@ for(const file of sources){
   assert.equal(current.shown[1].anchor,b,file+' '+view+' Geräte retains Labels context');
   assert.equal(current.shown[1].labels,false);
  }
+ const retired=host('brain',b);retired.h.brainNavigationReceipt.current=()=>false;retired.h.zoneEditorAnchor=a;direct.call(retired.h,'editor');assert.equal(retired.shown[0].anchor,null,'retired Brain never follows previous editor or history hint');
  const overview=host('zones',null);overview.menu()();assert.equal(overview.shown[0].anchor,null,'global Labels keeps no zone');
  const fallback=host('settings',b);fallback.h.nativeZoneHistoryState=()=>null;fallback.menu()();assert.equal(fallback.shown[0].anchor,a,'supported absent-history fallback');
  const editor=host('editor',b);editor.h.zoneEditorAnchor=b;editor.h.nativeZoneHistoryState=()=>null;editor.menu()();assert.equal(editor.shown[0].anchor,b,'already selected editor context remains');

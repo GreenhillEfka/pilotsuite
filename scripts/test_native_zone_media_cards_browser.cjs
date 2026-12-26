@@ -30,6 +30,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   },legacy);
   const tv=page.locator('[data-ps-zone-media-card="media_player.fixture_tv"]'),other=page.locator('[data-ps-zone-media-card="media_player.fixture_receiver"]');
   await tv.getByText('Wiedergabe · Quelle: HDMI 1',{exact:true}).waitFor();await other.getByText('Aus',{exact:true}).waitFor();
+  const mediaGroup=page.getByRole('region',{name:'Mediengeräte',exact:true});assert.equal(await mediaGroup.count(),1);assert.equal(await mediaGroup.locator('[data-ps-zone-media-card]').count(),2);
+  assert(await mediaGroup.evaluate(section=>{const context=section.getRootNode().querySelector('.ps-zone-summary');return !!context&&!!(section.compareDocumentPosition(context)&Node.DOCUMENT_POSITION_FOLLOWING);}));
   const commands=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/zone_media_command')));
   assert.deepEqual(await commands(),[]);
   const scopeReads=()=>page.evaluate(()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).map(row=>row.anchor));
@@ -37,7 +39,9 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(!legacy)await mini.getByRole('heading',{name:'Zonenkarte: Fixture Zone',exact:true}).waitFor();
   assert.deepEqual(await scopeReads(),legacy?[]:['binary_sensor.fixture_zone']);
   assert.equal(await other.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);
-  await tv.getByRole('button',{name:'Home-Assistant-Details: Fixture TV'}).click();assert.deepEqual(await page.evaluate(()=>originals),['media_player.fixture_tv']);
+  const tvOriginal=tv.getByRole('button',{name:'Details in Home Assistant: Fixture TV',exact:true});
+  assert.equal(await tvOriginal.textContent(),'Details in Home Assistant');
+  await tvOriginal.click();assert.deepEqual(await page.evaluate(()=>originals),['media_player.fixture_tv']);
   assert.deepEqual(await commands(),[]);assert.equal(browser.contexts().flatMap(c=>c.pages()).length,1);
   if(legacy){assert.equal(await tv.getByRole('group',{name:'Mediensteuerung',exact:true}).count(),0);}
   else{

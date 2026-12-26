@@ -1,11 +1,16 @@
 const assert=require('node:assert/strict');
+const {captureActiveMarkerIdentity,verifyActiveMarkerLayout,readCompactMarkerGeometry}=require('./brain_active_marker_layout_assert.cjs');
+const {authoredLayoutHTML,RULES:LAYOUT_RULES}=require('./brain_active_marker_layout_fixture.cjs');
 const fs=require('node:fs/promises');
 const http=require('node:http');
 const path=require('node:path');
 const {once}=require('node:events');
-const {webkit,chromium}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const useChromium=process.env.PILOTSUITE_BROWSER_ENGINE==='chromium';
-const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_action');
+const usePackagedApp=process.argv.includes('--packaged-app');
+const layoutOnly=process.argv.includes('--active-marker-layout');
+if(layoutOnly)assert(!useChromium&&!process.env.PILOTSUITE_PLAYWRIGHT&&!process.env.PILOTSUITE_WEBKIT_PATH&&process.argv.slice(2).every(a=>a==='--active-marker-layout'||a==='--packaged-app')&&new Set(process.argv.slice(2)).size===process.argv.slice(2).length,'exact authored installed CI WebKit layout-only mode');
+const {webkit,chromium}=require(layoutOnly?'playwright':process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
+const source=path.resolve(__dirname,usePackagedApp?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
 
 (async()=>{
   const keys=['binary_sensor.room_a','binary_sensor.room_b'];
@@ -58,7 +63,8 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       input:'sensor.fixture_lux',rule:active.entity,action_path:'action/9',started:live?new Date().toISOString():'2026-12-24T23:59:55Z',
       resolved_targets:['light.output_1']
     },live);
-    const timers={};
+    const ruleEnabledAt=new Date(Date.now()-60000).toISOString();
+    const timers=Object.fromEntries([running,another,second].map(row=>[row.entity,{entity_id:row.entity,state:'on',last_changed:ruleEnabledAt,attributes:{id:row.entity.split('.')[1]}}]));
     window.testLight=(state,attributes={},context='fixture_manual')=>{
       timers['light.unlinked']={state,attributes,context:{id:context}};brain.updateSensors({...timers});
     };
@@ -66,29 +72,29 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       timers['switch.manual_only']={state,attributes,context:{id:'manual_switch_fixture'}};brain.updateSensors({...timers});
     };
     window.testActivePaths=(age=60000,distinct=false,waiting=false,steps=[])=>{
-      const ends=new Date(Date.now()+age).toISOString();
-      timers['timer.running']={state:'active',attributes:{finishes_at:ends}};
+      const ends=new Date(Date.now()+age).toISOString(),reported=new Date().toISOString();
+      timers['timer.running']={state:'active',last_updated:reported,attributes:{finishes_at:ends}};
       timers['light.unlinked']={state:'on',attributes:{},context:{id:'fixture_rule'}};
-      const current={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:ends,...(waiting!==false?{waiting}:{}),step_number:steps[0]};
-      timers['timer.other_running']={state:'active',attributes:{finishes_at:ends}};
+      const current={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:ends,timer_updated:reported,...(waiting!==false?{waiting}:{}),step_number:steps[0]};
+      timers['timer.other_running']={state:'active',last_updated:reported,attributes:{finishes_at:ends}};
       timers['light.other_light']={state:'on',attributes:{}};
       const next=distinct==='shared'?{...current,light:'light.other_light',step_number:steps[1]}:distinct?{input:'binary_sensor.other_input',rule:another.entity,timer:'timer.other_running',
-        light:'light.other_light',finishes_at:ends}:{...current,rule:second.entity};
+        light:'light.other_light',finishes_at:ends,timer_updated:reported}:{...current,rule:second.entity};
       brain.updateSensors({...timers});
       brain.showActivePaths('binary_sensor.room_a',[current,current,next]);
     };
     window.changeOffPageWaiting=()=>{
       const expires=timers['timer.running'].attributes.finishes_at;
-      const path={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:expires};
+      const path={input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',finishes_at:expires,timer_updated:timers['timer.running'].last_updated};
       brain.showActivePaths('binary_sensor.room_a',[path,{...path,rule:second.entity,waiting:true}]);
     };
     window.testBranchContext=(pathA,pathB)=>{
       window.testActivePaths(60000,true);
       brain.showActivePaths('binary_sensor.room_a',[
         {input:'sensor.fixture_lux',rule:running.entity,timer:'timer.running',light:'light.unlinked',
-          finishes_at:timers['timer.running'].attributes.finishes_at,step_number:2,output_step:pathA},
+          finishes_at:timers['timer.running'].attributes.finishes_at,timer_updated:timers['timer.running'].last_updated,step_number:2,output_step:pathA},
         {input:'binary_sensor.other_input',rule:another.entity,timer:'timer.other_running',light:'light.other_light',
-          finishes_at:timers['timer.other_running'].attributes.finishes_at,step_number:3,output_step:pathB}
+          finishes_at:timers['timer.other_running'].attributes.finishes_at,timer_updated:timers['timer.other_running'].last_updated,step_number:3,output_step:pathB}
       ]);
     };
     window.clearActivePaths=()=>brain.clearActivePaths();
@@ -98,9 +104,53 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       timers['timer.'+name]={state,attributes};brain.updateSensors({...timers});
     };
     </script>`;
-  const files={'/native_brain.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js'};
+  const selectedFixture=layoutOnly?authoredLayoutHTML():hostFixture;
+  const files={'/native_brain.js':usePackagedApp?'brain-v7.js':'native_brain.js','/brain-scene-v5.js':usePackagedApp?'brain-scene-v5.js':'shared_brain_scene.js'};
+  if(layoutOnly){
+    const {runAuthoredLayoutOnly}=require('./brain_active_marker_layout_runtime.cjs');
+    const passed=await runAuthoredLayoutOnly({webkit,surface:usePackagedApp?'packaged-app':'native',source,files,html:selectedFixture,exercise:async(page,origin,acceptFrame,mark)=>{
+        mark('initial-page');await page.goto(origin+'/');const panel=page.locator('.brain-panel'),scene=panel.locator('.brain-figure');
+        mark('initial-drill');await panel.getByRole('button',{name:'In Layoutzone zoomen',exact:true}).click();
+        await panel.getByRole('heading',{name:'Zonenkarte: Layoutzone',exact:true}).waitFor();
+        mark('initial-map');assert.equal(await scene.getAttribute('data-brain-complete-map'),'');assert.equal(await scene.getAttribute('data-brain-coverage-map'),null);
+        assert.equal(await panel.getAttribute('data-brain-level'),'zone');
+        mark('initial-owner');assert.deepEqual(await page.evaluate(()=>window.layoutReceipt.status()),{drills:1,phase:0,current:true});
+        mark('initial-roster');assert.deepEqual((await scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(els=>els.map(e=>e.dataset.brainKey))).sort(),LAYOUT_RULES.map(r=>r.key));
+        assert.equal(await scene.locator('.brain-rule-node-caption > .brain-rule-node-caption-label').count(),2);
+        mark('initial-viewport');await page.waitForFunction(()=>window.innerWidth===320&&Math.abs(document.querySelector('.brain-drawing').viewBox.baseVal.width-document.querySelector('.brain-figure').getBoundingClientRect().width)<1);
+        mark('initial-identity');const identity=await captureActiveMarkerIdentity(scene);
+        try{
+          mark('initial-proof');const mapView=await scene.locator('.brain-drawing').getAttribute('viewBox');
+          const pulses=()=>scene.locator('button.brain-region[data-node-type="rule"]').evaluateAll(nodes=>nodes.filter(n=>getComputedStyle(n).animationName==='ps-brain-current-proof-pulse').map(n=>n.dataset.brainKey).sort());
+          assert.deepEqual(await pulses(),[]);assert.equal(await scene.locator('.brain-live-path-number').count(),0);
+          mark('publish');assert.equal(await page.evaluate(()=>window.layoutReceipt.publish()),true);
+          const numbers=scene.locator('.brain-live-path-number'),list=panel.locator('.brain-active-paths');
+          mark('two-roster');assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 1','Pfad 2']);
+          for(const width of [1280,320]){
+            mark('frame-geometry');await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'two'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r0','1'],['automation.r1','2']]);
+            mark('frame-reduced');assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
+            mark('frame-normal');await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,LAYOUT_RULES.map(r=>r.key));
+            mark('frame-keyframes');const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r0','1'],['automation.r1','2']]);assert.equal(keyframes,true);
+            mark('frame-receipt');acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
+          }
+          mark('two-return');const twoMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(twoMapViewRestored,true);
+          mark('retire-first');await page.evaluate(()=>window.layoutReceipt.retireFirst());
+          mark('remaining-roster');assert.deepEqual(await list.locator('.brain-active-path-identity strong').allTextContents(),['Pfad 2']);
+          for(const width of [1280,320]){
+            mark('frame-geometry');await page.emulateMedia({reducedMotion:'reduce'});const record=await verifyActiveMarkerLayout(page,scene,identity,width,'remaining'),reducedMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),reducedPulses=await pulses(),outline=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>n.textContent===expected[i][1]&&n.closest('.brain-region')?.dataset.brainKey===expected[i][0]&&parseFloat(getComputedStyle(n.closest('.brain-region')).outlineWidth)===2),[['automation.r1','2']]);
+            mark('frame-reduced');assert.equal(reducedMatches,true);assert.deepEqual(reducedPulses,[]);assert.equal(outline,true);
+            mark('frame-normal');await page.emulateMedia({reducedMotion:'no-preference'});const normalMatches=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),normalPulses=await pulses();assert.equal(normalMatches,false);assert.deepEqual(normalPulses,['automation.r1']);
+            mark('frame-keyframes');const keyframes=await numbers.evaluateAll((nodes,expected)=>nodes.length===expected.length&&nodes.every((n,i)=>{const marker=n.closest('.brain-region');if(n.textContent!==expected[i][1]||marker?.dataset.brainKey!==expected[i][0])return false;const a=marker.getAnimations().find(x=>x.animationName==='ps-brain-current-proof-pulse'),f=a?.effect?.getKeyframes()??[];return a?.playState==='running'&&f.some(x=>x.outlineOffset==='3px')&&f.some(x=>x.outlineOffset==='6px');}),[['automation.r1','2']]);assert.equal(keyframes,true);
+            mark('frame-receipt');acceptFrame({...record,reduced:{matches:reducedMatches,pulses:reducedPulses,outline},normal:{matches:normalMatches,pulses:normalPulses,keyframes}});
+          }
+          mark('remaining-return');const oneMapViewRestored=await scene.locator('.brain-drawing').getAttribute('viewBox')===mapView;assert.equal(oneMapViewRestored,true);
+          mark('final-owner');const layoutStatus=await page.evaluate(()=>window.layoutReceipt.status());assert.deepEqual(layoutStatus,{drills:1,phase:2,current:true});
+          return {...layoutStatus,twoMapViewRestored,oneMapViewRestored};
+        }finally{await identity.dispose();}
+    }});if(!passed)process.exitCode=1;return;
+  }
   const server=http.createServer(async(req,res)=>{
-    if(req.url==='/'){res.writeHead(200,{'content-type':'text/html'}).end(hostFixture);return;}
+    if(req.url==='/'){res.writeHead(200,{'content-type':'text/html'}).end(selectedFixture);return;}
     if(!Object.hasOwn(files,req.url)){res.writeHead(404).end();return;}
     try {res.writeHead(200,{'content-type':'text/javascript'}).end(await fs.readFile(path.join(source,files[req.url])));}
     catch {res.end();}
@@ -389,10 +439,10 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     for(const motion of ['reduce','no-preference']){
       await page.emulateMedia({reducedMotion:motion});
       assert.deepEqual(await currentPulseRules(),motion==='reduce'?[]:['automation.r0','automation.r1']);
-      assert(await numbers.evaluateAll(nodes=>nodes.every(node=>parseFloat(getComputedStyle(node.parentElement).outlineWidth)===2)),
+      assert(await numbers.evaluateAll(nodes=>nodes.every(node=>parseFloat(getComputedStyle(node.closest('.brain-region')).outlineWidth)===2)),
         'exact mapped active rule remains outlined without motion');
       if(motion==='no-preference')assert(await numbers.evaluateAll(nodes=>nodes.every(node=>{
-        const animation=node.parentElement.getAnimations().find(a=>a.animationName==='ps-brain-current-proof-pulse');
+        const animation=node.closest('.brain-region').getAnimations().find(a=>a.animationName==='ps-brain-current-proof-pulse');
         const frames=animation?.effect?.getKeyframes()??[];
         return animation?.playState==='running'&&frames.some(frame=>frame.outlineOffset==='3px')&&frames.some(frame=>frame.outlineOffset==='6px');
       })),'actual mapped rule pulse uses distinct non-color outline positions');
@@ -402,11 +452,31 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
     assert.equal(await numbers.evaluateAll(nodes=>nodes.every(node=>{
       const r=node.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=window.innerWidth;
     })),true);
+    // Original compact/off-page fixture has no full caption contract.
+    // Preserve its direct badge and current proof checks at both widths.
+    for(const viewportWidth of [1280,320]){
+      await page.setViewportSize({width:viewportWidth,height:780});
+      await page.waitForFunction(width=>window.innerWidth===width&&Math.abs(document.querySelector('.brain-drawing').viewBox.baseVal.width-document.querySelector('.brain-figure').getBoundingClientRect().width)<1,viewportWidth);
+      assert.deepEqual(await numbers.allTextContents(),['1','2']);
+      assert.deepEqual(await numbers.evaluateAll(readCompactMarkerGeometry),[
+        {id:'automation.r0',number:'1',direct:true,fit:true},
+        {id:'automation.r1',number:'2',direct:true,fit:true}
+      ]);
+      assert.deepEqual(await currentPulseRules(),['automation.r0','automation.r1']);
+    }
     assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),mapView);
     await page.evaluate(()=>window.testLight('off'));
     assert.deepEqual(await numbers.allTextContents(),['2'],'the remaining path retains its number');
     assert.deepEqual(await currentPulseRules(),['automation.r1'],'invalidated rule stops pulsing, remaining proof stays');
     await activePaths.locator('.brain-active-path-row').getByText('Pfad 2',{exact:true}).waitFor();
+    for(const viewportWidth of [1280,320]){
+      await page.setViewportSize({width:viewportWidth,height:780});
+      await page.waitForFunction(width=>window.innerWidth===width&&Math.abs(document.querySelector('.brain-drawing').viewBox.baseVal.width-document.querySelector('.brain-figure').getBoundingClientRect().width)<1,viewportWidth);
+      assert.deepEqual(await numbers.allTextContents(),['2']);
+      assert.deepEqual(await numbers.evaluateAll(readCompactMarkerGeometry),[{id:'automation.r1',number:'2',direct:true,fit:true}]);
+      assert.deepEqual(await currentPulseRules(),['automation.r1']);
+    }
+    assert.equal(await page.locator('.brain-drawing').getAttribute('viewBox'),mapView);
     const branchCues=activePaths.locator('.brain-active-path-branch-cue');
     for(const colorScheme of ['light','dark']){
       await page.emulateMedia({colorScheme});
@@ -745,6 +815,7 @@ const source=path.resolve(__dirname,'../custom_components/pilotsuite_single_acti
       await page.getByText('Aufgezeichneter Verlauf',{exact:true}).waitFor();
     }
     assert.deepEqual(runtimeErrors,[]);
+    if(usePackagedApp)console.log('PASS packaged App mirror: exact isolated mounted Brain visual fixture (not owning-app ingress).');
     console.log('PASS '+(useChromium?'Chromium':'WebKit')+': active timer across rule pages, correct action branch, focus recovery on targeted expiry, idle removes the edge, another zone has no borrowed timer.');
   }finally{await browser?.close();server.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

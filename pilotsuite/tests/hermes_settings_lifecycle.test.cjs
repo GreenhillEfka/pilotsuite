@@ -9,7 +9,8 @@ test('actual Hermes probe and Styx view lifecycle reject stale or non-success re
  function byId(id){if(!nodes.has(id))nodes.set(id,{textContent:id==='styx-hermes-status'?'Initial neutral catalogue status':'',hidden:false,disabled:false,isConnected:true,listeners:{},addEventListener(event,callback){this.listeners[event]=callback;},focus(){}});return nodes.get(id);}
  const events={},docEvents={},requests=[],location={hash:'#styx-settings'},document={hidden:false,visibilityState:'visible',addEventListener(event,callback){docEvents[event]=callback;},removeEventListener(){}};
  const styxSettingsView=byId('styx-settings'),styxDialog=byId('chat-dialog'),styxOllamaKey={value:''};
- vm.runInNewContext(block+'\n'+lifecycle,{byId,styxSettingsView,styxDialog,styxOllamaKey,location,document,URL,AbortController,brainDraftEntry:false,catalogueRequested:true,abandonStyxTurn(){},requestStyxSettings(){},requestStyxConnections(){},
+ // This fixture supplies standalone hashchange events, not an owning utility iframe.
+ vm.runInNewContext(block+'\n'+lifecycle,{byId,styxSettingsView,styxDialog,styxOllamaKey,location,document,URL,AbortController,brainDraftEntry:false,chatUtilityEntry:false,catalogueRequested:true,abandonStyxTurn(){},requestStyxSettings(){},requestStyxConnections(){},
   addEventListener(event,cb){(events[event]??=[]).push(cb);},
   fetch(url,options){assert.equal(url,'api/v1/chat/hermes-models');const r={options};requests.push(r);return new Promise(resolve=>r.resolve=resolve);}
  });

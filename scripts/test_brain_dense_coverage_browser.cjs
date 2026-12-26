@@ -2,9 +2,10 @@
 // Actual Native/App renderer and production panel lifecycle, synthetic
 // authorized workspace/topology; no Core, household or service action.
 const assert=require('node:assert/strict'),path=require('node:path');
+const {assertDenseRelationGeometry}=require('./brain_projection_geometry_assert.cjs');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
-const relationOnly=process.argv.includes('--relation-list'),standaloneScenes=process.argv.includes('--standalone-scenes'),standaloneDevices=process.argv.includes('--standalone-devices');
-assert(!(standaloneScenes&&standaloneDevices),'choose one focused fixture mode');
+const relationOnly=process.argv.includes('--relation-list'),standaloneScenes=process.argv.includes('--standalone-scenes'),standaloneDevices=process.argv.includes('--standalone-devices'),topicGroups=process.argv.includes('--topic-groups');
+assert([relationOnly,standaloneScenes,standaloneDevices,topicGroups].filter(Boolean).length<=1,'choose one focused fixture mode');
 (async()=>{const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});try{
 for(const app of [false,true])for(const width of [320,1280]){
  if(process.env.PS_DENSE_CASE&&process.env.PS_DENSE_CASE!==(app?'app':'native')+width)continue;
@@ -16,9 +17,9 @@ for(const app of [false,true])for(const width of [320,1280]){
   req.fulfill({path:path.join(root,file),contentType:'application/javascript'}):req.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font:16px sans-serif}</style>'+(app?'<ps-zone-action data-pilot-app-shell="true"></ps-zone-action>':'<ps-zone-action></ps-zone-action>')});});
  await page.route(url=>url.origin!==origin,route=>route.abort());await page.goto(origin+'/');await page.addScriptTag({path:path.join(root,app?'zone-v27.js':'zone.js')});
  const host=page.locator('body > ps-zone-action');
- await host.evaluate((el,{app,relationOnly,standaloneScenes,standaloneDevices})=>{
+ await host.evaluate((el,{app,relationOnly,standaloneScenes,standaloneDevices,topicGroups})=>{
   window.host=el;window.ops=[];window.originals=[];window.verifies=[];window.heldVerify=null;window.verifyRelease=null;window.total=39;window.missingTopology=false;
-  const anchor='binary_sensor.office',other='binary_sensor.other',domains=['sensor','sensor','binary_sensor','light','switch','input_number','input_boolean','fan'];
+  const anchor='binary_sensor.office',other='binary_sensor.other',domains=topicGroups?['sensor','binary_sensor','light','switch','input_number','input_boolean','media_player','remote','climate','humidifier','fan','vacuum','camera','cover','scene','script','lock']:['sensor','sensor','binary_sensor','light','switch','input_number','input_boolean','fan'];
   const roster=Array.from({length:160},(_,i)=>({entity:domains[i%domains.length]+'.fixture_'+String(i).padStart(3,'0'),name:relationOnly&&[0,3].includes(i)?'Gleichnamiger Bezug':[100,108].includes(i)?'Gleichnamiger Schalter':[0,135].includes(i)?'Seitenübergreifend':'Fixture '+String(i).padStart(3,'0')}));
   const stateFor=row=>({entity_id:row.entity,state:row.entity.startsWith('sensor.')?'20':'off',attributes:{friendly_name:row.name,...(row.entity.startsWith('sensor.')?{unit_of_measurement:'°C',device_class:'temperature'}:{})}});
   const states=Object.fromEntries(roster.map(row=>[row.entity,stateFor(row)]));
@@ -74,9 +75,9 @@ for(const app of [false,true])for(const width of [320,1280]){
    return {};
   },...(app?{watchNativeBrainScope:()=>({ready:Promise.resolve(true),stop(){}}),verifyBrainDetails:verify,verifyZoneDetails:verify}:{})};
   document.addEventListener('hass-more-info',e=>originals.push(e.detail.entityId));el.openView('brain',{anchor});
- },{app,relationOnly,standaloneScenes,standaloneDevices});
+ },{app,relationOnly,standaloneScenes,standaloneDevices,topicGroups});
  const sort=rows=>[...rows].sort(),groupOf=id=>/^(sensor|binary_sensor)\./.test(id)?'sensors':/^(light|switch)\./.test(id)?'lights':
-  /^input_|^timer\.|^counter\.|^schedule\./.test(id)?'helpers':/^automation\./.test(id)?'automations':'other';
+  /^input_|^timer\.|^counter\.|^schedule\./.test(id)?'helpers':/^automation\./.test(id)?'automations': /^(media_player|remote)\./.test(id)?'media':/^(climate|humidifier)\./.test(id)?'climate':/^fan\./.test(id)?'ventilation':/^vacuum\./.test(id)?'cleaning':/^camera\./.test(id)?'cameras':/^cover\./.test(id)?'covers':/^scene\./.test(id)?'scenes':/^script\./.test(id)?'services':'other';
  const stage=scope=>scope.locator('.brain-figure'),toggle=scope=>scope.locator('[data-brain-map-density-toggle]');
  const currentNodes=scope=>stage(scope).locator('.brain-region[data-brain-key]'),projectionRows=scope=>currentNodes(scope).evaluateAll(rows=>rows.map(node=>({id:node.dataset.brainKey,role:node.dataset.brainCoverageRole??null,hidden:node.hidden})));
  const counts=()=>page.evaluate(()=>ops.length);
@@ -86,6 +87,43 @@ for(const app of [false,true])for(const width of [320,1280]){
   let scope=host;if(mode==='mini'){scope=host.locator('[data-ps-mini-brain]');await scope.waitFor();if(!await scope.evaluate(el=>el.open))await scope.locator('summary').first().click();}
   await scope.getByRole('heading',{name:'Zonenkarte: '+(anchor.endsWith('office')?'Arbeitsbereich':'Nebenbereich')}).waitFor();
   await currentNodes(scope).first().waitFor({state:'attached'});await page.waitForTimeout(100);return scope;
+ }
+ if(topicGroups){
+  // Already-admitted synthetic mixed-domain workspace only; not a claim of
+  // new backend admission, a physical device or a real household.
+  const topics=[['sensors','Sensoren',['sensor','binary_sensor']],['lights','Leuchten und Schalter',['light','switch']],['helpers','Helfer',['input_number','input_boolean']],['automations','Automationen',['automation']],['media','Medien',['media_player','remote']],['climate','Klima',['climate','humidifier']],['ventilation','Lüftung',['fan']],['cleaning','Reinigung',['vacuum']],['cameras','Kameras',['camera']],['covers','Beschattung',['cover']],['scenes','Szenen',['scene']],['services','Dienste und Skripte',['script']],['other','Weitere Entitäten',['lock']]];
+  for(const mode of ['full','mini']){
+   const scope=await open(mode,144),map=stage(scope),n=await counts(),expected=sort((await page.evaluate(()=>model())).ids);
+   assert.equal(expected.length,144);assert.equal(new Set(expected).size,144);
+   const groups=topics.map(([key,label,domains])=>({key,label,ids:expected.filter(id=>domains.includes(id.split('.')[0]))}));
+   assert(groups.every(row=>row.ids.length>0&&row.ids.length<=24));assert.deepEqual(sort(groups.flatMap(row=>row.ids)),expected);
+   await toggle(scope).press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'groups');
+   assert.match(await scope.locator('[data-brain-coverage-status]').textContent(),/^144 geladene bestätigte Entitäten · 8 geladene Automationen/);
+   const pins=map.locator('[data-brain-coverage-group]');assert.equal(await pins.count(),13);
+   const seen=[];
+   for(const group of groups){
+    const pin=map.locator('[data-brain-coverage-group="'+group.key+'"]');assert.equal(await pin.count(),1);
+    assert(await pin.isVisible());assert.match(await pin.getAttribute('aria-label'),new RegExp('^'+group.label));
+    assert.equal(await pin.locator('.brain-coverage-caption strong').textContent(),group.ids.length+' Entitäten');
+    assert(await pin.evaluate(el=>{const r=el.querySelector('.brain-coverage-caption').getBoundingClientRect(),stage=el.closest('.brain-figure').getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=stage.left-1&&r.right<=stage.right+1&&r.top>=stage.top-1&&r.bottom<=stage.bottom+1;}));
+    await pin.press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'page');
+    const primary=(await projectionRows(scope)).filter(row=>row.role==='primary').map(row=>row.id);assert.deepEqual(sort(primary),group.ids);seen.push(...primary);
+    assert.equal(await map.locator('.brain-running-path,.brain-verified-live').count(),0);
+    await scope.locator('[data-brain-coverage-back]').press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'groups');
+   }
+   assert.deepEqual(sort(seen),expected);assert.equal(new Set(seen).size,144);
+   const inventory=scope.locator('[data-brain-complete-inventory]'),ids=[],keys=new Set();assert.match(await inventory.locator('summary').first().textContent(),/ · 144$/);
+   for(let pageIndex=0;pageIndex<2;pageIndex++){
+    const rows=await inventory.locator('section[data-brain-inventory-group]').evaluateAll(nodes=>nodes.map(el=>({key:el.dataset.brainInventoryGroup,label:el.querySelector('h4').textContent,ids:[...el.querySelectorAll('[data-brain-inventory-entity]')].map(row=>row.dataset.brainInventoryEntity)})));
+    for(const row of rows){const group=groups.find(group=>group.key===row.key);assert(group);assert.equal(row.label,group.label);assert(row.ids.every(id=>group.ids.includes(id)));keys.add(row.key);ids.push(...row.ids);}
+    assert.equal(new Set(ids).size,ids.length);assert.equal(ids.length,pageIndex===0?128:144);
+    if(pageIndex===0)await inventory.getByRole('button',{name:'Weitere Entitäten',exact:true}).press('Enter');
+   }
+   assert.deepEqual(sort(ids),expected);assert.equal(keys.size,13);assert(await inventory.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   assert.deepEqual(await page.evaluate(()=>[originals,verifies]),[[],[]]);await noAdded(n);
+   console.log('PASS mounted topic groups',app?'App':'Native',width,mode,'13 exact categories; 144 unique admitted IDs and 8 rules in actual map and 128+16 inventory pages, no extra query/action');
+  }
+  await page.close();continue;
  }
  if(standaloneDevices){
   const valid=new Map([['scene.good','Abendlicht'],['climate.standalone','Klima standalone'],['vacuum.standalone','Sauger standalone'],['vacuum.empty_actions','Sauger empty_actions']]);
@@ -121,9 +159,9 @@ for(const app of [false,true])for(const width of [320,1280]){
    for(const id of grouped)assert.equal(seen.includes(id),hasGrouped,id);
    for(const id of invalid)assert(!seen.includes(id),id);
   };
-  const passiveMarkers=async(scope,map)=>{
+  const passiveMarkers=async(scope,map,subset=valid)=>{
    const stale=[];
-   for(const [id,name] of valid){
+   for(const [id,name] of subset){
     const pin=map.locator(markerSelector(id)),listed=scope.locator('[data-brain-node-entity="'+id+'"]');
     assert.equal(await pin.count(),1,id);assert.match(await pin.getAttribute('title'),new RegExp('^'+name));
     assert.equal(await listed.count(),1,id);assert((await listed.textContent()).includes(name));
@@ -146,30 +184,32 @@ for(const app of [false,true])for(const width of [320,1280]){
    await expectRows(scope,150,true);
    await toggle(scope).press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'groups');
    assert.match(await scope.locator('[data-brain-coverage-status]').textContent(),/^150 geladene bestätigte Entitäten · 8 geladene Automationen/);
-   await map.locator('[data-brain-coverage-group="other"]').press('Enter');
-   // The existing fixture contains 17 fan entries plus six new exact
-   // devices/scenes; the Other group has one bounded 23-primary page.
-   const exact=new Set([...valid.keys(),...grouped]);
-   const primary=await map.locator('[data-brain-coverage-role="primary"]').evaluateAll(rows=>rows.map(row=>row.dataset.brainKey));
-   assert.equal(primary.length,23);assert.equal(new Set(primary).size,23);
-   for(const id of exact)assert(primary.includes(id),id);
-   await expectRows(scope,150,true);
-   const disclosure=scope.locator('[data-brain-coverage-relation-list]');await disclosure.locator('summary').press('Enter');
-   for(const id of exact){
-    const edge=disclosure.locator('[data-brain-coverage-from="automation.fixture_0"][data-brain-coverage-to="'+id+'"]');
-    assert.equal(await edge.count(),1,id);assert.equal(await edge.locator('.brain-coverage-relation-roles').textContent(),'Ziel');
-    if(valid.has(id))assert((await edge.locator('.brain-coverage-relation-path').textContent()).endsWith(' → '+valid.get(id)),id);
+   const exact=new Set([...valid.keys(),...grouped]),stale=[];
+   assert.equal(await map.locator('[data-brain-coverage-group="ventilation"] strong').textContent(),'17 Entitäten');
+   for(const [key,count] of [['climate',2],['cleaning',3],['scenes',1]]){
+    await map.locator('[data-brain-coverage-group="'+key+'"]').press('Enter');
+    const relevant=[...exact].filter(id=>groupOf(id)===key),primary=await map.locator('[data-brain-coverage-role="primary"]').evaluateAll(rows=>rows.map(row=>row.dataset.brainKey));
+    assert.deepEqual(sort(primary),sort(relevant));assert.equal(primary.length,count);assert.equal(new Set(primary).size,count);
+    await expectRows(scope,150,true);
+    const disclosure=scope.locator('[data-brain-coverage-relation-list]');await disclosure.locator('summary').press('Enter');
+    for(const id of relevant){
+     const edge=disclosure.locator('[data-brain-coverage-from="automation.fixture_0"][data-brain-coverage-to="'+id+'"]');
+     assert.equal(await edge.count(),1,id);assert.equal(await edge.locator('.brain-coverage-relation-roles').textContent(),'Ziel');
+     if(valid.has(id))assert((await edge.locator('.brain-coverage-relation-path').textContent()).endsWith(' → '+valid.get(id)),id);
+    }
+    assert.equal(await disclosure.locator('[data-brain-coverage-from]').count(),count);
+    await absent(scope,invalid);assert.equal(await map.locator('.brain-running-path,.brain-verified-live').count(),0);
+    stale.push(...await passiveMarkers(scope,map,new Map([...valid].filter(([id])=>groupOf(id)===key))));
+    if(key!=='scenes')await scope.locator('[data-brain-coverage-back]').press('Enter');
    }
-   assert.equal(await disclosure.locator('[data-brain-coverage-from]').count(),6);
-   await absent(scope,invalid);assert.equal(await map.locator('.brain-running-path,.brain-verified-live').count(),0);
-   const stale=await passiveMarkers(scope,map);await noAdded(n);assert.deepEqual(await page.evaluate(()=>[originals,verifies]),[[],[]]);
+   await noAdded(n);assert.deepEqual(await page.evaluate(()=>[originals,verifies]),[[],[]]);
    assert.deepEqual(await page.evaluate(mode=>{
     const before=host.ha.user.id,connection=host.ha.connection,next='fixture-device-replacement-'+mode;
     if(before===next)throw Error('distinct fixture actor required');
     host.hass={...host.ha,user:{...host.ha.user,id:next}};
     return {changed:host.ha.user.id!==before&&host.ha.user.id===next,sameConnection:host.ha.connection===connection};
    },mode),{changed:true,sameConnection:true});
-   await scope.locator(markerSelector('climate.standalone')).waitFor({state:'detached'});
+   await scope.locator(markerSelector('scene.good')).waitFor({state:'detached'});
    await absent(scope,exact);
    const retired=await counts();for(const old of stale){assert.equal(await old.evaluate(el=>el.isConnected),false);await old.evaluate(el=>el.click());}
    await noAdded(retired);assert.deepEqual(await page.evaluate(()=>[originals,verifies]),[[],[]]);
@@ -211,7 +251,7 @@ for(const app of [false,true])for(const width of [320,1280]){
    await expectRow(scope,145);
    await toggle(scope).press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'groups');
    assert.match(await scope.locator('[data-brain-coverage-status]').textContent(),/^145 geladene bestätigte Entitäten · 8 geladene Automationen/);
-   await map.locator('[data-brain-coverage-group="other"]').press('Enter');
+   await map.locator('[data-brain-coverage-group="scenes"]').press('Enter');
    const sceneMarker=map.locator('[data-brain-key="'+valid+'"]');
    // The existing group pages are 24 primary entries. Search the exact
    // page through the existing pager rather than assuming scene sort order.
@@ -269,7 +309,7 @@ for(const app of [false,true])for(const width of [320,1280]){
   let scope=await open(mode,144),map=stage(scope),n=await counts();
   assert.equal(await map.getAttribute('data-brain-coverage-map'),null);
   const model=await page.evaluate(()=>model()),expected=new Set(model.ids);
-  const expectedGroups=new Map(['sensors','lights','helpers','automations','other'].map(key=>[key,sort([...expected].filter(id=>groupOf(id)===key))]));
+  const expectedGroups=new Map(['sensors','lights','helpers','automations','media','climate','ventilation','cleaning','cameras','covers','scenes','services','other'].map(key=>[key,sort([...expected].filter(id=>groupOf(id)===key))]).filter(([,ids])=>ids.length));
   await toggle(scope).press('Enter');assert.equal(await map.getAttribute('data-brain-coverage-map'),'groups');
   assert.match(await scope.locator('[data-brain-coverage-status]').textContent(),/^144 geladene bestätigte Entitäten · 8 geladene Automationen/);
   if(relationOnly){
@@ -288,7 +328,15 @@ for(const app of [false,true])for(const width of [320,1280]){
     await disclosure.waitFor();assert.equal(await disclosure.evaluate(el=>el.open),false,'each new page disclosure is compact');
     assert.match(await disclosure.locator('summary').textContent(),new RegExp(' · '+expected.length+'$'));await disclosure.locator('summary').press('Enter');
     assert(await disclosure.evaluate(el=>el.open));const actual=await disclosure.locator('li[data-brain-coverage-from]').evaluateAll(rows=>rows.map(row=>({from:row.dataset.brainCoverageFrom,to:row.dataset.brainCoverageTo,path:row.querySelector('.brain-coverage-relation-path').textContent,roles:row.querySelector('.brain-coverage-relation-roles').textContent})));
-    assert.deepEqual(actual,expected);assert(actual.length<=128);assert.equal(await map.locator('.brain-rule-association').count(),actual.length);assert.equal(await map.locator('.brain-running-path,.brain-verified-live').count(),0);
+    assert.deepEqual(actual,expected);assert(actual.length<=128);
+    const geometry=await assertDenseRelationGeometry(scope,map);assert.equal(geometry.known,actual.length);
+    if(pageCount===0){
+      await scope.getByRole('button',{name:'Links drehen',exact:true}).press('Enter');
+      const rotated=await assertDenseRelationGeometry(scope,map);assert.equal(rotated.known,geometry.known);assert.equal(rotated.other,geometry.other);
+      await scope.getByRole('button',{name:'Rechts drehen',exact:true}).press('Enter');
+      assert.deepEqual(await assertDenseRelationGeometry(scope,map),geometry,'return camera recovers exact projected relationship count');
+    }
+    assert.equal(await map.locator('.brain-running-path,.brain-verified-live').count(),0);
     assert(await disclosure.evaluate(el=>{const rect=el.getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth+.5&&el.scrollWidth<=el.clientWidth+1&&el.querySelector('summary').getBoundingClientRect().height>=44&&[...el.querySelectorAll('li')].every(row=>row.scrollWidth<=row.clientWidth+1);}));
     for(const row of actual)for(const role of row.roles.split(' · '))roles.add(role);totalLinks+=actual.length;pageCount++;
     const next=scope.locator('[data-pager="coverage-relations"]').getByRole('button',{name:'Weitere Verbindungen',exact:true});if(pageCount<expectedPages.length){assert(await next.isEnabled());await next.press('Enter');}
@@ -325,7 +373,7 @@ for(const app of [false,true])for(const width of [320,1280]){
    return {key:pin.dataset.brainCoverageGroup,count:caption.querySelector('strong').textContent,hidden:pin.hidden,
     fit:r.left>=stage.left-.5&&r.right<=stage.right+.5&&r.top>=stage.top-.5&&r.bottom<=stage.bottom+.5};
   }));
-  assert.equal(groupPins.length,5);assert(groupPins.every(row=>!row.hidden&&row.fit),JSON.stringify(groupPins));
+  assert.equal(groupPins.length,expectedGroups.size);assert.deepEqual(sort(groupPins.map(row=>row.key)),sort(expectedGroups.keys()));assert(groupPins.every(row=>!row.hidden&&row.fit),JSON.stringify(groupPins));
   for(const row of groupPins)assert.equal(row.count,expectedGroups.get(row.key).length+' Entitäten');
   assert.equal(await map.locator('.brain-rule-association,.brain-configured-edge,.brain-running-path,.brain-verified-live').count(),0);
   const seen=[],knownPageLinks=[],groupPages=[];let hiddenMarkers=0;
@@ -344,11 +392,9 @@ for(const app of [false,true])for(const width of [320,1280]){
      assert.deepEqual(sort(rows.filter(row=>row.role==='primary').map(row=>row.id)),sort(primary));
      assert(rows.filter(row=>row.role==='context').length<=16);hiddenMarkers+=rows.filter(row=>row.hidden).length;
      assert.deepEqual(sort(await scope.locator('[data-brain-node-entity][data-brain-coverage-role]').evaluateAll(nodes=>nodes.map(el=>el.dataset.brainNodeEntity))),sort(all));
-     const note=await scope.locator('[data-brain-coverage-links]').textContent(),match=note.match(/^(\d+) bekannte konfigurierte Verbindungen eingezeichnet · (\d+) weitere/);
-     assert(match,note);assert(Number(match[1])<=128);
-     assert.equal(await map.locator('.brain-rule-association').count(),Number(match[1]));
+     const geometry=await assertDenseRelationGeometry(scope,map);
      assert.equal(await map.locator('.brain-running-path,.brain-verified-live,.brain-timer-active').count(),0);
-     knownPageLinks.push(Number(match[1]));relationPage++;
+     knownPageLinks.push(geometry.known);relationPage++;
      const next=relPager.getByRole('button',{name:'Weitere Verbindungen',exact:true});
      if(!await next.count()||!await next.isEnabled())break;assert(relationPage<64);await next.press('Enter');
     }

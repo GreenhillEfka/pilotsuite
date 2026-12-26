@@ -4,6 +4,9 @@ const productChat = document.body?.dataset?.chatProduct === 'true';
 // The Brain opens the same chat with a static mode marker, not a payload.
 // In that mode even the local model catalogue waits for an explicit action.
 const brainDraftEntry=productChat&&location.hash==='#styx-brain-draft';
+// Only the owning App's exact same-origin chat utility shares the parent
+// modal history entry, regardless of which chat subview was opened first.
+const chatUtilityEntry=productChat&&window.frameElement?.dataset?.psChatPanel==='true';
 let catalogueRequested=!brainDraftEntry;
 const chatCatalogueCheck=byId('chat-catalogue-check');
 const form = byId('chat-form');
@@ -102,8 +105,10 @@ function controls() {
     const primary = styxSettings?.primary;
     const withheld = styxSettings?.withheld?.primary === true;
     const locked = busy || styxSettingsBusy || styxConnectionWriting;
-    send.disabled = locked || !styxSettings || withheld || (!primary && !styxSettings.default_local_model)
-      || !styxAppModel(primary) || (styxCloud(primary) && !consent.checked);
+    const routeMeasurement=window.PilotSuiteWorkspaceModel?.localStyxMeasurementIntent;
+    const local=typeof routeMeasurement==='function'&&routeMeasurement(input.value)===true;
+    send.disabled = locked || typeof routeMeasurement!=='function' || !local&&(!styxSettings || withheld || (!primary && !styxSettings.default_local_model)
+      || !styxAppModel(primary) || (styxCloud(primary) && !consent.checked));
     for (const el of [mode, model, input, reset, consent]) el.disabled = locked;
     form.setAttribute('aria-busy', String(busy));
     updateStyxSettingsControls();
@@ -183,7 +188,7 @@ function renderStyxRouting() {
   if (cloudRoute) cloudLabel.textContent = styxCloud(primary)
     ? `Diese Nachricht für Online-Anbieter freigeben (${cloudRoutes.map(describeStyxRoute).join(' → ')}).`
     : `Online-Fallback für diese Nachricht erlauben: ${describeStyxRoute(cloudRoute)}.`;
-  byId('chat-privacy').textContent = 'Nur die aktuelle Nachricht wird an das gewählte Modell gesendet. Keine Hausdaten, keine Steuerung.';
+  byId('chat-privacy').textContent = 'Messwertbezogene Fragen prüft Styx lokal in deiner bestätigten Home-Assistant-Sitzung, ohne Modell. Andere Nachrichten gehen nur an das gewählte Modell. Keine Steuerung.';
   controls();
 }
 
@@ -489,7 +494,7 @@ if (productChat) {
     const old=hermesTestRun;hermesTestRun=null;old?.abort();
     if(hermesTest&&hermesStatus){hermesTest.disabled=false;hermesStatus.textContent=hermesInitialStatus;}
   };
-  if(hermesTest&&hermesStatus){
+  if(hermesTest&&hermesStatus&&!document.body?.dataset?.styxNativeHermes){
     hermesTest.hidden=false;
     hermesTest.addEventListener('click',async()=>{
       if(hermesTest.disabled||hermesTestRun||!hermesViewCurrent())return;
@@ -565,10 +570,10 @@ if (productChat) {
     if (new URL(event.newURL).hash === '#styx-settings') abandonStyxTurn();
     syncStyxView(true);
   });
-  if(brainDraftEntry)document.addEventListener('click',event=>{
+  if(brainDraftEntry||chatUtilityEntry)document.addEventListener('click',event=>{
     const link=event.target.closest('a[href]');
     const target=link?.getAttribute('href');
-    if(!['#styx-settings','#chat-dialog'].includes(target)||event.defaultPrevented)return;
+    if(!['#styx-settings','#chat-dialog'].includes(target)||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
     // The parent owns the one modal history entry. Changing its internal
     // subview must not insert iframe history steps before the parent return.
     event.preventDefault();
@@ -656,6 +661,25 @@ async function submitStyxTurn(text) {
       }
     }
   }
+}
+
+async function submitLocalStyxTurn(text, resultPromise) {
+  if(styxTurn||styxDialog.hidden||location.hash==='#styx-settings')return;
+  const turn=styxTurn=new AbortController();
+  const current=()=>styxTurn===turn&&!styxDialog.hidden&&location.hash!=='#styx-settings'&&document.visibilityState==='visible';
+  consent.checked=false;busy=true;log.replaceChildren();controls();
+  status.textContent='Aktueller lokaler Messwert wird geprüft …';
+  try{
+    const result=await resultPromise;
+    if(!current())return;
+    if(!result||!['measurement','measurement_unavailable','ambiguous','unknown','read_denied','type'].includes(result.code)||
+       typeof result.answer!=='string'||!result.answer.endsWith(' Kein Geräteauftrag.')||!Array.isArray(result.choices)||result.choices.length){
+      status.textContent='Lokale Zonenauskunft nicht bestätigt. Keine Modellanfrage. Deine Eingabe bleibt erhalten.';return;
+    }
+    append('Du',text);append('Styx · Lokale Zonenauskunft',result.answer);
+    input.value='';status.textContent='Lokale Auskunft · keine Modellanfrage.';
+  }catch{if(current())status.textContent='Lokale Zonenauskunft nicht bestätigt. Keine Modellanfrage. Deine Eingabe bleibt erhalten.';}
+  finally{if(styxTurn===turn){if(!current())abandonStyxTurn();else{styxTurn=null;busy=false;controls();if([document.body,input].includes(document.activeElement))input.focus();}}}
 }
 
 function showEvidence(result) {
@@ -1170,6 +1194,7 @@ mode.addEventListener('change', () => {
   status.textContent = 'Anbieter gewechselt. Der bisherige Verlauf wird nicht übertragen.';
 });
 consent.addEventListener('change', controls);
+if(productChat)input.addEventListener('input',controls);
 archive.addEventListener('change', () => {
   clearChat();
   describeScope();
@@ -1180,6 +1205,13 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   const text = input.value.trim();
   if (send.disabled || !text) return;
+  if(productChat&&typeof window.PilotSuiteWorkspaceModel?.localStyxMeasurementIntent!=='function'){
+    status.textContent='Styx-Oberfläche nicht vollständig geladen. Bitte neu öffnen. Keine Modellanfrage.';return;
+  }
+  if(productChat&&window.PilotSuiteWorkspaceModel.localStyxMeasurementIntent(text)===true){
+    const receipt=event.isTrusted&&chatUtilityEntry?Object.getOwnPropertyDescriptor(event,'psLocalStyxResult')?.value:null;
+    return submitLocalStyxTurn(text,receipt??null);
+  }
   if (productChat) return submitStyxTurn(text);
   const scoped = evidenceView;
   const scope = !scoped && !replay && mode.value === 'local' && archive.value ? scopes[Number(archive.value) - 1] : null;

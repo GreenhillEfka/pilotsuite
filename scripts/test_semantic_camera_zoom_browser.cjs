@@ -38,6 +38,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      return {ok:true,blob:async()=>new Blob([bytes],{type:'image/png'})};
     },
     callWS:async req=>{
+     window.cameraRecovery?.reads.push({...req});
      if(req.type.endsWith('/workspace')){
       if(!req.anchor)return {zones:[{anchor,name:'Testzone',state:'off'}]};
       return {zone:'Testzone',presence:'off',sensors:{items:[],truncated:false},members:[],
@@ -101,19 +102,43 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    await page.evaluate(()=>window.cameraAllowed=true);
    await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await detail.locator('img').waitFor({state:'attached'});
    await pin.press('+');await video.waitFor({state:'attached'});assert.equal(await streams(),before+3);
+   const hiddenVideo=await video.elementHandle();
+   const miniCalls=mode==='mini'?await page.evaluate(()=>cameraCalls.length):null;
+   if(mode==='full')await page.evaluate(()=>{window.cameraRecovery={reads:[],offset:cameraCalls.length};});
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+   assert.equal(await hiddenVideo.getAttribute('src'),null);
    assert.equal(await detail.locator('video,img').count(),0);
    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
    assert.equal(await detail.locator('video,img').count(),0);assert.equal(await streams(),before+3);assert.equal(await page.evaluate(()=>activeRegistry()),0);
+   if(mode==='mini'){
+    const reread=scope.getByRole('button',{name:'Zonenstruktur neu lesen',exact:true});
+    await reread.click({trial:true}); // Check actionability without requesting another projection.
+    assert.equal(await reread.evaluate(el=>el.closest('details')?.open&&typeof el.onclick==='function'),true);
+    assert.equal(await detail.count(),0);
+    assert.deepEqual(await page.evaluate(()=>[cameraCalls.length,activeRegistry()]),[miniCalls,0]);
+   }
    console.log(width+': native '+mode+' camera exact dependency watch, unrelated/name-only stable, relevant/pending/hidden teardown, no duplicate');
   }
   const detail=host.locator('.brain-deep-camera'),pin=host.locator('.native-brain-markers button[data-brain-key="camera.fixture"]');
+  // Hiding retires the Full selection. Only a deliberate reread can restore its device marker.
+  const recovery=()=>page.evaluate(()=>[window.cameraRecovery.reads,cameraCalls.slice(window.cameraRecovery.offset),activeRegistry()]);
+  const reread=host.getByRole('button',{name:'Zone im Brain neu lesen',exact:true});
+  await reread.waitFor();assert.equal(await detail.count(),0);assert.deepEqual(await recovery(),[[],[],0]);
+  await reread.click();
+  const device=host.locator('.native-brain-markers button[data-brain-key="device:cam"]');await device.waitFor();
+  const anchor='binary_sensor.demo_zone',entity='camera.fixture';
+  const reads=[{type:'pilotsuite_single_action/workspace',anchor,include_device_scope:true,include_rule_parameters:true},
+   {type:'pilotsuite_single_action/brain_topology',anchor}];
+  assert.equal(await detail.count(),0);assert.deepEqual(await recovery(),[reads,[],0]);
   await page.evaluate(()=>window.cameraAllowed=false);
-  await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();
+  await device.press('+');
   await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
   const before=await streams();await pin.press('+');assert.equal(await streams(),before);
   await page.evaluate(()=>window.cameraAllowed=true);
+  assert.deepEqual(await recovery(),[[...reads,{type:'pilotsuite_single_action/zone_camera_access',anchor,entity}],[['access',anchor,entity]],0]);
+  assert.equal(await detail.locator('img,video').count(),0);
   await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await detail.locator('img').waitFor({state:'attached'});
+  assert.equal(await streams(),before);
   await pin.press('+');await detail.locator('video').waitFor({state:'attached'});
   const roleVideo=await detail.locator('video').elementHandle();await page.evaluate(()=>window.changeRole());
   assert.equal(await host.locator('.ps-camera-detail video,.ps-camera-detail img').count(),0);assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(await streams(),before+1);assert.equal(await page.evaluate(()=>activeRegistry()),0);

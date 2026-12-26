@@ -59,9 +59,30 @@ async def check_threshold(hass, events):
     assert events==['entry','crossing'],'only measured-entity update starts the numeric trigger'
 
 
+def historical_presence_storage(area_id):
+    """Exact old owned role names; stock Core storage fixtures, never a create RPC."""
+    import hashlib
+    prefix='ps_'+hashlib.sha256(area_id.encode()).hexdigest()[:12]+'_'
+    roles={role:domain+'.'+prefix+role for role,domain in (
+        ('anwesenheit_intern','input_boolean'),('entscheidung_gueltig','input_boolean'),
+        ('gueltig_bis','input_datetime'),('nachlauf','timer'))}
+    existing_timer='timer.'+prefix+'fixture_existing_timer'
+    def item(eid,**fields):
+        name=eid.split('.',1)[1]
+        return dict(id=name,name=name,**fields)
+    storage={
+        'input_boolean':[item(roles[role]) for role in ('anwesenheit_intern','entscheidung_gueltig')],
+        'input_datetime':[item(roles['gueltig_bis'],has_date=True,has_time=True)],
+        'timer':[item(roles['nachlauf'],duration='0:00:02',restore=True),
+                 item(existing_timer,duration='0:03:00',restore=True)],
+    }
+    return roles,existing_timer,storage
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='pilotsuite-core-protocol-') as temp:
+        historical_presence_test = sys.argv[1:] == ['--zone-presence-existing-package']
         wiki_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-wiki-nav']
         zone_history_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-zone-history']
         reconnect_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-reconnect']
@@ -104,7 +125,9 @@ async def main():
         dense_homonym_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain-homonyms']
         dense_brain_test = dense_homonym_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain']
         offmap_original_test = roster_focus_test or dense_brain_test or sys.argv[1:] in (['--native-browser','--native-offmap-original'],['--native-browser','--native-app-host','--native-offmap-original'])
-        handoff_app_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app']
+        climate_overview_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app-optical-climate']
+        optical_overview_test = climate_overview_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app-optical']
+        handoff_app_test = optical_overview_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app']
         media_sibling_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-media-siblings']
         schedule_app_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-schedule-windows']
         schedule_window_test = schedule_app_test or sys.argv[1:] == ['--native-browser','--native-schedule-windows']
@@ -149,6 +172,17 @@ async def main():
             async def no_external_adapters():
                 return []
             network.async_load_adapters=no_external_adapters
+        if historical_presence_test:
+            # Core 2026.9.3 stock Store v1/minor 1, data.items. Initialize a
+            # fresh temporary historical installation before Core starts.
+            # No stock timer/create, no copied household data or owner grant.
+            assert __version__=='2026.9.3'
+            historical_roles,historical_existing_timer,storage=historical_presence_storage('protocol_room')
+            store_dir=Path(temp)/'.storage'
+            store_dir.mkdir(exist_ok=True)
+            for domain,items in storage.items():
+                with (store_dir/domain).open('x') as stream:
+                    json.dump({'version':1,'minor_version':1,'key':domain,'data':{'items':items}},stream)
         hass=HomeAssistant(temp)
         # Match Core bootstrap: initialize loader caches after config_dir is set.
         loader.async_setup(hass)
@@ -223,6 +257,9 @@ async def main():
             ]}
             if zone_history_test:
                 fixture_dashboard['views'][0]['cards'] += [{'type':'tile','entity':f'sensor.native_zone_00_{suffix}'} for suffix in ('helligkeit','raumausleuchtung')]
+            if climate_overview_test:
+                climate_view=next(view for view in fixture_dashboard['views'] if view['path']=='native_zone_01')
+                climate_view['cards'] += [{'type':'tile','entity':f'sensor.native_zone_01_{suffix}'} for suffix in ('temperatur','luftfeuchtigkeit')]
         if native_test:
             config[component]={'native_zones':True}
             if '--native-sidebar' in sys.argv:config[component]['native_sidebar']=True
@@ -568,6 +605,25 @@ actions:
                                                suggested_object_id='protocol_presence')
             registry.async_update_entity(source.entity_id,area_id=area.id)
             hass.states.async_set(source.entity_id,'on',{'device_class':'occupancy'})
+            if historical_presence_test:
+                assert area.id=='protocol_room'
+                # The actual stock storage loader, not a synthetic registry
+                # row or State writer, must have created these five helpers.
+                for eid in [*historical_roles.values(),historical_existing_timer]:
+                    domain,name=eid.split('.',1)
+                    row=registry.async_get(eid)
+                    assert row and row.unique_id==name and row.platform==domain and row.disabled_by is None
+                    assert [r.entity_id for r in registry.entities.values()
+                            if r.platform==domain and r.unique_id==name]==[eid]
+                    state=hass.states.get(eid)
+                    assert state and state.attributes.get('editable') is True
+                    if domain=='input_boolean':assert state.state=='off'
+                    if domain=='input_datetime':
+                        assert state.attributes.get('has_date') is True and state.attributes.get('has_time') is True
+                    if domain=='timer':
+                        assert state.state=='idle' and state.attributes.get('restore') is True
+                        assert state.attributes.get('duration')==('0:03:00' if eid==historical_existing_timer else '0:00:02')
+                historical_presence_fixture={'roles':historical_roles,'existing_timer':historical_existing_timer}
             native=[]
             native_lux={}
             native_end={}
@@ -1974,10 +2030,64 @@ actions:
                 work_before=work_snapshot()
                 app_work_intent={'anchor':work_owner.entity_id,'scene':work_scene,'leaf':work_leaf,'revision':work_binding[0].revision,'snapshot':work_before,
                     'source_hashes':{name:hashlib.sha256((copied/name).read_bytes()).hexdigest() for name in ('native.py','scene_scope.py','house_weather_observation.py','zone.js')}}
+            if optical_overview_test:
+                from custom_components.pilotsuite_single_action.native import workspace_listing,overview_sensor_capture,workspace_overview_measurements
+                from custom_components.pilotsuite_single_action.habitus_views import structured_dashboard,zone_summary_refs
+                from homeassistant.components.lovelace.const import LOVELACE_DATA
+                optical_owners=[registry.async_get(row['anchor']) for row in native[1:3]]
+                optical_tags=[next(iter(row.labels-{'habitus_zone'})) for row in optical_owners]
+                optical_lux=dashboard_sensors[1];assert optical_lux=='sensor.fixture_dashboard_lux_1'
+                optical_lux_attrs=dict(hass.states.get(optical_lux).attributes);assert optical_lux_attrs.get('device_class')=='illuminance' and optical_lux_attrs.get('unit_of_measurement')=='lx'
+                assert hass.states.get(optical_lux).state=='150'
+                optical_cov=registry.async_get_or_create('sensor','protocol_test','native_zone_01_raumausleuchtung',suggested_object_id='native_zone_01_raumausleuchtung')
+                assert optical_cov.entity_id=='sensor.native_zone_01_raumausleuchtung'
+                registry.async_update_entity(optical_cov.entity_id,area_id=optical_owners[0].area_id,labels=set(optical_tags))
+                hass.states.async_set(optical_cov.entity_id,'55',{'friendly_name':'Fixture shared coverage','unit_of_measurement':'%'})
+                for index in range(2):
+                    name=f'fixture_optical_ambiguous_{index}'
+                    meter=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name)
+                    registry.async_update_entity(meter.entity_id,area_id=optical_owners[1].area_id,labels={optical_tags[1]})
+                    hass.states.async_set(meter.entity_id,str(10+index*10),{'device_class':'illuminance','unit_of_measurement':'lx'})
+                optical_climate={}
+                if climate_overview_test:
+                    for kind,suffix,unit,value in (('temperature','temperatur','°C','21.5'),('humidity','luftfeuchtigkeit','%','53')):
+                        name=f'native_zone_01_{suffix}'
+                        meter=registry.async_get_or_create('sensor','protocol_test',name,suggested_object_id=name)
+                        registry.async_update_entity(meter.entity_id,area_id=optical_owners[0].area_id,labels={optical_tags[0]})
+                        attrs={'friendly_name':f'Fixture overview {kind}','device_class':kind,'unit_of_measurement':unit}
+                        optical_climate[kind]=(meter.entity_id,attrs,value)
+                        hass.states.async_set(meter.entity_id,value,attrs)
+                await hass.async_block_till_done()
+                optical_config=await structured_dashboard(hass.data[LOVELACE_DATA].dashboards.get('habitus-zonen'),user)
+                optical_capture=overview_sensor_capture(optical_config);assert optical_capture is not None
+                optical_list=workspace_listing(hass,registry,user,None,overview_sensor_rows=optical_capture)
+                optical_receipts=[];climate_receipts=[]
+                for owner,tag in zip(optical_owners,optical_tags):
+                    zone_row=next(row for row in optical_list['zones'] if row['anchor']==owner.entity_id)
+                    refs=zone_summary_refs(optical_config,tag,confirmed=True);assert refs is not None
+                    measures=workspace_overview_measurements(hass,registry,user,zone_row,tag,refs,optical_capture,witness=True)
+                    optical_receipts.append([r for r in measures if r['kind'] in ('illuminance','coverage')])
+                    climate_receipts.append([r for r in measures if r['kind'] in ('temperature','humidity')])
+                assert optical_capture['rows'].get(native[0]['anchor']) is None, 'dense zone0 must fail optical budget closed'
+                assert [(r['entity'],r['kind']) for r in optical_receipts[0]]==[(optical_lux,'illuminance'),(optical_cov.entity_id,'coverage')],optical_receipts[0]
+                assert [(r['entity'],r['kind']) for r in optical_receipts[1]]==[(optical_cov.entity_id,'coverage')],optical_receipts[1]
+                assert all(r.get('reading_origin')=='unique_assigned_light' for rs in optical_receipts for r in rs)
+                if climate_overview_test:
+                    assert [(r['entity'],r['kind'],r['unit']) for r in climate_receipts[0]]==[(optical_climate['temperature'][0],'temperature','°C'),(optical_climate['humidity'][0],'humidity','%')]
+                    assert climate_receipts[1]==[] and all('registry_id' in r and 'label_id' in r and 'reading_origin' not in r and 'value' not in r for r in climate_receipts[0])
+                else:assert climate_receipts==[[],[]]
+                optical_events=[];optical_services=[]
+                for event_type in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
+                    hass.bus.async_listen(event_type,lambda event:optical_events.append((event.event_type,event.data.get('entity_id'),event.data.get('action'))))
+                hass.bus.async_listen('call_service',lambda event:optical_services.append((event.data.get('domain'),event.data.get('service'))))
+                optical_fixture={'anchors':[row.entity_id for row in optical_owners],'lux':optical_lux,'coverage':optical_cov.entity_id,'receipts':optical_receipts}
+                if climate_overview_test:optical_fixture['climate']={kind:row[0] for kind,row in optical_climate.items()}
             reply({'port':port,'token':token,'source':source.entity_id,'area':area.id,'version':__version__,
                    'threshold_readback':True,'native':native,'browser':browser,'native_lux':native_lux,'native_end':native_end,
+                   **({'historical_presence_fixture':historical_presence_fixture} if historical_presence_test else {}),
                    **({'app_undo':app_undo} if undo_host_test else {}),
                    **({'admin_discovery':admin_discovery} if admin_discovery_test else {}),
+                   **({'optical_overview':optical_fixture} if optical_overview_test else {}),
                    **({'qualified_humidity':qualified_humidity} if humidity_test else {}),
                    **({'qualified_temperature':qualified_temperature} if temperature_test else {}),
                    **({'app_house_presence':app_house_presence} if app_house_presence_test else {}),
@@ -2222,6 +2332,23 @@ actions:
                 if app_zone_editor_test and data=={'operation':'native_app_zone_editor_audit'}:
                     await hass.async_block_till_done()
                     reply({'native_app_zone_editor_audit':True,'snapshot':editor_snapshot(),'updates':list(editor_events),'service_calls':len(editor_services),'services':list(editor_services)});continue
+                if optical_overview_test and data.get('operation')=='borrowed_optical_overview':
+                    assert set(data)=={'operation','value'}
+                    mode=data['value'];climate_modes={'temp_changed':('temperature','22.2'),'temp_unknown':('temperature','unknown'),'temp_restore':('temperature','21.5'),'humidity_changed':('humidity','56'),'humidity_unavailable':('humidity','unavailable'),'humidity_restore':('humidity','53')}
+                    assert mode in ('changed','unavailable','unknown','baseline','revoke','restore','audit') or climate_overview_test and mode in climate_modes
+                    if mode in climate_modes:
+                        kind,raw=climate_modes[mode];entity,attrs,_=optical_climate[kind];hass.states.async_set(entity,raw,attrs)
+                    if mode in ('changed','unavailable','unknown','baseline'):
+                        hass.states.async_set(optical_lux,{'changed':'151','unavailable':'unavailable','unknown':'unknown','baseline':'150'}[mode],optical_lux_attrs)
+                    elif mode in ('revoke','restore'):
+                        registry.async_update_entity(optical_cov.entity_id,labels={optical_tags[0]} if mode=='revoke' else set(optical_tags))
+                    await hass.async_block_till_done()
+                    if mode=='audit':
+                        assert hass.states.get(optical_lux).state=='150' and hass.states.get(optical_cov.entity_id).state=='55'
+                        assert registry.async_get(optical_cov.entity_id).labels==set(optical_tags)
+                        if climate_overview_test:assert all(hass.states.get(entity).state==value for entity,_,value in optical_climate.values())
+                        assert optical_services==[] and optical_events==[('entity_registry_updated',optical_cov.entity_id,'update')]*2
+                    reply({'borrowed_optical_overview':mode,'native_light_calls':len(native_light_calls),'registry_events':len(optical_events),'services':len(optical_services)});continue
                 if handoff_app_test and data=={'operation':'borrowed_original_light_audit'}:
                     await hass.async_block_till_done()
                     sample=hass.states.get(native[0]['light'])

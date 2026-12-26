@@ -10,6 +10,48 @@ SPEC.loader.exec_module(MODULE)
 
 
 class LabelFilterContract(unittest.TestCase):
+    def test_conflicting_device_area_keeps_candidate_without_recommending_either_source(self):
+        parent = SimpleNamespace(area_id='other', labels={'zone'}, disabled_by=None)
+        rows = [SimpleNamespace(entity_id='light.'+key, domain='light', device_id='d', area_id=area,
+                                labels=set(), disabled=False, hidden_by=None)
+                for key,area in (('implicit',None), ('explicit','zone'))]
+
+        def project():
+            return MODULE.project_zone_membership_review(
+                rows, anchor='binary_sensor.anchor', area_id='zone', tag='zone', all_zone_tags={'zone','other'},
+                device_lookup=lambda _:parent, can_read=lambda _:True, name_for=lambda row:row.entity_id)
+
+        result = project()
+        self.assertEqual({r['entity'] for r in result['candidates']}, {'light.implicit','light.explicit'})
+        self.assertEqual(result['suggestions'], [])
+        parent.labels.clear()
+        self.assertEqual(project()['suggestions'], [])
+        parent.area_id = 'zone'
+        self.assertEqual(len(project()['suggestions']), 2)
+
+    def test_device_hint_survives_confirmed_subarea_but_not_foreign_area(self):
+        parent = SimpleNamespace(area_id='annex', labels={'zone'}, disabled_by=None)
+        row = SimpleNamespace(entity_id='light.desk', domain='light', device_id='d', area_id=None,
+                              labels=set(), disabled=False, hidden_by=None)
+        annex = SimpleNamespace(labels={'zone','other_metadata'})
+
+        def suggestions():
+            review = MODULE.project_zone_membership_review(
+                [row], anchor='binary_sensor.anchor', area_id='zone', tag='zone', all_zone_tags={'zone','other'},
+                device_lookup=lambda _:parent, can_read=lambda _:True, name_for=lambda item:item.entity_id,
+                area_lookup={'annex':annex}.get)
+            self.assertEqual(review['candidates'], [{'entity':row.entity_id,'name':row.entity_id}])
+            return [item['reason'] for item in review['suggestions']]
+
+        self.assertEqual(suggestions(), ['Gerät trägt das Zonen-Tag'])
+        annex.labels = {'other_metadata'}
+        self.assertEqual(suggestions(), ['Gerät trägt das Zonen-Tag'])
+        for labels in ({'other'}, {'zone','other'}):
+            annex.labels = labels
+            self.assertEqual(suggestions(), [])
+        parent.area_id = None
+        self.assertEqual(suggestions(), ['Gerät trägt das Zonen-Tag'])
+
     def test_only_direct_labels_on_readable_candidates_are_resolved(self):
         def row(id, labels):
             return SimpleNamespace(entity_id=id,domain='light',device_id='d',area_id='zone',

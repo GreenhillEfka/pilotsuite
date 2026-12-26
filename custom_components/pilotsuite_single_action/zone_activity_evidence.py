@@ -2,7 +2,7 @@
 from collections import Counter
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 
 from .zone_undo import Action, Snapshot
@@ -104,7 +104,26 @@ def project_sensor_report_times(entity, row, readable_entities, *, evaluated_at)
 
 
 
-def project_zone_sensor_report_times(anchor, listing, sources, *, registry_lookup, can_read, evaluated_at):
+@dataclass(frozen=True,slots=True)
+class _ZoneObservationSnapshot:
+    anchor: object
+    listing: object
+    sources: object
+    report: object
+    owner_id: str
+    by_row: dict
+    by_member: dict
+    by_report: dict
+    ids: Mapping
+    entities: Mapping
+    captured: tuple
+
+def _prepared_zone_observation(anchor,listing,sources,report,*,prepared):
+    if type(prepared) is not _ZoneObservationSnapshot or prepared.anchor!=anchor or prepared.listing is not listing or prepared.sources is not sources or prepared.report is not report:return None
+    return prepared
+
+
+def project_zone_sensor_report_times(anchor, listing, sources, *, registry_lookup, can_read, evaluated_at, observation_witness=None):
     """Snapshot exact assigned sensor reports already captured by the final workspace read.
 
     The caller supplies the existing registry counts and State objects; this
@@ -199,7 +218,218 @@ def project_zone_sensor_report_times(anchor, listing, sources, *, registry_looku
         result["items"].append(item)
     result["items"].sort(key=lambda row:row["entity"])
     if len(result["items"])==len(rows):result["coverage"]="complete_authorized_roster"
+    if (type(observation_witness) is list and not observation_witness and result["coverage"]=="complete_authorized_roster"
+            and len(rows)==len(captured)==len(result["items"]) and len(roster_by_id)==len(rows)
+            and all(roster[e]==captured_counts[e]==member_counts[e]==1 for e in roster)):
+        observation_witness.append(_ZoneObservationSnapshot(anchor,listing,sources,result,owner.id,
+            roster_by_id,{e:r for e,r in member_by_id.items() if member_counts[e]==1},
+            {r["entity"]:r for r in result["items"]},ids,entities,tuple(captured)))
     return result
+
+def project_zone_light_preview(anchor, listing, sources, report, observation, devices, *, prepared):
+    """Pair two admitted observations at read time. No HA lookup or calibration grant."""
+    witness = _prepared_zone_observation(anchor, listing, sources, report, prepared=prepared)
+    if witness is None or sources.get('target_candidates') != 1:
+        return None
+    claim = sources.get('target_claim')
+    if not claim:
+        return None
+    helper, binding, percent = claim
+    reading = observation['illuminance']
+    if reading.get('status') != 'observed':
+        return None
+    sensor = reading['entity']
+    # A dashboard summary cannot elect a subset of competing direct sensors.
+    direct = [r for r in listing['readings'] if r['kind'] == 'illuminance']
+    if len(direct) != 1 or any(direct[0][key] != reading[key] for key in ('entity', 'unit', 'value')):
+        return None
+    rows = [(row, state) for row, state in witness.captured if row.entity_id == sensor]
+    if len(rows) != 1:
+        return None
+    row, state = rows[0]
+    item = witness.by_report[sensor]
+    if (item['state_status'] != 'reported' or item['time_status'] != 'observed'
+            or item['registry_id'] != row.id or not state or state.entity_id != sensor
+            or state.attributes.get('device_class') != 'illuminance'
+            or state.attributes.get('unit_of_measurement') != reading['unit']
+            or any(k in state.attributes and state.attributes[k] is not False for k in ('restored', 'assumed_state'))
+            or state.state != witness.by_row[sensor]['state']):
+        return None
+    try:
+        if float(state.state) != reading['value']:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    owners = sources['program_owners']
+    tag = witness.by_member[sensor]['label_ids'][0]
+    if owners.get(tag) != {witness.owner_id}:
+        return None
+    for member in (helper, row):
+        link = witness.by_member.get(member.entity_id)
+        if (not link or link['relation'] != 'assignment' or link['label_ids'] != [tag]
+                or member.labels & owners.keys() != {tag} or witness.ids.get(member.id) != 1
+                or witness.entities.get(member.entity_id) != 1):
+            return None
+    device_id = getattr(row, 'device_id', None)
+    if device_id is not None:
+        # Never resolve a device missing from the existing observation cache.
+        device = devices.get(device_id) if isinstance(device_id, str) else None
+        labels = getattr(device, 'labels', None)
+        if (getattr(device, 'id', None) != device_id or getattr(device, 'disabled_by', True)
+                or not isinstance(labels, Set) or (labels & owners.keys()) - {tag}):
+            return None
+    stamp, evaluated = _time(item['last_reported']), _time(report['evaluated_at'])
+    # Use the zone evidence snapshot's 120 s ceiling. Report age is not sensor health.
+    if not stamp or not evaluated or not timedelta() <= evaluated - stamp <= timedelta(seconds=120):
+        return None
+    return {'schema':'pilotsuite/zone-light-preview/1', 'anchor':anchor,
+            'owner_registry_id':witness.owner_id, 'calibration':'open',
+            'target':{'entity':helper.entity_id, 'registry_id':helper.id, 'percent':percent,
+                      'binding_revision':binding.revision},
+            'reference':{'entity':sensor, 'registry_id':row.id, 'value':reading['value'],
+                         'unit':reading['unit'], 'report_age_seconds':(evaluated - stamp).seconds}}
+
+
+def project_zone_binary_observations(anchor,listing,sources,report,*,prepared=None):
+    """Project only typed at-read classes from the already-admitted complete report."""
+    witness=_prepared_zone_observation(anchor,listing,sources,report,prepared=prepared)
+    if witness is None:return {}
+    by_row=witness.by_row;by_proof=witness.by_report;captured=witness.captured
+    classes=('smoke','carbon_monoxide','gas','moisture','tamper','connectivity');out={};seen=set()
+    for row,state in captured:
+        eid=getattr(row,'entity_id',None)
+        if eid not in by_row or eid in seen or by_proof[eid].get('registry_id')!=getattr(row,'id',None):return {}
+        seen.add(eid)
+        if getattr(row,'domain',None)!='binary_sensor':continue
+        attrs=getattr(state,'attributes',None) if getattr(state,'entity_id',None)==eid else None
+        live=attrs.get('device_class') if isinstance(attrs,Mapping) else None
+        registered=getattr(row,'device_class',None) or getattr(row,'original_device_class',None)
+        kind=registered if registered in classes else live if registered in (None,'') and live in classes else None
+        if kind is None:continue
+        value='unknown';proof=by_proof[eid].get('state_status');raw=getattr(state,'state',None)
+        if isinstance(attrs,Mapping) and all(f not in attrs or attrs[f] is False for f in ('restored','assumed_state')) and raw==by_row[eid].get('state'):
+            if live==kind and proof=='reported' and raw in ('on','off'):value=raw
+            elif live in (None,'',kind) and proof=='unavailable' and raw=='unavailable':value='unavailable'
+        out[eid]={'kind':kind,'state':value}
+    return out if seen==set(by_row) else {}
+
+
+def project_window_climate(anchor,listing,sources,report,*,registry_lookup,device_lookup,can_read,evaluated_at,prepared=None):
+    witness=_prepared_zone_observation(anchor,listing,sources,report,prepared=prepared)
+    if witness is None or not isinstance(evaluated_at,datetime):return None
+    oid=witness.owner_id;ids=witness.ids;entities=witness.entities;owners=sources.get('program_owners')
+    by_row=witness.by_row;by_member=witness.by_member;by_report=witness.by_report;captured=witness.captured
+    climate_claims=sources.get('climate_claims');thermostats=listing.get('thermostats')
+    if not isinstance(owners,Mapping) or not all(type(v) is list and len(v)<=32 for v in (climate_claims,thermostats)) or any(not isinstance(v,Mapping) or not isinstance(v.get('entity'),str) for v in thermostats) or any(type(v) is not tuple or len(v)!=3 for v in climate_claims):return None
+    climate_counts=Counter(v['entity'] for v in thermostats);by_climate={v['entity']:v for v in thermostats if climate_counts[v['entity']]==1}
+    if len(by_climate)!=len(thermostats):return None
+    def direct(row,domain):
+        e=getattr(row,'entity_id',None)
+        if not isinstance(e,str):return False
+        rid=getattr(row,'id',None);member=by_member.get(e);labels=getattr(row,'labels',None)
+        if not re.fullmatch(domain+r'\.[a-z0-9_]{1,128}',e) or not isinstance(rid,str) or not re.fullmatch(r'[0-9a-f]{32}',rid) or ids.get(rid)!=1 or entities.get(e)!=1 or domain=='climate' and (registry_lookup(e) is not row or not can_read(e)) or getattr(row,'disabled',True) or getattr(row,'hidden_by',True) or getattr(row,'platform',None) in (None,'group','template','switch_as_x') or not isinstance(labels,(set,frozenset)) or not member or member.get('relation')!='assignment':return False
+        tag=member.get('label_ids');did=getattr(row,'device_id',None);device=device_lookup(did) if did else None
+        if did and (device is None or getattr(device,'id',None)!=did or getattr(device,'disabled_by',True) or getattr(device,'is_composite_device',False) is not False or getattr(device,'entry_type',None)=='service'):return False
+        device_labels=getattr(device,'labels',set()) if device else set()
+        return isinstance(device_labels,(set,frozenset)) and isinstance(tag,list) and len(tag)==1 and isinstance(tag[0],str) and (labels|device_labels)&owners.keys()=={tag[0]} and owners.get(tag[0])=={oid}
+    def reliable(row,state):
+        attrs=getattr(state,'attributes',None)
+        if getattr(state,'entity_id',None)!=row.entity_id or not isinstance(attrs,Mapping) or any(k in attrs and attrs[k] is not False for k in ('restored','assumed_state')) or 'entity_id' in attrs:return False
+        try:
+            a,b,c=(getattr(state,k,None) for k in ('last_changed','last_updated','last_reported'))
+            return all(isinstance(t,datetime) and t.utcoffset() is not None for t in (a,b,c,evaluated_at)) and a<=b<=c<=evaluated_at and (evaluated_at-c).total_seconds()<=300
+        except (ValueError,TypeError,OverflowError):return False
+    windows=[];climate=[];deadlines=[]
+    for row,state in captured:
+        e=getattr(row,'entity_id',None)
+        if not direct(row,'binary_sensor') or e==anchor or e not in by_row or by_report.get(e,{}).get('registry_id')!=row.id or by_report[e].get('state_status')!='reported' or by_row[e].get('state')!='on' or not reliable(row,state) or state.state!='on':continue
+        declared=[v for v in (getattr(row,'device_class',None),getattr(row,'original_device_class',None)) if v not in (None,'')]
+        if declared and all(v=='window' for v in declared) and state.attributes.get('device_class')=='window' and state.attributes.get('unit_of_measurement') is None:
+            windows.append(e);deadlines.append(state.last_reported+timedelta(seconds=300))
+    seen=set()
+    for row,binding,state in climate_claims:
+        e=getattr(row,'entity_id',None)
+        if not isinstance(e,str) or e in seen:return None
+        seen.add(e)
+        if not direct(row,'climate') or e not in by_climate or getattr(binding,'zone_id',None)!=anchor or getattr(binding,'member_id',None)!=e or getattr(binding,'registry_id',None)!=row.id or getattr(binding,'revision',None)!=by_climate[e].get('revision') or not reliable(row,state):continue
+        action=state.attributes.get('hvac_action');mode=state.state
+        if action=='heating' and mode in ('heat','heat_cool','auto') or action=='cooling' and mode in ('cool','heat_cool','auto'):
+            climate.append({'entity':e,'action':action});deadlines.append(state.last_reported+timedelta(seconds=300))
+    return {'windows':sorted(windows),'climate':sorted(climate,key=lambda r:r['entity']),'valid_until':min(deadlines).astimezone(timezone.utc).isoformat(timespec='milliseconds')} if windows and climate and len(windows)<=32 else None
+
+def project_zone_integration_clusters(anchor,listing,sources,report,*,device_lookup,prepared):
+    """At-read correlation of exact sensor-bearing devices in this admitted zone only."""
+    witness=_prepared_zone_observation(anchor,listing,sources,report,prepared=prepared)
+    if witness is None:return []
+    groups={};devices={};invalid=set()
+    for row,_state_snapshot in witness.captured:
+        eid=row.entity_id;obs=witness.by_report[eid]
+        entry=getattr(row,'config_entry_id',None);did=getattr(row,'device_id',None);platform=getattr(row,'platform',None)
+        if not isinstance(entry,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):continue
+        if not isinstance(platform,str) or not re.fullmatch(r'[a-z0-9_]{1,64}',platform):invalid.add(entry);continue
+        group=groups.setdefault(entry,{'integration':platform,'devices':{}})
+        if group['integration']!=platform:invalid.add(entry);continue
+        if not isinstance(did,str) or not re.fullmatch(r'[0-9a-f]{32}',did):continue
+        if did not in devices:devices[did]=device_lookup(did)
+        device=devices[did]
+        if device is None or getattr(device,'id',None)!=did or getattr(device,'config_entry_id',None)!=entry or getattr(device,'disabled_by',True) or getattr(device,'is_composite_device',False) is not False or getattr(device,'entry_type',None)=='service':continue
+        group['devices'].setdefault(did,[]).append((eid,obs['state_status']))
+    out=[]
+    for entry,group in groups.items():
+        if entry in invalid or len(group['devices'])>128:continue
+        device_rows=[]
+        for claims in group['devices'].values():
+            statuses={status for _,status in claims};device_rows.append({'entities':sorted(eid for eid,_ in claims),'status':next(iter(statuses)) if len(statuses)==1 else 'mixed'})
+        if sum(r['status']=='unavailable' for r in device_rows)<2:continue
+        out.append({'integration':group['integration'],'devices':sorted(device_rows,key=lambda r:r['entities'])})
+    return sorted(out,key=lambda r:(r['integration'],[d['entities'] for d in r['devices']])) if len(out)<=32 else []
+
+
+def project_zone_battery_observation(anchor,listing,sources,report,*,device_lookup,prepared):
+    """Existing assigned battery reports, grouped by exact original device; no inferred maintenance threshold."""
+    from decimal import Decimal,InvalidOperation
+    witness=_prepared_zone_observation(anchor,listing,sources,report,prepared=prepared)
+    if witness is None:return []
+    groups={};devices={};evaluation=_time(report['evaluated_at'])
+    def age(proof,status):
+        stamp=_time(proof.get('last_reported'))
+        if status=='unknown' or stamp is None or evaluation is None:return None
+        elapsed=evaluation-stamp
+        return elapsed.days*86400+elapsed.seconds if 0<=elapsed.total_seconds()<=31536000 else None
+    for row,state in witness.captured:
+        eid=row.entity_id;domain=row.domain;proof=witness.by_report[eid];raw=getattr(state,'state',None)
+        attrs=getattr(state,'attributes',None) if getattr(state,'entity_id',None)==eid else None
+        live=attrs.get('device_class') if isinstance(attrs,Mapping) else None
+        declared=[v for v in (getattr(row,'device_class',None),getattr(row,'original_device_class',None),live) if v not in (None,'')]
+        if not declared or any(v!=declared[0] for v in declared):continue
+        cls=declared[0];kind='percentage' if domain=='sensor' and cls=='battery' else 'low_flag' if domain=='binary_sensor' and cls=='battery' else 'charging' if domain=='binary_sensor' and cls=='battery_charging' else None
+        if kind is None:continue
+        registered_unit=getattr(row,'unit_of_measurement',None);unit=attrs.get('unit_of_measurement') if isinstance(attrs,Mapping) else None
+        if registered_unit not in ((None,'','%') if kind=='percentage' else (None,'')):continue
+        entry=getattr(row,'config_entry_id',None);did=getattr(row,'device_id',None)
+        if not isinstance(entry,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry) or not isinstance(did,str) or not re.fullmatch(r'[0-9a-f]{32}',did):continue
+        if did not in devices:devices[did]=device_lookup(did)
+        device=devices[did]
+        if device is None or getattr(device,'id',None)!=did or getattr(device,'config_entry_id',None)!=entry or getattr(device,'disabled_by',True) or getattr(device,'is_composite_device',False) is not False or getattr(device,'entry_type',None)=='service':continue
+        status='unknown';value=None
+        if isinstance(attrs,Mapping) and all(f not in attrs or attrs[f] is False for f in ('restored','assumed_state')) and raw==witness.by_row[eid].get('state'):
+            if proof['state_status']=='unavailable' and raw=='unavailable' and unit in ((None,'','%') if kind=='percentage' else (None,'')):status='unavailable'
+            elif proof['state_status']=='reported' and live==cls:
+                if kind=='percentage' and unit=='%' and witness.by_row[eid].get('unit')=='%' and isinstance(raw,str) and len(raw)<=96 and re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?\d+)?',raw):
+                    try:
+                        number=Decimal(raw)
+                        if number.is_finite() and 0<=number<=100:status='reported';value=raw
+                    except InvalidOperation:pass
+                elif kind!='percentage' and unit is None and witness.by_row[eid].get('unit') is None and raw in ('on','off'):status='reported';value=raw
+        name=getattr(device,'name_by_user',None) or getattr(device,'name',None)
+        if not isinstance(name,str) or not name.strip() or len(name)>160 or any(ord(c)<32 or ord(c)==127 for c in name):name=None
+        group=groups.setdefault(did,{'name':name,'sources':[]});group['sources'].append({'entity':eid,'kind':kind,'status':status,'value':value,'report_age_seconds':age(proof,status)})
+    out=[]
+    for group in groups.values():
+        if not any(r['kind']!='charging' for r in group['sources']):continue
+        group['sources'].sort(key=lambda r:r['entity']);out.append(group)
+    return sorted(out,key=lambda g:[r['entity'] for r in g['sources']]) if len(out)<=128 else []
+
 
 def _snapshot(row, entity, trusted_revisions):
     value = _state(row, entity)

@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import dataclass,field
 import json
+from hashlib import sha256
 import re
 import ssl
 from aiohttp import ClientConnectorCertificateError,ClientError,ClientSession,ClientTimeout,DummyCookieJar
@@ -104,6 +105,21 @@ def message_result(payload,model,key):
         return {'status':'answered','provider':'hermes_agent','model':model,'text':text,
                 'agent_side_effects_unknown':True}
     except (ValueError,TypeError,AttributeError,UnicodeError):return None
+
+
+def request_revision(config_revision, model, request_id, text):
+    """One exact manual prompt identity, not a transferable credential.
+
+    Both explicit human transports bind to this same exact prompt identity.
+    Neither the credential nor this revision is sent to the provider.
+    """
+    if (type(config_revision) is not str or not re.fullmatch(r'[a-f0-9]{64}',config_revision)
+            or type(model) is not str or not MODEL.fullmatch(model)
+            or type(request_id) is not str or not re.fullmatch(r'[a-f0-9]{32}',request_id)
+            or not valid_text(text)):
+        return None
+    return sha256(json.dumps([config_revision,model,request_id,
+        sha256(text.encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
 
 
 async def run_manual_chat(*,origin,model,key,text,transport,current):

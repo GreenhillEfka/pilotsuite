@@ -87,10 +87,11 @@ class ZoneOutputClientMixin:
         from .client import HomeAssistantError
         if domain not in HELPERS or not isinstance(name,str) or not re.fullmatch(r'ps_[a-f0-9]{12}_[a-z_]+',name):
             raise HomeAssistantError('Nur neue eindeutig benannte PilotSuite-Helfer erlaubt')
-        command={'type':domain+'/create','name':name}
         if domain=='timer':
-            if type(grace_seconds) is not int or not 1<=grace_seconds<=86400: raise HomeAssistantError('Ungültiger Nachlauf')
-            command.update(duration=f'{grace_seconds//3600:02d}:{grace_seconds//60%60:02d}:{grace_seconds%60:02d}',restore=True)
+            # Stock create ACK + registry readback do not prove durable
+            # helper identity. Do not retry or create through this legacy path.
+            raise HomeAssistantError('Timeranlage nicht dauerhaft bestätigt; vorhandenen HA-Timer zuordnen.')
+        command={'type':domain+'/create','name':name}
         if domain=='input_datetime': command.update(has_date=True,has_time=True)
         # HA derives storage ID from name. Never overwrite WS message id with a helper id.
         return await self._zone_ws(command)

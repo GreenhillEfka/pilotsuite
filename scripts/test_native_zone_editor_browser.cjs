@@ -239,7 +239,7 @@ const contextOnly=process.argv.includes('--labels-context-only');
     const staleCount=await callCount();await disconnect();await page.evaluate(()=>{window.deniedZone='binary_sensor.other'});await ready();
     await panel.getByText('Diese Zone konnte nicht geladen werden. Es werden keine alten oder leeren Ergebnisse angezeigt.',{exact:true}).waitFor();
     assert.equal(await panel.getByText('Zone: Andere Zone · Entitäten, Tags und vorhandene Lichtautomatik.',{exact:true}).count(),0);
-    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),staleCount),[{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.other',include_rule_parameters:true,include_zone_membership_review:true}]);
+    assert.deepEqual(await page.evaluate(before=>window.calls.slice(before),staleCount),[{type:'pilotsuite_single_action/workspace',anchor:'binary_sensor.other',include_rule_parameters:true,include_zone_membership_review:true,include_existing_timers:true}]);
     await page.evaluate(()=>{window.deniedZone=null});await panel.evaluate(el=>el.showNativeZoneEditor('binary_sensor.other',{focusLabels:true}));
     await panel.getByRole('heading',{name:'Labels verwalten',exact:true}).waitFor();
     const revokedCount=await callCount();await disconnect();await panel.evaluate(el=>{el.ha.user.is_admin=false});await ready();

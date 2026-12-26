@@ -1,7 +1,9 @@
 """Synthetic Git repositories; no network, household data or HA mutations."""
 import importlib.util
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -158,6 +160,61 @@ class ReleasePreflightTests(unittest.TestCase):
             release.check_source(self.root,self.commit_version(14,{"NOTE.md":"still absent"}),removed)
         with self.assertRaisesRegex(ValueError,"native.*adoption|native.*history"):
             release.check_source(self.root,self.commit_version(15,files),removed)
+
+    def run_ci_source_gate(self, candidate, *, event="push", before="", pr_base=""):
+        # Execute the actual existing CI shell step against a disposable Git
+        # repository with the real release checker, not a copied selector.
+        import yaml
+        source = Path(__file__).resolve().parents[2]
+        steps = yaml.safe_load((source / ".github/workflows/ci.yml").read_text())["jobs"]["test"]["steps"]
+        matches = [step for step in steps if step.get("name") == "Validate versioned release source"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["env"]["PUSH_BEFORE_SHA"], "${{ github.event.before }}")
+        self.assertEqual(matches[0]["env"]["PR_BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
+        self.assertEqual(matches[0]["env"]["CANDIDATE_SHA"], "${{ github.event.pull_request.head.sha || github.sha }}")
+        self.assertEqual(matches[0]["env"]["EVENT_NAME"], "${{ github.event_name }}")
+        script = self.root / "scripts/release_preflight.py"
+        script.parent.mkdir(exist_ok=True)
+        script.write_bytes((source / "scripts/release_preflight.py").read_bytes())
+        env = {"PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
+               "HOME": str(self.root), "LC_ALL": "C", "CANDIDATE_SHA": candidate,
+               "EVENT_NAME": event, "PR_BASE_SHA": pr_base, "PUSH_BEFORE_SHA": before}
+        return subprocess.run(["bash", "-c", matches[0]["run"]], cwd=self.root,
+                              env=env, text=True, capture_output=True, timeout=20)
+
+    def test_ci_push_same_version_cannot_use_stale_receipt(self):
+        # The Alpha143-like main-before contains newer paired product bytes;
+        # the historical published receipt still points at Alpha142-like old.
+        state = json.dumps({"release": {"commit": self.old}, "published_source": {"commit": self.old}})
+        published = self.commit_version(15, {"docs/RELEASE_STATE.json": state})
+        candidate = self.commit_version(15, {"pilotsuite/changed.txt": "new bytes"})
+        self.assertEqual(release.check_source(self.root, candidate, self.old)["source_check"], "passed")
+        result = self.run_ci_source_gate(candidate, before=published)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("reuses a published version", result.stderr)
+        # A PR with exactly the same main base must keep the original guard.
+        result = self.run_ci_source_gate(candidate, event="pull_request", pr_base=published)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("reuses a published version", result.stderr)
+
+    def test_ci_push_exact_before_allows_docs_and_new_version_but_not_invalid_event(self):
+        state = json.dumps({"release": {"commit": self.old}, "published_source": {"commit": self.old}})
+        published = self.commit_version(15, {"docs/RELEASE_STATE.json": state})
+        docs = self.commit_version(15, {"NOTE.md": "root-only documentation"})
+        result = self.run_ci_source_gate(docs, before=published)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["source_check"], "unchanged_published_application")
+        newer = self.commit_version(16)
+        result = self.run_ci_source_gate(newer, before=docs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["previous_release"]["commit"], docs)
+        for before in ("", "0" * 40, newer, "f" * 40):
+            with self.subTest(before=before):
+                self.assertNotEqual(self.run_ci_source_gate(newer, before=before).returncode, 0)
+        self.assertNotEqual(self.run_ci_source_gate(newer, event="unknown", before=docs).returncode, 0)
+        self.git("checkout", "--orphan", "unrelated-before")
+        unrelated = self.commit_version(16, {"NOTE.md": "unrelated history"})
+        self.assertNotEqual(self.run_ci_source_gate(newer, before=unrelated).returncode, 0)
 
     def test_paired_release_requires_newer_app_and_new_version_for_changed_native_tree(self):
         path = "custom_components/pilotsuite_single_action"

@@ -7,7 +7,8 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
   const elem=(tag,classes,text='')=>({tag,classes,textContent:text,dataset:{},children:[],append(...children){this.children.push(...children);}});
   const nameStart=source.indexOf('  const inventoryName=id=>'),nameEnd=source.indexOf('\n',nameStart);
   assert(nameStart>=0&&nameEnd>nameStart);
-  const mount=vm.runInNewContext(`(env,projection,mode,selectedPage)=>{const {elem,button,mapActions,instructions,indexTitle,index,mountPager,scopedNames,scopedStandaloneInventory,rules,memberName}=env;const BRAIN_COVERAGE_PRIMARY=24;${source.slice(nameStart,nameEnd)}${source.slice(start,end)}mountDenseControls(projection,mode,selectedPage);}`);
+  const noteStart=source.indexOf('function brainCoverageLinkSummary('),noteEnd=source.indexOf('// Exact already-proved output step',noteStart);assert(noteStart>=0&&noteEnd>noteStart);
+  const mount=vm.runInNewContext(`(env,projection,mode,selectedPage)=>{const {elem,button,mapActions,instructions,indexTitle,index,mountPager,scopedNames,scopedStandaloneInventory,rules,memberName}=env;const BRAIN_COVERAGE_PRIMARY=24;${source.slice(noteStart,noteEnd)}${source.slice(nameStart,nameEnd)}${source.slice(start,end)}mountDenseControls(projection,mode,selectedPage);}`);
   const anchor='binary_sensor.office',ruleId='automation.fixture',sensor='sensor.fixture',helper='input_number.limit',light='light.fixture';
   const rules=[{entity:ruleId,name:'Regel',sources:[{kind:'state',entity:sensor}],targets:[light],incomplete:false,conditions:[{scope:'global',items:[{kind:'numeric_state',entities:[sensor],above:helper}]}]}];
   const coverage={sensorsIncomplete:false,deviceScopeIncomplete:false,topologyUnavailable:false},names=new Map([[sensor,'Gleich'],[light,'Gleich'],[helper,'Grenze']]);
@@ -16,7 +17,7 @@ for(const [surface,file] of [['Native','../../custom_components/pilotsuite_singl
    return {note:mapActions.children.find(node=>Object.hasOwn(node.dataset,'brainCoverageLinks')),disclosure:mapActions.children.find(node=>Object.hasOwn(node.dataset,'brainCoverageRelationList')),calls};
   };
   const p=project({anchor,entities:[sensor,helper,light],rules,coverage});assert(p);assert.equal(p.links.length,3);assert.deepEqual(p.links.find(row=>row.from===sensor).roles,['trigger','condition']);assert.deepEqual(p.links.find(row=>row.from===helper).roles,['threshold']);
-  const mode={group:'automations',page:0,relationPage:0},selected=page(p,mode.group,0,0),view=inspect(p,mode,selected);assert(view.note);assert.match(view.note.textContent,/3 bekannte konfigurierte Verbindungen/);
+  const mode={group:'automations',page:0,relationPage:0},selected=page(p,mode.group,0,0),view=inspect(p,mode,selected);assert(view.note);assert.match(view.note.textContent,/^3 bekannte konfigurierte Verbindungen · Zeichnung nicht verfügbar · /);assert.equal(view.note.dataset.brainCoverageKnown,'3');assert.equal(view.note.dataset.brainCoverageOther,String(selected.knownOffPageIncidentLinkCount));
   assert(view.disclosure,'current configured edge roles have an accessible textual counterpart');assert.equal(view.disclosure.tag,'details');assert.notEqual(view.disclosure.open,true);assert.match(view.disclosure.children[0].textContent,/Konfigurierte Verbindungen dieses Ausschnitts · 3/);
   const rows=view.disclosure.children[1].children;assert.equal(rows.length,3);const byPair=(from,to)=>rows.find(row=>row.dataset.brainCoverageFrom===from&&row.dataset.brainCoverageTo===to);
   assert.deepEqual(byPair(sensor,ruleId).children.map(x=>x.textContent),['Gleich (sensor.fixture) → Regel','Auslöser · Bedingung']);

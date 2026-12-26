@@ -78,6 +78,8 @@ def main():
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
     from sync_native_build_identity import sync as sync_build_identity
+    from sync_hermes_native_transport import check as check_hermes_transport
+    check_hermes_transport()
     sync_build_identity(True)
     check_workspace_theme(check)
     check_entity_glyphs()

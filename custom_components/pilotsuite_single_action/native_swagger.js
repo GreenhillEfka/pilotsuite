@@ -3,19 +3,24 @@ const base='/pilotsuite-single-action/swagger';
 const api='pilotsuite_single_action/light/';
 class NativeSwagger extends HTMLElement {
   generation=0;
+  retirementObserved(hass=this.ha){const marked=ha=>ha?.panels?.['pilotsuite-swagger']?.config?.pilotsuite_workspace_retired===true||ha?.panels?.['pilotsuite-zone']?.config?.pilotsuite_workspace_retired===true;return this.retired===true||marked(hass)||marked(this.ownerDocument?.querySelector('home-assistant')?.hass);}
+  retire(){if(this.retired)return;this.retired=true;this.generation++;this.ha=null;const note=this.ownerDocument.createElement('p');note.setAttribute('role','status');note.textContent='PilotSuite ist deaktiviert.';this.replaceChildren(note);}
   set panel(value){
+    if(value?.config?.pilotsuite_workspace_retired===true||this.retirementObserved()){this.retire();return;}
     const enabled=value?.config?.pilotsuite_native_light_http===true;
     if(!this.panelReady||enabled!==(this.nativeLightHttp===true)){
       this.panelReady=true;this.nativeLightHttp=enabled;this.mount();
     }
   }
   set hass(value){
+    if(this.retirementObserved(value)){this.retire();return;}
     const changed=this.ha&&(this.ha.user?.id!==value.user?.id||this.ha.connection!==value.connection);
     this.ha=value;if(changed)this.mount();
   }
   connectedCallback(){this.mount();}
   disconnectedCallback(){this.generation++;}
   mount(){
+    if(this.retirementObserved()){this.retire();return;}
     if(!this.isConnected||!this.panelReady)return;
     const generation=++this.generation;
     const interactive=this.nativeLightHttp===true;
@@ -60,15 +65,17 @@ class NativeSwagger extends HTMLElement {
       sequence++;inspected=pending=null;status.textContent='';sync();
     });
     const run=async(operation,body,handle,error)=>{
+      if(this.retirementObserved()){this.retire();return;}
       if(!interactive||view!=='native'||busy||typeof this.ha?.callApi!=='function')return;
       const request=++sequence,owner=this.ha.user?.id,connection=this.ha.connection;
-      const valid=()=>request===sequence&&generation===this.generation&&this.isConnected&&
+      const valid=()=>!this.retirementObserved()&&request===sequence&&generation===this.generation&&this.isConnected&&
         this.ha?.user?.id===owner&&this.ha?.connection===connection&&same(scope(),body);
       busy=true;sync();
       try{
         const result=await this.ha.callApi('POST',api+operation,body);
+        if(this.retirementObserved()){this.retire();return;}
         if(valid())handle(result);
-      }catch{if(valid())status.textContent=error;}
+      }catch{if(this.retirementObserved()){this.retire();return;}if(valid())status.textContent=error;}
       finally{
         if(this.generation===generation&&this.isConnected){busy=false;sync();}
       }
@@ -107,19 +114,21 @@ class NativeSwagger extends HTMLElement {
     const locations={native:'/api/'+api+'openapi.json',app:base+'/app-openapi.json'};
     const loaded=new Set();
     const load=id=>{
+      if(this.retirementObserved()){this.retire();return;}
       if(this.generation!==generation||!this.isConnected||(!interactive&&id==='native')||
         loaded.has(id)||typeof window.SwaggerUIBundle!=='function')return;
       loaded.add(id);
       fetch(locations[id],{credentials:'same-origin',redirect:'error',cache:'no-store'})
         .then(result=>{if(!result.ok)throw Error('catalog');return result.json();})
         .then(spec=>{
+          if(this.retirementObserved()){this.retire();return;}
           if(this.generation!==generation||!this.isConnected)return;
           // Neither catalog receives a bearer or an executable generic request.
           delete spec.components?.securitySchemes;delete spec.security;delete spec.servers;
           window.SwaggerUIBundle({spec,domNode:catalogs[id],validatorUrl:null,queryConfigEnabled:false,
             persistAuthorization:false,supportedSubmitMethods:[],tryItOutEnabled:false,
             requestInterceptor(){throw Error('API-Referenz ist nicht ausführbar.');}});
-        }).catch(()=>{if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
+        }).catch(()=>{if(this.retirementObserved()){this.retire();return;}if(this.generation===generation){loaded.delete(id);catalogs[id].textContent='API-Referenz nicht verfügbar.';}});
     };
     const show=(id,{focus=false}={})=>{
       if(id==='native'&&!interactive)return;

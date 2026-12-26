@@ -24,7 +24,7 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     querySelector(tag){return this.querySelectorAll(tag)[0]}
     querySelectorAll(tag){return this.children.flatMap(e=>[...((tag.startsWith('.')?(e.className??'').split(' ').includes(tag.slice(1)):tag==='[data-ps-presence-anchor]'?Object.hasOwn(e.dataset,'psPresenceAnchor'):e.tagName===tag)?[e]:[]),...e.querySelectorAll(tag)])}
   }
-  const document={visibilityState:'visible',addEventListener(){},removeEventListener(){},createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
+  const document={visibilityState:'visible',addEventListener(){},removeEventListener(){},createComment(data){const marker=new Node('#comment');marker.nodeType=8;marker.data=data;return marker;},createElement(tag){return tag==='ps-zone-action'?new implementation():new Node(tag)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8'),{
     HTMLElement:Node,document,location:{search:''},URLSearchParams,Intl,
     // The structural device fixture also records the initial zone timeline read.
@@ -74,6 +74,9 @@ test('13 synthetic Habitus anchors keep explicit native on and off in their own 
     const section=dashboard.shadowRoot.querySelectorAll('section').find(node=>node.querySelector('h2')?.textContent==='Licht');
     const device=section?.querySelector('.device-grid')?.children.find(e=>e instanceof implementation);
     assert.ok(device,`Expected exact inline device in ${row.name}`);
+    const context=dashboard.shadowRoot.querySelector('.ps-zone-summary');
+    const boundary=dashboard.shadowRoot.children.find(node=>node.nodeType===8&&node.data==='primary-zone-controls');
+    assert(boundary&&context&&dashboard.shadowRoot.children.indexOf(section)<dashboard.shadowRoot.children.indexOf(boundary)&&dashboard.shadowRoot.children.indexOf(boundary)<dashboard.shadowRoot.children.indexOf(context),'actual primary section attaches before passive context without moving its control');
     const on=['Einschalten','turn_on'],off=['Ausschalten','turn_off'];
     for(const [label,action] of row.state==='on'?[off,on]:[on,off]){
       const start=calls.length;

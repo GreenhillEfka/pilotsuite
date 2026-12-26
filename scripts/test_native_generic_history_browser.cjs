@@ -84,7 +84,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   },exactTime);
   await powerReading.waitFor({state:'hidden'});
   await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'unknown'}}};});
-  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'Nicht bestätigt');
+  await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'Unbekannt (HA)');
   assert.equal(await powerReading.getAttribute('data-ps-history-distinct'),'');
   await host.evaluate(el=>{const id='sensor.fixture_power';el.hass={...el.ha,states:{...el.ha.states,[id]:{...el.ha.states[id],state:'15.5'}}};});
   await powerReading.waitFor({state:'visible'});assert.equal(await powerReading.textContent(),'15.5 W');

@@ -15,7 +15,7 @@ function fixture({width,state,next='native-settings',accepted=true}){
   shadowRoot:{querySelector:()=>state==='clean'?null:{}},navigationLocation:()=>({anchor:'binary_sensor.office'}),workspaceLocation:()=>({anchor:'binary_sensor.office'})};
  const facade=panel.ha;facade.panelContract={mode:'native',legacy:false};let pending=null;
  panel.nativeZoneJumpLeave=(opener,enter)=>{if(state==='clean'){enter();return;}pending={opener,enter};};
- const ctx={view:'native-rules',nativePanel:panel,nativeFacade:facade,nativeHost:{hidden:false,contains:x=>x===panel},location:{hash:'#ps-native-rules'},smallScreen:{matches:width===320},sidebar:{contains:x=>x===a},toggle,nav:{contains:()=>true},zoneNavOverview:{},zoneLabelsMenuLink:{},
+ const ctx={view:'native-rules',nativePanel:panel,nativeFacade:facade,nativeHost:{hidden:false,contains:x=>x===panel},location:{hash:'#ps-native-rules'},smallScreen:{matches:width===320},sidebar:{contains:x=>x===a},toggle,nav:{contains:()=>true},zoneNavOverview:{},connectionZonesLink:{},zoneLabelsMenuLink:{},
   route:hash=>hash.slice(4),dirty:()=>false,exactZone:x=>x,operatorPreview:false,readBrief:()=>{throw Error('wrong route');},say:()=>{},
   navigate(next,options){calls.push([next,JSON.parse(JSON.stringify(options))]);if(!accepted)return false;ctx.view=next;return true;},zoneHistory:(_next,dst)=>dst,
   history:{pushState(data,_title,hash){historyPushes.push([JSON.parse(JSON.stringify(data)),hash]);}},setMenu(value){menu.push(value);}};
@@ -23,7 +23,7 @@ function fixture({width,state,next='native-settings',accepted=true}){
  const click=()=>dispatch(a,{preventDefault(){},stopImmediatePropagation(){}});
  return {ctx,panel,facade,connection,a,toggle,calls,historyPushes,menu,pending:()=>pending,click};
 }
-const expected=['native-settings',{focus:true,hash:false,nativeZone:{anchor:null,section:'habitus'}}];
+const expected=['native-settings',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:null,section:'habitus'}}];
 for(const width of [320,1280])test('App outer Habitus dirty/pending route '+width+' preserves current rule until actual leave choice',()=>{
  const errors=[];
  for(const state of ['dirty','pending','clean']){

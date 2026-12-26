@@ -16,7 +16,7 @@ MEASUREMENTS={
     'temperature':(r'(?:raum)?temperatur(?:en|wert)?','Temperatur',{'°C','°F'}),
     'humidity':(r'luftfeucht(?:e|igkeit)|feuchte|feuchtigkeit','Luftfeuchtigkeit',{'%'}),
     'illuminance':(r'lux|beleuchtungsstärke|lichtstärke|helligkeits(?:mess)?wert','Beleuchtungsstärke',{'lx','lux'}),
-    'coverage':(r'raumausleuchtung','Raumausleuchtung (gemeldeter Referenzwert)',{'%'}),
+    'coverage':(r'raumausleuchtung|(?:raum)?beleuchtungsgrad','Raumausleuchtung (gemeldeter Referenzwert)',{'%'}),
 }
 _ACTION_WORDS=r'(?:schalt|stell|setz|änder|dimm|einschalt|ausschalt|erhöh|senk|regulier)\w*'
 
@@ -145,7 +145,7 @@ def measurement_answer(hass,registry,user,room,kind):
     return reply('measurement',f'{name}: {caption} {shown.replace(".",",")} {unit}. Aktueller eindeutig zugeordneter Messwert.')
 
 
-def answer(hass,user,text,selection):
+def answer(hass,user,text,selection,*,measurement_only=False):
     from .native import current, capable
     registry=er.async_get(hass);devices=dr.async_get(hass)
     def readable(row):return user.permissions.check_entity(row.entity_id,POLICY_READ)
@@ -183,6 +183,10 @@ def answer(hass,user,text,selection):
         return reply('type','Meinst du Beleuchtungsstärke in Lux oder die Dimmung einer Leuchte? Bitte nenne Lux oder Dimmen.')
     if any(word in ('leuchtdichte','luminanz') for word in intent):
         return reply('type','Leuchtdichte ist nicht dasselbe wie Beleuchtungsstärke in Lux. Dafür ist kein Messwert bestätigt.')
+    if measurement_only is True:
+        # The free chat only delegates current measurement inquiries. A room
+        # name containing "Lux" or "Temperatur" cannot authorize device reads.
+        return reply('type','Bitte nenne genau einen aktuellen Messwert und den vollständigen Home-Assistant-Zonennamen.')
 
     # A missing qualifier must not silently resolve to a different room.
     def short_name(room):
@@ -234,7 +238,17 @@ def answer(hass,user,text,selection):
     if len(allowed)>1:return reply('many',f'{name}: Mehrere passende Geräte. Welches Einzelgerät meinst du?')
     row=allowed[0];target=hass.states.get(row.entity_id)
     # Reject an explicit former device name, even if only one member remains.
-    if target and 'im' in query:
+    # An explicit current-state question is not a request to operate the
+    # device. Answer only from the same existing exact native binding.
+    state_words={'an','aus','ein','eingeschaltet','ausgeschaltet'}
+    device_words={'licht','leuchte','lampe','schalter','steckdose','ventilator'}
+    state_question=(len(exact)==1 and domains[0] in ('light','switch','fan')
+                    and intent[:1]==['ist']
+                    and sum(word in device_words for word in intent)==1
+                    and sum(word in state_words for word in intent)==1
+                    and all(word in device_words|state_words|{'ist','das','der','die','im','in','jetzt','aktuell','gerade'}
+                            for word in intent))
+    if target and 'im' in query and not state_question:
         prefix=query[:query.index('im')]
         for i,word in enumerate(prefix):
             if re.fullmatch(WORDS[domains[0]],word) and prefix[i+1:]:
@@ -245,7 +259,15 @@ def answer(hass,user,text,selection):
         return reply('unavailable',f'{name}: Für dieses Gerät ist kein aktueller Zustand bestätigt.')
     result=current(hass,anchor.entity_id,row.entity_id)
     if not result:return reply('no_single',f'{name}: Kein bestätigtes Einzelziel für diese Geräteart.')
-    _,observed=result
+    binding,observed=result
+    if state_question:
+        if (binding.zone_id!=anchor.entity_id or binding.member_id!=row.entity_id or binding.registry_id!=row.id
+                or observed is not target or observed.entity_id!=row.entity_id or observed.state not in ('on','off')
+                or any(observed.attributes.get(flag,False) is not False for flag in ('restored','assumed_state'))
+                or not readable(row)):
+            return reply('unknown_state',f'{name}: Kein eindeutiger aktueller Gerätezustand bestätigt.')
+        reported='eingeschaltet' if observed.state=='on' else 'ausgeschaltet'
+        return reply('device_state',f'{name} · {observed.name}: Home Assistant meldet {reported}.')
     on=capable(hass,observed,'turn_on');off=capable(hass,observed,'turn_off')
     actions=['Ein- und Ausschalten'] if on and off else ['Einschalten'] if on else ['Ausschalten'] if off else []
     if on and brightness(observed) is not None:actions.append('Dimmen')

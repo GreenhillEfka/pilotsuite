@@ -17,7 +17,7 @@ const assets={'brain-v7.js':'native_brain.js','brain-scene-v5.js':'shared_brain_
    const anchor='binary_sensor.fixture_zone',light='light.fixture',timer='timer.fixture',rule='automation.fixture_rule';
    const stamp=new Date().toISOString(),expires=new Date(Date.now()+120000).toISOString();
    const states={[anchor]:{entity_id:anchor,state:'on',attributes:{}},[light]:{entity_id:light,state:'on',last_updated:stamp,context:{id:'light-context'},attributes:{}},
-    [timer]:{entity_id:timer,state:'active',last_updated:stamp,context:{id:'timer-context'},attributes:{finishes_at:expires}},[rule]:{entity_id:rule,state:'on',attributes:{}}};
+    [timer]:{entity_id:timer,state:'active',last_updated:stamp,context:{id:'timer-context'},attributes:{finishes_at:expires}},[rule]:{entity_id:rule,state:'on',last_changed:new Date(Date.parse(stamp)-60000).toISOString(),attributes:{id:'fixture_rule'}}};
    const scope={zone:'Fixture Zone',presence:'on',members:[{entity:light,name:'Fixturelicht'}],sensors:{items:[]}};
    const topology={rules:[{entity:rule,name:'Fixtureregel',sources:[{entity:anchor,kind:'state'}],targets:[timer,light],timer_targets:[timer],steps:[{path:'action/0',targets:[timer,light]}]}]};
    const report={runs:[],active_paths:[{input:anchor,rule,timer,light,finishes_at:expires,timer_updated:stamp,timer_context:'timer-context',light_updated:stamp,light_context:'light-context'}]};

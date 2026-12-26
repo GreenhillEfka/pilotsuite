@@ -1575,8 +1575,25 @@ async function assertSeparateAppConnection(section){
   // The detail jump may bring automatically hydrated, confirmed sensor
   // histories into view. It must not request the bulk/no-unit/foreign
   // inventory or an unbounded interval from Recorder.
+  // The fixture directly assigns dashboard lux _0 to native zone 0 (and
+  // _1 to zone 1). Confirm the exact admitted current card before including
+  // this one visible-history candidate; never broaden to its foreign peer.
+  const localDashboardLux='sensor.fixture_dashboard_lux_0',foreignDashboardLux='sensor.fixture_dashboard_lux_1';
+  const luxIdentity=await currentSensorList.evaluate((detail,{entity,foreign})=>{
+   const panel=detail.getRootNode().host,h=panel?.ha,states=h?.states;
+   const reading=detail.querySelectorAll(`[data-ps-sensor-reading="${entity}"]`),chart=detail.querySelectorAll(`[data-ps-sensor-compact="${entity}"]`);
+   const card=reading.length===1?reading[0].closest('dl>div'):null,sample=states&&Object.hasOwn(states,entity)?states[entity]:null,attrs=sample?.attributes;
+   return {scope:panel?.isConnected===true&&panel.ownerDocument===detail.ownerDocument&&panel.anchor==='binary_sensor.native_presence_0'&&(panel.room??null)===null&&h?.connection?.connected===true,
+    readings:reading.length,charts:chart.length,sameCard:!!card&&chart.length===1&&card.contains(chart[0]),
+    visible:!!card&&chart.length===1&&card.isConnected&&chart[0].isConnected&&detail.open===true&&!card.closest('[hidden]')&&!chart[0].closest('[hidden]')&&
+     card.getClientRects().length>0&&chart[0].getClientRects().length>0&&getComputedStyle(chart[0]).visibility==='visible',
+    sample:sample?.entity_id===entity&&Object.hasOwn(sample,'entity_id')&&Object.hasOwn(sample,'attributes')&&typeof sample.state==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(sample.state.trim())&&Number.isFinite(Number(sample.state))&&attrs?.unit_of_measurement==='lx'&&attrs?.device_class==='illuminance'&&Object.hasOwn(attrs,'unit_of_measurement')&&Object.hasOwn(attrs,'device_class')&&
+     ['restored','assumed_state'].every(key=>!(key in attrs)||Object.hasOwn(attrs,key)&&attrs[key]===false),
+    foreign:panel.shadowRoot.querySelectorAll(`[data-ps-sensor-reading="${foreign}"],[data-ps-sensor-compact="${foreign}"]`).length};
+  },{entity:localDashboardLux,foreign:foreignDashboardLux});
+  assert.deepEqual(luxIdentity,{scope:true,readings:1,charts:1,sameCard:true,visible:true,sample:true,foreign:0});
   const allowedAutoHistory=new Set(['sensor.native_zone_00_temperatur','sensor.native_zone_00_luftfeuchtigkeit',
-   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux']);
+   'sensor.native_zone_00_partroom_temperature','sensor.native_brain_temperature','sensor.protocol_native_lux',localDashboardLux]);
   const assertAutoHistory=()=>{
    const reads=historyRequests.slice(oldRecorderCalls),entities=reads.flatMap(read=>read.entity_ids);
    assert.equal(new Set(entities).size,entities.length,'visible automatic histories are not fetched twice within the same zone view');
@@ -1656,13 +1673,30 @@ async function assertSeparateAppConnection(section){
   const cameraBar=appFrame.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
   await cameraBar.getByRole('group',{name:'Drehen',exact:true}).waitFor();
   await cameraBar.getByRole('group',{name:'Zoom',exact:true}).waitFor();
-  for(const width of [320,393]){
+  const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
+    const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
+  }));
+  const tilt=cameraBar.getByRole('group',{name:'Neigen',exact:true});
+  assert.equal(await tilt.getByRole('button').count(),2);
+  for(const width of [1280,320,393]){
     await primary.setViewportSize({width,height:852});
+    await settleBrainSize();
     const metrics=await cameraBar.getByRole('button').evaluateAll(elements=>elements.map(el=>{
-      const r=el.getBoundingClientRect();return [r.height,r.width,r.right,r.y,el.ownerDocument.defaultView.innerWidth];
+      const {x,y,width,height}=el.getBoundingClientRect();
+      return {key:el.dataset.camera,x,y,width,height,viewport:el.ownerDocument.defaultView.innerWidth};
     }));
-    assert.ok(metrics.length===5&&metrics.every(([h,w,r,y,viewport])=>h>=44&&w>=44&&r<=viewport&&
-      Math.abs(y-metrics[0][3])<1),'all five camera actions are touch-sized on one row: '+JSON.stringify(metrics));
+    assert.deepEqual(metrics.map(m=>m.key),['ArrowLeft','ArrowRight','-','+','reset','ArrowUp','ArrowDown']);
+    assert.ok(metrics.every(m=>m.height>=44&&m.width>=44&&m.x>=0&&m.x+m.width<=m.viewport),JSON.stringify(metrics));
+    assert.ok(metrics.slice(0,5).every(m=>Math.abs(m.y-metrics[0].y)<1),'all five original camera actions stay on one row');
+    const [up,down]=metrics.slice(5);
+    assert.ok(Math.abs(up.y-down.y)<1&&up.x+up.width<=down.x,'tilt controls wrap as one pair');
+    assert.ok(metrics.every((a,i)=>metrics.slice(i+1).every(b=>a.x+a.width<=b.x||b.x+b.width<=a.x||
+      a.y+a.height<=b.y||b.y+b.height<=a.y)),'camera targets never overlap');
+    const beforeTilt=await scopeGeometry(),input=width===1280?'click':'tap';
+    await tilt.getByRole('button',{name:'Nach oben neigen',exact:true})[input]();
+    assert.notDeepEqual(await scopeGeometry(),beforeTilt,'one activation tilts the camera');
+    await tilt.getByRole('button',{name:'Nach unten neigen',exact:true})[input]();
+    assert.deepEqual(await scopeGeometry(),beforeTilt,'opposite tilt restores the view');
   }
   const rotate=cameraBar.getByRole('button',{name:'Links drehen',exact:true});
   await rotate.focus();await rotate.press('Enter');
@@ -1675,9 +1709,6 @@ async function assertSeparateAppConnection(section){
   const brainSearch=appFrame.locator('.brain-zone-search');
   const findBrainZone=brainSearch.getByRole('searchbox',{name:'Brain durchsuchen',exact:true});
   await primary.setViewportSize({width:320,height:852});
-  const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
-    const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
-  }));
   await settleBrainSize();
   const narrowBookmark=await scopeGeometry();
   await findBrainZone.fill('native 0');
@@ -1730,6 +1761,7 @@ async function assertSeparateAppConnection(section){
   const legend=appFrame.getByRole('region',{name:'Legende der Karte'});
   const expectedLegend=[
     ['configured','Nur konfiguriert','.brain-configured-edge'],
+    ['association','Konfigurierter Bedingungs- oder Helferbezug · keine Ausführung bestätigt','.brain-rule-association'],
     ['pulse','Sensorwert geändert','.brain-live-input-pulse'],
     ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
     ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
@@ -1745,7 +1777,7 @@ async function assertSeparateAppConnection(section){
   const checkVisibleLegend=async()=>assert.deepEqual(...await legend.evaluate((node,kinds)=>{
     const drawing=node.parentElement.querySelector('.brain-drawing');
     const actual=[...node.querySelectorAll('.brain-legend-list > li:not([hidden])')].map(li=>li.dataset.legendKind);
-    const expected=kinds.filter(([, ,selector])=>drawing.querySelector(selector)).map(([kind])=>kind);
+    const expected=kinds.filter(([, ,selector])=>[...drawing.querySelectorAll(selector)].some(shape=>shape.localName!=='path'||!!shape.getAttribute('d')?.trim())).map(([kind])=>kind);
     return [actual,expected];
   },expectedLegend),'collapsed legend contains only types drawn in this view');
   await checkVisibleLegend();
@@ -1759,6 +1791,7 @@ async function assertSeparateAppConnection(section){
     else await legend.getByText(label,{exact:true}).waitFor();
   }
   assert.equal(await legendRows.count(),expectedLegend.length,'only the expected semantic legend kinds');
+  assert.deepEqual(await legendRows.evaluateAll(rows=>rows.map(row=>row.dataset.legendKind)),expectedLegend.map(([kind])=>kind),'exact ordered semantic legend identities without duplicates');
   assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),selectedZoneLegend.length);
   for(const colorScheme of ['light','dark']){
     await primary.emulateMedia({colorScheme});

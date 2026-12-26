@@ -1,6 +1,7 @@
 """Read-only inventory of literal topology. Configured links do not prove execution."""
 import re
 import math
+from unicodedata import category
 from datetime import datetime, time, timedelta, timezone
 from collections.abc import Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -460,7 +461,100 @@ def project_fixed_daily(config, now, zone):
         return None
 
 
-def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, feedback_admit=None):
+def _configured_literal_delay(row):
+    """Recognize a bounded, enabled, targetless step without interpreting it.
+
+    HA owns delay validation/execution. Admit only the common literal time
+    forms of a loaded rule, not templates or other action types. Never return
+    a duration, annotation, target, timer state, proof or permission.
+    """
+    if (type(row) is not dict or not 1<=len(row)<=5 or 'delay' not in row
+            or set(row)-{'delay','alias','note','enabled','continue_on_error'}
+            or row.get('enabled',True) is not True
+            or ('continue_on_error' in row and type(row['continue_on_error']) is not bool)
+            or any(key in row and (type(row[key]) is not str or len(row[key])>4096) for key in ('alias','note'))):
+        return False
+    return _configured_literal_duration(row['delay'])
+
+
+def _configured_literal_duration(value):
+    def number(value):
+        # Bounded nonnegative literal, not a coerced bool or template. No
+        # duration arithmetic: the stock loaded configuration is authoritative.
+        return (type(value) in (int,float) and 0<=value<=1e9 or
+                type(value) is str and len(value)<=16 and re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,6})?',value) is not None)
+    if number(value):return True
+    if type(value) is str:
+        return (len(value)<=24 and re.fullmatch(r'[0-9]{1,4}:[0-5]?[0-9](?::[0-5]?[0-9](?:\.[0-9]{1,6})?)?',value) is not None)
+    return (type(value) is dict and 1<=len(value)<=5 and
+            not set(value)-{'days','hours','minutes','seconds','milliseconds'} and
+            all(number(part) for part in value.values()))
+
+
+def _configured_conditional_wait(row):
+    # Only the operation and literal timeout may be projected. Trigger and
+    # template bodies are opaque: no validation/evaluation, subject expansion,
+    # label, condition, source, effect, or permission derived from them.
+    if type(row) is not dict or not 1<=len(row)<=7 or ('wait_template' in row)==('wait_for_trigger' in row):
+        return None
+    kind='wait_template' if 'wait_template' in row else 'wait_for_trigger'
+    if (set(row)-{kind,'timeout','continue_on_timeout','alias','note','enabled','continue_on_error'}
+            or row.get('enabled',True) is not True
+            or any(key in row and type(row[key]) is not bool for key in ('continue_on_timeout','continue_on_error'))
+            or any(key in row and (type(row[key]) is not str or len(row[key])>4096) for key in ('alias','note'))):
+        return None
+    body=row[kind]
+    if kind=='wait_template':
+        return kind if type(body) is str and 0<len(body)<=4096 and body.strip() else None
+    # Match the shape of the stock one-level trigger list; do not invoke its
+    # validators, traverse arbitrary trigger payloads or disclose their values.
+    def rows(value):
+        if type(value) is dict:return (value,)
+        return value if type(value) in (list,tuple) and 1<=len(value)<=32 else ()
+    top=rows(body)
+    if not top:return None
+    count=0
+    for entry in top:
+        if type(entry) is not dict:return None
+        if len(entry)==1 and 'triggers' in entry:
+            leaves=rows(entry['triggers'])
+            if not leaves:return None
+        else:leaves=(entry,)
+        for leaf in leaves:
+            count+=1
+            if (count>32 or type(leaf) is not dict or not 1<=len(leaf)<=32
+                    or any(type(key) is not str or not 1<=len(key)<=128 for key in leaf)
+                    or ('trigger' in leaf)==('platform' in leaf) or 'triggers' in leaf):
+                return None
+            name=leaf.get('trigger',leaf.get('platform'))
+            if type(name) is not str or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}',name):
+                return None
+    return kind
+
+
+def _configured_delay_ms(value, duration_parser):
+    """Use only stock validation, with exact integer milliseconds or no value."""
+    if not callable(duration_parser):return None
+    try:duration=duration_parser(value)
+    except (ValueError,TypeError,OverflowError,AttributeError):return None
+    if (type(duration) is not timedelta or duration<timedelta(0) or duration>timedelta(days=365)
+            or duration.microseconds%1000):return None
+    return (duration.days*86400+duration.seconds)*1000+duration.microseconds//1000
+
+
+def _configured_step_alias(row):
+    # A user-authored display label only, never raw action data, condition
+    # notes, template output, evidence, an entity identifier or permission.
+    if type(row) is not dict or row.get('enabled',True) is not True:return None
+    value=row.get('alias')
+    if (type(value) is not str or not 1<=len(value)<=96
+            or any(category(char) in ('Cc','Cf','Cs','Zl','Zp') for char in value)
+            or any(token in value for token in ('{{','{%','{#','}}','%}','#}'))):
+        return None
+    return value.strip() or None
+
+
+def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, feedback_admit=None, delay_duration=None, configured_aliases=False, wait_classifier=None):
     """Do not evaluate templates, recurse through scripts, or expand indirect targets."""
     if type(config) is not dict:
         return None
@@ -468,7 +562,8 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
     actions=config.get('actions',config.get('action'))
     if type(triggers) not in (list,tuple) or len(triggers)>64 or type(actions) not in (list,tuple):
         return None
-    sources=set();targets=set();steps={};timers=set();unresolved=False
+    sources=set();targets=set();steps={};step_operations={};delay_paths={};delay_milliseconds={};conditional_waits={};wait_timeouts={};alias_rows={};timers=set();unresolved=False
+    trigger_comparisons=[]
     feedback={'inputs':[],'outputs':[],'incomplete':bool(config.get('conditions',config.get('condition')) or config.get('variables') or config.get('trigger_variables'))} if feedback_admit else None
     def add_feedback(key,value):
         if value is None or len(feedback[key])>=_FEEDBACK_LIMIT:feedback['incomplete']=True
@@ -547,6 +642,7 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
 
     for index,row in enumerate(triggers):
         if type(row) is not dict:return None
+        if row.get('enabled') is False:continue
         if feedback is not None and row.get('enabled') is not False:
             add_feedback('inputs',_feedback_trigger(row,index,feedback_admit))
         kind=row.get('trigger',row.get('platform'))
@@ -557,7 +653,19 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
             ids=literal_ids(row.get('entity_id'),SENSOR)
             if not ids:unresolved=True
             for entity in ids or ():
-                if readable(entity):sources.add((kind,entity))
+                if readable(entity):
+                    sources.add((kind,entity))
+                    # Metadata only: remember the original clause ordinal, not
+                    # another source node or a new interpretation of the trigger.
+                    raw=row.get('entity_id')
+                    if (kind=='numeric_state' and entity.startswith('sensor.') and
+                            (raw==entity or type(raw) in (tuple,list) and len(raw)==1 and raw[0]==entity) and
+                            ('trigger' in row)!=('platform' in row) and row.get('enabled',True) is True and
+                            not set(row)-{'trigger','platform','entity_id','above','below','enabled','alias','id'}):
+                        bounds={key:row[key] for key in ('above','below') if key in row}
+                        if (bounds and all(type(value) in (int,float) and -1e12<=value<=1e12 for value in bounds.values()) and
+                                not ('above' in bounds and 'below' in bounds and bounds['above']>=bounds['below'])):
+                            trigger_comparisons.append({'index':index,'entity':entity,**bounds})
                 else:unresolved=True
         elif kind in VIRTUAL:
             sources.add((kind,None))
@@ -571,6 +679,7 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
             unresolved=True
             if feedback is not None:feedback['incomplete']=True
             continue
+        if row.get('enabled') is False:continue
         if feedback is not None and depth==0 and row.get('enabled') is not False:
             add_feedback('outputs',_feedback_action(row,path,feedback_admit))
         if 'condition' in row:add_conditions(row,path)
@@ -591,9 +700,41 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
                         targets.add(entity);step.add(entity)
                         if is_timer:timers.add(entity)
                     else:unresolved=True
+                # Do not let an author label disclose an unresolved/hidden
+                # direct target, opaque service data or another action form.
+                # Reuse the already completed READ admission; no new lookup.
+                if (configured_aliases is True and ids and len(step)==len(ids)
+                        and ('action' in row)!=('service' in row)
+                        and row.get('enabled',True) is True
+                        and not set(row)-{'action','service','target','data','alias','enabled','continue_on_error','metadata','note'}
+                        and type(row.get('data',{})) is dict and not row.get('data',{})
+                        # Stock UI can add empty metadata and a display note.
+                        # Neither becomes an output field or an inferred step.
+                        and type(row.get('metadata',{})) is dict and not row.get('metadata',{})
+                        and ('note' not in row or type(row['note']) is str and len(row['note'])<=4096)
+                        and ('continue_on_error' not in row or type(row['continue_on_error']) is bool)):
+                    alias_rows[path]=row
             steps[path]=sorted(step)
+            # Reuse the exact literal one-target binary action parser. Its
+            # admission is the already projected READ target, not a second
+            # registry check, control permission, or inferred physical state.
+            configured=_feedback_action(row,path,step.__contains__) if type(row.get('data',{})) is dict else None
+            if configured is not None:
+                step_operations[path]='turn_on' if configured['to']=='on' else 'turn_off'
         elif type(row.get('event')) is str and '{{' not in row['event']:
             steps[path]=[]
+        elif 'delay' in row:
+            # Existing literal delay path is configured information only.
+            # A retained trace reaching this ordinal establishes neither a
+            # current wait nor duration, dispatch or resulting device state.
+            if _configured_literal_delay(row):delay_paths[path]=row
+            else:unresolved=True
+        elif 'wait_template' in row or 'wait_for_trigger' in row:
+            # An opaque wait is incomplete by design. Only the exact loaded
+            # stock caller may claim its static operation after budget selection.
+            unresolved=True
+            if callable(wait_classifier) and (kind:=_configured_conditional_wait(row)) is not None:
+                conditional_waits[path]=(kind,row)
         for key in ('then','else','sequence','parallel','default'):
             if key not in row:continue
             children=row[key]
@@ -616,10 +757,53 @@ def configured_topology(config, readable, scoped_timer=lambda _entity:False, *, 
         if len(targets)>64 or len(sources)>64:return None
     if len(steps)>64:return None
     if feedback is not None and (not feedback['inputs'] or not feedback['outputs']):feedback['incomplete']=True
+    # These are literal configuration paths, not runtime order. Keep the
+    # existing keyword ordering but compare generated ordinal segments numerically.
+    def path_order(item):
+        return tuple((0,int(segment)) if segment.isdecimal() else (1,segment) for segment in item[0].split('/'))
+    # The existing 64-step bound must not displace configured service/event
+    # steps and their target edges merely to show zero-target delay paths.
+    remaining=64-len(steps)
+    if len(delay_paths)>remaining:unresolved=True
+    for path,row in sorted(delay_paths.items(),key=path_order)[:remaining]:
+        steps[path]=[];step_operations[path]='delay'
+        milliseconds=_configured_delay_ms(row['delay'],delay_duration)
+        if milliseconds is not None:delay_milliseconds[path]=milliseconds
+        if configured_aliases is True:alias_rows[path]=row
+    # Service/event and previously supported literal delays retain priority.
+    # No stock classifier/timeout parser call for a discarded conditional step.
+    for path,(kind,row) in sorted(conditional_waits.items(),key=path_order)[:64-len(steps)]:
+        try:qualified=wait_classifier(row)
+        except (ValueError,TypeError,OverflowError,AttributeError):continue
+        if type(qualified) is not str or qualified!=kind:continue
+        steps[path]=[];step_operations[path]=kind
+        if 'timeout' in row:
+            value=row['timeout']
+            milliseconds=_configured_delay_ms(value,delay_duration) if _configured_literal_duration(value) else None
+            wait_timeouts[path]=({'configured_timeout_ms':milliseconds} if milliseconds is not None
+                                 else {'configured_timeout_unresolved':True})
+            # Stock Core3 _async_handle_timeout uses
+            # _action.get(CONF_CONTINUE_ON_TIMEOUT, True). The admitted row
+            # already guarantees an exact bool if present; omit policy with
+            # no timeout. This is configured behavior, never a run outcome.
+            wait_timeouts[path]['configured_timeout_policy']=(
+                'default_continue' if 'continue_on_timeout' not in row
+                else 'continue' if row['continue_on_timeout'] is True else 'abort')
+        # Deliberately omit the alias; the conditional body is not admitted
+        # as a disclosed list of exact readable target/trigger dependencies.
+    # Extract only admitted steps retained within the same 64-step budget.
+    # An invalid/absent optional alias never changes topology completeness.
+    aliases={path:alias for path in steps if (alias:=_configured_step_alias(alias_rows.get(path))) is not None}
     return {**({'_feedback_facts':feedback} if feedback is not None else {}),
             **({'conditions':conditions} if conditions else {}),
+            **({'trigger_comparisons':trigger_comparisons} if trigger_comparisons else {}),
             **({'conditions_incomplete':True} if incomplete_conditions else {}),
-            **({'timer_targets':sorted(timers)} if timers else {}),'steps':[{'path':path,'targets':members} for path,members in sorted(steps.items())],
+            **({'timer_targets':sorted(timers)} if timers else {}),'steps':[{'path':path,'targets':members,
+                **({'configured_operation':step_operations[path]} if path in step_operations else {}),
+                **({'configured_delay_ms':delay_milliseconds[path]} if path in delay_milliseconds else {}),
+                **wait_timeouts.get(path,{}),
+                **({'configured_alias':aliases[path]} if path in aliases else {})}
+                for path,members in sorted(steps.items(),key=path_order)],
             'sources':[{'kind':kind,**({'entity':entity} if entity else {})}
                        for kind,entity in sorted(sources,key=lambda item:(item[0],item[1] or ''))],
             'targets':sorted(targets),'incomplete':unresolved}
