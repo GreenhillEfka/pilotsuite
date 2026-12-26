@@ -55,6 +55,18 @@ class _Session:
 
 
 class HomeAssistantClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_zone_timer_creation_blocks_before_transport_in_all_builds(self):
+        for read_only in (False,True):
+            with self.subTest(read_only=read_only):
+                socket=_Socket([{'type':'auth_required'},{'type':'auth_ok'},
+                    {'id':1,'success':True,'result':{'id':'ps_0123456789ab_nachlauf'}}])
+                client=HomeAssistantClient('ws://example.invalid/websocket','synthetic',read_only=read_only)
+                client._session=_Session(socket)
+                with self.assertRaisesRegex(HomeAssistantError,'Timeranlage nicht dauerhaft bestätigt'):
+                    await client.zone_create_storage_helper('timer','ps_0123456789ab_nachlauf',grace_seconds=180)
+                self.assertEqual(socket.sent,[]);self.assertEqual(client._session.kwargs,{})
+
+
     async def test_helper_collection_is_allowlisted_read_only_and_bounded(self):
         socket = _Socket([{'type':'auth_required'},{'type':'auth_ok'},
                           {'id':1,'success':True,'result':[{'id':'original','restore':False}]}])

@@ -28,7 +28,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     [anchor]:{entity_id:anchor,state:'off',attributes:{device_class:'occupancy'}},
     [other]:{entity_id:other,state:'off',attributes:{device_class:'occupancy'}},
     [input]:{entity_id:input,state:'off',attributes:{device_class:'motion'}},
-    [rule]:{entity_id:rule,state:'on',attributes:{}},
+    [rule]:{entity_id:rule,state:'on',last_changed:new Date(Date.parse(stamp)-60000).toISOString(),attributes:{id:'fixture_rule'}},
     [output]:{entity_id:output,state:'off',attributes:{}},
     [timer]:{entity_id:timer,state:'idle',attributes:{}}
    };
@@ -106,8 +106,8 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await timerPin.waitFor();assert.deepEqual(await counts(),before);
   // No stream-only recreation after actual rule off, even if it is then on.
   await host.evaluate(()=>putStates({...activeStates,[rule]:{...activeStates[rule],state:'off'}}));
-  await timerPin.waitFor({state:'detached'});
-  await host.evaluate(()=>putStates(activeStates));assert.equal(await timerPin.count(),0);assert.deepEqual(await counts(),before);
+  await timerPin.waitFor({state:'detached'});await active.waitFor({state:'detached'});assert.equal(await edges.count(),0);
+  await host.evaluate(()=>putStates(activeStates));assert.equal(await timerPin.count(),0);assert.equal(await active.count(),0);assert.equal(await edges.count(),0);assert.deepEqual(await counts(),before);
   async function reopen(mode='exact'){
    await host.evaluate((el,mode)=>{window.caseMode=mode;window.hold=false;el.openView('brain',{anchor:'binary_sensor.other'});},mode);
    await panel.getByText('Zonenkarte: Andere Zone',{exact:true}).waitFor();

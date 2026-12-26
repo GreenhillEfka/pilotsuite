@@ -67,16 +67,16 @@ configuration:
     description: "Voreingestellt: https://homeassistant.local:8443. TLS und Erreichbarkeit werden erst durch einen ausdrücklich gestarteten Modelllistentest geprüft."
   styx_hermes_catalog_key:
     name: "Hermes (lokal) · API-Passwort"
-    description: "Hier das eigene Hermes Access Password eingeben (16–512 druckbare ASCII-Zeichen ohne Leerzeichen); leer bedeutet nicht eingerichtet. Nur Modelllistentest, noch kein Chat. Nicht mit einem Assist-Schlüssel verwechseln. Supervisor speichert diese Option; Sicherungen schützen."
+    description: "Hier das eigene Hermes Access Password eingeben (16–512 druckbare ASCII-Zeichen ohne Leerzeichen); leer bedeutet nicht eingerichtet. Ausschließlich diese lokale PilotSuite-App-Konfiguration verwenden. Nicht mit einem Assist-Schlüssel verwechseln. Supervisor speichert diese Option; Sicherungen schützen."
   styx_hermes_catalog_ca:
     name: "Erweitert · Hermes (lokal): öffentliches CA-Zertifikat"
     description: "Nur bei privater CA nötig; vertrauenswürdiges öffentliches PEM-Zertifikat, niemals privater Schlüssel. Hostnamenprüfung bleibt aktiv."
   styx_hermes_manual_enabled:
-    name: "Erweitert · Hermes: manuelle Nachrichten (noch gesperrt)"
-    description: "Eine Auswahl allein aktiviert keinen Chat. Der durchgängige Sitzungs- und TLS-Nachweis fehlt noch."
+    name: "Hermes (lokal) · Manuelle Nachrichten erlauben"
+    description: "Eine Auswahl allein aktiviert keinen Chat. Nur mit geprüfter Release-Freigabe, gültiger aktueller Sitzung und TLS. Hermes kann eigene Aktionen ausführen."
   styx_hermes_manual_profile:
-    name: "Erweitert · Hermes: manuelles Profil (noch gesperrt)"
-    description: "Erst nach bestätigter Chat-Freigabe relevant. Keine automatische Modell- oder Anbieterwahl."
+    name: "Hermes (lokal) · Exakte Modell-ID"
+    description: "Die exakte vom lokalen Hermes gemeldete Modell-ID eintragen. Leer bedeutet nicht ausgewählt. Keine automatische Auswahl."
   styx_litellm_key:
     name: "Optional · LiteLLM: Verbindungsschlüssel"
     description: "Nur für eine ausdrücklich eingerichtete LiteLLM-Verbindung."

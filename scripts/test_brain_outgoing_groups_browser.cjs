@@ -27,7 +27,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
      return {entity:rule,name:'Regel '+i,sources:[{entity:'sensor.input_'+i,kind:'state'}],targets:[...targets,targets[0],'light.self','light.unverified'],target_zones};
    });
    window.brain=mountNativeBrain(document.querySelector('main'),[{anchor,name:'Quellzone'},{anchor:east,name:'Ost'},{anchor:west,name:'West'}],{
-     onSelect:id=>operations.push(['select',id]),onDrill:id=>operations.push(['drill',id]),memberName:id=>id,observePaths:false});
+     onSelect:id=>operations.push(['select',id]),onDrill:id=>operations.push(['drill',id]),memberName:id=>id,observePaths:false,selectionScopeCurrent:id=>id===anchor});
    brain.showZone(anchor,rows,[],true,false,[]);
   });
   const group=page.getByRole('region',{name:'Konfigurierte Zielzonen'}),east=group.locator('[data-brain-target-zone="binary_sensor.east"]'),west=group.locator('[data-brain-target-zone="binary_sensor.west"]');

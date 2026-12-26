@@ -1,9 +1,35 @@
 """Device grouping for an already authorized, read-only zone projection."""
 
+import re
+
+
+def _registry_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
+
+
+def _attach_gateways(ordered, via, ambiguous):
+    """Only a direct hop between two visible groups. Never look up a parent."""
+    visible = {row['id'] for row in ordered[:128]
+               if len(row['entities']) <= 128 and row['id'] not in ambiguous}
+    for row in ordered[:128]:
+        source = row['id']
+        if source not in visible or via.get(source) not in visible:
+            continue
+        # Reject self, cycles and paths into cycles, without exporting the path.
+        seen = set()
+        hop = source
+        while hop in via and hop not in seen:
+            seen.add(hop)
+            hop = via.get(hop)
+        if hop not in seen:
+            row['via_device_id'] = via[source]
+
 
 def project_devices(entity_ids, registry_lookup, device_lookup):
     devices, standalone = {}, []
-    for entity in sorted(set(entity_ids)):
+    via, owners, ambiguous = {}, {}, set()
+    admitted = sorted(set(entity_ids))
+    for entity in admitted:
         row = registry_lookup(entity)
         if not row or row.entity_id != entity or getattr(row, 'disabled', False) or getattr(row, 'hidden_by', None):
             continue
@@ -11,21 +37,57 @@ def project_devices(entity_ids, registry_lookup, device_lookup):
         device = device_lookup(device_id) if device_id else None
         if not device or device.id != device_id or getattr(device, 'disabled_by', None):
             standalone.append(entity)
+            if device_id and len(admitted) <= 768:
+                ambiguous.add(device_id)
             continue
         label = getattr(device, 'name_by_user', None) or getattr(device, 'name', None) or entity
         label = label if isinstance(label, str) else entity
         devices.setdefault(device_id, {'id':device_id,'name':label[:128],'entities':[]})['entities'].append(entity)
-    return {'devices':sorted(devices.values(),key=lambda row:(row['name'].casefold(),row['id'])),
-            'standalone':standalone}
+
+        # Reuse only this actor's already admitted rows and the same registry reads.
+        if len(admitted) > 768:  # Same total ceiling as restrict_device_original_identities.
+            continue
+        identity = getattr(row, 'id', None)
+        target = getattr(device, 'via_device_id', None)
+        if (not _registry_id(device_id) or not _registry_id(identity)
+                or getattr(row, 'disabled', None) is not False or getattr(device, 'entry_type', None) is not None
+                or (target is not None and not _registry_id(target))):
+            ambiguous.add(device_id)
+            continue
+        if identity in owners:
+            ambiguous.update((owners[identity], device_id))
+        owners[identity] = device_id
+        if via.setdefault(device_id, target) != target:
+            ambiguous.add(device_id)
+    ordered = sorted(devices.values(), key=lambda row: (row['name'].casefold(), row['id']))
+    if via:
+        _attach_gateways(ordered, via, ambiguous)
+    return {'devices': ordered, 'standalone': standalone}
+
+
+def inherited_media_veto_tags(anchor, area_lookup, device_lookup, valid_label):
+    """An inherited anchor area can contest exclusive media, never grant it.
+
+    Include competing anchors even when unreadable. Only the anchor's own
+    registered labels count, and only the veto stays in this request.
+    """
+    device = device_lookup(anchor.device_id)
+    area_id = getattr(device, 'area_id', None)
+    area = area_lookup(area_id) if area_id else None
+    return {tag for tag in (anchor.labels & area.labels) - {'habitus_zone'}
+            if valid_label(tag)} if area else set()
 
 
 def project_player_domains(anchor, registry, area_lookup, device_lookup, valid_label, can_read, *, domains):
     """One request-local zone ownership scan for the distinct requested device domains."""
     owners = {}
     remote_owners = {}
+    media_veto = set()
     for row in registry:
         if row.domain != 'binary_sensor' or 'habitus_zone' not in row.labels:
             continue
+        if 'media_player' in domains and not row.area_id and row.device_id:
+            media_veto.update(inherited_media_veto_tags(row, area_lookup, device_lookup, valid_label))
         if 'remote' in domains:
             for tag in row.labels-{'habitus_zone'}:
                 if valid_label(tag):remote_owners.setdefault(tag,set()).add(row.entity_id)
@@ -34,6 +96,7 @@ def project_player_domains(anchor, registry, area_lookup, device_lookup, valid_l
             if valid_label(tag):
                 owners.setdefault(tag, set()).add(row.entity_id)
     players = {domain: [] for domain in domains}
+    contested = set()
     for row in registry:
         if row.domain not in players or row.disabled or row.hidden_by or not can_read(row.entity_id):
             continue
@@ -57,7 +120,13 @@ def project_player_domains(anchor, registry, area_lookup, device_lookup, valid_l
         if (tag in membership and tag in area.labels and owners.get(tag)=={anchor} and
                 (row.domain!='remote' or remote_owners.get(tag)=={anchor})):
             players[row.domain].append(row.entity_id)
-    return {domain: sorted(set(entities))[:16] for domain, entities in players.items()}
+            if row.domain == 'media_player' and media_veto and media_veto.intersection(row.labels | area.labels):
+                contested.add(row.entity_id)
+    # Veto after the existing bound so a seventeenth player cannot gain commands.
+    result = {domain: sorted(set(entities))[:16] for domain, entities in players.items()}
+    if contested:
+        result['media_player'] = [entity for entity in result['media_player'] if entity not in contested]
+    return result
 
 
 def project_players(anchor, registry, area_lookup, device_lookup, valid_label, can_read, *, domain='media_player'):

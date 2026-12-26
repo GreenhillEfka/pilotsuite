@@ -9,7 +9,7 @@ test('native details only emit for an exact currently exposed entity, without ac
   const received=[], origin=new EventTarget();
   origin.isConnected=true;
   origin.addEventListener('hass-more-info',event=>received.push([event.detail.entityId,event.composed,event.bubbles]));
-  const panel={ha:{states:{'light.fixture':{},'sensor.real':{}},callWS(){throw new Error('device called');}}};
+  const panel={workspaceRetirementObserved:Native.prototype.workspaceRetirementObserved,ha:{states:{'light.fixture':{},'sensor.real':{}},callWS(){throw new Error('device called');}}};
   const open=id=>Native.prototype.openNativeEntity.call(panel,id,origin);
   assert.equal(open('light.fixture'),true);
   assert.equal(open('sensor.other'),false);

@@ -6,6 +6,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  for(const file of ['../custom_components/pilotsuite_single_action/native_brain.js','../pilotsuite/pilotsuite/web/app-panel/brain-v7.js']){
   const source=fs.readFileSync(path.resolve(__dirname,file),'utf8').replace(/^import .*?;\n/,'');
   const ui=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+  // The actual complete-map closure now shares the existing recursive
+  // condition validator. Bind the real source helper, never a permissive stub.
+  const validateConditions=Function(source.replaceAll('export function','function')+';return boundedCoverageConditions;')();
   const revision='b'.repeat(64),climate=(id,patch={})=>({entity:'climate.'+id,name:'Klima '+id,revision,...patch}),
    vacuum=(id,patch={})=>({entity:'vacuum.'+id,name:'Sauger '+id,revision,state:'docked',actions:['start','pause'],...patch}),
    scene={entity:'scene.good',name:'Abendlicht',revision,targets:1,aftercheck_watch_supported:true};
@@ -26,7 +29,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const rule={entity:'automation.fixture',name:'Regel',sources:[],targets:['scene.good','climate.standalone','vacuum.standalone','vacuum.empty_actions','climate.grouped','vacuum.grouped','climate.foreign','vacuum.foreign'],incomplete:false};
   const start=source.indexOf('  const completeZoneGraph=deviceNodes=>'),end=source.indexOf('\n  };',start)+5;
   assert(start>=0&&end>start);
-  const small=Function('scopedConcrete','scopedNames','rules','inventoryCoverage','inventoryIds','inventoryName','memberName','manual','showRule',source.slice(start,end)+';return completeZoneGraph([]);')(selected,scopeNames,[rule],{sensorsIncomplete:false,topologyUnavailable:false},()=>new Set([...selected,...names.keys()]),id=>names.get(id)||scopeNames.get(id),()=>null,null,()=>{});
+  const small=Function('scopedConcrete','scopedNames','rules','inventoryCoverage','inventoryIds','inventoryName','memberName','manual','showRule','boundedCoverageConditions','brainDeviceRuleRelations',source.slice(start,end)+';return completeZoneGraph([]);')(selected,scopeNames,[rule],{sensorsIncomplete:false,topologyUnavailable:false},()=>new Set([...selected,...names.keys()]),id=>names.get(id)||scopeNames.get(id),()=>null,null,()=>{},validateConditions,ui.brainDeviceRuleRelations);
   assert.equal(small.nodes.length,9,'actual complete map includes both standalone climate and vacuum plus empty-action vacuum');
   assert.deepEqual([...names],[['scene.good','Abendlicht'],['climate.standalone','Klima standalone'],['vacuum.standalone','Sauger standalone'],['vacuum.empty_actions','Sauger empty_actions']]);
   assert.deepEqual([...selected],['light.original','sensor.original','climate.grouped','vacuum.grouped']);
@@ -34,7 +37,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   assert.equal(small.links.length,6);assert(!JSON.stringify(small).includes('foreign'));
   const project=ui.brainDenseCoverageProjection({anchor:'binary_sensor.office',entities:new Set([...selected,...names.keys()]),rules:[rule],coverage:{topologyUnavailable:false,sensorsIncomplete:false,deviceScopeIncomplete:false}});
   assert.equal(project.knownEntityCount,9);assert.equal(project.knownLinkCount,6);
-  assert.deepEqual(project.groups.find(g=>g.key==='other').ids,['climate.grouped','climate.standalone','scene.good','vacuum.empty_actions','vacuum.grouped','vacuum.standalone']);
+  assert.deepEqual(project.groups.find(g=>g.key==='climate').ids,['climate.grouped','climate.standalone']);
+  assert.deepEqual(project.groups.find(g=>g.key==='cleaning').ids,['vacuum.empty_actions','vacuum.grouped','vacuum.standalone']);
+  assert.deepEqual(project.groups.find(g=>g.key==='scenes').ids,['scene.good']);assert.deepEqual(project.groups.find(g=>g.key==='other').ids,[]);
   assert.deepEqual(project.links.filter(x=>names.has(x.to)).map(x=>x.to),['climate.standalone','scene.good','vacuum.empty_actions','vacuum.standalone']);
   assert.deepEqual([...receive('binary_sensor.office',deviceScope,()=>false,ui.brainStandaloneSceneInventory,ui.brainStandaloneInventory)],[]);
   for(const malformed of [{...deviceScope,standalone:null},{...deviceScope,standalone:Array(769).fill('climate.standalone')},

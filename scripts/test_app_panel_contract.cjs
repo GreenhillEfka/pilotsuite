@@ -67,3 +67,9 @@ test('other commands and workspace without optional newer fields never retry on 
   assert.deepEqual(schema.sent,[request]);
  }
 });
+test('existing timer flag is stripped only by the already established selected workspace legacy fallback',async()=>{
+ const timerRequest={type:message.type,anchor:message.anchor,include_rule_parameters:true,include_zone_membership_review:true,include_existing_timers:true};
+ const reduced={type:message.type,anchor:message.anchor,include_rule_parameters:true};
+ const modern=adapter(()=>({zone:'Fixture',existing_timer_observation:{items:[]}}));await modern.callWS(timerRequest);assert.deepEqual(modern.sent,[timerRequest]);
+ const legacy=adapter(input=>{if(Object.hasOwn(input,'include_zone_membership_review'))throw failure('invalid_format');assert(!Object.hasOwn(input,'include_existing_timers'));return {zone:'Fixture'};});await legacy.callWS(timerRequest);await legacy.callWS(timerRequest);assert.deepEqual(legacy.sent,[timerRequest,reduced,reduced]);
+});

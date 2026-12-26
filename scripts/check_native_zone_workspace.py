@@ -1,6 +1,7 @@
 """Run from repository root; no HA instance or device dependencies."""
 import ast
 import re
+from collections.abc import Mapping
 from math import isfinite
 from pathlib import Path
 from runpy import run_path
@@ -10,7 +11,8 @@ path = Path("custom_components/pilotsuite_single_action/native.py")
 tree = ast.parse(path.read_text())
 fns = [node for node in tree.body if isinstance(node, ast.FunctionDef)
        and node.name in ("workspace_listing", "workspace_readings", "workspace_sensors", "lighting_preferences")]
-namespace = {'re': re, 'project_zone_label_membership': run_path(str(path.with_name('zone_label_membership.py')))['project_zone_label_membership']}
+projectors = run_path(str(path.with_name('zone_label_membership.py')))
+namespace = {'re': re, 'Mapping': Mapping, **{name: projectors[name] for name in ('project_zone_label_membership', 'project_workspace_originals')}}
 exec(compile(ast.Module(body=fns, type_ignores=[]), str(path), "exec"), namespace)
 entities = {}
 
@@ -32,7 +34,7 @@ row("light.private")
 row("light.group")
 row("script.shutdown")
 row("scene.accent")
-states = {entity: N(name=entity, state="on", attributes={"device_class": "occupancy"}) for entity in entities}
+states = {entity: N(entity_id=entity, name=entity, state="on", attributes={"device_class": "occupancy"}) for entity in entities}
 user = N(permissions=N(check_entity=lambda entity, policy: not entity.endswith(("secret", "private"))))
 seen = []
 
@@ -53,7 +55,7 @@ for i in range(13):
     entities[entity].labels.add(f'tag{i}')
     row(f'sensor.temperature{i}')
     entities[f'sensor.temperature{i}'].labels={f'tag{i}'}
-    states[f'sensor.temperature{i}']=N(name='Temperatur',state=str(20+i),
+    states[f'sensor.temperature{i}']=N(entity_id=f'sensor.temperature{i}',name='Temperatur',state=str(20+i),
         attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 areas={f'binary_sensor.zone{i}':N(labels={f'tag{i}'}) for i in range(13)}
 namespace.update(current=current, DOMAINS=("light",), POLICY_READ="read", POLICY_CONTROL="control", isfinite=isfinite,
@@ -90,17 +92,17 @@ states['sensor.temperature3'].state='nan'
 assert read('binary_sensor.zone3')['readings'] == []
 row('sensor.temperature_duplicate')
 entities['sensor.temperature_duplicate'].labels={'tag2'}
-states['sensor.temperature_duplicate']=N(name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
+states['sensor.temperature_duplicate']=N(entity_id='sensor.temperature_duplicate',name='Nicht auswählen',state='42',attributes={'device_class':'temperature','unit_of_measurement':'°C'})
 assert read('binary_sensor.zone2')['readings'] == []
 assert len(read('binary_sensor.zone2')['sensors']['items'])==2
 row('sensor.private')
 entities['sensor.private'].labels={'tag2'}
-states['sensor.private']=N(name='Unsichtbar',state='99',attributes={})
+states['sensor.private']=N(entity_id='sensor.private',name='Unsichtbar',state='99',attributes={})
 assert all(item['name']!='Unsichtbar' for item in read('binary_sensor.zone2')['sensors']['items'])
 assert read('binary_sensor.zone4')['sensors']['items'][0]['state']=='24'
 row('sensor.test_raumausleuchtung')
 entities['sensor.test_raumausleuchtung'].labels={'tag0'}
-states['sensor.test_raumausleuchtung']=N(name='Ausleuchtung',state='40',attributes={'unit_of_measurement':'%'})
+states['sensor.test_raumausleuchtung']=N(entity_id='sensor.test_raumausleuchtung',name='Ausleuchtung',state='40',attributes={'unit_of_measurement':'%'})
 assert {'entity':'sensor.test_raumausleuchtung','kind':'coverage','name':'Ausleuchtung','value':40,'unit':'%'} in read('binary_sensor.zone0')['readings']
 states['sensor.test_raumausleuchtung'].attributes['unit_of_measurement']='lx'
 assert not any(item['kind']=='coverage' for item in read('binary_sensor.zone0')['readings'])
@@ -111,7 +113,7 @@ for i in range(13):
     for entity,role in ((dynamic,'dynamic'),(mood,'mood')):
         row(entity)
         entities[entity].labels={f'tag{i}',f'pilotsuite_light_{role}'}
-        states[entity]=N(state='off' if i in (0,12) else 'on')
+        states[entity]=N(entity_id=entity,state='off' if i in (0,12) else 'on')
     anchor=f'binary_sensor.zone{i}'
     admitted=[{'entity':item,'name':item} for item in (dynamic,mood)]
     resolved=lighting(N(states=states),reg,anchor,admitted)

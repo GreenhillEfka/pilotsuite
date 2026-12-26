@@ -143,6 +143,28 @@ class ZonePackageRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def _preview(self):
         return await self.service.zone_package_preview('room', {'revision': 1})
 
+    async def test_canonical_timer_and_full_package_denied_before_plan_claim(self):
+        from dataclasses import replace
+        for field in ('canonical_build','local_test_build'):
+            original=self.service.settings
+            self.service.settings=replace(original,**{field:True})
+            try:
+                for payload in ({'revision':1,'helper_role':'presence_timer','duration_seconds':180},{'revision':1}):
+                    plan=await self.service.zone_package_preview('room',payload)
+                    self.assertTrue(any(op['domain']=='timer' for op in plan['operations']))
+                    with patch.object(self.service.plans,'organization_claim',new_callable=AsyncMock) as claim:
+                        with self.assertRaisesRegex(SelectionConflict,'Timeranlage nicht dauerhaft bestätigt'):
+                            await self._single_apply(plan)
+                        claim.assert_not_awaited()
+                    latest=await self.service.plans.organization_plan_get('room',plan['id'])
+                    self.assertEqual(latest,plan)
+                self.service.client.zone_create_storage_helper.assert_not_awaited()
+                self.service.client.zone_create_binary_sensor.assert_not_awaited()
+                self.service.client.zone_set_metadata.assert_not_awaited()
+                self.service.client.zone_output_service.assert_not_awaited()
+            finally:self.service.settings=original
+
+
     async def test_single_missing_helper_has_no_package_binding_or_control(self):
         before = await self.service.context.get('room')
         for role, domain, duration in [('presence_status', 'input_boolean', None),

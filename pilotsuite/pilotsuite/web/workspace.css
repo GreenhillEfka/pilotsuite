@@ -251,11 +251,17 @@ body[data-ps-foundation] .ps-sidebar-foot select{max-width:100%;}
  body.ps-sidebar-navigation .ps-sidebar-foot a{max-width:none;font-size:.85rem}
 }
 .ps-sidebar-branch{min-width:0;padding-inline-start:.35rem}
-.ps-sidebar-branch>summary{min-height:44px;align-content:center;cursor:pointer;color:var(--ps-muted);font-size:.88rem;font-weight:650;overflow-wrap:anywhere}
+.ps-sidebar-branch>summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:.45rem;box-sizing:border-box;padding:.35rem .45rem;cursor:pointer;color:var(--ps-muted);font-size:.88rem;font-weight:650;overflow-wrap:anywhere;list-style:none;border-radius:8px}
+.ps-sidebar-branch>summary::-webkit-details-marker{display:none}
+.ps-sidebar-branch>summary::marker{content:''}
+.ps-sidebar-branch>summary::after{content:'';flex:none;width:.45em;height:.45em;margin-inline-end:.25em;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg)}
+.ps-sidebar-branch[open]>summary::after{transform:rotate(45deg)}
+.ps-sidebar-branch:has([aria-current=page],[aria-current=location])>summary{background:var(--ps-tint);color:var(--ps-accent)}
+.ps-sidebar-navigation .ps-nav .ps-sidebar-branch>a{padding-inline-start:1rem}
 .ps-sidebar-branch>p{margin:.05rem .3rem .3rem;font-size:.78rem;color:var(--ps-muted);overflow-wrap:anywhere}
 .ps-sidebar-branch>p:empty{display:none}
 .ps-sidebar-zones ul{display:grid;gap:.12rem;list-style:none;padding:0;margin:0}
-.ps-sidebar-zones button{width:100%;min-height:44px;padding:.35rem .45rem;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ps-muted);font:inherit;font-size:.84rem;text-align:start;overflow-wrap:anywhere;cursor:pointer}
+.ps-sidebar-zones button{width:100%;min-height:44px;padding:.35rem .45rem .35rem calc(1rem - 1px);border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ps-muted);font:inherit;font-size:.88rem;font-weight:600;text-align:start;overflow-wrap:anywhere;cursor:pointer}
 .ps-sidebar-zones button:hover,.ps-sidebar-zones button[aria-current=location]{background:var(--ps-tint);color:var(--ps-accent)}
 .ps-sidebar-zones button[aria-current=location]{border-color:currentColor;font-weight:750}
 .ps-sidebar-styx:not([open])>a{display:none}

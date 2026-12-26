@@ -2,13 +2,13 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.143"
+    "version": "0.1.0-alpha.144"
   },
   "openapi": "3.0.3",
   "paths": {
     "/api/v1/app-host-session": {
       "post": {
-        "description": "Diese Route ist in diesem Build registriert. Eine geprüfte Detailbeschreibung ist noch nicht hinterlegt.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "description": "Canonical Ingress only, one exact `X-PilotSuite-Expected-Actor`, bodyless same-origin POST, no query or obsolete opening headers. Compares current trusted ingress actor and fresh human administrator; fixed availability/no-store only, no credential, token, identity data, navigation, native sidebar requirement or action grant.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
         "operationId": "post_api_v1_app_host_session",
         "responses": {
           "default": {
@@ -426,7 +426,7 @@
     },
     "/api/v1/habitus-inventory": {
       "get": {
-        "description": "Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Existing admin Ingress and GET only; no history or writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "description": "Explicit read of native area, device, entity and label registries plus the current state catalog for typed anchors and object discovery. `items` reconciles every direct `habitus_zone` entity anchor with the saved PilotSuite binding and lists direct HA area labels with separate provenance and conflict status. `native_objects` lists each automation, scene and script once, including unassigned and state-only objects. `native_membership` requires a complete `(domain, platform, unique_id)` unique across the registry catalog and a direct entity label used on exactly one area with exactly one valid anchor. A directly labelled object with incomplete or duplicate identity remains visible as `identity_missing` or `identity_ambiguous`; otherwise matching direct labels are `unresolved`, without a membership edge. Distinct labels can link one uniquely identified object to multiple zones, even outside those areas. `device_label_inheritance` and `area_location` provide context, not direct membership. Tags missing or shared on areas are not promoted. `unresolved_label_context` is a navigation-only relation for a stable directly labelled object when one valid anchor is the only marked entity carrying the shared area label and its area is the only marked area carrying it. It neither confirms membership nor enables evidence access. Saved links and roles stay separate and require the verified saved registry identity. HA Related, configured rule targets, execution and physical effects are not inferred. Missing marker or unavailable source yields no count; readable empty is distinct. Canonical App requires the exact trusted Ingress current human administrator before and after the read, independently of native component/panel availability. GET only; no history or writes.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
         "operationId": "get_api_v1_habitus_inventory",
         "responses": {
           "default": {
@@ -1511,7 +1511,7 @@
     },
     "/api/v1/zones/{zone_id}/history": {
       "post": {
-        "description": "Read a bounded historical view without importing it.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "description": "Read a bounded historical view without importing it. Canonical App requires the exact trusted Ingress current human administrator before and after the read; no native panel dependency.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
         "operationId": "post_api_v1_zones_zone_id_history",
         "parameters": [
           {

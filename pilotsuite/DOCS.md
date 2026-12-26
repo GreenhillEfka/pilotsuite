@@ -1,6 +1,6 @@
 # PilotSuite configuration
 
-> Dokumentation für PilotSuite 0.1.0-alpha.143. Ob die App angeboten wird, installiert
+> Dokumentation für PilotSuite 0.1.0-alpha.144. Ob die App angeboten wird, installiert
 > ist und läuft, prüfst du in Home Assistant. Ein GitHub-Tag ersetzt diesen Abgleich nicht.
 
 ## Installation aus dem offiziellen GitHub-App-Repository
@@ -14,7 +14,7 @@
 
 **Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration** ist die einzige Schreibstelle für die App-Optionen. `config.yaml` definiert Standardwerte und Schema; der Supervisor validiert die Eingaben und stellt sie beim App-Start in `/data/options.json` bereit. Nach dem Speichern die **PilotSuite-App** neu starten (nicht ganz Home Assistant). [Offizielle Anleitung zu App-Optionen](https://contributors.home-assistant.io/apps/guides/options/#read-the-options)
 
-**Hermes (lokal):** In der App-Konfiguration steht die HTTPS-Adresse `https://homeassistant.local:8443` bereits unter **Hermes (lokal) · HTTPS-Adresse**. Das eigene Hermes Access Password in **Hermes (lokal) · API-Passwort** (`styx_hermes_catalog_key`) eingeben; leer bedeutet nicht eingerichtet. Ein bereits gespeichertes Passwort nicht ersetzen, wenn es unverändert bleiben soll. Nicht das getrennte Assist-Feld verwenden. Bei privater CA ausschließlich das öffentliche PEM-Zertifikat unter **Erweitert · Hermes (lokal): öffentliches CA-Zertifikat** eintragen; die Hostnamenprüfung bleibt verpflichtend. Nach Speichern und App-Neustart in **Mit Styx chatten → Online-Zugänge → Hermes Agent (lokal)** bewusst **Modellliste testen** wählen. Das prüft nur HTTPS und Modellkatalog, keine Chatantwort; der manuelle Hermes-Chat bleibt bis zum bestätigten durchgängigen Sitzungsnachweis gesperrt. Keine automatische Provider-Abfrage. Das Passwortschema maskiert, verschlüsselt die Supervisor-Option jedoch nicht; Sicherungen geschützt aufbewahren.
+**Hermes (lokal):** In der App-Konfiguration steht die HTTPS-Adresse `https://homeassistant.local:8443` bereits unter **Hermes (lokal) · HTTPS-Adresse**. Das eigene Hermes Access Password in **Hermes (lokal) · API-Passwort** (`styx_hermes_catalog_key`) eingeben; leer bedeutet nicht eingerichtet. Ein bereits gespeichertes Passwort nicht ersetzen, wenn es unverändert bleiben soll. Nicht das getrennte Assist-Feld verwenden. Bei privater CA ausschließlich das öffentliche PEM-Zertifikat unter **Erweitert · Hermes (lokal): öffentliches CA-Zertifikat** eintragen; die Hostnamenprüfung bleibt verpflichtend. Nach Speichern und App-Neustart in der bestehenden PilotSuite-App unter **Einstellungen → PilotSuite & Verbindung → Styx → Online-Zugänge → Hermes Agent (lokal)** bewusst **Modellliste testen** wählen. Die Styx-Einstellungen öffnen in derselben App; **Zurück zu PilotSuite** führt zur vorherigen Einstellungsansicht. Die feste HTTPS-Adresse ist noch kein Beleg für Erreichbarkeit oder Zertifikat. Der Test prüft die Administratorberechtigung auf den unterstützten Supervisor-/Core-Versionen und nur den HTTPS-Modellkatalog, keine Chatantwort. Der manuelle Hermes-Chat bleibt bis zum bestätigten durchgängigen Sitzungsnachweis gesperrt. Keine automatische Hermes-Abfrage. Das Passwortschema maskiert, verschlüsselt die Supervisor-Option jedoch nicht; Sicherungen geschützt aufbewahren.
 
 | Ebene / Einstellung | Maßgebliche Quelle und Standard | Änderung und Neustart |
 |---|---|---|
@@ -225,7 +225,7 @@ After starting, open the Web UI and confirm:
 - World snapshot: areas, entities, and states present
 - No Habitus zone is created automatically when the start area list is empty.
 - Runtime mode: `presence_adoption_review`; workspace navigation grants no authority
-- Release: `0.1.0-alpha.143`
+- Release: `0.1.0-alpha.144`
 
 In **Habituszonen** erscheinen bestätigte native Zuordnungen ohne Anlage eines zweiten Profils. Eine eindeutig gebundene gespeicherte Zone kann **Lernstatus öffnen**; dieser Einstieg zeigt nur den gespeicherten Zustand, er erteilt keine Einwilligung. Eine bestätigte Lux-Quelle kann auch **0 lx** anzeigen; daraus entstehen weder Ausleuchtungs-Prozent noch eine Lichtzahl. Ohne autoritative Laufquelle zeigen **Styx** und **Laufinspektor** eine Beleglücke statt Beispieldaten.
 

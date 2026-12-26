@@ -12,7 +12,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     await page.route('https://fixture.invalid/**',r=>r.fulfill({contentType:'text/html',body:'<main></main>'}));
     await page.goto('https://fixture.invalid/');
     await page.evaluate(async src=>{
-      window.calls=[];window.revoke=[];window.scopeValid=true;
+      window.calls=[];window.revoke=[];window.scopeValid=true;window.streamAttachments=[];window.pendingStream=null;
       const original=URL.revokeObjectURL;
       URL.revokeObjectURL=url=>{window.revoke.push(url);original.call(URL,url);};
       // Exercise app-managed HLS disposal rather than invoking a real codec.
@@ -31,11 +31,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
         },
         loadStream:async args=>{
           window.calls.push(['stream',args.revision]);
+          if(window.holdNextStream===true){window.holdNextStream=false;await new Promise(resolve=>{window.pendingStream={args,resolve};});}
           return {...args,authorized:args.revision!=='denied',
             path:args.revision==='bad'?'/api/hls/../outside':('/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8')};
         },
         attachHls:(video,path,{signal})=>{
           window.calls.push(['attach',path.startsWith('/api/hls/')]);
+          window.streamAttachments.push({video,path,signal});
           return ()=>window.calls.push(['dispose',signal.aborted]);
         }
       });
@@ -112,6 +114,47 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     assert.match(await status.textContent(),/Live-Wiedergabe angefordert/);
     await page.evaluate(async()=>{window.detail.hide();window.resolvePlay();await Promise.resolve();window.holdPlay=false;});
     assert.equal(await status.textContent(),'');assert.equal(await page.locator('img,video').count(),0);
+
+    // Equal URL/revision is not cycle ownership. Deliver the first stream
+    // answer only after a distinct current live cycle uses that same path.
+    const sameStart=await page.evaluate(()=>({calls:calls.length,attachments:streamAttachments.length}));
+    await page.evaluate(()=>{window.holdNextStream=true;window.pendingStream=null;window.equalOldCycle=window.openCamera('equal-url');});
+    await page.waitForFunction(()=>window.pendingStream?.args?.revision==='equal-url');
+    assert.equal(await page.locator('video').count(),0);
+    assert.equal(await page.locator('img').count(),1);
+    assert.equal(await page.evaluate(()=>pendingStream.args.anchor==='work'&&pendingStream.args.entity==='camera.test'&&pendingStream.args.signal.aborted===false),true);
+    assert.deepEqual(await page.evaluate(start=>[calls.slice(start.calls),streamAttachments.length],sameStart),
+      [[['still','equal-url'],['stream','equal-url']],sameStart.attachments]);
+    const afterReopen=await page.evaluate(async()=>{
+      const old=window.pendingStream,oldStill=document.querySelector('img');
+      window.detail.hide();
+      await window.openCamera('equal-url');await Promise.resolve();
+      const video=document.querySelector('video'),still=document.querySelector('img'),receipt=document.querySelector('.ps-camera-detail [role=status]');
+      const attachment=streamAttachments.at(-1);
+      window.equalCurrent={video,still,receipt,attachment,text:receipt?.textContent,calls:calls.length,attachments:streamAttachments.length};
+      return {oldAborted:old.args.signal.aborted,oldStillDetached:!!oldStill&&!oldStill.isConnected,
+        distinctStill:!!still&&still!==oldStill,oneVideo:document.querySelectorAll('video').length===1,
+        sameAttached:!!video&&video.isConnected&&attachment?.video===video&&attachment.path==='/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8'&&attachment.signal.aborted===false&&attachment.signal!==old.args.signal,
+        liveConfirmed:receipt?.textContent.includes('Live-Wiedergabe gestartet.')===true};
+    });
+    assert.deepEqual(afterReopen,{oldAborted:true,oldStillDetached:true,distinctStill:true,oneVideo:true,sameAttached:true,liveConfirmed:true});
+    const sameCurrent=()=>page.evaluate(()=>{
+      const now=window.equalCurrent;return now.video.isConnected&&now.still.isConnected&&
+        document.querySelectorAll('video').length===1&&document.querySelectorAll('img').length===1&&
+        document.querySelector('video')===now.video&&document.querySelector('img')===now.still&&
+        document.querySelector('.ps-camera-detail [role=status]')===now.receipt&&now.receipt.textContent===now.text&&
+        streamAttachments.at(-1)===now.attachment&&now.attachment.signal.aborted===false&&
+        calls.length===now.calls&&streamAttachments.length===now.attachments;
+    });
+    await page.evaluate(()=>window.openCamera('equal-url'));assert.equal(await sameCurrent(),true);
+    await page.evaluate(async()=>{window.pendingStream.resolve();await window.equalOldCycle;await Promise.resolve();});
+    assert.equal(await sameCurrent(),true);
+    assert.deepEqual(await page.evaluate(start=>[calls.slice(start.calls),streamAttachments.length],sameStart),
+      [[['still','equal-url'],['stream','equal-url'],['still','equal-url'],['stream','equal-url'],['attach',true]],sameStart.attachments+1]);
+    await page.evaluate(()=>window.detail.hide());
+    assert.equal(await page.locator('img,video').count(),0);
+    assert.deepEqual(await page.evaluate(start=>[calls.slice(start.calls),streamAttachments.length],sameStart),
+      [[['still','equal-url'],['stream','equal-url'],['still','equal-url'],['stream','equal-url'],['attach',true],['dispose',true]],sameStart.attachments+1]);
     assert.equal(requests.filter(url=>url.includes('/api/')).length,0);
     console.log((app?'App ':'Native ')+width+': WebKit camera receipt/unknown/decode/late revoke and live requested vs confirmed; snapshot/explicit live/return to still, scope/denials, no outer fetch, unsafe stream fallback, URL revoke/shutdown, stale response dropped');
     await page.close();

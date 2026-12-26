@@ -16,7 +16,7 @@ function fixture({width,view,selected}){
   settingsAnchor:selected,rulesAnchor:selected,zoneEditorAnchor:null,workspaceLocation:()=>({anchor:a,room:null}),
   navigationLocation(which){return which==='editor'?{anchor:this.zoneEditorAnchor}:which==='settings'?{anchor:this.settingsAnchor}:which==='rules'?{anchor:this.rulesAnchor}:this.workspaceLocation();}};
  const ctx={view,nativePanel:panel,nativeFacade:facade,nativeRoutes,nativeHost:{hidden:false,contains:x=>x===panel},location:{hash:'#ps-'+view},
-  smallScreen:{matches:width===320},sidebar:{contains:x=>sidebars.includes(x)},toggle,nav:{contains:()=>true},zoneNavOverview:{},zoneLabelsMenuLink:labels,
+  smallScreen:{matches:width===320},sidebar:{contains:x=>sidebars.includes(x)},toggle,nav:{contains:()=>true},zoneNavOverview:{},connectionZonesLink:{},zoneLabelsMenuLink:labels,
   route:hash=>hash.slice(4),dirty:()=>false,exactZone:x=>typeof x==='string'&&/^binary_sensor[.][a-z0-9_]{1,128}$/.test(x)?x:null,
   operatorPreview:false,readBrief:()=>{throw Error('wrong route');},say:()=>{},
   navigate(next,options){
@@ -35,8 +35,8 @@ function fixture({width,view,selected}){
 for(const width of [320,1280])for(const [view,selected] of [['native-settings',b],['native-rules',b],['native-scenes',b],['native-settings',null],['native-zones',a]])test('App outer selected Labels → Geräte '+view+' '+selected+' '+width,()=>{
  const f=fixture({width,view,selected});f.click(f.labels);f.click(f.devices);
  assert.deepEqual(f.calls,[
-  ['native-editor',{focus:true,hash:false,nativeZone:{anchor:selected,section:'labels'}}],
-  ['native-editor',{focus:true,hash:false,nativeZone:{anchor:selected}}]
+  ['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:selected,section:'labels'}}],
+  ['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:selected}}]
  ]);
  assert.deepEqual(f.historyPushes,[[{anchor:selected,section:'labels'},'#ps-native-editor'],[{anchor:selected},'#ps-native-editor']]);
  assert.equal(f.panel.zoneEditorAnchor,selected);
@@ -45,11 +45,11 @@ for(const width of [320,1280])for(const [view,selected] of [['native-settings',b
 
 for(const width of [320,1280])test('App outer direct Geräte and absent-context fallback '+width,()=>{
  const direct=fixture({width,view:'native-settings',selected:b});direct.click(direct.devices);
- assert.deepEqual(direct.calls,[['native-editor',{focus:true,hash:false,nativeZone:{anchor:b}}]]);
+ assert.deepEqual(direct.calls,[['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:b}}]]);
  const global=fixture({width,view:'native-settings',selected:null});global.click(global.devices);
- assert.deepEqual(global.calls,[['native-editor',{focus:true,hash:false,nativeZone:{anchor:null}}]]);
+ assert.deepEqual(global.calls,[['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:null}}]]);
  const fallback=fixture({width,view:'native-settings',selected:b});fallback.panel.navigationLocation=()=>undefined;fallback.click(fallback.labels);
- assert.deepEqual(fallback.calls,[['native-editor',{focus:true,hash:false,nativeZone:{anchor:a,section:'labels'}}]]);
+ assert.deepEqual(fallback.calls,[['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:a,section:'labels'}}]]);
  const editor=fixture({width,view:'native-editor',selected:b});editor.panel.navigationLocation=()=>undefined;editor.click(editor.devices);
- assert.deepEqual(editor.calls,[['native-editor',{focus:true,hash:false,nativeZone:{anchor:null}}]]);
+ assert.deepEqual(editor.calls,[['native-editor',{focus:true,hash:false,connectionReturn:false,nativeZone:{anchor:null}}]]);
 });

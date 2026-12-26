@@ -7,13 +7,17 @@
           "native_workspace": "PilotSuite sidebar",
           "managed_scenes": "Managed scenes",
           "ai_data_inference": "PilotSuite · Local AI data generation",
-          "ai_decision_inference": "PilotSuite · Local AI decision tasks"
+          "ai_decision_inference": "PilotSuite · Local AI decision tasks",
+          "native_hermes": "Styx · Local Hermes connection"
         }
       },
       "hassio_confirm": {
         "title": "PilotSuite: local presentation binding",
         "description": "Only confirmed, non-executable presentation data from the local App host {host}. Compare fingerprint {fingerprint} with the trusted App administration. No second login, device action or general App API.",
-        "data": {"confirm": "Explicitly allow the local presentation binding", "fingerprint": "Verified public CA fingerprint (SHA-256)"}
+        "data": {
+          "confirm": "Explicitly allow the local presentation binding",
+          "fingerprint": "Verified public CA fingerprint (SHA-256)"
+        }
       },
       "native_workspace": {
         "title": "PilotSuite sidebar",
@@ -49,13 +53,25 @@
           "local_inference_confirm": "Confirmed dedicated local tool-free inference without cloud or credentials",
           "decision_estimates_confirm": "Model estimates are not measurements or permission to control devices; only explicitly provided inputs."
         }
+      },
+      "native_hermes": {
+        "title": "Styx · Hermes connection",
+        "description": "Only {origin}. Hermes may run its own tools and automations. Remove the old App key manually, then enter the dedicated Hermes access password. No test call.",
+        "data": {
+          "model": "Hermes model ID",
+          "password": "Dedicated Hermes API password",
+          "ca": "Public CA certificate (PEM, optional)",
+          "legacy_removed": "Old Hermes App key removed, dedicated access confirmed",
+          "replace_existing": "Enable only for deliberate replacement of the existing native Hermes connection"
+        }
       }
     },
     "error": {
       "presentation_confirmation_required": "Enter the independently verified CA fingerprint and explicit confirmation.",
       "confirmation_required": "Explicit confirmation is required.",
       "ai_data_inference_invalid": "Check the address, model tag and both explicit confirmations.",
-      "ai_decision_inference_invalid": "Check the address, model tag and all three explicit confirmations."
+      "ai_decision_inference_invalid": "Check the address, model tag and all three explicit confirmations.",
+      "native_hermes_invalid": "Check model, dedicated password, public CA and migration confirmation."
     },
     "abort": {
       "presentation_unavailable": "The local presentation binding is not available yet.",
@@ -64,7 +80,10 @@
       "already_configured": "This PilotSuite feature is already configured.",
       "workspace_owned_by_yaml": "PilotSuite is already configured in YAML. Existing settings have not been changed.",
       "ai_data_inference_unavailable": "The local AI Task entity has not yet been enabled.",
-      "ai_decision_inference_unavailable": "The local AI decision entity has not yet been enabled."
+      "ai_decision_inference_unavailable": "The local AI decision entity has not yet been enabled.",
+      "native_hermes_unavailable": "Native Hermes setup is not available.",
+      "native_hermes_changed": "Hermes configuration changed. Open the form again.",
+      "native_hermes_updated": "The existing native Hermes connection was updated."
     }
   },
   "issues": {

@@ -89,15 +89,33 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     const boxes=controls.map(control=>{const box=control.getBoundingClientRect(),range=control.ownerDocument.createRange();range.selectNodeContents(control);const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
      const walker=control.ownerDocument.createTreeWalker(control,NodeFilter.SHOW_TEXT);let wordFit=true,node;
      while(node=walker.nextNode())for(const word of node.data.matchAll(/\p{L}+/gu)){range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);if([...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length!==1)wordFit=false;}
-     return {name:control.textContent,box,wordFit,textFit:lines.length>0&&lines.every(r=>r.left>=box.left-.75&&r.right<=box.right+.75&&r.top>=box.top-.75&&r.bottom<=box.bottom+.75)};
+     const inside=r=>r.left>=box.left-.75&&r.right<=box.right+.75&&r.top>=box.top-.75&&r.bottom<=box.bottom+.75;
+     if(control.matches('[data-ps-native-zone-nav]>details>summary')){
+      const name=control.getAttribute('aria-label'),glyph=control.querySelector(':scope > span[aria-hidden="true"]');
+      // Current disclosure is a real CSS chevron, not a literal text arrow.
+      // Keep exactly one accessible control and require its visible physical glyph.
+      if(name!=='Habitus-Zonen direkt wählen'||control.textContent!==''||control.children.length!==1||control.firstElementChild!==glyph||!glyph)
+       throw Error('exact zone disclosure label and chevron are required');
+      const gb=glyph.getBoundingClientRect(),gc=getComputedStyle(glyph),cc=getComputedStyle(control);
+      // A positive rectangle and border alone do not prove paint when the
+      // element explicitly clips/masks its own content. Empty/unavailable
+      // computed properties are tolerated for older browser engines only.
+      const unmasked=value=>value==null||value===''||value==='none';
+      const visible=c=>c.display!=='none'&&c.visibility==='visible'&&Number(c.opacity)>0&&c.contentVisibility!=='hidden'&&
+       [c.clipPath,c.webkitClipPath,c.maskImage,c.webkitMaskImage].every(unmasked);
+      const paint=c=>c!=='transparent'&&!/^rgba\([^)]*,\s*0(?:\.0+)?\)$/i.test(c);
+      const painted=gc.borderRightStyle==='solid'&&gc.borderBottomStyle==='solid'&&parseFloat(gc.borderRightWidth)>0&&parseFloat(gc.borderBottomWidth)>0&&paint(gc.borderRightColor)&&paint(gc.borderBottomColor);
+      return {name,box,wordFit,textFit:visible(cc)&&visible(gc)&&painted&&gb.width>0&&gb.height>0&&inside(gb)};
+     }
+     return {name:control.textContent,box,wordFit,textFit:lines.length>0&&lines.every(inside)};
     });
-    const byName=name=>boxes.find(item=>item.name===name).box;
+    const byName=name=>{const exact=boxes.filter(item=>item.name===name);if(exact.length!==1)throw Error('expected exactly one measured control: '+name);return exact[0].box;};
     const sameRow=(a,b)=>Math.abs(byName(a).top-byName(b).top)<2;
     const overlap=boxes.some(({box:a},i)=>boxes.slice(i+1).some(({box:b})=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5));
     const docs=['Dokumentation','Änderungsverlauf','Swagger'].map(byName);
     return {height:el.getBoundingClientRect().height,display:getComputedStyle(el).display,primaryRow:sameRow('Habitus-Zonen','3D-Brain'),
      secondaryPairs:sameRow('Zonen-Editor','Automationen')&&sameRow('Szenen','Styx · Zonenauskunft')&&sameRow('Einstellungen','Diagnose'),
-     arrowRow:sameRow('Habitus-Zonen','▾'),wordsFit:boxes.every(({wordFit})=>wordFit),
+     arrowRow:sameRow('Habitus-Zonen','Habitus-Zonen direkt wählen'),wordsFit:boxes.every(({wordFit})=>wordFit),
      fits:boxes.every(({box:b,textFit})=>textFit&&b.height>=44&&b.width>=44&&b.left>=-.5&&b.right<=innerWidth+.5),overlap,
      docsOneRow:docs.every(b=>Math.abs(b.top-docs[0].top)<2),docsSpacing:docs.slice(1).every((b,i)=>Math.abs(b.top-docs[i].top)>=2||b.left-docs[i].right>=4)};
    }finally{if(withoutCompact)root.adoptedStyleSheets=sheets;}

@@ -112,7 +112,7 @@ function start(exe,script,args,prefix){
     const normalized=rows=>rows.map(({anchor,state,visual_id})=>({anchor,state,visual_id})).sort((a,b)=>a.anchor.localeCompare(b.anchor));
     assert.deepEqual(normalized(entry.result.zones),normalized(receipt.house.zones));
   };
-  const full=async()=>{await coverage.getByText('Datenabdeckung: 12/13 sichtbare Zonen mit bekanntem Anwesenheitszustand',{exact:true}).waitFor();assert.deepEqual(await summary.locator('[data-presence-summary-state]').allTextContents(),['1 mit gemeldeter Anwesenheit','11 ohne gemeldete Anwesenheit','1 unbekannt']);assert.equal(await overview.locator('[data-ps-presence-anchor]').count(),13);};
+  const full=async()=>{await coverage.getByText('Status bekannt für 12/13 sichtbare Zonen',{exact:true}).waitFor();assert.deepEqual(await summary.locator('[data-presence-summary-state]').allTextContents(),['1 ja','11 nein','1 unbekannt']);assert.equal(await overview.locator('[data-ps-presence-anchor]').count(),13);};
   const condition=async(label,receipt)=>{
     await weather.getByText(label,{exact:true}).waitFor();
     assert(await stamp.isVisible());const rendered=await time.getAttribute('datetime');assert(rendered);

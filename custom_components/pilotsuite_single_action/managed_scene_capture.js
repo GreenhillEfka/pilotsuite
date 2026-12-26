@@ -34,10 +34,11 @@ export function mountManagedSceneCapture(host,{anchor,preview,prepare,submit,rea
     else button.removeAttribute('aria-disabled');
   };
   drawZoneSceneCapture(capture,preview,{selectionChanged(value){
-    selection=value;generation++;receipts.close();status.textContent='';update();
+    selection=value;generation++;if(receipts.canReplace()){receipts.close();status.textContent='';}update();
   }});
   button.onclick=async()=>{
     if(!current()||pending||invalid())return;
+    if(!receipts.canReplace()){status.textContent='Speicherstatus zuerst prüfen.';return;}
     const seq=++generation;
     pending=true;update();receipts.close();status.textContent='Auswahl wird geprüft …';
     const ask={anchor,name:selection.name,selected:[...selection.selected]};
@@ -51,5 +52,5 @@ export function mountManagedSceneCapture(host,{anchor,preview,prepare,submit,rea
     status.textContent='Geprüft: '+answer.name+' · '+answer.selected.length+' Leuchte(n).';
     receipts.open({anchor,receipt:answer.receipt});
   };
-  return {destroy(){closed=true;generation++;receipts.destroy();host.replaceChildren();}};
+  return {canRefresh(){return current()&&!pending&&receipts.canReplace();},destroy(){closed=true;generation++;receipts.destroy();host.replaceChildren();}};
 }

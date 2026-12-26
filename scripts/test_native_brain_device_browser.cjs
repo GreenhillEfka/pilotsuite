@@ -237,7 +237,7 @@ const server=http.createServer(async(req,res)=>{
       await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
       assert.equal(await page.getByRole('group',{name:'Kamera bedienen',exact:true}).count(),0);
       const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
-      const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
+      const explanation=legend.getByText('Die Farbe kennzeichnet die Zone. Eine kräftigere Segmentfarbe zeigt gemeldete Anwesenheit. Ein umrandeter Zonenpunkt zeigt einen belegten laufenden Pfad.',{exact:true});
       const legendHelp=legend.locator('summary');
       assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),0,'overview shows no unused evidence types until help opens');
       assert.equal(await explanation.isVisible(),false,'help does not push controls by default');
@@ -280,8 +280,10 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await presencePin.getAttribute('aria-description'),'Anwesend');
       if(width===320)await page.emulateMedia({reducedMotion:'reduce'});
       await page.evaluate(()=>{window.presence('off');window.presence('on');});
-      assert.equal(await presencePin.getAttribute('data-presence-arrival'),'');
-      assert.equal(await animation(),width===320?'none':'ps-zone-arrival');
+      const animated=width!==320&&!await presencePin.evaluate(el=>el.hidden);
+      assert.equal(await presencePin.getAttribute('data-presence-arrival'),animated?'':null);
+      assert.equal(await animation(),animated?'ps-zone-arrival':'none');
+      assert.equal(await presenceHull.getAttribute('data-presence'),'on');assert.equal(await presencePin.getAttribute('aria-description'),'Anwesend');
       await page.evaluate(()=>window.presence('on',{restored:true}));
       assert.equal(await presencePin.getAttribute('data-presence-arrival'),null);
       assert.equal(await presenceHull.getAttribute('data-presence'),'unknown');
@@ -318,7 +320,7 @@ const server=http.createServer(async(req,res)=>{
         // visible zone hover is the deliberate new zoom target, no click.
         assert.equal(await stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-12,bubbles:true,cancelable:true}))),true,'blank scroll stays native');
         assert.deepEqual(await volumeData(),returnedView);
-        await page.getByText('Über einem Zonennamen nach innen scrollen',{exact:false}).waitFor();
+        await page.getByText('Über einem Zonennamen oder einer farbigen Modellregion nach innen scrollen, um stufenlos in diese Zone zu zoomen.',{exact:false}).waitFor();
         assert.equal(await wheel(-12),false,'inward scroll over exact zone is consumed');
         const zoom1=await volumeData();
         assert.notDeepEqual(zoom1,returnedView);
@@ -332,19 +334,44 @@ const server=http.createServer(async(req,res)=>{
         ]);
         assert.deepEqual(roundHull(await volumeData()),roundHull(returnedView));
         returnedView=await volumeData();
-        assert.equal(await wheel(-80),false);
-        await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
-        assert.equal(await wheel(-80),false);
+        // One continuous authored hover transaction: keep the original
+        // physical pointer and dispatch both steps without a locator/heading
+        // round trip that can move it to a new gesture or exceed 350 ms.
+        const entryGesture=await pin.evaluate(el=>{
+          const hulls=()=>[...el.ownerDocument.querySelectorAll('.brain-zone-hull')].map(p=>[
+            p.dataset.zoneVolume,p.getAttribute('fill'),p.getAttribute('d')
+          ]);
+          const box=el.getBoundingClientRect(),clientX=box.left+box.width/2,clientY=box.top+box.height/2;
+          const before=hulls(),tick=()=>el.dispatchEvent(new WheelEvent('wheel',{
+            deltaY:-80,bubbles:true,cancelable:true,clientX,clientY
+          }));
+          const started=performance.now(),first=tick(),middle=hulls();
+          const middleLevel=el.ownerDocument.querySelector('.brain-panel').getAttribute('data-brain-level');
+          const middleDrills=(window.drilledZones??[]).slice(),elapsed=performance.now()-started;
+          const second=tick();
+          return {before,middle,first,second,middleLevel,middleDrills,elapsed};
+        });
+        assert.deepEqual(entryGesture.before,returnedView,'overview pose at start of continuous hover');
+        assert.equal(entryGesture.first,false);
+        assert.equal(entryGesture.middleLevel,'overview');
+        assert.deepEqual(entryGesture.middleDrills,[],'first inward step does not drill');
+        assert.notDeepEqual(entryGesture.middle,entryGesture.before,'first inward step changes the map');
+        assert(entryGesture.elapsed<350,'continuous hover fixture must exercise the same bounded gesture');
+        assert.equal(entryGesture.second,false);
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor({timeout:5000});
         assert.deepEqual(await page.evaluate(()=>window.drilledZones),['binary_sensor.work'],'exact hovered zone only');
         assert.equal(await page.evaluate(()=>window.sent.length),0,'navigation is not a device action');
-        const priorOrbit=await page.evaluate(()=>window.beforeDrill);
+        const thresholdOrbit=await page.evaluate(()=>window.beforeDrill);
+        // onDrill runs AFTER the final inward draw. That transient entry
+        // pose must not replace the exact pregesture overview bookmark.
+        assert.notDeepEqual(thresholdOrbit,entryGesture.before,'threshold draw differs from overview before gesture');
+        assert.notDeepEqual(thresholdOrbit,entryGesture.middle,'second inward step changes the map before drill');
         await stage.focus();
         const zoomOut=()=>stage.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:160,bubbles:true,cancelable:true})));
         assert.equal(await zoomOut(),false);
         assert.equal(await zoomOut(),false);
         await page.getByRole('heading',{name:'Karte aller Habituszonen'}).waitFor();
-        assert.deepEqual(await volumeData(),priorOrbit,'outward threshold restores exact overview orbit');
+        assert.deepEqual(await volumeData(),entryGesture.before,'outward threshold restores exact pregesture overview orbit');
         returnedView=await volumeData();
         await page.getByRole('button',{name:'In Arbeitsbereich zoomen',exact:true}).click();
         await page.getByRole('heading',{name:'Zonenkarte: Arbeitsbereich'}).waitFor();

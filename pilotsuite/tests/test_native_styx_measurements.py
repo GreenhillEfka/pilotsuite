@@ -1,6 +1,7 @@
 """Actual local dialog with current native reading projections (Core-shaped fixtures)."""
 import ast
 import importlib.util
+from collections.abc import Mapping
 from math import isfinite
 from pathlib import Path
 import sys
@@ -36,7 +37,7 @@ class NativeStyxMeasurements(unittest.TestCase):
         self.label_ids={'office','kitchen','habitus_zone','pilotsuite_light_coverage'}
         lr=N(async_get=lambda _:N(async_get_label=lambda key:key in self.label_ids))
         dr=N(async_get=lambda _:N(async_get=lambda _:None))
-        namespace={'er':er,'ar':ar,'lr':lr,'dr':dr,'POLICY_READ':'read','isfinite':isfinite}
+        namespace={'er':er,'ar':ar,'lr':lr,'dr':dr,'POLICY_READ':'read','isfinite':isfinite,'Mapping':Mapping}
         tree=ast.parse((ROOT/'native.py').read_text())
         nodes=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in ('workspace_readings','workspace_sensors')]
         self.assertEqual(len(nodes),2)
@@ -59,6 +60,58 @@ class NativeStyxMeasurements(unittest.TestCase):
 
     def answer(self,question,selection=None):
         return self.dialog.answer(self.hass,self.user,question,selection)
+
+    def test_exact_device_state_question_is_read_only_not_capability(self):
+        native=sys.modules['fixture_styx_measurements.native']
+        entity='light.fixture';self.rows[entity]=N(id='light-id',entity_id=entity,domain='light',labels={'office'},disabled=False,device_id=None)
+        target=self.states[entity]=N(entity_id=entity,state='on',attributes={},name='Fixture Licht')
+        binding=N(zone_id=self.anchor,member_id=entity,registry_id='light-id')
+        with patch.object(native,'current',return_value=(binding,target)) as current, patch.object(native,'capable',return_value=True) as capable:
+            for question,state,reported in (
+                    ('Ist das Licht im Laborbüro an?','off','ausgeschaltet'),
+                    ('Ist die Lampe im Laborbüro aus?','on','eingeschaltet'),
+                    ('Ist die Leuchte gerade an im Laborbüro?','on','eingeschaltet')):
+                target.state=state;result=self.answer(question)
+                self.assertEqual(result['code'],'device_state');self.assertIn('meldet '+reported,result['answer'])
+                self.assertIn('Kein Geräteauftrag',result['answer']);self.assertEqual(result['choices'],[])
+            self.assertEqual(current.call_count,3);capable.assert_not_called()
+            for question in ('Schalte das Licht im Laborbüro an','Ist das Licht morgen im Laborbüro an?',
+                             'Ist das Licht im Laborbüro nicht an?','Ist das Licht im Laborbüro seit gestern an?'):
+                self.assertNotEqual(self.answer(question)['code'],'device_state')
+            self.assertTrue(capable.called)
+            for flag in ('restored','assumed_state'):
+                target.attributes[flag]=0
+                self.assertEqual(self.answer('Ist das Licht im Laborbüro an?')['code'],'unknown_state')
+                target.attributes.clear()
+            for field,value in (('zone_id',self.other),('member_id','light.foreign'),('registry_id','changed')):
+                previous=getattr(binding,field);setattr(binding,field,value)
+                self.assertEqual(self.answer('Ist das Licht im Laborbüro an?')['code'],'unknown_state')
+                setattr(binding,field,previous)
+            self.denied.add(entity);self.assertEqual(self.answer('Ist das Licht im Laborbüro an?')['code'],'read_denied');self.denied.clear()
+            current.return_value=(binding,N(entity_id=entity,state='on',attributes={},name='Replacement'))
+            self.assertEqual(self.answer('Ist das Licht im Laborbüro an?')['code'],'unknown_state')
+            current.return_value=None
+            self.assertEqual(self.answer('Ist das Licht im Laborbüro an?')['code'],'no_single')
+
+
+    def test_explicit_beleuchtungsgrad_is_same_labelled_current_coverage_not_dimming(self):
+        entity='sensor.coverage_reference';tag='pilotsuite_light_coverage'
+        self.add_sensor(entity,None,'%','54',{'office',tag})
+        for question in ('Beleuchtungsgrad im Laborbüro','Wie hoch ist der Raumbeleuchtungsgrad im Laborbüro?','Raumausleuchtung im Laborbüro'):
+            result=self.answer(question)
+            self.assertEqual(result['code'],'measurement',question)
+            self.assertIn('Raumausleuchtung (gemeldeter Referenzwert) 54 %',result['answer'])
+            self.assertIn('Kein Geräteauftrag',result['answer'])
+        native=sys.modules['fixture_styx_measurements.native']
+        with patch.object(native,'workspace_readings',wraps=native.workspace_readings) as readings, patch.object(native,'workspace_sensors',wraps=native.workspace_sensors) as sensors:
+            for question in ('Beleuchtungsgrad gestern im Laborbüro','Stelle den Beleuchtungsgrad im Laborbüro ein','Helligkeit im Laborbüro'):
+                self.assertEqual(self.answer(question)['code'],'type')
+            readings.assert_not_called();sensors.assert_not_called()
+        self.rows[entity].labels.remove(tag)
+        self.assertEqual(self.answer('Beleuchtungsgrad im Laborbüro')['code'],'measurement_unavailable')
+        self.rows[entity].labels.add(tag);self.states[entity].state='unknown'
+        self.assertEqual(self.answer('Beleuchtungsgrad im Laborbüro')['code'],'measurement_unavailable')
+
 
     def test_exact_three_measurements_use_real_existing_projections(self):
         for question,text in (('Temperatur im Laborbüro','Temperatur 21,5 °C'),
@@ -246,3 +299,60 @@ class NativeStyxMeasurements(unittest.TestCase):
             self.assertNotEqual(self.answer(question)['code'],'measurement')
         self.assertEqual(self.answer('Helligkeit im Laborbüro')['code'],'type')
         self.assertEqual(self.answer('Lux im Laborbüro')['code'],'measurement')
+
+    def test_measurement_only_is_a_narrow_native_dialog_branch(self):
+        native=sys.modules['fixture_styx_measurements.native']
+        self.areas['Laborbüro'].name='Lux Büro'
+        self.states[self.anchor].state='unknown'
+        self.states[self.anchor].name='Lux Büro'
+        ask=lambda text,selection=None:self.dialog.answer(self.hass,self.user,text,selection,measurement_only=True)
+        with patch.object(native,'current',wraps=native.current) as current, patch.object(native,'capable',wraps=native.capable) as capable:
+            with patch.object(native,'workspace_readings',wraps=native.workspace_readings) as readings, patch.object(native,'workspace_sensors',wraps=native.workspace_sensors) as sensors:
+                # The only measurement token is inside the exact room name.
+                for text in ('Sind die Lampen im Lux Büro an?','Ist das Licht im Lux Büro an?','Ist jemand im Lux Büro?'):
+                    self.assertEqual(ask(text)['code'],'type')
+                readings.assert_not_called();sensors.assert_not_called()
+                current.assert_not_called();capable.assert_not_called()
+            for text in ('Wie hoch ist die Temperatur im Lux Büro?','Temperatur in Lux Büro','Lux Büro Temperatur'):
+                result=ask(text)
+                self.assertEqual(result['code'],'measurement')
+                self.assertIn('21,5 °C',result['answer'])
+            self.states['sensor.temperature'].state='unknown'
+            self.assertEqual(ask('Temperatur im Lux Büro')['code'],'measurement_unavailable')
+            self.states['sensor.temperature'].state='21.5'
+            self.assertEqual(ask('Temperatur im unbekannten Raum')['code'],'unknown')
+            self.areas['Laborbüro'].name='Arbeitsbereich'
+            self.assertEqual(ask('Temperatur im Arbeitsbereich und Küche')['code'],'ambiguous')
+            self.areas['Laborbüro'].name='Lux Büro'
+            self.assertEqual(ask('Wie warm ist es im Lux Büro?')['code'],'type')
+            clarification=ask('Wie ist die Helligkeit im Lux Büro?')
+            self.assertEqual(clarification['code'],'type');self.assertIn('Lux oder Dimmen',clarification['answer'])
+            self.assertEqual(ask('Wie hell ist es im Lux Büro?')['code'],'type')
+            self.assertEqual(ask('Temperatur gestern im Lux Büro')['code'],'type')
+            self.assertEqual(ask('Stelle die Temperatur im Lux Büro ein')['code'],'type')
+            self.assertEqual(ask('Temperatur im Lux Büro','a'*64)['code'],'changed')
+            current.assert_not_called();capable.assert_not_called()
+
+    def test_existing_dialog_wire_measurement_only_is_closed(self):
+        import asyncio
+        register=next(node for node in ast.parse((ROOT/'native.py').read_text()).body
+                      if isinstance(node,ast.AsyncFunctionDef) and node.name=='register')
+        handler=next(node for node in register.body if isinstance(node,ast.AsyncFunctionDef) and node.name=='dialog')
+        handler.decorator_list=[]
+        namespace={'__package__':self.dialog.__package__,'hass':self.hass}
+        # Existing relative import stays within the exact loaded synthetic
+        # Core-shaped dialog module, not an installed or household instance.
+        async def principal(_):
+            return self.user if active[0] else None
+        active=[True];namespace['source']=N(_principal=principal,_active=lambda:active[0])
+        sys.modules[self.dialog.__name__]=self.dialog
+        self.addCleanup(sys.modules.pop,self.dialog.__name__,None)
+        exec(compile(ast.Module(body=[handler],type_ignores=[]),str(ROOT/'native.py'),'exec'),namespace)
+        records=[];conn=N(send_result=lambda ident,value:records.append(('result',ident,value)),send_error=lambda ident,code,text:records.append(('error',ident,code)))
+        invoke=lambda msg:asyncio.run(namespace['dialog'](self.hass,conn,{'id':7,'question':'Temperatur im Laborbüro'}|msg))
+        invoke({'measurement_only':True});self.assertEqual(records.pop()[2]['code'],'measurement')
+        for change in ({'measurement_only':False},{'measurement_only':None},{'measurement_only':True,'selection':'a'*64}):
+            invoke(change);self.assertEqual(records.pop(),('error',7,'unavailable'))
+        active[0]=False;invoke({'measurement_only':True});self.assertEqual(records.pop(),('error',7,'unavailable'))
+        active[0]=True;invoke({});self.assertEqual(records.pop()[2]['code'],'measurement')
+        self.assertEqual(records,[])

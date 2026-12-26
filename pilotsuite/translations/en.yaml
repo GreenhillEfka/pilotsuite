@@ -67,16 +67,16 @@ configuration:
     description: "Preset: https://homeassistant.local:8443. TLS and reachability are only checked by an explicitly started model-list check."
   styx_hermes_catalog_key:
     name: "Hermes (local) · API password"
-    description: "Enter the dedicated Hermes access password here (16–512 printable ASCII characters without spaces); blank means not configured. Model-list check only, no chat yet. Do not confuse with an Assist key. Supervisor stores this option; protect backups."
+    description: "Enter the dedicated Hermes access password here (16–512 printable ASCII characters without spaces); blank means not configured. Use only this local PilotSuite App configuration. Do not confuse with an Assist key. Supervisor stores this option; protect backups."
   styx_hermes_catalog_ca:
     name: "Advanced · Hermes (local): public CA certificate"
     description: "Only needed for a private CA; trusted public PEM certificate, never a private key. Hostname checks remain enabled."
   styx_hermes_manual_enabled:
-    name: "Advanced · Hermes: manual messages (still disabled)"
-    description: "Changing this alone does not activate chat. End-to-end session and TLS proof is still required."
+    name: "Hermes (local) · Allow manual messages"
+    description: "Changing this alone does not activate chat. Requires an approved release, verified current session and TLS. Hermes can execute its own actions."
   styx_hermes_manual_profile:
-    name: "Advanced · Hermes: manual profile (still disabled)"
-    description: "Relevant only after chat is approved. No automatic model or provider selection."
+    name: "Hermes (local) · Exact model ID"
+    description: "Enter the exact model ID reported by local Hermes. Blank means not selected. No automatic selection."
   styx_litellm_key:
     name: "Optional · LiteLLM connection key"
     description: "For an explicitly configured LiteLLM connection only."

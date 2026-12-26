@@ -55,6 +55,9 @@ test('existing App connection renders both observations from independent cached 
  context.nativeFacade={connection:{connected:true},panelContract:{mode:'native',legacy:false}};show();
  assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
  assert.match(context.connectionHintNode.textContent,/Rechte/u);
+ context.nativeFacade.panelContract.borrowedOriginalOnly=true;show();
+ assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
+ assert.equal(context.connectionHintNode.textContent,'Bestehende Home-Assistant-Sitzung: Habituszonen, 3D-Brain, lokale Styx-Zonenauskunft und Habitus-Engine. Direktbedienung dort, wo sie verfügbar ist; weitere Gerätefunktionen im Home-Assistant-Originaldialog.');
  context.dashboardStatus={home_assistant:{last_refresh_at:ready.home_assistant.last_refresh_at}};
  vm.runInContext('renderConnection()',context); // existing passive status refresh hook
  assert.match(context.backgroundStatusNode.textContent,/nicht aktuell/u);

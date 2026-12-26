@@ -278,6 +278,8 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
                   trace_reader=None, reviewed_areas=None, evidence_source=None, synthetic_incidents=None,
                   scoped_only=False):
     product = settings.canonical_build
+    from .core.hermes_native_contract import NATIVE_HERMES_READY
+    native_hermes=product and NATIVE_HERMES_READY is True
     from pilotsuite.core.styx_settings import ProviderError, StyxSettings, unique_fields
     styx_settings = StyxSettings(settings.data_dir) if product else None
     if not product and not settings.chat_enabled and not scoped_only:
@@ -296,7 +298,7 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
 
     async def page(request):
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
-        if product and settings.hermes_catalog_configured:
+        if product and not native_hermes and settings.hermes_catalog_configured:
             text = text.replace('Kein gültiger separater Hermes-Anschluss in der App-Konfiguration bestätigt.',
                                 'Hermes API-Passwort in der App-Konfiguration vorhanden; Modellliste noch nicht geprüft.')
         if product:
@@ -308,6 +310,12 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
                     .replace('ENTWICKLUNG · LOKALER DIALOG', 'LOKALER DIALOG')
                     .replace('Lokale Modelle benötigen kein Cloudkonto. Dieser Test liest und schaltet dein Haus nicht.',
                              'Nur die aktuelle Frage geht an den gewählten Anbieter. Keine Hausdaten, keine Steuerung.'))
+        if native_hermes:
+            # One credential owner: existing stock App configuration. Core
+            # verifies its current options; this page never reads/echoes them.
+            text=text.replace('data-chat-product="true"','data-chat-product="true" data-styx-native-hermes="app-config"')
+            text=text.replace('id="styx-hermes-legacy"','id="styx-hermes-legacy" hidden')
+            text=text.replace('id="styx-hermes-native" hidden','id="styx-hermes-native"')
         text = text.replace('      <!-- brain-camera -->\n', (web_dir/'brain-camera.html').read_text(encoding='utf-8'))
         if synthetic_incidents is not None and synthetic_incidents.windows(request):
             link = ('<p><a href="chat/soundcloud">SoundCloud-Diagnose öffnen</a></p>' if synthetic_incidents.soundcloud
@@ -463,10 +471,13 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
             return web.json_response({'error':'Gewähltes Modell antwortet gerade nicht. Anbieter wurde nicht gewechselt.'},
                                      status=503, headers=NO_STORE)
 
-    from .hermes_catalog_api import register_hermes_catalogue
-    register_hermes_catalogue(app,settings)
-    from .hermes_manual_api import register_hermes_manual_chat
-    register_hermes_manual_chat(app,settings)
+    # The migration flag is mirrored into the native package. Never expose
+    # the old credential/catalogue route alongside the native provider path.
+    if not native_hermes:
+        from .hermes_catalog_api import register_hermes_catalogue
+        register_hermes_catalogue(app,settings)
+        from .hermes_manual_api import register_hermes_manual_chat
+        register_hermes_manual_chat(app,settings)
     app.router.add_get('/chat', page)
     app.router.add_get('/api/v1/chat/models', models)
     if styx_settings is not None:

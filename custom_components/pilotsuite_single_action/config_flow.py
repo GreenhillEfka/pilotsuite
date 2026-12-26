@@ -1,6 +1,7 @@
 """Explicit admin-side enrollment for PilotSuite and optional scenes."""
 import probatio as vol
 from homeassistant import config_entries
+from homeassistant.helpers import selector
 from . import DOMAIN
 from . import managed_scene_entry as scene_entry
 from . import native_workspace_entry as workspace_entry
@@ -112,3 +113,8 @@ class PilotSuiteConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Required("host"):str,vol.Required("model"):str,vol.Required("global_confirm"):bool,
             vol.Required("local_inference_confirm"):bool,vol.Required("decision_estimates_confirm"):bool,
         }),errors={"base":"ai_decision_inference_invalid"} if user_input is not None else None)
+
+    async def async_step_native_hermes(self,user_input=None):
+        # The stock PilotSuite App configuration is the single credential
+        # owner. An old/stale native flow must never create or replace it.
+        return self.async_abort(reason="native_hermes_unavailable")

@@ -37,13 +37,17 @@ const HOUSE='/pilotsuite-zone';
 const SWAGGER='/pilotsuite-swagger';
 class PilotSuiteNativeWiki extends HTMLElement {
   constructor(){super();this.attachShadow({mode:'open'});this.generation=0;}
+  retirementObserved(hass){const marked=ha=>ha?.panels?.['pilotsuite-dokumentation']?.config?.pilotsuite_workspace_retired===true||ha?.panels?.['pilotsuite-zone']?.config?.pilotsuite_workspace_retired===true;return this.retired===true||marked(hass)||marked(this.ownerDocument?.querySelector('home-assistant')?.hass);}
+  retire(){if(this.retired)return;this.retired=true;this.generation++;this.bundle=null;const note=this.element('p','PilotSuite ist deaktiviert.');note.setAttribute('role','status');this.shadowRoot.replaceChildren(note);}
   set hass(value){
+    if(this.retirementObserved(value)){this.retire();return;}
     const showSwagger=value?.user?.is_admin===true&&value.panels?.['pilotsuite-swagger']?.url_path==='pilotsuite-swagger';
     const changed=this.showSwagger!==showSwagger;
     this.showSwagger=showSwagger;
     if(changed&&this.bundle)this.render(this.bundle);
   }
   connectedCallback(){
+    if(this.retirementObserved()){this.retire();return;}
     if(this.bundle){this.render(this.bundle);return;}
     const run=++this.generation;
     this.status('Dokumentation wird geladen …');
@@ -51,10 +55,11 @@ class PilotSuiteNativeWiki extends HTMLElement {
       if(!response.ok)throw Error('wiki');
       return response.json();
     }).then(data=>{
+      if(this.retirementObserved()){this.retire();return;}
       if(run!==this.generation||!this.isConnected)return;
       if(typeof data.html!=='string'||data.html.length>300000||!/^\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?$/.test(data.edition))throw Error('wiki');
       this.render(data);this.bundle=data;
-    }).catch(()=>{if(run===this.generation&&this.isConnected)this.status('Dokumentation derzeit nicht verfügbar.',true);});
+    }).catch(()=>{if(this.retirementObserved()){this.retire();return;}if(run===this.generation&&this.isConnected)this.status('Dokumentation derzeit nicht verfügbar.',true);});
   }
   disconnectedCallback(){this.generation++;}
   element(tag,text=''){const e=this.ownerDocument.createElement(tag);e.textContent=text;return e;}

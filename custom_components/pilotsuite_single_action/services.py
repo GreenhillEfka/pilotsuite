@@ -78,23 +78,22 @@ def _project_context(listing):
     if not isinstance(readings, list) or len(readings) > len(allowed):
         return None
     result, seen = [], set()
-    if presence != "unknown":
-        for row in readings:
-            if not isinstance(row, dict):
-                return None
-            kind, value, unit = row.get("kind"), row.get("value"), row.get("unit")
-            try:
-                finite = type(value) in (float, int) and isfinite(value)
-            except OverflowError:
-                finite = False
-            if (not isinstance(kind, str) or kind not in allowed or kind in seen
-                    or not finite
-                    or not isinstance(unit, str) or unit not in allowed[kind]
-                    or kind == "illuminance" and value < 0
-                    or kind == "coverage" and not 0 <= value <= 100):
-                return None
-            seen.add(kind)
-            result.append({"kind": kind, "value": value, "unit": unit})
+    for row in readings:
+        if not isinstance(row, dict):
+            return None
+        kind, value, unit = row.get("kind"), row.get("value"), row.get("unit")
+        try:
+            finite = type(value) in (float, int) and isfinite(value)
+        except OverflowError:
+            finite = False
+        if (not isinstance(kind, str) or kind not in allowed or kind in seen
+                or not finite
+                or not isinstance(unit, str) or unit not in allowed[kind]
+                or kind == "illuminance" and value < 0
+                or kind == "coverage" and not 0 <= value <= 100):
+            return None
+        seen.add(kind)
+        result.append({"kind": kind, "value": value, "unit": unit})
     return {"zone": zone[:160], "presence": presence, "readings": result}
 
 

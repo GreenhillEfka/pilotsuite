@@ -12,7 +12,7 @@ function segment(source,first,last){
 }
 function el(tag,text=''){
  return {tag,textContent:text,children:[],dataset:{},style:{},isConnected:true,
-  setAttribute(){},append(...nodes){this.children.push(...nodes);},
+  attributes:{},setAttribute(key,value){this.attributes[key]=String(value);},append(...nodes){this.children.push(...nodes);},
   replaceChildren(...nodes){this.children=[...nodes];},
   remove(){this.isConnected=false;},focus(){this.focused=true;}};
 }
@@ -35,6 +35,7 @@ function overlay(mode){
  const opened=[];
  const home=el('iframe');home.contentWindow={focus(){home.focused=true;}};
  const appUtility={route:'chat',dialog:el('dialog'),frame:home,label:el('strong'),back:el('button')};
+ appUtility.dialog.setAttribute('aria-label','Styx');appUtility.label.textContent='Styx';
  const opener=el('a'),calls=[],draft={text:'kept in original private chat document'};
  home.originalDraft=draft;
  const facade={connection:{connected:true},panelContract:{mode}};
@@ -57,6 +58,12 @@ test('explicit overlay retains chat document and restores focus without putting 
  x.api.closeChatLocalStyx();
  assert.equal(x.home.hidden,false);assert.equal(x.home.originalDraft,x.draft);
  assert.equal(x.opener.focused,true);
+});
+test('local Styx dialog accessible name follows the existing visible header on opening and Back',async()=>{
+ const x=overlay('native');assert.equal(x.appUtility.dialog.attributes['aria-label'],'Styx');
+ x.api.openChatLocalStyx(x.opener);assert.equal(x.appUtility.label.textContent,'Styx · Zonenauskunft');assert.equal(x.appUtility.dialog.attributes['aria-label'],x.appUtility.label.textContent);
+ assert.equal(x.appUtility.back.textContent,'Zurück zum Chat');x.api.closeChatLocalStyx();assert.equal(x.appUtility.label.textContent,'Styx');assert.equal(x.appUtility.dialog.attributes['aria-label'],x.appUtility.label.textContent);assert.equal(x.appUtility.back.textContent,'Zurück zu PilotSuite');assert.equal(x.home.originalDraft,x.draft);
+ x.release();await Promise.resolve();await Promise.resolve();assert.equal(x.opened.length,0);
 });
 test('stock never loads a native view; a dismissed overlay ignores a delayed module',async()=>{
  const stock=overlay('stock');stock.api.openChatLocalStyx(stock.opener);

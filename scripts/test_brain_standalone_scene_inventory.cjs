@@ -5,6 +5,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  for(const file of ['../custom_components/pilotsuite_single_action/native_brain.js','../pilotsuite/pilotsuite/web/app-panel/brain-v7.js']){
   const source=fs.readFileSync(path.resolve(__dirname,file),'utf8').replace(/^import .*?;\n/,'');
   const ui=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+  // The actual complete-map closure now shares the existing recursive
+  // condition validator. Bind the real source helper, never a permissive stub.
+  const validateConditions=Function(source.replaceAll('export function','function')+';return boundedCoverageConditions;')();
   const good={entity:'scene.good',name:'Abend',revision:'a'.repeat(64),targets:2,aftercheck_watch_supported:true};
   const {aftercheck_watch_supported:_,...ordinary}=good;
   const scene=(id,patch={})=>({...ordinary,entity:'scene.'+id,...patch});
@@ -16,7 +19,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const sourceGraph=source.slice(source.indexOf('  const completeZoneGraph=deviceNodes=>'),source.indexOf('\n  };',source.indexOf('  const completeZoneGraph=deviceNodes=>'))+5);
   const scopeNames=new Map([['light.original','Original']]),sceneNames=new Map([['scene.good','Abend']]);
   const smallRules=[{entity:'automation.fixture',name:'Regel',sources:[],targets:['scene.good','scene.foreign'],incomplete:false}];
-  const smallGraph=Function('scopedConcrete','scopedNames','rules','inventoryCoverage','inventoryIds','inventoryName','memberName','manual','showRule',sourceGraph+';return completeZoneGraph([]);')(selected,scopeNames,smallRules,{sensorsIncomplete:false,topologyUnavailable:false},()=>new Set([...selected,...sceneNames.keys()]),id=>sceneNames.get(id)||scopeNames.get(id),()=>null,null,()=>{});
+  const smallGraph=Function('scopedConcrete','scopedNames','rules','inventoryCoverage','inventoryIds','inventoryName','memberName','manual','showRule','boundedCoverageConditions','brainDeviceRuleRelations',sourceGraph+';return completeZoneGraph([]);')(selected,scopeNames,smallRules,{sensorsIncomplete:false,topologyUnavailable:false},()=>new Set([...selected,...sceneNames.keys()]),id=>sceneNames.get(id)||scopeNames.get(id),()=>null,null,()=>{},validateConditions,ui.brainDeviceRuleRelations);
   assert.equal(smallGraph.nodes.length,4,'actual small map includes confirmed scene');
   assert.equal(smallGraph.nodes.find(n=>n.key==='scene.good').label,'Abend');
   assert.equal(smallGraph.nodes.find(n=>n.key==='scene.good').open,undefined);
@@ -34,9 +37,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const rule={entity:'automation.fixture',sources:[],targets:['scene.good','scene.foreign','scene.unlisted'],incomplete:false};
   const projection=ui.brainDenseCoverageProjection({anchor:'binary_sensor.office',entities:new Set([...selected,...names.keys()]),rules:[rule],coverage:{topologyUnavailable:false,sensorsIncomplete:false,deviceScopeIncomplete:false}});
   assert.equal(projection.knownEntityCount,5);
-  assert.deepEqual(projection.groups.find(g=>g.key==='other').ids,['scene.good','scene.ordinary']);
+  assert.deepEqual(projection.groups.find(g=>g.key==='scenes').ids,['scene.good','scene.ordinary']);
   assert.deepEqual(projection.links,[{from:'automation.fixture',to:'scene.good',roles:['target']}]);
-  assert.deepEqual(ui.brainDenseCoveragePage(projection,'other',0,0).primaryIds,['scene.good','scene.ordinary']);
+  assert.deepEqual(ui.brainDenseCoveragePage(projection,'scenes',0,0).primaryIds,['scene.good','scene.ordinary']);
   assert(!JSON.stringify(projection).includes('foreign'));
   console.log(file,'standalone authorized scene only, exact total and configured relation, original authority unchanged');
  }

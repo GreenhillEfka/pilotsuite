@@ -22,7 +22,11 @@ ATTRIBUTION = "brain-anatomy-attribution-v1.txt"
 
 class AnatomicalAssetTests(unittest.TestCase):
     def test_exact_frozen_copies_and_native_allowlist(self):
-        names = {VERTICES, INDICES, SEGMENTS, ATTRIBUTION}
+        views = ["overview", *[f"slot-{i}" for i in range(13)]]
+        volume = {f"brain-volume-r48-v1-{view}.{suffix}" for view in views
+                  for suffix in ("vertices.bin", "indices.bin", "ranges.json")}
+        volume |= {"brain-volume-r48-v1-manifest.json", "brain-volume-r48-v1-attribution.txt"}
+        names = {VERTICES, INDICES, SEGMENTS, ATTRIBUTION} | volume
         self.assertEqual(set(PANEL_DATA_ASSETS), names)
         self.assertEqual(set(PANEL_DATA_SHA256), names)
         self.assertFalse(names & set(PANEL_ASSETS))
@@ -38,7 +42,7 @@ class AnatomicalAssetTests(unittest.TestCase):
                     and call.func.id == "StaticPathConfig" and call.args
                     and isinstance(call.args[0], ast.Constant)
                     and isinstance(call.args[0].value, str)
-                    and "brain-anatomy-" in call.args[0].value):
+                    and ("brain-anatomy-" in call.args[0].value or "brain-volume-r48-v1-" in call.args[0].value)):
                 name = call.args[0].value.removeprefix("/pilotsuite-single-action/")
                 modules = {"brain-anatomy-renderer-v1.js": "brain_anatomy_renderer.js",
                            "brain-anatomy-slots-v1.js": "brain_anatomy_slots.js",
@@ -55,12 +59,12 @@ class AnatomicalAssetTests(unittest.TestCase):
                 data_routes.add(name)
         self.assertEqual(data_routes, names)
         build = runpy.run_path(str(ROOT / "scripts" / "build_native_marketplace_zip.py"))
-        self.assertEqual(build["BINARY_ASSETS"], {VERTICES, INDICES})
+        self.assertEqual(build["BINARY_ASSETS"], {VERTICES, INDICES} | {n for n in volume if n.endswith(".bin")})
         self.assertEqual(build["REVIEWED_DATA_SHA256"], PANEL_DATA_SHA256)
         self.assertTrue(names <= build["REQUIRED"])
         for name in names:
             self.assertEqual(build["member_name"](build["PREFIX"] + name), name)
-        for name in ("other.bin", "brain-anatomy-vertices-v2.bin", "private/brain-anatomy-vertices-v1.bin"):
+        for name in ("other.bin", "brain-anatomy-vertices-v2.bin", "private/brain-anatomy-vertices-v1.bin", "brain-volume-r48-v1-slot-13.vertices.bin"):
             with self.assertRaises(ValueError):
                 build["member_name"](build["PREFIX"] + name)
 

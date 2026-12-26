@@ -29,7 +29,7 @@ test('rule annotations are exact configured relationships, never inferred branch
  const normalized=value=>JSON.parse(JSON.stringify(value));
  const result=normalized(associations(topology,params,[path],id=>id));
  assert.deepEqual(result.nodes.map(row=>[row.kind,row.key]),[['condition','condition:global'],['condition','condition:action/0/choose/0'],['helper','helper:'+helper]]);
- assert.deepEqual(result.links,[['condition:global',rule],['condition:action/0/choose/0',rule],['helper:'+helper,'branch:'+path]]);
+ assert.deepEqual(result.links,[['condition:global',rule],['helper:'+helper,'branch:'+path]]);
  assert(result.nodes[1].label.includes('deaktiviert'));
  assert(!result.nodes.some(row=>row.kind==='output'||row.live===true));
  assert.equal(associations(topology,params,[]).nodes.filter(row=>row.kind==='helper').length,0);

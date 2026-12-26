@@ -114,11 +114,16 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
    await page.evaluate(async()=>{
     const ui=await import('./brain-v7.js');const host=document.createElement('div');document.body.append(host);
     window.fullHost=host;window.fullSelected=[];
-    const brain=ui.mountNativeBrain(host,[{anchor:panel.anchor,name:'Testzone'}],{onSelect:id=>fullSelected.push(id),onDrill:()=>{}});
-    brain.showZone(panel.anchor,[],[],false,false,[],{});
+    const anchor=panel.anchor,actor=panel.ha.user.id,role=panel.ha.user.is_admin,connection=panel.ha.connection;
+    const selectionScopeCurrent=id=>host.isConnected&&id===anchor&&panel.anchor===anchor&&panel.ha.user.id===actor&&panel.ha.user.is_admin===role&&panel.ha.connection===connection&&connection.connected===true;
+    const brain=ui.mountNativeBrain(host,[{anchor,name:'Testzone'}],{onSelect:id=>fullSelected.push(id),onDrill:()=>{},selectionScopeCurrent});
+    brain.showZone(anchor,[],[],false,false,[],{});
    });
    const full=page.getByRole('button',{name:'Zone bedienen',exact:true});await full.press('Enter');
    assert.deepEqual(await page.evaluate(()=>fullSelected),[before.anchor]);
+   await page.evaluate(()=>{panel.ha={...panel.ha,user:{...panel.ha.user,id:'stale-full'}};});
+   await full.press('Enter');
+   assert.deepEqual(await page.evaluate(()=>fullSelected),[before.anchor],'retired Full selection cannot invoke the old zone callback');
    assert.deepEqual(await page.evaluate(()=>commands),before.calls);
    console.log((app?'App':'Native')+' '+width+': Mini focuses actual delayed zone controls, no new WS/navigation/command; stale inert and Full unchanged');
    await page.close();

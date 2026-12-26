@@ -58,15 +58,23 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
                          as_short_dict=lambda:{'timestamp':{'start':fixture.when},'run_id':'a'*32,'script_execution':'finished'})
         self.runs=OrderedDict([('a'*32,self.candidate)])
         self.hass=N(states=self.states,data={'trace':{'automation.'+fixture.binding.native_rule_id:N(runs=self.runs)}})
+        class StockAutomation:
+            pass
+        self.StockAutomation=StockAutomation
+        self.runtimes={}
+        self.add_runtime(self.rule,fixture.config)
+        topology=run_path(str(NATIVE.with_name('brain_topology.py')))
         source=N(_principal=principal,_active=lambda:True)
         packages={name:mod(name,__path__=[]) for name in ('homeassistant','homeassistant.components','homeassistant.components.trace',
             'homeassistant.util','custom_components',ROOT_PACKAGE)}
         dt=mod('homeassistant.util.dt',utcnow=lambda:fixture.now,parse_datetime=lambda _value:None)
         modules={**packages,'homeassistant.components.trace.const':mod('homeassistant.components.trace.const',DATA_TRACE='trace'),
             'homeassistant.components.trace.util':mod('homeassistant.components.trace.util',async_restore_traces=restore,async_get_trace=trace),
+            'homeassistant.components.automation.entity':mod('homeassistant.components.automation.entity',AutomationEntity=self.StockAutomation),
+            ROOT_PACKAGE+'.brain_topology':mod(ROOT_PACKAGE+'.brain_topology',**{k:v for k,v in topology.items() if not k.startswith('__')}),
             'homeassistant.util.dt':dt,ROOT_PACKAGE+'.brain_provenance':mod(ROOT_PACKAGE+'.brain_provenance',**{k:v for k,v in PROOF.items() if not k.startswith('__')}),
             ROOT_PACKAGE+'.parameters':mod(ROOT_PACKAGE+'.parameters',native_component=lambda _hass,domain:
-                N(get_entity=lambda entity:N(raw_config=fixture.config) if entity in self.rows and self.rows[entity].domain=='automation' else None) if domain=='automation' else None)}
+                N(get_entity=self.runtimes.get) if domain=='automation' else None)}
         self.module_patch=patch.dict(sys.modules,modules);self.module_patch.start();self.addCleanup(self.module_patch.stop)
         tree=ast.parse(NATIVE.read_text());names={'bounded_native_trace_runs','recent_native_trace_candidates','native_brain_trace_bindings','native_active_paths','brain_runs','native_overview_active_paths','brain_overview_active_paths','historical_pin_basis'}
         nodes=[]
@@ -91,6 +99,14 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
                     'items':[{'entity':self.fixture.timer,'name':'Fixture','state':'active'}],'truncated':False}
         ns['native_passive_timer_helpers']=passive
         exec(compile(ast.Module(body=nodes,type_ignores=[]),str(NATIVE),'exec'),ns);self.ns=ns
+
+    def add_runtime(self,entity,config):
+        runtime=self.StockAutomation()
+        runtime.hass=self.hass;runtime.entity_id=entity
+        runtime.registry_entry=self.rows[entity];runtime.unique_id=self.rows[entity].unique_id
+        runtime.is_on=True;runtime.raw_config=config
+        self.runtimes[entity]=runtime
+        return runtime
 
     async def query(self, anchor=None, **options):
         result={}
@@ -165,6 +181,40 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
         # Actual manual state/context drift must withdraw current evidence.
         self.states[self.fixture.light].context=N(id='manual')
         self.assertEqual((await self.query())['result']['active_paths'],[])
+
+    async def test_changed_loaded_trigger_preserves_only_redacted_overview(self):
+        self.ns['OVERVIEW_ACTIVE_PATHS_READY']=True
+        fixture=self.fixture;other='binary_sensor.other'
+        self.rows[other]=N(**{**vars(self.rows[fixture.motion]),'entity_id':other,'unique_id':other})
+        self.states[other]=N(**{**vars(self.states[fixture.motion]),'entity_id':other})
+        self.assertEqual(len((await self.query())['result']['active_paths']),1)
+        before=(await self.overview())['result']
+        fixture.config['triggers'][0]['entity_id']=other
+        self.assertEqual((await self.query())['result']['active_paths'],[])
+        self.assertEqual((await self.overview())['result'],before)
+        witness,=before['zones'][0]['paths']
+        self.assertNotIn('rule',witness);self.assertNotIn('input',witness)
+        self.assertEqual(self.trace_reads,[])
+        self.states[fixture.light].context=N(id='manual')
+        self.assertEqual((await self.overview())['result']['zones'][0]['paths'],[])
+
+    async def test_current_path_requires_stock_loaded_identity(self):
+        self.ns['OVERVIEW_ACTIVE_PATHS_READY']=True
+        runtime=self.runtimes[self.rule]
+        self.assertEqual(len((await self.query())['result']['active_paths']),1)
+        class Impostor(self.StockAutomation):
+            pass
+        other=Impostor();other.__dict__.update(vars(runtime))
+        self.runtimes[self.rule]=other
+        self.assertEqual((await self.query())['result']['active_paths'],[])
+        self.assertEqual((await self.overview())['result']['zones'][0]['paths'],[])
+        self.runtimes[self.rule]=runtime
+        for key,bad in (('hass',None),('entity_id','automation.other'),
+                        ('registry_entry',copy.copy(runtime.registry_entry)),('unique_id','wrong'),('is_on',False)):
+            with self.subTest(key=key):
+                value=getattr(runtime,key);setattr(runtime,key,bad)
+                self.assertEqual((await self.query())['result']['active_paths'],[])
+                setattr(runtime,key,value)
 
     async def test_shared_iterator_also_reads_one_recent_native_receipt(self):
         self.states[self.rule].attributes['last_triggered']=self.fixture.when
@@ -313,9 +363,17 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.rows[other]=N(**{**vars(self.rows[self.rule]),'entity_id':other,'unique_id':uid})
         self.states[other]=N(entity_id=other,state='on',last_changed=self.fixture.enabled_since,attributes={'id':uid,'last_triggered':self.fixture.now-timedelta(hours=2)})
         other_raw=copy.deepcopy(self.fixture.trace);other_raw['item_id']=uid;other_raw['run_id']='d'*32
+        self.add_runtime(other,other_raw['config'])
         other_candidate=N(context=N(id='run-context'),run_id='d'*32,as_extended_dict=lambda:other_raw)
         self.hass.data['trace']['automation.'+uid]=N(runs=OrderedDict([('d'*32,other_candidate)]))
         self.assertEqual((await self.query())['result']['active_paths'],[])
+        # A stale input edge may still have coarse evidence for this same
+        # pair. It must not unblock another rule's attribution of that pair.
+        self.runtimes[other].raw_config=copy.deepcopy(other_raw['config'])
+        self.runtimes[other].raw_config['triggers'][0]['entity_id']='binary_sensor.changed'
+        self.ns['OVERVIEW_ACTIVE_PATHS_READY']=True
+        self.assertEqual((await self.query())['result']['active_paths'],[])
+        self.assertEqual((await self.overview())['result']['zones'][0]['paths'],[])
 
     async def test_denied_foreign_revoked_and_missing_trace_are_not_active(self):
         self.no_control.add(self.fixture.light)
@@ -379,8 +437,7 @@ class BrainRunsEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.states[key]=N(**attrs)
         self.ns['ar']=N(async_get=lambda _:N(async_get_area=lambda area:N(labels={'zone'} if area=='zone-area' else {'other'})))
         self.ns['lr']=N(async_get=lambda _:N(async_get_label=lambda key:key in ('zone','other')))
-        sys.modules[ROOT_PACKAGE+'.parameters'].native_component=lambda _hass,domain: N(get_entity=lambda entity:
-            N(raw_config=fixture.config if entity==self.rule else second_trace['config'])) if domain=='automation' else None
+        self.add_runtime(alias[self.rule],second_trace['config'])
         self.hass.data['trace']['automation.unique-alt']=N(runs=OrderedDict([('b'*32,N(context=N(id='run-alt'),
             run_id='b'*32,as_extended_dict=lambda:second_trace))]))
         self.roster.append(alias[self.anchor])

@@ -100,8 +100,8 @@ function start(exe,script,args,prefix){
   const readRequests=()=>requests.filter(r=>r.type==='pilotsuite_single_action/workspace'&&!r.anchor),lastRead=()=>results.filter(x=>readRequests().includes(x.request)&&x.success).at(-1);
   const fullCounts=async(present,absent,unknown)=>{
     const total=present+absent+unknown,known=present+absent;
-    await coverage.getByText('Datenabdeckung: '+known+'/'+total+' sichtbare Zonen mit bekanntem Anwesenheitszustand',{exact:true}).waitFor();
-    const expected=[present+' mit gemeldeter Anwesenheit',absent+' ohne gemeldete Anwesenheit',unknown+' unbekannt'];
+    await coverage.getByText('Status bekannt für '+known+'/'+total+' sichtbare Zonen',{exact:true}).waitFor();
+    const expected=[present+' ja',absent+' nein',unknown+' unbekannt'];
     for(const text of expected)await summary.locator('[data-presence-summary-state]').getByText(text,{exact:true}).waitFor();
     assert.deepEqual(await summary.locator('[data-presence-summary-state]').allTextContents(),expected);
   };

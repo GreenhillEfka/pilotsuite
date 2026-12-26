@@ -15,36 +15,36 @@
     "ci_conclusion": "success"
   },
   "published_source": {
-    "version": "0.1.0-alpha.142",
-    "commit": "5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b",
-    "tree": "2b8831104117ffc47f44daeedff662056aeed73c",
-    "app_tree": "4a2aa88d8d2ad72e9f748b301529b732e1ecd8ce",
-    "pull_request": 205,
-    "candidate_commit": "7076f4e2ad6e57430bed641e503466986d48f59c",
-    "candidate_ci_run_id": 51724933437,
-    "ci_run_id": 51759444413,
+    "version": "0.1.0-alpha.143",
+    "commit": "22b3ae8b1fcd6093b3708f36371c073f1d2d5af8",
+    "tree": "a8888665a4e6f67f83235c53e8ecc5fe9700d625",
+    "app_tree": "56afbd3adc4908bdbb11d31a590a5ce27bf3886d",
+    "pull_request": 206,
+    "candidate_commit": "dc0bfa29a3377b7fe3bbc9b6f8f9699d5471cd50",
+    "candidate_ci_run_id": 51778530948,
+    "ci_run_id": 51782036434,
     "ci_conclusion": "success",
     "native_publication": {
-      "version": "0.1.14",
+      "version": "0.1.15",
       "control_protocol": 3,
-      "tree": "43ac0eb0ae24275cb60b543e4aa3909e7eb508a2",
+      "tree": "fbdf9bddf47445cb7e3853cb69674b7da188f041",
       "status": "published_verified",
-      "release_id": 497153564,
-      "ci_delivery_job_id": 160022186178,
-      "published_at_utc": "2026-12-25T09:28:18Z",
+      "release_id": 497303623,
+      "ci_delivery_job_id": 160093738699,
+      "published_at_utc": "2026-12-25T12:30:11Z",
       "assets": {
         "pilotsuite-native.zip": {
-          "id": 939733701,
-          "sha256": "3fd05b8b8029114d1eaaadb12cd0fb8d54396b8c055c0f8ece7f200fbf141bc2"
+          "id": 940521780,
+          "sha256": "eef6464a328a0e19fd89db072f14f5a12cab42417b82fa3af86484c37d8ddd00"
         },
         "pilotsuite-native-receipt.json": {
-          "id": 939733462,
-          "sha256": "ff1127f87f0f7a4061941246d9b78d50d627fc954f9b93d74ff35639213f87fd"
+          "id": 940521496,
+          "sha256": "91adbdb0e2f7a0358e69ee79d1d1f94b81e0ce7c723bedfb6522e55caee6389e"
         }
       },
       "target_installation_or_loaded_build_attested": false
     },
-    "scope": "Public source, CI and exact native release assets only; no target installation or functional acceptance is attested. Other receipt sections record historical observations, not current live state."
+    "scope": "Verified canonical public source, exact candidate/main CI and native publication metadata (release/tag, asset IDs and published SHA-256 digests); ZIP/receipt bytes were not refetched in this verification. No target installation or functional acceptance is attested. Other receipt sections record historical observations, not current live state. Previous Alpha 142 published_source remains in 22b3ae8b1fcd6093b3708f36371c073f1d2d5af8:docs/RELEASE_STATE.json."
   },
   "backup": {
     "backup_id": "51227e96",

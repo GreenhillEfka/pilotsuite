@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import io
 import json
@@ -22,6 +23,93 @@ DOMAIN, PREFIX, REQUIRED, BINARY_ASSETS, REVIEWED_DATA_SHA256, member_name = (
 
 def git(*args):
     return subprocess.check_output(("git", "-C", str(ROOT), *args))
+
+
+# These are the Brain module/data entrypoints used by the bundled App.
+# Keep the independent full worktree mirror check; here we bind the exact
+# *committed ref* to the native package even when building another revision.
+REVIEWED_APP_MODULES = {
+    "zone-v27.js": "zone.js",
+    "brain-v7.js": "native_brain.js",
+    "brain-scene-v5.js": "shared_brain_scene.js",
+    "brain-anatomy-renderer-v1.js": "brain_anatomy_renderer.js",
+    "brain-anatomy-slots-v1.js": "brain_anatomy_slots.js",
+    "brain-anatomy-preferences-v1.js": "brain_anatomy_preferences.js",
+    "brain-anatomy-paint-v1.js": "brain_anatomy_paint.js",
+    "brain-motion-routes-v1.js": "brain_motion_routes_view.js",
+    "zone-activity-v2.js": "zone_activity_panel.js",
+    "zone-media-detail-v1.js": "zone_media_detail.js",
+    "zone-camera-detail-v1.js": "zone_camera_detail.js",
+    "habitus-native-preview-v1.js": "habitus_native_preview.js",
+    "afterrun-review-v1.js": "afterrun_review_view.js",
+    "afterrun-guard-review-v1.js": "afterrun_guard_review_view.js",
+    "zone-scene-capture-v1.js": "zone_scene_capture_view.js",
+    "managed-scene-capture-v1.js": "managed_scene_capture.js",
+    "zone_scene_capture_view.js": "zone_scene_capture_view.js",
+    "managed_scene_catalog.js": "managed_scene_catalog.js",
+    "managed-scene-grant-v1.js": "managed_scene_grant_view.js",
+    "managed_scene_save_status.js": "managed_scene_save_status.js",
+    "zone-timeline-run-proof-v1.js": "zone_timeline_run_proof.js",
+    "styx_native_text_panel.js": "styx_native_text_panel.js",
+    "styx_native_text_client.js": "styx_native_text_client.js",
+    "styx_conversation_workspace.js": "styx_conversation_workspace.js",
+    "styx_provider_disclosure.js": "styx_provider_disclosure.js",
+}
+
+
+def verify_committed_app_brain(commit, records):
+    app = "pilotsuite/pilotsuite/"
+    error = "stale or missing committed App Brain asset"
+    def regular(path):
+        listing = git("ls-tree", "-z", commit, "--", path)
+        match = re.fullmatch(rb"100(?:644|755) blob ([a-f0-9]{40})\t" +
+                             re.escape(path.encode()) + rb"\x00", listing)
+        if not match:
+            raise ValueError(f"{error}: {path}")
+        return git("cat-file", "blob", match[1].decode())
+    # Read the candidate's declaration as literal data; never execute code from
+    # a different Git ref while proving source identity.
+    try:
+        tree = ast.parse(regular(app + "panel_assets.py"))
+        body = tree.body
+        if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                and type(body[0].value.value) is str):
+            body = body[1:]
+        names = {"PANEL_ASSETS", "PANEL_DATA_ASSETS", "PANEL_DATA_SHA256"}
+        declarations = {}
+        # The runtime manifest is data-only. Reject every extra statement,
+        # including a later subscript assignment/update of a valid literal.
+        for node in body:
+            if (not isinstance(node, ast.Assign) or len(node.targets) != 1
+                    or not isinstance(node.targets[0], ast.Name) or node.targets[0].id not in names
+                    or node.targets[0].id in declarations or not isinstance(node.value, ast.Dict)):
+                raise ValueError("ambiguous or executable asset mapping")
+            value = ast.literal_eval(node.value)
+            if (not isinstance(value, dict) or len(value) != len(node.value.keys)
+                    or any(type(k) is not str or type(v) is not str for k,v in value.items())):
+                raise ValueError("invalid or duplicate asset mapping")
+            declarations[node.targets[0].id] = value
+        if set(declarations) != names:
+            raise ValueError("incomplete asset mapping")
+        modules, data, hashes = (declarations[name] for name in
+                                ("PANEL_ASSETS", "PANEL_DATA_ASSETS", "PANEL_DATA_SHA256"))
+        if modules != REVIEWED_APP_MODULES or data != {name:name for name in REVIEWED_DATA_SHA256} or hashes != REVIEWED_DATA_SHA256:
+            raise ValueError("overlapping or incomplete asset mapping")
+    except (SyntaxError, UnicodeError, TypeError, ValueError) as exc:
+        raise ValueError(f"{error}: panel_assets.py") from exc
+    for target, canonical in REVIEWED_APP_MODULES.items():
+        expected = records[canonical].replace(b"import('/pilotsuite-single-action/", b"import('./")
+        if modules.get(target) != canonical or regular(app + "web/app-panel/" + target) != expected:
+            raise ValueError(f"{error}: {target}")
+    for target, digest in REVIEWED_DATA_SHA256.items():
+        if (data.get(target) != target or hashes.get(target) != digest
+                or regular(app + "web/app-panel/" + target) != records[target]):
+            raise ValueError(f"{error}: {target}")
+    export = b"\nexport {BrainScene,brainZoneColors};\n"
+    canonical_scene = records["shared_brain_scene.js"]
+    if (not canonical_scene.endswith(export) or canonical_scene.count(export) != 1
+            or regular(app + "web/brain-scene.js") != canonical_scene[:-len(export)]):
+        raise ValueError(f"{error}: classic brain-scene.js")
 
 
 def build(ref):
@@ -58,6 +146,8 @@ def build(ref):
             app_model!=replace(app_model,pattern,stamp) or
             app_zone!=zone.replace(b"import('/pilotsuite-single-action/",b"import('./")):
         raise ValueError('stale committed native source build identity')
+    if historical_commit is None:
+        verify_committed_app_brain(commit, records)
     output = io.BytesIO()
     with zipfile.ZipFile(output, mode="w") as archive:
         for name, content in sorted(records.items()):

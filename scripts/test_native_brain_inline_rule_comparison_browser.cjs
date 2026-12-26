@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),path=require('node:path');
 const legacyWayfinding=false;
+const branchOnly=process.argv.includes('--branch-accessibility');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const source=(file,app)=>path.resolve(__dirname,app?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action',file);
 const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene-v5.js':'shared_brain_scene.js',
@@ -79,10 +80,26 @@ const files={'/zone.js':'zone.js','/brain-v7.js':'native_brain.js','/brain-scene
       assert.deepEqual(mapKeys.map(row=>row[0]).sort(),expected.sort());
       assert(mapKeys.every(row=>!row[2]),JSON.stringify(mapKeys));
       assert.equal(await stage.locator('.brain-rule-node-caption').count(),7);
-      assert.equal(await stage.locator('.brain-rule-association').count(),3);
+      const branch=stage.locator('.brain-region[data-brain-key="branch:'+ids.path+'"]'),caption=branch.locator('.brain-rule-node-caption');
+      assert.equal(await branch.count(),1);await caption.waitFor({state:'visible'});const pathLabel='Aktion 1 · Auswahl 1 · Schritt 1';
+      assert.equal(await caption.textContent(),pathLabel);assert.equal(await caption.getAttribute('aria-hidden'),'true');assert.equal(await branch.getAttribute('title'),'Regelschritt 1 · '+pathLabel);assert.equal(await branch.getAttribute('aria-hidden'),'true');assert.equal(await branch.getAttribute('tabindex'),'-1');assert.equal(await branch.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+      const index=page.locator('.brain-index'),step=index.locator('[data-brain-list-step="branch:'+ids.path+'"]');
+      if(branchOnly&&!await index.evaluate(el=>el.open))await index.locator(':scope > summary').click();
+      const action=step.getByRole('button',{name:'Regelschritt 1 hervorheben',exact:true,includeHidden:!branchOnly});assert.equal(await action.count(),1);assert.equal(await action.getAttribute('aria-description'),pathLabel);assert.equal(await action.getAttribute('aria-pressed'),'false');assert.equal(await step.locator('.brain-configured-step-label').textContent(),pathLabel);
+      // The exact scoped configured graph retains the disabled choice node
+      // as a neutral caption; it does not draw an association to a disabled branch.
+      assert.equal(await stage.locator('.brain-rule-association').count(),2);
+      const pairs=await stage.evaluate((el,{rule,helper,path})=>{const points=key=>{const pin=[...el.querySelectorAll('.brain-region')].find(row=>row.dataset.brainKey===key);return [parseFloat(pin.style.left),parseFloat(pin.style.top)];},expected=[['condition:global',rule],['helper:'+helper,'branch:'+path]].map(([from,to])=>[...points(from),...points(to)]),actual=[...el.querySelectorAll('.brain-rule-association')].map(edge=>{const parts=edge.getAttribute('d').match(/[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi);return parts?.map(Number);});return {exact:actual.length===2&&expected.every(row=>row.every(Number.isFinite)&&actual.filter(a=>a?.length===4&&a.every((x,i)=>Math.abs(x-row[i])<.001)).length===1)};},ids);assert.equal(pairs.exact,true,'exact global condition and helper-to-step projected endpoints');
+      const disabled=stage.locator('.brain-region[data-brain-key="condition:action/0/choose/0"] .brain-rule-node-caption');await disabled.waitFor({state:'visible'});assert.match(await disabled.textContent(),/deaktiviert/);
       assert.equal(await stage.locator('.brain-verified-edge,.brain-running-path').count(),0);
       assert.equal(await stage.locator('.brain-rule-association').evaluateAll(nodes=>nodes.every(el=>/^M[^M]+$/.test(el.getAttribute('d')))),true);
       assert.equal(await inline.evaluate(el=>el.getBoundingClientRect().top>=el.getRootNode().querySelector('.brain-figure').getBoundingClientRect().bottom),true);
+      if(branchOnly){
+        await action.scrollIntoViewIfNeeded();await action.waitFor({state:'visible'});await step.locator('.brain-configured-step-label').waitFor({state:'visible'});await action.focus();assert(await action.evaluate(el=>el.getRootNode().activeElement===el));
+        assert.equal(await page.evaluate(()=>calls.filter(([op])=>!['workspace','brain_topology','brain_runs','zone_activity','inspect'].includes(op)).length),0);
+        assert.equal(await page.evaluate(()=>calls.filter(([op])=>op==='brain_topology').length),1);
+        console.log('PASS '+(app?'App':'Native')+' '+width+' exact visible configured branch path and accessible highlight action, decorative map pin inert and no action sent');await page.close();continue;
+      }
       const before=await page.evaluate(()=>calls.length),shape=await positions();
       await page.getByRole('button',{name:'Heranzoomen',exact:true}).click();
       assert.notDeepEqual(await positions(),shape);

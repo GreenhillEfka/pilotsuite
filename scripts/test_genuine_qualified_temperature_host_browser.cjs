@@ -110,7 +110,7 @@ function start(exe,script,args,prefix){
   const scoped=()=>requests.filter(r=>r.type==='pilotsuite_single_action/workspace');
   const result=r=>results.find(x=>x.request===r);
   const audit=async(op='temperature-audit',value)=>{const a=await ask(op,value);assert.deepEqual(a.registry_events,[]);assert.deepEqual(a.services,[]);assert.equal(a.snapshot.id,scope.initial.id);return a;};
-  const known=raw=>raw!=='unknown'&&Number(raw)>=(unit==='°C'?-273.15:-459.67),text=raw=>known(raw)?new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(Number(raw))+' '+unit:'Nicht bestätigt';
+  const known=raw=>raw!=='unknown'&&Number(raw)>=(unit==='°C'?-273.15:-459.67),text=raw=>raw==='unknown'?'Unbekannt (HA)':known(raw)?new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(Number(raw))+' '+unit:'Nicht bestätigt';
   const noOther=()=>{assert.deepEqual(writes,[]);assert.deepEqual(forbidden,[]);};
   const initial=await audit();assert.deepEqual(initial.snapshot,scope.initial);
   await overviewValue.filter({hasText:new RegExp('^'+text('30')+'$')}).waitFor();await zone.waitFor();
@@ -122,7 +122,7 @@ function start(exe,script,args,prefix){
   };
   const change=async raw=>{const a=await audit('temperature-change',raw);await panel.evaluate((el,{id,raw})=>{if(el.ha.states[id]?.state===raw)return;return new Promise((ok,fail)=>{const start=performance.now(),timer=setInterval(()=>{if(el.ha.states[id]?.state===raw){clearInterval(timer);ok();}else if(performance.now()-start>10000){clearInterval(timer);fail(Error('actual stock State not observed'));}},25);});},{id,raw});await checkLiveState(a);return a;};
   const verifyOverview=async raw=>{
-    await overviewValue.filter({hasText:new RegExp('^'+text(raw)+'$')}).waitFor({state:'attached'});
+    await overviewValue.filter({hasText:(raw==='unknown'?/^Unbekannt \(HA\)$/:new RegExp('^'+text(raw)+'$'))}).waitFor({state:'attached'});
     assert.equal(await overviewValue.textContent(),text(raw));assert.equal(await overviewItem.isVisible(),known(raw));
   };
   const baseline=scoped().length;
@@ -191,7 +191,7 @@ function start(exe,script,args,prefix){
   }
   const selectedScope=scoped().length;
   for(const raw of values){
-    await change(raw);await metric.filter({hasText:new RegExp('^'+text(raw)+'$')}).waitFor({state:'attached'});
+    await change(raw);await metric.filter({hasText:(raw==='unknown'?/^Unbekannt \(HA\)$/:new RegExp('^'+text(raw)+'$'))}).waitFor({state:'attached'});
     assert.equal(await metric.textContent(),text(raw));assert(await metric.isVisible());if(scoped().length!==selectedScope)console.log('unexpected live scoped delta',unit,JSON.stringify(scoped().slice(selectedScope).map(r=>({keys:r.keys,anchor:r.anchor,socketId:r.socketId}))));assert.equal(scoped().length,selectedScope);await sameHost();
   }
   await change(badFinal);assert.equal(await metric.textContent(),'Nicht bestätigt');

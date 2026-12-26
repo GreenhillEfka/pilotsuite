@@ -1,5 +1,5 @@
 """PilotSuite v23 package."""
 
-VERSION = "0.1.0-alpha.143"
+VERSION = "0.1.0-alpha.144"
 ARCHITECTURE_VERSION = "v23"
 READ_ONLY_RELEASE = True

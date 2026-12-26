@@ -63,7 +63,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   else await health.getByText(extraCount+' gemeldet · 2 nicht verfügbar · 3 unbekannt ('+(5+extraCount)+' zugeordnete Sensoren).',{exact:true}).waitFor();
   for(const id of [power,co2]){await graph(id).scrollIntoViewIfNeeded();await graph(id).locator('svg').waitFor();assert.equal(await graph(id).locator('circle').count(),2);assert.equal((await graph(id).locator('path').getAttribute('d')).match(/M/g).length,2);}
   const current=id=>list.locator(`[data-ps-sensor-reading="${id}"]`);
-  assert.equal(await current(power).textContent(),'Nicht bestätigt');assert.equal(await current(co2).textContent(),'Nicht verfügbar');
+  assert.equal(await current(power).textContent(),'Unbekannt (HA)');assert.equal(await current(co2).textContent(),'Nicht verfügbar');
   for(const id of ['sensor.invalid_unit','sensor.no_unit'])assert.equal(await graph(id).count(),0);
   if(room)assert.equal(await graph('sensor.other_room').count(),0);
   const calls=()=>page.evaluate(()=>ops.filter(op=>op.type==='history/history_during_period'));

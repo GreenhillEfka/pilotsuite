@@ -5,7 +5,7 @@ No raw history, config, trace IDs or trigger contextual metadata are returned.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from hmac import new as hmac_new
 import json
@@ -360,13 +360,54 @@ def _exact_entry(steps, key):
     return entries[0]
 
 
+def _literal_active_trigger(config, index, source):
+    # The trace ordinal addresses the loaded direct trigger list, not a
+    # search-by-entity or expanded group/blueprint/templated trigger.
+    if (not isinstance(config,Mapping) or 'use_blueprint' in config
+            or ('trigger' in config)==('triggers' in config)):
+        return None
+    rows=config.get('triggers',config.get('trigger'))
+    if (not isinstance(rows,(list,tuple)) or not 1<=len(rows)<=64 or index>=len(rows)
+            or any(not isinstance(row,Mapping) or ('trigger' in row)==('platform' in row)
+                   for row in rows)):
+        return None
+    row=rows[index]
+    if (len(row)>8 or set(row)-{'trigger','platform','entity_id','from','to','enabled','alias','id'}
+            or row.get('trigger',row.get('platform'))!='state' or row.get('enabled',True) is not True
+            or row.get('to')!='on' or ('from' in row and row['from']!='off')):
+        return None
+    entity=row.get('entity_id')
+    if not (entity==source or isinstance(entity,(list,tuple)) and len(entity)==1 and entity[0]==source):
+        return None
+    ident=row.get('id',str(index))
+    if type(ident) is not str or not 1<=len(ident)<=128 or '{{' in ident or '{%' in ident:
+        return None
+    return (source,row.get('from'),ident)
+
+
+def _same_active_trigger(steps, key, trigger, source, current_config, recorded_config):
+    ordinal=re.fullmatch(r'trigger/(0|[1-9][0-9]?)',key)
+    if not ordinal or not _exact_entry(steps,key):
+        return False
+    index=int(ordinal[1])
+    current=_literal_active_trigger(current_config,index,source)
+    return (current is not None and current==_literal_active_trigger(recorded_config,index,source)
+            and field(trigger,'idx')==str(index) and field(trigger,'id')==current[2]
+            and field(trigger,'for') is None and field(trigger,'attribute') is None)
+
+
 def project_active_path(raw, binding, run_id, **kwargs):
     rows=project_active_paths(raw,binding,run_id,**kwargs)
     return rows[0] if len(rows)==1 else None
 
 
-def project_active_paths(raw, binding, run_id, *, current_config, get_state, can_use, now, rule_enabled_since):
-    """Prove current states from one native run, even during a final delay."""
+def project_active_paths(raw, binding, run_id, *, current_config, get_state, can_use, now, rule_enabled_since, include_coarse=False):
+    """Prove current states; the redacted aggregate may retain only timer/output evidence.
+
+    The selected current graph needs the exact recorded and loaded literal
+    trigger. A valid older run can still own the observed timer/output
+    without proving the current rule's input edge after a config edit.
+    """
     running=field(raw,'state')=='running'
     delay=raw.get('last_step')=='action/2' and _trailing_delay(current_config) if isinstance(raw,Mapping) else None
     if delay and delay!=_trailing_delay(raw.get('config')):
@@ -378,7 +419,7 @@ def project_active_paths(raw, binding, run_id, *, current_config, get_state, can
         return ()
     steps = raw['trace']
     # Prove a true binary motion edge, not an attribute change/numeric trigger.
-    trigger = next(field(field(rows[0], 'changed_variables'), 'trigger')
+    trigger_key,trigger = next((key,field(field(rows[0], 'changed_variables'), 'trigger'))
                    for key,rows in steps.items() if isinstance(key,str) and re.fullmatch(r'trigger/\d+',key))
     old, new = (field(trigger, key) for key in ('from_state','to_state'))
     if (field(trigger, 'platform') != 'state' or field(old,'entity_id') != receipt['input']
@@ -393,8 +434,13 @@ def project_active_paths(raw, binding, run_id, *, current_config, get_state, can
             or not trigger_time or not started or not rule_enabled_since < trigger_time <= started <= now):
         return ()
     sensor_state = get_state(receipt['input'])
-    if field(field(sensor_state, 'attributes'), 'device_class') not in ('motion','occupancy','presence'):
+    sensor_attrs=field(sensor_state,'attributes')
+    if (field(sensor_state,'entity_id')!=receipt['input'] or field(sensor_state,'state') not in ('on','off')
+            or not isinstance(sensor_attrs,Mapping) or sensor_attrs.get('device_class') not in ('motion','occupancy','presence')
+            or any(key in sensor_attrs and sensor_attrs[key] is not False for key in ('restored','assumed_state'))):
         return ()
+    exact_trigger=_same_active_trigger(steps,trigger_key,trigger,receipt['input'],current_config,raw.get('config'))
+    if not exact_trigger and not include_coarse:return ()
     current, recorded = (next((pair for pair in _active_action_pairs(conf)
                                if (raw['last_step']==f'{pair[0]}/{len(pair[1])-1}'
                                    or (delay and pair[0]=='action' and len(pair[1])==2))),None)
@@ -467,9 +513,10 @@ def project_active_paths(raw, binding, run_id, *, current_config, get_state, can
     timer,timer_state,timer_updated=timer_evidence
     expiry=_timestamp(field(field(timer_state,'attributes'),'finishes_at'))
     if not expiry or not now<expiry:return ()
-    return tuple({**({'waiting':True} if running else {}),
-        **({'step_number':index,'output_step':keys[index-1]} if len(plan)>2 else {}),
-        'input':receipt['input'],'rule':binding.rule,'timer':timer,output_domain:output,
+    return tuple({**({'waiting':True} if running and exact_trigger else {}),
+        **({'step_number':index,'output_step':keys[index-1]} if len(plan)>2 and exact_trigger else {}),
+        **({'input':receipt['input'],'rule':binding.rule} if exact_trigger else {}),
+        'timer':timer,output_domain:output,
         'finishes_at':expiry.isoformat(),'timer_updated':timer_updated.isoformat(),
         output_domain+'_updated':output_updated.isoformat(),
         'timer_context':context_id,output_domain+'_context':context_id}
@@ -543,12 +590,8 @@ def literal_global_condition_parts(current_config):
     return trigger,condition
 
 
-def project_literal_global_condition(raw, binding, run_id, current_config, can_read):
-    """One retained literal-state condition outcome; never a run or effect count.
-
-    Staged projection only. The caller must bind the live loaded rule revision,
-    actual trusted trace source, and current scope before and after the read.
-    """
+def _literal_condition_trace(raw, binding, run_id, current_config, can_read, terminals):
+    """Shared existing literal trigger/condition proof, not a run outcome."""
     if (not isinstance(raw, Mapping) or not isinstance(current_config, Mapping)
             or raw.get('config') != current_config or raw.get('domain') != 'automation'
             or raw.get('item_id') != binding.native_rule_id or raw.get('run_id') != run_id
@@ -557,7 +600,7 @@ def project_literal_global_condition(raw, binding, run_id, current_config, can_r
             or current_config.get('trigger_variables') or 'use_blueprint' in current_config):
         return None
     outcome=raw.get('script_execution')
-    if outcome not in ('failed_conditions','finished'):return None
+    if outcome not in terminals:return None
     parts=literal_global_condition_parts(current_config)
     if not parts:return None
     trigger,condition=parts
@@ -587,12 +630,24 @@ def project_literal_global_condition(raw, binding, run_id, current_config, can_r
             or not isinstance(field(runctx,'id'),str) or not field(runctx,'id') or field(runctx,'id')==cause):return None
     top_result,leaf_result=field(top,'result'),field(leaf,'result')
     if not isinstance(top_result,Mapping) or not isinstance(leaf_result,Mapping):return None
-    passed=outcome=='finished';observed=leaf_result.get('state')
+    passed=outcome!='failed_conditions';observed=leaf_result.get('state')
     if (top_result.get('result') is not passed or leaf_result.get('result') is not passed
             or leaf_result.get('wanted_state')!=want or not isinstance(observed,str)
             or observed in ('unknown','unavailable') or (observed==want) is not passed):return None
     stamps=[_timestamp(field(x,'timestamp')) for x in (tr,top,leaf)]
     if any(stamp is None or not start<=stamp<=end for stamp in stamps) or stamps!=sorted(stamps):return None
+    return guard,start,end,stamps[-1],steps,one,passed
+
+
+def project_literal_global_condition(raw, binding, run_id, current_config, can_read):
+    """One retained literal-state condition outcome; never a run or effect count.
+
+    The caller binds the live loaded rule revision, actual trusted trace
+    source and current scope. This original condition denominator is unchanged.
+    """
+    proof=_literal_condition_trace(raw,binding,run_id,current_config,can_read,('failed_conditions','finished'))
+    if proof is None:return None
+    guard,start,_end,_condition_end,steps,one,passed=proof
     expected={'trigger/0','condition/0','condition/0/entity_id/0'}
     if not passed:
         if set(steps)!=expected or raw.get('last_step')!='condition/0/entity_id/0':return None
@@ -600,6 +655,71 @@ def project_literal_global_condition(raw, binding, run_id, current_config, can_r
         if not set(steps)>expected or any(not isinstance(key,str) or not re.fullmatch(r'action/\d+',key) or one(key) is None for key in set(steps)-expected):return None
         if raw.get('last_step') not in set(steps)-expected or project_trace(raw,binding,run_id) is None:return None
     return {'condition':guard,'outcome':'passed' if passed else 'blocked','started':start.isoformat()}
+
+
+def _project_wait_timeout_stop(raw, binding, run_id, current_config, can_read):
+    """One positive historical terminal timeout proof on the same Native read.
+
+    Both pinned stock Core .12.2/.12.3 set wait.remaining=0, timeout=True and
+    raise _AbortScript from TimeoutError only for an explicit abort policy.
+    A generic aborted run, configured timeout or reached ordinal is not proof.
+    """
+    if (not isinstance(raw,Mapping) or raw.get('script_execution')!='aborted'
+            or type(run_id) is not str or not re.fullmatch(r'[a-f0-9]{32}',run_id)
+            or 'error' in raw or 'not_triggered' in raw or 'blueprint_inputs' not in raw
+            or type(current_config) is not dict or any(key in current_config for key in ('variables','trigger_variables','use_blueprint'))
+            or any(a in current_config and b in current_config for a,b in (('triggers','trigger'),('conditions','condition'),('actions','action')))):
+        return None
+    proof=_literal_condition_trace(raw,binding,run_id,current_config,can_read,('aborted',))
+    if proof is None:return None
+    _guard,_start,end,condition_end,steps,one,_passed=proof
+    # The existing scope checks still surround the read. In addition, compare
+    # exact bounded typed raw revisions, not Python's bool/int equality.
+    from .automation_yaml import revision
+    from .brain_topology import _configured_conditional_wait, _configured_literal_duration
+    current_revision=historical_config_revision(current_config,revision)
+    if current_revision is None or historical_config_revision(raw.get('config'),revision)!=current_revision:return None
+    if end>datetime.now(timezone.utc):return None
+    path=raw.get('last_step')
+    if type(path) is not str or not re.fullmatch(r'action/(?:0|[1-9][0-9]?)',path):return None
+    ordinal=int(path.rsplit('/',1)[1]);actions=current_config.get('actions',current_config.get('action'))
+    # Only direct flat rule actions, no nested path or child-run inference.
+    if (type(actions) is not list or not 1<=len(actions)<=64 or ordinal>=len(actions)
+            or any(type(row) is not dict or set(row)&{'choose','if','repeat','parallel','sequence','then','else','default'} for row in actions)):
+        return None
+    action=actions[ordinal];kind=_configured_conditional_wait(action)
+    if kind not in ('wait_template','wait_for_trigger') or action.get('continue_on_timeout') is not False or action.get('continue_on_error',False) is not False:return None
+    timeout=action.get('timeout')
+    # Existing literal forms, or the opaque explicit template string of a
+    # loaded stock row. Never calculate a configured or observed duration.
+    if not (_configured_literal_duration(timeout) or type(timeout) is str and 0<len(timeout)<=4096 and any(token in timeout for token in ('{{','{%'))):return None
+    prefix={'trigger/0','condition/0','condition/0/entity_id/0'}
+    if set(steps)!=prefix|{'action/'+str(index) for index in range(ordinal+1)}:return None
+    # No child trace, template error, ambiguous prior row or impossible order.
+    for key in prefix:
+        row=one(key)
+        if not isinstance(row,Mapping) or set(row)&{'child_id','template_errors','error'}:return None
+    previous=condition_end
+    for index in range(ordinal):
+        row=one('action/'+str(index))
+        stamp=_timestamp(field(row,'timestamp'))
+        if (not isinstance(row,Mapping) or set(row)&{'child_id','template_errors','error'}
+                or stamp is None or not previous<=stamp<=end):return None
+        previous=stamp
+    rows=steps[path]
+    if not isinstance(rows,(list,tuple)) or len(rows)!=1:return None
+    row=rows[0];stamp=_timestamp(field(row,'timestamp'))
+    if (not isinstance(row,Mapping) or set(row) not in ({'path','timestamp','result','error'},{'path','timestamp','result','error','changed_variables'})
+            or ('changed_variables' in row and not isinstance(row['changed_variables'],Mapping))
+            or row.get('path')!=path or row.get('error')!='TimeoutError' or stamp is None or not previous<=stamp<=end):return None
+    result=row.get('result')
+    if not isinstance(result,Mapping) or set(result)!={'wait','timeout'} or result.get('timeout') is not True:return None
+    wait=result.get('wait')
+    keys={'remaining','completed'}|({'trigger'} if kind=='wait_for_trigger' else set())
+    if (not isinstance(wait,Mapping) or set(wait)!=keys or type(wait.get('remaining')) not in (int,float)
+            or wait['remaining']!=0 or wait.get('completed') is not False or ('trigger' in keys and wait['trigger'] is not None)):
+        return None
+    return end.astimezone(timezone.utc)
 
 
 def retained_literal_condition_review(rows, binding, current_config, can_read):
@@ -610,15 +730,18 @@ def retained_literal_condition_review(rows, binding, current_config, can_read):
     Caller must resolve retention order and current session/revision scope.
     """
     from itertools import islice
-    qualified=[];seen=set()
+    qualified=[];timeouts=[];seen=set()
     for raw in islice(rows,5):
         run=field(raw,'run_id')
         if not isinstance(run,str) or not run or run in seen:continue
         seen.add(run)
         item=project_literal_global_condition(raw,binding,run,current_config,can_read)
         if item:qualified.append(item)
-    if not qualified:return {'status':'unknown','coverage':'retained_qualified_only'}
+        elif (finished:=_project_wait_timeout_stop(raw,binding,run,current_config,can_read)) is not None:timeouts.append(finished)
+    # Positive-only, separate historical terminal reason. An omitted field is
+    # unknown, never evidence of zero timeouts. Do not mix the denominators.
+    observed=({'observed_wait_timeout_stops':{'count':len(timeouts),'latest_finished_at':max(timeouts).isoformat()}} if timeouts else {})
+    if not qualified:return {'status':'unknown','coverage':'retained_qualified_only',**observed}
     return {'status':'observed','coverage':'retained_qualified_only','condition':qualified[0]['condition'],
             'qualified':len(qualified),'blocked':sum(item['outcome']=='blocked' for item in qualified),
-            'passed':sum(item['outcome']=='passed' for item in qualified),
-            'oldest':min(item['started'] for item in qualified)}
+            'passed':sum(item['outcome']=='passed' for item in qualified),'oldest':min(item['started'] for item in qualified),**observed}

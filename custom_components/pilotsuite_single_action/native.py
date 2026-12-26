@@ -1,4 +1,5 @@
 """Core-owned direct memberships only. No app RPCs, credentials or grants inferred from labels."""
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 import asyncio
 import re
@@ -23,13 +24,14 @@ try:
     from homeassistant.helpers import instance_id as ha_instance_id
 except ImportError:  # Optional presentation field, not a startup requirement.
     ha_instance_id = None
-from . import Binding, DOMAIN
+from . import Binding, DOMAIN, native_panel_retirement
 from .executor import Executor
 from .dashboard_thresholds import boolean_grid, bounded_grid, reference_kind, requested_value
 from .light_closure import LightNode, verify_light_closure
 from .brain_device_scope import MANUAL_LIGHTING_LABEL, project_devices, project_manual_lighting, project_manual_control, project_players, project_player_domains, camera_membership_keys, project_direct_helper_original_identities, project_device_original_identities, restrict_device_original_identities
+from .brain_device_scope import inherited_media_veto_tags
 from .brain_entity_labels import project_entity_labels
-from .zone_label_membership import project_zone_label_membership, project_brain_search
+from .zone_label_membership import project_zone_label_membership, project_workspace_originals, project_brain_search
 from .zone_membership_review import project_zone_membership_review, admin_discovery_page
 from .native_zone_label_edit import bind_membership, changed_labels, LabelPreviews
 from .brain_motion_routes import Place, recorded_motion_routes
@@ -42,7 +44,7 @@ from .zone_activity_evidence import recorder_zone_activity
 from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, androidtv_remote_command, direct_volume_step, direct_media_stop, matching_androidtv_remote, media_command, sonos_singleton_group, MediaCommandWitnesses
 from .zone_scene_snapshot import capture_scene, compare_loaded_light_scene, valid_draft_overlap_rows
 from .lux_proof import condition_projection as project_lux_condition
-from .percent_proof import trigger_projection as project_percent_trigger
+from .percent_proof import ROLE as PERCENT_ROLE, trigger_projection as project_percent_trigger
 
 PANEL = 'pilotsuite-zone'
 NATIVE_CONTROL_PROTOCOL = 3
@@ -52,7 +54,7 @@ ADMIN_ZONE_DISCOVERY_READY = False
 # Disabled until genuine native management UI role-loss acceptance.
 NATIVE_MANAGEMENT_WATCH_READY = False
 # Generated source build stamp, captured by the loaded module; not a runtime file scan.
-NATIVE_BACKEND_BUILD = "5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94"
+NATIVE_BACKEND_BUILD = "96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252"
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 READ_ONLY_COVER_CLASSES=frozenset(('blind','curtain','shade','shutter'))
 READ_ONLY_COVER_STATES=frozenset(('open','closed','opening','closing'))
@@ -84,7 +86,7 @@ def native_discovery_configured_facts(hass,registry,snapshot,readable,device):
     except (ImportError,AttributeError,KeyError,TypeError,ValueError,OverflowError,RecursionError):return None
 
 
-def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _stock_cover=False, _inventory=False, _anchor_index=None):
+def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stock_vacuum=False, _stock_cover=False, _inventory=False, _workspace_stock_switch=False, _anchor_index=None, _percent_evidence=None):
     climate = _stock_climate and entity.startswith('climate.')
     vacuum = _stock_vacuum and entity.startswith('vacuum.')
     cover = _stock_cover and entity.startswith('cover.')
@@ -123,7 +125,18 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
             return None
     if not stock and not unavailable and e.domain not in ('input_number','media_player') and state.state not in ('on','off'):
         return None
-    if e.domain=='switch' and state.attributes.get('device_class')!='outlet':
+    # The plain selected workspace may list an ordinary, explicitly reported
+    # stock switch for HA's own control. This is not the outlet action scope:
+    # _inventory also serves departure/search, so the extra flag is UI-only.
+    ordinary_stock_switch = (_workspace_stock_switch is True and _inventory is True
+        and e.domain=='switch' and state.entity_id==entity and state.state in ('on','off')
+        and state.attributes.get('device_class')=='switch'
+        and isinstance(e.platform,str) and bool(e.platform)
+        and e.platform not in ('group','template','mqtt_template','switch_as_x','universal')
+        and all(value in (None,'switch') for value in (getattr(e,'device_class',None),getattr(e,'original_device_class',None)))
+        and all(key not in state.attributes or state.attributes[key] is False for key in ('restored','assumed_state'))
+        and 'entity_id' not in state.attributes)
+    if e.domain=='switch' and state.attributes.get('device_class')!='outlet' and not ordinary_stock_switch:
         return None
     devices = dr.async_get(hass)
     def device(row):return devices.async_get(row.device_id) if row.device_id else None
@@ -135,22 +148,22 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     tags = {t for t in a.labels & area.labels if t!='habitus_zone' and labels.async_get_label(t)}
     if len(tags)!=1:return None
     tag, = tags
+    # Device labels can veto a conflicting scope, but only the entity's
+    # own zone tag can admit a control or its workspace card.
+    target_labels = e.labels | set(getattr(device(e),'labels',()))
     if _anchor_index is not None and _anchor_index[0] is registry:
         # Only the synchronous workspace inventory uses this request-local
         # index. It includes every marked row (even hidden/disabled/non-zone
         # rows), exactly like the conservative scan used by action proofs.
         owners = _anchor_index[1]
-        target_labels = e.labels | set(getattr(device(e),'labels',()))
-        if ('habitus_zone' in target_labels or tag not in target_labels or
+        if ('habitus_zone' in target_labels or tag not in e.labels or
                 owners.get(tag,set())-{a.id} or (target_labels-{'habitus_zone',tag}) & owners.keys()):
             return None
     else:
         anchors = [x for x in registry.entities.values() if 'habitus_zone' in x.labels]
-        target_labels = e.labels | set(getattr(device(e),'labels',()))
-        if ('habitus_zone' in target_labels or tag not in target_labels or any(getattr(x,'id',None)!=a.id and tag in x.labels for x in anchors)
+        if ('habitus_zone' in target_labels or tag not in e.labels or any(getattr(x,'id',None)!=a.id and tag in x.labels for x in anchors)
                 or any((x.labels & target_labels)-{'habitus_zone',tag} for x in anchors)):
             return None
-    if cover and tag not in e.labels:return None
     if e.domain == 'input_boolean' and (e.platform != 'input_boolean' or tag not in e.labels
             or CONTROL_LABEL not in e.labels or not labels.async_get_label(CONTROL_LABEL)):
         return None
@@ -176,6 +189,9 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
     features = state.attributes.get('supported_features',0)
     if not isinstance(features,int) or isinstance(features,bool) or features<0:return None
     features=int(features)
+    # Exact current membership, read-only State; never construct a new
+    # PilotSuite Binding or grant for the ordinary stock switch class.
+    if ordinary_stock_switch:return None,state
     data = [tag,area.id,sorted(area.labels),features,state.attributes.get('device_class'),state.name,astate.name]
     if e.domain=='input_number':
         bounds=limits(state) or lux_limits(state) or percent_limits(state)
@@ -184,6 +200,10 @@ def current(hass, anchor, entity, *, _shallow=False, _stock_climate=False, _stoc
                lux_source(hass,anchor,entity) if lux_limits(state) else percent_source(hass,anchor,entity))
         if not proof:return None
         data.extend([proof,bounds])
+        if (_inventory and _percent_evidence is not None and state.attributes.get('unit_of_measurement')=='%'
+                and isinstance(proof,dict) and isinstance(proof.get('scope'),list)
+                and proof['scope'][:4]==[a.id,area.id,e.id,e.area_id]):
+            _percent_evidence.append((e,proof))
     for row in (a,e):
         data.append([row.id,row.entity_id,row.platform,row.unique_id,row.device_id,row.area_id,sorted(row.labels),
                      getattr(device(row),'area_id',None), sorted(getattr(device(row),'labels',()))])
@@ -358,7 +378,7 @@ def capable(hass, state, action):
             and (not feature or bool(state.attributes.get('supported_features',0) & feature[action=='turn_off'])))
 
 
-def workspace_readings(hass, registry, user, anchor, only=None, *, references_only=False):
+def workspace_readings(hass, registry, user, anchor, only=None, *, references_only=False, overview_rows=None, overview_owner_count=None, overview_witness=None):
     a=registry.async_get(anchor)
     if not a or not a.area_id:return []
     area=ar.async_get(hass).async_get_area(a.area_id)
@@ -366,11 +386,16 @@ def workspace_readings(hass, registry, user, anchor, only=None, *, references_on
     tags={tag for tag in a.labels & area.labels if tag!='habitus_zone' and labels.async_get_label(tag)} if area else set()
     if len(tags)!=1:return []
     tag,=tags
-    if any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
-           for row in registry.entities.values()):return []
+    overview=overview_rows is not None
+    if overview:
+        if not references_only or not isinstance(only,(set,frozenset)) or overview_owner_count!=1:return []
+    elif any(row.entity_id!=anchor and 'habitus_zone' in row.labels and tag in row.labels
+             for row in registry.entities.values()):return []
     units={'temperature':{'°C','°F'},'humidity':{'%'},'illuminance':{'lx','lux'},'coverage':{'%'}}
     readings={kind:[] for kind in units}
     candidates={kind:set() for kind in units}
+    explicit_candidates={kind:set() for kind in units}
+    explicit_readings={kind:[] for kind in units}
 
     def classified(row,kind,unit):
         if unit=='%' and kind in (None,'') and ('pilotsuite_light_coverage' in row.labels
@@ -380,12 +405,13 @@ def workspace_readings(hass, registry, user, anchor, only=None, *, references_on
             return kind
         return None
 
-    for row in registry.entities.values():
+    for row,captured in (overview_rows if overview else ((row,None) for row in registry.entities.values())):
         if (row.domain!='sensor' or row.disabled or row.hidden_by or tag not in row.labels
-                or only is not None and row.entity_id not in only
-                or not user.permissions.check_entity(row.entity_id,POLICY_READ)):continue
-        state=hass.states.get(row.entity_id)
-        attrs=state.attributes if state else {}
+                or not overview and only is not None and row.entity_id not in only
+                or not overview and not user.permissions.check_entity(row.entity_id,POLICY_READ)):continue
+        state=captured if overview else hass.states.get(row.entity_id)
+        valid_state=state is not None and getattr(state,'entity_id',None)==row.entity_id and isinstance(getattr(state,'attributes',None),Mapping)
+        attrs=state.attributes if valid_state else {}
         unit=attrs.get('unit_of_measurement')
         kind=classified(row,attrs.get('device_class'),unit)
         # Registry metadata is independent of whether the current value is
@@ -397,12 +423,25 @@ def workspace_readings(hass, registry, user, anchor, only=None, *, references_on
         registered=classified(row,registered_class,getattr(row,'unit_of_measurement',None))
         for candidate in {kind,registered}-{None}:
             candidates[candidate].add(row.entity_id)
+            if overview and row.entity_id in only:explicit_candidates[candidate].add(row.entity_id)
         # An explicit effective registry class can contradict a live axis
         # even when its registry unit is missing/unsupported. Do not ignore
         # that contradiction; same-class live conversions remain valid.
-        if (not state or kind is None or registered is not None and registered!=kind
+        if (not valid_state or kind is None or registered is not None and registered!=kind
                 or isinstance(registered_class,str) and registered_class and registered_class!=kind):continue
-        if not references_only and (attrs.get('assumed_state') or attrs.get('restored')):continue
+        if overview:
+            descriptor={'entity':row.entity_id,'kind':kind,'unit':unit}
+            if kind in ('illuminance','coverage'):
+                if (kind=='coverage' and attrs.get('device_class') not in (None,'')
+                        or any(k in attrs and attrs[k] is not False for k in ('assumed_state','restored'))):continue
+            if overview_witness is not None:
+                if (row.entity_id not in overview_witness
+                        or any(k in attrs and attrs[k] is not False for k in ('assumed_state','restored'))):continue
+                descriptor.update(registry_id=row.id,label_id=tag)
+            readings[kind].append(descriptor)
+            if row.entity_id in only:explicit_readings[kind].append(descriptor)
+            continue
+        if not references_only and any(k in attrs and attrs[k] is not False for k in ('assumed_state','restored')):continue
         if references_only:
             if kind in ('temperature','humidity'):
                 readings[kind].append({'entity':row.entity_id,'kind':kind,'unit':unit})
@@ -416,7 +455,62 @@ def workspace_readings(hass, registry, user, anchor, only=None, *, references_on
         readings[kind].append({'entity':row.entity_id,'kind':kind,'value':value,'unit':unit,'name':state.name})
     # Cardinality is independent of measurement availability. Existing
     # dashboard summary restrictions ('only') and ACLs remain authoritative.
+    if overview:
+        out=[]
+        for kind in units:
+            explicit=bool(explicit_candidates[kind]) or (
+                kind=='temperature' and any(ref.endswith('_temperatur') for ref in only) or
+                kind=='humidity' and any(ref.endswith('_luftfeuchtigkeit') for ref in only) or
+                kind=='illuminance' and any(ref.endswith(('_helligkeit','_beleuchtungsstarke')) for ref in only) or
+                kind=='coverage' and any(ref.endswith('_raumausleuchtung') for ref in only))
+            claims=explicit_candidates[kind] if explicit else candidates[kind]
+            values=explicit_readings[kind] if explicit else readings[kind]
+            if len(claims)==len(values)==1:
+                origin='unique_assigned_climate' if kind in ('temperature','humidity') else 'unique_assigned_light'
+                out.append({**values[0],**({'reading_origin':origin} if not explicit else {})})
+        return out
     return [values[0] for kind,values in readings.items() if len(candidates[kind])==len(values)==1]
+
+
+
+def overview_sensor_capture(config):
+    return {'rows':{},'reads':0,'overflow':False,'owners':{},'identity_ok':set()} if type(config) is dict and type(config.get('views')) is list and len(config['views'])<=256 else None
+
+
+def workspace_overview_measurements(hass,registry,user,zone_row,tag,refs,capture,*,witness=False):
+    # Same final authorized listing pass. Spill never selects an incomplete
+    # optical singleton. Ordinary explicit climate/History retains old scope.
+    captured=None if capture['overflow'] else capture['rows'].get(zone_row['anchor'],[])
+    if captured is None:
+        return workspace_readings(hass,registry,user,zone_row['anchor'],refs,references_only=True) if refs and not witness else []
+    if witness and (not isinstance(zone_row.get('visual_id'),str) or not re.fullmatch(r'registry:[a-f0-9]{32}',zone_row['visual_id'])):return []
+    return workspace_readings(hass,registry,user,zone_row['anchor'],refs,references_only=True,
+        overview_rows=captured,overview_owner_count=capture['owners'].get(tag,0),
+        overview_witness=capture['identity_ok'] if witness else None)
+
+
+def merge_unique_assigned_light_readings(direct,chosen,summary):
+    """Keep explicit dashboard axes; fill only absent measured axes from the authorized singleton projection."""
+    if type(direct) is not list or type(chosen) is not list or not isinstance(summary,(set,frozenset)) or any(not isinstance(ref,str) for ref in summary):return chosen
+    chosen_kinds={row.get('kind') for row in chosen if type(row) is dict}
+    explicit={'temperature':any(ref.endswith('_temperatur') for ref in summary),
+              'humidity':any(ref.endswith('_luftfeuchtigkeit') for ref in summary),
+              'illuminance':any(ref.endswith(('_helligkeit','_beleuchtungsstarke')) for ref in summary),
+              'coverage':any(ref.endswith('_raumausleuchtung') for ref in summary)}
+    out=list(chosen)
+    for kind,units in (('temperature',('°C','°F')),('humidity',('%',)),('illuminance',('lx','lux')),('coverage',('%',))):
+        if explicit[kind] or kind in chosen_kinds:continue
+        rows=[row for row in direct if type(row) is dict and row.get('kind')==kind]
+        if len(rows)!=1:continue
+        row=rows[0];entity,value,unit,name=(row.get(k) for k in ('entity','value','unit','name'))
+        if (not isinstance(entity,str) or not re.fullmatch(r'sensor\.[a-z0-9_]{1,128}',entity)
+                or unit not in units or type(value) not in (int,float) or not isfinite(value)
+                or kind=='temperature' and value<(-273.15 if unit=='°C' else -459.67)
+                or kind=='illuminance' and value<0 or kind in ('coverage','humidity') and not 0<=value<=100
+                or not isinstance(name,str) or not name.strip()
+                or any(type(old) is dict and old.get('entity')==entity for old in out)):continue
+        out.append({**row,'reading_origin':'unique_assigned_climate' if kind in ('temperature','humidity') else 'unique_assigned_light'})
+    return out
 
 
 def workspace_sensors(hass, registry, user, anchor, *, exclusive=False, comparison_rows=None, original_claims=None, sensor_report_rows=None):
@@ -472,6 +566,18 @@ def workspace_sensors(hass, registry, user, anchor, *, exclusive=False, comparis
                         any(registered_class!=kind for kind in candidates|({live_dimension}-{None}))
                     or declared_dimension is not None and attrs.get('device_class') not in (None,'',declared_dimension)):
                 measurement['energy_candidate_conflict']=True
+        if row.domain=='sensor' and state is not None and getattr(state,'entity_id',None)==row.entity_id:
+            kind=attrs.get('device_class');registered=getattr(row,'device_class',None) or getattr(row,'original_device_class',None)
+            registered_unit=getattr(row,'unit_of_measurement',None);state_class=attrs.get('state_class')
+            units={'water':('m³','L','ft³','CCF','MCF','gal'),'volume_flow_rate':('m³/h','m³/min','m³/s','ft³/min','L/h','L/min','L/s','gal/h','gal/min','gal/d','mL/s')}
+            classes={'water':('total','total_increasing'),'volume_flow_rate':('measurement',)}
+            if (isinstance(kind,str) and kind in units and registered in (None,'',kind)
+                    and unit in units[kind] and registered_unit in (None,'',unit) and state_class in classes[kind]
+                    and all(key not in attrs or attrs[key] is False for key in ('restored','assumed_state'))
+                    and isinstance(state.state,str) and len(state.state)<=96
+                    and re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?\d+)?',state.state)
+                    and isfinite(float(state.state)) and (kind!='water' or float(state.state)>=0)):
+                measurement['water_meter_observation']={'kind':kind,'unit':unit,'state_class':state_class}
         if row.domain=='sensor' and unit in ('W','kW','Wh','kWh'):
             for device_class in ('power','energy'):
                 if attrs.get('device_class')==device_class:measurement['device_class']=device_class
@@ -567,7 +673,7 @@ def visual_instance_metadata(hass, user, listing):
     return {'visual_instance_id':digest}
 
 
-def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weather_candidates=None, atmosphere_claims=None, atmosphere_intent="rain_atmosphere", include_helper_identities=False, comparison_sources=None, include_device_original_identities=False, sensor_report_sources=None, scene_aftercheck_claims=None, schedule_sources=None):
+def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weather_candidates=None, atmosphere_claims=None, atmosphere_intent="rain_atmosphere", include_helper_identities=False, comparison_sources=None, include_device_original_identities=False, sensor_report_sources=None, scene_aftercheck_claims=None, schedule_sources=None, overview_sensor_rows=None, include_ordinary_stock_switches=False):
     if weather_claims is not None:
         from .house_weather_observation import WEATHER_LABEL
     def readable(entity):
@@ -590,6 +696,9 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         # Presentation identity only, from this already available registry
         # snapshot. An ambiguous/corrupt ID never chooses a winner.
         registry_id=getattr(row,'id',None)
+        if overview_sensor_rows is not None and 'habitus_zone' in row.labels:
+            for tag in row.labels-{'habitus_zone'}:
+                overview_sensor_rows['owners'][tag]=overview_sensor_rows['owners'].get(tag,0)+1
         if anchor is not None and 'habitus_zone' in row.labels:
             # Unknown or unhashable owner identity must remain a conflicting
             # marking, not crash the inventory or disappear from ownership.
@@ -627,14 +736,39 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         # matching HA area, not from names, switch state or group guesses.
         areas=ar.async_get(hass);devices=dr.async_get(hass);labels=lr.async_get(hass)
         tag_owners={}
+        media_veto=set()
         for row in marked_binary_rows:
+            if not row.area_id and row.device_id:
+                media_veto.update(inherited_media_veto_tags(row,areas.async_get_area,devices.async_get,labels.async_get_label))
             area=areas.async_get_area(row.area_id) if row.area_id else None
             if area:
                 for tag in (row.labels & area.labels)-{'habitus_zone'}:
                     if labels.async_get_label(tag):
                         tag_owners.setdefault(tag,[]).append(row.entity_id)
         speakers={};windows={}
+        contested=set()
         for row in registry.entities.values():
+            if (overview_sensor_rows is not None and len(anchors)<=32 and row.domain=='sensor'
+                    and not row.disabled and not row.hidden_by and readable(row.entity_id)):
+                capture=overview_sensor_rows
+                if capture['overflow']:continue
+                tags=row.labels & tag_owners.keys()
+                owners={tag_owners[tag][0] for tag in tags if len(tag_owners[tag])==1 and tag_owners[tag][0] in anchors and capture['owners'].get(tag)==1}
+                groups=capture['rows']; active=[]
+                for owner in owners:
+                    group=groups.setdefault(owner,[])
+                    if group is None:continue
+                    if len(group)>=128:groups[owner]=None
+                    else:active.append(group)
+                if active:
+                    if capture['reads']>=1024:
+                        capture['overflow']=True;groups.clear();capture['identity_ok'].clear();continue
+                    state=hass.states.get(row.entity_id);capture['reads']+=1
+                    if (isinstance(getattr(row,'id',None),str) and re.fullmatch(r'[a-f0-9]{32}',row.id)
+                            and visual_claims.get(row.id)==1 and entity_claims.get(row.entity_id)==1):
+                        capture['identity_ok'].add(row.entity_id)
+                    for group in active:group.append((row,state))
+                continue
             if row.domain not in ('media_player','binary_sensor') or row.disabled or row.hidden_by or not readable(row.entity_id):
                 continue
             if row.domain=='media_player':
@@ -657,7 +791,9 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
             owners=tag_owners[tag]
             if tag in row.labels and tag in area.labels and len(owners)==1 and owners[0] in anchors:
                 inventory.setdefault(owners[0],[]).append(row.entity_id)
-        zones=[{'anchor':key,**state,'players':sorted(speakers.get(key,()))[:16],
+                if row.domain=='media_player' and media_veto and media_veto.intersection(row.labels | area.labels):
+                    contested.add(row.entity_id)
+        zones=[{'anchor':key,**state,'players':[eid for eid in sorted(speakers.get(key,()))[:16] if eid not in contested],
                 'windows':sorted(windows.get(key,()))[:32]} for key,state in anchors.items()]
         return {'zones':sorted(zones,key=lambda row:(row['name'].casefold(),row['anchor']))}
     anchor_index=(registry,anchor_owners)
@@ -681,6 +817,9 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         if len(tags)==1 and anchors[anchor].get('visual_id') and not getattr(device,'disabled_by',None):
             tag=next(iter(tags))
             if anchor_owners.get(tag)=={owner.id}:atmosphere_tag=tag
+    # Count even unreadable competing marked helpers during this same final scan.
+    target_candidates=0
+    zone_id=anchors[anchor].get('visual_id','').removeprefix('registry:')
     schedule_rows=[]
     schedule_owner=registry.async_get(anchor) if schedule_sources is not None else None
     for row in registry.entities.values() if anchors[anchor]['state']!='unknown' else ():
@@ -713,6 +852,7 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
                 and (target:=current(hass,anchor,row.entity_id,_stock_climate=True,_anchor_index=anchor_index))
                 and target[1].attributes.get('supported_features',0) & 3):
             thermostats.append({'entity':row.entity_id,'name':target[1].name,'revision':target[0].revision})
+            if sensor_report_sources is not None:sensor_report_sources.setdefault('climate_claims',[]).append((row,target[0],target[1]))
             if len(thermostats)>32:return None
         if (row.domain=='cover' and readable(row.entity_id)
                 and (target:=current(hass,anchor,row.entity_id,_stock_cover=True,_anchor_index=anchor_index))):
@@ -722,8 +862,26 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
                 'state':state.state,'position':position if type(position) is int and 0<=position<=100 else None,
                 'revision':binding.revision,'original':bool(user.permissions.check_entity(row.entity_id,POLICY_CONTROL))})
             if len(covers)>32:return None
-        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True,_anchor_index=anchor_index)):
+        evidence=None
+        if (sensor_report_sources is not None and row.domain=='input_number' and PERCENT_ROLE in row.labels
+                and any(zone_id in anchor_owners.get(tag,()) for tag in row.labels)):
+            target_candidates+=1
+            if target_candidates==1:evidence=[]
+        if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True,_anchor_index=anchor_index,
+                **({'_percent_evidence':evidence} if evidence is not None else {}),
+                **({'_workspace_stock_switch':True} if include_ordinary_stock_switches is True else {}))):
             members.append({'entity':row.entity_id,'name':result[1].name})
+            if evidence and evidence[0][0] is row:
+                binding,sample=result
+                proof=evidence[0][1]
+                target=project_percent_trigger(proof,helper=row.entity_id,attrs=dict(sample.attributes),
+                    observed=sample.state,binding_revision=binding.revision)
+                # Same consumer ACL as linked_percent_rule, without resolving a second time.
+                if (target and proof['scope'][0]==zone_id and binding.zone_id==anchor
+                        and binding.member_id==getattr(sample,'entity_id',None)==row.entity_id
+                        and binding.registry_id==row.id and all(readable(entity) for entity in proof['consumers'])
+                        and all(k not in sample.attributes or sample.attributes[k] is False for k in ('restored','assumed_state'))):
+                    sensor_report_sources['target_claim']=(row,binding,target['percent'])
             if (include_helper_identities and row.domain in ('input_boolean','input_number')
                     and row.platform==row.domain and MANUAL_LIGHTING_LABEL not in row.labels
                     and result[0].zone_id==anchor and result[0].member_id==row.entity_id
@@ -757,12 +915,17 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         schedule_sources['context']=(schedule_rows,anchor_owners,tags,entity_claims,visual_claims,owner)
     direct_membership=project_zone_label_membership(registry.entities.values(),anchor=anchor,
         tag_owners=ownership,readable_anchors=eligible,can_read=readable)
+    original_inventory=project_workspace_originals(direct_membership,anchor=anchor,registry_get=registry.async_get,
+        state_get=hass.states.get,device_lookup=devices.async_get,can_read=readable,
+        entity_counts=entity_claims,registry_counts=visual_claims)
     lighting=lighting_preferences(hass,registry,anchor,members)
     if comparison_sources is not None:comparison_sources.update(rows=[],ids=visual_claims,entities=entity_claims)
     sensor_kwargs={} if comparison_sources is None else {'comparison_rows':comparison_sources['rows']}
     if include_device_original_identities:sensor_kwargs['original_claims']=device_original_claims
     if sensor_report_sources is not None:
-        sensor_report_sources.update(rows=[],ids=visual_claims,entities=entity_claims)
+        sensor_report_sources.update(rows=[],ids=visual_claims,entities=entity_claims,program_owners=anchor_owners,
+                                     target_candidates=target_candidates)
+        sensor_report_sources.setdefault('climate_claims',[])
         sensor_kwargs['sensor_report_rows']=sensor_report_sources['rows']
     sensors=workspace_sensors(hass,registry,user,anchor,**sensor_kwargs)
     device_originals=project_device_original_identities(anchor,anchors[anchor].get('visual_id') if anchors[anchor]['state']!='unknown' else None,members,sensors,device_original_claims,
@@ -771,10 +934,11 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         entity_counts=entity_claims,registry_counts=visual_claims) if include_device_original_identities else None
     return {'zone':anchors[anchor]['name'],'presence':anchors[anchor]['state'],
             **({'visual_id':anchors[anchor]['visual_id']} if 'visual_id' in anchors[anchor] else {}),
-            'readings':workspace_readings(hass,registry,user,anchor) if anchors[anchor]['state']!='unknown' else [],
+            'readings':workspace_readings(hass,registry,user,anchor),
             'sensors':sensors,
             **({'device_original_identities':device_originals} if device_originals is not None else {}),
             'label_membership':direct_membership,
+            'original_inventory':original_inventory,
             **({'helper_original_identities':project_direct_helper_original_identities(anchor,getattr(registry.async_get(anchor),'id',None),members,direct_membership,helper_claims)}
                if include_helper_identities else {}),
             'lighting_preferences':lighting,
@@ -842,6 +1006,7 @@ def workspace_search_cards(hass, registry, user, zones):
         tags=(row.labels | set(getattr(device,'labels',()))) & owners.keys()
         if len(tags)!=1:continue
         tag,=tags
+        if row.domain!='scene' and tag not in row.labels:continue
         if len(owners[tag])!=1 or not all(user.permissions.check_entity(row.entity_id,p) for p in (POLICY_READ,POLICY_CONTROL)):
             continue
         anchor=owners[tag][0]
@@ -1269,10 +1434,12 @@ def recent_native_trace_candidates(hass,bindings,earliest,newest):
     return sorted(candidates,key=lambda row:row[0],reverse=True)[:12]
 
 
-def native_active_paths(hass,registry,user,anchor,bindings,now,*,rule_states,inventory=None,budget=None,timer_witnesses=None):
-    """Same current-run witness as the selected zone, with optional aggregate budget."""
+def native_active_paths(hass,registry,user,anchor,bindings,now,*,rule_states,inventory=None,budget=None,timer_witnesses=None,include_coarse=False):
+    """Current paths; the existing redacted aggregate can keep coarse timer/output evidence."""
     from collections.abc import Mapping
+    from homeassistant.components.automation.entity import AutomationEntity
     from .brain_provenance import configured_active_pairs, project_active_paths
+    from .brain_topology import loaded_automation_identity
     from .parameters import native_component
     # Refresh anchor, permissions and exact target membership after all awaits.
     row=registry.async_get(anchor)
@@ -1326,12 +1493,14 @@ def native_active_paths(hass,registry,user,anchor,bindings,now,*,rule_states,inv
         entry=registry.async_get(binding.rule)
         rule_state=rule_states.get(binding.rule)
         rule_attrs=getattr(rule_state,'attributes',None)
-        if (not runtime or not entry or entry.disabled or entry.hidden_by or entry.platform!='automation'
-                or entry.entity_id!=binding.rule or entry.unique_id!=binding.native_rule_id
-                or not tags<=entry.labels or foreign & entry.labels
-                or getattr(rule_state,'entity_id',None)!=binding.rule or getattr(rule_state,'state',None)!='on'
-                or not isinstance(rule_attrs,Mapping) or rule_attrs.get('id')!=binding.native_rule_id
-                or any(key in rule_attrs and rule_attrs[key] is not False for key in ('restored','assumed_state'))):
+        if (not runtime or not entry or entry.entity_id!=binding.rule or entry.unique_id!=binding.native_rule_id
+                or len(tags)!=1 or tags & foreign or not tags<=entry.labels or foreign & entry.labels
+                or getattr(rule_state,'state',None)!='on' or not isinstance(rule_attrs,Mapping)):
+            continue
+        try:
+            if not loaded_automation_identity(runtime,entry,rule_state,hass=hass,automation_type=AutomationEntity):
+                continue
+        except (AttributeError,TypeError,KeyError,ValueError):
             continue
         config=getattr(runtime,'raw_config',None)
         current_contexts={}
@@ -1368,18 +1537,21 @@ def native_active_paths(hass,registry,user,anchor,bindings,now,*,rule_states,inv
                 return sample
             for path in project_active_paths(candidate.as_extended_dict(),binding,candidate.run_id,current_config=config,
                     get_state=hass.states.get if timer_witnesses is None else proof_state,
-                    can_use=active_target,now=now,rule_enabled_since=getattr(rule_state,'last_changed',None)):
+                    can_use=active_target,now=now,rule_enabled_since=getattr(rule_state,'last_changed',None),include_coarse=True):
                 if (pair:=(path['timer'],path.get('light') or path.get('switch'))) in current_contexts[context_id]:
                     if pair in active_by_pair:
                         ambiguous_pairs.add(pair)
                     else:
                         active_by_pair[pair]=path
                         if timer_witnesses is not None:accepted_timer_samples[pair]=proof_samples.get(path['timer'])
-    active=[path for pair,path in active_by_pair.items() if pair not in ambiguous_pairs]
+    # Keep coarse competitors in ambiguity detection, but never send one to
+    # a consumer that draws a specific rule/input path.
+    active=[path for pair,path in active_by_pair.items() if pair not in ambiguous_pairs
+            and (include_coarse or 'rule' in path)]
     if timer_witnesses is not None:
         ambiguous_samples=set()
         for pair,sample in accepted_timer_samples.items():
-            if pair in ambiguous_pairs or sample is None:continue
+            if pair in ambiguous_pairs or sample is None or 'rule' not in active_by_pair[pair]:continue
             timer=pair[0]
             if timer in timer_witnesses and timer_witnesses[timer] is not sample:ambiguous_samples.add(timer)
             else:timer_witnesses[timer]=sample
@@ -1421,7 +1593,7 @@ def native_overview_active_paths(hass,registry,user,anchors,now):
             continue
         rules-=len(bindings)
         if rules<0:raise ValueError('overview rule budget')
-        paths=native_active_paths(hass,registry,user,anchor,bindings,now,rule_states=rule_states,inventory=inventory,budget=budget)
+        paths=native_active_paths(hass,registry,user,anchor,bindings,now,rule_states=rule_states,inventory=inventory,budget=budget,include_coarse=True)
         witnesses=[]
         for path in paths:
             domain='light' if 'light' in path else 'switch'
@@ -1731,6 +1903,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         user=await source._principal(connection)
         return user if user and user.is_admin and source._active() else None
 
+    from .native_hermes_direct import register_native_hermes
+    register_native_hermes(hass,source)
+
     native_management_watches=register_native_management_watch(hass,source,self_admin)
 
     from .native_appearance_profile import register_appearance_profile
@@ -1820,6 +1995,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             'app_store_entry':observation,
             **({'app_store_original':original} if original is not None else {}),
             'native_entry':source.workspace_entry_id is not None,
+            **({'native_retirement_guard':True} if native_panel_retirement.enabled(source) else {}),
             'wiki':frontend.async_panel_exists(hass,'pilotsuite-dokumentation'),
             'swagger':frontend.async_panel_exists(hass,'pilotsuite-swagger'),
             'light_http':http_origin is not None,'managed_scenes':entry_enabled(hass),
@@ -2556,7 +2732,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'changed','Refresh required');return
         connection.send_result(msg['id'],{'anchor':anchor,'entity':entity,'revision':revision,'authorized':True,'path':path})
 
-    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool,vol.Optional('include_brain_search'):bool,vol.Optional('include_weather_choices'):bool,vol.Optional('include_atmosphere_preview'):bool,vol.Optional('include_intent_preview'):vol.In(('rain_atmosphere','work')),
+    @ws.websocket_command({'type':DOMAIN+'/workspace',vol.Optional('anchor'):str,vol.Optional('include_rule_parameters'):bool,vol.Optional('include_history_sources'):bool,vol.Optional('include_overview_context'):bool,vol.Optional('include_overview_light_summary'):vol.In((True,)),vol.Optional('include_device_scope'):bool,vol.Optional('include_zone_membership_review'):bool,vol.Optional('include_existing_timers'):vol.In((True,)),vol.Optional('include_habitus_availability'):bool,vol.Optional('include_styx_example'):bool,vol.Optional('include_brain_search'):bool,vol.Optional('include_weather_choices'):bool,vol.Optional('include_atmosphere_preview'):bool,vol.Optional('include_intent_preview'):vol.In(('rain_atmosphere','work')),
         vol.Optional('native_media_witnesses'):vol.In((True,)),
         vol.Optional('admin_zone_discovery'):{vol.Optional('query'):str,vol.Optional('domain'):str,
             vol.Optional('limit'):int,vol.Optional('offset'):int,vol.Optional('revision'):str},
@@ -2579,6 +2755,15 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         if not user or not source._active():
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
         latest=user  # The straight overview has no later await/re-authentication.
+        existing_timers=msg.get('include_existing_timers') is True
+        timer_settings_keys={'id','type','anchor','include_existing_timers'}
+        if 'include_existing_timers' in msg and (not existing_timers or not msg.get('anchor')
+                or set(msg) not in (timer_settings_keys,timer_settings_keys|{'include_rule_parameters','include_zone_membership_review'})
+                or any(key in msg and msg[key] is not True for key in ('include_rule_parameters','include_zone_membership_review'))):
+            connection.send_error(msg['id'],'unavailable','Existing timer scope not confirmed');return
+        overview_light=msg.get('include_overview_light_summary') is True
+        if 'include_overview_light_summary' in msg and (not overview_light or set(msg)!={'id','type','include_overview_light_summary'}):
+            connection.send_error(msg['id'],'unavailable','Light summary scope not confirmed');return
         if 'admin_zone_discovery' in msg:
             # This deliberate special mode is independent of every ordinary
             # workspace payload. No App facade or caller flag grants authority.
@@ -2661,6 +2846,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         comparison_session=connection.refresh_token_id if comparing else None
         # Plain selected-zone display only: existing old requests remain valid,
         # no new flag or special-mode payload. Capture final State samples only.
+        ordinary_stock_switch_inventory=bool(anchor and user.is_admin is True and set(msg)=={'id','type','anchor'})
         report_session=getattr(connection,'refresh_token_id',None) if anchor and set(msg)<={'id','type','anchor'} else None
         aftercheck_session=(connection.refresh_token_id if anchor and user.is_admin is True and
             set(msg)<={'id','type','anchor','include_device_scope','include_rule_parameters'} and
@@ -2686,10 +2872,55 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             connection.send_error(msg['id'],'unavailable','Search scope not confirmed');return
         weather_claims=[] if anchor is None and not search else None
         weather_candidates=[] if weather_choices else None
-        listing=(workspace_listing(hass,registry,user,anchor,weather_claims=weather_claims,
-                   weather_candidates=weather_candidates)
-                 if weather_claims is not None else workspace_listing(hass,registry,user,anchor,
-                    **({'include_helper_identities':True,'include_device_original_identities':True} if anchor and msg.get('include_device_scope') else {})))
+        if overview_light:
+            from homeassistant.components.lovelace.const import LOVELACE_DATA
+            data=hass.data.get(LOVELACE_DATA)
+            dashboard=data.dashboards.get('habitus-zonen') if data else None
+            config=await structured_dashboard(dashboard,user)
+            latest=await source._principal(connection)
+            if (ADMIN_ZONE_DISCOVERY_READY is True and NATIVE_MANAGEMENT_WATCH_READY is True
+                    and native_management_watches is not None
+                    and (not latest or not source._active() or connection.user is not latest
+                        or latest.is_admin is not True or latest.is_active is not True or latest.system_generated)):
+                native_management_watches.retire(connection)
+            if not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active():
+                connection.send_error(msg['id'],'changed','Refresh required');return
+            capture=overview_sensor_capture(config)
+            listing=workspace_listing(hass,registry,latest,None,weather_claims=weather_claims,overview_sensor_rows=capture)
+            if listing is not None and capture is not None and len(listing['zones'])<=32:
+                areas=ar.async_get(hass)
+                for zone_row in listing['zones']:
+                    entry=registry.async_get(zone_row['anchor'])
+                    area=areas.async_get_area(entry.area_id) if entry and entry.area_id else None
+                    tags=(entry.labels & area.labels)-{'habitus_zone'} if area else set()
+                    if len(tags)!=1:continue
+                    tag=next(iter(tags));refs=zone_summary_refs(config,tag,confirmed=True)
+                    if refs is None:continue
+                    measures=workspace_overview_measurements(hass,registry,latest,zone_row,tag,refs,capture,witness=True)
+                    optical=[row for row in measures if row['kind'] in ('illuminance','coverage')]
+                    if optical:zone_row['light_summary']=optical
+                    climate=[row for row in measures if row['kind'] in ('temperature','humidity')]
+                    if climate:
+                        zone_row['climate_summary']=climate
+                        # Only existing configured chart references, not the
+                        # passive fallback. Reuse the identical capture State.
+                        captured={row.entity_id:state for row,state in capture['rows'].get(zone_row['anchor'],()) or ()}
+                        zone_row.update(search_history=[
+                            {'entity':row['entity'],'unit':row['unit'],'name':sensor.name[:160]}
+                            for row in climate if row['entity'] in refs and row.get('reading_origin')!='unique_assigned_climate'
+                            and (sensor:=captured.get(row['entity']))
+                        ])
+            # The owning App consumes this same authenticated overview for
+            # zone navigation/search. Reuse the ordinary exact-card projection
+            # once on the final roster, independently of dashboard availability.
+            if listing is not None and len(listing['zones'])<=32:
+                workspace_search_cards(hass,registry,latest,listing['zones'])
+        else:
+            listing=(workspace_listing(hass,registry,user,anchor,weather_claims=weather_claims,
+                       weather_candidates=weather_candidates)
+                     if weather_claims is not None else workspace_listing(hass,registry,user,anchor,
+                        **({'include_ordinary_stock_switches':True} if ordinary_stock_switch_inventory else {}),
+                        **({'include_helper_identities':True,'include_device_original_identities':True} if anchor and msg.get('include_device_scope') else {})))
         if listing is None:
             discard_comparison_lease()
             connection.send_error(msg['id'],'unavailable','Not confirmed');return
@@ -2727,6 +2958,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 schedule_sources={} if report_session else None
                 scene_aftercheck_claims=[] if aftercheck_session else None
                 fresh=workspace_listing(hass,registry,latest,anchor,
+                    **({'include_ordinary_stock_switches':True} if ordinary_stock_switch_inventory else {}),
                     **({'include_helper_identities':True,'include_device_original_identities':True} if msg.get('include_device_scope') else {}),
                     **({'comparison_sources':comparison_sources} if comparing else {}),
                     **({'sensor_report_sources':sensor_report_sources,'schedule_sources':schedule_sources} if report_session else {}),
@@ -2735,12 +2967,27 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 discard_comparison_lease()
                 connection.send_error(msg['id'],'changed','Refresh required');return
             if report_session and connection.refresh_token_id==report_session:
-                from .zone_activity_evidence import project_zone_sensor_report_times
+                from .zone_activity_evidence import project_zone_sensor_report_times,project_zone_binary_observations,project_window_climate,project_zone_battery_observation,project_zone_integration_clusters
                 from homeassistant.util import dt as dt_util
+                witness=[];evaluated_at=dt_util.utcnow()
                 report=project_zone_sensor_report_times(anchor,fresh,sensor_report_sources,
                     registry_lookup=registry.async_get,can_read=lambda entity:latest.permissions.check_entity(entity,POLICY_READ),
-                    evaluated_at=dt_util.utcnow())
-                if report is not None:listing['sensor_report_times']=report
+                    evaluated_at=evaluated_at,observation_witness=witness)
+                if report is not None:
+                    listing['sensor_report_times']=report
+                    observed=project_zone_binary_observations(anchor,fresh,sensor_report_sources,report,prepared=witness[0]) if witness else {}
+                    if observed:listing['sensors']={**listing['sensors'],'items':[{**row,'binary_observation':observed[row['entity']]} if row['entity'] in observed else row for row in listing['sensors']['items']]}
+                    if witness:
+                        observation_devices={};observation_dr=dr.async_get(hass)
+                        def observation_device(did):
+                            if did not in observation_devices:observation_devices[did]=observation_dr.async_get(did)
+                            return observation_devices[did]
+                        window=project_window_climate(anchor,fresh,sensor_report_sources,report,registry_lookup=registry.async_get,device_lookup=observation_device,can_read=lambda entity:latest.permissions.check_entity(entity,POLICY_READ),evaluated_at=evaluated_at,prepared=witness[0])
+                        if window:listing['window_climate_observation']={'schema':'pilotsuite/window-climate-observation/1','anchor':anchor,**window}
+                        battery=project_zone_battery_observation(anchor,fresh,sensor_report_sources,report,device_lookup=observation_device,prepared=witness[0])
+                        if battery:listing['battery_observation']={'schema':'pilotsuite/zone-battery-observation/1','anchor':anchor,'items':battery}
+                        clusters=project_zone_integration_clusters(anchor,fresh,sensor_report_sources,report,device_lookup=observation_device,prepared=witness[0])
+                        if clusters:listing['integration_clusters']={'schema':'pilotsuite/zone-integration-clusters/1','anchor':anchor,'items':clusters}
                 if schedule_sources and CORE_VERSION in ('2026.12.2','2026.12.3'):
                     from homeassistant.components.schedule import ScheduleData
                     from homeassistant.components.schedule.const import DATA_SCHEDULE
@@ -2807,7 +3054,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 if tag and ownership.get(tag)=={anchor}:
                     listing['zone_membership_review']=project_zone_membership_review(registry.entities.values(),
                         anchor=anchor,area_id=area_for(owner).id,tag=tag,all_zone_tags=set(ownership),
-                        device_lookup=devices.async_get,
+                        device_lookup=devices.async_get,area_lookup=areas.async_get_area,
                         can_read=lambda entity:latest.permissions.check_entity(entity,POLICY_READ),
                         name_for=lambda row:row.name or row.original_name or row.entity_id,
                         label_lookup=labels.async_get_label)
@@ -2832,8 +3079,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 listing['dry_scenes']=[row for row in listing['dry_scenes'] if row['entity'] not in occupied]
                 if not listing['dry_scenes']:del listing['dry_scenes']
             if summary or rooms:
-                listing['readings']=workspace_readings(hass,registry,latest,anchor,summary)
-                listing['readings_origin']='existing_zone_summary'
+                chosen=workspace_readings(hass,registry,latest,anchor,summary)
+                listing['readings']=merge_unique_assigned_light_readings(fresh['readings'],chosen,summary)
+                origins={r.get('reading_origin') for r in listing['readings']}
+                listing['readings_origin']=('existing_zone_summary_with_direct_measurements' if 'unique_assigned_climate' in origins else
+                    'existing_zone_summary_with_direct_light' if 'unique_assigned_light' in origins else 'existing_zone_summary')
             if msg.get('include_history_sources'):
                 listing['history_sources']=workspace_sensors(hass,registry,latest,anchor,exclusive=True)['items']
                 # Passive chart access follows the exact current read-only
@@ -2862,6 +3112,15 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                         can_control=lambda entity:latest.permissions.check_entity(entity,POLICY_CONTROL),
                         resolve=lambda zone,entity:current(hass,zone,entity))
                     listing['manual_lighting']=manual
+            # Existing stock timer projection, used by either the selected
+            # Brain or the dedicated selected settings read, never twice.
+            if msg.get('include_device_scope') or existing_timers:
+                registry_rows=list(registry.entities.values()) if not existing_timers or len(registry.entities)<=20000 else []
+                timer_identities={}
+                passive_timers=native_passive_timer_helpers(hass,registry,registry_rows,anchor,latest,identities_out=timer_identities) if registry_rows else None
+                if existing_timers and passive_timers is not None:
+                    listing['existing_timer_observation']=passive_timers
+                    if timer_identities:listing['existing_timer_identities']=timer_identities
             if msg.get('include_device_scope'):
                 surface=[item for key in ('members','vacuums','thermostats','scenes','covers') for item in listing[key]]
                 surface.extend(listing['sensors']['items'])
@@ -2872,7 +3131,6 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 # Both display-domain projections use the same current actor and
                 # synchronous registry snapshot. Independent command/camera
                 # access checks continue to resolve their own fresh scope.
-                registry_rows=list(registry.entities.values())
                 player_domains=project_player_domains(anchor,registry_rows,ar.async_get(hass).async_get_area,
                     device_lookup,lr.async_get(hass).async_get_label,can_read,domains=('media_player','camera','remote'))
                 players,cameras=player_domains['media_player'],player_domains['camera']
@@ -2884,8 +3142,6 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 device_originals=listing.pop('device_original_identities',None)
                 if device_originals is not None:
                     listing['device_scope']['device_original_identities']=restrict_device_original_identities(device_originals,listing['device_scope'])
-                timer_identities={}
-                passive_timers=native_passive_timer_helpers(hass,registry,registry_rows,anchor,latest,identities_out=timer_identities)
                 if passive_timers is not None:
                     listing['device_scope']['passive_original_timers']=passive_timers
                     if timer_identities:listing['device_scope']['passive_timer_identities']=timer_identities
@@ -2987,8 +3243,8 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                 native_management_watches.retire(connection)
             if not latest or latest.id!=user.id or latest.is_admin!=user.is_admin or not source._active():
                 connection.send_error(msg['id'],'changed','Refresh required');return
-            weather_claims=[]
-            listing=workspace_listing(hass,registry,latest,None,weather_claims=weather_claims)
+            weather_claims=[];capture=overview_sensor_capture(config)
+            listing=workspace_listing(hass,registry,latest,None,weather_claims=weather_claims,overview_sensor_rows=capture)
             if listing is None:
                 connection.send_error(msg['id'],'unavailable','Not confirmed');return
             if config is not None and len(listing['zones'])<=32:
@@ -2999,15 +3255,19 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                     tags=(entry.labels & area.labels)-{'habitus_zone'} if area else set()
                     if len(tags)!=1:continue
                     tag=next(iter(tags))
-                    refs=zone_summary_refs(config,tag)
+                    refs=zone_summary_refs(config,tag,confirmed=True)
+                    measures=workspace_overview_measurements(hass,registry,latest,zone_row,tag,refs,capture) if refs is not None and capture is not None else []
+                    optical=[row for row in measures if row['kind'] in ('illuminance','coverage')]
+                    if optical:zone_row['light_summary']=optical
+                    climate=[row for row in measures if row['kind'] in ('temperature','humidity')]
+                    if climate or refs:zone_row['climate_summary']=climate
                     if refs:
-                        zone_row['climate_summary']=workspace_readings(hass,registry,latest,zone_row['anchor'],refs,
-                                                                       references_only=True)
                         # Search only explicit zone-level climate references. The
-                        # Brain revalidates read permission and source on opening.
+                        # direct presentation fallback never grants a Brain/History source.
                         zone_row['search_history']=[
                             {'entity':row['entity'],'unit':row['unit'],'name':sensor.name[:160]}
-                            for row in zone_row['climate_summary'] if (sensor:=hass.states.get(row['entity']))
+                            for row in climate if row['entity'] in refs and row.get('reading_origin')!='unique_assigned_climate'
+                            and (sensor:=hass.states.get(row['entity']))
                         ]
                     scene_matches={}
                     for view,entity in existing_scene_calls(config,'habitus-zonen',tag,actor=latest.id):
@@ -3077,6 +3337,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             # Do not resolve a new sensor, read Recorder or infer confidence.
             from .zone_light_observation import project_light_observation
             listing['light_observation']=project_light_observation(listing.get('readings'))
+            if (report_session and connection.refresh_token_id==report_session
+                    and 'sensor_report_times' in listing and witness and sensor_report_sources.get('target_claim')):
+                from .zone_activity_evidence import project_zone_light_preview
+                preview=project_zone_light_preview(anchor,fresh,sensor_report_sources,report,
+                    listing['light_observation'],observation_devices,prepared=witness[0])
+                if preview:listing['light_preview']=preview
             if msg.get('include_device_scope'):
                 from .zone_energy_observation import project_device_energy_observation
                 listing['energy_observation']=project_device_energy_observation(listing.get('sensors'),listing.get('device_scope'))
@@ -3336,10 +3602,27 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             if not runtime or not entry.unique_id or state.attributes.get('id')!=entry.unique_id:
                 feedback_incomplete=True
                 continue
-            review_rule=feedback_available and state.state=='on' and loaded_automation_identity(
-                runtime,entry,state,hass=hass,automation_type=AutomationEntity)
+            current_loaded=(CORE_VERSION in ('2026.12.2','2026.12.3') and
+                loaded_automation_identity(runtime,entry,state,hass=hass,automation_type=AutomationEntity))
+            review_rule=feedback_available and state.state=='on' and current_loaded
+            # Only the existing exact loaded rule supplies optional literal
+            # wait timing and step labels. No template evaluation, parallel
+            # duration interpreter, or additional State/trace read.
+            delay_parser=None;wait_classifier=None
+            if current_loaded:
+                def delay_parser(value):
+                    from homeassistant.helpers.config_validation import positive_time_period
+                    try:return positive_time_period(value)
+                    except (vol.Invalid,ValueError,TypeError,OverflowError):return None
+                if CORE_VERSION=='2026.12.3':
+                    # The stock type classifier only inspects the action's
+                    # top-level keys; no template/trigger validator is called.
+                    def wait_classifier(row):
+                        from homeassistant.helpers.config_validation import determine_script_action
+                        return determine_script_action(row)
             model=configured_topology(getattr(runtime,'raw_config',None),readable,scoped_timer,
-                feedback_admit=feedback_admit if review_rule else None)
+                feedback_admit=feedback_admit if review_rule else None,delay_duration=delay_parser,
+                configured_aliases=current_loaded,wait_classifier=wait_classifier)
             facts=model.pop('_feedback_facts',None) if model is not None else None
             if facts is None:feedback_incomplete=True
             else:feedback_facts[entry.entity_id]=facts
@@ -4765,16 +5048,19 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         if receipt is None:connection.send_error(msg['id'],'refused','Refresh required')
         else:connection.send_result(msg['id'],receipt)
 
-    @ws.websocket_command({'type':DOMAIN+'/dialog',vol.Required('question'):str,vol.Optional('selection'):str})
+    @ws.websocket_command({'type':DOMAIN+'/dialog',vol.Required('question'):str,vol.Optional('selection'):str,
+                           vol.Optional('measurement_only'):bool})
     @ws.async_response
     async def dialog(_hass,connection,msg):
         from .dialog import answer
         user=await source._principal(connection)
         selection=msg.get('selection')
+        measurement_only=msg.get('measurement_only') is True
         if (not user or not source._active() or not 1<=len(msg['question'])<=2500
-                or (selection is not None and len(selection)!=64)):
+                or (selection is not None and len(selection)!=64)
+                or ('measurement_only' in msg and (not measurement_only or selection is not None))):
             connection.send_error(msg['id'],'unavailable','No verified user scope');return
-        connection.send_result(msg['id'],answer(hass,user,msg['question'],selection))
+        connection.send_result(msg['id'],answer(hass,user,msg['question'],selection,measurement_only=measurement_only))
 
     for handler in (ai_task_catalogue,workspace,zone_label_membership,weather_reference,label_metadata,afterrun_review,afterrun_trial,brain_motion_routes,zone_activity,zone_media_command,zone_camera_access,zone_camera_stream,historical_pin_watch,brain_topology,brain_runs,brain_overview_active_paths,review_grants,confirm_grants,temperature,vacuum,scene_capture_preview,scene_aftercheck_watch,scene_difference,scene_preview,scene_existing,automation_yaml,managed_scene_automation_link,managed_scene_device_grant,managed_scene_device_setup,dashboard_threshold,native_zone_buttons,review_end_adoption,end_adoption,end_status,end_preview,inspect,preview,parameter,light_undo_preview,confirm,dialog):ws.async_register_command(hass,handler)
     ws.async_register_command(hass,workspace_diagnostics)
@@ -4796,6 +5082,50 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         StaticPathConfig('/pilotsuite-single-action/brain-anatomy-indices-v1.bin',str(Path(__file__).with_name('brain-anatomy-indices-v1.bin')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-anatomy-segments-v1.json',str(Path(__file__).with_name('brain-anatomy-segments-v1.json')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-anatomy-attribution-v1.txt',str(Path(__file__).with_name('brain-anatomy-attribution-v1.txt')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-attribution.txt',str(Path(__file__).with_name('brain-volume-r48-v1-attribution.txt')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-manifest.json',str(Path(__file__).with_name('brain-volume-r48-v1-manifest.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-overview.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-overview.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-overview.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-overview.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-overview.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-overview.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-0.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-0.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-0.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-0.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-0.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-0.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-1.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-1.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-1.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-1.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-1.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-1.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-10.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-10.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-10.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-10.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-10.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-10.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-11.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-11.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-11.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-11.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-11.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-11.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-12.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-12.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-12.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-12.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-12.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-12.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-2.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-2.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-2.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-2.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-2.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-2.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-3.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-3.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-3.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-3.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-3.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-3.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-4.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-4.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-4.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-4.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-4.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-4.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-5.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-5.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-5.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-5.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-5.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-5.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-6.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-6.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-6.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-6.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-6.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-6.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-7.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-7.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-7.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-7.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-7.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-7.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-8.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-8.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-8.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-8.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-8.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-8.vertices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-9.indices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-9.indices.bin')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-9.ranges.json',str(Path(__file__).with_name('brain-volume-r48-v1-slot-9.ranges.json')),False),
+        StaticPathConfig('/pilotsuite-single-action/brain-volume-r48-v1-slot-9.vertices.bin',str(Path(__file__).with_name('brain-volume-r48-v1-slot-9.vertices.bin')),False),
         StaticPathConfig('/pilotsuite-single-action/brain-motion-routes-v1.js',str(Path(__file__).with_name('brain_motion_routes_view.js')),False),
         StaticPathConfig('/pilotsuite-single-action/zone-activity-v2.js',str(Path(__file__).with_name('zone_activity_panel.js')),False),
         StaticPathConfig('/pilotsuite-single-action/zone-media-detail-v1.js',str(Path(__file__).with_name('zone_media_detail.js')),False),
@@ -4816,6 +5146,11 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
     styx_preview=sidebar is True and styx_text_preview is True
     if styx_preview:
         await register_styx_panel_preview(hass,self_admin)
+    if sidebar:
+        await native_panel_retirement.prepare(hass, source)
+        if native_panel_retirement.enabled(source):
+            if native_panel_retirement.register_retirement_watch(hass, source) is None:
+                raise RuntimeError("PilotSuite retirement watch unavailable")
     register_panel = frontend.async_register_built_in_panel
     visibility = {"show_in_sidebar": sidebar} if "show_in_sidebar" in signature(register_panel).parameters else {}
     register_panel(
@@ -4824,6 +5159,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         sidebar_default_visible=sidebar, frontend_url_path=PANEL, require_admin=sidebar,
         config={
             "pilotsuite_control_protocol": NATIVE_CONTROL_PROTOCOL,
+            **({native_panel_retirement.WATCH_FLAG: True} if sidebar and native_panel_retirement.enabled(source) else {}),
             "pilotsuite_appearance_profile": True,
             "pilotsuite_appearance_savepoints": True,
             **({"pilotsuite_media_exact_witness": True} if media_witnesses is not None else {}),
@@ -4835,6 +5171,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             },
         }, **visibility,
     )
+    native_panel_retirement.remember(hass, source, PANEL)
 
     if sidebar:
         wiki_module='/pilotsuite-single-action/wiki-v1.js'
@@ -4848,6 +5185,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             config={"_panel_custom":{"name":"ps-native-wiki","module_url":wiki_module,
                 "embed_iframe":False,"trust_external":False,"handle_safe_area":False}},
             **({"show_in_sidebar": False} if visibility else {}))
+        native_panel_retirement.remember(hass, source, "pilotsuite-dokumentation")
 
     if sidebar or http_origin is not None:
         swagger_base='/pilotsuite-single-action/swagger'
@@ -4863,3 +5201,4 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             config={"pilotsuite_native_light_http":http_origin is not None,
                 "_panel_custom":{"name":"ps-native-swagger","module_url":swagger_module,
                 "embed_iframe":False,"trust_external":False,"handle_safe_area":False}})
+        native_panel_retirement.remember(hass, source, "pilotsuite-swagger")

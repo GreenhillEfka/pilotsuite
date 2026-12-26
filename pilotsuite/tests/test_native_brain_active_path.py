@@ -1,5 +1,6 @@
 """Contract coverage for current read-only active-path proof."""
 import copy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from runpy import run_path
@@ -26,20 +27,22 @@ class ActivePathTests(unittest.TestCase):
         self.binding = BrainBinding('binary_sensor.anchor','automation.rule','unique',frozenset({self.motion}))
         self.native_actions = [{'action':'timer.start','target':{'entity_id':self.timer}},
                                {'action':'light.turn_on','target':{'entity_id':self.light}}]
-        motion_step = {'platform':'state','entity_id':self.motion,
+        motion_step = {'platform':'state','entity_id':self.motion,'idx':'0','id':'0',
+             'for':None,'attribute':None,
              'from_state':{'entity_id':self.motion,'state':'off'},
              'to_state':{'entity_id':self.motion,'state':'on','last_changed':self.triggered,'context':{'id':'trigger'}}}
-        self.config = {'actions':self.native_actions}
+        self.config = {'triggers':[{'trigger':'state','entity_id':self.motion,'to':'on'}],
+                       'actions':self.native_actions}
         self.trace = {'domain':'automation','item_id':'unique','run_id':'a'*32,
             'state':'stopped','script_execution':'finished','last_step':'action/1','timestamp':{'start':self.started},
             'context':{'id':'run-context','parent_id':'trigger'},'config':copy.deepcopy(self.config),
-            'trace': {'trigger/0':[{'changed_variables':{'trigger':motion_step}}]}}
+            'trace': {'trigger/0':[{'path':'trigger/0','changed_variables':{'trigger':motion_step}}]}}
         for index,(entity,service) in enumerate(((self.timer,'start'),(self.light,'turn_on'))):
             path = f'action/{index}'
             self.trace['trace'][path] = [{'path':path,'timestamp':self.when,'result':{
                 'running_script':False,'params':{'domain':entity.split('.')[0],
                  'service':service,'service_data':{},'target':{'entity_id':[entity]}}}}]
-        self.states = {self.motion:{'attributes':{'device_class':'motion'}}}
+        self.states = {self.motion:{'entity_id':self.motion,'state':'off','attributes':{'device_class':'motion'}}}
         for entity,state in ((self.timer,'active'),(self.light,'on')):
             self.states[entity] = {'entity_id':entity,'state':state,
                 'last_updated':self.when + timedelta(milliseconds=1),
@@ -58,6 +61,75 @@ class ActivePathTests(unittest.TestCase):
                                      'timer_updated':self.states[self.timer]['last_updated'].isoformat(),
                                      'light_updated':self.states[self.light]['last_updated'].isoformat(),
                                      'timer_context':'run-context','light_context':'run-context'})
+
+    def test_current_trigger_discrepancies_withhold_specific_edge(self):
+        other='binary_sensor.other'
+        self.binding=replace(self.binding,inputs=frozenset({self.motion,other}))
+        original=copy.deepcopy(self.config['triggers'][0])
+        self.assertIsNotNone(self.proof())
+        for changed in (
+            {'entity_id':other}, {'from':'on'}, {'to':'off'}, {'to':['on','off']},
+            {'entity_id':[self.motion,other]}, {'attribute':'value'}, {'for':'00:00:10'},
+            {'enabled':False}, {'id':'different'}, {'platform':'state'},
+            {'not_from':'unknown'}, {'entity_id':"{{ 'binary_sensor.motion' }}"},
+        ):
+            with self.subTest(changed=changed):
+                self.config['triggers']=[{**original,**changed}]
+                self.assertIsNone(self.proof())
+        self.config['triggers']=[{'trigger':'state','entity_id':other,'to':'on'},original]
+        self.assertIsNone(self.proof(),'same source at different ordinal is not the recorded trigger')
+        self.config['triggers']=[original]
+        self.assertIsNotNone(self.proof())
+        self.trace['config']['triggers'][0]['entity_id']=other
+        self.assertIsNone(self.proof(),'recorded configuration must also match the actual trigger')
+
+    def test_matching_simple_singleton_and_exact_trace_ordinal(self):
+        original=copy.deepcopy(self.config['triggers'][0])
+        other={'trigger':'state','entity_id':'binary_sensor.other','to':'on'}
+        literal={**original,'entity_id':[self.motion],'from':'off','id':'motion'}
+        self.config['triggers']=[other,literal]
+        self.trace['config']=copy.deepcopy(self.config)
+        steps=self.trace['trace']
+        entry=steps.pop('trigger/0')[0]
+        steps['trigger/1']=[entry];entry['path']='trigger/1'
+        receipt=entry['changed_variables']['trigger']
+        receipt.update(idx='1',id='motion')
+        self.assertIsNotNone(self.proof())
+        for key,bad in (('idx','0'),('id','else'),('for',5),('attribute','x')):
+            with self.subTest(key=key):
+                value=receipt[key];receipt[key]=bad
+                self.assertIsNone(self.proof());receipt[key]=value
+        entry['path']='trigger/0'
+        self.assertIsNone(self.proof())
+        entry['path']='trigger/1';self.assertIsNotNone(self.proof())
+        self.config['triggers']=[other]*64+[literal]
+        self.assertIsNone(self.proof())
+
+    def test_coarse_ongoing_witness_never_claims_old_current_edge(self):
+        self.config['triggers'][0]['entity_id']='binary_sensor.other'
+        self.assertIsNone(self.proof())
+        def coarse():
+            return project_active_path(self.trace,self.binding,'a'*32,current_config=self.config,
+                get_state=self.states.get,can_use=self.allowed.__contains__,now=self.now,
+                rule_enabled_since=self.enabled_since,include_coarse=True)
+        proof=coarse()
+        self.assertEqual(set(proof),{'timer','light','finishes_at','timer_updated','light_updated','timer_context','light_context'})
+        self.assertEqual(proof['light'],self.light)
+        self.states[self.light]['context']['id']='manual'
+        self.assertIsNone(coarse())
+
+    def test_unknown_or_wrong_current_input_cannot_claim_current_edge(self):
+        for state in ('unknown','unavailable'):
+            self.states[self.motion]['state']=state
+            self.assertIsNone(self.proof())
+        self.states[self.motion]['state']='off'
+        self.assertIsNotNone(self.proof(),'motion may end while its timer is still active')
+        for flag in ('assumed_state','restored'):
+            self.states[self.motion]['attributes'][flag]='false'
+            self.assertIsNone(self.proof())
+            del self.states[self.motion]['attributes'][flag]
+        self.states[self.motion]['entity_id']='binary_sensor.other'
+        self.assertIsNone(self.proof())
 
     def test_current_enabled_interval_must_precede_attested_trigger(self):
         self.assertIsNotNone(self.proof())
@@ -193,7 +265,7 @@ class ActivePathTests(unittest.TestCase):
 
     def test_only_the_recorded_then_branch_can_prove_the_pair(self):
         guard=[{'condition':'state','entity_id':self.motion,'state':'on'}]
-        self.config={'actions':[{'if':guard,'then':self.native_actions}]}
+        self.config={**self.config,'actions':[{'if':guard,'then':self.native_actions}]}
         self.trace['config']=copy.deepcopy(self.config)
         steps=self.trace['trace']
         for index in (0,1):
@@ -222,7 +294,7 @@ class ActivePathTests(unittest.TestCase):
                  {'action':'light.turn_on','target':{'entity_id':'light.other'}}]
         branches=[{'conditions':[dict(guard,state='off')],'sequence':earlier},
                   {'conditions':[guard],'sequence':self.native_actions}]
-        self.config={'actions':[{'choose':branches}]}
+        self.config={**self.config,'actions':[{'choose':branches}]}
         self.trace['config']=copy.deepcopy(self.config)
         self.assertEqual(module['configured_active_pairs'](self.config),
                          (('timer.other','light.other'),(self.timer,self.light)))

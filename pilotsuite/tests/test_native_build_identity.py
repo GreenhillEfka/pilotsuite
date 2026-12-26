@@ -48,13 +48,18 @@ class NativeBuildIdentityTests(unittest.TestCase):
 
     def test_historical_inventory_remains_exact_with_new_current_member(self):
         prior = "af1d0e2ec67f8cabd668e11175ad3e2a0d51ed65"
-        # All fourteen currently approved additions postdate this exact frozen 199-member
+        # The exact twenty-four source additions and reviewed atlas assets postdate this frozen 199-member
         # ref. Preserve its independently frozen name fingerprint, not a generic
         # current-minus-one-member allowance.
         later = {"native_ai_data_authority.py", "stable_private_maintenance.py", "stable_private_enrollment.py",
                  "zone_light_observation.py", "zone_energy_observation.py", "house_presence_observation.py", "house_weather_observation.py",
                  "native_scene_aftercheck.py", "native_direct_undo_timeline.py", "sensor_comparison.py", "native_sensor_comparison.py",
-                 "native_departure_coverage.py", "zone_schedule_window.py", "presence_civil_hours.py"}
+                 "native_departure_coverage.py", "zone_schedule_window.py", "presence_civil_hours.py",
+                 "hermes_transport/__init__.py", "hermes_transport/hermes_catalog_tls.py",
+                 "hermes_transport/hermes_manual_chat.py", "hermes_transport/hermes_models_contract.py",
+                 "hermes_transport/hermes_native_contract.py", "native_hermes_direct.py", "native_hermes_entry.py",
+                 "native_hermes_options.py", "native_panel_retirement.py", "native_workspace_retired.js"}
+        later |= set(MEMBERS["REVIEWED_DATA_SHA256"]) - set(MEMBERS["HISTORICAL_REVIEWED_DATA_SHA256"])
         self.assertTrue(later <= self.records.keys())
         old = {name: content for name, content in self.records.items() if name not in later}
         self.assertEqual(MEMBERS["validate_records"](old, historical_commit=prior), old)
@@ -121,10 +126,73 @@ class NativeBuildIdentityTests(unittest.TestCase):
             dest = root / PACKAGE / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(value)
-        for name in (Path("hacs.json"), GEN["APP_MODEL"], GEN["APP_ZONE"]):
+        brain_assets = tuple(BUILDER.__globals__["REVIEWED_APP_MODULES"]) + tuple(BUILDER.__globals__["REVIEWED_DATA_SHA256"])
+        app = Path("pilotsuite/pilotsuite")
+        for name in (Path("hacs.json"), GEN["APP_MODEL"], GEN["APP_ZONE"],
+                     app / "panel_assets.py", app / "web/brain-scene.js",
+                     *(app / "web/app-panel" / asset for asset in brain_assets)):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes((ROOT / name).read_bytes())
+
+    def test_exact_committed_brain_assets_cannot_drift_from_native_pair(self):
+        app = Path("pilotsuite/pilotsuite")
+        brain = app / "web/app-panel/brain-v7.js"
+        media = app / "web/app-panel/zone-media-detail-v1.js"
+        data = app / "web/app-panel/brain-anatomy-indices-v1.bin"
+        classic = app / "web/brain-scene.js"
+        manifest = app / "panel_assets.py"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.materialize(root)
+            def git(*args):
+                return subprocess.check_output(("git", "-C", str(root), *args), stderr=subprocess.STDOUT)
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+            git("init", "-q")
+            commit()
+            base = git("rev-parse", "HEAD").decode().strip()
+            globals_ = BUILDER.__globals__
+            previous = globals_["git"]
+            globals_["git"] = git
+            try:
+                baseline = BUILDER(base)
+                for path, replacement in (
+                    (brain, (root / brain).read_bytes() + b"\n// Stale App Brain.\n"),
+                    (data, (root / data).read_bytes() + b"\0"),
+                    (classic, (root / classic).read_bytes() + b"\n// Stale classic Brain.\n"),
+                    (manifest, (root / manifest).read_bytes().replace(
+                        b'"brain-v7.js": "native_brain.js"', b'"brain-v7.js": "shared_brain_scene.js"')),
+                    (manifest, (root / manifest).read_bytes() +
+                     b"\nPANEL_ASSETS['brain-v7.js'] = 'shared_brain_scene.js'\n"),
+                    (manifest, (root / manifest).read_bytes() +
+                     b"\nPANEL_ASSETS.update({'brain-v7.js': 'shared_brain_scene.js'})\n"),
+                    (manifest, (root / manifest).read_bytes().replace(
+                        b'PANEL_DATA_ASSETS = {', b'PANEL_DATA_ASSETS = {\n    "brain-v7.js": "brain-v7.js",')),
+                    (manifest, (root / manifest).read_bytes().replace(
+                        b'PANEL_DATA_SHA256 = {', b'PANEL_DATA_SHA256 = {\n    "foreign.bin": "stale",')),
+                    (media, (root / media).read_bytes() + b"\n// Stale media module.\n"),
+                    (media, None),
+                    (brain, None),
+                ):
+                    with self.subTest(path=path, missing=replacement is None):
+                        target = root / path
+                        original = target.read_bytes()
+                        if replacement is None:
+                            target.unlink()
+                        else:
+                            self.assertNotEqual(replacement, original)
+                            target.write_bytes(replacement)
+                        commit()
+                        # A dirty working copy cannot repair a mismatched exact Git ref.
+                        target.write_bytes(original)
+                        with self.assertRaisesRegex(ValueError, "committed App Brain"):
+                            BUILDER("HEAD")
+                        self.assertEqual(BUILDER(base), baseline)
+                        git("reset", "--hard", base)
+            finally:
+                globals_["git"] = previous
 
     def test_current_zip_rejects_stale_app_and_stale_frontend(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -155,6 +223,13 @@ class NativeBuildIdentityTests(unittest.TestCase):
                 self.assertNotEqual(GEN["expected"](root)[PACKAGE/"zone.js"], self.records["zone.js"])
                 old_app = (root / GEN["APP_MODEL"]).read_bytes()
                 GEN["sync"](False, root)
+                commit()
+                # Current package validation covers every committed mirror.
+                # Repairing generated identity alone is insufficient.
+                with self.assertRaisesRegex(ValueError, "stale or missing committed App Brain asset: zone-media-detail-v1.js"):
+                    BUILDER("HEAD")
+                mirror = root / "pilotsuite/pilotsuite/web/app-panel/zone-media-detail-v1.js"
+                mirror.write_bytes(media.read_bytes().replace(b"import('/pilotsuite-single-action/", b"import('./"))
                 commit()
                 self.assertNotEqual(BUILDER("HEAD")[2], first)
                 app_model = root / GEN["APP_MODEL"]

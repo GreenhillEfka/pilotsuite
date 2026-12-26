@@ -1,5 +1,5 @@
 'use strict';
-const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+const assert=require('node:assert/strict'),path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const source=name=>path.resolve(__dirname,'../custom_components/pilotsuite_single_action',name);
 const appSource=name=>path.resolve(__dirname,'../pilotsuite/pilotsuite/web/app-panel',name);
@@ -9,41 +9,15 @@ const assets={
  'brain-anatomy-slots-v1.js':'brain_anatomy_slots.js','brain-anatomy-preferences-v1.js':'brain_anatomy_preferences.js',
  'brain-anatomy-vertices-v1.bin':'brain-anatomy-vertices-v1.bin','brain-anatomy-indices-v1.bin':'brain-anatomy-indices-v1.bin',
  'brain-anatomy-segments-v1.json':'brain-anatomy-segments-v1.json'};
-const vertices=fs.readFileSync(source('brain-anatomy-vertices-v1.bin')),indices=fs.readFileSync(source('brain-anatomy-indices-v1.bin'));
-const segments=JSON.parse(fs.readFileSync(source('brain-anatomy-segments-v1.json')));
-function trianglePoint(slot){
- const {start,count,center}=segments.find(row=>row.id===slot);
- let best=Infinity,point=null;
- const vertex=index=>{const offset=indices.readUInt32LE(index*4)*24;return [0,4,8].map(n=>vertices.readFloatLE(offset+n));};
- for(let index=start;index<start+count;index+=3){
-  const [a,b,c]=[vertex(index),vertex(index+1),vertex(index+2)];
-  const u=b.map((value,k)=>value-a[k]),v=c.map((value,k)=>value-a[k]);
-  if(u[1]*v[2]===u[2]*v[1]&&u[2]*v[0]===u[0]*v[2]&&u[0]*v[1]===u[1]*v[0])continue;
-  const candidate=a.map((value,k)=>(value+b[k]+c[k])/3);
-  const distance=candidate.reduce((sum,value,k)=>sum+(value-center[k])**2,0);
-  if(distance<best){point=candidate;best=distance;}
- }
- assert(point,'actual triangle available for slot');
- return point;
-}
-function projectedPoint(point,projection,width,height){
- const {modelCenter:center,modelScale:[scale],rotation:[cy,sy,cp,sp],lens:[distance,xFocal,yFocal],pan:[panX,panY]}=projection;
- const [x,y,z]=point.map((value,k)=>(value-center[k])*scale);
- const side=cy*x+sy*z,forward=cy*z-sy*x,depth=distance-sp*y-cp*forward;
- return {x:(1+side*xFocal/depth+panX)*width/2,y:(1-(cp*y-sp*forward)*yFocal/depth-panY)*height/2};
-}
-function visibleRange(range,projection){
- const {modelCenter:center,modelScale:[scale],rotation:[cy,sy,cp,sp],lens:[distance,xFocal,yFocal],pan:[panX,panY]}=projection;
- let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
- for(let i=range.offset/2;i<range.offset/2+range.count;i++){
-  const start=indices.readUInt32LE(i*4)*24;
-  const [x,y,z]=[0,4,8].map((offset,k)=>(vertices.readFloatLE(start+offset)-center[k])*scale);
-  const side=cy*x+sy*z,forward=cy*z-sy*x,depth=distance-(sp*y+cp*forward);
-  assert(depth>0,'selected mesh lies in front of camera');
-  const sx=side*xFocal/depth+panX,syScreen=(cp*y-sp*forward)*yFocal/depth+panY;
-  minX=Math.min(minX,sx);maxX=Math.max(maxX,sx);minY=Math.min(minY,syScreen);maxY=Math.max(maxY,syScreen);
- }
- return {minX,maxX,minY,maxY};
+// brainZoneAnchors places these two fixed keys at positions 13 and 28.
+function projectedPin(key,yaw,width,height){
+ const x=key==='binary_sensor.synthetic_zone' ? .51 : -.51,y=.13,z=-.37;
+ const a=yaw*Math.PI/180,b=9*Math.PI/180;
+ const side=Math.cos(a)*x+Math.sin(a)*z,forward=Math.cos(a)*z-Math.sin(a)*x;
+ const depth=5-Math.sin(b)*y-Math.cos(b)*forward;
+ assert(depth>0);
+ const scale=1.48*Math.min(width,height)/depth;
+ return [width/2+side*scale,height/2-(Math.cos(b)*y-Math.sin(b)*forward)*scale];
 }
 
 (async()=>{
@@ -54,28 +28,27 @@ function visibleRange(range,projection){
    const origin='https://native-brain.test',instance='e'.repeat(64),actor='synthetic-actor';
    const anchor='binary_sensor.synthetic_zone',visual='registry:'+'b'.repeat(32),other='registry:'+'a'.repeat(32);
    const key='pilotsuite.brain-anatomy-slots.v1:'+actor+':'+instance;
+   const meshes=[];
    await page.route(origin+'/**',req=>{
     const name=new URL(req.request().url()).pathname.slice(1),file=assets[name];
+    if(name.endsWith('.bin')||name.endsWith('.ranges.json'))meshes.push(name);
     if(file)return req.fulfill({path:app?appSource(name):source(file),contentType:name.endsWith('.bin')?'application/octet-stream':name.endsWith('.json')?'application/json':'application/javascript'});
     return req.fulfill({contentType:'text/html',body:app?'<ps-zone-action data-pilot-app-shell="true"></ps-zone-action>':'<ps-zone-action></ps-zone-action>'});
    });
    await page.goto(origin+'/');
    await page.addScriptTag({path:app?appSource('zone-v27.js'):source('zone.js')});
    await page.evaluate(({instance,actor,anchor,visual,other})=>{
-    window.draws=[];window.calls=[];
-    const glPrototype=WebGLRenderingContext.prototype,draw=glPrototype.drawElements,locationOf=glPrototype.getUniformLocation,locations=new WeakMap();
-    glPrototype.getUniformLocation=function(program,name){const result=locationOf.call(this,program,name);if(result)locations.set(result,name);return result;};
-    for(const method of ['uniform1f','uniform2f','uniform3f','uniform4f']){
-     const assign=glPrototype[method];
-     glPrototype[method]=function(location,...values){
-      const name=locations.get(location);
-      if(name==='baseColor')this.lastTint=values;
-      else if(name){this.projection??={};this.projection[name]=values;}
-      return assign.call(this,location,...values);
-     };
-    }
-    WebGLRenderingContext.prototype.drawElements=function(mode,count,type,offset){
-     window.draws.push({count,offset,tint:this.lastTint});window.lastProjection=this.projection;return draw.call(this,mode,count,type,offset);
+    window.calls=[];window.framesByCanvas=new WeakMap();
+    const gl=WebGLRenderingContext.prototype,draw=gl.drawElements,uniform=gl.uniform3f,locate=gl.getUniformLocation;
+    gl.getUniformLocation=function(program,name){
+     const location=locate.call(this,program,name);if(name==='baseColor')this.base=location;return location;
+    };
+    gl.uniform3f=function(location,...rgb){
+     if(location===this.base)this.tint=rgb;return uniform.call(this,location,...rgb);
+    };
+    gl.drawElements=function(mode,count,type,offset){
+     const result=draw.call(this,mode,count,type,offset);
+     window.framesByCanvas.set(this.canvas,[count,offset,this.tint]);return result;
     };
     window.scopeInstance=instance;window.missing=false;
     const host=document.querySelector('ps-zone-action'),connection=Object.assign(new EventTarget(),{connected:true});
@@ -120,16 +93,30 @@ function visibleRange(range,projection){
    assert.match(await complete.locator('[data-brain-inventory-entity="sensor.fixture_inventory_7"]').textContent(),/7 °C/);
    assert.match(await complete.locator('[data-brain-inventory-entity="input_boolean.fixture_inventory_17"]').textContent(),/Ein/);
    assert(await complete.locator('.brain-inventory-entry').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth+2)),'bounded inventory rows fit');
-   await firstMini.getByText(/Dieselbe anatomische Zone/).waitFor();
-   const startRange=(await page.evaluate(()=>draws)).at(-1);
+   const otherKey='binary_sensor.other_zone',color='#24b6a6';
+   const symbolic=async(root,selected=true)=>{
+    const expected=(selected?'Zonenfarbe':'Zonenfarben')+' aus bestätigter Browser-Zuordnung · Symbolische Karte; keine räumliche Atlaszuordnung.';
+    const note=root.locator(selected?'.brain-mini-anatomy-status':'.brain-anatomy-status');
+    await note.filter({hasText:expected}).waitFor();
+    assert.equal(await note.textContent(),expected);
+    const stage=root.locator('.brain-figure');
+    assert(await stage.isVisible());
+    assert(await stage.evaluate(el=>!el.matches('[data-anatomy-fully-bound],[data-anatomy-anchored],[data-anatomy-underlay]')&&!el.querySelector('canvas')));
+    if(selected){
+     const crumb=root.locator('.native-brain-crumbs [aria-current="location"]');
+     assert.equal(await crumb.textContent(),'Testzone');
+     const dot=crumb.locator('.brain-overview-swatch[data-zone-key="'+anchor+'"] circle');
+     assert(await dot.isVisible());assert.equal(await dot.getAttribute('fill'),color);
+    }
+   };
+   await symbolic(firstMini);
+   assert.deepEqual(meshes,[]);
    const taller=firstMini.locator('.brain-figure');
    assert.equal(await taller.getAttribute('data-brain-mini-viewport'),'');
    const geometry=await taller.evaluate(el=>({height:el.clientHeight,width:el.clientWidth,minimum:parseFloat(getComputedStyle(el).minHeight),
-    canvas:el.querySelector('canvas').getBoundingClientRect().toJSON(),stage:el.getBoundingClientRect().toJSON()}));
+    drawing:el.querySelector('svg.brain-drawing').getBoundingClientRect().toJSON()}));
    assert(geometry.height>=Math.floor(geometry.minimum)-2&&geometry.height>=(width===320?480:550),JSON.stringify(geometry));
-   assert(Math.abs(geometry.canvas.width-geometry.width)<=2&&Math.abs(geometry.canvas.height-geometry.height)<=2,'one stage/canvas size');
-   const bounds=visibleRange(startRange,await page.evaluate(()=>lastProjection));
-   assert(bounds.minX>=-1&&bounds.maxX<=1&&bounds.minY>=-1&&bounds.maxY<=1,'selected mesh is not clipped at home: '+JSON.stringify(bounds));
+   assert(geometry.width>0&&Math.abs(geometry.drawing.width-geometry.width)<=2&&Math.abs(geometry.drawing.height-geometry.height)<=2,'one stage/SVG size');
    assert.deepEqual(await page.evaluate(()=>calls.filter(req=>req.type.endsWith('/brain_topology')).map(req=>req.anchor)),[anchor]);
    assert.deepEqual(await record(),seeded);
    const beforeIncomplete=await page.evaluate(()=>calls.filter(req=>req.type.endsWith('/brain_topology')).length);
@@ -177,84 +164,151 @@ function visibleRange(range,projection){
     await waitLock(()=>page.evaluate(async k=>!(await navigator.locks.query()).held.some(row=>row.name===k),replacementKey),'test holder released');
     assert.equal(await page.evaluate(k=>localStorage.getItem(k),replacementKey),null,'no late assignment after '+cause);
    }
+   // Capture the automatic check before the symbolic result clears the box.
+   const bounded=async(promise,label)=>{
+    let timer;
+    try{return await Promise.race([promise,new Promise((_,reject)=>{
+     timer=setTimeout(()=>reject(new Error('timeout: '+label)),10000);
+    })]);}finally{clearTimeout(timer);}
+   };
+   const holdSegments=async()=>{
+    const name='brain-anatomy-segments-v1.json',url=origin+'/'+name;
+    let enter,release,done,fail;
+    const hit=new Promise(resolve=>{enter=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+    const complete=new Promise((resolve,reject)=>{done=resolve;fail=reject;});
+    await page.route(url,async route=>{
+     const request=route.request();
+     let end;
+     const terminal=new Promise(resolve=>{end=resolve;});
+     const finished=r=>{if(r===request)end('finished');};
+     const failed=r=>{if(r===request)end('failed');};
+     page.on('requestfinished',finished);page.on('requestfailed',failed);
+     enter(request);
+     try{
+      await gate;
+      assert.equal(request.url(),url);assert.equal(request.method(),'GET');
+      // Read the exact fixture asset separately: a real file error is
+      // never excused by the intentionally cancelled browser request.
+      const body=require('node:fs').readFileSync(app?appSource(name):source(name));
+      let fulfillmentError=null;
+      try{await route.fulfill({status:200,body,contentType:'application/json'});}
+      catch(error){fulfillmentError=error;}
+      if(await bounded(terminal,'metadata terminal')==='failed'){
+       // Only the same exact held request's terminal cancellation qualifies,
+       // even when fulfilling the already retired route itself rejected.
+       assert.match(request.failure()?.errorText??'',/^(?:Load request )?cancelled$/);
+      }else{
+       if(fulfillmentError)throw fulfillmentError;
+       const response=await request.response();
+       assert.equal(response?.request(),request);assert.equal(response.status(),200);
+       assert.equal(await response.finished(),null);assert.equal(request.failure(),null);
+      }
+      done(request);
+     }catch(error){fail(error);}
+     finally{page.off('requestfinished',finished);page.off('requestfailed',failed);}
+    },{times:1});
+    return {hit,release,complete};
+   };
+   const noPaint=async count=>{
+    assert.equal(await panel.locator('.brain-anatomy-status:visible,.brain-mini-anatomy-status:visible,canvas.brain-anatomy-underlay,[data-anatomy-underlay],[data-anatomy-anchored],[data-anatomy-fully-bound]').count(),0);
+    assert(await panel.locator('.brain-zone-hull,.brain-overview-swatch circle').evaluateAll(nodes=>
+     nodes.every(el=>!['#24b6a6','#66b0f3','#8291a8'].includes(el.getAttribute('fill')?.toLowerCase()))));
+    assert.equal(meshes.length,count);
+   };
+   const releaseAndSettle=async(held,count)=>{
+    await noPaint(count);
+    held.release();
+    assert.equal(await bounded(held.complete,'metadata completion'),await held.hit);
+    await noPaint(count);
+    await bounded(page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))),'two paint frames');
+    await noPaint(count);
+   };
+   const pending=await holdSegments(),meshStart=meshes.length;
    await page.evaluate(value=>{scopeInstance=value;calls.length=0;host.openView('brain');},instance);
-   await toggle.waitFor();
+   await toggle.waitFor();await bounded(pending.hit,'initial metadata route');
    assert.equal(await toggle.isChecked(),true);
    const before=await page.evaluate(()=>calls.length);
-   await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
+   const figure=panel.locator('.brain-figure'),hulls=figure.locator('.brain-zone-hull');
+   const filled=async()=>assert(await hulls.evaluateAll(rows=>rows.length===2&&rows.every(el=>
+    el.getBoundingClientRect().width>0&&Number(getComputedStyle(el).fillOpacity)>0)));
+   await toggle.uncheck();await releaseAndSettle(pending,meshStart);
+   assert.equal(await toggle.isChecked(),false);
+   assert.equal(await panel.locator('.brain-anatomy-status').isVisible(),false);
+   await filled();
+   const overview=async otherColor=>{
+    await symbolic(panel,false);assert.equal(await toggle.isChecked(),false);await filled();
+    for(const [key,fill] of [[anchor,color],[otherKey,otherColor]]){
+     assert.equal(await figure.locator('[data-zone-volume="'+key+'"]').getAttribute('fill'),fill);
+     assert.equal(await panel.locator('.brain-overview-name [data-zone-key="'+key+'"] circle').getAttribute('fill'),fill);
+    }
+   };
+   await toggle.click();await overview('#66b0f3');
    assert.equal(await page.evaluate(()=>calls.length),before);
    const first=await record();assert.deepEqual(first.assignments,[[other,0],[visual,1]]);
-   const full=(await page.evaluate(()=>draws)).slice(-14);
-   assert.equal(full.length,14);
-   assert.deepEqual(startRange,full[1],'first ordinary Mini used the exact same selected range and color');
-   assert.deepEqual(full[1].tint,[0x24/255,0xb6/255,0xa6/255]);
-   assert.equal(await panel.locator('[data-zone-volume="'+anchor+'"]').getAttribute('fill'),'#24b6a6');
-   const figure=panel.locator('.brain-figure'),hulls=figure.locator('.brain-zone-hull');
-   assert.equal(await figure.getAttribute('data-anatomy-fully-bound'),'');
-   assert(await hulls.evaluateAll(rows=>rows.every(el=>getComputedStyle(el).fillOpacity==='0')),'successful fully bound anatomy has no competing symbolic fills');
-   assert.equal(await figure.getAttribute('data-anatomy-anchored'),'');
+   assert.deepEqual(first,seeded);assert.equal(meshes.length,meshStart);
    const namedPins=figure.locator('[data-brain-zone-name]');
    assert.deepEqual((await namedPins.evaluateAll(nodes=>nodes.map(el=>[el.dataset.brainZoneName,getComputedStyle(el,'::after').content]))).sort(),
     [['Andere Zone','"Andere Zone"'],['Testzone','"Testzone"']]);
    assert.deepEqual((await panel.locator('.brain-overview-name').allTextContents()).sort(),['Andere Zone','Testzone']);
-   const exactPosition=async()=>{
-    const geometry=await figure.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,
-      pins:[...el.querySelectorAll('[data-brain-zone-name]')].map(pin=>({name:pin.dataset.brainZoneName,x:parseFloat(pin.style.left),y:parseFloat(pin.style.top)}))}));
-    const projection=await page.evaluate(()=>lastProjection);
-    for(const pin of geometry.pins){
-     const expected=projectedPoint(trianglePoint(pin.name==='Testzone'?1:0),projection,geometry.width,geometry.height);
-     assert(Math.abs(pin.x-expected.x)<1&&Math.abs(pin.y-expected.y)<1,'zone label follows its actual mesh triangle: '+JSON.stringify({pin,expected}));
+   const exactPosition=async yaw=>{
+    const {width,height,pins}=await figure.evaluate(el=>{
+     const {width,height}=el.querySelector('svg.brain-drawing').viewBox.baseVal;
+     return {width,height,pins:[...el.querySelectorAll('[data-brain-zone-name]')].map(pin=>
+      [pin.dataset.brainKey,pin.dataset.brainZoneName,parseFloat(pin.style.left),parseFloat(pin.style.top)])};
+    });
+    assert.deepEqual(pins.map(([key,name])=>[key,name]).sort(),[[otherKey,'Andere Zone'],[anchor,'Testzone']]);
+    for(const [key,,x,y] of pins){
+     const [px,py]=projectedPin(key,yaw,width,height);
+     assert(Math.abs(x-px)<1&&Math.abs(y-py)<1,'symbolic position '+key);
     }
-    return geometry.pins;
+    return pins;
    };
-   const anchoredPositions=await exactPosition();
+   const home=await exactPosition(57);
    await panel.getByRole('button',{name:'Links drehen',exact:true}).click();
-   assert.notDeepEqual(await exactPosition(),anchoredPositions,'rotation moves the same exact mapped triangle');
+   assert.notDeepEqual(await exactPosition(42),home);
    await panel.getByRole('button',{name:'Ansicht zurücksetzen',exact:true}).click();
-   await exactPosition();
+   await exactPosition(57);
    const exactPin=panel.getByRole('button',{name:'In Testzone zoomen',exact:true});await exactPin.focus();
    const focused=figure.locator('.brain-zone-hull.is-focused');assert.equal(await focused.count(),1);
-   assert(await focused.evaluate(el=>getComputedStyle(el).fillOpacity==='0'&&getComputedStyle(el).strokeOpacity==='1'&&getComputedStyle(el).strokeDasharray!=='none'));
-   await toggle.focus();await toggle.uncheck();assert.equal(await figure.getAttribute('data-anatomy-fully-bound'),null);
-   assert.equal(await figure.getAttribute('data-anatomy-anchored'),null);
-   assert(await hulls.evaluateAll(rows=>rows.every(el=>Number(getComputedStyle(el).fillOpacity)>0)),'explicit symbolic fallback keeps its actual filled regions');
-   await toggle.check();await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
-   assert.equal(await figure.getAttribute('data-anatomy-fully-bound'),'');
-
-   // Existing state feed is the sole source. Verify actual mesh range tint,
-   // not CSS or a badge standing in for the anatomical segment.
-   const feed=state=>page.evaluate(({anchor,state})=>{
-     const h=host.ha;host.hass={...h,states:{...h.states,[anchor]:{entity_id:anchor,...state}}};
-   },{anchor,state});
-   const tints=()=>page.evaluate(({offset,count})=>draws.filter(r=>r.offset===offset&&r.count===count).slice(-8).map(r=>r.tint),full[1]);
+   assert.equal(await focused.getAttribute('data-zone-volume'),anchor);
+   assert(await focused.evaluate(el=>{const s=getComputedStyle(el);return Number(s.fillOpacity)>0&&s.strokeOpacity==='1'&&parseFloat(s.strokeWidth)===2;}));
+   await toggle.focus();assert.equal(await focused.count(),0);
+   const namedZone=figure.locator('[data-brain-zone-name="Testzone"]');
+   for(let i=0;i<24&&!(await namedZone.isVisible());i++)await panel.getByRole('button',{name:'Links drehen',exact:true}).click();
+   await namedZone.waitFor();await figure.scrollIntoViewIfNeeded();
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   // The other anchor has an overview row but no current HA state.
+   const presence=async(state,attributes={},arrival=false)=>{
+    const expected=attributes.assumed_state||attributes.restored?'unknown':state;
+    const result=await namedZone.evaluate((pin,{anchor,state,attributes})=>{
+     const h=host.ha;
+     host.hass={...h,states:{...h.states,[anchor]:{entity_id:anchor,state,attributes}}};
+     const style=getComputedStyle(pin,'::after');
+     return [pin.dataset.zonePresence,pin.hasAttribute('data-presence-arrival'),style.animationName,
+      style.backgroundColor==='rgb(9, 107, 137)',pin.getAttribute('aria-description')];
+    },{anchor,state,attributes});
+    const label={on:'Anwesend',off:'Nicht anwesend',unknown:'Anwesenheit unbekannt'}[expected];
+    assert.deepEqual(result,[expected,arrival,arrival?'ps-zone-arrival':'none',expected==='on',label]);
+    const row=panel.locator('.brain-overview-zone').filter({has:page.locator('[data-zone-key="'+anchor+'"]')});
+    assert.equal(await row.locator('.brain-overview-presence').textContent(),label);
+    assert.equal(await figure.locator('[data-zone-volume="'+anchor+'"]').getAttribute('data-presence'),expected);
+    assert.equal(await figure.locator('[data-zone-volume="'+otherKey+'"]').getAttribute('data-presence'),'unknown');
+    assert.equal(await figure.locator('[data-brain-zone-name="Andere Zone"][data-presence-arrival]').count(),0);
+    await overview('#66b0f3');
+   };
    const requestCount=await page.evaluate(()=>calls.length);
-   await feed({state:'on',attributes:{}});
-   await page.waitForTimeout(600);
-   const animated=await tints();
-   assert(new Set(animated.map(JSON.stringify)).size>1,'verified active mesh segment pulses');
-   const untouched=await page.evaluate(({offset,count})=>draws.filter(r=>r.offset===offset&&r.count===count).slice(-8).map(r=>r.tint),full[0]);
-   assert(untouched.every(t=>JSON.stringify(t)===JSON.stringify(full[0].tint)),'other segment unchanged');
+   await presence('on',{},true);
    await page.emulateMedia({reducedMotion:'reduce'});
-   await page.waitForFunction(()=>matchMedia('(prefers-reduced-motion: reduce)').matches);await page.waitForTimeout(800);
-   const stopped=await page.evaluate(()=>draws.length);
-   await page.waitForTimeout(400);
-   assert.equal(await page.evaluate(()=>draws.length),stopped,'reduced motion stops animation');
-   assert.notDeepEqual((await tints()).at(-1),full[1].tint,'static presence emphasis');
-   await feed({state:'on',attributes:{assumed_state:true}});
-   assert.deepEqual((await tints()).at(-1),full[1].tint,'assumed presence is neutral');
-   await feed({state:'on',attributes:{restored:true}});
-   assert.deepEqual((await tints()).at(-1),full[1].tint,'restored presence is neutral');
-   await feed({state:'off',attributes:{}});
-   assert.deepEqual((await tints()).at(-1),full[1].tint);
+   await page.waitForFunction(()=>matchMedia('(prefers-reduced-motion: reduce)').matches);
+   await figure.locator('[data-presence-arrival]').waitFor({state:'detached'});
+   await presence('on');await presence('off');await presence('on');
+   await presence('on',{assumed_state:true});
+   await presence('on',{restored:true});
+   await presence('unknown');await presence('off');
    assert.equal(await page.evaluate(()=>calls.length),requestCount,'no extra HA reads');
    await page.emulateMedia({reducedMotion:'no-preference'});
 
-   // Exact real-renderer hover wheel carries the same selective native
-   // zone read across the semantic threshold, without a click or page jump.
-   const namedZone=figure.locator('[data-brain-zone-name="Testzone"]');
-   for(let i=0;i<24&&!(await namedZone.isVisible());i++)await panel.getByRole('button',{name:'Links drehen',exact:true}).click();
-   await namedZone.waitFor();
-   await figure.scrollIntoViewIfNeeded();
+   // Two wheel ticks over one visible marker, with no read on the first.
    const beforeWheel=await page.evaluate(()=>calls.length);
    const wheel=deltaY=>namedZone.evaluate((el,deltaY)=>{const box=el.getBoundingClientRect();
     return el.dispatchEvent(new WheelEvent('wheel',{deltaY,bubbles:true,cancelable:true,clientX:box.left+box.width/2,clientY:box.top+box.height/2}));
@@ -264,12 +318,20 @@ function visibleRange(range,projection){
    assert.equal(await wheel(-80),false);
    await panel.getByText('Zonenkarte: Testzone',{exact:true}).waitFor();
    assert.deepEqual(await page.evaluate(n=>calls.slice(n).filter(req=>req.type.endsWith('/brain_topology')).map(req=>req.anchor),beforeWheel),[anchor]);
+   assert.deepEqual(await record(),first);
+   if(app){
+    // No registry watch in this synthetic App shell. The drill cannot
+    // inherit a verified assignment from the overview.
+    assert.equal(await page.evaluate(()=>typeof host.ha.watchNativeBrainScope),'undefined');
+    const selected=panel.locator('.brain-panel[data-brain-level="zone"]');
+    await selected.waitFor();
+    assert.equal(await selected.locator('.brain-mini-anatomy-status,canvas,[data-anatomy-underlay],[data-anatomy-anchored],[data-anatomy-fully-bound]').count(),0);
+    assert.equal(await selected.locator('.brain-overview-swatch circle[fill="#24b6a6"],.brain-overview-swatch circle[fill="#66b0f3"]').count(),0);
+   }else await symbolic(panel);
    await panel.getByRole('button',{name:'Zone bedienen',exact:true}).click();
    const mini=panel.locator('[data-ps-mini-brain]');
    await mini.locator(':scope > summary').waitFor();
-   await mini.getByText(/Dieselbe anatomische Zone/).waitFor();
-   assert.deepEqual((await page.evaluate(()=>draws)).at(-1),full[1]);
-   assert.equal(await mini.locator('.brain-overview-swatch[data-zone-key="'+anchor+'"] circle').getAttribute('fill'),'#24b6a6');
+   await symbolic(mini);assert.equal(meshes.length,meshStart);
    assert.deepEqual(await record(),first);
    assert.equal(await mini.evaluate(el=>el.open),true);
    // The integrated selected-zone scheduler now opens and loads Mini once.
@@ -282,51 +344,48 @@ function visibleRange(range,projection){
    await mini.locator('.brain-panel').waitFor({state:'detached'});
    const beforeGraph=await page.evaluate(()=>calls.length);
    await page.evaluate(()=>window.scopeInstance='f'.repeat(64));
-   // A mismatch invalidates previously scoped anatomy on the next exact read.
-   await mini.locator(':scope > summary').click();
-   await mini.getByText(/Zonenstruktur und aktuelle Entitäten\./).waitFor();
-   await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
-   assert.equal(await mini.locator('canvas').count(),1);
-   assert.deepEqual(await page.evaluate(n=>calls.slice(n).map(req=>[req.type.split('/').at(-1),req.anchor]).sort(),beforeGraph),[['brain_topology',anchor],['workspace',anchor]]);
+   const neutral=async since=>{
+    await mini.locator(':scope > summary').click();
+    await mini.getByText(/Zonenstruktur und aktuelle Entitäten\./).waitFor();
+    await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
+    assert.equal(await mini.locator('canvas').count(),1);
+    const canvas=mini.locator('canvas.brain-anatomy-underlay');
+    assert(await canvas.isVisible());
+    assert.deepEqual(await canvas.evaluate(el=>window.framesByCanvas.get(el)),[154542,0,[.25,.34,.46]]);
+    const dot=mini.locator('.native-brain-crumbs [data-zone-key="'+anchor+'"] circle');
+    assert(await dot.isVisible());assert.notEqual(await dot.getAttribute('fill'),color);
+    assert.deepEqual(await page.evaluate(n=>calls.slice(n).map(req=>[req.type.split('/').at(-1),req.anchor]).sort(),since),[['brain_topology',anchor],['workspace',anchor]]);
+   };
+   await neutral(beforeGraph);
    await mini.locator(':scope > summary').click();
    await mini.locator('.brain-panel').waitFor({state:'detached'});
-   await mini.locator(':scope > summary').click();
-   await mini.getByText(/Zonenstruktur und aktuelle Entitäten\./).waitFor();
-   await mini.getByText(/Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt/).waitFor();
-   assert.equal(await mini.locator('canvas').count(),1);
+   await neutral(beforeGraph+2);
+   // Only the unconfirmed neutral Mini still has a canvas in this fixture.
+   await mini.locator('canvas.brain-anatomy-underlay').evaluate(el=>el.dispatchEvent(new Event('webglcontextlost',{cancelable:true})));
+   assert.equal(await mini.locator('canvas,.brain-mini-anatomy-status').count(),0);
+   assert(await mini.locator('svg.brain-drawing').isVisible());
+   assert.equal(await page.evaluate(()=>calls.length),beforeGraph+4);
    assert.deepEqual(await record(),first);
    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('pilotsuite.brain-anatomy-slots.v1:')).length),1);
-   // Partial identity must not suppress the existing symbolic zones even
-   // when a neutral/partial anatomical underlay can still draw.
+   // Full13 must separately exercise mesh projection, selected bounds,
+   // per-slot paint, dashed focus and context loss on the actual R48 canvas.
+   const partialStart=meshes.length;
    await page.evaluate(()=>{window.scopeInstance='e'.repeat(64);window.partial=true;window.host.openView('brain');});
-   await toggle.waitFor();await panel.getByText(/Anatomische Zonenfarben aus bestätigter Browser-Zuordnung/).waitFor();
-   assert.equal(await figure.getAttribute('data-anatomy-fully-bound'),null);
-   assert.equal(await figure.getAttribute('data-anatomy-anchored'),null);
-   assert.equal(await figure.getAttribute('data-anatomy-underlay'),'true');
-   assert(await hulls.evaluateAll(rows=>rows.length>0&&rows.every(el=>Number(getComputedStyle(el).fillOpacity)>0)),'partial anatomy retains symbolic fills');
-   await figure.locator('canvas.brain-anatomy-underlay').evaluate(el=>el.dispatchEvent(new Event('webglcontextlost',{cancelable:true})));
-   await panel.getByText(/Anatomische Kontur nicht verfügbar/).waitFor();
-   assert.equal(await figure.getAttribute('data-anatomy-underlay'),null);
-   assert.equal(await figure.getAttribute('data-anatomy-anchored'),null);
-   assert.equal(await figure.getAttribute('data-anatomy-fully-bound'),null);
-   assert(await hulls.evaluateAll(rows=>rows.length>0&&rows.every(el=>Number(getComputedStyle(el).fillOpacity)>0)),'lost WebGL context retains original symbolic map');
-   // Suspend first metadata load under a new instance, then revoke the
-   // authenticated actor before the old projection can create a preference.
-   let release,seen;
-   const hit=new Promise(resolve=>{seen=resolve;});
-   await page.route(origin+'/brain-anatomy-segments-v1.json',async req=>{
-    await new Promise(resolve=>{release=resolve;seen();});
-    try{await req.fulfill({path:source('brain-anatomy-segments-v1.json'),contentType:'application/json'});}catch{}
-   });
+   await toggle.waitFor();await overview('#8291a8');
+   assert.deepEqual(await record(),first);assert.equal(meshes.length,partialStart);
+   // The same immutable metadata request must still be cancellable on revoke.
+   const revoked=await holdSegments();
    await page.evaluate(()=>{window.partial=false;window.scopeInstance='f'.repeat(64);window.host.openView('brain');});
-   await toggle.waitFor();assert.equal(await toggle.isChecked(),true);await hit;
+   await toggle.waitFor();await bounded(revoked.hit,'revoke metadata route');assert.equal(await toggle.isChecked(),true);
    await page.evaluate(()=>{window.host.hass={...window.host.ha,user:{id:'revoked-fixture-actor',is_admin:false}};});
-   release();
-   await page.waitForTimeout(100);
+   await releaseAndSettle(revoked,partialStart);
    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('pilotsuite.brain-anatomy-slots.v1:')).length),1);
    assert.deepEqual(await record(),first);
    assert.equal(await panel.locator('canvas.brain-anatomy-underlay').count(),0);
-   console.log((app?'App mirror ':'Native ')+width+': first Habitus overview allocation, exact taller Mini range, withdrawn lock denial, named Full marker on exact mesh triangle, same full/Mini range and color, mismatch neutral, existing scoped reads only');
+   assert.equal(await panel.locator('.brain-anatomy-status:visible,.brain-mini-anatomy-status:visible').count(),0);
+   assert.equal(await panel.locator('.brain-overview-swatch circle[fill="'+color+'"]').count(),0);
+   assert.equal(meshes.length,partialStart);
+   console.log((app?'App mirror, unwatched drill ':'Native, confirmed drill ')+width+': exact symbolic colors, projection, focus, presence, Mini, lock denial, neutral context loss, revoked scope, no extra reads');
    await page.close();
   }
  }finally{await browser.close();}

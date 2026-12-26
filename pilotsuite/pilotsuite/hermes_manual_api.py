@@ -7,13 +7,12 @@ individual session is still valid. No production bridge is installed.
 import asyncio
 from dataclasses import dataclass,field
 from hashlib import sha256
-import json
 import re
 from time import monotonic
 
 from aiohttp import web
 from . import hermes_catalog_api as catalog
-from .core.hermes_manual_chat import MODEL,valid_text,parse_json,fixed_manual_transport,run_manual_chat
+from .core.hermes_manual_chat import MODEL,valid_text,parse_json,fixed_manual_transport,run_manual_chat,request_revision
 from .core.hermes_models_contract import DEFAULT_HERMES_BASE
 
 MANUAL_CHAT_READY=False
@@ -48,21 +47,6 @@ def configured_profile(settings):
         # to browser or persisted, no credential duplicated.
         return model,credentials,sha256(raw).hexdigest()
     except (ValueError,TypeError,OSError,AttributeError,RecursionError):return None
-
-
-def request_revision(config_revision, model, request_id, text):
-    """One exact manual prompt identity, not a transferable credential.
-
-    Share the calculation with a *future independently attested* App challenge
-    preparer. Neither the text nor the provisioned configuration leaves App.
-    """
-    if (type(config_revision) is not str or not re.fullmatch(r'[a-f0-9]{64}',config_revision)
-            or type(model) is not str or not MODEL.fullmatch(model)
-            or type(request_id) is not str or not re.fullmatch(r'[a-f0-9]{32}',request_id)
-            or not valid_text(text)):
-        return None
-    return sha256(json.dumps([config_revision,model,request_id,
-        sha256(text.encode()).hexdigest()],separators=(',',':')).encode()).hexdigest()
 
 
 def register_hermes_manual_chat(app,settings,*,session_authority=None):

@@ -31,3 +31,12 @@
 .ps-room-inventory{margin-block:16px 4px;overflow-wrap:anywhere}
 .ps-room-inventory summary{display:list-item;padding:12px 0;cursor:pointer;font-weight:650;color:var(--accent)}
 .ps-room-control-status{text-align:right}
+
+/* Explicit workspace preference takes precedence over the OS fallback. */
+:root[data-ps-theme] .ps-rooms{--ink:var(--ps-text);--muted:var(--ps-muted);--accent:var(--ps-accent);--line:var(--ps-line);--surface:var(--ps-panel);--selected:var(--ps-tint);background:var(--ps-bg)}
+:root[data-ps-theme] .ps-rooms button.ps-open-logic{color:var(--ps-accent-ink)}
+@container(max-width:360px){
+ .ps-room-item{grid-template-columns:minmax(0,1fr);gap:4px;align-items:start}
+ .ps-room-value{text-align:start;min-width:0}
+ .ps-room-value button{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+}

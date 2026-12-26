@@ -75,3 +75,24 @@ test('exact receipt text is literal, malformed or placeholder-bearing area never
  moved.panel.anchor='binary_sensor.other';moved.button('Aktuelle Zone einsetzen').onclick();
  assert.equal(moved.input.value,placeholder);assert.equal(moved.calls.length,1);
 });
+
+test('all existing measured/device presets preserve the chosen intent when inserting current zone',async()=>{
+ const f=fixture();await f.release(scoped);
+ for(const [caption,expected] of [
+   ['Luftfeuchtigkeit','Wie ist die Luftfeuchtigkeit in „Laborbüro“?'],
+   ['Lux','Wie hoch ist der Lux-Messwert in „Laborbüro“?'],
+   ['Lichtfunktionen','Was kann das Licht in „Laborbüro“?'],
+   ['Temperatur','Wie ist die Temperatur in „Laborbüro“?'],
+   ['Lichtzustand','Ist das Licht in „Laborbüro“ an?'],
+   ['Raumausleuchtung','Wie ist die Raumausleuchtung in „Laborbüro“?'],
+ ]){
+   f.button(caption).onclick();assert(f.input.value.includes('[Bereich]'));
+   f.button('Aktuelle Zone einsetzen').onclick();
+   assert.equal(f.input.value,expected,caption);assert.equal(f.input.selectionStart,expected.length);
+   assert.equal(f.form.hidden,false);assert.equal(f.calls.length,1);
+ }
+ const noScope=fixture({allow:false});
+ for(const caption of ['Lichtzustand','Raumausleuchtung']){noScope.button(caption).onclick();assert(noScope.input.value.includes('[Bereich]'));assert.deepEqual(noScope.calls,[]);}
+ const malformed=fixture();await malformed.release({styx_presence_example:{area:'Labor [Bereich]',draft:'„Labor [Bereich]“: Ist das Präsenzsignal aktiv?'}});
+ malformed.button('Lux').onclick();malformed.button('Aktuelle Zone einsetzen').onclick();assert.equal(malformed.input.value,'Wie hoch ist der Lux-Messwert in [Bereich]?');assert.equal(malformed.calls.length,1);
+});

@@ -253,12 +253,13 @@ def register_finite_learning(hass,source,witnesses,*,registry,workspace_listing,
         hass.bus.async_listen(event_type,actor_changed)
     @callback
     def route_recorder_changed(event):
-        # The motion source already withdraws its witness on Recorder service
-        # events; mirror that same boundary in the manager immediately so an
-        # invalidated route window cannot still look like active observation.
+        # Both finite sources withdraw their evidence on Recorder service
+        # events; mirror that boundary in the manager immediately. Restoring
+        # Recorder cannot make the already-invalidated light or route window
+        # appear active, or silently turn its interruption into enrollment.
         manager.invalidate_duration()
         active=manager.active
-        if active is not None and type(active.scope) is RouteScope:stopped()
+        if active is not None and type(active.scope) in (Scope,RouteScope):stopped()
     hass.bus.async_listen(EVENT_CALL_SERVICE,route_recorder_changed,
         event_filter=callback(lambda data:data.get("domain")=="recorder"))
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,stopped)

@@ -3,9 +3,10 @@
 const assert=require('node:assert/strict'),path=require('node:path');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const originalScope=process.argv.includes('--original-scope');
+const owningMetrics=process.argv.includes('--owning-metrics'),sensorTopics=process.argv.includes('--sensor-topics');assert([originalScope,owningMetrics,sensorTopics].filter(Boolean).length<=1);
 (async()=>{
  const browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
- try{for(const packaged of originalScope?[false]:[false,true])for(const width of originalScope?[320,1280]:[320,393,1280,1920]){
+ try{for(const packaged of originalScope?[false]:[false,true])for(const width of originalScope||owningMetrics||sensorTopics?[320,1280]:[320,393,1280,1920]){
   const page=await browser.newPage({viewport:{width,height:900}});page.setDefaultTimeout(7500);
   const root=path.resolve(__dirname,packaged?'../pilotsuite/pilotsuite/web/app-panel':'../custom_components/pilotsuite_single_action');
   const assets={'brain-v7.js':packaged?'brain-v7.js':'native_brain.js','brain-scene-v5.js':packaged?'brain-scene-v5.js':'shared_brain_scene.js'};
@@ -15,6 +16,45 @@ const originalScope=process.argv.includes('--original-scope');
   await page.route(url=>url.origin!==origin,route=>route.abort());await page.goto(origin+'/pilotsuite-zone');
   await page.addScriptTag({path:path.join(root,packaged?'zone-v27.js':'zone.js')});
   const host=page.locator('ps-zone-action');
+  if(sensorTopics){
+   // Actual shared selected renderer; synthetic already-admitted exact State images only.
+   const anchor='binary_sensor.office',definitions=[['sensor.power','Strom','power','W'],['sensor.temp','Raumtemperatur','temperature','°C'],['binary_sensor.motion','Bewegung','motion',null],['sensor.co2','CO2','carbon_dioxide','ppm'],['binary_sensor.smoke','Rauch','smoke',null],['sensor.lux','Helligkeit mit langem Namen','illuminance','lx'],['sensor.water','Wasser','water','L'],['sensor.unknown','Unbekannte Klasse',null,null],['sensor.restored','Restore','humidity','%'],['binary_sensor.window','Fenster','window',null],['sensor.flow','Durchfluss','volume_flow_rate','L/min']];
+   await host.evaluate(async(el,{anchor,definitions})=>{el.dataset.pilotAppShell='true';el.style.setProperty('--ps-native-max-width','1200px');window.topicFixtureCalls=[];
+    const rows=definitions.map(([entity,name,kind,unit])=>({entity,name,unit,state:entity.startsWith('binary_sensor.')?'off':'3'})),states=Object.fromEntries(definitions.map(([entity,name,kind,unit])=>[entity,{entity_id:entity,state:entity.startsWith('binary_sensor.')?'off':'3',attributes:{...(kind?{device_class:kind}:{}),...(unit?{unit_of_measurement:unit}:{}),...(entity==='sensor.restored'?{restored:true}:{})}}]));
+    el.anchor=anchor;el.ha={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states,panelContract:{mode:'native',legacy:false,borrowedOriginalOnly:true},verifyZoneDetails:async req=>{topicFixtureCalls.push(req);throw Error('unexpected original');},callWS:async req=>{topicFixtureCalls.push(req);return {zone:'Testzone',presence:'on',members:[],readings:[],sensors:{items:rows,truncated:false}};}};
+    await el.showBorrowedWorkspace();}, {anchor,definitions});
+   const gallery=host.locator('.ps-workspace-sensors');await gallery.waitFor();const groups=gallery.locator('.ps-sensor-topics>section');assert.equal(await groups.count(),8);
+   const expected=[['comfort','Raumklima und Licht (2)',['sensor.temp','sensor.lux']],['air','Luft und Umwelt (1)',['sensor.co2']],['energy','Energie (1)',['sensor.power']],['water','Wasser (1)',['sensor.water']],['presence','Präsenz und Bewegung (1)',['binary_sensor.motion']],['contacts','Öffnungen (1)',['binary_sensor.window']],['alerts','Meldungen (1)',['binary_sensor.smoke']],['other','Weitere Sensorwerte (3)',['sensor.unknown','sensor.restored','sensor.flow']]];
+   const proof=await gallery.evaluate(el=>({overflow:el.scrollWidth>el.clientWidth+1,groups:[...el.querySelectorAll('.ps-sensor-topics>section')].map(section=>[section.dataset.psSensorTopic,section.querySelector('h3').textContent,[...section.querySelectorAll('[data-ps-sensor-reading]')].map(n=>n.dataset.psSensorReading)]),cards:[...el.querySelectorAll('.ps-sensor-topics dl>div')].map(card=>{const r=card.getBoundingClientRect(),b=card.querySelector('.ps-native-entity-details').getBoundingClientRect();return {width:r.width,y:r.y,fit:card.scrollWidth<=card.clientWidth+1&&b.left>=r.left-.5&&b.right<=r.right+.5&&b.width>=44&&b.height>=44};})}));
+   assert.deepEqual(proof.groups,expected);assert.equal(proof.cards.length,definitions.length);assert.equal(proof.overflow,false);assert(proof.cards.every(card=>card.fit&&card.width<=306));if(width===320)assert(proof.cards[1].y>proof.cards[0].y);
+   for(const [entity,name] of definitions)assert.equal(await gallery.getByRole('button',{name:'Home-Assistant-Details: '+name,exact:true}).count(),1);
+   const original=await gallery.getByRole('button',{name:'Home-Assistant-Details: Raumtemperatur',exact:true}).elementHandle();assert(original);
+   const search=gallery.getByRole('searchbox',{name:'Sensorwerte suchen'});await search.fill('Raumtemperatur');assert.equal(await groups.filter({visible:true}).count(),1);assert.equal(await groups.filter({visible:true}).locator('h3').textContent(),'Raumklima und Licht (1)');await gallery.getByText('1 von 11 Sensorwerten',{exact:true}).waitFor();
+   await gallery.getByRole('button',{name:'Suche leeren',exact:true}).click();assert.equal(await groups.filter({visible:true}).count(),8);await gallery.getByText('11 von 11 Sensorwerten',{exact:true}).waitFor();assert.equal(await original.evaluate(button=>button.isConnected&&button===button.getRootNode().querySelector('[aria-label="Home-Assistant-Details: Raumtemperatur"]')),true);
+   assert.deepEqual(await page.evaluate(()=>topicFixtureCalls),[{type:'pilotsuite_single_action/workspace',anchor}]);assert.equal(page.context().pages().length,1);console.log('PASS '+(packaged?'App':'Native')+' '+width+' eight functional topics, one original per card, search counts, same DOM and no extra query');await page.close();continue;
+  }
+  if(owningMetrics){
+   // Mount the actual selected renderer, with one already-admitted synthetic
+   // selected response. Direct plain metrics must match the capped gallery.
+   const samples=[{entity:'sensor.lux',kind:'illuminance',name:'SehrLangerUntrennbarerHelligkeitsSensorName',value:123456789012345,unit:'lx'},
+    {entity:'sensor.humidity',kind:'humidity',name:'Feuchtigkeit',value:55,unit:'%'},{entity:'sensor.temperature',kind:'temperature',name:'Temperatur',value:21.5,unit:'°C'},
+    {entity:'sensor.coverage',kind:'coverage',name:'Raumausleuchtung',value:48,unit:'%'}];
+   const anchor='binary_sensor.office';
+   await host.evaluate(el=>{el.dataset.pilotAppShell='true';el.style.setProperty('--ps-native-max-width','1200px');window.metricFixtureCalls=[];},null);
+   for(const size of [1,2,4]){
+    await host.evaluate(async(el,{samples,anchor,size})=>{const selected=samples.slice(0,size);window.metricFixtureCalls=[];
+     el.anchor=anchor;el.ha={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states:Object.fromEntries(selected.map(row=>[row.entity,{entity_id:row.entity,state:String(row.value),attributes:{unit_of_measurement:row.unit,...(row.kind==='coverage'?{}:{device_class:row.kind})}}])),panelContract:{mode:'native',legacy:false,borrowedOriginalOnly:true},callWS:async req=>{metricFixtureCalls.push(req);return {zone:'Testzone',presence:'on',members:[],readings:selected,sensors:{items:[],truncated:false}};}};
+     await el.showBorrowedWorkspace();}, {samples,anchor,size});
+    const grid=host.locator('dl.metric-grid[aria-label="Zonenwerte"]');await grid.waitFor({state:'visible'});assert.equal(await grid.count(),1);
+    const geo=await grid.evaluate(el=>{const g=el.getBoundingClientRect(),cards=[...el.children].map(card=>{const r=card.getBoundingClientRect(),dt=card.querySelector('dt'),dd=card.querySelector('dd'),a=dt.getBoundingClientRect(),b=dd.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,fit:card.scrollWidth<=card.clientWidth+1&&a.left>=r.left-.5&&a.right<=r.right+.5&&b.left>=r.left-.5&&b.right<=r.right+.5&&a.bottom<=b.top+.5,label:dt.textContent,source:card.querySelector('.ps-light-reference')?.textContent,glyph:dt.querySelector('.ps-entity-glyph')?.getAttribute('aria-hidden'),value:dd.textContent,entity:dd.dataset.psSensorReading};});return {width:g.width,overflow:el.scrollWidth>el.clientWidth+1,display:getComputedStyle(el).display,cards};});
+    assert.equal(geo.display,'flex');assert.equal(geo.cards.length,size);assert.equal(geo.overflow,false);assert(geo.cards.every(card=>card.fit&&card.width>=Math.min(190,geo.width-1)&&card.width<=305));
+    assert.deepEqual(geo.cards.map(card=>[card.entity,card.label,card.source,card.glyph,card.value]),samples.slice(0,size).map(row=>[row.entity,({illuminance:'Helligkeit',humidity:'Luftfeuchte',temperature:'Temperatur',coverage:'Ausleuchtungsgrad · Ist'})[row.kind],'Messquelle: '+row.name+(row.kind==='coverage'?' · Messwert, kein Sollwert':''),'true',new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(row.value)+' '+row.unit]));if(width===1280)assert(geo.width>=600&&geo.cards[0].width<=305,'wide owning viewport cannot stretch one metric');
+    if(width===320&&size>1)assert(geo.cards[1].y>geo.cards[0].y,'mobile wraps cards');
+    assert.deepEqual(await page.evaluate(()=>metricFixtureCalls),[{type:'pilotsuite_single_action/workspace',anchor}]);
+    console.log('PASS '+(packaged?'App':'Native')+' '+width+' owning metric cards '+size+' capped, wrapped, exact data and no extra query');
+   }
+   await page.close();continue;
+  }
   await host.evaluate((el,originalScope)=>{
    const anchor='binary_sensor.office';window.fixtureCalls=[];window.size=1;
    const rows=Array.from({length:8},(_,i)=>({entity:'sensor.fixture_'+i,name:i%2?'SehrLangerUntrennbarerSensorNameZusatzFuerMesswert'+i:'Temperatur '+i,

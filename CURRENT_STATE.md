@@ -1,39 +1,38 @@
 # Current state — public baseline and a separate candidate
 
-**2026-12-25.** The current public source baseline is **Alpha 142**:
-[merged PR #205](https://github.com/GreenhillEfka/pilotsuite/pull/205),
-[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b)
-and [successful main GitHub run 51759444413](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51759444413)
+**2026-12-26.** The current public source baseline is **Alpha 143**:
+[merged PR #206](https://github.com/GreenhillEfka/pilotsuite/pull/206),
+[published main commit](https://github.com/GreenhillEfka/pilotsuite/commit/22b3ae8b1fcd6093b3708f36371c073f1d2d5af8),
+[successful candidate run 51778530948](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51778530948)
+and [successful main run 51782036434](https://github.com/GreenhillEfka/pilotsuite/actions/runs/51782036434)
 establish the exact tested source tree
-`2b8831104117ffc47f44daeedff662056aeed73c` (six required CI jobs).
-The separately verified delivery job `160022186178` published
-[native 0.1.14](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.14),
-release `497153564`, with the exact native ZIP and receipt from the same main
-commit. ZIP SHA-256 `3fd05b8b8029114d1eaaadb12cd0fb8d54396b8c055c0f8ece7f200fbf141bc2`;
-receipt SHA-256 `ff1127f87f0f7a4061941246d9b78d50d627fc954f9b93d74ff35639213f87fd`.
-Alpha 141 and earlier are historical publications.
+`a8888665a4e6f67f83235c53e8ecc5fe9700d625` (six required CI jobs).
+The separately verified delivery job `160093738699` published
+[native 0.1.15](https://github.com/GreenhillEfka/pilotsuite/releases/tag/0.1.15),
+release `497303623`, on the same main commit. The published asset metadata
+records ZIP SHA-256 `eef6464a328a0e19fd89db072f14f5a12cab42417b82fa3af86484c37d8ddd00`
+and receipt SHA-256 `91adbdb0e2f7a0358e69ee79d1d1f94b81e0ce7c723bedfb6522e55caee6389e`;
+those asset bytes were not refetched in this verification. Previous Alpha 142
+publication evidence is preserved in the immutable [prior receipt](https://github.com/GreenhillEfka/pilotsuite/blob/22b3ae8b1fcd6093b3708f36371c073f1d2d5af8/docs/RELEASE_STATE.json).
 
 Publication is not installation or target acceptance. An App Store offer,
 the installed App version, the installed native integration and the browser's
-loaded native build are distinct evidence. The public source/asset receipt
-does not establish an accepted one-panel journey on any target Home Assistant.
-The public App source and native archive publication are verified; the App
-offer was verified separately. Deployment acceptance remains separate.
+loaded native build are distinct evidence. The public source/asset metadata
+receipt does not establish an accepted one-panel journey on any target Home
+Assistant. Target acceptance and current installation observations remain
+separate in authorized private operational records.
 
-The explicitly authorized extra freeze prepares **Alpha 143 / native 0.1.15**
-with control protocol 3. It is not published by this source document. The
-old opening receipt is denied before an admin lookup. The candidate uses an
-exact same-origin owning stock HA App host and freshly correlated current
-administrator for bounded native zone reads or, if that workspace is absent,
-the existing App inventory read. Original entity dialogs are HA-owned; their
-ordinary native permissions still apply. The App receives no host token or
-generic command authority. Unconfirmed hosts fail closed; the detected embedded
-iOS WebView avoids the unsupported secondary popup. The full native feature set,
-actual Supervisor coupling, one accepted target surface and physical-phone
-acceptance remain open. Dormant discovery and management gates remain disabled.
-Exact CI and native delivery must still pass.
-The remaining detailed evidence below includes historical local candidate
-observations and must not be mistaken for current deployment status.
+Alpha 143 / native 0.1.15 uses control protocol 3 and the reviewed owning stock
+HA App host with bounded native zone reads or the existing App inventory read.
+Original entity dialogs remain HA-owned; their ordinary native permissions
+still apply. No host token or generic command authority is granted to the App.
+Further development after this published commit is a separate unpublished
+candidate with no new version or release request implied. The full native
+feature set, actual Supervisor coupling, one accepted target surface and
+physical-phone acceptance remain open. Dormant discovery and management gates
+remain disabled. Any new publication requires a new exact candidate and all
+six official checks. The remaining detailed evidence below includes historical
+local candidate observations and must not be mistaken for current deployment status.
 
 ## Release cadence
 
@@ -816,6 +815,7 @@ single-entry proof. No product, main, release or target change
 follows from these diagnostics. Existing entries are not hidden to
 simulate acceptance.
 
+Historical checkpoint (superseded by the current public receipt above):
 The checked-in [release receipt](docs/RELEASE_STATE.json) is deliberately
 unchanged here: `published_source` still describes Alpha 139 and is therefore
 an outdated non-PR preflight fallback. Its other delivery/installation sections

@@ -19,15 +19,24 @@ export function drawZoneSceneCapture(host,{rows=[],excluded=0}={}, {selectionCha
   output.setAttribute('aria-label','Szenenentwurf für Home Assistant');
   const help=make('p','Für eine neue Szene im YAML-Editor. „Live Edit“ brauchst du dafür nicht.');
   draft.append(...(managed?[]:[nameLabel]),help,output);
-  const controls=[],seen=new Set();
+  const controls=[],seen=new Set(),lights=[],nameCounts=new Map();
   const keys=['color_mode','brightness','color_temp_kelvin','hs_color','xy_color','rgb_color','rgbw_color','rgbww_color'];
   for(const row of rows.slice(0,128)){
     if(!/^light\.[a-z0-9_]+$/.test(row?.entity)||seen.has(row.entity)||
         !['on','off'].includes(row.state?.state)||typeof row.name!=='string')continue;
     seen.add(row.entity);
+    // Match Brain inventory names, counting only the admitted snapshot rows.
+    const key=row.name.normalize('NFC').replace(/\s+/gu,' ').trim();
+    nameCounts.set(key,(nameCounts.get(key)??0)+1);
+    lights.push({row,key});
+  }
+  for(const {row,key} of lights){
     const input=doc.createElement('input');input.type='checkbox';input.checked=true;
     const percent=Number.isInteger(row.state.brightness)?' · '+Math.round(row.state.brightness*100/255)+' %':'';
-    const label=make('label','');label.append(input,' '+row.name+' · '+(row.state.state==='off'?'Aus':'Ein'+percent));
+    const label=make('label',''),duplicate=nameCounts.get(key)>1;
+    const caption=duplicate?row.name+' ('+row.entity+')':row.name;
+    if(duplicate){label.style.whiteSpace='normal';label.style.overflowWrap='anywhere';}
+    label.append(input,' '+caption+' · '+(row.state.state==='off'?'Aus':'Ein'+percent));
     const item=make('p','');item.append(label);form.append(item);
     const state={state:row.state.state};
     if(state.state==='on')for(const key of keys){

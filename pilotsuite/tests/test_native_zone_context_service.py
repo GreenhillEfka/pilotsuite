@@ -115,7 +115,15 @@ class ZoneContext(TestCase):
             deny("zone_context_workspace")
             active._active = lambda: True
             listing["presence"] = "unknown"
-            self.assertEqual(call()["readings"], [])
+            self.assertEqual(call(), {"zone": "Fixture", "presence": "unknown", "readings": [{"kind": "temperature", "unit": "°C", "value": 21.5}]})
+            listing["readings"] = readings + readings
+            with self.assertRaises(ServiceValidationError):
+                call()
+            listing["readings"] = [{"kind": "illuminance", "value": 0, "unit": "lx"}]
+            self.assertEqual(call()["readings"], listing["readings"])
+            listing["readings"][0]["value"] = -0.5
+            with self.assertRaises(ServiceValidationError):
+                call()
             listing["presence"] = "on"
             listing["readings"] = readings + readings
             with self.assertRaises(ServiceValidationError):

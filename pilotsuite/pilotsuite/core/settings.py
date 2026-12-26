@@ -74,12 +74,13 @@ class Settings:
     light_dependency_sha256: str = ''
     zone_sonos_favorite_sha256: str = ''
     hermes_catalog_configured: bool = False
+    hermes_legacy_cleared: bool = False  # Unknown/malformed options never attest removal.
 
     @classmethod
     def load(cls) -> "Settings":
         data_dir = Path(os.getenv("PILOTSUITE_DATA_DIR", "/data"))
         options_path = Path(os.getenv("PILOTSUITE_OPTIONS", "/data/options.json"))
-        options = _read_options(options_path)
+        options, options_confirmed = _read_options_snapshot(options_path)
         canonical = os.getenv('PILOTSUITE_CANONICAL_BUILD') == '1'
         # A previous options file must not enable an unapproved source or fixture.
         sources = {} if canonical else options
@@ -124,6 +125,7 @@ class Settings:
             local_test_build=not canonical and os.getenv('PILOTSUITE_LOCAL_TEST_BUILD') == '1',
             canonical_build=canonical,
             hermes_catalog_configured=hermes_status == 'configured',
+            hermes_legacy_cleared=canonical and _legacy_hermes_cleared(options,options_confirmed),
             product_atlas_manifest_sha256=(options.get('product_atlas_manifest_sha256', '')
                 if canonical and isinstance(options.get('product_atlas_manifest_sha256', ''), str) else ''),
             product_atlas_current_scope=(options.get('product_atlas_current_scope', '')
@@ -150,15 +152,44 @@ class Settings:
         )
 
 
-def _read_options(path: Path) -> dict[str, Any]:
+def _read_options_snapshot(path: Path) -> tuple[dict[str, Any],bool]:
+    duplicate=False;nonstandard=False
+    def constant(token):
+        nonlocal nonstandard
+        nonstandard=True
+        return float(token)  # Preserve older options-consumer behavior only.
+    def pairs(items):
+        nonlocal duplicate
+        result={}
+        for key,value in items:
+            if key in result:duplicate=True
+            result[key]=value
+        return result
     try:
         raw = path.read_text(encoding="utf-8").strip()
-        if not raw:
-            return {}
-        value = json.loads(raw)
-        return value if isinstance(value, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+        if not raw:return {},False
+        value=json.loads(raw,object_pairs_hook=pairs,parse_constant=constant)
+        return (value,not duplicate and not nonstandard and len(raw.encode('utf-8'))<=128*1024) if type(value) is dict else ({},False)
+    except (OSError,ValueError,UnicodeError,RecursionError):
+        return {},False
+
+
+def _read_options(path: Path) -> dict[str, Any]:
+    # Preserve the existing last-value options consumer semantics. Only the
+    # migration attestation below requires a valid, unambiguous snapshot.
+    return _read_options_snapshot(path)[0]
+
+
+def _legacy_hermes_cleared(options,confirmed):
+    if confirmed is not True:return False
+    if 'styx_hermes_catalog_key' not in options:return True
+    key=options['styx_hermes_catalog_key']
+    return type(key) is str and key==''
+
+
+def legacy_hermes_cleared(path: Path) -> bool:
+    """Return only whether the old key is confirmed absent/empty, never its value."""
+    return _legacy_hermes_cleared(*_read_options_snapshot(path))
 
 
 def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:

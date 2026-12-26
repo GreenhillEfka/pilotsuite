@@ -31,7 +31,11 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
        manual_lighting:{helper:manual,targets:[output]}});
     window.fixture={anchor,input,rule,timer,output,outlet,media,manual,power,energy,temperature};
     const sample=(id,state,attributes={})=>({entity_id:id,state,attributes});
+    // The existing active-path adapter requires a live enabled rule interval
+    // strictly preceding the timer proof, not merely a configured rule row.
+    const ruleSince=new Date(Date.now()-60000).toISOString();
     window.states={
+      [rule]:{...sample(rule,'on'),last_changed:ruleSince,last_updated:ruleSince},
       [input]:sample(input,'50',{device_class:'illuminance',unit_of_measurement:'lx'}),
       [outlet]:sample(outlet,'on',{device_class:'outlet'}),
       [media]:sample(media,'playing',{media_title:'Vorheriger Titel',volume_level:.25}),
@@ -41,16 +45,23 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
       [temperature]:sample(temperature,'21.5',{device_class:'temperature',unit_of_measurement:'°C'}),
     };
     window.seed=(ms=60000)=>{
-      const ends=new Date(Date.now()+ms).toISOString();
-      states[timer]={state:'active',attributes:{finishes_at:ends}};
-      states[output]={entity_id:output,state:'on',attributes:{},context:{id:'fixture_rule'}};
+      const at=new Date().toISOString(),ends=new Date(Date.now()+ms).toISOString(),context='fixture_rule';
+      states[timer]={...sample(timer,'active',{finishes_at:ends}),last_updated:at,context:{id:context}};
+      states[output]={...sample(output,'on'),last_updated:at,context:{id:context}};
       brain.updateSensors({...states});
-      brain.showActivePaths(anchor,[{input,rule,timer,light:output,finishes_at:ends}]);
+      brain.showActivePaths(anchor,[{input,rule,timer,light:output,finishes_at:ends,
+        timer_updated:at,timer_context:context,light_updated:at,light_context:context}]);
     };
     seed();
   });
   const scene=page.locator('.brain-figure'),active=scene.locator('path.brain-running-path');
   await active.first().waitFor({state:'attached'});assert.equal(await active.count(),3);
+  assert.deepEqual(await active.evaluateAll(paths=>paths.map(p=>{
+    if(!p.getAttribute('d')?.trim())throw Error('empty current path');
+    return [p.dataset.brainEdgeFrom,p.dataset.brainEdgeTo].join('→');
+  }).sort()),['automation.demo→light.demo','automation.demo→timer.demo','sensor.demo_lux→automation.demo']);
+  assert.equal(await scene.getAttribute('data-active-light-paths'),'');
+  assert.equal(await page.locator('.brain-active-path-row').count(),1);
   // Let the initial layout/ResizeObserver settle. Compare full references,
   // not serialized markup that might disguise gratuitous DOM recreation.
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

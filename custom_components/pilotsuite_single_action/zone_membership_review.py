@@ -8,7 +8,7 @@ _NOISY = {"battery","battery_charging","signal_strength","timestamp","duration",
 
 
 def project_zone_membership_review(rows, *, anchor, area_id, tag, all_zone_tags,
-                                   device_lookup, can_read, name_for, label_lookup=None):
+                                   device_lookup, can_read, name_for, label_lookup=None, area_lookup=None):
     out = {"schema":"pilotsuite/zone-membership-review/1","anchor":anchor,
            "candidates":[],"suggestions":[],"truncated":False}
     if not area_id or tag not in all_zone_tags:
@@ -38,12 +38,20 @@ def project_zone_membership_review(rows, *, anchor, area_id, tag, all_zone_tags,
             if options:item['labels']=options
         local_tags = set(row.labels) & all_zone_tags
         device_tags = set(getattr(device,"labels",())) & all_zone_tags
-        effective_area = row.area_id or getattr(device,"area_id",None)
-        by_parent = device_tags=={tag} and (not row.area_id or row.area_id==area_id)
+        parent_area = getattr(device,"area_id",None)
+        effective_area = row.area_id or parent_area
+        conflict = bool(row.area_id and parent_area and row.area_id != parent_area)
+        by_parent = device_tags=={tag} and (not effective_area or effective_area==area_id)
+        if device_tags=={tag} and not row.area_id and parent_area and parent_area!=area_id:
+            # A different HA area can share this zone or have no zone tags.
+            # Only a resolved area without competing tags keeps the parent hint.
+            area = area_lookup(parent_area) if area_lookup else None
+            by_parent = area is not None and not ((area.labels & all_zone_tags) - {tag})
         by_area = effective_area==area_id and row.domain not in _SERVICE and not device_tags-{tag}
         recommendable = (row.domain in _DOMAINS and getattr(row,"entity_category",None) is None
             and (getattr(row,"device_class",None) or getattr(row,"original_device_class",None)) not in _NOISY)
-        rank = 0 if tag in local_tags else 1 if recommendable and not local_tags and (by_parent or by_area) else 2
+        suggest = recommendable and not local_tags and not conflict and (by_parent or by_area)
+        rank = 0 if tag in local_tags else 1 if suggest else 2
         candidates.append((rank,name.casefold(),entity,item))
         if rank==1:
             evidence=[]

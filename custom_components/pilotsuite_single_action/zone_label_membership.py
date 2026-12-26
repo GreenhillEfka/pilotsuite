@@ -40,6 +40,47 @@ def project_zone_label_membership(rows, *, anchor, tag_owners, readable_anchors,
             "truncated": len(ordered) > _MAX_ITEMS}
 
 
+def project_workspace_originals(membership, *, anchor, registry_get, state_get, device_lookup, can_read, entity_counts, registry_counts):
+    """Passive typed originals from the existing direct-label read; never a Binding."""
+    def result(items=(),truncated=False):
+        return {'schema':'pilotsuite/workspace-originals/1','anchor':anchor,'items':list(items),'truncated':truncated}
+    if (type(membership) is not dict or membership.get('truncated') is not False
+            or type(membership.get('items')) is not list or len(membership['items'])>_MAX_ITEMS):
+        return result(truncated=True)
+    originals=[];seen=set()
+    for item in membership['items']:
+        entity=item.get('entity') if type(item) is dict else None
+        if type(entity) is not str or not re.fullmatch(r'(?:light|media_player|switch|vacuum)\.[a-z0-9_]{1,128}',entity):
+            continue
+        if entity in seen:return result(truncated=True)
+        seen.add(entity)
+        domain=entity.split('.',1)[0];relation=item.get('relation');tags=item.get('label_ids')
+        if (relation not in (('assignment','shared_assignment') if domain=='light' else ('assignment','shared_assignment') if domain=='switch' else ('service_zone','shared_service'))
+                or type(tags) is not list or len(tags)!=1 or type(tags[0]) is not str):
+            continue
+        row=registry_get(entity)
+        if (row is None or row.entity_id!=entity or row.domain!=domain or row.disabled or row.hidden_by
+                or type(row.id) is not str or not re.fullmatch(r'[0-9a-f]{32}',row.id)
+                or entity_counts.get(entity)!=1 or registry_counts.get(row.id)!=1
+                or tags[0] not in row.labels or not can_read(entity)):
+            continue
+        parent=device_lookup(row.device_id) if row.device_id else None
+        if row.device_id and (parent is None or getattr(parent,'id',None)!=row.device_id or parent.disabled_by):continue
+        state=state_get(entity)
+        if state is None or state.entity_id!=entity or type(state.state) is not str:continue
+        name=state.name
+        name=(name.strip() or entity) if type(name) is str else entity
+        if domain=='vacuum':
+            # One invalid name rejects the entire JS inventory. Its limit counts UTF-16 units.
+            if (len(name)>160 or re.search(r'[\x00-\x1f\x7f\ud800-\udfff]',name)
+                    or not name.replace('\ufeff','').strip() or len(name.encode('utf-16-le'))>320):
+                name=entity
+        else:
+            name=name[:160]
+        originals.append({'entity':entity,'registry_id':row.id,'name':name,'relation':relation})
+    return result(sorted(originals,key=lambda row:row['entity']))
+
+
 def project_brain_search(rows, *, anchors, area_lookup, device_lookup, valid_label, can_read):
     """One direct registry projection; no state values, rules or control rights.
 

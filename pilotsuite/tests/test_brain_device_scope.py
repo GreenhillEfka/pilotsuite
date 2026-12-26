@@ -322,6 +322,44 @@ class NativePassiveTimerHookTests(unittest.TestCase):
         self.assertEqual(self.result(captured_states={},identities_out=missing)['items'],[])
         self.assertEqual(missing['items'],[]);self.assertEqual(self.fixture.state_calls,[])
 
+    def test_existing_timer_settings_reuses_actual_stock_projector_only_when_requested(self):
+        import ast
+        workspace=next(node for node in ast.walk(self.tree) if isinstance(node,ast.AsyncFunctionDef) and node.name=='workspace')
+        hook=next(node for node in ast.walk(workspace) if isinstance(node,ast.If) and ast.unparse(node.test)=="msg.get('include_device_scope') or existing_timers")
+        self.registry.entities={row.entity_id:row for row in self.fixture.rows}
+        actual=compile(ast.Module(body=[hook],type_ignores=[]),'<actual-existing-timer-settings-hook>','exec')
+        for offered,expected in ((False,False),(True,True)):
+            listing={};self.fixture.state_calls.clear()
+            ns={**self.namespace,'msg':{},'existing_timers':offered,'registry':self.registry,'hass':self.hass,
+                'anchor':self.fixture.anchor.entity_id,'latest':self.user,'listing':listing}
+            exec(actual,ns)
+            self.assertEqual('existing_timer_observation' in listing,expected)
+            if offered:
+                self.assertEqual(listing['existing_timer_observation']['items'],[{'entity':self.fixture.timer.entity_id,'name':self.fixture.timer.name,'state':'idle'}])
+                self.assertEqual(listing['existing_timer_identities']['items'][0]['entity'],self.fixture.timer.entity_id)
+            else:self.assertEqual(self.fixture.state_calls,[])
+        self.loaded.available=False;listing={}
+        ns={**self.namespace,'msg':{},'existing_timers':True,'registry':self.registry,'hass':self.hass,
+            'anchor':self.fixture.anchor.entity_id,'latest':self.user,'listing':listing};exec(actual,ns)
+        self.assertEqual(listing['existing_timer_observation']['items'],[])
+
+    def test_existing_timer_settings_closed_request_modes(self):
+        import ast,asyncio
+        workspace=next(node for node in ast.walk(self.tree) if isinstance(node,ast.AsyncFunctionDef) and node.name=='workspace')
+        start=next(i for i,node in enumerate(workspace.body) if isinstance(node,ast.Assign) and ast.unparse(node.targets[0])=='existing_timers')
+        stmts=workspace.body[start:start+3]
+        ns={};wrapper=ast.parse('async def validate(msg,connection):\n    return True')
+        wrapper.body[0].body=stmts+wrapper.body[0].body;ast.fix_missing_locations(wrapper);exec(compile(wrapper,'<actual-settings-request-guard>','exec'),ns)
+        base={'id':1,'type':'pilotsuite_single_action/workspace','anchor':self.fixture.anchor.entity_id,'include_existing_timers':True}
+        for changes,ok in (({},True),({'include_rule_parameters':True,'include_zone_membership_review':True},True),
+                ({'include_existing_timers':False},False),({'anchor':None},False),
+                ({'include_device_scope':True},False),({'include_history_sources':True},False),
+                ({'include_rule_parameters':True},False),({'include_rule_parameters':False,'include_zone_membership_review':True},False)):
+            errors=[];connection=SimpleNamespace(send_error=lambda *args:errors.append(args))
+            result=asyncio.run(ns['validate']({**base,**changes},connection))
+            self.assertEqual(result is True,ok)
+            self.assertEqual(bool(errors),not ok)
+
     def test_workspace_hook_only_existing_selected_device_scope_and_no_generic_members(self):
         import ast
         workspace=next(node for node in ast.walk(self.tree) if isinstance(node,ast.AsyncFunctionDef) and node.name=='workspace')
@@ -332,7 +370,7 @@ class NativePassiveTimerHookTests(unittest.TestCase):
         while current in parents:
             current=parents[current]
             if isinstance(current,ast.If):guards.append(ast.unparse(current.test))
-        self.assertIn("msg.get('include_device_scope')",guards);self.assertIn('anchor',guards)
+        self.assertIn("msg.get('include_device_scope') or existing_timers",guards);self.assertIn('anchor',guards)
         assignments=[ast.unparse(node.targets[0]) for node in ast.walk(workspace) if isinstance(node,ast.Assign) and 'passive_original_timers' in ast.unparse(node.targets[0])]
         self.assertEqual(assignments,["listing['device_scope']['passive_original_timers']"])
         self.assertTrue(any('passive_timer_identities' in ast.unparse(node.targets[0]) for node in ast.walk(workspace) if isinstance(node,ast.Assign)))
@@ -386,3 +424,126 @@ class DirectHelperOriginalIdentityTests(unittest.TestCase):
         self.assertIn("project_direct_helper_original_identities(anchor,getattr(registry.async_get(anchor),'id',None),members,direct_membership,helper_claims)",source)
         self.assertIn("fresh!=listing",source)
         self.assertGreaterEqual(source.count("'include_helper_identities':True"),2)
+
+
+class GatewayScopeTests(unittest.TestCase):
+    """Each call gets just the selected zone's existing actor-filtered IDs."""
+    def setUp(self):
+        self.rows, self.devices = {}, {}
+        for i, key in enumerate(('a', 'b', 'bridge', 'hub', 'other'), 1):
+            self.add(key, i)
+        self.devices[self.id_for('a')].via_device_id = self.id_for('bridge')
+        for key in ('bridge', 'b'):
+            self.devices[self.id_for(key)].via_device_id = self.id_for('hub')
+
+    def add(self, key, i):
+        e, d = 'sensor.' + key, f'{i:032x}'
+        self.rows[e] = SimpleNamespace(entity_id=e, id=f'{1000+i:032x}', device_id=d,
+                                       disabled=False, hidden_by=None)
+        self.devices[d] = SimpleNamespace(id=d, name=key, disabled_by=None, via_device_id=None,
+                                          parent_device_id='5'.zfill(32))
+
+    def id_for(self, key):
+        return self.rows['sensor.' + key].device_id
+
+    def links(self, *keys):
+        ids = sorted({'sensor.' + key for key in keys})
+        reads, lookups = [], []
+        def lookup(key):
+            reads.append(key)
+            return self.rows[key]
+        def hardware(d):
+            lookups.append(d)
+            return self.devices.get(d)
+        answer = project(ids, lookup, hardware)
+        self.assertEqual(reads, ids)
+        self.assertEqual(lookups, [self.rows[e].device_id for e in ids
+                                   if not self.rows[e].disabled and not self.rows[e].hidden_by])
+        for row in answer['devices']:
+            self.assertLessEqual(row.keys(), {'id', 'name', 'entities', 'via_device_id'})
+        return {r['id']:r['via_device_id'] for r in answer['devices'] if 'via_device_id' in r}
+
+    def test_two_zones_nested_shared_direct_only_no_parent_or_foreign_lookup(self):
+        a, b, relay, hub = map(self.id_for, ('a', 'b', 'bridge', 'hub'))
+        self.assertEqual(self.links('a','bridge','hub','other'), {a:relay, relay:hub})
+        self.assertEqual(self.links('b','hub','other'), {b:hub})
+        self.assertEqual(self.links('a','hub','other'), {})  # no transitive shortcut
+        self.assertEqual(self.links('b','other'), {})  # another actor cannot read hub
+        self.assertEqual(self.links('hub','other'), {})  # and vice versa
+        self.assertEqual(self.links('b','hub'), {b:hub})
+
+    def test_missing_disabled_ambiguous_self_and_cycle_are_not_evidence(self):
+        for key in ('b','hub'):
+            for field, value in (('hidden_by','user'),('disabled',True),('id','bad')):
+                with self.subTest(key=key,field=field):
+                    row = self.rows['sensor.' + key]
+                    previous = getattr(row,field)
+                    setattr(row,field,value)
+                    self.assertEqual(self.links('b','hub'), {})
+                    setattr(row,field,previous)
+            d = self.id_for(key)
+            device = self.devices.pop(d)
+            self.assertEqual(self.links('b','hub'), {})
+            self.devices[d] = device
+            for field, value in (('disabled_by','user'),('id',self.id_for('other')),('entry_type','service')):
+                previous = getattr(device,field,None)
+                setattr(device,field,value)
+                self.assertEqual(self.links('b','hub'), {})
+                setattr(device,field,previous)
+        b, hub = map(self.id_for, ('b','hub'))
+        self.rows['sensor.hub'].id = self.rows['sensor.b'].id
+        self.assertEqual(self.links('b','hub'), {})
+        self.rows['sensor.hub'].id = 'f'*32
+        for target in (None, b, 'bad', [hub], hub.upper()+' '):
+            self.devices[b].via_device_id = target
+            self.assertEqual(self.links('b','hub'), {})
+        self.devices[b].via_device_id = hub
+        for target in (hub,b,self.id_for('a')):
+            self.devices[hub].via_device_id = target
+            self.assertEqual(self.links('a','bridge','hub','b'), {})
+
+    def test_only_endpoints_within_sorted_brain_bounds(self):
+        keys = ['b','hub']
+        for i in range(126):
+            key = f'c{i:03}'
+            self.add(key, i+10)
+            keys.append(key)
+        self.assertEqual(self.links(*keys), {self.id_for('b'):self.id_for('hub')})
+        self.add('first', 200)
+        self.assertEqual(self.links('first', *keys), {})
+        for key in keys[2:] + ['first','other']:
+            self.rows['sensor.' + key].device_id = self.id_for('hub')
+        self.assertEqual(self.links(*keys,'first','other'), {})
+
+    def test_workspace_uses_latest_read_acl_for_both_endpoints(self):
+        from textwrap import dedent
+        root = Path(__file__).resolve().parents[2] / 'custom_components/pilotsuite_single_action'
+        source = (root / 'native.py').read_text()
+        start = source.index("                surface=[item for key in ('members','vacuums','thermostats','scenes','covers')")
+        body = dedent(source[start:source.index("                listing['device_scope']['cameras']=", start)])
+        for allowed in ({'sensor.b','sensor.hub'}, {'sensor.b'}, {'sensor.hub'}, set()):
+            lookups = []
+            listing = dict(members=[], vacuums=[], thermostats=[], scenes=[], covers=[],
+                           sensors={'items':[{'entity':'sensor.b'},{'entity':'sensor.hub'}]})
+            acl = SimpleNamespace(check_entity=lambda e,policy: policy == 'read' and e in allowed)
+            adapter = SimpleNamespace(async_get=lambda _:SimpleNamespace(
+                async_get=lambda d:lookups.append(d) or self.devices[d], async_get_area=None, async_get_label=None))
+            exec(body, dict(run_path(str(root / 'brain_device_scope.py')), listing=listing, latest=SimpleNamespace(
+                is_admin=False, permissions=acl), registry=SimpleNamespace(async_get=self.rows.get), registry_rows=[],
+                hass=None, dr=adapter, ar=adapter, lr=adapter, anchor='binary_sensor.zone_b', POLICY_READ='read'))
+            self.assertEqual(lookups, [self.rows[e].device_id for e in sorted(allowed)])
+            hops = [r['via_device_id'] for r in listing['device_scope']['devices'] if 'via_device_id' in r]
+            self.assertEqual(hops, [self.id_for('hub')] if len(allowed)==2 else [])
+
+    def test_duplicate_device_facts_and_total_bound_do_not_grant_a_hop(self):
+        hub, b = self.id_for('hub'), self.id_for('b')
+        self.rows['sensor.other'].device_id = b
+        repeated = SimpleNamespace(id=b, name='b', via_device_id=None, disabled_by=None)
+        answers = iter((self.devices[b], self.devices[hub], repeated))
+        rows = project(['sensor.b','sensor.hub','sensor.other'], self.rows.get, lambda _:next(answers))
+        self.assertFalse(any('via_device_id' in r for r in rows['devices']))
+        for i in range(767):
+            self.add(f'z{i}', i+50)
+        keys = ['b','hub'] + [f'z{i}' for i in range(767)]
+        self.assertEqual(self.links(*keys[:-1]), {b:hub})
+        self.assertEqual(self.links(*keys), {})
