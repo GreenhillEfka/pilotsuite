@@ -156,11 +156,25 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     check(observed,expected('unknown'),kind+' must not light or animate an unrelated zone');
     await stateFeed('exact');check(await presence(),expected('on'),kind+' valid return from unknown must not imply arrival');
   }
+  if(await presencePin.evaluate(el=>el.hidden)){
+    await page.getByRole('button',{name:'One auf Karte zeigen',exact:true}).click();await page.clock.runFor(600);await presencePin.waitFor({state:'visible'});
+  }
   for(const motion of ['reduce','no-preference']){
     await page.emulateMedia({reducedMotion:motion});
-    await stateFeed('off');await stateFeed('exact');check(await presence(),expected('on',true),'exact off→on');
+    // Let the local preference-change listener retire any previous cue.
+    await page.clock.runFor(1);
+    await stateFeed('off');await stateFeed('exact');check(await presence(),expected('on',motion==='no-preference'),'exact off→on; static presence without an animation in reduced motion');
     const animation=await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName);
     assert.equal(animation,motion==='reduce'?'none':'ps-zone-arrival');
+    if(motion==='reduce'){
+      await page.emulateMedia({reducedMotion:'no-preference'});await page.clock.runFor(1);
+      check(await presence(),expected('on'),'changing preference never replays an old arrival');
+      assert.equal(await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName),'none');
+      await page.emulateMedia({reducedMotion:'reduce'});await page.clock.runFor(1);
+    }else{
+      await page.clock.runFor(1001);check(await presence(),expected('on'),'arrival retires at the existing one-second visual duration');
+      assert.equal(await presencePin.evaluate(el=>getComputedStyle(el,'::after').animationName),'none');
+    }
     const expectedPulse=motion==='reduce'?'none':'ps-brain-current-proof-pulse';
     assert.deepEqual(await markers.evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).animationName)),[expectedPulse,expectedPulse]);
     assert.deepEqual(await page.locator('.brain-region[data-brain-zone-name]:not([data-overview-current-path])')

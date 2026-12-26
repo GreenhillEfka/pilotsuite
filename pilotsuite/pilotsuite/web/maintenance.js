@@ -111,6 +111,19 @@
     preview = null; previewOpener = null; byId('restore-review').hidden = true;
     byId('restore-confirm').checked = false; byId('restore-apply').disabled = true;
   }
+  // Presentation hint only. The outer PilotSuite document supplies no connection or service here.
+  function publishMaintenanceRead(explicit=false){
+    const button=byId('maintenance-app-update');
+    if(!button||window.frameElement?.dataset.psMaintenancePanel!=='true')return;
+    button.hidden=true;delete button.dataset.psRead;delete button.dataset.psStoreEntity;
+    if(!busy&&data&&!data.rescue_mode&&data.update?.source==='home_assistant_apps'){
+      button.dataset.psRead=explicit?'renewed':'ready';
+      const entry=data.update.store_entry;
+      if(entry?.source==='ha_update_entity'&&entry.state==='available'&&entry.installed_version===data.version&&
+        typeof entry.entity_id==='string')button.dataset.psStoreEntity=entry.entity_id;
+    }
+    document.dispatchEvent(new Event('ps-maintenance-read'));
+  }
   function lock(value, pendingPreviewOpener) {
     busy = value;
     byId('savepoint-create').disabled = value || !data || data.rescue_mode || data.savepoint_error;
@@ -209,6 +222,7 @@
   }
   function invalidateReadback() {
     helperRead++; data = null; zones = [];
+    publishMaintenanceRead();
     renderOperatingOptions();
     renderAssistSetup();
     byId('helper-results').replaceChildren(); byId('helper-message').textContent='';
@@ -251,7 +265,11 @@
   async function refresh(event) {
     if (busy) return;
     manualRead=!!event; lock(true);
-    try { await readStatus(); } finally { manualRead=false; lock(false); }
+    try { await readStatus(); } finally {
+      manualRead=false; lock(false);
+      // Only the initial load or a deliberate status read may present an offer.
+      publishMaintenanceRead(event?.isTrusted===true);
+    }
   }
   const previewDeadlineMs = 6_000;
   const previewTimeoutMessage = 'Zeitlimit: Es wurde keine Vorschau bestätigt. Du kannst „Status neu lesen“ wählen oder denselben Speicherpunkt erneut prüfen.';

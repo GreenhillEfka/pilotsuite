@@ -6,6 +6,7 @@ index; count visited registry rows, not unstable elapsed-time assertions.
 """
 import ast
 from collections import namedtuple
+from collections.abc import Mapping
 import json
 from hashlib import sha256
 from math import isfinite
@@ -33,13 +34,15 @@ states = {}
 areas = {}
 devices = {}
 labels = {'habitus_zone','pilotsuite_control','pilotsuite_light_dynamic','pilotsuite_light_mood'} | {f'tag{i}' for i in range(13)}
-ns = dict(re=re,json=json,sha256=sha256,isfinite=isfinite,
+projectors = run_path(str(root/'zone_label_membership.py'))
+ns = dict(re=re,json=json,sha256=sha256,isfinite=isfinite,Mapping=Mapping,
     Binding=namedtuple('Binding','zone_id registry_id revision member_id'), DOMAINS=('light','switch','media_player','fan','input_number','input_boolean'),
     CONTROL_LABEL='pilotsuite_control', SCENE_LABEL='pilotsuite_zone_scene', VACUUM_ACTIONS={'start':1,'pause':2,'return_to_base':4},
     POLICY_READ='read',POLICY_CONTROL='control',
     er=N(async_get=lambda _:registry),ar=N(async_get=lambda _:N(async_get_area=areas.get)),
     dr=N(async_get=lambda _:N(async_get=devices.get)),lr=N(async_get=lambda _:N(async_get_label=lambda k:k in labels)),
-    project_zone_label_membership=run_path(str(root/'zone_label_membership.py'))['project_zone_label_membership'],
+    project_zone_label_membership=projectors['project_zone_label_membership'],
+    project_workspace_originals=projectors['project_workspace_originals'],
     native_scene=lambda *a:None, wrapper_proof=lambda *a:None,group_targets=lambda *a:None,
     limits=lambda _:None,lux_limits=lambda _:None,percent_limits=lambda _:None)
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(source),'exec'),ns)
@@ -50,7 +53,7 @@ def row(entity, tags=(), *, state='on', area=None, device=None, platform='fixtur
     rows[entity]=N(entity_id=entity,id=id if id is not None else f'{len(rows)+1:032x}',domain=entity.partition('.')[0],
         unique_id=f'u-{entity}',labels=set(tags),area_id=area,device_id=device,platform=platform,
         disabled=disabled,hidden_by=hidden,entity_category=category)
-    states[entity]=N(name=entity,state=state,attributes=attrs or {})
+    states[entity]=N(entity_id=entity,name=entity,state=state,attributes=attrs or {})
     return rows[entity]
 
 for i in range(13):
@@ -87,7 +90,7 @@ row('cover.restored',('tag0',),state='open',attrs={'device_class':'shade','resto
 row('cover.assumed',('tag0',),state='open',attrs={'device_class':'shade','assumed_state':True})
 row('cover.disabled',('tag0',),state='open',disabled=True,attrs={'device_class':'shade'})
 for key,tags,disabled in [('inherits',{'tag0'},False),('foreign',{'tag1'},False),('disabled',{'tag0'},True)]:
-    devices[key]=N(labels=tags,area_id='area0',disabled_by=disabled)
+    devices[key]=N(id=key,labels=tags,area_id='area0',disabled_by=disabled)
 row('light.inherits',device='inherits')
 row('cover.inherits',device='inherits',state='open',attrs={'device_class':'shade'})
 row('light.foreign',('tag0',),device='foreign')
@@ -124,11 +127,20 @@ def compare(anchor):
 old,new=compare('binary_sensor.zone0')
 # Baseline on the exact Stage46 fixture had 9 full scans for selected zone,
 # 3 for overview. The extra marker scan is now reused from the first pass.
-# Freeze the pre-change observable payload and ACL call ordering as well.
+# Pin the complete payload and ACL order including original_inventory. The
+# repaired fixture's pre-change digest was 020e60373b5d1e032637d930ccee908014f969fc3e1269162acba81ca5256934.
+# Direct membership removed light.inherits from members (digest 01e18f4914c2cc7db548b9a5bdfd4ca5e11d349cd0460d43bfa120ff547e9719).
+# The passive vacuum extension adds exactly two Original rows and two read checks.
 def snapshot_digest(report):
     return sha256(json.dumps([report[0],report[2]],sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 assert new[3]==8*len(rows),new[3]
-assert snapshot_digest(new)=='8b96141d3975e65c3b30e44e5a037793b2a651304b38699a3fb1d48c8656033d'
+assert 'light.inherits' not in {r['entity'] for r in new[0]['members']}
+assert original_current(hass,'binary_sensor.zone0','light.inherits') is None
+assert [r for r in new[0]['original_inventory']['items'] if r['entity'].startswith('vacuum.')] == [
+    dict(entity=key,registry_id=rows[key].id,name=key,relation='service_zone')
+    for key in ('vacuum.denied','vacuum.zone0')]
+assert [r['entity'] for r in new[0]['vacuums']]==['vacuum.zone0']
+assert snapshot_digest(new)=='e232d4b580e017b75a879a17475570b19a0549a9e3e1c1ed779cccddbe1ddad5'
 overview=evaluate(None,True)
 assert overview[3]==2*len(rows),overview[3]
 assert snapshot_digest(overview)=='d60fa13667d96d827f0fa76c7f425cd7673d93b4bd5fa97e25f99cbeb554b6a6'
@@ -143,7 +155,9 @@ assert covers['cover.denied']['original'] is False and covers['cover.bad_positio
 assert not any(entity.startswith('cover.') for entity in members)
 assert original_current(hass,'binary_sensor.zone0','cover.shade') is None  # generic action resolver unchanged
 print('PASS: observed-only exact cover class/label/state/permissions, no generic binding')
-assert {'light.unavailable','light.inherits','switch.plug','input_boolean.dynamic'} <= members
+assert {'light.unavailable','switch.plug','input_boolean.dynamic'} <= members
+assert not any(r['entity']=='light.inherits' for r in new[0]['label_membership']['items'])
+assert not any(r['entity']=='light.inherits' for r in new[0]['original_inventory']['items'])
 assert not members.intersection({'light.private','light.hidden','light.disabled','light.shared','light.restored','light.assumed','light.group',
     'light.foreign','light.device_disabled','light.device_missing','switch.ordinary','input_boolean.unproved','media_player.shared','media_player.grouped'})
 assert new[0]['thermostats'][0]['entity']=='climate.zone0' and new[0]['vacuums'][0]['entity']=='vacuum.zone0'

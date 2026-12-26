@@ -38,6 +38,7 @@ jobs:
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -46,8 +47,15 @@ jobs:
             [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             git merge-base --is-ancestor "$PR_BASE_SHA" "$CANDIDATE_SHA"
             COMPARISON_SHA="$PR_BASE_SHA"
+          elif [[ "$EVENT_NAME" == push ]]; then
+            # Compare the exact trusted main-before source, not a possibly
+            # stale publication/installation receipt in repository documents.
+            [[ "$PUSH_BEFORE_SHA" =~ ^[a-f0-9]{40}$ && "$PUSH_BEFORE_SHA" != 0000000000000000000000000000000000000000 && "$PUSH_BEFORE_SHA" != "$CANDIDATE_SHA" ]]
+            git merge-base --is-ancestor "$PUSH_BEFORE_SHA" "$CANDIDATE_SHA"
+            COMPARISON_SHA="$PUSH_BEFORE_SHA"
           else
-            COMPARISON_SHA="$(python -c 'import json; d=json.load(open("docs/RELEASE_STATE.json")); print(d.get("published_source", d["release"])["commit"])')"
+            echo 'Unsupported event for release source comparison' >&2
+            exit 1
           fi
           python scripts/release_preflight.py --candidate "$CANDIDATE_SHA" --published "$COMPARISON_SHA" --allow-unchanged
       - name: Check frontend syntax and selection model
@@ -68,7 +76,7 @@ jobs:
           node --check pilotsuite/pilotsuite/web/selections.js
           node --test pilotsuite/tests/*.test.cjs
           python scripts/sync_app_panel_assets.py --check
-          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs
+          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs scripts/test_app_borrowed_host_actual.cjs scripts/test_recovered_native_grouped_secondary_finder_memory.cjs scripts/test_recovered_native_zone_device_group_memory.cjs scripts/test_recovered_native_zone_primary_authority_memory.cjs scripts/*.test.cjs
       - name: Install runtime and source-audit test dependencies
         run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt PyYAML==6.0.3
       - name: Compile Python
@@ -537,6 +545,8 @@ jobs:
           source scripts/ci_collect.sh
           ci_check .ha-wrapper-env/bin/python scripts/check_core_visual_instance_cache.py
           ci_check .ha-wrapper-env/bin/python scripts/check_core_shared_anatomy_store.py
+          ci_check .ha-wrapper-env/bin/python scripts/test_native_panel_retirement_core_source.py
+          ci_check .ha-wrapper-env/bin/python scripts/test_native_workspace_retirement_watch_source.py
           ci_finish
       - name: Verify native timer, scene registration and guarded light HTTP transport
         if: ${{ !cancelled() && steps.core122.outcome == 'success' }}
@@ -654,6 +664,8 @@ jobs:
           source scripts/ci_collect.sh
           ci_check .ha-core123-env/bin/python scripts/check_core_visual_instance_cache.py
           ci_check .ha-core123-env/bin/python scripts/check_core_shared_anatomy_store.py
+          ci_check .ha-core123-env/bin/python scripts/test_native_panel_retirement_core_source.py
+          ci_check .ha-core123-env/bin/python scripts/test_native_workspace_retirement_watch_source.py
           ci_check .ha-core123-env/bin/python scripts/check_core_ai_binding_lifecycle.py
           ci_check .ha-core123-env/bin/python scripts/check_core_ai_task_projection.py
           ci_check .ha-core123-env/bin/python scripts/check_core_ai_data_inference.py

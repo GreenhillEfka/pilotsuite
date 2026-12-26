@@ -1656,13 +1656,30 @@ async function assertSeparateAppConnection(section){
   const cameraBar=appFrame.getByRole('group',{name:'Kartenansicht bedienen',exact:true});
   await cameraBar.getByRole('group',{name:'Drehen',exact:true}).waitFor();
   await cameraBar.getByRole('group',{name:'Zoom',exact:true}).waitFor();
-  for(const width of [320,393]){
+  const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
+    const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
+  }));
+  const tilt=cameraBar.getByRole('group',{name:'Neigen',exact:true});
+  assert.equal(await tilt.getByRole('button').count(),2);
+  for(const width of [1280,320,393]){
     await primary.setViewportSize({width,height:852});
+    await settleBrainSize();
     const metrics=await cameraBar.getByRole('button').evaluateAll(elements=>elements.map(el=>{
-      const r=el.getBoundingClientRect();return [r.height,r.width,r.right,r.y,el.ownerDocument.defaultView.innerWidth];
+      const {x,y,width,height}=el.getBoundingClientRect();
+      return {key:el.dataset.camera,x,y,width,height,viewport:el.ownerDocument.defaultView.innerWidth};
     }));
-    assert.ok(metrics.length===5&&metrics.every(([h,w,r,y,viewport])=>h>=44&&w>=44&&r<=viewport&&
-      Math.abs(y-metrics[0][3])<1),'all five camera actions are touch-sized on one row: '+JSON.stringify(metrics));
+    assert.deepEqual(metrics.map(m=>m.key),['ArrowLeft','ArrowRight','-','+','reset','ArrowUp','ArrowDown']);
+    assert.ok(metrics.every(m=>m.height>=44&&m.width>=44&&m.x>=0&&m.x+m.width<=m.viewport),JSON.stringify(metrics));
+    assert.ok(metrics.slice(0,5).every(m=>Math.abs(m.y-metrics[0].y)<1),'all five original camera actions stay on one row');
+    const [up,down]=metrics.slice(5);
+    assert.ok(Math.abs(up.y-down.y)<1&&up.x+up.width<=down.x,'tilt controls wrap as one pair');
+    assert.ok(metrics.every((a,i)=>metrics.slice(i+1).every(b=>a.x+a.width<=b.x||b.x+b.width<=a.x||
+      a.y+a.height<=b.y||b.y+b.height<=a.y)),'camera targets never overlap');
+    const beforeTilt=await scopeGeometry(),input=width===1280?'click':'tap';
+    await tilt.getByRole('button',{name:'Nach oben neigen',exact:true})[input]();
+    assert.notDeepEqual(await scopeGeometry(),beforeTilt,'one activation tilts the camera');
+    await tilt.getByRole('button',{name:'Nach unten neigen',exact:true})[input]();
+    assert.deepEqual(await scopeGeometry(),beforeTilt,'opposite tilt restores the view');
   }
   const rotate=cameraBar.getByRole('button',{name:'Links drehen',exact:true});
   await rotate.focus();await rotate.press('Enter');
@@ -1675,9 +1692,6 @@ async function assertSeparateAppConnection(section){
   const brainSearch=appFrame.locator('.brain-zone-search');
   const findBrainZone=brainSearch.getByRole('searchbox',{name:'Brain durchsuchen',exact:true});
   await primary.setViewportSize({width:320,height:852});
-  const settleBrainSize=()=>appFrame.locator('.brain-figure').evaluate(el=>new Promise(resolve=>{
-    const win=el.ownerDocument.defaultView;win.requestAnimationFrame(()=>win.requestAnimationFrame(resolve));
-  }));
   await settleBrainSize();
   const narrowBookmark=await scopeGeometry();
   await findBrainZone.fill('native 0');

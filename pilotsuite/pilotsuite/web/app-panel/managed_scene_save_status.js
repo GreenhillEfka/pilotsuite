@@ -85,6 +85,9 @@ export function mountManagedSceneSaveStatus(host,{submit,read}={}){
         {anchor,receipt,uid:null,status:spent.has(receipt)?'storage_unconfirmed':'ready'}:null;
       render();
     },
+    // A deliberate new snapshot may replace a draft or finalized result,
+    // never an in-flight or uncertain/still-unregistered storage receipt.
+    canReplace(){return !closed&&(!current||['ready','refresh_required','available'].includes(current.status));},
     close(){if(!closed){current=null;render();}},
     destroy(){closed=true;current=null;spent.clear();root.remove();},
   };

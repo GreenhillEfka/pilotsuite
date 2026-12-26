@@ -237,7 +237,7 @@ const server=http.createServer(async(req,res)=>{
       await mapControls.getByRole('button',{name:'Heranzoomen',exact:true}).waitFor();
       assert.equal(await page.getByRole('group',{name:'Kamera bedienen',exact:true}).count(),0);
       const legend=page.getByRole('region',{name:'Legende der Karte',exact:true});
-      const explanation=legend.getByText('In der Gesamtübersicht kennzeichnet die Flächenfarbe nur die Zone. Die Anwesenheit steht in der Zonenliste. Laufende Regelpfade sind gesondert markiert.',{exact:true});
+      const explanation=legend.getByText('Die Farbe kennzeichnet die Zone. Eine kräftigere Segmentfarbe zeigt gemeldete Anwesenheit. Ein umrandeter Zonenpunkt zeigt einen belegten laufenden Pfad.',{exact:true});
       const legendHelp=legend.locator('summary');
       assert.equal(await legend.locator('.brain-legend-list > li:visible').count(),0,'overview shows no unused evidence types until help opens');
       assert.equal(await explanation.isVisible(),false,'help does not push controls by default');
@@ -280,8 +280,10 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(await presencePin.getAttribute('aria-description'),'Anwesend');
       if(width===320)await page.emulateMedia({reducedMotion:'reduce'});
       await page.evaluate(()=>{window.presence('off');window.presence('on');});
-      assert.equal(await presencePin.getAttribute('data-presence-arrival'),'');
-      assert.equal(await animation(),width===320?'none':'ps-zone-arrival');
+      const animated=width!==320&&!await presencePin.evaluate(el=>el.hidden);
+      assert.equal(await presencePin.getAttribute('data-presence-arrival'),animated?'':null);
+      assert.equal(await animation(),animated?'ps-zone-arrival':'none');
+      assert.equal(await presenceHull.getAttribute('data-presence'),'on');assert.equal(await presencePin.getAttribute('aria-description'),'Anwesend');
       await page.evaluate(()=>window.presence('on',{restored:true}));
       assert.equal(await presencePin.getAttribute('data-presence-arrival'),null);
       assert.equal(await presenceHull.getAttribute('data-presence'),'unknown');

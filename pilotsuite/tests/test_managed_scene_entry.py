@@ -15,6 +15,12 @@ const.Platform=types.SimpleNamespace(SCENE="scene")
 ha=types.ModuleType("homeassistant")
 entries=types.ModuleType("homeassistant.config_entries")
 ha.config_entries=entries
+# The disabled native Hermes flow imports the stock selector module. Keep
+# this fixture import-only; it must never simulate a selector operation.
+helpers=types.ModuleType("homeassistant.helpers")
+selector=types.ModuleType("homeassistant.helpers.selector")
+helpers.selector=selector
+ha.helpers=helpers
 probatio=types.ModuleType("probatio")
 probatio.Required=lambda key:key
 probatio.Schema=lambda schema:schema
@@ -46,7 +52,7 @@ class FakeFlow:
 
 
 entries.ConfigFlow=FakeFlow
-with patch.dict(sys.modules,{mod.__name__:mod for mod in (const,ha,entries,probatio)}):
+with patch.dict(sys.modules,{mod.__name__:mod for mod in (const,ha,entries,helpers,selector,probatio)}):
     lifecycle=importlib.import_module(package.__name__+".managed_scene_entry")
     flow=importlib.import_module(package.__name__+".config_flow")
 

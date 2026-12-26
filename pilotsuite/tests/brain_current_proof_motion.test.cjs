@@ -4,7 +4,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../../custom_components/pilotsuite_single_action/native_brain.js'),'utf8');
 test('current path zone marker and exact mapped rule badge share one motion-preference scoped pulse',()=>{
- const selector='.brain-panel .brain-region[data-overview-current-path],\n      .brain-panel .brain-region[data-node-type="rule"]:has(>.brain-live-path-number)';
+ const selector='.brain-panel .brain-region[data-overview-current-path],\n      .brain-panel .brain-region[data-node-type="rule"]:has(>.brain-live-path-number,>.brain-rule-node-caption>.brain-live-path-number)';
  const pulse=src.indexOf('animation:ps-brain-current-proof-pulse 1.8s ease-in-out infinite');
  assert(pulse>=0,'current verified overview and mapped rule markers must pulse');
  const segment=src.slice(src.lastIndexOf('@media(prefers-reduced-motion:no-preference)',pulse),pulse);

@@ -18,10 +18,10 @@ than publishing an unverified artifact. Publication is independent of Store
 availability, Home Assistant auto-update and explicit installation. See the
 [current state](../CURRENT_STATE.md) for the public baseline; old examples in
 this runbook and the historical installation sections of the JSON receipt
-are not current install facts. Its separate `published_source` records the verified public Alpha 142 source
-`5c5bbcc5790dfc94131e2ea165ef11dfebd4d38b` and exact native delivery. Do not
-modify archived installation observations when advancing that receipt. The
-extra Alpha 143 candidate remains distinct from this verified prior publication.
+are not current install facts. Its separate `published_source` records the verified public Alpha 143 source
+`22b3ae8b1fcd6093b3708f36371c073f1d2d5af8` and native publication metadata.
+Do not modify archived installation observations when advancing that receipt.
+Any subsequent development candidate remains distinct from this prior publication.
 An extra release can be prepared from an explicit, authenticated owner request
 recorded in the Development Hub. The request keeps the usual source, test and
 publication checks; a task entry or work in progress is not a live release.
@@ -145,7 +145,8 @@ python scripts/release_preflight.py --candidate CANDIDATE_SHA \
 ```
 
 The existing CI source gate applies this product-tree version rule before
-merge: compare the exact PR base (or the published fallback on main), require
+merge: compare the exact trusted PR base (or exact trusted pre-push main
+commit on a main push, never a possibly stale saved receipt), require
 both App and native bytes to be identical for same-App-version changes, and
 require a strictly newer native manifest version for changed native bytes
 under a newer App version. Removal or rollback is not a release. A first
@@ -160,11 +161,13 @@ they coincide. It also checks the App Wiki target/DOCS heading and the changed
 native's embedded Wiki source and API version against that exact commit.
 
 At the authorized freeze, version only the frozen candidate, never the active
-installation or historical receipts. The App Alpha141/native 0.1.13 delivery
-has been published (see [current state](../CURRENT_STATE.md)); do not modify
-its immutable assets. For the next release revalidate the exact previous
-canonical source and freeze SHA before these ordered local changes (protocol
-remains 3 unless separately reviewed):
+installation or historical receipts. App Alpha141/native 0.1.13 was a
+historical delivery; the current public baseline is recorded in
+[CURRENT_STATE.md](../CURRENT_STATE.md) and `RELEASE_STATE.json.published_source`.
+Do not modify immutable release assets. For the next release revalidate that
+public baseline, the exact previous canonical main source and freeze SHA
+before these ordered local changes (protocol remains 3 unless separately
+reviewed):
 
 1. Update `VERSION`, `pilotsuite/config.yaml`, package `__init__.py` VERSION,
    Dockerfile BUILD_VERSION and both DOCS current-version strings. Add one
@@ -178,14 +181,18 @@ remains 3 unless separately reviewed):
    directory **outside** the native package; never delete or commit them. The
    approved native inventory deliberately rejects unlisted files.
 3. Run `python scripts/sync_native_build_identity.py --write` only after those
-   generated outputs are final; then check build identities, App assets, Wiki,
-   Swagger/API, repository invariants and required local tests. At the explicit
-   authorized release commit only, add the deliberate marker below, review the
-   exact diff and commit. Run the existing paired read-only preflight and
-   `build_native_marketplace_zip.py --ref <exact SHA> --output-dir <scratch>`;
-   verify candidate-only receipt/source reproduction before remote CI. Do not
-   create a local release/tag or change the historical release receipt to make
-   a preflight pass. All six exact official tests remain mandatory.
+   generated outputs are final. At the explicit authorized freeze only, add
+   the deliberate marker below before comprehensive candidate checks. Verify
+   its closed schema, version pair, protocol and exact prior App/native source
+   association with canonical main-before; review the full diff and commit the
+   frozen candidate. Then run build identity, App asset, Wiki, Swagger/API,
+   repository invariant and required local tests on that exact committed source,
+   including the deliberate marker. Run the existing paired read-only preflight
+   and `build_native_marketplace_zip.py --ref <exact SHA> --output-dir <scratch>`;
+   verify candidate-only receipt/source reproduction before remote CI. Any fix
+   requires a new exact candidate and corresponding checks. Do not create a local
+   release/tag or change the historical release receipt to make a preflight pass.
+   All six exact official tests remain mandatory.
 
 Record the component tree as well as the app tree,
 reproduce the native ZIP/receipt from that exact candidate, then verify both
@@ -222,9 +229,10 @@ package as proof that the owner's existing integration is managed by Marketplace
 ### Deliberate native delivery on canonical main
 
 The conditional native-delivery job is separate from the existing six test
-gates. Ordinary commits and PRs do not publish; there is no release-intent
-file in a development candidate. Only an authorized daily or manual release
-commit on canonical main may add/change `docs/RELEASE_INTENT.json` together
+gates. Ordinary commits and PRs do not publish; a development candidate can
+inherit a historical release-intent file, but unchanged intent is a no-op.
+Only an authorized daily or manual release commit on canonical main may
+add/change `docs/RELEASE_INTENT.json` together
 with a new App version. The closed schema is:
 
 ```json

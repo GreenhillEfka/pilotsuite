@@ -143,7 +143,7 @@
             <button type="button" class="secondary" id="styx-ollama-cloud-remove" aria-describedby="styx-ollama-cloud-remove-help" hidden>App-Schlüssel entfernen</button>
           </div>
         </form>
-        <section aria-labelledby="styx-hermes-heading">
+        <section id="styx-hermes-legacy" aria-labelledby="styx-hermes-heading">
           <h4 id="styx-hermes-heading">Hermes Agent (lokal) · OpenAI-kompatibel</h4>
           <p>Lokale HTTPS-Voreinstellung; Erreichbarkeit und Zertifikat werden erst beim ausdrücklichen Modelllistentest geprüft.</p>
           <label for="styx-hermes-origin">Hermes HTTPS-Adresse</label>
@@ -158,6 +158,22 @@
           <p id="styx-hermes-manual-status" role="status">Manuelle Hermes-Nachrichten sind noch nicht freigegeben. Auch eine erfolgreiche Modellliste ist kein Chat-Test. Die einzelne Home-Assistant-Sitzung und die Identität des PilotSuite-Hintergrunddienstes müssen durchgehend bestätigt werden. Kein Modellaufruf.</p>
           <p>Später kann ein ausdrücklich in der App-Konfiguration gewähltes Hermes-Profil für eine einzelne manuelle Nachricht verwendet werden. Die API-Verbindung bleibt getrennt von automatischen KI-Aufgaben und vom normalen Styx-Anbieterwechsel.</p>
           <button type="button" disabled aria-describedby="styx-hermes-manual-status">Manuelle Hermes-Nachricht senden</button>
+        </section>
+        <section id="styx-hermes-native" hidden aria-labelledby="styx-hermes-native-heading">
+          <h4 id="styx-hermes-native-heading">Hermes Agent · explizite lokale Nachricht</h4>
+          <p>Fester Anschluss: https://homeassistant.local:8443. Hermes kann eigene Werkzeuge und Automationen ausführen. PilotSuite gibt keine Hausdaten, Werkzeuge, Gesprächshistorie oder HA-Zugangsdaten weiter.</p>
+          <p id="styx-hermes-native-status" role="status">Nur in der bestehenden bestätigten Home-Assistant-Sitzung verfügbar.</p>
+          <button type="button" id="styx-hermes-native-check" hidden>Hermes-Anschluss anzeigen</button>
+          <p>Einrichtung ausschließlich: Home Assistant → Einstellungen → Apps → PilotSuite → Konfiguration. Dort das eigene Hermes API-Passwort, bei Bedarf das öffentliche CA-Zertifikat, die exakte Modell-ID und die Freigabe für manuelle Nachrichten einstellen. Hier werden keine Zugangsdaten eingegeben, gespeichert oder angezeigt. Der Anschlussstatus allein ist kein Chat-Test.</p>
+          <button type="button" id="styx-hermes-native-catalogue" hidden>Hermes-Modelle anzeigen</button>
+          <ul id="styx-hermes-native-models" aria-label="Gemeldete Hermes-Modell-IDs" hidden></ul>
+          <form id="styx-hermes-native-message" hidden autocomplete="off">
+            <label for="styx-hermes-native-prompt">Einzelne manuelle Nachricht</label>
+            <textarea id="styx-hermes-native-prompt" required maxlength="4000" autocomplete="off"></textarea>
+            <label><input id="styx-hermes-native-consent" type="checkbox" required> Ich bin mir bewusst, dass Hermes selbst Aktionen ausführen kann.</label>
+            <button type="submit">Manuelle Hermes-Nachricht senden</button>
+          </form>
+          <p id="styx-hermes-native-answer" role="status" hidden></p>
         </section>
         <h4>OpenAI</h4>
         <p id="styx-openai-status"></p>

@@ -1,7 +1,7 @@
 /* Presentation-only helpers: no configuration storage, inference or execution authority. */
 (function(root) {
   'use strict';
-  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.15","protocol":3,"backend":"5e92fc2bc13e3ac723bc8e7fdeae13c6a10a321694a7ca8f500670dc8c375a94","frontend":"19dfa55407a6bd40417817f9e8c3dfbaea7bb054736c9e2b94c9594aad1cb418"});
+  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"bdc63b96915325e18be9106d74d8a8fa68525b7e73bbbee916598088ae16a3c0"});
   const nativeBuildDiagnosis=status=>{
     if(!status||typeof status.backendBuild!=='string'||!/^[a-f0-9]{64}$/.test(status.backendBuild))return 'unknown';
     return status.version===PS_NATIVE_BUILD.version&&status.protocol===PS_NATIVE_BUILD.protocol&&status.backendBuild===PS_NATIVE_BUILD.backend?'expected':'different';
@@ -135,6 +135,7 @@
       /^[0-9A-Za-z.+_-]{1,80}$/.test(data.integration_version)&&Number.isSafeInteger(data.native_protocol)&&
       data.native_protocol>=1&&data.native_protocol<=999;
     return {mode:'native',rows:overview.zones,legacy:false,nativeEntry:data.native_entry===true,
+      ...(data.native_entry===true&&data.native_retirement_guard===true?{nativeRetirementGuard:true}:{}),
       nativeLightSwagger:data.swagger===true&&data.light_http===true,
       ...(attested?{nativeStatus:{version:data.integration_version,protocol:data.native_protocol,
         ...(typeof data.native_backend_build==='string'&&/^[a-f0-9]{64}$/.test(data.native_backend_build)?{backendBuild:data.native_backend_build}:{})}}:{})};
@@ -142,7 +143,22 @@
   function zoneNavigationName(name){
     return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF\u200B\u2060]+/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+Zonenpräsenz$/iu,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,''):name;
   }
-  const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,nativeBuildDiagnosis,zoneNavigationName,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
+  // Dispatch hint only: never resolve a room, value, permission or operation
+  // here. All current/ambiguous/unsupported answers remain native dialog.
+  function localStyxMeasurementIntent(text){
+    if(typeof text!=='string'||!text.trim()||text.length>2500)return false;
+    const words=text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+    const measurement=word=>/^(?:(?:raum)?temperatur(?:en|wert)?|luftfeucht(?:e|igkeit)|feuchte|feuchtigkeit|lux|beleuchtungsstärke|lichtstärke|helligkeit|helligkeits(?:mess)?wert|raumausleuchtung|(?:raum)?beleuchtungsgrad)$/.test(word);
+    const location=words.some(word=>/^(?:im|am|in|auf|für|vom|von|aus|beim|unter|unser\w*|mein\w*|hier|daheim|zuhause)$/.test(word));
+    // "Arbeitsbereich Temperatur" is also a local candidate. Only purely
+    // educational wording without any location stays on the general text path.
+    const education=/^(?:was bedeutet|was ist|definiere|erkläre den begriff|was ist der unterschied)(?: |$)/.test(words.join(' '));
+    if(words.some(measurement))return location||!education;
+    // Do not leak an implicit household warmth/moisture question to a model.
+    // The existing measurement-only native branch may ask for an explicit term.
+    return location&&words[0]==='wie'&&['warm','kalt','heiß','feucht','hell'].includes(words[1]);
+  }
+  const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,nativeBuildDiagnosis,zoneNavigationName,localStyxMeasurementIntent,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
     effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,appConnectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;

@@ -11,7 +11,7 @@ const listBinding=slice('          const entry=button(li,text,()=>node.quick?sho
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture({embedded=false,authority=true}={}){
  const source={key:'binary_sensor.source',label:'Source'},target={key:'binary_sensor.target',label:'Target'},clean=[source,target],
-  rule={entity:'automation.fixture',target_zones:{'light.fixture':target.key}},drills=[],flights=[];
+  rule={entity:'automation.fixture',targets:['light.fixture'],target_zones:{'light.fixture':target.key}},drills=[],flights=[];
  let release;
  const scene={manualCameraRevision:0,cancelFlight(){},flyTo(key,options){flights.push({key,options});return true;}};
  const view={isConnected:true,contains:origin=>origin.isConnected===true};
@@ -64,3 +64,12 @@ test('current authorized named list remains navigable with no reachable map',asy
  f.entry.onclick({isTrusted:true});await f.arrive();
  assert.deepEqual(f.drills,[f.target.key]);assert.equal(f.flights.length,0);
 });
+const staleCrossZoneCases=[['detached origin',(f,node)=>node.isConnected=false],['authority withdrawal',f=>f.ctx.authority=false],
+ ['replaced rule roster',f=>f.ctx.rules=[]],['changed target mapping',f=>f.rule.target_zones['light.fixture']='binary_sensor.source'],
+ ['changed selected zone',f=>f.ctx.zone=f.target],['removed configured target',f=>f.rule.targets=[]],['missing source scope callback',f=>f.ctx.selectionScopeCurrent=null]];
+for(const [cause,invalidate] of staleCrossZoneCases)for(const mode of ['untrusted marker','untrusted list','embedded marker','trusted marker','trusted list']){
+ test(`${mode} denies ${cause} before any cross-zone drill`,()=>{
+  const f=fixture({embedded:mode==='embedded marker'}),node=mode.endsWith('list')?f.entry:f.marker;
+  invalidate(f,node);node.onclick({isTrusted:mode.startsWith('trusted')});assert.deepEqual(f.drills,[]);assert.equal(f.flights.length,0);
+ });
+}

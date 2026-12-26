@@ -475,8 +475,8 @@ async def run(expected_core,complete_window=False,duration_window=False):
                 hass.states.async_set(light,'off',light_attrs)
             registry.async_update_entity(anchor,area_id=area.id,labels={tag,general})
             registry.async_update_entity(light,area_id=area.id,labels={tag})
-            # Inherited-only ordinary light may appear in inventory, but not
-            # in finite consent roster. Keep genuine direct native membership.
+            # A parent label suggests a candidate in the editor. It cannot supply
+            # zone controls, grants or membership in the finite consent roster.
             from homeassistant.helpers import device_registry as dr
             inherited_device=dr.async_get(hass).async_get_or_create(config_entry_id=source.workspace_entry_id,
                 identifiers={('fixture','inherited_learning_device')},name='Fixture inherited only')
@@ -509,7 +509,12 @@ async def run(expected_core,complete_window=False,duration_window=False):
                         return
                     workspace=await ok(ws,1,'workspace',include_habitus_availability=True)
                     assert workspace.get('habitus_finite_learning') is True,workspace.keys()
-                    assert inherited in {row['entity'] for row in workspace['members']}
+                    members={row['entity'] for row in workspace['members']}
+                    assert light in members and inherited not in members
+                    review=(await ok(ws, 19, 'workspace', include_zone_membership_review=True))['zone_membership_review']
+                    assert inherited in {row['entity'] for row in review['candidates']}
+                    assert any(row['entity']==inherited and 'Gerät trägt das Zonen-Tag' in row['reason']
+                               for row in review['suggestions'])
                     assert inherited not in {row['entity'] for row in workspace['label_membership']['items']}
                     status=await ok(ws,2,operation='status');revision=status['revision']
                     assert status['status']=='available' and status['lights']==[light] and status['duration_seconds']==900
@@ -526,7 +531,7 @@ async def run(expected_core,complete_window=False,duration_window=False):
                     assert 'score' not in accounting and 'recommend' not in accounting
                     if complete_window:
                         grant=await ok(ws,20,'review_grants',anchors=[anchor])
-                        assert {r['action'] for r in grant['rows'] if r['entity']==light}=={'turn_on','turn_off'} and {r['entity'] for r in grant['rows']}<={light,inherited},grant['rows']
+                        assert {r['action'] for r in grant['rows'] if r['entity']==light}=={'turn_on','turn_off'} and {r['entity'] for r in grant['rows']}=={light},grant['rows']
                         assert (await ok(ws,21,'confirm_grants',proof=grant['proof']))['status']=='granted'
                     ident=100
                     opened=monotonic()

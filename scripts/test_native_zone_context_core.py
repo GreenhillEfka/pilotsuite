@@ -63,7 +63,7 @@ async def main(expected_core):
                 else:
                     raise AssertionError("unexpected context response")
             hass.states.async_set(anchor.entity_id, "unknown", {"device_class": "occupancy", "friendly_name": "Fixture Zone"})
-            assert await read(admin.id) == {"zone": "Fixture Zone", "presence": "unknown", "readings": []}
+            assert await read(admin.id) == {"zone": "Fixture Zone", "presence": "unknown", "readings": [{"kind": "temperature", "value": 21.5, "unit": "°C"}]}
             assert hass.states.get(sensor.entity_id).state == "21.5"
             # Genuine Core service registration/auth/registry dispatch and
             # production aggregate projection; synthetic Recorder rows only.

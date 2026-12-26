@@ -4,6 +4,7 @@ const p=fs.existsSync(path.join(__dirname,'zone.js'))?path.join(__dirname,'zone.
 const s=fs.readFileSync(p,'utf8');
 const helper=s.slice(s.indexOf('function psNativeMediaWitnessRequired('),s.indexOf('// Generated package expectation.'));
 const methods=s.slice(s.indexOf('  scopedMediaCapabilities(scope,entity){'),s.indexOf('  scopedCameraAdapter('));
+const retirementMethod=s.slice(s.indexOf('  workspaceRetirementObserved(hass='),s.indexOf('  retireWorkspacePresentation('));
 const callMethod=s.slice(s.indexOf('  async call(op,data,timeoutMs='),s.indexOf('  observeWorkspaceRegistryLabels('));
 function fixture({app=false,exact=false,admin=true}={}){
  let time=1;const listeners=new Map(),add=(k,v)=>listeners.set(k,v),remove=k=>listeners.delete(k);
@@ -15,9 +16,9 @@ function fixture({app=false,exact=false,admin=true}={}){
  const ha={config:{version:'2026.12.2'},connection:conn,user:actor,entities:registry,states:{[id]:state},panels:{'pilotsuite-zone':{config:{pilotsuite_media_exact_witness:true}}}};
  const host={isConnected:true,hass:ha};doc.querySelector=()=>host;
  const vmc=vm.createContext({document:doc,performance:{now:()=>time},setTimeout:()=>1,clearTimeout(){},Date,JSON,Number,Array,Object,Map,Set,WeakMap});
- vm.runInContext(helper+'\nthis.read=psNativeMediaWitnessRead;this.required=psNativeMediaWitnessRequired;this.Methods=class {'+methods+callMethod+'};',vmc);
+ vm.runInContext(helper+'\nthis.read=psNativeMediaWitnessRead;this.required=psNativeMediaWitnessRequired;this.Methods=class {'+methods+callMethod+retirementMethod+'};',vmc);
  const calls=[],panel=Object.assign({dataset:app?{pilotAppShell:'true'}:{},ha,ownerDocument:doc,isConnected:true,parentNode:host,seq:1,
-   call(op,data){calls.push([op,data]);return {submitted:true}},sonosGroupMembers(){return [id];}},Object.fromEntries(['scopedMediaCapabilities','remoteBindingMatches','scopedMediaCommand'].map(k=>[k,vmc.Methods.prototype[k]])));
+   call(op,data){calls.push([op,data]);return {submitted:true}},sonosGroupMembers(){return [id];}},Object.fromEntries(['scopedMediaCapabilities','remoteBindingMatches','scopedMediaCommand','workspaceRetirementObserved'].map(k=>[k,vmc.Methods.prototype[k]])));
  const row={entity:id,revision:server,native_ms:Date.parse(local),context:'ctx',facts:['playing',16385,null,null,null,null],token:'a'.repeat(64)};
  const scope={device_scope:{players:[id],media_capabilities:{[id]:{pause:true,play:true}},native_media_witnesses:{schema:'pilotsuite/native-media-witnesses/1',anchor,rows:{[id]:row}}}};
  const request={anchor,entity:id,revision:local,kind:'pause'},send=()=>panel.scopedMediaCommand(anchor,scope,()=>true,request);

@@ -1226,7 +1226,9 @@ async function assertSeparateAppConnection(section){
     for(const [name,target] of [['PilotSuite & Updates','updates'],['Sicherungen','backups']]){
      const entry=hub.getByRole('link',{name,exact:true});
      await entry.press('Enter');
-     const modal=page.getByRole('region',{name:'Diagnose',exact:true}),child=modal.frameLocator('iframe');
+     const title=target==='updates'?'Diagnose · Version und Update':'Diagnose · Sicherungen';
+     const modal=page.getByRole('region',{name:title,exact:true}),child=modal.frameLocator('iframe');
+     assert.equal(await modal.locator('h2').textContent(),title);assert.equal(await modal.locator('iframe').getAttribute('title'),title);
      await child.getByRole('navigation',{name:'Auf dieser Diagnoseseite',exact:true}).waitFor();
      assert.equal(await child.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-'+target);
      assert.equal(await page.evaluate(()=>location.hash),'#ps-config');
@@ -1813,7 +1815,7 @@ async function assertSeparateAppConnection(section){
       assert.deepEqual(await page.evaluate(()=>history.state?.psNativeSettings),previousSettings);
       assert.deepEqual(nativeReads().slice(beforeInternal).map(row=>[row.type,row.anchor??null]),[['pilotsuite_single_action/workspace',null]],'Back performs only the existing passive settings refresh');
       await openMenu();if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
-      await settings.getByRole('link',{name:'Version und Update',exact:true}).click();dialog=page.getByRole('region',{name:'Diagnose',exact:true});await dialog.waitFor();
+      await settings.getByRole('link',{name:'Version und Update',exact:true}).click();dialog=page.getByRole('region',{name:'Diagnose · Version und Update',exact:true});await dialog.waitFor();
       await dialog.frameLocator('iframe').locator('#maintenance-updates').waitFor();assert.match(await dialog.locator('iframe').getAttribute('src'),/#maintenance-updates$/);
       await dialog.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).click();await dialog.waitFor({state:'hidden'});
       await openMenu();const wiki=sidebar.getByRole('navigation',{name:'Wiki und API',exact:true});

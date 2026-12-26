@@ -12,7 +12,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.evaluate(app=>{
    const anchor='binary_sensor.fixture_zone',light='light.fixture',timer='timer.fixture',rule='automation.fixture_rule',idle='automation.fixture_idle';
    const stamp=new Date().toISOString(),expires=new Date(Date.now()+120000).toISOString();
-   const states={[anchor]:{entity_id:anchor,state:'on',attributes:{}},[light]:{entity_id:light,state:'on',last_updated:stamp,context:{id:'light-context'},attributes:{}},[timer]:{entity_id:timer,state:'active',last_updated:stamp,context:{id:'timer-context'},attributes:{finishes_at:expires}},[rule]:{entity_id:rule,state:'on',attributes:{}},[idle]:{entity_id:idle,state:'on',attributes:{}}};
+   const states={[anchor]:{entity_id:anchor,state:'on',attributes:{}},[light]:{entity_id:light,state:'on',last_updated:stamp,context:{id:'light-context'},attributes:{}},[timer]:{entity_id:timer,state:'active',last_updated:stamp,context:{id:'timer-context'},attributes:{finishes_at:expires}},[rule]:{entity_id:rule,state:'on',last_changed:new Date(Date.parse(stamp)-60000).toISOString(),attributes:{id:'fixture_rule'}},[idle]:{entity_id:idle,state:'on',attributes:{}}};
    const scope={zone:'Fixture Zone',presence:'on',members:[{entity:light,name:'Fixturelicht'}],sensors:{items:[]}};
    const row={entity:rule,name:'Fixtureregel',sources:[{entity:anchor,kind:'state'}],targets:[timer,light],timer_targets:[timer],steps:[{path:'action/0',targets:[timer,light]}]};
    const topology={rules:[row,{...row,entity:idle,name:'Nur aktiviert',targets:[light],timer_targets:[],steps:[{path:'action/0',targets:[light]}]}]};

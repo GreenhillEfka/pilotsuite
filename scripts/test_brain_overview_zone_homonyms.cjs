@@ -6,28 +6,30 @@ for(const file of ['../custom_components/pilotsuite_single_action/native_brain.j
  const source=fs.readFileSync(path.resolve(__dirname,file),'utf8');
  const excerpt=(from,to)=>{const a=source.indexOf(from),b=source.indexOf(to,a);assert(a>=0&&b>a);return source.slice(a,b);};
  const overview=excerpt('  function showOverview(focus=false){','  let scopedDevices='),helpers=excerpt('  function inventoryNameCollisions(rows){','  function mountCompleteInventory('),
-  presence=excerpt('  function refreshOverviewPresence(){','  function timerActive(');
+  presence=excerpt('  function refreshOverviewPresence(){','  function timerActive('),
+  focusDelivery=excerpt('function brainOverviewFocusDelivery(','// Local presentation continuity');
  const elem=(tag,classes,text='')=>({tag,className:classes,textContent:text,children:[],dataset:{},attrs:{},events:{},isConnected:true,hidden:false,
   append(...children){this.children.push(...children);},prepend(...children){this.children.unshift(...children);},
   setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k]??null;},toggleAttribute(k,v){if(v)this.attrs[k]='';else delete this.attrs[k];},
   addEventListener(k,fn){this.events[k]=fn;},focus(){this.events.focus?.();},scrollIntoView(){},querySelector(){return null;}});
  const clean=[{key:'binary_sensor.office_a',label:'Arbeitsbereich'},{key:'binary_sensor.office_b',label:'Arbeitsbereich'},{key:'binary_sensor.bath',label:'Badbereich'}];
- const env={elem,clean,stage:elem('div',''),list:elem('ul',''),regions:elem('div',''),mapActions:elem('div',''),status:elem('p',''),title:elem('h2',''),indexTitle:elem('summary',''),index:elem('details',''),instructions:elem('p',''),overviewRows:new Map(),view:{isConnected:true},
+ const env={elem,clean,stage:elem('div',''),list:elem('ul',''),regions:elem('div',''),mapActions:elem('div',''),status:elem('p',''),title:elem('h2',''),indexTitle:elem('summary',''),index:elem('details',''),instructions:elem('p',''),overviewRows:new Map(),view:{isConnected:true,dataset:{brainLevel:'overview'}},
   pins:[],drills:[],operates:[],reveals:[],highlights:[],latestStates:Object.fromEntries(clean.map(r=>[r.key,{entity_id:r.key,state:'off',attributes:{}}]))};
  const build=Function('env',`const {elem,clean,stage,list,regions,mapActions,status,title,indexTitle,index,instructions,overviewRows,view,pins,drills,operates,reveals,highlights,latestStates}=env;
  const no=()=>{},doc={createTextNode:text=>({tag:'#text',textContent:text}),activeElement:null};
- const scene={zoomTransfer:null,manualCameraRevision:0,setSemanticGraph:no,highlightRegion:key=>highlights.push(key),setZonePresence:no,cancelFlight:no,cancelGesture:no,
+ const presenceArrival={update(pin,was,state){if(was==='off'&&state==='on')throw Error('initial named overview does not create arrival');}};
+ const scene={zoomTransfer:null,scope:{spatialOverview:true},manualCameraRevision:0,setSemanticGraph:no,highlightRegion:key=>highlights.push(key),setZonePresence:no,cancelFlight:no,cancelGesture:no,
  flyTo:key=>{reveals.push(key);return false;}};
  stage.getRootNode=()=>({activeElement:null});stage.querySelector=()=>null;
- regions.contains=()=>true;
+ regions.contains=pin=>regions.children.includes(pin);
  const button=(container,label,action)=>{const b=elem('button','',label);b.onclick=action;container.append(b);return b;};
- const marker=node=>{const pin=elem('button','',node.label);pin.title=node.label;pin.onclick=node.open;pins.push(pin);regions.append(pin);return pin;};
+ const marker=node=>{const pin=elem('button','',node.label);pin.title=node.label;pin.dataset.brainKey=node.key;pin.onclick=node.open;pins.push(pin);regions.append(pin);return pin;};
  const zoneSwatch=key=>elem('svg',''),onDrill=key=>drills.push(key),onSelect=key=>operates.push(key),cancelSearchFlight=no,flyToArrivedZone=no,
  withdrawDenseCoverage=no,clearPassiveTimers=no,clearSceneSearchCard=no,onOverview=no,resetActivePaths=no,reset=no,crumb=no,refreshSearch=no,setCameraScope=no,refreshLegend=no,focusMapOrList=no,
  searchKey=s=>s,brainSearchRomanized=s=>s,defaultAnatomy=false,embedded=false,mapFailed=false;
  let denseWithdrawn=false,scopedScenes=[],scopedSearchRuleBindings=[],ruleListReturn=null,rawEntityLabels=null,zone=null,rules=[],sensors=[],lights=[],fans=[],lightPage=0,
  selected=null,selectedSensor=null,selectedDevice=null,scopedPlayers=[],scopedCameras=[],scopedCovers=[],scopedConcrete=new Set(),scopedNames=new Map(),scopedStandaloneInventory=new Map(),manual=null,links=null,currentNodes=[],searchGeneration=0;
- ${helpers}${presence}${overview}showOverview();`);
+ ${helpers}${focusDelivery}${presence}${overview}showOverview();`);
  build(env);
  const rows=env.list.children,labels=rows.map(row=>row.children[0]),actions=rows.map(row=>row.children[3].children.filter(el=>el.tag==='button'));
  assert.equal(rows.length,3);assert.equal(env.pins.length,3);

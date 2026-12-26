@@ -47,6 +47,15 @@ const known={sensorsIncomplete:false,deviceScopeIncomplete:false,topologyUnavail
    assert.deepEqual(sort(allPrimary),sort(allowed));assert.equal(new Set(allPrimary).size,allPrimary.length);
    assert.deepEqual(sort(allEdges),sort(projection.links.map(edgeKey)));return count;
   };
+  // The actual admitted entity domain supplies the topic, never a new
+  // registry lookup or an inferred device type. Every entity/link stays.
+  const topics=['sensor.fixture','light.fixture','input_boolean.fixture','media_player.fixture','remote.fixture','climate.fixture','humidifier.fixture','fan.fixture','vacuum.fixture','camera.fixture','cover.fixture','scene.fixture','script.fixture','unknown.fixture'];
+  const topicRule=rule('automation.fixture',{sources:[{kind:'state',entity:'sensor.fixture'}],targets:['light.fixture','media_player.fixture','climate.fixture','fan.fixture','vacuum.fixture','cover.fixture','scene.fixture','script.fixture']});
+  const categorized=build(topics,[topicRule]);assert.deepEqual(categorized.groups.filter(g=>g.count).map(g=>[g.key,g.ids]),[
+   ['sensors',['sensor.fixture']],['lights',['light.fixture']],['helpers',['input_boolean.fixture']],['automations',['automation.fixture']],
+   ['media',['media_player.fixture','remote.fixture']],['climate',['climate.fixture','humidifier.fixture']],['ventilation',['fan.fixture']],['cleaning',['vacuum.fixture']],
+   ['cameras',['camera.fixture']],['covers',['cover.fixture']],['scenes',['scene.fixture']],['services',['script.fixture']],['other',['unknown.fixture']],
+  ]);assert.equal(categorized.knownEntityCount,15);assert.equal(categorized.knownLinkCount,9);everyPage(categorized);
   // Exact threshold around current whole-map point cap, plus 128 and all
   // 512 readable sensors from a current bounded workspace; no ranking.
   for(const size of [0,39,40,41,128,512]){
@@ -72,7 +81,7 @@ const known={sensorsIncomplete:false,deviceScopeIncomplete:false,topologyUnavail
   const projection=build(admitted,[nested,plain],known,{label_membership:{items:[{entity:'sensor.foreign'}]}});
   assert.equal(projection.knownEntityCount,new Set([...admitted,nested.entity,plain.entity]).size);
   assert.equal(projection.knownLoadedRuleCount,2);assert.deepEqual(projection.loadedRuleIds,['automation.nested','automation.other']);assert.equal(projection.knownLinkCount,7);
-  assert.deepEqual(projection.groups.map(row=>[row.key,row.count]),[['sensors',3],['lights',2],['helpers',6],['automations',3],['other',1]]);
+  assert.deepEqual(projection.groups.map(row=>[row.key,row.count]),[['sensors',3],['lights',2],['helpers',6],['automations',3],['media',0],['climate',0],['ventilation',1],['cleaning',0],['cameras',0],['covers',0],['scenes',0],['services',0],['other',0]]);
   assert.deepEqual(projection.links,[
    {from:'automation.nested',to:'light.desk',roles:['target']},
    {from:'automation.nested',to:'switch.plug',roles:['target']},

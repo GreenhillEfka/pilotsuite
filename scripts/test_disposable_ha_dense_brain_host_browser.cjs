@@ -1,4 +1,5 @@
 'use strict';
+const {assertDenseRelationGeometry}=require('./brain_projection_geometry_assert.cjs');
 // Genuine dense Brain read-only coverage in actual isolated stock HA Native/App.
 // In App only existing Supervisor metadata/ingress transport is simulated.
 const assert=require('node:assert/strict'),{webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT||'playwright');
@@ -85,7 +86,7 @@ function start(exe,script,args,prefix){
    await brain.getByRole('button',{name:'In native presence 2 zoomen',exact:true}).click();
    await brain.getByRole('heading',{name:'Zonenkarte: native presence 2'}).waitFor();
    if(width!==1280){await page.setViewportSize({width,height:900});await page.waitForTimeout(300);}
-   const sort=ids=>[...ids].sort(),group=id=>/^(sensor|binary_sensor)\./.test(id)?'sensors':/^(light|switch)\./.test(id)?'lights':/^input_|^timer\.|^counter\.|^schedule\./.test(id)?'helpers':/^automation\./.test(id)?'automations':'other';
+   const sort=ids=>[...ids].sort(),group=id=>/^(sensor|binary_sensor)\./.test(id)?'sensors':/^(light|switch)\./.test(id)?'lights':/^input_|^timer\.|^counter\.|^schedule\./.test(id)?'helpers':/^automation\./.test(id)?'automations': /^(media_player|remote)\./.test(id)?'media':/^(climate|humidifier)\./.test(id)?'climate':/^fan\./.test(id)?'ventilation':/^vacuum\./.test(id)?'cleaning':/^camera\./.test(id)?'cameras':/^cover\./.test(id)?'covers':/^scene\./.test(id)?'scenes':/^script\./.test(id)?'services':'other';
    const stage=surface=>surface.locator('.brain-figure'),toggle=surface=>surface.locator('[data-brain-map-density-toggle]');
    const exactReads=async (n,where)=>{await page.waitForTimeout(100);assert.deepEqual(requests.slice(n),[],where+': '+JSON.stringify(requests.slice(n)));};
    const quiet=async()=>{let prior=-1,stable=0;for(let i=0;i<80;i++){await page.waitForTimeout(125);const current=requests.length;if(current===prior)stable++;else stable=0;prior=current;if(stable>=8)return current;}throw Error('existing workspace reads did not settle');};
@@ -118,8 +119,8 @@ function start(exe,script,args,prefix){
       while(true){
        const rows=await map.locator('[data-brain-key]').evaluateAll(els=>els.map(el=>({id:el.dataset.brainKey,hidden:el.hidden})));assert(rows.length<=40&&rows.every(row=>expected.has(row.id)));
        assert.equal(new Set(rows.map(row=>row.id)).size,rows.length);
-       const exact=await map.locator('.brain-rule-association').count(),caption=await surface.locator('[data-brain-coverage-links]').textContent();
-       assert(exact<=128);assert.equal(Number(caption.match(/^(\d+) bekannte konfigurierte Verbindungen/)[1]),exact);maxEdges=Math.max(maxEdges,exact);relations++;
+       const geometry=await assertDenseRelationGeometry(surface,map);
+       maxEdges=Math.max(maxEdges,geometry.known);relations++;
        const rel=surface.locator('[data-pager="coverage-relations"]').getByRole('button',{name:'Weitere Verbindungen',exact:true});if(!await rel.count()||!await rel.isEnabled())break;await rel.press('Enter');
       }
       const next=surface.locator('[data-pager="coverage-entities"]').getByRole('button',{name:'Weitere Kartenpunkte',exact:true});if(!await next.count()||!await next.isEnabled())break;await next.press('Enter');

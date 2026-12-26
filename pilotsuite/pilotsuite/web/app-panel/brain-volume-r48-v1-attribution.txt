@@ -1,0 +1,23 @@
+PilotSuite generic volumetric Brain display atlas, R48 full thirteen-slot mask.
+Original: Human Reference Atlas (HuBMAP), Brain, Male, v1.3, Kristen Browne
+and Heidi Schlehlein (2023), derived from the Allen Human Reference Atlas.
+DOI: https://doi.org/10.48539/HBM929.XKCL.339
+License: Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+Original source and derivation details: brain-anatomy-attribution-v1.txt.
+Original model SHA-256: 2b9ad5b53e40e9f0936da74f7be38d2eed15604e26358c3870a0ea13499b9a35
+
+Modifications by PilotSuite: from the previous reviewed reduced HRA exterior,
+construct a sampled R48 occupancy envelope, condition one common signed
+scalar field, conforming tetrahedral subdivision, deterministic abstract
+material slots and exact shared rational interfaces. Generate one closed
+common exterior view and thirteen closed selected views. Region boundaries
+use identical positions and opposite orientation, with separate normal groups
+for display. The anatomy is a sampled approximation, not a medical model.
+The slot IDs 0–12 are abstract display identifiers, not anatomical or
+functional brain regions, physical device locations, or household data.
+No zone names, entity identifiers, account data or home configuration are
+included. This generic atlas is distributed under CC BY 4.0.
+All views: little-endian Float32 XYZ+normal, Uint16 triangle indices, exact
+JSON ranges; reviewed active slot mask 0x1fff only. See
+brain-volume-r48-v1-manifest.json for the source and per-view byte pins.

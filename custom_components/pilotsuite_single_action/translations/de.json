@@ -7,13 +7,17 @@
           "native_workspace": "PilotSuite-Seitenpanel",
           "managed_scenes": "Verwaltete Szenen",
           "ai_data_inference": "PilotSuite · Lokale KI-Datengenerierung",
-          "ai_decision_inference": "PilotSuite · Lokale KI-Entscheidungsaufgaben"
+          "ai_decision_inference": "PilotSuite · Lokale KI-Entscheidungsaufgaben",
+          "native_hermes": "Styx · Lokaler Hermes-Anschluss"
         }
       },
       "hassio_confirm": {
         "title": "PilotSuite: lokale Darstellungsbindung",
         "description": "Nur bestätigte, nicht ausführbare Darstellungsdaten vom lokalen App-Host {host}. Vergleiche den Fingerabdruck {fingerprint} mit der vertrauenswürdigen App-Verwaltung. Keine zweite Anmeldung, Geräteaktion oder allgemeine App-API.",
-        "data": {"confirm": "Lokale Darstellungsbindung ausdrücklich zulassen", "fingerprint": "Geprüfter öffentlicher CA-Fingerabdruck (SHA-256)"}
+        "data": {
+          "confirm": "Lokale Darstellungsbindung ausdrücklich zulassen",
+          "fingerprint": "Geprüfter öffentlicher CA-Fingerabdruck (SHA-256)"
+        }
       },
       "native_workspace": {
         "title": "PilotSuite-Seitenpanel",
@@ -49,13 +53,25 @@
           "local_inference_confirm": "Dedizierte lokale, toolfreie Inferenz ohne Cloud und Zugangsdaten bestätigt",
           "decision_estimates_confirm": "Modellschätzungen sind keine Messwerte oder Schaltfreigabe; nur ausdrücklich übergebene Eingaben."
         }
+      },
+      "native_hermes": {
+        "title": "Styx · Hermes-Anschluss",
+        "description": "Nur {origin}. Hermes kann eigene Werkzeuge und Automationen ausführen. App-Schlüssel zuerst manuell entfernen; eigenen Hermes-Zugang neu eingeben. Kein Testaufruf.",
+        "data": {
+          "model": "Hermes Modell-ID",
+          "password": "Separates Hermes API-Passwort",
+          "ca": "Öffentliches CA-Zertifikat (PEM, optional)",
+          "legacy_removed": "Alten Hermes App-Schlüssel entfernt, eigener Zugang bestätigt",
+          "replace_existing": "Nur bei bewusstem Ersatz des vorhandenen nativen Hermes-Zugangs aktivieren"
+        }
       }
     },
     "error": {
       "presentation_confirmation_required": "Bitte den unabhängig geprüften CA-Fingerabdruck und die ausdrückliche Bestätigung eingeben.",
       "confirmation_required": "Bitte bestätige die Einrichtung ausdrücklich.",
       "ai_data_inference_invalid": "Bitte prüfe Adresse, Modell-Tag und beide ausdrücklichen Bestätigungen.",
-      "ai_decision_inference_invalid": "Bitte prüfe Adresse, Modell-Tag und alle drei ausdrücklichen Bestätigungen."
+      "ai_decision_inference_invalid": "Bitte prüfe Adresse, Modell-Tag und alle drei ausdrücklichen Bestätigungen.",
+      "native_hermes_invalid": "Bitte Modell, separates Passwort, öffentliches CA-Zertifikat und Migration prüfen."
     },
     "abort": {
       "presentation_unavailable": "Die lokale Darstellungsbindung ist noch nicht verfügbar.",
@@ -64,7 +80,10 @@
       "already_configured": "Dieser PilotSuite-Bereich ist bereits eingerichtet.",
       "workspace_owned_by_yaml": "PilotSuite ist bereits per YAML eingerichtet. Vorhandene Einstellungen wurden nicht geändert.",
       "ai_data_inference_unavailable": "Die lokale KI-Aufgaben-Entität ist noch nicht freigegeben.",
-      "ai_decision_inference_unavailable": "Die lokale KI-Entscheidungsentität ist noch nicht freigegeben."
+      "ai_decision_inference_unavailable": "Die lokale KI-Entscheidungsentität ist noch nicht freigegeben.",
+      "native_hermes_unavailable": "Die native Hermes-Einrichtung ist noch nicht verfügbar.",
+      "native_hermes_changed": "Die Hermes-Konfiguration wurde geändert. Bitte erneut öffnen.",
+      "native_hermes_updated": "Der vorhandene native Hermes-Anschluss wurde aktualisiert."
     }
   },
   "issues": {

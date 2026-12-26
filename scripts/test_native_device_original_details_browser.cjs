@@ -44,6 +44,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     fixture.update=(entity,variant)=>{
      const next={...host.ha.states};
      if(variant==='hidden')delete next[entity];
+     else if(variant==='renamed')next[entity]={...states[entity],attributes:{...states[entity].attributes,friendly_name:'Sonos im Raum'}};
      else if(variant==='restored')next[entity]={...states[entity],attributes:{...states[entity].attributes,restored:true}};
      else if(variant==='unavailable')next[entity]={...states[entity],state:'unavailable'};
      else if(['dual','range','invalid','dual_assumed'].includes(variant))next[entity]=state('heat_cool',{
@@ -65,22 +66,29 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
     void host.mountZoneDashboardButtons(anchor,quick,host.seq,null,media);
    });
    const vacuumCard=page.locator('[data-ps-vacuum-card]'),mediaCard=page.locator('[data-ps-soundcloud]');
-   const vacuum=vacuumCard.getByRole('button',{name:'Home-Assistant-Details: Test-Sauger',exact:true});
-   const sonos=mediaCard.getByRole('button',{name:'Home-Assistant-Details: Zonen-Sonos',exact:true});
-   const thermostat=page.locator('[data-ps-climate-card]').getByRole('button',{name:'Home-Assistant-Details: Test-Thermostat',exact:true});
+   const vacuum=vacuumCard.getByRole('button',{name:'Details in Home Assistant: Test-Sauger',exact:true});
+   const sonos=mediaCard.getByRole('button',{name:'Details in Home Assistant: Zonen-Sonos',exact:true});
+   const thermostat=page.locator('[data-ps-climate-card]').getByRole('button',{name:'Details in Home Assistant: Test-Thermostat',exact:true});
    await thermostat.waitFor();await vacuum.waitFor();await sonos.waitFor();
    for(const button of [thermostat,vacuum,sonos]){
+    assert.equal(await button.textContent(),'Details in Home Assistant');
     const rect=await button.boundingBox();
     assert.ok(rect.height>=44&&rect.x>=0&&rect.x+rect.width<=width,'details action is touch-sized and stays within the card');
    }
    await thermostat.click();await vacuum.click();await sonos.click();
    assert.deepEqual(await page.evaluate(()=>fixture.originals),[
-    {entity:'climate.fixture',source:'Home-Assistant-Details: Test-Thermostat'},
-    {entity:'vacuum.fixture',source:'Home-Assistant-Details: Test-Sauger'},
-    {entity:'media_player.mapped',source:'Home-Assistant-Details: Zonen-Sonos'}
+    {entity:'climate.fixture',source:'Details in Home Assistant: Test-Thermostat'},
+    {entity:'vacuum.fixture',source:'Details in Home Assistant: Test-Sauger'},
+    {entity:'media_player.mapped',source:'Details in Home Assistant: Zonen-Sonos'}
    ]);
    assert.deepEqual(await page.evaluate(()=>fixture.calls),[{command:'zone_buttons',body:{anchor:'binary_sensor.test_zone'}}],
     'opening native details did not read or execute a device command');
+   await page.evaluate(()=>fixture.update('media_player.mapped','renamed'));
+   assert.equal(await sonos.count(),0);
+   const renamed=mediaCard.getByRole('button',{name:'Details in Home Assistant: Sonos im Raum',exact:true});
+   assert.equal(await renamed.textContent(),'Details in Home Assistant');
+   await page.evaluate(()=>fixture.update('media_player.mapped','visible'));
+   await sonos.waitFor();
    const climate=page.locator('[data-ps-climate-card]');
    await page.evaluate(()=>fixture.update('climate.fixture','dual'));
    for(const t of ['20,5 °C','21 °C','18 °C – 24 °C','Gemeldeter Sollwert','Gemeldeter Sollbereich','Modus: Heizen/Kühlen · Betrieb: Wartet'])
@@ -98,7 +106,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    assert.equal(await thermostat.count(),0);
    await page.evaluate(()=>fixture.update('climate.fixture','visible'));
    await page.evaluate(()=>fixture.update('media_player.mapped','hidden'));
-   assert.equal(await mediaCard.getByRole('button',{name:/Home-Assistant-Details/}).count(),0,'no fallback to group coordinator');
+   assert.equal(await mediaCard.getByRole('button',{name:/Home-Assistant-Details|Details in Home Assistant/}).count(),0,'no fallback to group coordinator');
    await page.evaluate(()=>fixture.update('vacuum.fixture','restored'));
    assert.equal(await vacuum.count(),0,'restored but not current entity is hidden');
    await page.evaluate(()=>fixture.update('vacuum.fixture','unavailable'));

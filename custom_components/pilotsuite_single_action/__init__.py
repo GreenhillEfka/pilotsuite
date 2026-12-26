@@ -93,6 +93,7 @@ class Decisions:
         self.workspace_entry_id = None
         self.workspace_revoked = False
         self.native_workspace_active = False
+        self.native_retirement_watch = None
         self.finite_learning_cancel = None
         self.peer: BindingPeer | None = None
 
@@ -387,6 +388,9 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
     from . import stable_presentation_binding as presentation
+    from . import native_hermes_entry as hermes_entry
+    if entry.unique_id == hermes_entry.UNIQUE_ID:
+        return await hermes_entry.setup_entry(hass,entry)
     if entry.unique_id == presentation.UNIQUE_ID:
         # An enrolled staged machine binding creates no second UI/route.
         return presentation.DISCOVERY_READY is True and presentation.entry_binding(entry) is not None
@@ -419,6 +423,9 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     from . import ai_data_inference_entry as ai_entry,ai_decision_inference_entry as decision_entry
     from . import stable_presentation_binding as presentation
+    from . import native_hermes_entry as hermes_entry
+    if entry.unique_id == hermes_entry.UNIQUE_ID:
+        return True  # State/profile checks withdraw the prompt immediately.
     if entry.unique_id == presentation.UNIQUE_ID:
         return True  # Current-entry checks revoke access immediately.
     if entry.unique_id == ai_entry.UNIQUE_ID:
@@ -432,12 +439,15 @@ async def async_unload_entry(hass, entry):
         if source is None or source.workspace_entry_id != entry.entry_id:
             ir.async_delete_issue(hass, DOMAIN, workspace_entry.RESTART_ISSUE)
             return True
+        from . import native_panel_retirement
         source.workspace_revoked = True
+        native_panel_retirement.revoke_retirement_watch(source)
         if source.finite_learning_cancel is not None:source.finite_learning_cancel()
         from homeassistant.components import frontend
 
-        for panel in ("pilotsuite-zone", "pilotsuite-dokumentation", "pilotsuite-swagger"):
-            frontend.async_remove_panel(hass, panel, warn_if_unknown=False)
+        if not native_panel_retirement.retire(hass, source):
+            for panel in ("pilotsuite-zone", "pilotsuite-dokumentation", "pilotsuite-swagger"):
+                frontend.async_remove_panel(hass, panel, warn_if_unknown=False)
         # Routes remain registered but fail closed through the revoked source.
         # Return False so Core doesn't report the startup handlers are unloaded.
         return False

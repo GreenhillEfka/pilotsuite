@@ -606,6 +606,12 @@ class ZonePresenceServiceMixin:
         async with self._zone_io_lock:
             plan=await self.plans.organization_plan_get(zid,plan_id)
             if plan['kind'] not in ('presence_package','presence_helper'):raise InvalidSelection('Kein Zonen-Helferplan')
+            if ((self.settings.canonical_build or self.settings.local_test_build)
+                    and any(op.get('domain')=='timer' for op in plan['operations'])):
+                # The stock timer ACK is not durable, and this release has
+                # no reviewed actor-bound creation transaction. Refuse before
+                # claiming the plan or creating any earlier package helpers.
+                raise SelectionConflict('Timeranlage nicht dauerhaft bestätigt. Vorhandenen HA-Timer ausdrücklich zuordnen oder in Home Assistant unter Einstellungen → Geräte & Dienste → Helfer selbst anlegen. Keine Planänderung ausgeführt.')
             plan,claimed=await self.plans.organization_claim(zid,plan_id,payload['sha256'])
             if not claimed:
                 if plan['kind']=='presence_helper' and plan['state']=='verified':
