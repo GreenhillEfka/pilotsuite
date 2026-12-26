@@ -101,6 +101,8 @@ def camera_media_path(path):
 class CameraGatewayHold:
     """Disposable semantic-camera wire fence. Never a real HA media proxy."""
 
+    playlist_path = CAMERA_FIFTH_PATH
+
     def __init__(self, counts, emit):
         self.counts = counts
         self.emit = emit
@@ -166,7 +168,7 @@ class CameraGatewayHold:
 
     def arrival(self, path):
         camera_media_arrival(self.counts, path)
-        if path == CAMERA_FIFTH_PATH:
+        if path == self.playlist_path:
             self.bump('before' if self.phase == 'before' else 'authorized' if self.phase == 'armed' else 'after')
 
     async def expect(self, request, default):
@@ -189,7 +191,7 @@ class CameraGatewayHold:
         try:
             transport, writer = request.transport, request.writer
             local = transport.get_extra_info('peername') if transport is not None else None
-            exact = (path == CAMERA_FIFTH_PATH and request.raw_path == CAMERA_FIFTH_PATH
+            exact = (path == self.playlist_path and request.raw_path == self.playlist_path
                      and request.method == 'GET' and request.headers.get('Host') == self.host
                      and request.headers.get('Content-Length') in (None, '0')
                      and 'Transfer-Encoding' not in request.headers and 'Expect' not in request.headers
@@ -264,6 +266,245 @@ class CameraGatewayHold:
                 'open_at_fence': self.open_at_fence, 'transport': self.transport_outcome}
 
 
+# Only the six deliberate successful grants in the original semantic case.
+# Exact paths are fixture values, never production stream tokens or wildcard
+# admission. Distinct paths disambiguate delayed old native-media traffic.
+CAMERA_EPOCH_PATHS = tuple('/api/hls/' + str(n) * 64 + '/master_playlist.m3u8' for n in range(1, 7))
+CAMERA_EPOCH_ORDINAL = {path: n for n, path in enumerate(CAMERA_EPOCH_PATHS, 1)}
+CAMERA_EPOCH_COMMANDS = {f'{command}{n}\n'.encode('ascii'): (command, n)
+                         for n in range(1, 7) for command in ('arm', 'fence', 'release')}
+
+
+class CameraEpochHold(CameraGatewayHold):
+    """One use of the existing exact transport and zero-writer fence."""
+
+    def __init__(self, owner, ordinal):
+        super().__init__({}, owner.emit)
+        self.owner = owner
+        self.ordinal = ordinal
+        self.playlist_path = CAMERA_EPOCH_PATHS[ordinal - 1]
+        self.host = owner.host
+
+    def event(self, event):
+        self.owner.epoch_event(self, event)
+
+    def arrival(self, path):
+        # The outer guard binds the exact current epoch before this call.
+        if path != self.playlist_path:
+            self.bump('faults')
+        self.bump('authorized' if self.phase == 'armed' else 'after')
+
+    def reject(self, request):
+        self.owner.poison('invalid', forbidden=True)
+        return super().reject(request)
+
+    def receipt(self):
+        value = self.audit()
+        # Stable finite schema; no URL, token, body or transport identity.
+        return {'epoch': self.ordinal, 'phase': value.pop('phase'),
+                **{k: value[k] for k in ('arm', 'fence', 'release', 'before', 'authorized', 'after',
+                                        'held', 'released_hold', 'forbidden', 'forward_attempts',
+                                        'write_faults', 'early_terminal', 'faults',
+                                        'held_at_fence', 'open_at_fence', 'transport')}}
+
+
+class CameraGatewayEpochs:
+    """One current physical epoch; immutable completed evidence, sticky denial."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.host = None
+        self.active = None
+        self.epochs = []
+        self.completed = []
+        self.closed = False
+        self.stats = dict(faults=0, before=0, late=0, foreign=0, invalid=0,
+                          forbidden=0, forward_attempts=0, write_faults=0)
+        # Reuse the exact abort/zero-writer logic even for wrong-path traffic,
+        # without touching the old/current authorized transport or old receipt.
+        self.deny = CameraGatewayHold({}, emit)
+
+    def bump(self, key):
+        self.stats[key] = min(2, self.stats[key] + 1)
+
+    def event(self, ordinal, event):
+        try:
+            self.emit(json.dumps({'camera_epoch_event': {'epoch': ordinal, 'event': event}},
+                                 separators=(',', ':')))
+        except Exception:
+            # Loss of the private receipt pipe is never a media HTTP error
+            # response or a positive control acknowledgement.
+            self.bump('faults')
+
+    def poison(self, category=None, *, forbidden=False):
+        if category is not None:
+            self.bump(category)
+        if forbidden:
+            self.bump('forbidden')
+        notify = self.stats['faults'] < 2
+        self.bump('faults')
+        if notify:
+            self.event(self.active.ordinal if self.active is not None else 0, 'fault')
+
+    @staticmethod
+    def media_path(request):
+        # Retain the old decoded-path guard and also inspect the raw path
+        # (not query contents). A decoded match is never raw authorization.
+        return camera_media_path(request.path) or camera_media_path(request.raw_path.partition('?')[0])
+
+    def wrong_path(self, request):
+        ordinal = CAMERA_EPOCH_ORDINAL.get(request.path)
+        if ordinal is None:
+            return 'foreign'
+        if self.active is None:
+            return 'late' if self.closed or ordinal <= len(self.epochs) else 'before'
+        if ordinal != self.active.ordinal:
+            return 'late' if ordinal < self.active.ordinal else 'before'
+        if self.closed or self.active.phase != 'armed':
+            return 'late'
+        return None
+
+    def reject(self, request, category):
+        self.poison(category, forbidden=True)
+        return self.deny.reject(request)
+
+    async def expect(self, request, default):
+        # The exact pinned aiohttp pre-middleware Expect hook must not emit
+        # 100 Continue or a 417 for any media path, including malformed ones.
+        if self.media_path(request):
+            self.reject(request, self.wrong_path(request) or 'invalid')
+        return await default(request)
+
+    async def media(self, request, handler):
+        if not self.media_path(request):
+            return await handler(request)
+        category = self.wrong_path(request)
+        if category is not None:
+            self.reject(request, category)
+        epoch = self.active
+        # One exact current request; a duplicate or any observed fault is
+        # terminal for qualification, never a new baseline. The inherited
+        # hold additionally proves the exact loopback peer and writer.
+        try:
+            exact = (not any(self.stats.values()) and not self.deny.stats['write_faults']
+                     and epoch.stats['held'] == 0
+                     and request.raw_path == epoch.playlist_path
+                     and request.method == 'GET'
+                     and request.headers.getall('Host', []) == [self.host]
+                     and request.headers.getall('Content-Length', []) in ([], ['0'])
+                     and not request.headers.getall('Transfer-Encoding', [])
+                     and not request.headers.getall('Expect', [])
+                     and request.can_read_body is False)
+        except Exception:
+            exact = False
+        if not exact:
+            self.reject(request, 'invalid')
+        return await epoch.media(request, handler)
+
+    def forward_guard(self, request):
+        if self.media_path(request):
+            self.bump('forward_attempts')
+            self.reject(request, self.wrong_path(request) or 'invalid')
+
+    @staticmethod
+    def clean_epoch(epoch):
+        return not any(epoch.stats[key] for key in ('before', 'after', 'forbidden', 'forward_attempts',
+                                                     'write_faults', 'early_terminal', 'faults'))
+
+    def epoch_event(self, epoch, event):
+        if self.active is not epoch or self.closed or any(self.stats.values()) or not self.clean_epoch(epoch):
+            self.poison()
+            return
+        stats = epoch.stats
+        if event == 'armed':
+            exact = epoch.phase == 'armed' and stats['arm'] == 1 and stats['authorized'] == stats['held'] == 0
+        elif event == 'held':
+            exact = epoch.phase == 'armed' and stats['arm'] == stats['authorized'] == stats['held'] == 1
+        elif event == 'fenced':
+            exact = (epoch.phase == 'fenced' and stats['fence'] == 1 and stats['held'] == 1
+                     and epoch.held_at_fence is True and epoch.open_at_fence is True
+                     and not epoch.done.is_set() and not epoch.release_event.is_set())
+        elif event == 'released':
+            exact = (epoch.phase == 'released' and stats['arm'] == stats['authorized'] == stats['held'] ==
+                     stats['fence'] == stats['release'] == stats['released_hold'] == 1
+                     and epoch.held_at_fence is True and epoch.open_at_fence is True and epoch.done.is_set()
+                     and epoch.release_event.is_set() and epoch.transport_outcome in ('already-closing', 'aborted')
+                     and len(self.completed) == epoch.ordinal - 1)
+            if exact:
+                try:
+                    exact = epoch.transport.is_closing() is True and epoch.zero_writer(epoch.writer)
+                except Exception:
+                    exact = False
+        else:
+            exact = False
+        if not exact:
+            self.poison()
+            return
+        if event == 'released':
+            self.completed.append(epoch.receipt())
+            self.active = None
+        self.event(epoch.ordinal, event)
+
+    @staticmethod
+    def loopback_host(host):
+        if not isinstance(host, str) or not host.startswith('127.0.0.1:'):
+            return False
+        port = host[len('127.0.0.1:'):]
+        return (port.isascii() and port.isdecimal() and len(port) <= 5 and
+                str(int(port)) == port and 0 < int(port) < 65536)
+
+    async def control(self, line):
+        # Six finite ASCII LF commands; no numeric parsing, strip or reset.
+        command = CAMERA_EPOCH_COMMANDS.get(line) if type(line) is bytes else None
+        if command is None or self.closed or any(self.stats.values()):
+            self.poison()
+            return
+        kind, ordinal = command
+        epoch = self.active
+        if kind == 'arm':
+            if (epoch is not None or ordinal != len(self.epochs) + 1 or len(self.completed) != len(self.epochs)
+                    or not self.loopback_host(self.host)):
+                self.poison()
+                return
+            epoch = CameraEpochHold(self, ordinal)
+            self.epochs.append(epoch)
+            self.active = epoch
+            await epoch.control('arm5\n')
+            return
+        if (epoch is None or ordinal != epoch.ordinal or not self.clean_epoch(epoch)
+                or epoch.stats['authorized'] != 1 or epoch.stats['held'] != 1
+                or epoch.done.is_set() or epoch.release_event.is_set()):
+            self.poison()
+            return
+        if kind == 'fence' and epoch.phase == 'armed':
+            # Inherited control captures held/open and emits only through
+            # epoch_event, which refuses a nonpositive fence ACK.
+            await epoch.control('fence5\n')
+        elif kind == 'release' and epoch.phase == 'fenced' and epoch.held_at_fence and epoch.open_at_fence:
+            # Browser must already have retired the exact video; the
+            # gateway attests only its own held transport and zero writer.
+            await epoch.control('release5\n')
+        else:
+            self.poison()
+
+    async def eof(self):
+        self.closed = True
+        if len(self.completed) != len(CAMERA_EPOCH_PATHS):
+            self.bump('faults')
+        if self.active is not None:
+            # Incomplete/RED never manufactures a positive release ACK.
+            await self.active.eof()
+
+    def audit(self):
+        records = [dict(record) for record in self.completed]
+        if self.active is not None:
+            records.append(self.active.receipt())
+        # Completed records cannot be rewritten by later path traffic.
+        writer_faults = min(2, self.stats['write_faults'] + self.deny.stats['write_faults'] +
+                            sum(epoch.stats['write_faults'] for epoch in self.epochs))
+        return {'epochs': records, **self.stats, 'write_faults': writer_faults}
+
+
 def install_camera_gateway_routes(gateway, hold, forward):
     # Retain the exact aiohttp default Expect behavior for ordinary
     # nonmedia traffic. This reference router is never attached or run.
@@ -286,7 +527,11 @@ async def serve(directory, phase):
     import os
     audit_camera = phase == 'empty' and os.environ.get('PILOTSUITE_TEST_CAMERA_SEMANTIC') in ('mini','full')
     camera_media = dict(fifth=0, other=0, snapshot=0, foreign=0)
-    hold = CameraGatewayHold(camera_media, lambda line: print(line, flush=True)) if audit_camera else None
+    # The previously exact single/old-route local comparator stays separate.
+    epoch_camera = audit_camera and not any(os.environ.get(key) == '1' for key in
+                                              ('PS_CAMERA_PHYSICAL_SINGLE', 'PS_CAMERA_OLD_ROUTE_ISOLATION'))
+    emit = lambda line: print(line, flush=True)
+    hold = CameraGatewayEpochs(emit) if epoch_camera else CameraGatewayHold(camera_media, emit) if audit_camera else None
 
     data = Path(directory)
     os.environ.update(PILOTSUITE_CANONICAL_BUILD='1', PILOTSUITE_DATA_DIR=directory,
@@ -478,6 +723,13 @@ async def serve(directory, phase):
                         raise ValueError(command)
                     print(json.dumps({'applied': command}), flush=True)
                 assert {p.name:p.read_bytes() for p in data.glob('*.sqlite*')} == before
+            elif epoch_camera:
+                # A bounded binary read preserves exact LF framing; CRLF,
+                # oversized/unterminated or unknown commands never normalize
+                # into an admitted command.
+                while line := await asyncio.to_thread(sys.stdin.buffer.readline, 16):
+                    await hold.control(line)
+                await hold.eof()
             elif hold is not None:
                 while line := await asyncio.to_thread(sys.stdin.readline):
                     await hold.control(line)
@@ -496,7 +748,9 @@ async def serve(directory, phase):
             owner_fixture.close()
             service.settings = settings
             assert not service.client._token
-    if audit_camera:
+    if epoch_camera:
+        print(json.dumps({'camera_epoch_audit': hold.audit()}, separators=(',', ':')), flush=True)
+    elif audit_camera:
         print(json.dumps({'camera_media_audit': camera_media}), flush=True)
         print(json.dumps({'camera_hold_audit': hold.audit()}, separators=(',', ':')), flush=True)
 

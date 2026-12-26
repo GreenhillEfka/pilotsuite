@@ -29,13 +29,6 @@ async function assertSeparateAppConnection(section){
  assert.equal(result.cause,result.reason);
  await section.getByText('Die Bestandsmeldung des Hintergrunddienstes meldet diese Ansicht nicht an und bestätigt keine gemeinsame Sitzung.',{exact:true}).waitFor();
 }
-function observeCameraOriginLine(receipt,line){
- if(!line.includes('camera_media_audit'))return;
- receipt.count=Math.min(2,receipt.count+1);
- const match=/^\{"camera_media_audit": \{"fifth": ([012]), "other": ([012]), "snapshot": ([012]), "foreign": ([012])\}\}$/.exec(line);
- receipt.counts=receipt.count===1&&match?Object.fromEntries(['fifth','other','snapshot','foreign'].map((key,i)=>[key,Number(match[i+1])])):null;
- receipt.valid=receipt.valid&&receipt.count===1&&match!==null&&match.slice(1).every(value=>value==='0');
-}
 function cameraResponseEvidence(response,request,frame){
  try{
   const status=response.status(),headers=response.headers(),resource=request.resourceType();
@@ -80,79 +73,286 @@ async function finishCameraOrigin(proc,terminal,inputFault){
  return {eof,inputFault:inputFault(),closed:ended.ok,child:Number.isSafeInteger(value?.code)&&value.code>=0&&value.code<=255?value.code:null,
   signal:value?.signal===null?'none':typeof value?.signal==='string'?'other':'unknown',terminal:ended.ok?'closed':ended.reason};
 }
-const CAMERA_HOLD_COUNTERS=['arm','fence','release','before','authorized','after','held','released_hold','forbidden','forward_attempts','write_faults','early_terminal','faults'];
-const CAMERA_HOLD_KEYS=[...CAMERA_HOLD_COUNTERS,'phase','held_at_fence','open_at_fence','transport'];
-function cameraHoldAuditLine(receipt,line){
- if(!line.includes('camera_hold_audit'))return;
+const CAMERA_EPOCH_PATHS=Object.freeze(Array.from({length:6},(_,i)=>'/api/hls/'+String(i+1).repeat(64)+'/master_playlist.m3u8'));
+const CAMERA_EPOCH_COUNTERS=['arm','fence','release','before','authorized','after','held','released_hold','forbidden','forward_attempts','write_faults','early_terminal','faults'];
+const CAMERA_EPOCH_KEYS=['epoch','phase',...CAMERA_EPOCH_COUNTERS,'held_at_fence','open_at_fence','transport'];
+const CAMERA_EPOCH_GLOBAL=['faults','before','late','foreign','invalid','forbidden','forward_attempts','write_faults'];
+function cameraEpochAuditLine(receipt,line){
+ if(line.includes('camera_media_audit')||line.includes('camera_hold_audit')){receipt.count=Math.min(2,receipt.count+1);receipt.value=null;return;}
+ if(!line.includes('camera_epoch_audit'))return;
  receipt.count=Math.min(2,receipt.count+1);receipt.value=null;
  try{
-  const parsed=JSON.parse(line),value=parsed?.camera_hold_audit;
+  const parsed=JSON.parse(line),value=parsed?.camera_epoch_audit;
   if(receipt.count!==1||JSON.stringify(parsed)!==line||Object.keys(parsed).length!==1||
-     !value||typeof value!=='object'||Array.isArray(value)||JSON.stringify(Object.keys(value))!==JSON.stringify(CAMERA_HOLD_KEYS)||
-     !CAMERA_HOLD_COUNTERS.every(k=>Number.isSafeInteger(value[k])&&value[k]>=0&&value[k]<=2)||
-     !['before','armed','fenced','released','cleanup'].includes(value.phase)||
-     typeof value.held_at_fence!=='boolean'||typeof value.open_at_fence!=='boolean'||
-     !['none','already-closing','aborted','unconfirmed'].includes(value.transport))return;
+     !value||typeof value!=='object'||Array.isArray(value)||JSON.stringify(Object.keys(value))!==JSON.stringify(['epochs',...CAMERA_EPOCH_GLOBAL])||
+     !Array.isArray(value.epochs)||value.epochs.length>6||
+     !CAMERA_EPOCH_GLOBAL.every(k=>Number.isSafeInteger(value[k])&&value[k]>=0&&value[k]<=2))return;
+  if(!value.epochs.every((row,i)=>row&&typeof row==='object'&&!Array.isArray(row)&&
+     JSON.stringify(Object.keys(row))===JSON.stringify(CAMERA_EPOCH_KEYS)&&row.epoch===i+1&&
+     ['before','armed','fenced','released','cleanup'].includes(row.phase)&&
+     CAMERA_EPOCH_COUNTERS.every(k=>Number.isSafeInteger(row[k])&&row[k]>=0&&row[k]<=2)&&
+     typeof row.held_at_fence==='boolean'&&typeof row.open_at_fence==='boolean'&&
+     ['none','already-closing','aborted','unconfirmed'].includes(row.transport)))return;
   receipt.value=value;
  }catch{}
 }
-function cameraHoldBridge(write,browserPhase,notify){
- let phase='before',held=0,faults=0,pending=null;
+function cameraEpochAuditOK(receipt,bridge){
+ const value=receipt.value;
+ return receipt.count===1&&value&&value.epochs.length===6&&bridge.ordinal===6&&bridge.phase==='released'&&
+  bridge.held===1&&bridge.completed===6&&bridge.faults===0&&CAMERA_EPOCH_GLOBAL.every(k=>value[k]===0)&&
+  value.epochs.every((r,i)=>r.epoch===i+1&&r.phase==='released'&&r.arm===1&&r.fence===1&&r.release===1&&
+   r.before===0&&r.authorized===1&&r.after===0&&r.held===1&&r.released_hold===1&&r.forbidden===0&&r.forward_attempts===0&&
+   r.write_faults===0&&r.early_terminal===0&&r.faults===0&&r.held_at_fence===true&&r.open_at_fence===true&&
+   ['already-closing','aborted'].includes(r.transport));
+}
+// Only the six already-authored deliberate live gestures may arm a gateway
+// epoch. Exact physical arrival/ACK events are independent of browser rows.
+function cameraEpochBridge(write,browserEpoch,notify){
+ let phase='before',ordinal=0,held=0,faults=0,completed=0,pending=null;
  const fault=()=>{faults=Math.min(2,faults+1);if(pending){const p=pending;pending=null;p.done(false);}notify();};
  const event=line=>{
-  if(!line.includes('camera_hold_event'))return;
-  const match=/^\{"camera_hold_event":"(armed|held|fenced|released|fault)"\}$/.exec(line);
-  if(!match||match[1]==='fault'){fault();return;}
-  if(match[1]==='held'){
-   if(phase!=='armed'||browserPhase()!=='fifth-authorized'||held!==0){fault();return;}
+  if(line.includes('camera_hold_event')){fault();return;}
+  if(!line.includes('camera_epoch_event'))return;
+  const match=/^\{"camera_epoch_event":\{"epoch":([0-6]),"event":"(armed|held|fenced|released|fault)"\}\}$/.exec(line);
+  if(!match||match[2]==='fault'){fault();return;}
+  const number=Number(match[1]),kind=match[2],view=browserEpoch();
+  if(number<1||view?.ordinal!==number){fault();return;}
+  if(kind==='held'){
+   if(pending||ordinal!==number||phase!=='armed'||view.phase!=='authorized'||held!==0){fault();return;}
    held=1;notify();return;
   }
-  if(!pending||match[1]!==pending.wanted){fault();return;}
-  const p=pending;pending=null;phase=match[1];p.done(true);notify();
+  if(!pending||pending.ordinal!==number||pending.wanted!==kind||
+    view.phase!==({armed:'arming',fenced:'retiring',released:'retired'})[kind]){fault();return;}
+  const p=pending;pending=null;phase=kind;
+  if(kind==='armed'){ordinal=number;held=0;}
+  if(kind==='released')completed=number;
+  p.done(true);notify();
  };
- const command=async name=>{
-  const grammar={arm5:['before','armed'],fence5:['armed','fenced'],release5:['fenced','released']};
-  const [before,wanted]=Object.hasOwn(grammar,name)?grammar[name]:[];
-  if(!before||pending||faults||phase!==before){fault();return false;}
-  let done;const promise=new Promise(resolve=>{done=resolve;});const own={wanted,done};pending=own;
-  try{write(name+'\n');}catch{fault();return false;}
+ const command=async(action,number)=>{
+  const view=browserEpoch();
+  const next=action==='arm'&&number===ordinal+1&&number===completed+1&&
+    (phase==='before'||phase==='released')&&view?.phase==='arming'?'armed':
+   action==='fence'&&number===ordinal&&phase==='armed'&&held===1&&view?.phase==='retiring'?'fenced':
+   action==='release'&&number===ordinal&&phase==='fenced'&&held===1&&view?.phase==='retired'?'released':null;
+  if(!Number.isSafeInteger(number)||number<1||number>6||view?.ordinal!==number||!next||pending||faults){fault();return false;}
+  let done;const promise=new Promise(resolve=>{done=resolve;});const own={ordinal:number,wanted:next,done};pending=own;
+  try{write(action+String(number)+'\n');}catch{fault();return false;}
   const result=await cameraBounded(()=>promise,600);
   if(!result.ok||result.value!==true||pending===own){if(pending===own)pending=null;fault();return false;}
-  return faults===0&&phase===wanted;
+  return faults===0&&ordinal===number&&phase===next;
  };
- return {event,command,fault,get phase(){return phase;},get held(){return held;},get faults(){return faults;}};
+ return {event,command,fault,get phase(){return phase;},get ordinal(){return ordinal;},get held(){return held;},
+  get completed(){return completed;},get faults(){return faults;}};
 }
 function cameraSyntheticResponse(receipt){
- // Exact native-media inspector notification witnessed in V6. Its empty
- // response is not a no-network proof: only a separately admitted physical
- // gateway hold can qualify this branch.
+ // Exact native-media inspector notification. An empty response is not a
+ // no-network proof: only a separately admitted physical gateway hold qualifies.
  const proof=receipt.responseEvidence;
  return receipt.routeCount===0&&receipt.routePhase===null&&receipt.responseCount===1&&!!proof&&
    proof.status==='zero'&&proof.statusTextEmpty===true&&proof.headersMapEmpty===true&&
    proof.serviceWorkerFalse===true&&proof.requestSame===true&&proof.urlSame===true&&proof.frameSame===true&&proof.resource==='other';
 }
-function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
- const value=holdAudit.value,counts=originAudit.counts;
- if(!['browser-only','native-held'].includes(mode)||originAudit.count!==1||!counts||holdAudit.count!==1||!value||
-    bridge.phase!=='released'||bridge.faults!==0||value.phase!=='released'||value.arm!==1||value.fence!==1||value.release!==1||
-    value.before!==0||value.after!==0||value.forbidden!==0||value.forward_attempts!==0||value.write_faults!==0||
-    value.early_terminal!==0||value.faults!==0||counts.other!==0||counts.snapshot!==0||counts.foreign!==0)return false;
- if(mode==='browser-only')return originAudit.valid===true&&counts.fifth===0&&bridge.held===0&&value.authorized===0&&value.held===0&&
-  value.released_hold===0&&value.held_at_fence===false&&value.open_at_fence===false&&value.transport==='none';
- return originAudit.valid===false&&counts.fifth===1&&bridge.held===1&&value.authorized===1&&value.held===1&&value.released_hold===1&&
-  value.held_at_fence===true&&value.open_at_fence===true&&['already-closing','aborted'].includes(value.transport);
+function cameraEpochRows(rows,epoch,closed=false){
+ assert(Array.isArray(rows)&&rows.length<=2&&new Set(rows.map(r=>r.request)).size===rows.length,'exact epoch browser row bound');
+ let synthetic=0,ready=true;
+ for(const r of rows){
+  assert(r.epoch===epoch.ordinal&&r.kind==='epoch-playlist'&&r.method==='GET'&&r.bodyAbsent===true&&r.frame===epoch.frame&&
+   r.phase==='authorized'&&r.routeCount===0&&r.routePhase===null&&
+   r.request.url()===epoch.url&&r.request.method()==='GET'&&r.request.postData()===null&&r.request.frame()===epoch.frame&&
+   r.request.redirectedFrom()===null&&r.request.redirectedTo()===null&&
+   (r.terminalCount===0||r.terminalCount===1),'exact un-intercepted epoch browser row');
+  if(r.responseCount===1){
+   assert(++synthetic===1&&cameraSyntheticResponse(r),'exact empty native notification, not transport proof');
+   assert(r.responseReference?.request()===r.request,'exact same response object');
+   assert(r.terminalCount===0&&r.terminal===null&&r.terminalPhase===null||
+    r.terminalCount===1&&r.terminal==='finished'&&r.terminalPhase==='authorized','exact notification terminal');
+   const p=r.responseEvidence;
+   if(r.terminalCount===0||p.serverAddress==='not-read'||p.headersArray==='not-read')ready=false;
+   else assert(p.serverAddress==='null'&&p.headersArray==='empty','no real response metadata');
+  }else{
+   assert(r.responseCount===0&&r.responseReference===null&&r.responseEvidence===null,'no response');
+   assert(r.terminalCount===0&&r.terminal===null&&r.terminalPhase===null||
+    r.terminalCount===1&&r.terminal==='cancelled'&&
+    ['authorized','retiring','retired'].includes(r.terminalPhase),'exact cancellation or pending');
+   if(closed&&r.terminalCount===0)ready=false;
+  }
+ }
+ return ready;
+}
+function cameraEpochHold(lifecycle,gateway,epoch){
+ const {started,boundary,socket,frame,ordinal}=epoch;
+ const current=()=>lifecycle.epoch===epoch&&lifecycle.streams===ordinal&&lifecycle.phase==='authorized'&&
+  epoch.started===started&&epoch.boundary===boundary&&epoch.socket===socket&&epoch.frame===frame&&epoch.current()&&
+  gateway.ordinal===ordinal&&gateway.phase==='armed'&&gateway.faults===0;
+ if(lifecycle.notify!==null||epoch.hold!==undefined||epoch.held!==undefined||!frame||!socket||
+    !Number.isFinite(started)||!Number.isSafeInteger(boundary)||boundary<0||boundary!==lifecycle.requests.length||
+    lifecycle.requests.some(r=>r.epoch===ordinal)||!current()||gateway.held!==0)return null;
+ const initial=performance.now()-started;
+ if(!Number.isFinite(initial)||initial<0||initial>=600)return null;
+ let resolve,timer,done=false;
+ const promise=new Promise(done=>{resolve=done;});
+ const finish=(ok,at=null)=>{
+  if(done)return;done=true;clearTimeout(timer);
+  if(lifecycle.notify!==observe){resolve({ok:false,at:null});return;}
+  lifecycle.notify=null;
+  const proof=ok?{ok:true,at,epoch,started,boundary,frame,socket}:{ok:false,at:null};
+  if(ok)epoch.held=proof;
+  resolve(proof);
+ };
+ function observe(){
+  if(done)return;
+  const at=performance.now(),age=at-started;
+  if(!current()||!Number.isFinite(age)||age<0||age>=600){finish(false);return;}
+  if(gateway.held===1){finish(true,at);return;}
+  if(gateway.held!==0)finish(false);
+ }
+ try{
+  lifecycle.notify=observe;
+  timer=setTimeout(()=>finish(false),Math.max(0,Math.floor(600-initial)));
+ }catch{
+  if(lifecycle.notify===observe)lifecycle.notify=null;
+  resolve({ok:false,at:null});return null;
+ }
+ return promise;
+}
+function cameraEpochSeal(lifecycle,gateway,epoch,held){
+ const {started,boundary,ordinal,frame,socket}=epoch;
+ assert(held?.ok===true&&held===epoch.held&&held.epoch===epoch&&held.started===started&&
+  Number.isFinite(held.at)&&Number.isFinite(started)&&held.at>=started&&held.at-started<600&&
+  held.boundary===boundary&&held.frame===frame&&held.socket===socket&&lifecycle.notify===null&&
+  lifecycle.epoch===epoch&&lifecycle.streams===ordinal&&lifecycle.phase==='authorized'&&epoch.current()&&
+  gateway.ordinal===ordinal&&gateway.phase==='armed'&&gateway.held===1&&gateway.faults===0&&
+  Number.isSafeInteger(boundary)&&boundary>=0&&boundary<=lifecycle.requests.length,'exact independent physical epoch hold current');
+ assert(!lifecycle.requests.slice(0,boundary).some(r=>r.epoch===ordinal),'no pregrant media');
+ const rows=lifecycle.requests.slice(boundary);
+ assert(cameraEpochRows(rows,epoch),'passive browser rows not ready at physical epoch seal');
+ const age=performance.now()-started;
+ assert(Number.isFinite(age)&&age>=0&&age<600,'physical epoch seal deadline');
+ // All retained rows are bound to their exact Request identities before
+ // the fence. No new row is accepted from this or any earlier URL.
+ epoch.rows=rows;epoch.boundRequests=rows.map(r=>r.request);lifecycle.phase='retiring';
+ return rows;
+}
+function cameraEpochLifetime(lifecycle,gateway,epoch,closed=false){
+ const rows=lifecycle.requests.filter(r=>r.epoch===epoch.ordinal);
+ assert(epoch.rows&&rows.length===epoch.rows.length&&rows.every((r,i)=>r===epoch.rows[i]&&r.request===epoch.boundRequests[i]),
+  'exact old epoch browser request identities');
+ const ready=cameraEpochRows(rows,epoch,closed);
+ assert(gateway.faults===0,'no gateway fault throughout all epochs');
+ return ready;
+}
+function cameraEpochTerminal(lifecycle,gateway,epoch,releaseStarted){
+ // Both release ACK and same Request terminal consume the original 600ms
+ // release bound; do not start a second wait or accept a later observation.
+ const check=()=>cameraEpochLifetime(lifecycle,gateway,epoch,true);
+ const age=()=>performance.now()-releaseStarted;
+ if(lifecycle.notify!==null||lifecycle.epoch!==epoch||lifecycle.phase!=='retired'||gateway.ordinal!==epoch.ordinal||
+    gateway.faults!==0||gateway.phase!=='released'||!Number.isFinite(age())||age()<0||age()>=600)return Promise.resolve(false);
+ if(check())return Promise.resolve(true);
+ return new Promise(resolve=>{
+  let timer,done=false;
+  const finish=value=>{
+   if(done)return;done=true;clearTimeout(timer);
+   if(lifecycle.notify!==observe){resolve(false);return;}
+   lifecycle.notify=null;resolve(value);
+  };
+  function observe(){
+   try{
+    if(lifecycle.epoch!==epoch||lifecycle.phase!=='retired'||gateway.faults!==0||
+       gateway.phase!=='released'||gateway.ordinal!==epoch.ordinal||!Number.isFinite(age())||age()<0||age()>=600){finish(false);return;}
+    if(check())finish(true);
+   }catch{finish(false);}
+  }
+  try{lifecycle.notify=observe;timer=setTimeout(()=>finish(false),Math.max(0,Math.floor(600-age())));}
+  catch{finish(false);}
+ });
+}
+function cameraEpochView({binding,scope,detail,marker,video,still,stage,path,actor,anchor,mini}){
+ const owner=binding?.panel,ha=owner?.ha,root=mini?scope:owner?.shadowRoot;
+ const current=owner?.isConnected===true&&owner.ownerDocument===document&&binding.doc===document&&
+  !document.hidden&&document.visibilityState==='visible'&&ha===binding.ha&&ha?.connection===binding.connection&&
+  binding.connection?.connected===true&&ha?.user?.id===actor&&binding.actor===actor&&ha.user.is_admin===true&&
+  ha.panelContract?.mode==='native'&&ha.panelContract.legacy!==true&&owner.offline!==true&&
+  binding.anchor===anchor&&owner.anchor===anchor&&binding.room===null&&owner.room===null&&
+  binding.nativeView===(mini?null:'brain')&&owner.nativeView===binding.nativeView&&Number.isSafeInteger(binding.seq)&&owner.seq===binding.seq&&
+  (mini?owner.shadowRoot?.querySelector('[data-ps-mini-brain]')===scope&&scope?.isConnected===true&&scope.open===true&&scope.ownerDocument===document:
+   scope===owner&&owner.brainNavigationReceipt===binding.navigation&&binding.navigation?.anchor===anchor&&owner.workspaceLocation?.().anchor===anchor)&&
+  root?.querySelectorAll('.brain-deep-camera').length===1&&root.querySelector('.brain-deep-camera')===detail&&detail?.isConnected===true&&
+  still?.ownerDocument===document&&still.isConnected===true&&detail.contains(still)&&still.tagName==='IMG'&&still.naturalWidth===32&&still.naturalHeight===24;
+ if(!current)return false;
+ const markers=root.querySelectorAll('.native-brain-markers button[data-brain-key="camera.fixture_camera"]');
+ if(markers.length!==1||markers[0]!==marker||!marker.isConnected)return false;
+ if(stage==='preview')return detail.querySelectorAll('video').length===0;
+ if(stage!=='live')return false;
+ const videos=detail.querySelectorAll('video');
+ return videos.length===1&&videos[0]===video&&video?.ownerDocument===document&&video.tagName==='VIDEO'&&
+  video.isConnected===true&&video.getAttribute('src')===path;
+}
+function cameraEpochBusiness(rows,expected,anchor,entity){
+ return rows.length===expected.length&&rows.every((r,i)=>r.type==='pilotsuite_single_action/zone_camera_'+expected[i]&&
+  r.anchor===anchor&&r.entity===entity&&(expected[i]!=='stream'||r.revision==='fixture-camera-revision'));
+}
+function cameraEpochSnapshotReady(receipt,permit){
+ const r=receipt;
+ return r&&r===permit.row&&r.kind==='camera-snapshot'&&r.epoch===0&&r.permit===permit&&r.method==='GET'&&r.bodyAbsent===true&&
+  r.frame===permit.frame&&r.request.url()===permit.url&&r.request.method()==='GET'&&r.request.postData()===null&&r.request.frame()===permit.frame&&
+  r.request.redirectedFrom()===null&&r.request.redirectedTo()===null&&r.phase===permit.phase&&r.routeCount===1&&r.routePhase===r.phase&&
+  r.responseCount===1&&r.responseReference?.request()===r.request&&r.terminalCount===1&&r.terminal==='finished'&&r.terminalPhase===r.phase;
+}
+function cameraEpochObservedRequest(lifecycle,gateway,request,origin,snapshotPath){
+ const url=new URL(request.url()),frame=(()=>{try{return request.frame();}catch{return null;}})();
+ const validOrigin=url.origin===origin&&!url.search&&!url.hash&&!url.username&&!url.password;
+ const ordinal=CAMERA_EPOCH_PATHS.indexOf(url.pathname)+1,permit=lifecycle.snapshotIntent,epoch=lifecycle.epoch;
+ const snapshot=url.pathname===snapshotPath;
+ const phase=lifecycle.phase;
+ const common=validOrigin&&request.method()==='GET'&&request.postData()===null&&request.redirectedFrom()===null&&request.redirectedTo()===null&&
+  lifecycle.requests.length<40&&!lifecycle.requests.some(r=>r.request===request);
+ const admitted=common&&(snapshot?permit&&permit.current()&&permit.phase===phase&&permit.frame===frame&&permit.url===url.href&&!permit.row:
+  ordinal>0&&epoch?.ordinal===ordinal&&phase==='authorized'&&epoch.current()&&epoch.frame===frame&&epoch.url===url.href&&
+   lifecycle.requests.filter(r=>r.epoch===ordinal).length<2);
+ if(!admitted){gateway.fault();return null;}
+ const row={request,kind:snapshot?'camera-snapshot':'epoch-playlist',epoch:snapshot?0:ordinal,permit:snapshot?permit:null,
+  method:'GET',bodyAbsent:true,frame,phase,routePhase:null,routeCount:0,responseCount:0,responseReference:null,
+  responseEvidence:null,terminalCount:0,terminal:null,terminalPhase:null};
+ lifecycle.requests.push(row);if(snapshot)permit.row=row;
+ lifecycle.notify?.();return row;
+}
+// Called by the exact actor-bound synthetic WS reply, only after the actual
+// deliberate gesture set its one prospective grant and its still read settled.
+function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send,origin,anchor,entity}){
+ const ordinal=lifecycle.streams+1,intent=lifecycle.intent;
+ const deny=()=>{gateway.fault();send(undefined,{code:'unavailable',message:'fixture epoch not admitted'});};
+ if(!intent||intent.ordinal!==ordinal||ordinal>6||lifecycle.phase!=='idle'||lifecycle.epoch!==null||
+    lifecycle.completed.length!==ordinal-1||lifecycle.notify!==null||gateway.completed!==ordinal-1||
+    intent.socket!==socket||intent.frame!==frame||intent.actor!==actor||!current()||!intent.current()||
+    intent.permit!==lifecycle.snapshotIntent||!cameraEpochSnapshotReady(intent.permit.row,intent.permit)||
+    row.anchor!==anchor||row.entity!==entity||row.revision!=='fixture-camera-revision'||
+    lifecycle.requests.some(r=>r.epoch===ordinal)){deny();return;}
+ lifecycle.intent=null;lifecycle.streams=ordinal;
+ const path=CAMERA_EPOCH_PATHS[ordinal-1],epoch={ordinal,path,url:origin+path,socket,frame,actor,current:()=>current()&&intent.current()};
+ lifecycle.epoch=epoch;lifecycle.phase='arming';
+ const boundary=lifecycle.requests.length;
+ void gateway.command('arm',ordinal).then(armed=>{
+  if(!armed||lifecycle.epoch!==epoch||lifecycle.streams!==ordinal||lifecycle.phase!=='arming'||!epoch.current()||
+     lifecycle.requests.length!==boundary||gateway.held!==0||gateway.faults!==0){deny();return;}
+  epoch.boundary=boundary;epoch.started=performance.now();lifecycle.phase='authorized';
+  const hold=cameraEpochHold(lifecycle,gateway,epoch);
+  if(!hold){deny();return;}
+  epoch.hold=hold;
+  send({anchor,entity,revision:row.revision,authorized:true,path});
+ }).catch(()=>{gateway.fault();});
 }
 (async()=>{
  let browser,timer;
  const cameraCase=['mini','full'].includes(process.env.PILOTSUITE_TEST_CAMERA_SEMANTIC);
- const cameraOriginReceipt={count:0,valid:true,counts:null},cameraHoldReceipt={count:0,value:null};
+ const cameraEpochReceipt={count:0,value:null};
  let cameraContext=null,cameraContextEvents=0,cameraBrowserEvents=0,cameraInputFault=false,cameraFailed=false,cameraSuccessLine=null,cameraProbe=null,cameraSnapshot=null;
  let cameraLifecycleRef=null,cameraSuccessMode=null,cameraSuccessRows=null;
- let cameraFailureStage='before-fifth',cameraFailureFirst=null,cameraFailureCounters=null;
- const cameraGateway=cameraCase?cameraHoldBridge(line=>{
+ let cameraFailureStage='before-epochs',cameraFailureFirst=null,cameraFailureCounters=null;
+ const cameraGateway=cameraCase?cameraEpochBridge(line=>{
   if(proc.stdin.destroyed||proc.stdin.writableEnded)throw Error('camera gateway input unavailable');
   proc.stdin.write(line);
- },()=>cameraLifecycleRef?.phase??'other',()=>cameraLifecycleRef?.notify?.()):null;
+ },()=>({ordinal:cameraLifecycleRef?.epoch?.ordinal??0,phase:cameraLifecycleRef?.phase??'idle'}),()=>cameraLifecycleRef?.notify?.()):null;
  // Freeze failure-time categories synchronously, before any probe or
  // cleanup await can complete an earlier pending Request or its metadata.
  const captureCameraFailure=()=>{
@@ -160,8 +360,8 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
   let rows=null,counterDeltas=null;
   try{if(cameraSnapshot)rows=JSON.parse(JSON.stringify(cameraSnapshot()));}catch{}
   try{if(cameraFailureCounters)counterDeltas=cameraFailureCounters();}catch{}
-  cameraFailureFirst={stage:cameraFailureStage,phase:cameraLifecycleRef?.phase??null,
-   gateway:{phase:cameraGateway?.phase??null,held:cameraGateway?.held??0,faults:cameraGateway?.faults??0},rows,counterDeltas};
+  cameraFailureFirst={stage:cameraFailureStage,phase:cameraLifecycleRef?.phase??null,epoch:cameraLifecycleRef?.epoch?.ordinal??0,
+   gateway:{phase:cameraGateway?.phase??null,ordinal:cameraGateway?.ordinal??0,held:cameraGateway?.held??0,faults:cameraGateway?.faults??0},rows,counterDeltas};
  };
  let cameraContextClose=null,cameraBrowserClose=null,cameraOriginClose=null;
  const cameraChildTerminal=cameraCase?new Promise(resolve=>proc.once('close',(code,signal)=>resolve({code,signal}))):null;
@@ -172,7 +372,7 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
  try{
   const lines=readline.createInterface({input:proc.stdout});
   if(cameraCase)lines.on('line',line=>{
-   observeCameraOriginLine(cameraOriginReceipt,line);cameraHoldAuditLine(cameraHoldReceipt,line);cameraGateway.event(line);
+   cameraEpochAuditLine(cameraEpochReceipt,line);cameraGateway.event(line);
   });
   const data=await new Promise((ok,fail)=>{
    timer=setTimeout(()=>fail(Error('Disposable fixture timeout')),15000);
@@ -453,66 +653,62 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
   const pathDiagnosticStart=process.hrtime.bigint();let pathPhase='before-connect';
   const pathMark=phase=>{pathPhase=phase;if(pathDiagnostic)console.log('pathTransport phase '+JSON.stringify({phase,ms:Number((process.hrtime.bigint()-pathDiagnosticStart)/1000000n)}));};
   const cameraRequests=[];let cameraRevokeAfterSnapshot=false,holdCameraAccess=false,releaseCameraAccess=null,cameraInvalidNext=false;
-  // Separate exact fifth playlist in this semantic fixture. Browser media
-  // request delivery is asynchronous relative to an attached video element.
-  // Never infer an old request from failure timing or excuse a late read.
-  const fifthPlaylist='/api/hls/'+'b'.repeat(64)+'/master_playlist.m3u8';
-  const cameraLifecycle=cameraSemantic?{streams:0,phase:'other',requests:[],notify:null,fifthStart:null}:null;cameraLifecycleRef=cameraLifecycle;
-  const cameraCategory=pathname=>pathname===fifthPlaylist?'stream5-playlist':
-   pathname==='/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8'?'other-playlist':
-   pathname==='/api/camera_proxy/'+originalEntity?'camera-snapshot':'foreign-camera-or-hls';
+   // All six actual semantic grants have distinct physical paths; logical
+   // same-path lifecycle remains in the unchanged official camera-detail suites.
+   const cameraLifecycle=cameraSemantic?{streams:0,phase:'idle',epoch:null,intent:null,snapshotIntent:null,completed:[],requests:[],notify:null}:null;
+   cameraLifecycleRef=cameraLifecycle;
   if(cameraOriginal){
    context.on('request',request=>{
     const url=new URL(request.url());
     if(!/camera_proxy|\/api\/hls\//.test(url.pathname))return;
     cameraRequests.push(request.url());
+     if(cameraLifecycle)cameraEpochObservedRequest(cameraLifecycle,cameraGateway,request,app.origin,'/api/camera_proxy/'+originalEntity);
+    });
     if(cameraLifecycle){
-     const validOrigin=url.origin===app.origin&&!url.search&&!url.hash&&!url.username&&!url.password;
-     let frame=null;try{frame=request.frame();}catch{}
-     cameraLifecycle.requests.push({request,kind:validOrigin?cameraCategory(url.pathname):'foreign-camera-or-hls',
-      method:request.method(),bodyAbsent:request.postData()===null,frame,fifthPath:url.pathname===fifthPlaylist,phase:cameraLifecycle.phase,
-      routePhase:null,routeCount:0,responseCount:0,responseReference:null,responseEvidence:null,terminalCount:0,terminal:null,terminalPhase:null});
-     cameraLifecycle.notify?.();
+     const media=request=>/camera_proxy|\/api\/hls\//.test(new URL(request.url()).pathname);
+     const receiptFor=request=>cameraLifecycle.requests.find(r=>r.request===request);
+     const eligible=r=>r?.kind==='camera-snapshot'?cameraLifecycle.snapshotIntent===r.permit&&cameraLifecycle.phase===r.phase:
+       r?.kind==='epoch-playlist'&&cameraLifecycle.epoch?.ordinal===r.epoch&&['authorized','retiring','retired'].includes(cameraLifecycle.phase);
+     context.on('response',response=>{
+      const request=response.request();if(!media(request))return;
+      const r=receiptFor(request);
+      if(!eligible(r)||r.responseCount!==0||r.terminalCount!==0||r.epoch!==0&&cameraLifecycle.phase!=='authorized'){
+       cameraGateway.fault();return;
+      }
+      r.responseCount=1;r.responseReference=response;r.responseEvidence=cameraResponseEvidence(response,r.request,r.frame);
+      cameraLifecycle.notify?.();
+     });
+     const terminal=(request,kind)=>{
+      if(!media(request))return;
+      const r=receiptFor(request);
+      if(!eligible(r)||r.terminalCount!==0){cameraGateway.fault();return;}
+      r.terminalCount=1;r.terminal=kind;r.terminalPhase=cameraLifecycle.phase;
+      if(r.epoch>0&&kind==='finished'&&r.terminalPhase==='authorized'&&cameraSyntheticResponse(r))
+       void cameraReadServerAddress(r).then(()=>cameraLifecycle.notify?.(),()=>{cameraGateway.fault();});
+      cameraLifecycle.notify?.();
+     };
+     context.on('requestfinished',request=>terminal(request,'finished'));
+     context.on('requestfailed',request=>terminal(request,
+       ['Load request cancelled','cancelled'].includes(request.failure()?.errorText)?'cancelled':'other-failure'));
     }
-   });
-   if(cameraLifecycle){
-    // Playwright WebKit can publish a pending, never-intercepted Request
-    // when it receives loadingFailed or responseReceived. A success is
-    // never inferred from routeCount=0: retain the exact Request terminal.
-    const receiptFor=request=>cameraLifecycle.requests.find(r=>r.request===request);
-    context.on('response',response=>{const r=receiptFor(response.request());if(r){
-     r.responseCount++;r.responseReference=r.responseCount===1?response:null;
-     r.responseEvidence=r.responseReference?cameraResponseEvidence(response,r.request,r.frame):null;cameraLifecycle.notify?.();
-    }});
-    const terminal=(request,kind)=>{const r=receiptFor(request);if(r){
-     r.terminalCount++;r.terminal=kind;r.terminalPhase=cameraLifecycle.phase;
-     if(r.fifthPath===true&&kind==='finished'&&r.terminalPhase==='fifth-authorized'&&cameraSyntheticResponse(r))
-      void cameraReadServerAddress(r).then(()=>cameraLifecycle.notify?.(),()=>{cameraGateway.fault();});
-     cameraLifecycle.notify?.();
-    }};
-    context.on('requestfinished',request=>terminal(request,'finished'));
-    context.on('requestfailed',request=>terminal(request,
-      ['Load request cancelled','cancelled'].includes(request.failure()?.errorText)?'cancelled':'other-failure'));
-   }
-   await context.route(app.origin+'/api/camera_proxy/'+originalEntity,route=>{
-    assert.equal(route.request().method(),'GET');assert.equal(route.request().headers().authorization,'Bearer isolated-fixture-access');
+    await context.route(app.origin+'/api/camera_proxy/'+originalEntity,route=>{
+     if(cameraLifecycle){
+      const permit=cameraLifecycle.snapshotIntent,request=route.request(),receipt=cameraLifecycle.requests.find(r=>r.request===request);
+      assert(permit&&receipt===permit.row&&receipt.kind==='camera-snapshot'&&receipt.permit===permit&&receipt.epoch===0&&
+       permit.current()&&permit.phase===cameraLifecycle.phase&&receipt.routeCount===0&&receipt.routePhase===null,
+       'exact already observed deliberate snapshot before local fixture response');
+      receipt.routeCount=1;receipt.routePhase=cameraLifecycle.phase;cameraLifecycle.notify?.();
+     }
+     assert.equal(route.request().method(),'GET');assert.equal(route.request().headers().authorization,'Bearer isolated-fixture-access');
     assert.equal(new URL(route.request().url()).search,'');
     if(cameraRevokeAfterSnapshot){cameraRevokeAfterSnapshot=false;originalRevoked=true;}
     const broken=cameraInvalidNext;cameraInvalidNext=false;return route.fulfill({contentType:'image/png',headers:{date:'Sat, 01 Jan 2000 00:00:00 GMT',age:'86400'},body:broken?Buffer.from([1,2,3]):Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGMQ2bKTpohh1IJRC0YtGLVg1IJRC0YtGLVgaFgAAPG2gz2WlWA3AAAAAElFTkSuQmCC','base64')});
    });
-   // A native HLS-capable browser may fetch its playlist. Hold the synthetic
-   // route instead of decoding real video; the test proves stream setup and
-   // cleanup only, never household footage or media decoding.
-   const holdPlaylist=async route=>{
-    if(cameraLifecycle){
-     const receipt=cameraLifecycle.requests.find(r=>r.request===route.request());
-     assert(receipt,'exact camera request precedes the held route');
-     receipt.routeCount++;receipt.routePhase=cameraLifecycle.phase;cameraLifecycle.notify?.();
-    }
-    await new Promise(resolve=>setTimeout(resolve,2000));await route.abort().catch(()=>{});
-   };
-   await context.route(app.origin+'/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8',holdPlaylist);
-   if(cameraLifecycle)await context.route(app.origin+fifthPlaylist,holdPlaylist);
+    // Non-semantic camera cases retain their original browser-only route.
+    // The four semantic cases admit no Playwright HLS route or generated GET.
+    if(!cameraLifecycle)await context.route(app.origin+'/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8',async route=>{
+     await new Promise(resolve=>setTimeout(resolve,2000));await route.abort().catch(()=>{});
+    });
    await context.addInitScript(()=>{
     const canPlay=HTMLMediaElement.prototype.canPlayType;
     HTMLMediaElement.prototype.canPlayType=function(type){return type==='application/vnd.apple.mpegurl'?'maybe':canPlay.call(this,type);};
@@ -581,19 +777,11 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
      if(originalRevoked){send(undefined,{code:'unavailable',message:'fixture denied'});return;}
      if(row.type.endsWith('/zone_camera_stream')){
       assert.equal(row.revision,'fixture-camera-revision');
-      const fifth=cameraLifecycle&&++cameraLifecycle.streams===5;
-      if(fifth){
-       // The native media loader can miss Playwright interception. Arm
-       // the one disposable gateway hold before revealing the unique URL.
-       const boundary=cameraLifecycle.requests.length;
-       void cameraGateway.command('arm5').then(armed=>{
-        if(!armed||active!==socket||originalRevoked||cameraLifecycle.streams!==5||cameraLifecycle.phase!=='other'||
-           cameraLifecycle.requests.length!==boundary||cameraGateway.held!==0||cameraGateway.faults!==0){
-         cameraGateway.fault();send(undefined,{code:'unavailable',message:'fixture gateway fence not admitted'});return;
-        }
-        cameraLifecycle.fifthStart=boundary;cameraLifecycle.phase='fifth-authorized';
-        send({anchor,entity:originalEntity,revision:row.revision,authorized:true,path:fifthPlaylist});
-       }).catch(()=>{cameraGateway.fault();});
+      if(cameraLifecycle){
+       const frame=host.mainFrame(),actor=recoveryActor;
+       const current=()=>active===socket&&recoveryActor===actor&&host.mainFrame()===frame&&!originalRevoked&&
+        tokenExchanges===1&&authorizeRequests===1&&socketCount===1&&context.pages().length===1;
+       cameraEpochGrant(cameraLifecycle,cameraGateway,{row,socket,frame,actor,current,send,origin:app.origin,anchor,entity:originalEntity});
        return;
       }
       send({anchor,entity:originalEntity,revision:row.revision,authorized:true,path:'/api/hls/'+'a'.repeat(64)+'/master_playlist.m3u8'});
@@ -3325,260 +3513,272 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
    assert(!calls.some(row=>realCommands.has(row.type)||row.type.endsWith('/zone_camera_stream')));assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);
    console.log(width+': actual App selected-zone automatic still, one shared device projection, expand reuses same image, denied/late/hidden/role clear, no stream');return;
   }
-  if(cameraSemantic){
-   assert(['mini','full'].includes(cameraSemantic));let scope=panel;
-   if(cameraSemantic==='mini'){scope=panel.locator('[data-ps-mini-brain]');if(!await scope.evaluate(el=>el.open))await scope.locator('summary').first().click();}
-   else{
-    await panel.getByRole('button',{name:'Diese Zone im Brain',exact:true}).click();
-    await panel.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
-   }
-   const device=scope.locator('.native-brain-markers button[data-brain-key="device:fixture-camera"]');
-   await device.waitFor();await device.hover();assert.equal(cameraRequests.length,0);
-   const stream=()=>calls.filter(row=>row.type.endsWith('/zone_camera_stream')).length;
-   await device.press('+');
-   const detail=scope.locator('.brain-deep-camera'),still=detail.getByRole('img',{name:'Standbild der Kamera',exact:true}),video=detail.locator('video');
-   await still.waitFor();assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);assert.equal(stream(),0);assert.match(await detail.locator('.ps-camera-detail [role=status]').textContent(),/Abruf im Browser: .*Aufnahmezeit unbekannt/);
-   const pin=scope.locator('.native-brain-markers button[data-brain-key="'+originalEntity+'"]');
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),1);
-   await pin.press('+');assert.equal(stream(),1);
-   const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id,'expected live camera registry watch');active.send(JSON.stringify({id,type:'event',event:{data}}));};
-   const mini=cameraSemantic==='mini';
-   const projections=()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
-   const topologies=()=>calls.filter(row=>row.type.endsWith('/brain_topology')).length;
-   const cameraAccesses=()=>calls.filter(row=>row.type.endsWith('/zone_camera_access')).length;
-   const business=()=>calls.filter(row=>!['subscribe_events','unsubscribe_events','ping'].includes(row.type));
-   const cameraBeforeNotice=()=>({projection:projections(),topology:topologies(),access:cameraAccesses(),stream:stream(),requests:cameraRequests.length,business:business().length});
-   const beforeNotice=cameraBeforeNotice(),firstVideo=await video.elementHandle();
-   const retry=scope.getByRole('button',{name:mini?'Zonenstruktur neu lesen':'Zone im Brain neu lesen',exact:true});
-   const retiredScope=async(before,old=null,diagnostic=null)=>{
-    await retry.waitFor();
-    if(!mini)await scope.getByText('Zonenzuordnung nicht mehr bestätigt',{exact:true}).waitFor();
-    assert.equal(await detail.count(),0);assert.equal(await device.count(),0);assert.equal(await pin.count(),0);
-    if(old)assert.equal(await old.getAttribute('src'),null);
-    assert.deepEqual(cameraBeforeNotice(),before,'retired selected projection never starts a camera/structure/business read'+
-     (diagnostic?' · '+JSON.stringify(diagnostic()):''));
-   };
-   const readScope=async()=>{
-    const before=cameraBeforeNotice();await retry.click();await device.waitFor();
-    assert.deepEqual(cameraBeforeNotice(),{...before,projection:before.projection+1,topology:before.topology+1,business:before.business+2},'one deliberate fresh device and topology projection, no camera read before selection');
-    assert.deepEqual(business().slice(before.business).map(row=>[row.type,row.anchor]).sort(),[
-     ['pilotsuite_single_action/brain_topology',anchor],['pilotsuite_single_action/workspace',anchor]]);
-   };
-   const reopenScope=async()=>{await readScope();await device.press('+');await still.waitFor();};
-   emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});
-   emit('area_registry_updated',{action:'update',area_id:'elsewhere',changes:{labels:['office']}});
-   emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{name:'Renamed'}});
-   await page.waitForTimeout(100);
-   // Both current selected-device views retire their enclosing registry
-   // proof, even if the camera's independent dependency filter would not
-   // invalidate these three events. No old graph, stream or automatic read.
-   await retiredScope(beforeNotice,firstVideo);await reopenScope();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),2);
-   const oldVideo=await video.elementHandle();await pin.press('-');assert.equal(await video.count(),0);assert.equal(await oldVideo.getAttribute('src'),null);await still.waitFor();
-   // An exact focused trackpad gesture opens the same live cycle, not a route.
-   await scope.locator('.brain-camera [data-camera="reset"]').click();
-   await pin.evaluate(el=>{el.focus();for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:-50}));});
-   await video.waitFor({state:'attached'});assert.equal(stream(),3);
-   await pin.evaluate(el=>{for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:50}));});
-   await still.waitFor();assert.equal(await video.count(),0);assert.equal(stream(),3);
-   // Returning while the scoped fresh authorization is outstanding fences it.
-   holdCameraAccess=true;await pin.press('+');
-   for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
-   const heldBefore=cameraBeforeNotice();emit('area_registry_updated',{action:'update',area_id:'office-area',changes:{labels:['office']}});
-   await retiredScope(heldBefore);
-   releaseCameraAccess();await page.waitForTimeout(150);
-   assert.equal(stream(),3);assert.equal(await video.count(),0);
-   assert.equal(subscriptions.has('entity_registry_updated'),false);
-   await retiredScope(heldBefore);await reopenScope();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),4);
-   const liveHandle=await video.elementHandle(),revokedBefore=cameraBeforeNotice();originalRevoked=true;
-   emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});
-   await video.waitFor({state:'detached'});assert.equal(await liveHandle.getAttribute('src'),null);assert.equal(await detail.locator('img').count(),0);
-   await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
-   await retiredScope(revokedBefore,liveHandle);originalRevoked=false;await reopenScope();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),5);
-   // Snapshot before any additional wait. The fifth stream reply was issued
-   // only after its snapshot and authorization; no other path or authority
-   // is admissible from that reply onward. Keep all other counters exact.
-   const drainBefore=cameraBeforeNotice(),drainBoundary=cameraLifecycle.requests.length;
-   assert(Number.isInteger(cameraLifecycle.fifthStart)&&cameraLifecycle.fifthStart>=0&&cameraLifecycle.fifthStart<=drainBoundary);
-   const fifthFrame=host.mainFrame();
-   const noRedirect=r=>r.request.redirectedFrom()===null&&r.request.redirectedTo()===null;
-   const safeFifthRow=({kind,method,bodyAbsent,frame,phase,routePhase,routeCount,responseCount,responseEvidence,terminalCount,terminal,terminalPhase,request})=>({
-    kind,method:method==='GET'?'GET':'other-method',bodyAbsent,mainFrame:frame===fifthFrame,phase,routePhase,routeCount,responseCount,terminalCount,terminal,terminalPhase,
-    noRedirect:request.redirectedFrom()===null&&request.redirectedTo()===null,responseEvidence});
-   const fifthDiagnostic=()=>cameraLifecycle.requests.slice(cameraLifecycle.fifthStart).map(safeFifthRow);
-   // Failure-only, already-observed fifth receipts. Never fetch a body,
-   // replay a request, or accept an un-routed response as a route witness.
-   cameraSnapshot=()=>{
-    const exact=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart);
-    return {count:Math.min(3,exact.length),complete:exact.length<=2,rows:exact.length<=2?exact.map(safeFifthRow):[]};
-   };
-   cameraProbe=async()=>{
-    const exact=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart);
-    if(exact.length<=2)await Promise.all(exact.map(cameraReadServerAddress));
-   };
-   cameraFailureCounters=()=>{
-    const current=cameraBeforeNotice(),expected={...drainBefore,requests:drainBefore.requests+cameraLifecycle.requests.length-drainBoundary};
-    return Object.fromEntries(['projection','topology','access','stream','requests','business'].map(key=>{
-     const delta=current[key]-expected[key];
-     return [key,Number.isSafeInteger(delta)?Math.min(2,Math.max(-2,delta)):null];
-    }));
-   };
-   const fifthReceiptIdentity=receipt=>receipt.fifthPath===true&&receipt.kind==='stream5-playlist'&&
-    receipt.method==='GET'&&receipt.bodyAbsent===true&&receipt.frame===fifthFrame&&
-    receipt.phase==='fifth-authorized'&&noRedirect(receipt)&&receipt.terminalCount<=1&&
-    ((receipt.routeCount===0&&receipt.routePhase===null)||(receipt.routeCount===1&&receipt.routePhase==='fifth-authorized'));
-   const fifthReceiptCurrent=receipt=>fifthReceiptIdentity(receipt)&&receipt.responseCount===0&&receipt.terminal!=='finished';
-   // The pinned browser emits Request before its route callback. The
-   // exact second Request can be pending, but never a settled route.
-   const pendingSecondRoute=r=>r.routeCount===0&&r.routePhase===null&&
-    r.responseCount===0&&r.terminalCount===0&&r.terminal===null&&r.terminalPhase===null;
-   const cancelledBeforeRoute=r=>r.routeCount===0&&r.terminalCount===1&&r.terminal==='cancelled'&&r.terminalPhase==='fifth-authorized';
-   // Old zero-origin route-only/cancelled-before-route modes remain exact.
-   // The separate native branch requires the V6-shaped synthetic empty
-   // notification AND the independently held actual gateway GET; neither
-   // is interchangeable with an intercepted route or a real response.
-   const settledFifth=exact=>{
-    const reason='fifth admitted playlist fence · '+JSON.stringify(exact.map(safeFifthRow));
-    assert(exact.length<=2&&new Set(exact.map(r=>r.request)).size===exact.length&&cameraGateway.faults===0,reason);
-    assert(exact.every(fifthReceiptIdentity),reason);
-    const first=exact[0];
-    if(first?.responseCount){
-     assert(cameraSyntheticResponse(first)&&first.terminalCount<=1&&
-      (first.terminalCount===0&&first.terminal===null||first.terminalCount===1&&first.terminal==='finished'&&first.terminalPhase==='fifth-authorized'),reason);
-     let secondRouted=false;
-     if(exact.length===2){
-      const second=exact[1];
-      assert(fifthReceiptCurrent(second)&&(second.routeCount===1||pendingSecondRoute(second)),reason);
-      secondRouted=second.routeCount===1;
-     }
-     const proof=first.responseEvidence;
-     if(first.terminalCount===0||proof.serverAddress==='not-read'||proof.headersArray==='not-read')return false;
-     assert(proof.serverAddress==='null'&&proof.headersArray==='empty',reason);
-     return secondRouted&&cameraGateway.held===1;
+   if(cameraSemantic){
+    assert(['mini','full'].includes(cameraSemantic));let scope=panel;
+    if(cameraSemantic==='mini'){scope=panel.locator('[data-ps-mini-brain]');if(!await scope.evaluate(el=>el.open))await scope.locator('summary').first().click();}
+    else{
+     await panel.getByRole('button',{name:'Diese Zone im Brain',exact:true}).click();
+     await panel.getByText('Zonenkarte: Laborbüro',{exact:true}).waitFor();
     }
-    assert(exact.every(fifthReceiptCurrent),reason);
-    for(const r of exact)if(r.routeCount===0&&r.terminalCount!==0)assert(cancelledBeforeRoute(r),reason);
-    if(!exact.length)return false;
-    // The pinned WebKit publishes Request before response. A gateway hold
-    // can arrive before that empty notification's public response event.
-    // This is pending only, never credit without the exact terminal pair.
-    if(cameraGateway.held===1&&first.routeCount===0&&first.terminalCount===0&&first.terminal===null){
-     if(exact.length===2){
-      const second=exact[1];
-      assert(fifthReceiptCurrent(second)&&(second.routeCount===1||pendingSecondRoute(second)),reason);
-      if(second.routeCount===0)return false;
-     }
-     return false;
-    }
-    assert.equal(cameraGateway.held,0,reason);
-    if(exact.length===2){
-     const [cancelled,held]=exact;
-     assert.equal(cancelled.routeCount,0,reason);
-     return cancelledBeforeRoute(cancelled)&&held.routeCount===1;
-    }
-    return exact[0]?.routeCount===1;
-   };
-   const checkFifth=()=>{
-    try{
-     cameraFailureStage='fifth-receipt';
-     const exact=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart);
-     const reason='fifth admitted playlist fence · '+JSON.stringify(fifthDiagnostic());
-     cameraFailureStage='fifth-prefix';
-     assert(!cameraLifecycle.requests.slice(0,cameraLifecycle.fifthStart).some(r=>r.fifthPath===true),
-      'fifth playlist requested before its admitted stream reply');
-     cameraFailureStage='fifth-phase';
-     assert.equal(cameraLifecycle.phase,'fifth-authorized',reason);
-     cameraFailureStage='fifth-receipt';
-     const settled=settledFifth(exact);
-     cameraFailureStage='fifth-counters';
-     assert.deepEqual(cameraBeforeNotice(),{...drainBefore,requests:drainBefore.requests+cameraLifecycle.requests.length-drainBoundary},reason);
-     return settled;
-    }catch(error){captureCameraFailure();throw error;}
-   };
-   cameraFailureStage='video-handle-rejected';
-   const hiddenVideo=await video.elementHandle();
-   cameraFailureStage='video-handle-null';assert(hiddenVideo);
-   cameraFailureStage='video-src-rejected';
-   const hiddenSource=await hiddenVideo.getAttribute('src');
-   cameraFailureStage='video-src-mismatch';assert.equal(hiddenSource,fifthPlaylist);
-   // A previous native HLS request (or an already observed fifth request)
-   // demands its exact current route witness. Missing or uncertain delivery
-   // is RED at the deadline, never silently absorbed into the next baseline.
-   const requiresFifth=cameraGateway.held===1||cameraLifecycle.requests.slice(0,cameraLifecycle.fifthStart).some(r=>r.kind==='other-playlist')||
-    cameraLifecycle.requests.length>cameraLifecycle.fifthStart;
-   const drainFifth=()=>new Promise((resolve,reject)=>{
-    let quiet=null,deadline=null,done=false;
-    const finish=error=>{if(done)return;done=true;if(error)captureCameraFailure();clearTimeout(quiet);clearTimeout(deadline);cameraLifecycle.notify=null;error?reject(error):resolve();};
-    const observe=()=>{
-     clearTimeout(quiet);
-     try{if(checkFifth())quiet=setTimeout(()=>{
-      try{const settled=checkFifth();cameraFailureStage='quiet-lost';assert(settled,'fifth route witness lost');finish();}catch(error){finish(error);}
-     },100);}catch(error){finish(error);}
+    const mini=cameraSemantic==='mini';
+    assert(page===host&&[320,1280].includes(width),'exact owning camera semantic surface');
+    const frame=host.mainFrame(),socket=active,actor=recoveryActor;
+    assert(socket&&actor&&tokenExchanges===1&&authorizeRequests===1&&socketCount===1);
+    const ownerCurrent=()=>active===socket&&recoveryActor===actor&&socketCount===1&&tokenExchanges===1&&authorizeRequests===1&&
+     host.mainFrame()===frame&&context.pages().length===1;
+    const ownerLive=()=>ownerCurrent()&&!originalRevoked;
+    const device=scope.locator('.native-brain-markers button[data-brain-key="device:fixture-camera"]');
+    const detail=scope.locator('.brain-deep-camera'),still=detail.getByRole('img',{name:'Standbild der Kamera',exact:true}),video=detail.locator('video');
+    const pin=scope.locator('.native-brain-markers button[data-brain-key="'+originalEntity+'"]');
+    const stream=()=>calls.filter(row=>row.type.endsWith('/zone_camera_stream')).length;
+    const projections=()=>calls.filter(row=>row.type.endsWith('/workspace')&&row.include_device_scope).length;
+    const topologies=()=>calls.filter(row=>row.type.endsWith('/brain_topology')).length;
+    const cameraAccesses=()=>calls.filter(row=>row.type.endsWith('/zone_camera_access')).length;
+    const business=()=>calls.filter(row=>!['subscribe_events','unsubscribe_events','ping'].includes(row.type));
+    const cameraBeforeNotice=()=>({projection:projections(),topology:topologies(),access:cameraAccesses(),stream:stream(),requests:cameraRequests.length,business:business().length});
+    const snapshotCount=()=>cameraLifecycle.requests.filter(r=>r.kind==='camera-snapshot').length;
+    const sameBusiness=(before,expected,extraRequests)=>{
+     const accesses=expected.filter(x=>x==='access').length,streams=expected.filter(x=>x==='stream').length;
+     const after=cameraBeforeNotice();
+     assert(cameraEpochBusiness(business().slice(before.business),expected,anchor,originalEntity),'exact camera access/stream scope and order');
+     assert.deepEqual(after,{...before,access:before.access+accesses,stream:before.stream+streams,requests:before.requests+extraRequests,
+      business:before.business+expected.length},'exact camera budget; no additional business, projection or topology');
     };
-    cameraLifecycle.notify=observe;
-    deadline=setTimeout(()=>{cameraFailureStage='deadline';finish(new Error('fifth route witness not settled · '+JSON.stringify(fifthDiagnostic())));},600);
-    observe();
-   });
-   checkFifth();
-   if(requiresFifth){await drainFifth();const settled=checkFifth();cameraFailureStage='final-lost';assert(settled,'fifth route witness lost');}
-   else{cameraFailureStage='unwitnessed';assert.equal(cameraLifecycle.requests.length,cameraLifecycle.fifthStart,'unexpected unwitnessed fifth request');}
-   cameraSuccessMode=cameraGateway.held===1?'native-held':'browser-only';
-   cameraFailureStage='after-branch';
-   const hiddenBefore=cameraBeforeNotice(),hiddenBoundary=cameraLifecycle.requests.length;
-   const retiredFifth=cameraLifecycle.requests.slice(cameraLifecycle.fifthStart,hiddenBoundary);
-   const retiredFifthRequests=retiredFifth.map(r=>r.request);
-   // The unique fifth path must never be fetched before its exact grant or
-   // revived by later ordinary reads, the sixth stream or closing the page.
-   // Preserve the exact physical Request receipts, not only URL/count.
-   const assertFifthLifetime=()=>{
-    const fifth=cameraLifecycle.requests.flatMap((receipt,index)=>receipt.fifthPath===true?[{receipt,index}]:[]);
-    const reason='fifth playlist lifetime · '+JSON.stringify(fifth.map(({receipt,index})=>({index,...safeFifthRow(receipt)})));
-    assert.equal(fifth.length,retiredFifth.length,reason);
-    assert(fifth.every(({receipt,index},i)=>index>=cameraLifecycle.fifthStart&&index<hiddenBoundary&&
-     receipt===retiredFifth[i]&&receipt.request===retiredFifthRequests[i]),reason);
-    if(cameraSuccessMode==='native-held')assert.equal(fifth.length,2,reason);
-    if(fifth.length)assert(settledFifth(fifth.map(({receipt})=>receipt)),reason);
-    assert.equal(cameraGateway.held,cameraSuccessMode==='native-held'?1:0,reason);
-   };
-   cameraLifecycle.phase='fifth-retiring';
-   assert.equal(await cameraGateway.command('fence5'),true,'exact gateway fence ACK before visibility loss');
-   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
-   assert.equal(await detail.locator('video,img').count(),0);
-   await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
-   cameraLifecycle.phase='fifth-retired';
-   // Exact categoricals only if the strict assertion fails. A new browser
-   // HLS or snapshot request is still a failure, even if later cancelled.
-   const retiredDiagnostic=()=>({
-    fifthBefore:cameraLifecycle.requests.slice(0,hiddenBoundary).filter(r=>r.kind==='stream5-playlist').map(({kind,method,phase,routePhase})=>({kind,method,phase,routePhase})),
-    late:cameraLifecycle.requests.slice(hiddenBoundary).map(({kind,method,phase,routePhase})=>({kind,method,phase,routePhase}))
-   });
-   await retiredScope(hiddenBefore,hiddenVideo,retiredDiagnostic);assertFifthLifetime();
-   assert.equal(await hiddenVideo.evaluate(el=>el.isConnected),false,'exact old video physically detached before gateway release');
-   // Only the already-admitted native transport is aborted, without an
-   // HTTP response, after the old renderer/video has actually retired.
-   assert.equal(await cameraGateway.command('release5'),true,'exact held gateway release ACK after old source detach');
-   assertFifthLifetime();await readScope();
-   cameraLifecycle.phase='other';
-   originalRevoked=true;await device.press('+');
-   await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
-   await pin.press('+');assert.equal(stream(),5);
-   assert.equal(await detail.locator('img,video').count(),0);
-   originalRevoked=false;await detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click();await still.waitFor();
-   await pin.press('+');await video.waitFor({state:'attached'});assert.equal(stream(),6);
-   const roleVideo=await video.elementHandle();
-   await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});
-   assert.equal(await panel.locator('.ps-camera-detail video,.ps-camera-detail img').count(),0);
-   assert.equal(await roleVideo.getAttribute('src'),null);assert.equal(stream(),6);
-   assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);assert(!calls.some(row=>realCommands.has(row.type)));
-   // Context closure is the terminal observation boundary, not a second run.
-   assert.equal(await closeCameraContext(),'closed','exact camera context closure');assertFifthLifetime();
-   // Terminal cleanup also runs on RED. Never claim a successful fixture
-   // before the independent disposable origin and browser have closed.
-   cameraSuccessRows=retiredFifth.map(safeFifthRow);
-   cameraSuccessLine=width+': actual App '+cameraSemantic+' semantic camera zoom, retired selected projection, deliberate exact fresh read, late/revoked/role release; '+(cameraSuccessMode==='native-held'?'isolated fifth gateway held without response or forward':'isolated origin camera media zero');return;
-  }
+    const safeRow=({kind,method,bodyAbsent,frame:rowFrame,phase,routePhase,routeCount,responseCount,responseEvidence,terminalCount,terminal,terminalPhase,request})=>({
+     kind,method:method==='GET'?'GET':'other-method',bodyAbsent,mainFrame:rowFrame===frame,phase,routePhase,routeCount,responseCount,terminalCount,terminal,terminalPhase,
+     noRedirect:request.redirectedFrom()===null&&request.redirectedTo()===null,responseEvidence});
+    cameraSnapshot=()=>{
+     const ordinal=cameraLifecycle.epoch?.ordinal??0,rows=ordinal?cameraLifecycle.requests.filter(r=>r.epoch===ordinal):[];
+     return {epoch:ordinal,count:Math.min(3,rows.length),complete:rows.length<=2,rows:rows.length<=2?rows.map(safeRow):[]};
+    };
+    cameraProbe=async()=>{
+     const ordinal=cameraLifecycle.epoch?.ordinal??0,rows=ordinal?cameraLifecycle.requests.filter(r=>r.epoch===ordinal):[];
+     if(rows.length<=2)await Promise.all(rows.map(cameraReadServerAddress));
+    };
+    function snapshotPermit(){
+     assert(ownerLive()&&cameraLifecycle.snapshotIntent===null&&['idle','retiring'].includes(cameraLifecycle.phase),'exact deliberate still intent');
+     const permit={frame,url:app.origin+'/api/camera_proxy/'+originalEntity,phase:cameraLifecycle.phase,current:ownerLive,row:null};
+     cameraLifecycle.snapshotIntent=permit;return permit;
+    }
+    function finishSnapshot(permit){
+     assert(cameraLifecycle.snapshotIntent===permit&&cameraEpochSnapshotReady(permit.row,permit)&&cameraGateway.faults===0,'exact one local still response');
+     cameraLifecycle.snapshotIntent=null;
+    }
+    async function preview(action){
+     const before=cameraBeforeNotice(),snapshots=snapshotCount(),permit=snapshotPermit();
+     await action();await still.waitFor();
+     assert.equal(await video.count(),0);
+     assert.deepEqual(await still.evaluate(img=>[img.naturalWidth,img.naturalHeight]),[32,24]);
+     finishSnapshot(permit);assert.equal(snapshotCount(),snapshots+1);
+     sameBusiness(before,['access','access','access'],1);
+     return await still.elementHandle();
+    }
+    async function bindingNow(){
+     const binding=await panel.evaluateHandle(el=>({panel:el,doc:el.ownerDocument,ha:el.ha,connection:el.ha?.connection,actor:el.ha?.user?.id,
+      anchor:el.anchor,room:el.room,nativeView:el.nativeView,seq:el.seq,navigation:el.brainNavigationReceipt}));
+     const scopeHandle=await scope.elementHandle();
+     assert(binding&&scopeHandle);return {binding,scopeHandle};
+    }
+    async function witness(stage,base,handles,path){
+     assert(ownerLive(),'same current actor/socket/frame before physical observation');
+     assert(await host.evaluate(cameraEpochView,{binding:base.binding,scope:base.scopeHandle,mini,actor,anchor,stage,path,...handles}),
+      'exact current owner and physical camera view');
+     assert(ownerLive(),'same current actor/socket/frame after physical observation');
+    }
+    async function oldVideosRetired(extra=null){
+     const handles=cameraLifecycle.completed.map(epoch=>epoch.video);if(extra)handles.push(extra);
+     assert(ownerCurrent()&&new Set(handles).size===handles.length);
+     assert(await host.evaluate(videos=>videos.every(old=>old?.ownerDocument===document&&old.tagName==='VIDEO'&&
+      old.isConnected===false&&old.getAttribute('src')===null),handles),'all exact old camera videos remain detached without source');
+     assert(ownerCurrent());
+    }
+    // Admission and cutoff are bound to each original gesture. A native
+    // physical GET is required every time; no arbitrary route or fallback.
+    async function liveEpoch(ordinal,action,repeat=false){
+     cameraFailureStage='epoch-admission';
+     const before=cameraBeforeNotice(),snapshots=snapshotCount();
+     assert(ownerLive()&&stream()===ordinal-1&&cameraLifecycle.streams===ordinal-1&&cameraLifecycle.completed.length===ordinal-1&&
+      cameraLifecycle.phase==='idle'&&cameraLifecycle.epoch===null&&cameraLifecycle.intent===null&&cameraGateway.faults===0&&
+      cameraGateway.completed===ordinal-1);
+     await oldVideosRetired();const base=await bindingNow(),previewDetail=await detail.elementHandle(),
+      previewPin=await pin.elementHandle(),previewStill=await still.elementHandle();
+     assert(previewDetail&&previewPin&&previewStill);
+     await witness('preview',base,{detail:previewDetail,marker:previewPin,still:previewStill});
+     assert.deepEqual(cameraBeforeNotice(),before,'passive owner and old-video probes do not absorb any traffic');
+     assert.equal(snapshotCount(),snapshots);
+     const permit=snapshotPermit(),intent={ordinal,socket,frame,actor,current:ownerLive,permit};
+     cameraLifecycle.intent=intent;
+     cameraFailureCounters=()=>{
+      const current=cameraBeforeNotice();
+      return Object.fromEntries(['projection','topology','access','stream','requests','business'].map(key=>{
+       const delta=current[key]-before[key];return [key,Number.isSafeInteger(delta)?Math.min(20,Math.max(-20,delta)):null];
+      }));
+     };
+     cameraFailureStage='epoch-grant';
+     await action();await video.waitFor({state:'attached'});
+     const epoch=cameraLifecycle.epoch;
+     assert(epoch?.ordinal===ordinal&&epoch.socket===socket&&epoch.frame===frame&&epoch.actor===actor&&epoch.hold&&
+      cameraLifecycle.streams===ordinal&&stream()===ordinal&&cameraLifecycle.intent===null&&cameraLifecycle.phase==='authorized');
+     const liveDetail=await detail.elementHandle(),livePin=await pin.elementHandle(),oldVideo=await video.elementHandle(),liveStill=await still.elementHandle();
+     assert(liveDetail&&livePin&&oldVideo&&liveStill);
+     const handles={detail:liveDetail,marker:livePin,video:oldVideo,still:liveStill};
+     if(repeat){await livePin.press('+');assert.equal(stream(),ordinal);}
+     cameraFailureStage='epoch-hold';
+     const held=await epoch.hold;
+     assert(held?.ok===true&&held===epoch.held,'exact physical gateway hold not observed before original deadline');
+     cameraFailureStage='epoch-current';
+     await witness('live',base,handles,epoch.path);await oldVideosRetired();
+     assert.equal(snapshotCount(),snapshots+1);finishSnapshot(permit);
+     sameBusiness(before,['access','access','access','stream'],1+cameraLifecycle.requests.filter(r=>r.epoch===ordinal).length);
+     cameraFailureStage='epoch-seal';
+     const bound=cameraEpochSeal(cameraLifecycle,cameraGateway,epoch,held);
+     assert(cameraEpochLifetime(cameraLifecycle,cameraGateway,epoch)&&cameraGateway.held===1);
+     cameraFailureStage='epoch-fence';
+     assert.equal(await cameraGateway.command('fence',ordinal),true,'exact held/open producer fence ACK before deliberate retirement');
+     await witness('live',base,handles,epoch.path);await oldVideosRetired();
+     assert(cameraEpochLifetime(cameraLifecycle,cameraGateway,epoch)&&cameraGateway.phase==='fenced'&&cameraGateway.held===1);
+     sameBusiness(before,['access','access','access','stream'],1+bound.length);
+     assert.equal(snapshotCount(),snapshots+1);
+     epoch.video=oldVideo;epoch.still=liveStill;epoch.base=base;epoch.handles=handles;
+     return epoch;
+    }
+    async function releaseEpoch(epoch,postCheck){
+     cameraFailureStage='epoch-retirement';
+     assert(cameraLifecycle.epoch===epoch&&cameraLifecycle.phase==='retiring'&&cameraGateway.phase==='fenced'&&cameraGateway.held===1);
+     const before=cameraBeforeNotice();
+     await oldVideosRetired(epoch.video);await postCheck();
+     assert.deepEqual(cameraBeforeNotice(),before,'retired proof does not absorb new traffic');
+     assert(cameraEpochLifetime(cameraLifecycle,cameraGateway,epoch));
+     cameraLifecycle.phase='retired';
+     cameraFailureStage='epoch-release';
+     const releaseStarted=performance.now();
+     assert.equal(await cameraGateway.command('release',epoch.ordinal),true,'release only the exact old transport after actual old video retirement');
+     cameraFailureStage='epoch-terminal';
+     assert.equal(await cameraEpochTerminal(cameraLifecycle,cameraGateway,epoch,releaseStarted),true,'same sealed browser Request terminals within the existing release bound');
+     await oldVideosRetired(epoch.video);await postCheck();
+     assert.deepEqual(cameraBeforeNotice(),before,'no new traffic after release');
+     assert(cameraEpochLifetime(cameraLifecycle,cameraGateway,epoch,true)&&cameraGateway.phase==='released'&&cameraGateway.completed===epoch.ordinal);
+     cameraLifecycle.completed.push(epoch);cameraLifecycle.epoch=null;cameraLifecycle.phase='idle';
+     assert(cameraLifecycle.completed.every(old=>cameraEpochLifetime(cameraLifecycle,cameraGateway,old,true)));
+    }
+    const emit=(type,data)=>{const id=subscriptions.get(type);assert.ok(id,'expected live camera registry watch');active.send(JSON.stringify({id,type:'event',event:{data}}));};
+    const retry=scope.getByRole('button',{name:mini?'Zonenstruktur neu lesen':'Zone im Brain neu lesen',exact:true});
+    const retiredScope=async(before,old=null)=>{
+     await retry.waitFor();
+     if(!mini)await scope.getByText('Zonenzuordnung nicht mehr bestätigt',{exact:true}).waitFor();
+     assert.equal(await detail.count(),0);assert.equal(await device.count(),0);assert.equal(await pin.count(),0);
+     if(old)assert.equal(await old.getAttribute('src'),null);
+     assert.deepEqual(cameraBeforeNotice(),before,'retired selected projection never starts a camera/structure/business read');
+    };
+    const readScope=async()=>{
+     const before=cameraBeforeNotice();
+     assert(cameraLifecycle.phase==='idle'&&cameraLifecycle.epoch===null&&cameraGateway.faults===0);
+     await oldVideosRetired();assert.deepEqual(cameraBeforeNotice(),before);
+     await retry.click();await device.waitFor();
+     assert.deepEqual(cameraBeforeNotice(),{...before,projection:before.projection+1,topology:before.topology+1,business:before.business+2},'one deliberate fresh device and topology projection, no camera read before selection');
+     assert.deepEqual(business().slice(before.business).map(row=>[row.type,row.anchor]).sort(),[
+      ['pilotsuite_single_action/brain_topology',anchor],['pilotsuite_single_action/workspace',anchor]]);
+    };
+    const reopenScope=async()=>{await readScope();await preview(()=>device.press('+'));};
+    const returnToStill=async(epoch,action)=>{
+     const before=cameraBeforeNotice(),oldStill=epoch.still;
+     const newStill=await preview(action);assert(newStill);
+     const newDetail=await detail.elementHandle(),newPin=await pin.elementHandle();
+     const post=async()=>{
+      await witness('preview',epoch.base,{detail:newDetail,marker:newPin,still:newStill});
+      assert(await host.evaluate(({old,fresh})=>old?.ownerDocument===document&&!old.isConnected&&old!==fresh&&fresh?.isConnected===true,{old:oldStill,fresh:newStill}),
+       'distinct new still, old still physically retired');
+      sameBusiness(before,['access','access','access'],1);
+     };
+     await releaseEpoch(epoch,post);
+    };
+    await device.waitFor();await device.hover();assert.equal(cameraRequests.length,0);
+    await preview(()=>device.press('+'));assert.equal(stream(),0);
+    assert.match(await detail.locator('.ps-camera-detail [role=status]').textContent(),/Abruf im Browser: .*Aufnahmezeit unbekannt/);
+    const first=await liveEpoch(1,()=>pin.press('+'),true);
+    const beforeNotice=cameraBeforeNotice();
+    // The duplicate '+' used the exact still-current old video and URL.
+    // These notices retire the enclosing selected registry proof unchanged.
+    emit('entity_registry_updated',{action:'update',entity_id:'camera.foreign',changes:{labels:['elsewhere']}});
+    emit('area_registry_updated',{action:'update',area_id:'elsewhere',changes:{labels:['office']}});
+    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{name:'Renamed'}});
+    await page.waitForTimeout(100);
+    await retiredScope(beforeNotice,first.video);
+    await releaseEpoch(first,()=>retiredScope(beforeNotice,first.video));
+    await reopenScope();
+    const second=await liveEpoch(2,()=>pin.press('+'));
+    await returnToStill(second,()=>pin.press('-'));
+
+    // Original focused trackpad gestures, with an exact third video handle.
+    const resetBefore=cameraBeforeNotice();
+    await scope.locator('.brain-camera [data-camera="reset"]').click();
+    assert.deepEqual(cameraBeforeNotice(),resetBefore,'camera reset has no live or business read');
+    const third=await liveEpoch(3,()=>pin.evaluate(el=>{el.focus();for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:-50}));}));
+    await returnToStill(third,()=>pin.evaluate(el=>{for(let i=0;i<5;i++)el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,ctrlKey:true,deltaY:50}));}));
+    assert.equal(stream(),3);
+
+    // Original pending authorization retirement: no fourth grant, no still,
+    // no physical token or snapshot permit for the held late reply.
+    const heldStart=cameraBeforeNotice();
+    holdCameraAccess=true;await pin.press('+');
+    for(let i=0;!releaseCameraAccess&&i<100;i++)await new Promise(r=>setTimeout(r,10));assert.ok(releaseCameraAccess);
+    sameBusiness(heldStart,['access'],0);
+    const heldBefore=cameraBeforeNotice();emit('area_registry_updated',{action:'update',area_id:'office-area',changes:{labels:['office']}});
+    await retiredScope(heldBefore);
+    releaseCameraAccess();await page.waitForTimeout(150);
+    assert.equal(stream(),3);assert.equal(await video.count(),0);
+    assert.equal(subscriptions.has('entity_registry_updated'),false);
+    await retiredScope(heldBefore);assert(cameraLifecycle.epoch===null&&cameraGateway.completed===3&&cameraGateway.faults===0);
+    await reopenScope();
+
+    const fourth=await liveEpoch(4,()=>pin.press('+'));
+    const revokedBefore=cameraBeforeNotice();originalRevoked=true;
+    emit('entity_registry_updated',{action:'update',entity_id:originalEntity,changes:{labels:['office']}});
+    await video.waitFor({state:'detached'});assert.equal(await fourth.video.getAttribute('src'),null);assert.equal(await detail.locator('img').count(),0);
+    await page.waitForTimeout(100);assert.equal(subscriptions.has('entity_registry_updated'),false);
+    await retiredScope(revokedBefore,fourth.video);
+    await releaseEpoch(fourth,()=>retiredScope(revokedBefore,fourth.video));originalRevoked=false;await reopenScope();
+
+    const fifth=await liveEpoch(5,()=>pin.press('+'));
+    const hiddenBefore=cameraBeforeNotice();
+    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+    assert.equal(await detail.locator('video,img').count(),0);
+    await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+    await retiredScope(hiddenBefore,fifth.video);
+    await releaseEpoch(fifth,()=>retiredScope(hiddenBefore,fifth.video));await readScope();
+
+    // Original denied preview/retry and explicit re-open, no fake sixth grant.
+    const deniedBefore=cameraBeforeNotice();originalRevoked=true;await device.press('+');
+    await detail.getByText('Kameradetail derzeit nicht verfügbar.',{exact:true}).waitFor();
+    await pin.press('+');assert.equal(stream(),5);assert.equal(await detail.locator('img,video').count(),0);
+    sameBusiness(deniedBefore,['access'],0);
+    originalRevoked=false;await preview(()=>detail.getByRole('button',{name:'Standbild erneut öffnen',exact:true}).click());
+    const sixth=await liveEpoch(6,()=>pin.press('+'));
+    const roleBefore=cameraBeforeNotice();
+    await panel.evaluate(el=>{el.hass={...el.ha,user:{...el.ha.user,is_admin:false}};});
+    const roleRetired=async()=>{
+     assert.equal(await panel.locator('.ps-camera-detail video,.ps-camera-detail img').count(),0);
+     assert.equal(await sixth.video.getAttribute('src'),null);assert.equal(stream(),6);
+     assert.equal(await panel.evaluate(el=>el.ha?.user?.is_admin),false);
+     assert.deepEqual(cameraBeforeNotice(),roleBefore,'role withdrawal never starts another read');
+    };
+    await roleRetired();await releaseEpoch(sixth,roleRetired);
+    assert.equal(context.pages().length,1);assert.deepEqual(brainOriginalVisits,[]);assert(!calls.some(row=>realCommands.has(row.type)));
+    assert.equal(snapshotCount(),13,'exact existing deliberate still budget over all six grants');
+    const final=cameraBeforeNotice();
+    await oldVideosRetired();assert.deepEqual(cameraBeforeNotice(),final);
+    cameraFailureStage='epoch-final-lifetime';
+    // Seal logical Request identities through cleanup and the independent
+    // producer terminal audit (reported only after origin natural EOF).
+    assert.equal(await closeCameraContext(),'closed','exact camera context closure');
+    assert(cameraLifecycle.completed.length===6&&cameraLifecycle.streams===6&&cameraLifecycle.epoch===null&&
+     cameraLifecycle.snapshotIntent===null&&cameraLifecycle.intent===null&&cameraLifecycle.notify===null&&
+     cameraLifecycle.completed.every(old=>cameraEpochLifetime(cameraLifecycle,cameraGateway,old,true)));
+    assert.deepEqual(cameraBeforeNotice(),final);assert(!calls.some(row=>realCommands.has(row.type)));
+    cameraSuccessRows=cameraLifecycle.completed.map(epoch=>({epoch:epoch.ordinal,rows:epoch.rows.map(safeRow)}));
+    cameraSuccessMode='six-native-held';
+    cameraSuccessLine=width+': actual App '+cameraSemantic+' semantic camera zoom, retired selected projection, deliberate exact fresh read, late/revoked/role release; six isolated physical epochs held without response or forward';return;
+   }
   if(cameraMini){
    const mini=panel.locator('[data-ps-mini-brain]');if(!await mini.evaluate(el=>el.open))await mini.locator('summary').first().click();
    await mini.getByRole('heading',{name:'Zonenkarte: Laborbüro',exact:true}).waitFor();
@@ -4803,20 +5003,20 @@ function cameraGatewayAuditOK(mode,originAudit,holdAudit,bridge){
    const contextClosure=await closeCameraContext(),browserClosure=await closeCameraBrowser(),origin=await closeCameraOrigin();
    const disconnected=browser?.isConnected()===false;
    const exactOrigin=origin.eof===true&&origin.inputFault===false&&origin.closed===true&&origin.child===0&&origin.signal==='none'&&
-    cameraGatewayAuditOK(cameraSuccessMode,cameraOriginReceipt,cameraHoldReceipt,cameraGateway);
+    cameraSuccessMode==='six-native-held'&&cameraEpochAuditOK(cameraEpochReceipt,cameraGateway);
    const clean=contextClosure==='closed'&&cameraContextEvents===1&&browserClosure==='closed'&&cameraBrowserEvents===1&&disconnected&&exactOrigin;
    if(cameraFailed||!clean||!cameraSuccessLine){
     if(cameraSnapshot)try{terminalRows=cameraSnapshot();}catch{}
     // No raw response/body, URL, credentials, or error text. A RED with
     // uncertain cleanup retains its private temporary fixture.
     console.log('CAMERA_TERMINAL_DIAGNOSTIC '+JSON.stringify({failed:cameraFailed,contextClosure,browserClosure,disconnected,
-     origin,originAudit:{count:cameraOriginReceipt.count,counts:cameraOriginReceipt.counts,exactZero:cameraOriginReceipt.count===1&&cameraOriginReceipt.valid===true},
-     gateway:{phase:cameraGateway.phase,held:cameraGateway.held,faults:cameraGateway.faults,auditCount:cameraHoldReceipt.count,audit:cameraHoldReceipt.value},
+     origin,gateway:{phase:cameraGateway.phase,ordinal:cameraGateway.ordinal,held:cameraGateway.held,faults:cameraGateway.faults,
+      auditCount:cameraEpochReceipt.count,audit:cameraEpochReceipt.value},
      branch:cameraSuccessMode,firstFailure:cameraFailureFirst,failedRows,terminalRows}));
     if(!cameraFailed)throw Error('camera terminal cleanup or origin audit not confirmed');
    }else{
     fs.rmSync(tmp,{recursive:true,force:true});
-    console.log('CAMERA_TERMINAL_PROOF '+JSON.stringify({branch:cameraSuccessMode,origin,originAudit:cameraOriginReceipt.counts,gatewayAudit:cameraHoldReceipt.value,fifthRows:cameraSuccessRows}));
+    console.log('CAMERA_TERMINAL_PROOF '+JSON.stringify({branch:cameraSuccessMode,origin,gatewayAudit:cameraEpochReceipt.value,epochs:cameraSuccessRows}));
     console.log(cameraSuccessLine);
    }
   }

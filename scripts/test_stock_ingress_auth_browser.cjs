@@ -2146,7 +2146,7 @@ async function assertSeparateAppConnection(section){
   assert.match(scaleInfo.desc,/Ortszeit/);
   assert.ok(scaleInfo.boxes.every(([left,right],i)=>left>=scaleInfo.bounds[0]-1&&right<=scaleInfo.bounds[1]+1&&
    (i===0||left>scaleInfo.boxes[i-1][1])));
-  const path=chart.locator('.brain-native-history-curve'),historyPath=await path.getAttribute('d');
+  const historyCurve=chart.locator('.brain-native-history-curve'),historyPath=await historyCurve.getAttribute('d');
   assert.equal((historyPath.match(/M/g)||[]).length,2,'native Recorder unavailable event breaks the line');
   const denseChart=await chart.evaluate(async el=>{
    const {drawNativeSensorHistory}=await import('/pilotsuite-single-action/brain-v7.js');
@@ -2178,7 +2178,7 @@ async function assertSeparateAppConnection(section){
    await currentSensor.getByText(label,{exact:true}).waitFor();
    assert.equal(await currentSensor.locator('time[datetime]').count(),Number(hasTime));
    assert.equal(await chart.getAttribute('data-test-kept'),'yes');
-   assert.equal(await path.getAttribute('d'),historyPath);
+   assert.equal(await historyCurve.getAttribute('d'),historyPath);
    assert.equal(await recorded.locator('strong').textContent(),'18,75 °C','a live update must not rewrite the last point in the displayed series');
   }
   const period=historyRegion.getByRole('combobox',{name:'Zeitraum',exact:true});
@@ -2225,7 +2225,10 @@ async function assertSeparateAppConnection(section){
   assert.equal(await chart.count(),0,'restoring live value alone does not reopen a revoked history view');
   assert.equal(historyCalls,beforeUnitChange,'no history read on unit change or recovery');
   await appFrame.getByRole('button',{name:'native presence 0',exact:true}).click();
-  assert.deepEqual(await scopeGeometry(),zoneBookmark);
+  // Sensor history retires the selected renderer. Compare the same bound
+  // physical atlas after its existing asynchronous rebind, as for rule return.
+  const returnedSensorZoneFrame=await settledSelectedFrame();sameSelectedCamera(returnedSensorZoneFrame,zoneBookmarkFrame);
+  assert.deepEqual(returnedSensorZoneFrame.geometry,zoneBookmark);
   assert.equal(await chart.count(),0);
 
   const status=appFrame.getByRole('region',{name:'Aktive Timer dieser Zone'});
