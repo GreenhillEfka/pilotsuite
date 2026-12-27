@@ -6,10 +6,13 @@ export PILOTSUITE_BROWSER_ENGINE=webkit
 usage() {
   printf 'Usage: %s [--list [--shard INDEX COUNT] | --shard INDEX COUNT | --parallel COUNT]\n' "$0" >&2
   printf 'Parallel COUNT is 2 or 3; INDEX is one-based. Without options run every case sequentially.\n' >&2
+  printf 'Retained component preview: --parallel 2 --retained-first9 PHASE (tdz|premises); or --list [--shard INDEX COUNT] --retained-first9 PHASE. Partial execution always HOLDs the gate.\n' >&2
   exit 2
 }
 parallel() {
   local count=$1 dir index status=0 child_status=0 started=$SECONDS
+  shift
+  local -a selection=("$@")
   local -a pids=()
   dir=$(mktemp -d "${TMPDIR:-/tmp}/pilotsuite-webkit-shards.XXXXXXXX")
   cancel() {
@@ -19,11 +22,16 @@ parallel() {
   }
   trap "rm -rf -- ${dir@Q}" EXIT
   trap cancel INT TERM
-  bash "$0" --list >"$dir/expected"
+  bash "$0" --list "${selection[@]}" >"$dir/expected"
   LC_ALL=C sort "$dir/expected" >"$dir/expected.sorted"
   if [[ ! -s "$dir/expected.sorted" ]] || [[ $(LC_ALL=C uniq -d "$dir/expected.sorted") ]]; then
     printf '[acceptance-shards] invalid/duplicated case inventory\n' >&2
     exit 1
+  fi
+  if (( ${#selection[@]} )); then
+    # A closed tranche may not silently lose a case before a worker even starts.
+    retained_first9_expected "${selection[1]}" >"$dir/selected.expected"
+    diff -u "$dir/selected.expected" "$dir/expected"
   fi
   for ((index=1;index<=count;index++)); do
     mkdir "$dir/fixture-$index"
@@ -31,38 +39,105 @@ parallel() {
     # logs remain separate and are replayed unchanged at terminal collection.
     TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
       PILOTSUITE_WEBKIT_SHARD_PROGRESS=1 \
-      bash "$0" --shard "$index" "$count" 3>&1 >"$dir/shard-$index.log" 2>&1 &
+      bash "$0" --shard "$index" "$count" "${selection[@]}" 3>&1 >"$dir/shard-$index.log" 2>&1 &
     pids+=("$!")
   done
   for ((index=1;index<=count;index++)); do
     if wait "${pids[index-1]}"; then child_status=0; else child_status=$?; status=1; fi
     printf '\n[acceptance-shard] %d/%d exit=%d\n' "$index" "$count" "$child_status"
-    cat "$dir/shard-$index.log"
+    # Retained opt-in never replays raw case or child-shell output.
+    if (( ! ${#selection[@]} )); then cat "$dir/shard-$index.log"; fi
   done
   : >"$dir/observed"
   for ((index=1;index<=count;index++)); do
     if [[ -s "$dir/cases-$index" ]]; then cat "$dir/cases-$index" >>"$dir/observed"; else status=1; fi
   done
   cut -f1 "$dir/observed" | LC_ALL=C sort >"$dir/observed.sorted"
-  if ! diff -u "$dir/expected.sorted" "$dir/observed.sorted"; then status=1; fi
+  if (( ${#selection[@]} )); then
+    if ! cmp -s "$dir/expected.sorted" "$dir/observed.sorted"; then status=1; fi
+  elif ! diff -u "$dir/expected.sorted" "$dir/observed.sorted"; then status=1; fi
   if ! awk -F '\t' 'NF!=2 || $2!="0" {failed=1} END{exit failed}' "$dir/observed"; then status=1; fi
+  if (( ${#selection[@]} )); then
+    if ! retained_first9_receipts "$dir" "$count" "${selection[1]}"; then status=1; fi
+  fi
   printf '[acceptance-shards] processes=%d completed=%d expected=%d elapsed_seconds=%d exit=%d\n' \
     "$count" "$(wc -l <"$dir/observed")" "$(wc -l <"$dir/expected")" "$((SECONDS-started))" "$status"
+  if (( ${#selection[@]} )); then
+    printf '[retained-first9] phase=%s component_exit=%d HOLD_PARTIAL_NORMAL_GATE; no full acceptance claim\n' "${selection[1]}" "$status"
+    return 1
+  fi
   return "$status"
 }
+# These are existing step15 identities, not additional tests or a replacement for them.
+# Selection occurs before the shard counter so 2+2 / 3+2 cases are balanced.
+retained_first9_expected() {
+  case "$1" in
+    tdz) printf '%s\n' contextual-device-glyphs shared-camera-registry-watch brain-outgoing-target-groups brain-derived-render-gate ;;
+    premises) printf '%s\n' shared-summary-timecursor unknown-numeric-inline-history label-invalidation-scroll media-capability-cards native-wiki-changelog ;;
+    *) usage ;;
+  esac
+}
+# Parent proves the exact closed per-shard label/status roster and hashes
+# actual raw child bytes before its private temporary tree is deleted. Raw
+# case or child-shell output is never replayed in this explicit opt-in mode.
+retained_first9_receipts() {
+  local dir=$1 count=$2 phase=$3 index label code extra raw digest n=0
+  local sealed="$dir/retained-first9-verified"
+  : >"$sealed"
+  for ((index=1;index<=count;index++)); do
+    bash "$0" --list --shard "$index" "$count" --retained-first9 "$phase" >"$dir/retained-labels-$index" || return 1
+    [[ -s "$dir/cases-$index" && ! -L "$dir/cases-$index" ]] || return 1
+    cut -f1 "$dir/cases-$index" >"$dir/retained-observed-$index" || return 1
+    cmp -s "$dir/retained-labels-$index" "$dir/retained-observed-$index" || return 1
+    # Exactly two fields and canonical finite shell exit; never reflect a
+    # malformed line, file name, exception message or raw fixture value.
+    awk -F '\t' 'NF!=2 || $2 !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $2+0>255 {bad=1} END{exit bad}' "$dir/cases-$index" || return 1
+    while IFS=$'\t' read -r label code extra; do
+      [[ $label =~ ^[a-z0-9][a-z0-9-]*$ && $code =~ ^(0|[1-9][0-9]{0,2})$ && -z $extra ]] || return 1
+      raw="$dir/fixture-$index/retained-$label.log"
+      [[ -f "$raw" && ! -L "$raw" ]] || return 1
+      digest=$(sha256sum <"$raw") || return 1
+      digest=${digest%% *}
+      [[ $digest =~ ^[a-f0-9]{64}$ ]] || return 1
+      printf '%s\t%s\t%s\n' "$label" "$code" "$digest" >>"$sealed"
+      ((++n))
+    done <"$dir/cases-$index"
+  done
+  [[ $n == $(wc -l <"$dir/expected") ]] || return 1
+  while IFS=$'\t' read -r label code digest; do
+    printf '[retained-first9-receipt] phase=%s case=%s exit=%s sha256=%s\n' "$phase" "$label" "$code" "$digest"
+  done <"$sealed"
+}
+retained_phase=''
 list=false
 shard_index=1
 shard_count=1
 if [[ ${1:-} == --parallel ]]; then
+  if [[ $# == 4 && $2 == 2 && $3 == --retained-first9 && $4 =~ ^(tdz|premises)$ ]]; then
+    # A pinned product/fixture/archive preflight runs before any browser child.
+    "${PYTHON:-python3}" scripts/check_retained_first9.py --phase "$4"
+    parallel "$2" "$3" "$4"
+    exit $?
+  fi
   [[ $# == 2 && $2 =~ ^[23]$ ]] || usage
   parallel "$2"
   exit $?
 fi
 if [[ ${1:-} == --list ]]; then list=true; shift; fi
 if [[ ${1:-} == --shard ]]; then
-  [[ $# == 3 && $2 =~ ^[123]$ && $3 =~ ^[23]$ && $2 -le $3 ]] || usage
+  [[ ( $# == 3 || ( $# == 5 && $4 == --retained-first9 ) ) && $2 =~ ^[123]$ && $3 =~ ^[23]$ && $2 -le $3 ]] || usage
   shard_index=$2 shard_count=$3
   shift 3
+fi
+if [[ ${1:-} == --retained-first9 ]]; then
+  [[ $# == 2 && $2 =~ ^(tdz|premises)$ ]] || usage
+  retained_phase=$2
+  [[ $shard_count == 1 || $shard_count == 2 ]] || usage
+  # Runtime subset is reachable only through the two-process parent with a receipt.
+  if ! $list; then
+    [[ $shard_count == 2 && -n ${PILOTSUITE_WEBKIT_SHARD_RECEIPT:-} && ${PILOTSUITE_WEBKIT_SHARD_PROGRESS:-0} == 1 ]] || usage
+  fi
+  shift 2
 fi
 [[ $# == 0 ]] || usage
 case_index=0
@@ -101,8 +176,15 @@ cancel_case() {
 }
 if (( shard_count>1 )) && ! $list; then trap cancel_case INT TERM; fi
 run() {
-  local label=$1 started=$SECONDS status=0 elapsed
+  local label=$1 started=$SECONDS status=0 elapsed raw
   [[ $label =~ ^[a-z0-9][a-z0-9-]*$ ]] || { printf 'Invalid acceptance case label\n' >&2; exit 2; }
+  if [[ -n $retained_phase ]]; then
+    case "$retained_phase:$label" in
+      tdz:contextual-device-glyphs|tdz:shared-camera-registry-watch|tdz:brain-outgoing-target-groups|tdz:brain-derived-render-gate) ;;
+      premises:shared-summary-timecursor|premises:unknown-numeric-inline-history|premises:label-invalidation-scroll|premises:media-capability-cards|premises:native-wiki-changelog) ;;
+      *) return 0 ;;
+    esac
+  fi
   ((++case_index))
   if (( (case_index-1)%shard_count+1 != shard_index )); then return 0; fi
   if $list; then printf '%s\n' "$label"; return 0; fi
@@ -112,7 +194,13 @@ run() {
   fi
   shift
   if (( shard_count>1 )); then
-    if $live_progress; then timeout --signal=TERM --kill-after=5s 90s "$@" 3>&- &
+    if [[ -n $retained_phase ]]; then
+      raw="$TMPDIR/retained-$label.log"
+      [[ ! -e "$raw" && ! -L "$raw" ]] || return 2
+      # An actual timeout/error writes only to this owned private file. The
+      # parent will hash it only after this child has terminated.
+      timeout --signal=TERM --kill-after=5s 90s "$@" >"$raw" 2>&1 3>&- &
+    elif $live_progress; then timeout --signal=TERM --kill-after=5s 90s "$@" 3>&- &
     else timeout --signal=TERM --kill-after=5s 90s "$@" & fi
     active_case_pid=$!
     wait "$active_case_pid" || status=$?
@@ -127,6 +215,7 @@ run() {
   elapsed=$((SECONDS-started))
   printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status"
   if $live_progress; then
+    if [[ -n $retained_phase ]]; then printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status" >&3; fi
     printf '[acceptance-progress] shard=%d/%d case=%s event=finish elapsed_seconds=%d exit=%d\n' \
       "$shard_index" "$shard_count" "$label" "$elapsed" "$status" >&3
   fi
