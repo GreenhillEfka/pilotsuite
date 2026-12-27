@@ -31,9 +31,9 @@ for(const file of ['custom_components/pilotsuite_single_action/zone.js','pilotsu
  const mountLine=code.match(/^      if\(!room\)this\.mountZoneSensorHealth\(anchor,data\.sensors,seq,overview\.context,overview\.evidence,\{scope:reportScope\.health,data\}\);$/m);
  assert(mountLine,'actual selected workspace health mount');
  const commit=new Function('room','anchor','data','seq','overview','reportScope',mountLine[0]);
- function make({map=registryA(),own=true,accessor=false,areaMap={a:{labels:['a']},b:{labels:['b']}},areaKind='own'}={}){
+ function make({map=registryA(),own=true,accessor=false,areaMap={a:{labels:['a']},b:{labels:['b']}},areaKind='own',stateRows=null}={}){
   const tree=node(),doc=signals({hidden:false,visibilityState:'visible',defaultView:signals(),createElement:node}),conn=signals({connected:true,socket:{readyState:1}}),
-    states={[S]:sample(S,'unavailable'),[T]:sample(T,'0')},user={id:'fixture',is_admin:true};
+    states=stateRows??{[S]:sample(S,'unavailable'),[T]:sample(T,'0')},user={id:'fixture',is_admin:true};
   const ha=own?{user,connection:conn,states,...(map===null?{}:{entities:map})}:Object.assign(Object.create({entities:map}),{user,connection:conn,states});
   if(accessor)Object.defineProperty(ha,'entities',{configurable:true,get:()=>map});
   if(areaKind==='inherited')Object.setPrototypeOf(ha,{...Object.getPrototypeOf(ha),areas:areaMap});
@@ -65,6 +65,29 @@ for(const file of ['custom_components/pilotsuite_single_action/zone.js','pilotsu
   const withdraw=n=>{assert(n);assert.equal(n.children[0].textContent,'Sensorstatus nicht mehr aktuell.');assert.equal(message(n),'');assert.equal(n.children[2].textContent,'');};
   return {panel,states,doc,conn,begin,replaceMap,replaceAreas,moved,message,withdraw};
  }
+ test(file+' ordinary unknown numeric browser fixture has the exact Native area witness for both counts and retained-scroll withdrawal',()=>{
+   // Execute the actual browser setup excerpt rather than inventing a more
+   // permissive owner. The two official cases use the same fixture.
+   const driver=fs.readFileSync(path.join(repo,'scripts/test_unknown_numeric_inline_history_browser.cjs'),'utf8');
+   const start=driver.indexOf("   const anchor='binary_sensor.demo',power="),end=driver.indexOf('   function assertFixture(',start);
+   assert(start>=0&&end>start);
+   const build=new Function('isApp','room','progressive','scroll','window','el',driver.slice(start,end)+'return {anchor,rows,hass:el.hass};');
+   for(const progressive of [false,true]){
+    const {anchor,rows,hass}=build(false,false,progressive,progressive,{},{});
+    const makeExact=areas=>make({map:hass.entities,areaMap:areas??null,stateRows:hass.states});
+    const ids=rows.map(row=>row.entity),m=makeExact(hass.areas),n=m.begin(anchor,ids).finish(),count=progressive?10:0;
+    assert.equal(m.message(n),count+' gemeldet · 2 nicht verfügbar · 3 unbekannt ('+(5+count)+' zugeordnete Sensoren).');
+    const changed={...hass.states,'sensor.unknown_power':{...hass.states['sensor.unknown_power'],state:'15'}};
+    m.panel.hass={...m.panel.ha,states:changed};
+    assert.equal(m.message(n),(count+1)+' gemeldet · 2 nicht verfügbar · 2 unbekannt ('+(5+count)+' zugeordnete Sensoren).');
+    m.replaceMap({[anchor]:{labels:['habitus_zone','new']}});m.withdraw(n);
+    assert.equal(m.panel.ha.states,changed);
+    const denied=makeExact(null);assert.equal(denied.begin(anchor,ids).finish(),null,'absence of the Native area witness still denies health');
+    const legacyApp=build(true,false,progressive,progressive,{},{});
+    assert.equal(Object.hasOwn(legacyApp.hass,'areas'),false,'App reader still has no native area witness');
+    assert.deepEqual(legacyApp.hass.entities,{[anchor]:{labels:['habitus_zone','old']}});
+   }
+ });
  test(file+' current Native exact A reports only admitted samples, valid fresh B remains independently counted',()=>{
    const f=make(),a=f.begin(A,[S,T]).finish();assert.equal(f.message(a),'1 gemeldet · 1 nicht verfügbar · 0 unbekannt (2 zugeordnete Sensoren).');
    f.panel.hass={...f.panel.ha,states:{...f.states,[S]:sample(S,'unknown')}};assert.equal(f.message(a),'1 gemeldet · 0 nicht verfügbar · 1 unbekannt (2 zugeordnete Sensoren).');

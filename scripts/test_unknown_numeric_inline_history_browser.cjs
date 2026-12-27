@@ -29,8 +29,14 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    if(scroll)for(const row of rows)row.name='Messwert: '+row.name;
    const states=Object.fromEntries(rows.map(row=>[row.entity,{entity_id:row.entity,state:row.state,attributes:{unit_of_measurement:row.unit}}]));
    window.ops=[];window.hold=false;window.release=null;window.scopeLost=false;
-   el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},entities:{[anchor]:{labels:['habitus_zone','old']}},states,
-     ...(isApp?{panelContract:{legacy:false,mode:'native'}}:{}),callWS:async req=>{
+   // The current Native health aggregate requires the same own area-map
+   // and registry witness that stock Home Assistant provides before the
+   // selected roster read. App reader absence is still deliberate.
+   const nativeRegistry=Object.fromEntries([[anchor,{entity_id:anchor,area_id:'fixture_area',labels:['habitus_zone','old']}],
+     ...rows.map(row=>[row.entity,{entity_id:row.entity,labels:['old']}])]);
+   el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:false},states,
+     ...(isApp?{entities:{[anchor]:{labels:['habitus_zone','old']}},panelContract:{legacy:false,mode:'native'}}:
+       {entities:nativeRegistry,areas:{fixture_area:{area_id:'fixture_area',labels:['old']}}}),callWS:async req=>{
       ops.push(req);
       if(req.type.endsWith('/workspace')){
        if(!req.anchor)return {zones:[{anchor,name:'Testzone',state:'off'}]};

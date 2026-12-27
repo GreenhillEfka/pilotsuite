@@ -22,15 +22,38 @@ assert.equal(bundled.changelog,fs.readFileSync(path.join(root,'CHANGELOG.md'),'u
    await page.goto('http://wiki.test/pilotsuite-dokumentation?ps-return='+token);
    await page.addScriptTag({path:path.join(files,'native_wiki.js')});
    const wiki=page.locator('ps-native-wiki');
-   const howTo=wiki.locator('#zonen figure').filter({hasText:'Eine vorhandene Entität einer Habitus-Zone hinzufügen'});
-   await howTo.waitFor();assert.equal(await howTo.locator('ol > li').count(),4);
+   // The four historical native steps remain bundled, but this figure is
+   // deliberately labeled historical after the direct App-owner transition.
+   const zones=wiki.locator('#zonen');
+   const caption='Historischer nativer Zuordnungsweg (nicht für den direkten App-Einstieg)';
+   const howTo=zones.locator('figure').filter({hasText:caption});
+   await howTo.waitFor();assert.equal(await howTo.count(),1);
+   assert.equal(await howTo.locator('figcaption').textContent(),caption);
+   assert.equal(await howTo.locator('ol > li').count(),4);
+   const direct=zones.locator('p').filter({hasText:'Direkte App:'});
+   assert.equal(await direct.count(),1);
+   assert.equal(await direct.locator('strong').textContent(),'Direkte App:');
+   assert.equal(await direct.textContent(),'Direkte App: Im Zonen-Editor die gewünschte Zone und eine Entität wählen, das Home-Assistant-Original öffnen und dort unter Einstellungen das passende HA-Label zuweisen oder entfernen. Weitere Labels bleiben im Home-Assistant-Original verwaltbar. PilotSuite speichert hier kein eigenes Label-Profil.');
+   assert.equal(await direct.locator('a').count(),0);
    for(const label of ['Geräte und Entitäten öffnen','Native Tag-Zuordnung prüfen','Tag-Änderung in Home Assistant speichern','Mitgliederliste neu gelesen.'])assert((await howTo.textContent()).includes(label));
    assert((await howTo.textContent()).includes('tatsächlich geladene kompatible native Anbindung'));
    assert.equal(await howTo.locator('a').count(),0,'validated original how-to remains in the same wiki');
    const architecture=wiki.locator('#architektur');await architecture.waitFor();
-   assert((await architecture.textContent()).includes('Die native PilotSuite-Anbindung an Home Assistant liest'));
-   assert.equal(await architecture.getByText('Native Home-Assistant-Anbindung',{exact:true}).count(),1);
-   assert.equal(await architecture.getByText('App und Ingress',{exact:true}).count(),1);
+   const currentArchitecture=architecture.locator('figure').filter({hasText:'Direkter Datenweg: lesen, abgleichen, anzeigen'});
+   assert.equal(await currentArchitecture.count(),1);
+   assert.equal(await currentArchitecture.locator('figcaption').textContent(),'Direkter Datenweg: lesen, abgleichen, anzeigen');
+   assert.deepEqual(await currentArchitecture.locator('ol > li').allTextContents(),[
+    'Home Assistant führt Entitätsregister, Bereiche, Geräte, Labels und Nutzerrechte.',
+    'Die PilotSuite-App liest direkt über die bereits angemeldete und bestätigte Home-Assistant-Sitzung den für diese Sitzung erlaubten Ausschnitt. Dafür sind keine zweite Anmeldung und keine zusätzliche PilotSuite-Native-Integration erforderlich.',
+    'Recorder und Regelspuren ergänzen getrennt historische Beobachtungen und belegte Regelabläufe, soweit Quelle und Zuordnung tatsächlich bestätigt sind.',
+    'Die PilotSuite-Oberfläche stellt Zone, Geräte, Zustände und belegte Beziehungen dar. Die Karte selbst sendet keine Gerätebefehle.']);
+   assert.deepEqual(await architecture.locator('dl > dt').allTextContents(),['App und Ingress','Home Assistant','Historische native PilotSuite-Anbindung','Styx','Wartung']);
+   assert.deepEqual((await architecture.locator('dl > dd').allTextContents()).slice(0,3),[
+    'Ein Bedienweg innerhalb der bestehenden Home-Assistant-Sitzung: Oberfläche, lokale PilotSuite-Daten, Einstellungen, Darstellung und Diagnose. Originaldialoge und verfügbare Aktionen bleiben an bestätigte Zuordnung, aktuelle Rechte und den tatsächlich unterstützten Home-Assistant-Pfad gebunden.',
+    'Quelle für Originalentitäten, Zustände, bestehende Regeln und Helfer sowie Nutzerrechte. Fehlt die bestätigte Sitzung oder Zuordnung, bleibt die betroffene Ansicht neutral. PilotSuite eröffnet keine zweite Anmeldung und baut kein zweites Geräte- oder Labelregister auf.',
+    'Der ältere separate native Einstieg und dessen Prüf- und Bedienwege gehören zur historischen Vergleichsbasis, nicht zum direkten App-Datenweg. Er ist keine Voraussetzung für die PilotSuite-App. Bestehende Altbestände bleiben bis zum gesondert geprüften Umstieg unangetastet; es erfolgt keine automatische Entfernung.']);
+   assert.equal(await architecture.locator('a').count(),0);
+   assert.doesNotMatch(await architecture.textContent(),/Die native PilotSuite-Anbindung an Home Assistant liest/);
    assert.doesNotMatch(await architecture.textContent(),/Companion/);
    const jump=wiki.getByRole('link',{name:'Änderungsverlauf',exact:true});await jump.focus();await jump.press('Enter');
    assert(await wiki.getByRole('heading',{name:'Änderungsverlauf',exact:true}).evaluate(el=>el===el.getRootNode().activeElement));

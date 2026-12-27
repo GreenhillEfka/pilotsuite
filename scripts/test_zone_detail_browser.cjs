@@ -133,6 +133,74 @@ const {chromium} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       }};
     }
+    // Canonical App Ingress no longer initializes the retired App-system
+    // profile/editor route. This proxy deliberately provides no owning HA
+    // frame or human session; it must not become an alternative authority.
+    // The full legacy saved-local-profile exercise below remains unchanged
+    // for the standalone App (both widths). Actual direct-owner positive
+    // editor and control journeys use the separate stock HA fixtures.
+    if (ingress) {
+      const b = await save('Detail B', bIds);
+      const base = new URL(url).pathname;
+      const seeded = await command({action: 'ingress_ledger'});
+      for (const id of [a, b]) {
+        assert.ok(seeded.some(entry => JSON.stringify(entry) === JSON.stringify(['GET', base + zonePath + `/${id}/structure`, 200])));
+      }
+      assert.equal(seeded.filter(entry => JSON.stringify(entry) === JSON.stringify(['POST', base + zonePath, 201])).length, 2);
+      const storedBefore = await command({action: 'sqlite_digest'});
+      assert.ok(storedBefore['selections.sqlite3']);
+      const before = await command({action: 'snapshot'});
+      const settings = new URL(url); settings.hash = 'ps-config';
+      await page.goto(settings.href);
+      const title = page.locator('#ps-view-title'), editor = page.locator('#ps-native-workspace');
+      const direct = page.getByRole('link', {name:'Geräte und Labels verwalten',exact:true});
+      const retry = editor.getByRole('button', {name:'Bestehende HA-Sitzung erneut prüfen',exact:true});
+      const legacyLink = page.getByRole('link', {name:'Gespeicherte PilotSuite-Profile',exact:true,includeHidden:true});
+      const unchanged = async () => {
+        assert.equal(await legacyLink.count(), 0);
+        assert.equal(await page.locator('#zone-editor').isVisible(), false);
+        assert.equal(await page.locator('#ps-zone-grid article').count(), 0);
+        for (const name of ['Detail A','Detail B']) assert.equal(await page.getByRole('heading', {name,exact:true,includeHidden:true}).count(), 0);
+        assert.equal(await page.evaluate(() => selectionZone === '' && !selectionBusy && structureData === null && zoneDefinitions.length === 0), true);
+        assert.equal(await page.getByRole('button', {name:'Mit Home Assistant verbinden',exact:true,includeHidden:true}).count(), 0);
+      };
+      const settingsVisible = async () => {
+        await direct.waitFor();
+        assert.equal(new URL(page.url()).hash, '#ps-config');
+        assert.equal(await title.innerText(), 'Einstellungen');
+        assert.equal(await direct.getAttribute('href'), '#ps-native-editor');
+        assert.equal(await editor.isVisible(), false);
+        await unchanged();
+      };
+      const denied = async () => {
+        await retry.waitFor();
+        assert.equal(new URL(page.url()).hash, '#ps-native-editor');
+        assert.equal(await editor.isVisible(), true);
+        assert.equal(await editor.getByRole('status').innerText(), 'Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.');
+        assert.deepEqual(await editor.getByRole('button').allTextContents(), ['Bestehende HA-Sitzung erneut prüfen']);
+        assert.deepEqual(await editor.getByRole('link').allTextContents(), ['PilotSuite & Verbindung']);
+        await unchanged();
+      };
+      await settingsVisible();
+      await direct.click(); await denied();
+      await retry.click(); await denied();
+      await page.goBack(); await settingsVisible();
+      await page.goForward(); await denied();
+      await editor.getByRole('link', {name:'PilotSuite & Verbindung',exact:true}).click(); await settingsVisible();
+      const after = await command({action:'snapshot'});
+      assert.deepEqual(haWrites(after), haWrites(before));
+      assert.equal(after.history_reads, before.history_reads);
+      assert.equal(after.automation_reads, before.automation_reads);
+      assert.deepEqual(await command({action:'sqlite_digest'}), storedBefore);
+      assert.deepEqual(errors, []); assert.deepEqual(writes, []);
+      assert.equal(page.context().pages().length, 1, 'no second login or App window');
+      assert.ok(requests.length && requests.every(path => path.startsWith(base)), `escaped ingress: ${requests}`);
+      assert.deepEqual(requests.filter(path => path.startsWith(base + 'api/')), [], 'implicit App-system request');
+      const ledger = (await command({action:'ingress_ledger'})).slice(seeded.length);
+      assert.ok(ledger.length && ledger.every(([method, path, status]) => method === 'GET' && path.startsWith(base) && !path.startsWith(base + 'api/') && status === 200), 'only passive same-Ingress assets');
+      console.log(`ok (${width}px synthetic ownerless Ingress) - existing stored profiles not exposed; direct editor neutral, retry/Back/Forward safe; no App-system requests, writes, second login or changed data`);
+      return;
+    }
     const settingsUrl=new URL(url);settingsUrl.hash='ps-config';
     await page.goto(settingsUrl.href);
     await page.locator('#ps-main-navigation').waitFor({state: 'attached'});

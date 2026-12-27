@@ -631,7 +631,7 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
   browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   if(cameraCase)browser.on('disconnected',()=>{cameraBrowserEvents=Math.min(2,cameraBrowserEvents+1);});
   const width=Number(process.env.PILOTSUITE_EDITOR_TEST_WIDTH||process.env.PILOTSUITE_LEGACY_HABITUS_VIEWPORT||320);
-  const context=await browser.newContext({hasTouch:width<800,viewport:{width,height:900}});
+  const context=await browser.newContext({hasTouch:width<800,viewport:{width,height:900},...(versionMode?{serviceWorkers:'block'}:{})});
   if(cameraCase){cameraContext=context;context.on('close',()=>{cameraContextEvents=Math.min(2,cameraContextEvents+1);});}
   const styxBrainNetwork=[];
   if(brainStyxMode){
@@ -735,13 +735,13 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
   const reloadAuth=process.env.PILOTSUITE_EXPECT_AUTH_RELOAD==='1';
   const rulesAuth=process.env.PILOTSUITE_EXPECT_RULES_AUTH_RETURN==='1';
   let authOutcome='code',authorizeRequests=0,tokenExchanges=0;
-  await context.route(app.origin+'/auth/authorize?**',route=>{
+  if(!versionMode)await context.route(app.origin+'/auth/authorize?**',route=>{
    const request=new URL(route.request().url()),callback=new URL(request.searchParams.get('redirect_uri'));
    authorizeRequests++;callback.searchParams.set('state',request.searchParams.get('state'));
    callback.searchParams.set(authOutcome,authOutcome==='code'?'isolated-fixture-code':'access_denied');
    return route.fulfill({contentType:'text/html',body:`<meta http-equiv="refresh" content="0;url=${callback.href.replaceAll('&','&amp;')}">`});
   });
-  await context.route(app.origin+'/auth/token',async route=>{
+  if(!versionMode)await context.route(app.origin+'/auth/token',async route=>{
    const params=new URLSearchParams(route.request().postData()??'');
    if(params.get('grant_type')==='refresh_token'){
     assert(recoveryTest);assert.equal(params.get('client_id'),app.origin+app.pathname);assert.equal(params.get('refresh_token'),'isolated-fixture-refresh');
@@ -752,7 +752,7 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    }
    tokenExchanges++;return route.fulfill({json:{access_token:'isolated-fixture-access',expires_in:60,...(recoveryTest?{refresh_token:'isolated-fixture-refresh'}:{})}});
   });
-  await context.routeWebSocket(app.origin.replace('http','ws')+'/api/websocket',socket=>{
+  if(!versionMode)await context.routeWebSocket(app.origin.replace('http','ws')+'/api/websocket',socket=>{
    active=socket;socketCount++;socket.send(JSON.stringify({type:'auth_required'}));
    socket.onMessage(msg=>{
     const row=JSON.parse(msg);calls.push(row);
@@ -1230,6 +1230,59 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    });
   });
   const host=await context.newPage();host.setDefaultTimeout(10000);
+  // Version-only cases use a closed, phase-scoped GET inventory. The old
+  // auth/token/WS mocks above are not installed for these tests.
+  const versionAppVersion=versionMode?fs.readFileSync(path.join(root,'VERSION'),'utf8').replace(/\r?\n$/,''):null;
+  const bootstrapNames=['styles.css','workspace.css','rooms.css','workspace-model.js','selections.js','release-header.js',
+   'app.js','learning-entry.js','light-dependencies.js','rooms.js','native-habitus-layout.js','workspace.js'];
+  const maintenanceNames=['styles.css','workspace.css','maintenance.css','workspace-model.js','appearance.js','maintenance.js'];
+  const versionRule=(label,location,frame,navigation=false,documentBody=null)=>({label,url:new URL(location,app).href,frame,navigation,documentBody});
+  const maintenanceDocument=()=>versionRule('maintenance','maintenance','child',true);
+  const maintenanceAssets=()=>maintenanceNames.map(name=>versionRule('asset:'+name,'assets/'+name,'child'));
+  const initialMaintenanceReads=()=>[versionRule('maintenance-initial','api/v1/maintenance','child'),versionRule('zones-initial','api/v1/zones','child')];
+  async function versionTransport(ctx,top,table,initial){
+   let phase=initial,sockets=0;
+   const denied=[],counts=new Map(),children=new Map();
+   const rules=new Map(Object.entries(table).map(([name,entries])=>[name,new Map(entries.map(row=>[row.url,row]))]));
+   assert([...rules].every(([name,rows])=>rows.size===table[name].length));
+   await ctx.routeWebSocket(()=>true,socket=>{sockets++;socket.close();});
+   await ctx.route('**/*',route=>{
+    const req=route.request(),u=new URL(req.url()),row=rules.get(phase)?.get(u.href);
+    // Keep diagnostics categorical; never persist query values, tokens or body.
+    const reject=reason=>{denied.push({phase,reason});return route.abort();};
+    try{
+     if(u.origin!==app.origin||req.method()!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom())return reject('origin-method-body-or-redirect');
+     if(!row)return reject('unlisted-url');
+     const f=req.frame();
+     if(req.isNavigationRequest()!==row.navigation||f.page()!==top)return reject('document-boundary');
+     if(row.frame==='main'&&f!==top.mainFrame())return reject('main-frame');
+     if(row.frame==='child'){
+      if(f.parentFrame()!==top.mainFrame())return reject('child-frame');
+      if(!children.has(phase)&&row.navigation)children.set(phase,f);
+      if(children.get(phase)!==f)return reject('child-identity');
+     }
+     const key=phase+'|'+row.label;
+     if(counts.has(key))return reject('duplicate-request');
+     counts.set(key,1);
+     if(row.documentBody!==null)return route.fulfill({contentType:'text/html; charset=utf-8',body:row.documentBody});
+     return route.continue();
+    }catch{return reject('request-classification');}
+   });
+   const clean=()=>{assert.equal(sockets,0,'no WebSocket attempt');assert.deepEqual(denied,[],'no unlisted HTTP attempt');assert.equal(ctx.pages().length,1);};
+   return {
+    move(next){assert(rules.has(next));clean();phase=next;},
+    exact(name,labels){assert(rules.has(name));clean();for(const label of labels)assert.equal(counts.get(name+'|'+label),1,name+' '+label+' exactly once');},
+    clean,
+    receipt(){clean();return {initialMaintenanceGET:[counts.get('diagnose|maintenance-initial')??0,counts.get('diagnose|zones-initial')??0],
+     directUpdatesGET:[counts.get('updates|maintenance-initial')??0,counts.get('updates|zones-initial')??0],
+     syntheticComparatorGET:[counts.get('historical|maintenance-initial')??0,counts.get('historical|zones-initial')??0],forbiddenHTTP:denied.length,websocketAttempts:sockets};}
+   };
+  }
+  const versionNet=versionMode?await versionTransport(context,host,{
+   startup:[versionRule('workspace',app.href,'main',true),...bootstrapNames.map(name=>versionRule('asset:'+name,'assets/'+name+'?v='+versionAppVersion,'main'))],
+   config:[],diagnose:[maintenanceDocument(),...maintenanceAssets(),...initialMaintenanceReads()],configReturn:[],
+   updates:[maintenanceDocument(),...maintenanceAssets()],done:[]
+  },'startup'):null;
   const embeddedSwagger=swaggerMode==='modern'&&process.env.PILOTSUITE_TEST_SWAGGER_EMBEDDED==='1';
   const framePath='/test-pilotsuite-app-host';
   if(embeddedSwagger)await context.route(app.origin+framePath,route=>route.fulfill({contentType:'text/html',body:
@@ -1260,6 +1313,164 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
   }else await page.goto(app.href);
   const close=page.locator('#app-release-notice[open] #app-release-close');
   const connect=page.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true});
+  if(versionMode){
+   // The canonical Ingress route now uses the owning stock HA session; there
+   // is no historical OAuth login entry on this App document. This fixture
+   // intentionally has no owning HA parent and must not manufacture one.
+   const expectedAppVersion=versionAppVersion;
+   assert.match(expectedAppVersion,/^0\.1\.0-alpha\.[1-9]\d*$/);
+   assert.equal(page.viewportSize().width,Number(process.env.PILOTSUITE_LEGACY_HABITUS_VIEWPORT));
+   await page.waitForFunction(v=>document.getElementById('app-installed-version')?.textContent===v,expectedAppVersion);
+   if(await close.count())await close.click();
+   const unavailable=page.locator('#ps-native-workspace');
+   await unavailable.getByText('Die bestehende Home-Assistant-Sitzung oder der aktuelle Zonenbestand konnte nicht bestätigt werden. Es wird keine zweite Anmeldung geöffnet.',{exact:true}).waitFor();
+   assert.equal(await connect.count(),0);assert.equal(await page.locator('ps-zone-action').count(),0);
+   assert.deepEqual(await page.evaluate(()=>({hash:location.hash,state:history.state})),{hash:'#ps-native-zones',state:{psNativeZone:{anchor:null,room:null}}});
+   versionNet.exact('startup',['workspace',...bootstrapNames.map(name=>'asset:'+name)]);
+   versionNet.move('config');
+   await unavailable.getByRole('link',{name:'PilotSuite & Verbindung',exact:true}).press('Enter');
+   await page.getByRole('region',{name:'Einstellungen in PilotSuite'}).waitFor();
+   const configURL=page.url(),menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');
+   assert.equal(new URL(configURL).hash,'#ps-config');
+   const menuOpen=async()=>{if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();};
+   const unknownMarketplace='Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.';
+   const expectText=async(locator,value)=>{await locator.filter({hasText:value}).waitFor();assert.equal(await locator.innerText(),value);};
+   const appEvidence=async child=>{
+    await expectText(child.locator('#maintenance-version'),expectedAppVersion);
+    assert.equal(await child.locator('#maintenance-native-marketplace').innerText(),unknownMarketplace);
+    assert.match(await child.locator('#maintenance-version-note').innerText(),/Status lesen und App-Update allein erfordern keinen Core-Neustart/);
+    const updateLink=child.locator('#native-install');await expectText(updateLink,'Installierte Apps in Home Assistant öffnen');
+    assert.equal(await updateLink.getAttribute('href'),'/config/apps/installed');assert.equal(await updateLink.getAttribute('target'),'_top');
+    const button=child.locator('#maintenance-app-update');
+    assert.equal(await button.evaluate(el=>el.hidden&&el.onclick===null),true);assert.equal(await button.isVisible(),false);
+    if(versionMode==='unknown'){
+     assert.equal(await child.locator('#maintenance-store-installed').innerText(),'Nicht bestätigt');
+     assert.equal(await child.locator('#maintenance-store-latest').innerText(),'Nicht bestätigt');
+    }else{
+     assert.equal(await child.locator('#maintenance-store-installed').innerText(),'0.1.0-alpha.135');
+     assert.equal(await child.locator('#maintenance-store-latest').innerText(),'0.1.0-alpha.999');
+     assert.match(await child.locator('#update-message').innerText(),/Laufzeit und Store-Meldung weichen/);
+    }
+   };
+   const nativeUnknown=async child=>{
+    await expectText(child.locator('#maintenance-native-version'),'Native Anbindung nicht bestätigt');
+    assert.equal(await child.locator('#maintenance-native-protocol').innerText(),'Nicht bestätigt');
+    assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
+    assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
+   };
+   await menuOpen();versionNet.move('diagnose');await sidebar.getByRole('link',{name:'Diagnose',exact:true}).press('Enter');
+   const diagnose=page.getByRole('region',{name:'Diagnose',exact:true}),diagnosticChild=diagnose.frameLocator('iframe');
+   await appEvidence(diagnosticChild);await nativeUnknown(diagnosticChild);
+   versionNet.exact('diagnose',['maintenance','maintenance-initial','zones-initial']);
+   versionNet.move('configReturn');
+   const configLink=diagnosticChild.getByRole('link',{name:'PilotSuite & Verbindung öffnen',exact:true});
+   assert.equal(await configLink.getAttribute('target'),null);await configLink.press('Enter');
+   await diagnose.waitFor({state:'hidden'});assert.equal(page.url(),configURL);
+   await page.locator('#ps-connection-settings').getByText('Diese PilotSuite-Ansicht (HA-Sitzung): nicht verbunden',{exact:true}).waitFor();
+   await menuOpen();const settings=sidebar.locator('details.ps-sidebar-settings');
+   if(!await settings.evaluate(el=>el.open))await settings.locator('summary').press('Enter');
+   versionNet.move('updates');await settings.getByRole('link',{name:'Version und Update',exact:true}).press('Enter');
+   const direct=page.getByRole('region',{name:'Diagnose · Version und Update',exact:true}),directChild=direct.frameLocator('iframe');
+   // This is the actual new direct route, not a native attestation page. Its
+   // ownerless presentation may report packaged version but not a Store row.
+   await expectText(directChild.locator('#maintenance-version'),expectedAppVersion);
+   assert.equal(await directChild.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-updates');
+   assert.equal(await directChild.locator('#maintenance-store-installed').innerText(),'Nicht bestätigt');
+   assert.equal(await directChild.locator('#maintenance-store-latest').innerText(),'Nicht bestätigt');
+   assert.equal(await directChild.locator('#maintenance-native-version,#maintenance-native-protocol,#maintenance-native-build,#maintenance-native-marketplace,#maintenance-app-update').count(),0);
+   const official=directChild.locator('#native-install');await expectText(official,'Installierte Apps in Home Assistant öffnen');
+   assert.equal(await official.getAttribute('href'),'/config/apps/installed');assert.equal(await official.getAttribute('target'),'_top');
+   versionNet.exact('updates',['maintenance']);versionNet.move('done');
+   await direct.getByRole('button',{name:'Zurück zu PilotSuite',exact:true}).press('Enter');
+   await direct.waitFor({state:'hidden'});assert.equal(page.url(),configURL);
+   assert.equal(await connect.count(),0);assert.equal(await page.locator('ps-zone-action').count(),0);
+   assert.equal(authorizeRequests,0);assert.equal(tokenExchanges,0);assert.equal(socketCount,0);assert.deepEqual(calls,[]);
+   assert.equal(context.pages().length,1);
+
+   // Historical comparator only: the exact former diagnostic/overview
+   // responses feed the real candidate capability classifier. This local
+   // contract is never delivered to the contemporary App page/facade.
+   const model=require('../pilotsuite/pilotsuite/web/workspace-model.js'),probes=[];
+   assert.equal(expectedBuild.protocol,3,'preserve the exact released historical protocol-3 oracle');
+   const contract=await model.panelCapability(request=>{
+    assert.deepEqual(Object.keys(request),['type']);probes.push(request.type);
+    if(request.type==='pilotsuite_single_action/workspace')return {zones:[{anchor,name:'Laborbüro'}]};
+    assert.equal(request.type,'pilotsuite_single_action/workspace_diagnostics');
+    if(versionMode==='unknown')throw Object.assign(Error('fixture denied'),{code:'unauthorized'});
+    if(versionMode==='legacy')throw Object.assign(Error('not installed in fixture'),{code:'unknown_command'});
+    assert(modernVersion);
+    return {core_version:'2026.12.3',integration_version:versionMode==='version-only'?'0.1.10':expectedBuild.version,
+     native_entry:true,runtime_attested:true,native_protocol:versionMode==='protocol-only'?2:3,
+     ...(versionMode==='modern-no-build'?{}:{native_backend_build:sameIdMismatch||versionMode==='modern'?expectedBuild.backend:'f'.repeat(64)})};
+   });
+   const expectedProbes=['pilotsuite_single_action/workspace','pilotsuite_single_action/workspace_diagnostics'].sort();
+   assert.deepEqual([...probes].sort(),expectedProbes);
+   assert.equal(contract.mode,versionMode==='unknown'?'unavailable':'native');assert.equal(contract.legacy,versionMode==='legacy');
+   const nativeVersion=versionMode==='version-only'?'0.1.10':expectedBuild.version,nativeProtocol=versionMode==='protocol-only'?2:3;
+   const actualBuild=versionMode==='modern-no-build'?null:sameIdMismatch||versionMode==='modern'?expectedBuild.backend:versionMode==='different'?'f'.repeat(64):null;
+   if(modernVersion)assert.deepEqual(contract.nativeStatus,{version:nativeVersion,protocol:nativeProtocol,...(actualBuild?{backendBuild:actualBuild}:{})});
+   else assert.equal(contract.nativeStatus,undefined);
+
+   // The historical child renders the real candidate maintenance page. The
+   // test-only parent has no App workspace, credentials, or native facade
+   // admission: one exact source projection operates on this comparator frame.
+   const compareContext=await browser.newContext({viewport:{width,height:900},hasTouch:width<800,serviceWorkers:'block'});
+   try{
+    const compare=await compareContext.newPage();compare.setDefaultTimeout(10000);
+    const compareURL=new URL('/ps-historical-version-fixture',app),maintenanceURL=new URL('maintenance',app);
+    const historicalDocument=`<!doctype html><meta charset="utf-8"><iframe id="historic-version-fixture" title="Isolated historical comparator" data-ps-maintenance-panel="true" style="width:100%;height:100vh;border:0" src="${maintenanceURL.href}"></iframe>`;
+    const compareNet=await versionTransport(compareContext,compare,{
+     historical:[versionRule('synthetic-comparator',compareURL.href,'main',true,historicalDocument),maintenanceDocument(),...maintenanceAssets(),...initialMaintenanceReads()],
+     withdrawn:[]
+    },'historical');
+    await compare.goto(compareURL.href);
+    const historical=compare.frameLocator('#historic-version-fixture');await appEvidence(historical);
+    compareNet.exact('historical',['synthetic-comparator','maintenance','maintenance-initial','zones-initial']);
+    await compare.addScriptTag({path:path.join(root,'pilotsuite/pilotsuite/web/workspace-model.js')});
+    const parentSource=fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/web/workspace.js'),'utf8');
+    const marker=' function updateMaintenanceAttestation(){',next=' function readDirectLegacyPanelNotice(';
+    const a=parentSource.indexOf(marker),b=parentSource.indexOf(next,a);assert(a>=0&&b>a&&parentSource.indexOf(marker,a+1)===-1);
+    const projection=parentSource.slice(a,b);
+    await compare.evaluate(({projection,contract})=>{
+     const frame=document.getElementById('historic-version-fixture');
+     // Exact historical projection in a test-only lexical scope. Never set
+     // the current App's nativeFacade or create a login/transport.
+     const project=new Function('frame','M','contract','connected',`const appUtility={route:'maintenance',frame};const nativeFacade={connection:{connected},panelContract:contract};${projection};updateMaintenanceAttestation();`);
+     const M=window.PilotSuiteWorkspaceModel;
+     project(frame,M,contract,true);
+     window.withdrawSyntheticHistoricalComparator=()=>project(frame,M,contract,false);
+    },{projection,contract});
+    if(modernVersion){
+     if(versionMode==='version-only')assert.notEqual(expectedBuild.version,'0.1.10');
+     if(versionMode==='protocol-only')assert.notEqual(expectedBuild.protocol,2);
+     await expectText(historical.locator('#maintenance-native-version'),versionMode==='version-only'?'Geladen 0.1.10 · Diese App erwartet '+expectedBuild.version:expectedBuild.version+' · native Laufzeit bestätigt');
+     assert.equal(await historical.locator('#maintenance-native-protocol').innerText(),String(nativeProtocol));
+     const build=historical.locator('#maintenance-native-build');
+     const label=sameIdMismatch?'Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft':versionMode==='modern'?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft':versionMode==='different'?'Nativer Backend-Build weicht ab · Alter nicht belegt': 'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft';
+     assert.equal(await build.innerText(),label+(actualBuild?' · '+actualBuild.slice(0,12):''));
+     assert.equal(await build.getAttribute('title'),actualBuild?'Backend: '+actualBuild+' · Erwartet: '+expectedBuild.backend+' · Frontend nicht geprüft':'');
+    }else if(versionMode==='legacy'){
+     await expectText(historical.locator('#maintenance-native-version'),'Native Anbindung erkannt · Laufzeitversion nicht bestätigt');
+     assert.equal(await historical.locator('#maintenance-native-protocol').innerText(),'Nicht bestätigt');
+     assert.equal(await historical.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
+     assert.equal(await historical.locator('#maintenance-native-build').getAttribute('title'),'');
+    }else await nativeUnknown(historical);
+    await appEvidence(historical);
+    // Only the historical lexical projection is withdrawn: this is not a
+    // real WebSocket disconnect, nor a real native installation attestation.
+    compareNet.move('withdrawn');
+    await compare.evaluate(()=>window.withdrawSyntheticHistoricalComparator());await nativeUnknown(historical);
+    await appEvidence(historical);assert.deepEqual([...probes].sort(),expectedProbes);compareNet.clean();
+    const compareReceipt=compareNet.receipt();assert.deepEqual(compareReceipt.syntheticComparatorGET,[1,1]);
+    console.log('HISTORICAL_VERSION_SYNTHETIC_PROJECTION '+JSON.stringify({...compareReceipt,probes:probes.length,syntheticWithdrawal:true,realDisconnect:false}));
+   }finally{await compareContext.close();}
+   assert.equal(authorizeRequests,0);assert.equal(tokenExchanges,0);assert.equal(socketCount,0);assert.deepEqual(calls,[]);
+   assert(!calls.some(row=>realCommands.has(row.type)));assert.equal(context.pages().length,1);
+   const appReceipt=versionNet.receipt();
+   assert.deepEqual(appReceipt.initialMaintenanceGET,[1,1]);assert.deepEqual(appReceipt.directUpdatesGET,[0,0]);
+   console.log('DIRECT_VERSION_HTTP '+JSON.stringify(appReceipt));
+   console.log(width+': actual direct ownerless App and isolated historical '+versionMode+' attribution/synthetic withdrawal; exact 2 synthetic probes, no real native login/read/write/disconnect');return;
+  }
   await connect.waitFor();if(await close.count())await close.click();
   const nativeLabels=page.locator('.ps-sidebar-zone-editor').locator('a').filter({hasText:'Labels verwalten'});
   const nativeSceneLink=page.locator('section[aria-label="Szenen in Home Assistant"]').locator('a');
@@ -1308,95 +1519,6 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    assert.equal(await child.locator('#maintenance-native-marketplace').innerText(),'Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.');
    assert.equal(await child.getByRole('button',{name:'Original-App-Updatekarte öffnen'}).count(),0);assert.equal(context.pages().length,1);assert(!calls.some(row=>realCommands.has(row.type)));
    console.log(width+': actual App positively supplied diagnostic marker still never exposes native update card; official same-tab path, no writes');return;
-  }
-  if(versionMode){
-   if(versionMode==='unknown')await page.getByText('Home Assistant ist verbunden. Die PilotSuite-Anbindung konnte nicht bestätigt werden. Keine Steuerung verfügbar.',{exact:true}).waitFor();
-   else await panel.getByRole('button',{name:/Laborbüro/}).first().waitFor();
-   const before=calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length;
-   assert.equal(before,1,'only existing native handshake read');
-   const menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');
-   if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();
-   if(sameIdMismatch){
-    assert.equal(page.viewportSize().width,Number(process.env.PILOTSUITE_LEGACY_HABITUS_VIEWPORT));
-    const settings=sidebar.locator('details.ps-sidebar-settings');
-    if(!await settings.evaluate(el=>el.open))await settings.locator('summary').press('Enter');
-    await settings.getByRole('link',{name:'Version und Update',exact:true}).press('Enter');
-   }else await sidebar.getByRole('link',{name:'Diagnose',exact:true}).press('Enter');
-   const dialog=page.getByRole('region',{name:sameIdMismatch?'Diagnose · Version und Update':'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
-   const expectedAppVersion=fs.readFileSync(path.join(root,'VERSION'),'utf8').replace(/\r?\n$/,'');
-   assert.match(expectedAppVersion,/^0\.1\.0-alpha\.[1-9]\d*$/);
-   const appVersion=child.locator('#maintenance-version');
-   await appVersion.filter({hasNotText:'—'}).waitFor();
-   assert.equal(await appVersion.innerText(),expectedAppVersion,'App runtime must match candidate VERSION');
-   const status=child.locator('#maintenance-native-version'),protocol=child.locator('#maintenance-native-protocol');
-   const marketplace=child.locator('#maintenance-native-marketplace'),unknownMarketplace='Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.';
-   assert.equal(await marketplace.innerText(),unknownMarketplace);
-   assert.match(await child.locator('#maintenance-version-note').innerText(),/Status lesen und App-Update allein erfordern keinen Core-Neustart/);
-   const updateLink=child.locator('#native-install');await updateLink.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();
-   assert.equal(await updateLink.getAttribute('href'),'/config/apps/installed');assert.equal(await updateLink.getAttribute('target'),'_top');
-   const checkUpdateLocked=async()=>{
-    const button=child.locator('#maintenance-app-update');
-    assert.equal(await button.evaluate(el=>el.hidden&&el.onclick===null),true);
-    assert.equal(await button.isVisible(),false);
-   };
-   if(sameIdMismatch){
-    assert.equal(await child.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-updates');
-    const versionOnly=versionMode==='version-only';
-    if(versionOnly)assert.notEqual(expectedBuild.version,'0.1.10');
-    else assert.notEqual(expectedBuild.protocol,2);
-    await status.getByText(versionOnly?'Geladen 0.1.10 · Diese App erwartet '+expectedBuild.version:
-     expectedBuild.version+' · native Laufzeit bestätigt',{exact:true}).waitFor();
-    await protocol.getByText(versionOnly?String(expectedBuild.protocol):'2',{exact:true}).waitFor();
-    const build=child.locator('#maintenance-native-build');await build.waitFor();
-    assert.equal(await build.innerText(),'Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft · '+expectedBuild.backend.slice(0,12));
-    assert.equal(await build.getAttribute('title'),'Backend: '+expectedBuild.backend+' · Erwartet: '+expectedBuild.backend+' · Frontend nicht geprüft');
-    await checkUpdateLocked();
-   }else if(modernVersion){
-    await status.getByText(expectedBuild.version+' · native Laufzeit bestätigt',{exact:true}).waitFor();
-    assert.equal(await protocol.innerText(),'3');
-    const build=child.locator('#maintenance-native-build');
-    assert.equal(await build.innerText(),versionMode==='modern'?'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft · '+expectedBuild.backend.slice(0,12):versionMode==='different'?'Nativer Backend-Build weicht ab · Alter nicht belegt · '+'f'.repeat(12):'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
-    const actual=versionMode==='modern'?expectedBuild.backend:versionMode==='different'?'f'.repeat(64):null;
-    assert.equal(await build.getAttribute('title'),actual?'Backend: '+actual+' · Erwartet: '+expectedBuild.backend+' · Frontend nicht geprüft':'');
-   }else{
-    assert.equal(await status.innerText(),versionMode==='legacy'?'Native Anbindung erkannt · Laufzeitversion nicht bestätigt':'Native Anbindung nicht bestätigt');
-    assert.equal(await protocol.innerText(),'Nicht bestätigt');
-    assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
-    assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
-   }
-   if(versionMode==='unknown'){
-    assert.equal(await child.locator('#maintenance-store-installed').innerText(),'Nicht bestätigt');
-    assert.equal(await child.locator('#maintenance-store-latest').innerText(),'Nicht bestätigt');
-   }else{
-    assert.equal(await child.locator('#maintenance-store-installed').innerText(),'0.1.0-alpha.135');
-    assert.equal(await child.locator('#maintenance-store-latest').innerText(),'0.1.0-alpha.999');
-    assert.match(await child.locator('#update-message').innerText(),/Laufzeit und Store-Meldung weichen/);
-   }
-   assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
-   assert.equal(calls.filter(row=>row.type==='auth').length,1);assert.equal(context.pages().length,1);
-   if(modernVersion){
-    await active.close({code:1000});await status.getByText('Native Anbindung nicht bestätigt',{exact:true}).waitFor();
-    assert.equal(await protocol.innerText(),'Nicht bestätigt');
-    assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
-    assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
-    if(sameIdMismatch){
-     await checkUpdateLocked();
-     assert.equal(calls.filter(row=>row.type==='auth').length,1);
-    }
-    assert.equal(await marketplace.innerText(),unknownMarketplace);
-    assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
-   }else{
-    const next=child.getByRole('link',{name:'PilotSuite & Verbindung öffnen',exact:true});
-    assert.equal(await next.getAttribute('target'),null);await next.press('Enter');
-    await dialog.waitFor({state:'hidden'});
-    assert.equal(new URL(page.url()).hash,'#ps-config');
-    await assertSeparateAppConnection(page.locator('#ps-connection-settings'));
-    assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
-    assert.equal(calls.filter(row=>row.type==='auth').length,1);
-   }
-   assert(!calls.some(row=>realCommands.has(row.type)));
-   assert.equal(context.pages().length,1);
-   console.log(width+': actual App '+versionMode+' version attribution and disconnect; no extra native read or new login/write');return;
   }
   if(aiLocalMode){
    await page.waitForFunction(()=>document.querySelector('ps-zone-action')?.ha?.panelContract?.legacy===false);

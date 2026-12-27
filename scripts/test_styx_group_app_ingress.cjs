@@ -1,3 +1,28 @@
+// An explicit current owner mode. Legacy/default invocations below retain
+// their exact historical assertions and fail rather than treating a denied
+// ownerless Ingress as substantive coverage. CI must opt into current mode
+// only alongside the documented comparator/missing-contract assessment.
+if(process.argv.includes('--current-direct')){
+ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
+ assert.deepEqual(process.argv.slice(2),['--current-direct']);
+ const root=path.resolve(__dirname,'..'),meta=JSON.parse(fs.readFileSync(path.join(root,'pilotsuite/pilotsuite/app_asset_identity.json'),'utf8'));
+ assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');
+ assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+ const generation=meta.app_panel_generation?.generation;
+ assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation));
+ assert(process.env.HA_PROTOCOL_PYTHON,'current test requires the already provisioned pinned HA Core environment');
+ assert(process.env.PYTHON,'current test requires the App Python environment');
+ if(process.env.PILOTSUITE_QA_WEB_GENERATION)assert.equal(process.env.PILOTSUITE_QA_WEB_GENERATION,generation);
+ const modes=[['320', '--direct-styx-menu'], ['1280', '--direct-styx-menu']];
+ let failed=0;
+ for(const [width,mode] of modes){
+  const child=spawnSync(process.execPath,[path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'--main-app',mode],{
+   cwd:root,env:{...process.env,PROBE_WIDTH:width,PILOTSUITE_QA_WEB_GENERATION:generation},stdio:'inherit'});
+  if(child.error||child.signal||child.status!==0)failed++;
+ }
+ console.log('Current genuine direct Styx LOCAL only, both widths; Chat and old delayed text reply remain separate HOLD: '+(modes.length-failed)+'/'+modes.length);
+ if(failed)process.exitCode=1;
+}else{
 // Actual App Ingress, mocked stock and legacy Home Assistant sockets. No model sends.
 const assert=require('node:assert/strict');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
@@ -142,3 +167,5 @@ const proc=spawn(process.env.PYTHON||'python',['scripts/stock_entry_browser_fixt
   }
  }finally{clearTimeout(timer);await browser?.close();proc.kill();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(err=>{console.error(err);process.exitCode=1;});
+
+}

@@ -31,4 +31,15 @@ fi
 diff -u "$temp/expected" "$OBSERVED"
 grep -qF 'Independent check 1 failed with exit 17' "$temp/failure.log"
 grep -qF '[ci-summary] completed=14 failed=1' "$temp/failure.log"
-echo 'PASS all fourteen version/viewport cases run exactly once; initial exit 17 still fails the step'
+for event in start finish; do
+  [[ $(grep -c "^\\[ci-check\\] index=.* case=test_legacy_habitus_app_ingress.cjs event=$event" "$temp/failure.log") == 14 ]]
+done
+grep -q '^\[ci-check\] index=1 case=test_legacy_habitus_app_ingress.cjs event=finish elapsed_seconds=[0-9][0-9]* exit=17$' "$temp/failure.log"
+(
+  source scripts/ci_collect.sh
+  ci_check true 'fixture-secret-argument-must-not-be-logged'
+  ci_finish
+) > "$temp/safe-label.log"
+grep -qF 'case=independent-check event=start' "$temp/safe-label.log"
+if grep -qF 'fixture-secret-argument-must-not-be-logged' "$temp/safe-label.log"; then echo 'Private command argument leaked into case telemetry' >&2; exit 1; fi
+echo 'PASS all fourteen version/viewport cases run exactly once; initial exit 17 still fails the step; safe case timing records exclude arguments'

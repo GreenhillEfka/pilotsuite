@@ -2085,6 +2085,34 @@ test('direct stock owner held Original never opens after observed membership wit
  assert.equal(await j.ask(),'unavailable');await finishDirectOff(watch,4);f.assertPassive();
 });
 
+// The former native App-host browser path checked cross-origin, wrong actor,
+// missing entity and a real foreign-zone member before opening its modal.
+// Exercise those same boundaries of the current stock facade here without
+// changing the actual Core owner/session used in the separate repeat test.
+test('direct stock Original denies real other-zone and missing members, wrong owner and cross-origin before any dialog',async()=>{
+ const peer='light.fixture_other_zone',peerAnchor='binary_sensor.fixture_b';
+ for(const mode of ['foreign-zone','missing','actor','cross-origin','role','frame','foreign-reply']){
+  let wrongReply=false;
+  const j=await directOriginalSourceFixture({directSecondZone:true,directMembers:[{id:peer,platform:'fixture',state:'off',attrs:{},labels:['fixture_b']}],
+   actorReply:user=>wrongReply?{id:'c'.repeat(32),is_admin:true}:user}),{f,scope,watch,opener}=j;
+  const publication=scope.readDirectStockPublication();assert(publication?.completeRoster);
+  assert(publication.zones.find(z=>z.id===peerAnchor)?.members.some(m=>m.id===peer));
+  assert(!publication.zones.find(z=>z.id===anchor).members.some(m=>m.id===peer));
+  const before=f.events.length;
+  try{
+   if(mode==='actor')f.root.hass.user={...f.root.hass.user,id:'c'.repeat(32)};
+   if(mode==='role')f.root.hass.user={...f.root.hass.user,is_admin:false};
+   if(mode==='cross-origin')f.parent.location=new URL('https://other.invalid/'+slug);
+   if(mode==='frame')f.frame.contentWindow={};
+   if(mode==='foreign-reply')wrongReply=true;
+   const target=mode==='foreign-zone'?peer:mode==='missing'?'light.nonexistent_fixture':entity;
+   const result=await scope.openDirectStockOriginal({anchor,entity:target,opener,event:{isTrusted:true,currentTarget:opener},isCurrent:()=>true,onSettled:()=>{}});
+   assert.equal(result,'unavailable',mode);assert.deepEqual(j.dialogs,[],mode);assert.deepEqual(j.focus,[],mode);assert.equal(j.timers.size,0);
+   const wire=f.events.slice(before).filter(v=>!String(v).startsWith('off:'));
+   assert.deepEqual(wire,mode==='foreign-reply'?['attest','auth/current_user']:[],mode);
+  }finally{scope.retireDirectStock();await finishDirectOff(watch,4);f.assertPassive();}
+ }
+});
 test('direct stock owner stale App package generation cannot open Original even though Native receipt matches',async()=>{
  for(const appReceipt of ['missing','stale','zero']){
   const j=await directOriginalSourceFixture({appReceipt}),{f,scope,watch,dialogs,focus}=j,before=f.events.length;

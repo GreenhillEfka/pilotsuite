@@ -32,8 +32,10 @@ jobs:
           cache-dependency-path: pilotsuite/requirements.txt
       - name: Validate repository contracts
         run: python scripts/validate.py
-      - name: Verify independent version-attribution collection
-        run: bash scripts/test_version_attribution_collection.sh
+      - name: Verify independent version-attribution collection and WebKit scheduler
+        run: |
+          bash scripts/test_version_attribution_collection.sh
+          bash scripts/test_candidate_webkit_sharding.sh
       - name: Validate versioned release source
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -349,8 +351,8 @@ jobs:
           WEBKIT_ACCEPTANCE_PROCESSES: ${{ vars.PILOTSUITE_WEBKIT_ACCEPTANCE_PROCESSES }}
         run: |
           case "${WEBKIT_ACCEPTANCE_PROCESSES:-1}" in
-            1) bash scripts/check_candidate_webkit_acceptance.sh ;;
-            2|3) bash scripts/check_candidate_webkit_acceptance.sh --parallel "$WEBKIT_ACCEPTANCE_PROCESSES" ;;
+            1) printf '[acceptance-config] processes=1 engine=webkit\n'; bash scripts/check_candidate_webkit_acceptance.sh ;;
+            2|3) printf '[acceptance-config] processes=%s engine=webkit\n' "$WEBKIT_ACCEPTANCE_PROCESSES"; bash scripts/check_candidate_webkit_acceptance.sh --parallel "$WEBKIT_ACCEPTANCE_PROCESSES" ;;
             *) echo "Invalid WebKit acceptance process count" >&2; exit 2 ;;
           esac
       - name: Sign into disposable Core and exercise one inert native light

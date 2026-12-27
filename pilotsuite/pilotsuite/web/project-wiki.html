@@ -53,14 +53,15 @@ Dokumentationsstand: <strong data-wiki-edition>Grundedition 1 · für %%DOC_TARG
 </section>
 <section id="architektur" class="panel"><h2>Architektur und Zuständigkeiten</h2>
 <p>PilotSuite ergänzt Home Assistant. Sie ersetzt nicht dessen Geräteverwaltung, Berechtigungen oder Automationen.</p>
-<figure><figcaption>Datenweg: lesen, abgleichen, anzeigen</figcaption><ol>
+<figure><figcaption>Direkter Datenweg: lesen, abgleichen, anzeigen</figcaption><ol>
 <li>Home Assistant führt Entitätsregister, Bereiche, Geräte, Labels und Nutzerrechte.</li>
-<li>Die native PilotSuite-Anbindung an Home Assistant liest im Auftrag der angemeldeten Sitzung den konkreten, aktuell erlaubten Ausschnitt.</li>
-<li>Recorder und Regelspuren ergänzen getrennt historische Beobachtungen und belegte Regelabläufe.</li>
+<li>Die PilotSuite-App liest direkt über die bereits angemeldete und bestätigte Home-Assistant-Sitzung den für diese Sitzung erlaubten Ausschnitt. Dafür sind keine zweite Anmeldung und keine zusätzliche PilotSuite-Native-Integration erforderlich.</li>
+<li>Recorder und Regelspuren ergänzen getrennt historische Beobachtungen und belegte Regelabläufe, soweit Quelle und Zuordnung tatsächlich bestätigt sind.</li>
 <li>Die PilotSuite-Oberfläche stellt Zone, Geräte, Zustände und belegte Beziehungen dar. Die Karte selbst sendet keine Gerätebefehle.</li>
 </ol></figure>
-<dl><dt>App und Ingress</dt><dd>Oberfläche, lokale PilotSuite-Daten, Einstellungen, Darstellung und Diagnose.</dd>
-<dt>Native Home-Assistant-Anbindung</dt><dd>Originalentitäten, bestehende Regel-/Helferpfade, Sitzungs- und Rechteprüfung, bestätigte Aktionen.</dd>
+<dl><dt>App und Ingress</dt><dd>Ein Bedienweg innerhalb der bestehenden Home-Assistant-Sitzung: Oberfläche, lokale PilotSuite-Daten, Einstellungen, Darstellung und Diagnose. Originaldialoge und verfügbare Aktionen bleiben an bestätigte Zuordnung, aktuelle Rechte und den tatsächlich unterstützten Home-Assistant-Pfad gebunden.</dd>
+<dt>Home Assistant</dt><dd>Quelle für Originalentitäten, Zustände, bestehende Regeln und Helfer sowie Nutzerrechte. Fehlt die bestätigte Sitzung oder Zuordnung, bleibt die betroffene Ansicht neutral. PilotSuite eröffnet keine zweite Anmeldung und baut kein zweites Geräte- oder Labelregister auf.</dd>
+<dt>Historische native PilotSuite-Anbindung</dt><dd>Der ältere separate native Einstieg und dessen Prüf- und Bedienwege gehören zur historischen Vergleichsbasis, nicht zum direkten App-Datenweg. Er ist keine Voraussetzung für die PilotSuite-App. Bestehende Altbestände bleiben bis zum gesondert geprüften Umstieg unangetastet; es erfolgt keine automatische Entfernung.</dd>
 <dt>Styx</dt><dd>Getrennter Textdienst. Lokale und externe Anbieter nicht verwechseln; ein konfiguriertes Modell ist keine zusätzliche Geräteberechtigung.</dd>
 <dt>Wartung</dt><dd>Lokale Konfigurations-Speicherpunkte sind kein vollständiges HA-Backup. Vor einer Wiederherstellung Umfang und Folgen prüfen.</dd></dl>
 </section>

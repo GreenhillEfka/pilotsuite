@@ -1724,6 +1724,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   const presenceArrival=brainPresenceArrivalPulse(doc,pin=>!mapFailed&&view.isConnected&&stage.isConnected&&!view.hidden&&!stage.hidden&&regions.contains(pin));
   const lightRows=new Map(),deviceStateRows=new Map();
   const liveRows=new Map(),overviewRows=new Map(),cameraBookmarks=new Map(),stepProofLabels=new Map();
+  // These spans belong only to this mounted presentation. Keep exact node
+  // identities until the existing reset/dispose paths retire them, even if a
+  // marker or row was moved outside its original connected slot meanwhile.
+  const reportedRunningNodes=new Set();
   let denseProjection=null,denseMode=null,denseReady=false,denseWithdrawn=false;
   let countdownTick=null,ruleListReturn=null;
   let passiveTimerSnapshot=null,passiveTimerIdentities=null,passiveTimerSection=null;
@@ -5978,10 +5982,6 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const basis=()=>!doc.hidden&&doc.visibilityState!=='hidden'&&!view.hidden&&view.isConnected&&view.parentElement===host;
     try{return basis()&&reportedAutomationScopeCurrent()===true&&basis();}catch{return false;}
   }
-  // These spans belong only to this mounted presentation. Keep exact node
-  // identities until the existing reset/dispose paths retire them, even if a
-  // marker or row was moved outside its original connected slot meanwhile.
-  const reportedRunningNodes=new Set();
   function retireReportedRunningNode(node){
     if(!reportedRunningNodes.delete(node))return;
     node.hidden=true;if(node.textContent)node.textContent='';

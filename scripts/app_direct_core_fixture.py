@@ -313,6 +313,94 @@ async def prepare_direct_fan(hass,registry,area,tag,owner):
     return {'entity':key,'name':fan.name,'registry':entry.id,'uid':entry.unique_id,'platform':entry.platform,'area':area.id,
             'tag':tag,'state':'on','percentage':40,'step':20,'features':1},stimulus,audit
 
+async def prepare_direct_climate(hass,registry,area,tag,owner):
+    """One registered inert stock ClimateEntity; exact setpoint step only."""
+    from homeassistant.components.climate import DATA_COMPONENT, ClimateEntity, ClimateEntityFeature, HVACAction, HVACMode
+    from homeassistant.const import UnitOfTemperature
+    from homeassistant.core import callback
+
+    calls,transitions,invocations=[],[],[]
+    class InertClimate(ClimateEntity):
+        _attr_name='Direct Fixture Thermostat'
+        _attr_unique_id='direct_fixture_thermostat'
+        _attr_should_poll=False
+        _attr_supported_features=ClimateEntityFeature.TARGET_TEMPERATURE
+        _attr_hvac_mode=HVACMode.HEAT
+        _attr_hvac_modes=[HVACMode.HEAT]
+        _attr_hvac_action=HVACAction.HEATING
+        # Native temperature attributes on the exact Core 2026.12.3 API.
+        _attr_native_temperature_unit=UnitOfTemperature.CELSIUS
+        _attr_native_current_temperature=19.5
+        _attr_min_temp=10.0
+        _attr_max_temp=30.0
+        _attr_target_temperature_step=0.5
+        _fixture_target=21.0
+        @property
+        def native_target_temperature(self):
+            return self._fixture_target
+        async def async_set_temperature(self,**kwargs):
+            invocations.append(kwargs)
+            # The pinned stock Climate service forwards the validated
+            # one-item entity target in kwargs; the bus event below retains
+            # the original scalar wire entity_id. Both must identify only key.
+            assert invocations==[{'entity_id':[key],'temperature':21.5}] and len(calls)==1
+            assert self.available and self.native_target_temperature==21 and hass.states.get(key) is initial
+            event=calls[0]
+            assert event.data=={'domain':'climate','service':'set_temperature','service_data':{'entity_id':key,'temperature':21.5}}
+            assert event.context.user_id==owner.id and event.context.parent_id is None and self._context is event.context
+            self._fixture_target=21.5
+            self.async_write_ha_state()
+        async def async_set_hvac_mode(self,*args,**kwargs):
+            raise AssertionError('No unrequested thermostat mode service')
+        async def async_turn_on(self,*args,**kwargs):
+            raise AssertionError('No unrequested thermostat power service')
+        async def async_turn_off(self,*args,**kwargs):
+            raise AssertionError('No unrequested thermostat power service')
+
+    thermostat=InertClimate()
+    await hass.data[DATA_COMPONENT].async_add_entities([thermostat])
+    key=thermostat.entity_id
+    assert key=='climate.direct_fixture_thermostat' and registry.async_get(key) is thermostat.registry_entry
+    registry.async_update_entity(key,area_id=area.id,labels={tag},name=thermostat.name)
+    await hass.async_block_till_done()
+    entry=registry.async_get(key)
+    assert entry is thermostat.registry_entry and entry.unique_id==thermostat.unique_id and entry.area_id==area.id and entry.labels=={tag}
+    assert entry.hidden_by is entry.disabled_by is entry.entity_category is None and entry.supported_features==1
+    assert entry.platform=='climate' and len(entry.id)==32 and all(ch in '0123456789abcdef' for ch in entry.id)
+    initial=hass.states.get(key)
+    def verify_state(sample,target):
+        attrs=sample.attributes
+        assert sample.entity_id==key and sample.state=='heat' and attrs['supported_features']==1
+        assert attrs['temperature']==target and attrs['current_temperature']==19.5 and attrs['target_temp_step']==0.5
+        assert attrs['temperature_unit']=='°C' and attrs['min_temp']==10 and attrs['max_temp']==30 and attrs['hvac_action']=='heating'
+        assert 'restored' not in attrs and 'assumed_state' not in attrs
+        assert registry.async_get(key) is entry and thermostat.registry_entry is entry
+    verify_state(initial,21)
+    @callback
+    def record_service(event):
+        calls.append(event)
+    @callback
+    def record_state(event):
+        if event.data['entity_id']==key:
+            transitions.append(event)
+    hass.bus.async_listen('call_service',record_service)
+    hass.bus.async_listen('state_changed',record_state)
+    async def audit():
+        await hass.async_block_till_done()
+        assert invocations==[{'entity_id':[key],'temperature':21.5}] and len(calls)==len(transitions)==1
+        live=hass.states.get(key);verify_state(live,21.5)
+        event=transitions[0]
+        assert event.data['old_state'] is initial and event.data['new_state'] is live
+        assert live.context.id!=initial.context.id and live.last_updated>initial.last_updated and live.last_changed==initial.last_changed
+        assert live.attributes==dict(initial.attributes,temperature=21.5)
+        for context in (calls[0].context,event.context,live.context):
+            assert context.id==live.context.id and context.user_id==owner.id and context.parent_id is None
+        return {'climate_context':live.context.id,'climate_actor':live.context.user_id,'climate_state':'heat',
+                'climate_target':21.5,'climate_actual':19.5,'climate_registry_unchanged':True}
+    return {'entity':key,'name':thermostat.name,'registry':entry.id,'uid':entry.unique_id,'platform':entry.platform,'area':area.id,
+            'tag':tag,'state':'heat','target':21,'actual':19.5,'step':0.5,'min':10,'max':30,'unit':'°C','features':1,'initial_context':initial.context.id},audit
+
+
 async def prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag):
     """Three genuine stock SwitchEntity reports. No service is permitted."""
     from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT, SwitchEntity
@@ -363,6 +451,72 @@ async def prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag):
     return (shared,unknown,hidden),attempts
 
 
+async def prepare_direct_vacuum(hass,registry,area,tag,owner):
+    """Real stock Core State/registry/service transport, deliberately inert device.
+
+    This is not a vendor vacuum or a physical cleaning run. Only one exact
+    stock service can mutate one isolated fixture State; no native integration.
+    Reuse the repository's existing inert vacuum service/registry pattern.
+    """
+    from homeassistant.components.vacuum import VacuumEntityFeature
+    from homeassistant.core import callback
+    mask=int(VacuumEntityFeature.START|VacuumEntityFeature.PAUSE|VacuumEntityFeature.RETURN_HOME)
+    assert mask==8192|4|16
+    key='vacuum.direct_fixture_vacuum';peer='vacuum.direct_fixture_vacuum_peer'
+    uid='direct_fixture_vacuum';peer_uid='direct_fixture_vacuum_peer';platform='protocol_test'
+    entry=registry.async_get_or_create('vacuum',platform,uid,suggested_object_id=uid)
+    foreign=registry.async_get_or_create('vacuum',platform,peer_uid,suggested_object_id=peer_uid)
+    assert entry.entity_id==key and foreign.entity_id==peer and entry.id!=foreign.id
+    registry.async_update_entity(key,area_id=area.id,labels={tag},name='Direct Fixture Vacuum')
+    registry.async_update_entity(peer,name='Direct Fixture Vacuum Peer')
+    entry=registry.async_get(key);foreign=registry.async_get(peer)
+    assert entry.labels=={tag} and entry.area_id==area.id and foreign.labels==set() and foreign.area_id is None
+    attrs={'friendly_name':'Direct Fixture Vacuum','supported_features':mask,'battery_level':73}
+    hass.states.async_set(key,'docked',attrs)
+    hass.states.async_set(peer,'docked',{'friendly_name':'Direct Fixture Vacuum Peer','supported_features':mask,'battery_level':61})
+    await hass.async_block_till_done()
+    initial=hass.states.get(key);foreign_state=hass.states.get(peer)
+    assert initial.state==foreign_state.state=='docked' and initial.attributes['supported_features']==mask
+    events=[];changes=[];invoked=[]
+    @callback
+    def service_seen(event):events.append(event)
+    @callback
+    def change_seen(event):
+        if event.data['entity_id'] in (key,peer):changes.append(event)
+    async def inert(call):
+        # Reject any peer, area/room target, extra value or repeat before changing State.
+        assert call.service=='start' and dict(call.data)=={'entity_id':key} and not invoked and len(events)==1 and not changes
+        event=events[0]
+        assert event.data=={'domain':'vacuum','service':'start','service_data':{'entity_id':key}}
+        assert call.context.id==event.context.id and call.context.user_id==owner.id and call.context.parent_id is None
+        assert registry.async_get(key) is entry and registry.async_get(peer) is foreign
+        assert hass.states.get(key) is initial and hass.states.get(peer) is foreign_state
+        invoked.append(call.context.id)
+        hass.states.async_set(key,'cleaning',attrs,context=call.context)
+    async def forbidden(call):
+        raise AssertionError('No unrequested vacuum action')
+    assert not hass.services.has_service('vacuum','start') and not hass.services.has_service('vacuum','pause') and not hass.services.has_service('vacuum','return_to_base')
+    hass.services.async_register('vacuum','start',inert)
+    hass.services.async_register('vacuum','pause',forbidden)
+    hass.services.async_register('vacuum','return_to_base',forbidden)
+    hass.bus.async_listen('call_service',service_seen);hass.bus.async_listen('state_changed',change_seen)
+    async def audit():
+        await hass.async_block_till_done()
+        assert len(invoked)==len(events)==len(changes)==1
+        live=hass.states.get(key);change=changes[0]
+        assert live.state=='cleaning' and live.attributes['supported_features']==mask and live.attributes['battery_level']==73
+        assert change.data['entity_id']==key and change.data['old_state'] is initial and change.data['new_state'] is live
+        assert live.last_changed>initial.last_changed and live.context.id!=initial.context.id and invoked==[live.context.id]
+        for context in (events[0].context,change.context,live.context):
+            assert context.id==live.context.id and context.user_id==owner.id and context.parent_id is None
+        assert hass.states.get(peer) is foreign_state and registry.async_get(key) is entry and registry.async_get(peer) is foreign
+        return {'vacuum_context':live.context.id,'vacuum_actor':live.context.user_id,'vacuum_state':live.state,
+                'vacuum_battery':73,'vacuum_registry_unchanged':True,'vacuum_peer_unchanged':True}
+    return {'entity':key,'name':'Direct Fixture Vacuum','registry':entry.id,'uid':uid,'platform':platform,
+            'area':area.id,'tag':tag,'state':'docked','battery':73,'features':mask,'peer':peer,
+            'peer_registry':foreign.id,'peer_uid':peer_uid},audit
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='ps-direct-stock-core-') as temp:
@@ -377,9 +531,13 @@ async def main():
                 'frontend':{},'recorder':{'commit_interval':0},'history':{}}
         one_light=sys.argv[1:]==['--main-app','--light-on']
         daily_fan=sys.argv[1:]==['--main-app','--daily-fan']
+        daily_climate=sys.argv[1:]==['--main-app','--daily-climate']
+        if '--daily-climate' in sys.argv and not daily_climate:raise ValueError('Invalid daily climate fixture mode')
+        daily_vacuum=sys.argv[1:]==['--main-app','--daily-vacuum']
         house_shared=sys.argv[1:]==['--main-app','--house-shared-switches']
         if '--house-shared-switches' in sys.argv and not house_shared:raise ValueError('Invalid shared House fixture mode')
         if '--daily-fan' in sys.argv and not daily_fan:raise ValueError('Invalid daily fan fixture mode')
+        if '--daily-vacuum' in sys.argv and not daily_vacuum:raise ValueError('Invalid daily vacuum fixture mode')
         brain_mode=next((mode for mode in ('complete','partial') if sys.argv[1:]==['--main-app','--brain-'+mode]),None)
         editor_modes=('--rule-original','--scene-original','--rule-original-editor','--scene-original-editor')
         editor_mode=next((mode for mode in editor_modes if sys.argv[1:]==['--main-app',mode]),None)
@@ -398,13 +556,14 @@ async def main():
         rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
         if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
         effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
-        main_app=one_light or daily_fan or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or sys.argv[1:]==['--main-app']
+        main_app=one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or sys.argv[1:]==['--main-app']
         if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
         if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
         if main_app:
             if not __debug__:raise RuntimeError('Fixture assertions required')
             config['light']={}
         if daily_fan:config['fan']={}
+        if daily_climate:config['climate']={}
         if house_shared:config['switch']={}
         if effect:
             motion='binary_sensor.direct_fixture_motion';timer='timer.direct_effect'
@@ -497,6 +656,10 @@ async def main():
                 light=row('light','light','Direct Fixture Light')
             fan_proof={}
             if daily_fan:fan_proof,fan_stimulus,fan_audit=await prepare_direct_fan(hass,registry,area,tag,owner)
+            climate_proof={}
+            if daily_climate:climate_proof,climate_audit=await prepare_direct_climate(hass,registry,area,tag,owner)
+            vacuum_proof={}
+            if daily_vacuum:vacuum_proof,vacuum_audit=await prepare_direct_vacuum(hass,registry,area,tag,owner)
             label_proof={}
             if label_mode:
                 keep=labels.async_create('Direct Fixture Keep').label_id
@@ -773,7 +936,7 @@ async def main():
                     hass.bus.async_listen(never,unexpected_trigger)
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if daily_fan and json.loads(line)!={'operation':'audit'}:
                     assert not changes and not invocations and audit=={'services':0,'registry':0}
@@ -842,6 +1005,12 @@ async def main():
                         assert not changes and not invocations and hass.states.get(light) is initial
                     if daily_fan:
                         extra=await fan_audit()
+                        assert audit=={'services':1,'registry':0} and not changes and not invocations
+                    if daily_climate:
+                        extra=await climate_audit()
+                        assert audit=={'services':1,'registry':0} and not changes and not invocations
+                    if daily_vacuum:
+                        extra=await vacuum_audit()
                         assert audit=={'services':1,'registry':0} and not changes and not invocations
                     if effect:
                         extra=await effect_audit()

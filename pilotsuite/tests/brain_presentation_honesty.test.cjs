@@ -627,6 +627,18 @@ for(const [surface,panelFile] of [['Native',native+'native_brain.js'],['App',app
   const panel=read(panelFile),cut=(a,b)=>{const i=panel.indexOf(a),j=panel.indexOf(b,i);assert(i>=0&&j>i,a);return panel.slice(i,j);};
   const helper=cut('function brainReportedAutomationCount(','function brainStockWaitingPairs(');
   const scope=cut('  function currentReportedAutomationScope(){','  function refreshOverviewPresence(){');
+  // The actual constructor renders the first nonempty overview before the
+  // public renderer is returned. Preserve lexical initialization order for
+  // this portion of that path, rather than hoisting the Set in the fixture.
+  const initializer=panel.match(/^  const reportedRunningNodes=new Set\(\);$/m);
+  assert(initializer);
+  const scopeFunctions=scope.replace(initializer[0],'');
+  const startup=panel.indexOf('\n    showOverview();\n  }else{stage.hidden');
+  assert(startup>=0,'nonempty constructor mounts the first overview');
+  assert.match(cut('  function showOverview(focus=false){','    title.textContent=\'Karte aller Habituszonen\';'),/currentNodes=\[\];reset\(\);/);
+  const initialReset=cut('  function reset(){','    deviceSensorReturn=null;').split('\n').slice(1).join('\n');
+  const orderedStartup=[{at:initializer.index,body:initializer[0]},{at:startup,body:initialReset}]
+   .sort((a,b)=>a.at-b.at).map(part=>part.body).join('\n');
   const inventory=cut('  function updateInventory(states){','  function syncEmbeddedZoneReturn');
   const make=()=>({
    children:[],attributes:{},dataset:{},hidden:false,textContent:'',isConnected:true,parentNode:null,
@@ -647,7 +659,7 @@ for(const [surface,panelFile] of [['Native',native+'native_brain.js'],['App',app
   regions.append(pin);list.append(row);view.dataset.brainLevel='overview';
   const overviewRows=new Map([[anchor,{pin,row}]]),zone={key:anchor},rules=[{entity}],currentNodes=[],inventoryValues=new Map(),value=make();
   const env={doc,host,view,regions,list,overviewRows,zone:null,rules,currentNodes,inventoryValues,embedded:false,observePaths:false,inlineEntityDetailsMode:'stock-direct',current:true};
-  const api=new Function('env','let {doc,host,view,regions,list,overviewRows,zone,rules,currentNodes,inventoryValues,embedded,observePaths,inlineEntityDetailsMode}=env;const reportedAutomationScopeCurrent=()=>env.current,elem=(tag,cls)=>Object.assign(('+make.toString()+')(),{cls});'+helper+scope+inventory+
+  const api=new Function('env','let {doc,host,view,regions,list,overviewRows,zone,rules,currentNodes,inventoryValues,embedded,observePaths,inlineEntityDetailsMode}=env;const reportedAutomationScopeCurrent=()=>env.current,elem=(tag,cls)=>Object.assign(('+make.toString()+')(),{cls});'+helper+scopeFunctions+orderedStartup+inventory+
    'return {count:brainReportedAutomationCount,refresh:refreshReportedRunning,inventory:updateInventory,clear:typeof clearReportedRunning==="function"?clearReportedRunning:null,select(value){zone=value;}};')(env);
   const state=(id,value,attributes)=>({entity_id:id,state:value,attributes});
   const sample={[anchor]:state(anchor,'unknown',{reported_running_rules:1}),[entity]:state(entity,'on',{reported_automation_current:2})};

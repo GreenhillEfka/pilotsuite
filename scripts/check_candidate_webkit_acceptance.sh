@@ -27,8 +27,11 @@ parallel() {
   fi
   for ((index=1;index<=count;index++)); do
     mkdir "$dir/fixture-$index"
+    # FD 3 streams only the scheduler's public progress records. Raw child
+    # logs remain separate and are replayed unchanged at terminal collection.
     TMPDIR="$dir/fixture-$index" PILOTSUITE_WEBKIT_SHARD_RECEIPT="$dir/cases-$index" \
-      bash "$0" --shard "$index" "$count" >"$dir/shard-$index.log" 2>&1 &
+      PILOTSUITE_WEBKIT_SHARD_PROGRESS=1 \
+      bash "$0" --shard "$index" "$count" 3>&1 >"$dir/shard-$index.log" 2>&1 &
     pids+=("$!")
   done
   for ((index=1;index<=count;index++)); do
@@ -65,6 +68,17 @@ fi
 case_index=0
 receipt=${PILOTSUITE_WEBKIT_SHARD_RECEIPT:-}
 if [[ -n $receipt ]] && ! $list; then : >"$receipt"; fi
+live_progress=false
+if (( shard_count>1 )) && ! $list && [[ ${PILOTSUITE_WEBKIT_SHARD_PROGRESS:-0} == 1 ]]; then
+  # Only the parent-provided output descriptor is allowed; do not silently
+  # claim progress with a missing channel. The actual tests never inherit it.
+  if ! { : >&3; } 2>/dev/null; then
+    printf '[acceptance-progress] missing scheduler output channel\n' >&2
+    exit 2
+  fi
+  live_progress=true
+fi
+unset PILOTSUITE_WEBKIT_SHARD_PROGRESS
 
 # Record only public case labels/timing/status. Never print environment values,
 # fixture payloads, or command arguments as part of this summary.
@@ -87,14 +101,19 @@ cancel_case() {
 }
 if (( shard_count>1 )) && ! $list; then trap cancel_case INT TERM; fi
 run() {
-  local label=$1 started=$SECONDS status=0
+  local label=$1 started=$SECONDS status=0 elapsed
+  [[ $label =~ ^[a-z0-9][a-z0-9-]*$ ]] || { printf 'Invalid acceptance case label\n' >&2; exit 2; }
   ((++case_index))
   if (( (case_index-1)%shard_count+1 != shard_index )); then return 0; fi
   if $list; then printf '%s\n' "$label"; return 0; fi
   printf '\n[acceptance] %s\n' "$label"
+  if $live_progress; then
+    printf '[acceptance-progress] shard=%d/%d case=%s event=start\n' "$shard_index" "$shard_count" "$label" >&3
+  fi
   shift
   if (( shard_count>1 )); then
-    timeout --signal=TERM --kill-after=5s 90s "$@" &
+    if $live_progress; then timeout --signal=TERM --kill-after=5s 90s "$@" 3>&- &
+    else timeout --signal=TERM --kill-after=5s 90s "$@" & fi
     active_case_pid=$!
     wait "$active_case_pid" || status=$?
     active_case_pid=''
@@ -105,8 +124,20 @@ run() {
   fi
   ((++completed))
   if [[ -n $receipt ]]; then printf '%s\t%d\n' "$label" "$status" >>"$receipt"; fi
-  printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n'     "$label" "$((SECONDS-started))" "$status"
-  if (( status != 0 )); then ((++failed)); fi
+  elapsed=$((SECONDS-started))
+  printf '[acceptance-duration] case=%s elapsed_seconds=%d exit=%d\n' "$label" "$elapsed" "$status"
+  if $live_progress; then
+    printf '[acceptance-progress] shard=%d/%d case=%s event=finish elapsed_seconds=%d exit=%d\n' \
+      "$shard_index" "$shard_count" "$label" "$elapsed" "$status" >&3
+  fi
+  if (( status != 0 )); then
+    ((++failed))
+    if $live_progress; then
+      printf '::error::WebKit case %s failed (shard %d/%d, exit %d)\n' "$label" "$shard_index" "$shard_count" "$status" >&3
+    else
+      printf '::error::WebKit case %s failed (exit %d)\n' "$label" "$status"
+    fi
+  fi
   return 0
 }
 run native-session-handoff node scripts/test_native_session_handoff_browser.cjs
