@@ -59,6 +59,122 @@ def write_editor_seed(temp,config):
     assert loaded==config and snapshot()==initial
     return loaded,lambda:snapshot()==initial
 
+
+async def prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,row):
+    """Real disposable Recorder series, THEN load a real closed stock rule."""
+    from homeassistant.components.automation.const import DATA_COMPONENT, EVENT_AUTOMATION_TRIGGERED
+    from homeassistant.components.trace.util import async_list_traces
+    from homeassistant.config import load_yaml_config_file
+    from homeassistant.setup import async_setup_component
+
+    motion=row('binary_sensor','afterrun_motion','Direct Fixture Afterrun Motion')
+    helper='input_number.direct_afterrun_minutes'
+    timer='timer.direct_afterrun'
+    key='fixture_direct_afterrun'
+    name='Direct fixture afterrun rule'
+    assert motion=='binary_sensor.direct_fixture_afterrun_motion'
+    assert anchor=='binary_sensor.direct_fixture_presence'
+    assert 'automation' not in hass.config.components and DATA_COMPONENT not in hass.data
+    hass.states.async_set(motion,'off',{'device_class':'motion','friendly_name':'Direct Fixture Afterrun Motion'})
+    # Independent negative series is present in Recorder, not a zone root.
+    foreign=registry.async_get_or_create('binary_sensor','protocol_test','direct_afterrun_foreign',
+        suggested_object_id='direct_afterrun_foreign').entity_id
+    assert foreign=='binary_sensor.direct_afterrun_foreign'
+    attrs={'device_class':'occupancy','friendly_name':'Direct Fixture Zone'}
+    epoch=datetime(1970,1,1,tzinfo=UTC)
+    async def record(entity,values,attributes,initial=False):
+        result=[]
+        for i,value in enumerate(values):
+            if not (initial and i==0):
+                hass.states.async_set(entity,value,attributes)
+            await hass.async_block_till_done()
+            await get_instance(hass).async_block_till_done()
+            state=hass.states.get(entity)
+            assert state.state==value and state.last_changed==state.last_updated
+            raw=state.last_updated_timestamp
+            assert type(raw) is float and 0<raw<=(2**53-1)/1000000
+            assert state.last_changed_timestamp==raw and datetime.fromtimestamp(raw,UTC)==state.last_changed
+            at=(state.last_changed-epoch)//timedelta(microseconds=1)
+            assert not result or (at>result[-1]['at_us'] and raw>result[-1]['recorder_seconds'])
+            result.append({'state':value,'at_us':at,'recorder_seconds':raw})
+            # Natural clock, not a backdated or edited Recorder fixture.
+            await asyncio.sleep(.025)
+        return result
+    events=await record(anchor,('on','off','on'),attrs,initial=True)
+    foreign_events=await record(foreign,('on','off','on'),{'device_class':'occupancy','friendly_name':'Unassigned Fixture Presence'})
+    assert all(0<rows[2]['at_us']-rows[1]['at_us']<300*1000000 for rows in (events,foreign_events))
+    recipe={'id':key,'alias':name,'mode':'restart',
+        'variables':{'base':"{{ states('"+helper+"') | int }}",
+                     'seconds':"{{ base * 60 + (30 if is_state('"+motion+"', 'on') else 0) }}"},
+        'triggers':[{'trigger':'state','entity_id':anchor,'to':'off','id':'away'},
+                    {'trigger':'state','entity_id':motion,'to':'on','id':'pulse'},
+                    {'trigger':'event','event_type':'timer.finished','event_data':{'entity_id':timer},'id':'done'}],
+        'actions':[{'choose':[{'conditions':[{'condition':'trigger','id':'away'}],
+                    'sequence':[{'action':'timer.start','target':{'entity_id':timer},'data':{'duration':{'seconds':'{{ seconds }}'}}}]},
+                    {'conditions':[{'condition':'trigger','id':'done'}],'sequence':[{'stop':'done'}]}]},
+                   {'if':[{'condition':'trigger','id':'pulse'}],
+                    'then':[{'action':'timer.start','target':{'entity_id':timer},'data':{'duration':{'seconds':'{{ seconds }}'}}}]}]}
+    # Supported stock loader of an actual isolated YAML document. Bootstrap
+    # did not enable the rule; the short seed interval cannot execute it.
+    config_path=Path(temp,'configuration.yaml')
+    raw=(json.dumps({'automation':[recipe]},ensure_ascii=True)+'\n').encode()
+    def load():
+        with config_path.open('xb') as f:f.write(raw)
+        loaded=load_yaml_config_file(str(config_path))
+        assert loaded=={'automation':[recipe]} and config_path.read_bytes()==raw
+        return loaded
+    loaded=await asyncio.to_thread(load)
+    # Observe before setup: no trigger, timer or service follows the history
+    # stimulus. No mutation after the rule has been enabled.
+    triggers=[];calls=[];timer_events=[]
+    hass.bus.async_listen(EVENT_AUTOMATION_TRIGGERED,triggers.append)
+    hass.bus.async_listen('call_service',calls.append)
+    for event in ('timer.started','timer.finished','timer.restarted','timer.cancelled'):
+        hass.bus.async_listen(event,timer_events.append)
+    assert await async_setup_component(hass,'automation',loaded)
+    await hass.async_block_till_done()
+    rule=registry.async_get_entity_id('automation','automation',key)
+    assert rule=='automation.direct_fixture_afterrun_rule'
+    actual=hass.data[DATA_COMPONENT].get_entity(rule)
+    assert actual and actual.raw_config==recipe
+    for entity in (helper,timer,rule):
+        registry.async_update_entity(entity,area_id=area.id,labels={tag})
+    await hass.async_block_till_done()
+    await get_instance(hass).async_block_till_done()
+    entities=(anchor,helper,timer,motion,rule,foreign)
+    entries={entity:registry.async_get(entity) for entity in entities}
+    states={entity:hass.states.get(entity) for entity in entities}
+    assert [states[entity].state for entity in entities]==['on','10.0','idle','off','on','on']
+    assert [entries[entity].platform for entity in entities]==['protocol_test','input_number','timer','protocol_test','automation','protocol_test']
+    assert actual.registry_entry is entries[rule]
+    assert len({entry.id for entry in entries.values()})==len(entries)
+    a=states[helper].attributes
+    assert [a.get(field) for field in ('min','max','step','unit_of_measurement')]==[5,30,5,'min']
+    assert states[rule].attributes['id']==key and states[rule].attributes['current']==0 and states[rule].attributes['last_triggered'] is None
+    assert actual.raw_config==recipe and not calls and not triggers and not timer_events
+    trace_key='automation.'+key
+    assert not await async_list_traces(hass,'automation',trace_key)
+    expected={anchor:{tag,ancestor},foreign:set()}
+    for entity,entry in entries.items():
+        assert entry.area_id==(None if entity==foreign else area.id) and entry.labels==expected.get(entity,{tag})
+        assert entry.hidden_by is entry.disabled_by is entry.device_id is entry.entity_category is None
+        assert len(entry.id)==32 and all(ch in '0123456789abcdef' for ch in entry.id)
+    def registry_row(entity):
+        entry=entries[entity]
+        return {'entity':entity,'registry':entry.id,'platform':entry.platform,'uid':entry.unique_id,
+            'area':entry.area_id,'labels':sorted(entry.labels)}
+    basis={entry.entity_id:entry for entry in registry.entities.values()}
+    async def audit():
+        assert await asyncio.to_thread(config_path.read_bytes)==raw
+        assert actual.raw_config==recipe and not await async_list_traces(hass,'automation',trace_key)
+        assert not calls and not triggers and not timer_events
+        assert all(registry.async_get(entity) is saved and hass.states.get(entity) is states[entity] for entity,saved in entries.items())
+        assert set(basis)=={entry.entity_id for entry in registry.entities.values()}
+        assert all(registry.async_get(entity) is saved for entity,saved in basis.items())
+        return {'afterrun_unchanged':True,'trace_count':0,'automation_events':0,'timer_events':0}
+    return {'rows':[registry_row(entity) for entity in entities],'events':events,'foreign_events':foreign_events},audit
+
+
 async def prepare_effect(hass,domain,registry,area,tag,motion,timer,rule,output,config):
     """One synthetic sensor edge, real stock single-mode rule, timer and inert output."""
     from homeassistant.components.automation.const import EVENT_AUTOMATION_TRIGGERED
@@ -602,6 +718,8 @@ async def main():
         zone_condition=sys.argv[1:]==['--main-app','--zone-b-condition-original']
         if '--zone-b-condition-original' in sys.argv and not zone_condition:raise ValueError('Invalid Zone B condition fixture mode')
         zone_journey=sys.argv[1:]==['--main-app','--zone-b-journey'] or zone_condition
+        afterrun=sys.argv[1:]==['--main-app','--direct-afterrun-compare']
+        if '--direct-afterrun-compare' in sys.argv and not afterrun:raise ValueError('Invalid Afterrun fixture mode')
         observation_modes=('--zone-observation','--zone-observation-no-profile','--zone-observation-stale')
         observation_mode=next((mode for mode in observation_modes if sys.argv[1:]==['--main-app',mode]),None)
         if any(arg.startswith('--zone-observation') for arg in sys.argv[1:]) and observation_mode is None:raise ValueError('Invalid selected observation fixture mode')
@@ -611,7 +729,7 @@ async def main():
         rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
         if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
         effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
-        main_app=one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or sys.argv[1:]==['--main-app']
+        main_app=one_light or daily_fan or daily_climate or daily_vacuum or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or afterrun or sys.argv[1:]==['--main-app']
         if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
         if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
         if main_app:
@@ -621,6 +739,9 @@ async def main():
         if daily_climate:config['climate']={}
         if daily_vacuum:config['vacuum']={}
         if house_shared:config['switch']={}
+        if afterrun:
+            config['input_number']={'direct_afterrun_minutes':{'name':'Fixture Afterrun Minutes','min':5,'max':30,'step':5,'initial':10,'unit_of_measurement':'min'}}
+            config['timer']={'direct_afterrun':{'duration':'00:10:00'}}
         if effect:
             motion='binary_sensor.direct_fixture_motion';timer='timer.direct_effect'
             rule='automation.direct_effect';output=effect+'.direct_effect_output'
@@ -809,6 +930,8 @@ async def main():
                 await get_instance(hass).async_block_till_done()
             end=datetime.now(UTC).isoformat()
             assert hass.states.get(temperature).state=='18.75'
+            afterrun_receipt={}
+            if afterrun:afterrun_receipt,afterrun_audit=await prepare_direct_afterrun(hass,temp,registry,area,tag,ancestor,anchor,row)
             observation_receipt={}
             if observation_mode:
                 # The real stock Recorder sees only disposable synthetic State
@@ -1019,7 +1142,7 @@ async def main():
                     hass.bus.async_listen(never,unexpected_trigger)
                 hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_journey_condition':journey_condition_proof} if zone_condition else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'direct_afterrun':afterrun_receipt} if afterrun else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'daily_climate':climate_proof} if daily_climate else {}),**({'daily_vacuum':vacuum_proof} if daily_vacuum else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
                 if daily_fan and json.loads(line)!={'operation':'audit'}:
                     assert not changes and not invocations and audit=={'services':0,'registry':0}
@@ -1104,6 +1227,9 @@ async def main():
                     if effect:
                         extra=await effect_audit()
                         assert audit=={'services':2,'registry':0} and not changes and not invocations
+                    if afterrun:
+                        extra=await afterrun_audit()
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations
                     if observation_mode:
                         assert audit=={'services':0,'registry':0} and not changes and not invocations
                         assert all(registry.async_get(key) is entry and hass.states.get(key) is observation_states[key]

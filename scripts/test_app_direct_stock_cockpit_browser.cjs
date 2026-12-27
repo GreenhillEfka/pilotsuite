@@ -15,6 +15,8 @@ const currentMiniStock=process.argv.includes('--current-mini-stock');
 const houseOverview=process.argv.includes('--house-overview');
 const houseShared=process.argv.includes('--house-shared-switches');
 const brainMode=miniMode?'complete':['complete','partial'].find(mode=>process.argv.includes('--brain-'+mode))??null;
+const afterrunMode=process.argv.includes('--direct-afterrun-compare');
+const afterrunFixture=afterrunMode?require('./app_direct_afterrun_fixture_helpers.cjs'):null;
 const observationModes=['--zone-observation','--zone-observation-no-profile','--zone-observation-stale'];
 const observationMode=observationModes.find(mode=>process.argv.includes(mode))??null;
 if(process.argv.slice(2).some(arg=>arg.startsWith('--zone-observation'))&&!observationMode)throw Error('Invalid selected observation fixture mode');
@@ -663,7 +665,7 @@ const dailyFan=process.argv.includes('--daily-fan'),dailyClimate=process.argv.in
 const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current'),rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
 const actionService=oneLight||dailyFan||dailyClimate||dailyVacuum;
 const singletonTemperatureHistoryMode=currentMiniStock&&(dailyClimate||dailyVacuum||effectMode==='light'||dailyFan||oneLight||rulesCurrent||editorCase!==null);
-const opt=houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
+const opt=afterrunMode?['--main-app','--direct-afterrun-compare']:houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:dailyClimate?['--main-app','--daily-climate']:dailyVacuum?['--main-app','--daily-vacuum']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':zoneBOriginalRepeat?'--zone-b-original-repeat':zoneBConditionOriginal?journeyConditionMode:'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
 const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
 if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
 if(houseOverview)assert(houseOverviewMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!miniMode&&!!brainMode);
@@ -678,6 +680,7 @@ if(mainApp||oneLight||rulesScenes||brainMode||m5||zoneLabelMode||zoneBJourney||o
 if(dailyFan)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode&&!zoneBJourney);
 if(dailyClimate)assert(mainApp&&currentMiniStock&&!dailyFan&&!dailyVacuum&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode&&!zoneBJourney&&!observationMode&&!houseShared&&!houseOverview);
 if(dailyVacuum)assert(mainApp&&currentMiniStock&&!dailyFan&&!dailyClimate&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode&&!zoneBJourney&&!observationMode);
+if(afterrunMode)assert.deepEqual(process.argv.slice(2),['--main-app','--direct-afterrun-compare','--current-mini-stock']);
 if(editorCase)assert(mainApp&&!oneLight&&!brainMode&&width===1280);
 if(zoneBJourney)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode);
 if(zoneLabelMode)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&width===1280);
@@ -851,7 +854,7 @@ function emitFailure(stage,error,phase){
  catch{console.error('DIRECT_FIXTURE_FAILURE {"version":1,"stage":"unknown","phase":"outer","error":"OtherError","category":"PROGRAM_ERROR","location":null,"substep":null,"frameReason":null,"poseReason":null,"httpReason":null,"miniSubstep":null,"miniDenial":null}');emittedFailure=true;}
 }
 (async()=>{
- let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,conditionTerminal=null,houseTerminal=null,stage='setup';
+ let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,conditionTerminal=null,houseTerminal=null,afterrunTerminal=null,stage='setup';
  try{
   if(dailyVacuum&&failureTelemetry)stage='stock-main-vacuum-preflight';
   if(m5)m5.preflight();
@@ -910,6 +913,7 @@ function emitFailure(stage,error,phase){
   let currentMiniView=null,currentMiniRootReceipt=null,singletonMiniCanvasId=null,
    observationReturnMiniCanvasId=null,observationReturnArmed=false;
   const currentMiniCounts=new Map(),currentMiniAssets=new Map();
+  if(afterrunMode)afterrunFixture.validatePins(path.join(root,'pilotsuite/pilotsuite'));
   if(currentMiniStock){
    const fs=require('node:fs'),digest=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex'),
     dir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(dir,'app_asset_identity.json'),'utf8')),
@@ -1011,6 +1015,10 @@ function emitFailure(stage,error,phase){
   const conditionSeed=data.zone_journey_condition;
   if(zoneBConditionOriginal)assert(journeyConditionSeed(conditionSeed,journey));else assert.equal(conditionSeed,undefined);
   const conditionReader=zoneBConditionOriginal?journeyConditionReader(conditionSeed):null;
+  const afterrunSeed=data.direct_afterrun;
+  if(afterrunMode)afterrunFixture.validateSeed(afterrunSeed,data.area,data.anchor);else assert.equal(afterrunSeed,undefined);
+  const afterrunReader=afterrunMode?afterrunFixture.reader(afterrunSeed):null;
+  const afterrunAssets=new Map();
   let conditionAsset=null;
   const fanProof=data.daily_fan;
   if(dailyFan){
@@ -1114,8 +1122,8 @@ function emitFailure(stage,error,phase){
   },{actor:data.owner,slug});
   let postRequest,postResponse=false,postDone=false,postFulfilled=false;
   let moduleRequest,moduleFulfill,finishModule;
-  const moduleDone=rulesScenes&&new Promise(done=>{finishModule=done;});
-  if(rulesScenes){
+  const moduleDone=(rulesScenes||afterrunMode)&&new Promise(done=>{finishModule=done;});
+  if(rulesScenes||afterrunMode){
    c.on('requestfinished',req=>{if(req===moduleRequest)finishModule(req);});
    c.on('requestfailed',req=>{if(req===moduleRequest){denied.push('rules failed');finishModule(null);}});
   }
@@ -1325,6 +1333,7 @@ function emitFailure(stage,error,phase){
    return true;
   }
   const mount={attempts:0,current:0,last:'none'};
+  let editorOriginalFirstFrameKind=null;
   let firstFrame=null,firstHTTP=null,firstBrainAssetDenial=null,brainSubstep=null,brainFocusFailure=null,brainMarkerReveal=null,brainRectFailure=null;
   let miniSubstep=null,miniDenial=null;
   const recordMiniSubstep=value=>{if(failureTelemetry)miniSubstep=value;};
@@ -1528,6 +1537,17 @@ function emitFailure(stage,error,phase){
     const rows=v.host.hass.states;
     return !v.requests?.length&&!history.state?.dialog&&!history.state?.dialogData&&[ids.root,ids.relevant,ids.ignored].every(id=>rows[id]?.state==='on');
    },{root:observation?.root.entity_id,relevant:observation?.relevant.entity_id,ignored:observation?.ignored.entity_id});
+  const afterrunClick=async()=>!!afterrunMode&&!closing&&!denied.length&&!!gesture&&!!appFrame&&
+   ((stage===afterrunFixture.configuredPhase&&proofNumber===2)||(stage===afterrunFixture.comparePhase&&proofNumber===3))&&
+   await clicked()&&await physical(appFrame)&&await owner.evaluate((v,identity)=>{
+    const s=v.host.hass.states;
+    return v.afterrunSamples?.every(sample=>s[sample.entity_id]===sample)&&
+     s[identity.anchor]?.state==='on'&&s[identity.anchor]?.attributes?.device_class==='occupancy'&&
+     s[identity.entity]?.state==='on'&&s[identity.entity]?.attributes?.id===identity.id&&
+     s[identity.entity]?.attributes?.current===0&&s[identity.entity]?.attributes?.last_triggered===null&&
+     s[identity.timer]?.state==='idle'&&Number(s[identity.helper]?.state)===10&&s[identity.motion]?.state==='off'&&
+     !v.requests.length&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData;
+   },afterrunFixture.identity);
   const effectClick=async()=>!!m5&&!closing&&!denied.length&&!!gesture&&appFrame&&
    (stage==='m5-rule'&&proofNumber===2||stage==='m5-trace'&&proofNumber===3)&&
    await clicked()&&await physical(appFrame)&&await owner.evaluate((v,{k,s})=>{
@@ -1684,6 +1704,7 @@ function emitFailure(stage,error,phase){
    sent.set(r.id,key);return true;
   }
   function incoming(row){
+   if(afterrunReader?.wires.has(row?.id))return !!appFrame&&!closing&&!denied.length&&proofReady()&&afterrunReader.reply(row,stage);
    if(observationMode&&observationHistoryId!==null&&row?.id===observationHistoryId){
     if(observationHistoryReceipt||!observationHistoryResult(row,observation))return false;
     observationHistoryReceipt=true;return true;
@@ -1692,7 +1713,7 @@ function emitFailure(stage,error,phase){
    if(m5&&m5.wires.has(row?.id))return m5.reply(row);
    if(conditionReader?.wires.has(row?.id))return !!appFrame&&!closing&&!denied.length&&proofReady()&&conditionReader.reply(row,stage);
    if(row?.type==='auth_required'||row?.type==='auth_ok'){
-    if(!keys(row,'type','ha_version')||!['2026.12.2','2026.12.3'].includes(row.ha_version)||(editorCase||rulesCurrent||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan||dailyClimate||dailyVacuum||houseShared)&&row.ha_version!=='2026.12.3'||appFrame||authenticated)return false;
+    if(!keys(row,'type','ha_version')||!['2026.12.2','2026.12.3'].includes(row.ha_version)||(editorCase||rulesCurrent||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan||dailyClimate||dailyVacuum||houseShared||afterrunMode)&&row.ha_version!=='2026.12.3'||appFrame||authenticated)return false;
     if(row.type==='auth_required'){if(challenge)return false;challenge=row.ha_version;return true;}
     if(challenge!==row.ha_version||authFrames!==1)return false;
     authenticated=true;return true;
@@ -1737,6 +1758,7 @@ function emitFailure(stage,error,phase){
      journeyPlan=journeyR48Plan(row.result,data,journey,journeyAtlas,journeyPalette);
      if(!journeyPlan)return false;
     }
+    if(afterrunMode&&key===lists[2]&&!afterrunFixture.registry(row.result,afterrunSeed))return false;
     if(observationMode&&key===lists[2])for(const entry of [observation.root,observation.relevant,observation.ignored,observation.temperature]){
      const matches=row.result.filter(r=>r?.entity_id===entry.entity_id||r?.id===entry.registry_id),[actual]=matches;
      if(matches.length!==1||actual.entity_id!==entry.entity_id||actual.id!==entry.registry_id||actual.platform!==entry.platform||
@@ -1825,6 +1847,9 @@ function emitFailure(stage,error,phase){
     const duplicate=mainApp&&seen.has(r?.id);
     if(mainApp&&Number.isSafeInteger(r?.id)&&(duplicate||tracked.includes(r.id)))collisions.add(r.id);
     const action=actionService&&(r?.type==='call_service'||r?.type==='config/entity_registry/get')||(brainOriginal||zoneBJourney)&&r?.type==='config/entity_registry/get';
+    const afterrunWire=!!afterrunReader&&afterrunReader.types.includes(r?.type);
+    const afterrunPermit=()=>result===undefined&&authenticated&&!!appFrame&&!closing&&!denied.length&&acked.size===7&&
+     afterrunReader.permit(r,raw,stage,proofReady()&&proofNumber===(stage===afterrunFixture.configuredPhase?2:3),seen);
     const conditionWire=!!conditionReader&&(['automation/config','trace/list'].includes(r?.type)||
       r?.type==='config/entity_registry/get'&&r.entity_id===conditionSeed.entity);
     const conditionPermit=()=>result===undefined&&authenticated&&!!appFrame&&!closing&&!denied.length&&acked.size===7&&
@@ -1840,14 +1865,22 @@ function emitFailure(stage,error,phase){
        r.type==='supervisor/ingress/validate_session'?keys(r,'id','type','session')&&r.session==='fixture-only-session':
        keys(r,'id','type','endpoint','method')&&r.endpoint==='/ingress/panels'&&r.method==='GET');
     if(legalReentry)seen.add(r.id);
-    if(mainApp&&!(reentry?legalReentry:labelSpecial!==null?labelSpecial:special!==null?special:conditionWire?conditionPermit():action?actionFrame(r,raw):outgoing(r,result!==undefined,raw))){
+    if(mainApp&&!(reentry?legalReentry:labelSpecial!==null?labelSpecial:special!==null?special:afterrunWire?afterrunPermit():conditionWire?conditionPermit():action?actionFrame(r,raw):outgoing(r,result!==undefined,raw))){
+     // Classify only the first actual denied frame in this exact gesture.
+     // No arbitrary command, entity, raw payload or ID is emitted; the old
+     // denial and all transport gates below remain unchanged.
+     if(failureTelemetry&&editorCase&&stage==='stock-main-editor-original'&&!denied.length&&editorOriginalFirstFrameKind===null){
+      try{editorOriginalFirstFrameKind=require('./direct_fixture_failure_receipt.cjs').editorOriginalFrameKind({command:r?.type,
+       exactRegistry:editorSelectedRead(r,raw,editorCase,'original'),priorOriginal:[...editorWire.values()].some(v=>v.phase==='original'),duplicate});}
+      catch{editorOriginalFirstFrameKind='other';}
+     }
      noteFrame(r,result!==undefined,duplicate);
      firstFrame??=Array.isArray(r)?'batch':stockReads.has(r?.type)||lists.includes(r?.type)?r.type:
       ['subscribe_events','call_service','supervisor/ingress/validate_session'].includes(r?.type)?r.type:
       typeof r?.type==='string'&&r.type.startsWith('pilotsuite_single_action/')?'custom':'other';
      denied.push('frame');return;
     }
-    if(conditionWire)traffic.frame[r.type]=(traffic.frame[r.type]??0)+1;
+    if(conditionWire||afterrunWire)traffic.frame[r.type]=(traffic.frame[r.type]??0)+1;
     if(result!==undefined){
      if(reentry){queue=queue.then(async()=>{if(!await editorReturnCurrent())throw Error('Retired editor return');
        mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));}).catch(()=>{denied.push('owner');});return;}
@@ -1894,6 +1927,10 @@ function emitFailure(stage,error,phase){
          (!await effectClick()||closing||denied.length||m5.wires.has(r.id)&&!proofReady()))throw Error('Retired effect gesture');
       if(zoneBOriginalRepeat&&r.type==='auth/current_user'&&proofNumber>1&&
          (!await liveAction()||closing||denied.length||!attested))throw Error('Retired repeat Original actor');
+      if(afterrunReader&&(afterrunWire||r.type==='auth/current_user'&&proofNumber>1)){
+       if(!await afterrunClick()||closing||denied.length||(afterrunWire?!proofReady():!attested)||
+          !await labelHostCommand(r,false)||!await afterrunClick())throw Error('Retired afterrun owner');
+      }
       if(conditionReader&&(conditionWire||r.type==='auth/current_user'&&proofNumber>=3)){
        if(!await journeyConditionClick(conditionWire&&r.type==='config/entity_registry/get')||closing||denied.length||
           (conditionWire?!proofReady():!attested)||!await labelHostCommand(r,false)||closing||denied.length)
@@ -1958,7 +1995,7 @@ function emitFailure(stage,error,phase){
     else if(!appFrame||req.isNavigationRequest())return reject('document');
     else if(method==='POST'&&path==='api/v1/app-host-session'&&req.headers()['x-pilotsuite-expected-actor']===data.owner&&
             !req.postDataBuffer()?.length&&++posted===proofNumber){
-      if(proofNumber>1&&!(observationMode?await observationClick().catch(()=>false):zoneLabelMode?(proofNumber===2?await labelOriginalCurrent().catch(()=>false):proofNumber===3&&await labelRetryCurrent().catch(()=>false)):m5?await effectClick().catch(()=>false):editorCase?(proofNumber===2?await originalClickCurrent().catch(()=>false):proofNumber===3&&await editorReturnCurrent().catch(()=>false)):
+      if(proofNumber>1&&!(afterrunMode?await afterrunClick().catch(()=>false):observationMode?await observationClick().catch(()=>false):zoneLabelMode?(proofNumber===2?await labelOriginalCurrent().catch(()=>false):proofNumber===3&&await labelRetryCurrent().catch(()=>false)):m5?await effectClick().catch(()=>false):editorCase?(proofNumber===2?await originalClickCurrent().catch(()=>false):proofNumber===3&&await editorReturnCurrent().catch(()=>false)):
           conditionReader&&proofNumber>=3?await journeyConditionClick().catch(()=>false):await liveAction().catch(()=>false)))return reject('gesture');
       postRequest=req;
     }
@@ -2001,6 +2038,13 @@ function emitFailure(stage,error,phase){
         observationLocalRequests.length===1&&(!observationHistoryReceipt||raw!==observationLocalRequests[0].raw))return reject('observation inspect');
      observationLocalRequests.push({req,raw});
     }
+    else if(afterrunMode&&afterrunFixture.assets.has(path)){
+     const pin=afterrunFixture.assets.get(path);
+     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||afterrunAssets.has(path)||
+        stage!==afterrunFixture.configuredPhase||proofNumber!==2||!proofReady()||afterrunReader.done!==2||
+        !await afterrunClick().catch(()=>false))return reject('afterrun module scope');
+     afterrunAssets.set(path,{req,pin,delivery:null});
+    }
     else if(conditionReader&&path===journeyConditionModule){
      if(conditionAsset||method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||
         stage!=='journey-condition-read'||proofNumber!==3||!proofReady()||conditionReader.done!==2||
@@ -2032,7 +2076,7 @@ function emitFailure(stage,error,phase){
      const offer=currentMiniOffer(path,phase,currentMiniCounts);if(!offer){noteMiniDenial('scope',path,phase);return reject('current Mini scope');}
      const {key,count,pin}=offer;currentMiniCounts.set(key,count+1);
      currentMiniAsset={req,frame:f,path,phase,pin,delivery:null};currentMiniAsset.finished=new Promise(end=>{currentMiniAsset.end=end;});currentMiniAssets.set(req,currentMiniAsset);
-     if(rulesScenes&&path===currentMiniScenePath){if(moduleRequest||phase!=='mini')return reject('current rules module');moduleRequest=req;}
+     if((rulesScenes||afterrunMode)&&path===currentMiniScenePath){if(moduleRequest||phase!=='mini')return reject('current rules module');moduleRequest=req;}
     }
     else if(rulesScenes&&path==='assets/stock-scene-preview.js'){
      const returning=editorCase?.edit===true&&editorPhase==='returning'&&stage==='stock-main-editor-return';
@@ -2175,6 +2219,13 @@ function emitFailure(stage,error,phase){
        response.status!==200||body.length!==styxModulePin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==styxModulePin.sha256)){
      denied.push('Styx module bytes');return r.abort();
     }
+    if(afterrunMode){
+     const asset=afterrunAssets.get(u.pathname.slice(ingress.length));
+     if(asset?.req===req&&(stage!==afterrunFixture.configuredPhase||proofNumber!==2||!proofReady()||afterrunReader.done!==2||
+        body.length!==asset.pin.bytes||afterrunFixture.hash(body)!==asset.pin.sha256||!await afterrunClick().catch(()=>false))){
+      denied.push('afterrun module bytes');return r.abort();
+     }
+    }
     if(req===conditionAsset?.req&&(stage!=='journey-condition-read'||proofNumber!==3||!proofReady()||conditionReader.done!==2||
        body.length!==journeyConditionPin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==journeyConditionPin.sha256||
        !await journeyConditionClick().catch(()=>false))){denied.push('condition projector bytes');return r.abort();}
@@ -2214,6 +2265,7 @@ function emitFailure(stage,error,phase){
      if(effectAsset)effectAsset.delivery=delivery;
      if(journeyAsset)journeyAsset.delivery=delivery;
      if(req===conditionAsset?.req)conditionAsset.delivery=delivery;
+     if(afterrunMode){const asset=afterrunAssets.get(u.pathname.slice(ingress.length));if(asset?.req===req)asset.delivery=delivery;}
      if(dailyFan){const fanAsset=fanAssets.get(u.pathname.slice(ingress.length));if(fanAsset?.req===req)fanAsset.delivery=delivery;}
      if(houseShared){const houseAsset=houseAssets.get(u.pathname.slice(ingress.length));if(houseAsset?.req===req)houseAsset.delivery=delivery;}
      if(req===moduleRequest)moduleFulfill=delivery;
@@ -2255,7 +2307,7 @@ function emitFailure(stage,error,phase){
    });
    assert(await currentOwner());
    if(directAuthContract)ownerlessReceipts=await probeOwnerlessDirectApp(b,{origin,appURL,ingress,actor:data.owner,currentOwner});
-   if(actionService||brainOriginal||rulesScenes||m5||zoneLabelMode||zoneBJourney)await owner.evaluate((v,{id,next})=>{
+   if(actionService||brainOriginal||rulesScenes||m5||zoneLabelMode||zoneBJourney||afterrunMode)await owner.evaluate((v,{id,next})=>{
     v.requests=[];
     const record=e=>v.requests.push(e.composedPath()[0]===v.frame&&e.detail?.entityId===(next&&v.requests.length===1?next:id));
     window.addEventListener('hass-more-info',record,true);
@@ -3016,7 +3068,7 @@ function emitFailure(stage,error,phase){
      ['Temperatur: 18.75 °C','Lesbare Lichter: '+(expected==='on'?'Ein gemeldet':'Aus gemeldet')]);
    };
    await checkSummary();
-   for(const [name,id,state] of [['Direct Fixture Light',data.light,'Aus'],['Direct Fixture Temperature',data.temperature,'18.75 °C']]){
+   for(const [name,id,state] of afterrunMode?[]:[['Direct Fixture Light',data.light,'Aus'],['Direct Fixture Temperature',data.temperature,'18.75 °C']]){
     const row=selected.locator('li > details').filter({hasText:id});
     const label=row.locator(':scope > summary');
     assert.equal(await label.innerText(),name);
@@ -3070,7 +3122,7 @@ function emitFailure(stage,error,phase){
       // This inert synthetic-run observer owns no product state or transport.
       // Remember exact note insert/remove records, even if a product render
       // creates and retires the effect synchronously before the wait sees it.
-      let traceObserver=null,noteSeen=false;
+      let traceObserver=null,noteSeen=false,traceTimer=null,finishTraceSample=null;
       const marker='[data-brain-current-stock-effect][role="status"]';
       const observe=records=>{
        for(const record of records)for(const item of [...record.addedNodes,...record.removedNodes])
@@ -3090,7 +3142,25 @@ function emitFailure(stage,error,phase){
         unconfirmed:['Regelspur nicht bestätigt.','Regelspur nicht mehr aktuell.','Regelspurliste nicht mehr aktuell.'].includes(status),
         pending:status==='Regelspur wird gelesen …'};
       };
-      const g={current,hits:0,valid:false,traceSnapshot,stop:()=>{traceObserver?.disconnect();el.removeEventListener('click',capture,true);}};
+      // Capture one finite at-read sample within the existing note wait,
+      // not a second RPC after the browser has reported the timeout.
+      const captureTraceSample=()=>{
+       if(!traceObserver)return Promise.resolve({probe:'setup',dom:null});
+       if(finishTraceSample)return Promise.resolve({probe:'shape',dom:null});
+       return new Promise(resolve=>{
+        finishTraceSample=value=>{
+         clearTimeout(traceTimer);traceTimer=null;finishTraceSample=null;resolve(value);
+        };
+        traceTimer=setTimeout(()=>{
+         try{finishTraceSample({probe:'sampled',dom:traceSnapshot()});}
+         catch{finishTraceSample({probe:'capture',dom:null});}
+        },4000);
+       });
+      };
+      const g={current,hits:0,valid:false,traceSnapshot,captureTraceSample,stop:()=>{
+       if(finishTraceSample)finishTraceSample({probe:'shape',dom:null});
+       traceObserver?.disconnect();el.removeEventListener('click',capture,true);
+      }};
       function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
       el.addEventListener('click',capture,true);return g;
      },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace',telemetry:failureTelemetry});
@@ -3149,17 +3219,29 @@ function emitFailure(stage,error,phase){
      await view('configured');
      await deliberate(pick,'m5-trace');
      const note=proof.locator('[data-brain-current-stock-effect]');
+     let traceSample={probe:'timeout',dom:null};
+     if(failureTelemetry){
+      // Same already-bound child document, one concurrent local sample.
+      // No post-timeout evaluation; if IPC has not returned by the
+      // original deadline, preserve TIMEOUT as the diagnostic outcome.
+      try{void gesture.evaluate(g=>g.captureTraceSample()).then(value=>{
+       traceSample=value;
+      },()=>{traceSample={probe:'evaluation',dom:null};});}
+      catch{traceSample={probe:'evaluation',dom:null};}
+     }
      try{await note.waitFor({timeout:5000});}
      catch(error){
-      // Do not retry, extend the original wait, or turn a missing active
-      // path into a pass. Diagnose only existing fixture state after RED.
       if(failureTelemetry){
        const entry=effectAssets.get('assets/stock-brain-trace-projection.js');
-       let dom=null;try{dom=await bounded(gesture.evaluate(g=>g.traceSnapshot()),500);}catch{}
+       // Transport and owner classification is independent of the local
+       // DOM probe. A missing note sample must not mask a missing wire.
        try{brainSubstep=require('./direct_fixture_failure_receipt.cjs').m5TraceSubstep({denied:denied.length>0,ownerProof:!!proofReady(),
-        wires:m5.wires.size,replies:m5.done,moduleRequested:!!entry,moduleTerminal:!!entry?.terminal&&!!entry.delivery,dom});}
-       catch{brainSubstep='m5-trace-probe-unavailable';}
+        wires:m5.wires.size,replies:m5.done,moduleRequested:!!entry,moduleTerminal:!!entry?.terminal&&!!entry.delivery,
+        probe:traceSample?.probe??'shape',dom:traceSample?.dom??null});}
+       catch{brainSubstep='m5-trace-probe-classifier';}
       }
+      // Never retry, extend the original wait, or turn missing active
+      // evidence into a pass.
       throw error;
      }
      assert.equal(m5.done,3);await release();
@@ -3220,7 +3302,14 @@ function emitFailure(stage,error,phase){
     },{id,key:editorCase.id,registry:data.editor.registry_id,actor:data.owner});
     assert(helper&&proofReady()&&editorResults.size===1&&await currentOwner()&&await clicked());
     assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.host.hass.states[v.sample.entity_id]===v.sample));
-    await check();
+    // The existing check is the gate. If it fails on the actual first
+    // denial, retain a finite stage-local reason before cleanup can add noise.
+    try{await check();}catch(error){
+     if(failureTelemetry&&stage==='stock-main-editor-original'&&denied.length){
+      brainSubstep=require('./direct_fixture_failure_receipt.cjs').editorOriginalDenialSubstep(denied[0],editorOriginalFirstFrameKind,firstHTTP);
+     }
+     throw error;
+    }
     const menuLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.common.menu'));assert(menuLabel);
     const menuButton=modal.getByRole('button',{name:menuLabel,exact:true}).filter({visible:true});
     await menuButton.waitFor();assert.equal(await menuButton.count(),1);
@@ -3292,6 +3381,72 @@ function emitFailure(stage,error,phase){
      assert(await currentOwner()&&c.pages().length===1&&!writes.length&&!custom.length);editorPhase='returned';
     }finally{await oldElement.dispose();}
    };
+   if(afterrunMode){
+    const fixture=afterrunFixture,k=fixture.identity;
+    if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+    const link=sidebar.locator('#ps-main-navigation > a[href="#ps-native-rules"]');
+    await link.waitFor({state:'visible'});assert.equal(await link.innerText(),'Automationen');
+    stage='stock-main-rules';await operate(link);
+    const loaded=await bounded(moduleDone);assert(loaded===moduleRequest&&moduleFulfill);await bounded(moduleFulfill);
+    const heading=section.getByRole('heading',{name:'Automationen · Direct Fixture Zone',exact:true});await heading.waitFor();
+    await check();assert(await owner.evaluate((v,k)=>{
+     v.afterrunSamples=[k.anchor,k.helper,k.timer,k.motion,k.entity,k.foreign].map(id=>v.host.hass.states[id]);v.url=location.href;
+     return v.afterrunSamples.every(Boolean)&&!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData;
+    },k));
+    const row=section.locator('ul > li').filter({has:frame.locator('strong',{hasText:new RegExp('^'+k.name+'$')})});
+    assert.equal(await row.count(),1);
+    const details=row.getByRole('button',{name:'Konfiguration prüfen · '+k.name+' ('+k.entity+')',exact:true});await details.waitFor();
+    const box=row.locator('[data-ps-stock-afterrun-comparison="true"]');
+    const read=box.getByRole('button',{name:'Präsenz-Rückkehrabstände vergleichen (2 Std.)',exact:true});
+    const choose=box.getByRole('combobox',{name:'Nachlauf-Vergleichswert in Minuten',exact:true});
+    const release=async()=>{if(gesture){try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}}};
+    const deliberate=async(target,step)=>{
+     assert(!gesture&&proofReady()&&await physical(appFrame)&&!denied.length);
+     gesture=await target.evaluateHandle(fixture.gesture,{identity:k,step});
+     stage=step===1?fixture.configuredPhase:fixture.comparePhase;
+     proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(target);assert(await clicked());
+    };
+    try{
+     assert(await details.isEnabled()&&!afterrunReader.done&&!afterrunReader.wires.size&&!afterrunAssets.size&&proofNumber===1);
+     // No trusted gesture: it must neither gain a new owner nor fetch data.
+     await details.evaluate(el=>el.click());assert(!afterrunReader.wires.size&&proofNumber===1&&!afterrunAssets.size);
+     await deliberate(details,1);
+     await box.waitFor({state:'visible'});assert.equal(await box.count(),1);await read.waitFor({state:'visible'});
+     await bounded(queue);assert(proofReady()&&afterrunReader.done===2&&afterrunReader.wires.size===2);
+     assert.equal(afterrunAssets.size,fixture.assets.size);
+     for(const asset of afterrunAssets.values()){
+      assert(asset.delivery&&asset.req.frame()===appFrame);await bounded(asset.delivery);
+      const response=await asset.req.response();assert(response?.request()===asset.req&&response.status()===200&&response.frame()===appFrame);
+      const raw=await response.body();assert.equal(raw.length,asset.pin.bytes);assert.equal(fixture.hash(raw),asset.pin.sha256);
+     }
+     assert.deepEqual(await choose.locator('option').allTextContents(),['5','10','15','20','25','30']);assert.equal(await choose.inputValue(),'10');
+     assert(await box.getByText('Gespeicherte Regel beim Lesen und heutiger gemeldeter Basiswert 10 Min. Keine vollständige Simulation. Geladene Regel, damalige Identität und lückenlose Erfassung nicht bestätigt. Keine Schaltung, keine Änderung.',{exact:true}).isVisible());
+     assert.equal(await box.getByRole('region',{name:'Aufgezeichnete Präsenz-Rückkehrabstände',exact:true}).count(),0);
+     await release();await choose.selectOption('20');assert.equal(await choose.inputValue(),'20');
+     await read.evaluate(el=>el.click());assert.equal(afterrunReader.wires.size,2);assert.equal(proofNumber,2);
+     await deliberate(read,2);
+     const report=box.getByRole('region',{name:'Aufgezeichnete Präsenz-Rückkehrabstände',exact:true});
+     await report.waitFor({state:'visible'});assert.equal(await report.count(),1);await bounded(queue);
+     assert(proofReady()&&afterrunReader.done===3&&afterrunReader.wires.size===3&&await afterrunClick());
+     for(const line of ['Geschlossene aufgezeichnete Intervalle: 1.',
+      'Nur zeitliche Aus→Ein-Abstände am heutigen Originalregler. Kein Nachweis der damaligen Einstellung, eines Timerendes, von Lichtwirkung oder Energieersparnis. Keine Qualitätsbewertung.',
+      'Erkannte Lücken oder fehlende Startprobe; keine Aussage über vollständige Erfassung.',
+      'Aktueller Basiswert · 10 Min. · 1 von 1 innerhalb der Schwelle',
+      'Gewählter Vergleichswert · 20 Min. · 1 von 1 innerhalb der Schwelle · Gleich viele wie beim Basiswert'])
+      assert(await report.getByText(line,{exact:true}).isVisible(),line);
+     assert(await box.getByText('Beobachtete Abstände gelesen. Kein Nachweis einer geladenen Regel oder Auswirkung.',{exact:true}).isVisible());
+     await release();
+     // A changed comparison selection must clear the old result without I/O.
+     await choose.selectOption('15');assert.equal(await report.count(),0);assert(afterrunReader.done===3&&afterrunReader.wires.size===3&&proofReady());
+     assert(await box.getByText('Noch kein Vergleich für diese Auswahl gelesen.',{exact:true}).isVisible());
+     assert(await owner.evaluate(v=>!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
+      v.afterrunSamples.every(sample=>v.host.hass.states[sample.entity_id]===sample)));
+     afterrunTerminal=Object.freeze({width,oneExistingOwner:true,configurationRead:1,traceListRead:1,anchorRecorderRead:1,
+      observedShortIntervals:1,baselineMinutes:10,comparisonMinutes:20,baselineCovered:1,comparisonCovered:1,
+      thresholdDiscrimination:false,fullCoverage:false,loadedRuleProven:false,effectClaimed:false,selectionCleared:true});
+    }finally{try{await release();}finally{await owner.evaluate(v=>v.stop());}}
+   }
    if(rulesScenes){
     try{
      for(const [id,name] of [[rule,'Route manual existing fixture'],[scene,'Route manual arrival fixture']]){
@@ -3856,7 +4011,7 @@ function emitFailure(stage,error,phase){
    await held.dispose();
    stage='stock-main-audit';assert.equal(c.pages().length,1);await bounded(queue);
    const counts=editorCase?editorCounts(editorCase):zoneLabelMode?{proofs:zoneLabelSave?3:2,watches:zoneLabelSave?8:4,lists:zoneLabelSave?2:1,offs:zoneLabelSave?8:4}:null;
-   const proofs=counts?counts.proofs:zoneBConditionOriginal?4:zoneBJourney?journeyProofs:actionService||m5?3:brainOriginal||observationMode?2:1;
+   const proofs=counts?counts.proofs:afterrunMode?3:zoneBConditionOriginal?4:zoneBJourney?journeyProofs:actionService||m5?3:brainOriginal||observationMode?2:1;
    if(m5){
     assert(!helper&&!readID&&!serviceID&&!contextID&&!gesture&&m5.done===3&&m5.wires.size===3);
     assert.equal(effectAssets.size,m5.modules.size);
@@ -3892,7 +4047,7 @@ function emitFailure(stage,error,phase){
    assert.equal(actorRequests.size,0);assert(mocks.includes('supervisor/ingress/info'));
    assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);assert.equal(consoleEvidence.failedHostCheck,0);
    const {ping=0,'supervisor/ingress/validate_session':keepalive=0,unsubscribe_events:off=0,...reads}=traffic.frame;
-   assert.deepEqual(reads,{'auth/current_user':proofs,subscribe_events:counts?counts.watches:4,...Object.fromEntries(lists.map(k=>[k,counts?counts.lists:1])),...(m5?Object.fromEntries(m5.reads.map(k=>[k,1])):{}),...(zoneBConditionOriginal?Object.fromEntries(conditionReader.types.map(k=>[k,1])):{}),...(observationMode&&observationMode!=='--zone-observation-no-profile'?{'history/history_during_period':1}:{})});
+   assert.deepEqual(reads,{'auth/current_user':proofs,subscribe_events:counts?counts.watches:4,...Object.fromEntries(lists.map(k=>[k,counts?counts.lists:1])),...(m5?Object.fromEntries(m5.reads.map(k=>[k,1])):{}),...(zoneBConditionOriginal?Object.fromEntries(conditionReader.types.map(k=>[k,1])):{}),...(afterrunMode?Object.fromEntries(afterrunReader.types.map(k=>[k,1])):{}),...(observationMode&&observationMode!=='--zone-observation-no-profile'?{'history/history_during_period':1}:{})});
    assert.equal(off,offs.size);
    if(zoneLabelMode){
     assert.equal(off,counts.offs);assert.equal(labelHostEvents.size,1);assert.equal(labelHostAck.size,1);assert(labelOriginal&&labelPreviousEntry&&helper&&labelResults.size===labelOps.size);
@@ -3924,10 +4079,11 @@ function emitFailure(stage,error,phase){
     ...(dailyClimate?{climate_context:contextID,climate_actor:data.owner,climate_state:'heat',climate_target:21.5,climate_actual:19.5,climate_registry_unchanged:true}:{}),
     ...(dailyVacuum?{vacuum_context:contextID,vacuum_actor:data.owner,vacuum_state:'cleaning',vacuum_battery:73,vacuum_registry_unchanged:true,vacuum_peer_unchanged:true}:{}),
     ...(m5?{effect:m5.seed,withdrawn:m5.domain==='light'?'context':'timer.finished'}:{}),
-    ...(m3?{brain_roster_unchanged:true,brain_states_unchanged:true}:{}),...(observationMode?{zone_observation_unchanged:true}:{}),
+    ...(m3?{brain_roster_unchanged:true,brain_states_unchanged:true}:{}),...(observationMode?{zone_observation_unchanged:true}:{}),...(afterrunMode?{afterrun_unchanged:true,trace_count:0,automation_events:0,timer_events:0}:{}),
     ...(zoneLabelMode?{zone_label:{entity:zoneLabelEntity,registry:labelProof.registry,state:'off',labels:zoneLabelSave?[zoneLabelKeep,zoneLabelTag]:[zoneLabelKeep],
      one_registry_event:zoneLabelSave,all_other_entries_unchanged:true}}:{})});
    if(zoneBConditionOriginal)assert(conditionTerminal&&conditionReader.done===3&&conditionReader.wires.size===3&&actual.audit.services===0&&actual.audit.registry===0);
+   if(afterrunMode)assert(afterrunTerminal&&afterrunReader.done===3&&afterrunReader.wires.size===3&&actual.afterrun_unchanged&&actual.audit.services===0&&actual.audit.registry===0);
    if(directStyxMenu){assert(styxReceipt&&styxModuleRequest&&actual.audit.services===0&&actual.audit.registry===0);console.log('DIRECT_STYX_MENU '+JSON.stringify(styxReceipt));}
    if(directAuthContract){assert(authContractReceipt&&authFaultAttempts===1&&proofNumber===1&&actual.audit.services===0&&actual.audit.registry===0);
     console.log('DIRECT_AUTH_CONTRACT '+JSON.stringify(authContractReceipt));}
@@ -4065,6 +4221,7 @@ function emitFailure(stage,error,phase){
     else if(brainMode){assert(brainTerminal);console.log('M3_BRAIN_PROOF '+JSON.stringify(brainTerminal));console.log('PASS stock Main App Brain '+width+' '+brainMode+', one owner, 4 registry ACKs, 3 reads, 0 writes, '+(brainOriginal?'one Original + exact entity read + focus, real R48':'partial symbolic only')+', simulated Supervisor');}
     else if(zoneBConditionOriginal){assert(crosslinkTerminal&&conditionTerminal);console.log('CROSSLINK_PROOF '+JSON.stringify(crosslinkTerminal));console.log('B_CONDITION_ORIGINAL_PROOF '+JSON.stringify(conditionTerminal));console.log('PASS stock Main App '+width+', selected B configured rule + explicit native Original + Back, no execution inferred, no writes, one stock owner, native absent, simulated Supervisor');}
     else if(zoneBCrosslinks){assert(crosslinkTerminal);console.log('CROSSLINK_PROOF '+JSON.stringify(crosslinkTerminal));console.log('PASS stock Main App '+width+', direct Zone B journey and trusted Zone ↔ Scenes and Zone ↔ Automationen crosslinks with exact History and Back, no capture or rule detail read or writes, one stock owner, native absent, simulated Supervisor');}
+    else if(afterrunMode){assert(afterrunTerminal);console.log('STOCK_DIRECT_AFTERRUN_PROOF '+JSON.stringify(afterrunTerminal));console.log('PASS stock Main App '+width+', selected configured Afterrun, one real short anchor Recorder interval, 10/20 min both covered, selection retired, zero writes; threshold discrimination, loaded-rule comparison and physical effect unproven');}
     else if(observationMode)console.log('PASS stock Main App '+width+', '+observationMode+', genuine selected Recorder scope, no learning or writes, simulated Supervisor');
     else if(directStyxMenu)console.log('PASS stock Main App '+width+', one existing direct owner and two distinct Styx menu entries, selected local temperature and presence, free prompt denied, retired result cleared, no provider, extra auth, custom call or write; Chat not opened in this mode');
     else if(directAuthContract)console.log('PASS stock Main App '+width+', bare frame and top-level invalid callback denied, one existing stock owner, selected module 503 with no relogin and same-document overview return, zero writes/custom calls, simulated Supervisor');

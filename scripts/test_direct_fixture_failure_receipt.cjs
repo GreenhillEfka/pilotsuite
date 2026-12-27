@@ -38,6 +38,11 @@ test('finite configured Zone B condition fixture receipt stages',()=>{
 });
 
 
+test('only exact configured and comparison Afterrun fixture stages are classified',()=>{
+ for(const stage of ['afterrun-configured','afterrun-compare'])assert.equal(receipt(stage,{name:'TimeoutError',message:'raw-secret'},'body').stage,stage);
+ for(const stage of ['afterrun-private','afterrun-compare?id=raw-secret','afterrun-effect','afterrun-'])assert.equal(receipt(stage,{name:'Error'},'body').stage,'unknown');
+});
+
 test('M5 trace timeout uses only finite observed stage/body classifications and never accepts a missing live effect',()=>{
  const {m5TraceSubstep,receipt,M5_TRACE_SUBSTEPS}=require('./direct_fixture_failure_receipt.cjs');
  const dom={current:true,noteSeen:false,notePresent:false,noteVisible:false,historical:false,unconfirmed:false,pending:false};
@@ -46,7 +51,9 @@ test('M5 trace timeout uses only finite observed stage/body classifications and 
   ['module-missing',{moduleRequested:false,moduleTerminal:false}],['module-pending',{moduleTerminal:false}],['probe-unavailable',{dom:null}],
   ['surface-retired',{dom:{...dom,current:false}}],['effect-retired',{dom:{...dom,noteSeen:true}}],['effect-present',{dom:{...dom,noteSeen:true,notePresent:true,noteVisible:true}}],
   ['historical-only',{dom:{...dom,historical:true}}],['unconfirmed',{dom:{...dom,unconfirmed:true}}],['pending',{dom:{...dom,pending:true}}],['other',{}]];
- assert.equal(M5_TRACE_SUBSTEPS.size,cases.length);
+ const newCases=[['probe-input',{wires:4,probe:'sampled'}],['probe-setup',{dom:null,probe:'setup'}],['probe-evaluation',{dom:null,probe:'evaluation'}],
+  ['probe-timeout',{dom:null,probe:'timeout'}],['probe-shape',{dom:null,probe:'sampled'}],['probe-capture',{dom:null,probe:'capture'}],['probe-classifier',{dom:null,probe:'classifier'}]];
+ cases.push(...newCases);assert.equal(M5_TRACE_SUBSTEPS.size,cases.length);
  for(const [name,change] of cases){const substep=m5TraceSubstep({...baseline,...change});assert.equal(substep,'m5-trace-'+name);
   const failed=receipt('m5-trace',{name:'TimeoutError'},'body',{substep});assert.equal(failed.substep,substep);assert.equal(failed.category,'TIMEOUT');
   assert.equal(receipt('stock-main-selection',{name:'TimeoutError'},'body',{substep}).substep,null);
@@ -55,10 +62,14 @@ test('M5 trace timeout uses only finite observed stage/body classifications and 
  assert.equal(m5TraceSubstep({...baseline,dom:{...dom,noteSeen:true,notePresent:true}}),'m5-trace-effect-present','hidden note is not proof of retirement');
  for(const change of [{wires:4},{replies:4},{wires:2},{denied:'secret'},{ownerProof:1},{moduleRequested:false},{dom:{...dom,private:'raw payload'}},{dom:{...dom,historical:'actual row'}}])
   assert.equal(m5TraceSubstep({...baseline,...change}),'m5-trace-probe-unavailable');
+ for(const [name,change] of cases.slice(0,6))for(const probe of ['setup','evaluation','timeout','capture','shape','classifier'])
+  assert.equal(m5TraceSubstep({...baseline,...change,dom:null,probe}),'m5-trace-'+name);
+ assert.equal(m5TraceSubstep({...baseline,probe:'private/secret'}),'m5-trace-probe-shape');
+ assert.equal(m5TraceSubstep({...baseline,probe:'sampled',dom:{...dom,noteVisible:true,notePresent:false}}),'m5-trace-probe-shape');
 });
 
 
-test('exact M5 gesture observer remembers same-turn note insertion/removal without exporting text or changing trusted click',()=>{
+test('exact M5 gesture observer remembers same-turn note insertion/removal without exporting text or changing trusted click',async()=>{
  const fs=require('node:fs');const source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
  const first='gesture=await target.evaluateHandle(',a=source.indexOf(first,source.indexOf('async function deliberate(target,phase)'))+first.length,
   b=source.indexOf(',{anchor:data.anchor,rule:ids.rule,trace:',a);assert(a>=first.length&&b>a);
@@ -67,18 +78,33 @@ test('exact M5 gesture observer remembers same-turn note insertion/removal witho
  const region={hidden:false,getAttribute:()=> 'Direkt gelesene Regelspur',querySelector(q){return q==='h3'?{textContent:'Direct Effect'}:{textContent:text};},querySelectorAll(q){assert.equal(q,marker);return notes;}};
  const slot={closest:()=>region},el={ownerDocument:doc,isConnected:true,parentElement:slot,disabled:false,closest:()=>region,getClientRects:()=>[{}],addEventListener(k,fn){assert.equal(k,'click');listener=fn;},removeEventListener(k,fn){assert.equal(fn,listener);listener=null;}};
  class Observer{constructor(fn){this.fn=fn;}observe(root,options){assert.equal(root,region);assert.deepEqual(options,{childList:true,subtree:true});observed=this;}takeRecords(){const result=records;records=[];return result;}disconnect(){disconnected=true;}}
- const gesture=new Function('document','location','history','MutationObserver','return '+source.slice(a,b))(doc,location,history,Observer);
+ let timer=null;
+ const arm=(fn,ms)=>{assert.equal(ms,4000);assert.equal(timer,null);timer=fn;return fn;};
+ const clear=fn=>{assert.equal(fn,timer);timer=null;};
+ const gesture=new Function('document','location','history','MutationObserver','setTimeout','clearTimeout','return '+source.slice(a,b))(doc,location,history,Observer,arm,clear);
  const g=gesture(el,{anchor:'fixture',rule:'fixture-rule',trace:true,telemetry:true});assert(observed);assert(g.current());
  listener({isTrusted:true,currentTarget:el,composedPath:()=>[el]});assert.equal(g.hits,1);assert.equal(g.valid,true);
  assert.equal(g.traceSnapshot().pending,true);
  const note={nodeType:1,isConnected:false,querySelector:()=>null,matches:q=>q===marker,getClientRects:()=>[]};
  records.push({addedNodes:[note],removedNodes:[note]});text='Historische Regelspur: erreichte Schritte, keine bestätigte Gerätewirkung.';
  assert.deepEqual(g.traceSnapshot(),{current:true,noteSeen:true,notePresent:false,noteVisible:false,historical:true,unconfirmed:false,pending:false});
+ const sample=g.captureTraceSample();assert.equal(typeof timer,'function');timer();
+ assert.deepEqual(await sample,{probe:'sampled',dom:{current:true,noteSeen:true,notePresent:false,noteVisible:false,historical:true,unconfirmed:false,pending:false}});assert.equal(timer,null);
+ const cancel=g.captureTraceSample();assert.equal(typeof timer,'function');
  note.isConnected=true;notes=[note];text='arbitrary private text';
  assert.deepEqual(g.traceSnapshot(),{current:true,noteSeen:true,notePresent:true,noteVisible:false,historical:false,unconfirmed:false,pending:false});
- location.hash='#other';assert.equal(g.traceSnapshot().current,false);assert.equal(g.valid,true);g.stop();assert(disconnected);assert.equal(listener,null);
+ location.hash='#other';assert.equal(g.traceSnapshot().current,false);assert.equal(g.valid,true);g.stop();assert(disconnected);assert.equal(listener,null);assert.equal(timer,null);assert.deepEqual(await cancel,{probe:'shape',dom:null});
  observed=null;location.hash='#ps-native-brain';const neutral=gesture(el,{anchor:'fixture',rule:'fixture-rule',trace:true,telemetry:false});
- assert.equal(observed,null);assert.equal(neutral.traceSnapshot(),null);neutral.stop();
+ assert.equal(observed,null);assert.equal(neutral.traceSnapshot(),null);assert.deepEqual(await neutral.captureTraceSample(),{probe:'setup',dom:null});neutral.stop();
+ const fault=gesture(el,{anchor:'fixture',rule:'fixture-rule',trace:true,telemetry:true});
+ observed.takeRecords=()=>{throw Error('arbitrary private error');};
+ const failed=fault.captureTraceSample();timer();
+ assert.deepEqual(await failed,{probe:'capture',dom:null});assert.equal(timer,null);fault.stop();
+ // The only actual positive note gate remains the original locator wait;
+ // the pre-armed diagnostic sample cannot replace or extend it.
+ assert(source.includes("try{await note.waitFor({timeout:5000});}"));
+ assert(!source.includes('bounded(gesture.evaluate(g=>g.traceSnapshot()),500)'));
+ assert(source.indexOf('gesture.evaluate(g=>g.captureTraceSample())')<source.indexOf('try{await note.waitFor({timeout:5000});}'));
 });
 
 test('actual current rule/scene stages remain finite and the selection-only Mini substep is retired before later actions',()=>{
@@ -90,4 +116,43 @@ test('actual current rule/scene stages remain finite and the selection-only Mini
  }
  assert.equal(receipt('stock-main-rules?private=secret',{name:'Error'},'body').stage,'unknown');
  assert(source.includes("await check();await checkSummary();\n   recordMiniSubstep(null); // temperature-selection evidence belongs to the previous stage\n   if(m5){"));
+});
+
+test('finite first actual stock rule/scene Original denial does not reflect foreign values or retire other proof stages',()=>{
+ const {editorOriginalFrameKind,editorOriginalDenialSubstep,EDITOR_ORIGINAL_SUBSTEPS,receipt}=require('./direct_fixture_failure_receipt.cjs');
+ const examples=[['config/entity_registry/get',true,true,true,'registry-repeat-id'],['config/entity_registry/get',true,true,false,'registry-repeat'],['config/entity_registry/get',true,false,false,'registry-selected'],['config/entity_registry/get',false,true,true,'registry-other'],['auth/current_user',false,false,false,'actor'],['history/stream',false,false,false,'history'],['recorder/info',false,false,false,'recorder'],['automation/config',false,false,false,'trace'],['search/related',false,false,false,'related'],['unsubscribe_events',false,false,false,'subscription'],['call_service',false,false,false,'service'],['ping',false,false,false,'ping'],['private/raw?secret=123',true,true,true,'other']];
+ const got=new Set();for(const [command,exactRegistry,priorOriginal,duplicate,kind] of examples){
+  assert.equal(editorOriginalFrameKind({command,exactRegistry,priorOriginal,duplicate}),kind);
+  got.add(editorOriginalDenialSubstep('frame',kind,null));
+ }
+ for(const [first,frame,http,kind] of [['result',null,null,'result'],['owner',null,null,'owner'],['socket',null,null,'socket'],['actor response',null,null,'actor-response'],['actor failed',null,null,'actor-failed'],['upstream',null,'asset','asset'],['origin',null,'other','http'],['private/raw?secret=123',null,null,'other']])got.add(editorOriginalDenialSubstep(first,frame,http));
+ assert.deepEqual(got,EDITOR_ORIGINAL_SUBSTEPS);
+ for(const substep of got){
+  const raw={name:'AssertionError',message:'raw-secret'};
+  const r=receipt('stock-main-editor-original',raw,'body',{substep});assert.equal(r.substep,substep);assert(!JSON.stringify(r).includes('raw-secret'));
+  for(const [stage,phase] of [['stock-main-editor-original','cleanup'],['stock-main-editor-original','outer'],['stock-main-editor-open','body'],['m5-trace','body']])assert.equal(receipt(stage,raw,phase,{substep}).substep,null);
+ }
+ assert.equal(editorOriginalDenialSubstep('frame','private/raw?secret=123',null),'editor-original-frame-other');
+ assert.equal(editorOriginalFrameKind({command:'config/entity_registry/get',exactRegistry:1,priorOriginal:1,duplicate:1}),'registry-other');
+});
+test('Original finite witness captures only first rejected frame and rethrows exact existing check; no grant expansion',async()=>{
+ const fs=require('node:fs');const source=fs.readFileSync(path.join(__dirname,'test_app_direct_stock_cockpit_browser.cjs'),'utf8');
+ const helper=require('./direct_fixture_failure_receipt.cjs');
+ const start=source.indexOf("     if(failureTelemetry&&editorCase&&stage==='stock-main-editor-original'&&!denied.length&&editorOriginalFirstFrameKind===null){");
+ const end=source.indexOf('     noteFrame(r,result!==undefined,duplicate);',start);assert(start>=0&&end>start);
+ const cap=new Function('failureTelemetry','editorCase','stage','denied','editorOriginalFirstFrameKind','r','raw','editorSelectedRead','editorWire','duplicate','require',source.slice(start,end)+';return editorOriginalFirstFrameKind;');
+ const selected={entity:'fixture'},row={type:'config/entity_registry/get'},wire=new Map([[1,{phase:'original'}]]),read=()=>true;
+ const args=[true,selected,'stock-main-editor-original',[],null,row,'private',read,wire,false,()=>helper];
+ assert.equal(cap(...args),'registry-repeat');assert.equal(cap(...args.map((v,i)=>i===3?['owner']:v)),null);
+ assert.equal(cap(...args.map((v,i)=>i===2?'stock-main-editor-open':v)),null);
+ assert.equal(cap(...args.map((v,i)=>i===0?false:v)),null);
+ assert.equal(cap(...args.map((v,i)=>i===4?'other':v)),'other');
+ assert(source.includes("denied.push('frame');return;"));assert(source.includes('assert.deepEqual(denied,[])'));
+ const a=source.indexOf('    try{await check();}catch(error){',source.indexOf('const exerciseEditorOriginal='));
+ const b=source.indexOf('    const menuLabel=',a);assert(a>=0&&b>a);
+ const f=new Function('check','failureTelemetry','stage','denied','editorOriginalFirstFrameKind','firstHTTP','require','report',`let brainSubstep=null;return (async()=>{try{${source.slice(a,b)}}finally{report(brainSubstep);}})();`);
+ const err=Error('raw-secret');let val;
+ await assert.rejects(f(async()=>{throw err;},true,'stock-main-editor-original',['frame'],'registry-repeat',null,()=>helper,v=>val=v),v=>v===err);assert.equal(val,'editor-original-frame-registry-repeat');
+ await assert.rejects(f(async()=>{throw err;},true,'stock-main-editor-original',[],null,null,()=>helper,v=>val=v),v=>v===err);assert.equal(val,null);
+ await f(async()=>{},true,'stock-main-editor-original',[],null,null,()=>helper,v=>val=v);assert.equal(val,null);
 });
