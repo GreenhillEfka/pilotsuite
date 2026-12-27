@@ -75,7 +75,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await page.waitForFunction(()=>{const g=panel.shadowRoot.querySelector('.metric-grid');return g&&[...g.querySelectorAll('.ps-inline-history-plot')].every(x=>!x.textContent.includes('Verlauf beim Anzeigen')&&!x.textContent.includes('Verlauf wird geladen'));});
   await grid.locator('.ps-inline-history-plot svg').nth(3).waitFor();
   const result=await grid.evaluate(g=>{const cards=[...g.children];window.originalMetricCards=cards;window.originalCharts=[...g.querySelectorAll('.ps-inline-history-plot svg')];return {custom:[...g.querySelectorAll('*')].filter(n=>n.localName.includes('-')).map(n=>n.localName),original:cards.map(c=>c.dataset.psMetricKind)};});
-  assert.equal(result.custom.length,0);
+  assert.equal(result.custom.length,0);assert.deepEqual(result.original,['illuminance','temperature','humidity','coverage']);
   const pin=kind=>grid.locator('[data-ps-metric-pin='+kind+']');
   const order=()=>grid.evaluate(g=>[...g.children].map(c=>c.dataset.psMetricKind));
   await host.getByText('Messwertreihenfolge für diese Ansicht. Nicht gespeichert.').waitFor();

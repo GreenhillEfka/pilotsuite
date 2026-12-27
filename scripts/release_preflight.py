@@ -250,6 +250,46 @@ def inspect_paired_documentation(root: Path, candidate: dict, *, native_changed:
         raise ValueError("paired release native API version mismatch")
 
 
+def _app_only_source_result(root: Path, result: dict) -> dict:
+    current = result["candidate"]
+    if git(root, "ls-tree", current["commit"], "--", "custom_components", "hacs.json"):
+        raise ValueError("App-only candidate still exposes native product or HACS delivery")
+    inspect_paired_documentation(root, current, native_changed=False)
+    return {**result, "target": "app-only", "native_installable": False,
+            "native_publication_authorized": False, "publication_authorized": False}
+
+
+def app_only_preflight(root: Path, candidate: str, published: str) -> dict:
+    """Check one newer App release, not deployment or runtime acceptance."""
+    return _app_only_source_result(root, preflight(root, candidate, published))
+
+
+def check_app_source(root: Path, candidate: str, published: str, *, allow_unchanged: bool = True) -> dict:
+    """Explicit ordinary App source comparison against the trusted event baseline.
+
+    Same-version non-App changes are allowed only after retirement is complete.
+    Historical Native/HACS paths in earlier commits are not current delivery.
+    This is source-level evidence, not CI success or release authorization.
+    """
+    if type(allow_unchanged) is not bool:
+        raise ValueError("invalid App source comparison mode")
+    if git(root, "rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("App-only source comparison needs complete history")
+    current = inspect_release(root, candidate)
+    previous = git(root, "rev-parse", "--verify", "--end-of-options", f"{published}^{{commit}}")
+    version = git(root, "show", f"{previous}:VERSION")
+    if current["version"] != version or not allow_unchanged:
+        return app_only_preflight(root, current["commit"], previous)
+    git(root, "merge-base", "--is-ancestor", previous, current["commit"])
+    if current["app_tree"] != git(root, "rev-parse", f"{previous}:pilotsuite"):
+        raise ValueError("changed application tree reuses a published version")
+    if git(root, "ls-tree", previous, "--", "custom_components", "hacs.json"):
+        raise ValueError("native retirement requires a newer App version")
+    return _app_only_source_result(root, {
+        "source_check": "unchanged_published_application", "candidate": current,
+        "previous_release": {"version": version, "commit": previous},
+        "deployment_authorized": False})
+
 def paired_preflight(root: Path, candidate: str, published: str,
                      previous_native_source: str, expected_version: str, expected_protocol: int) -> dict:
     """Fail closed on changed native product bytes with a reused version."""
@@ -284,15 +324,20 @@ def main() -> None:
     parser.add_argument("--published", required=True, help="last published release commit, not installed version")
     parser.add_argument("--allow-unchanged", action="store_true",
                         help="CI only: allow identical published App and native product trees")
+    parser.add_argument("--app-only", action="store_true", help="explicit current one-App source comparison")
     parser.add_argument("--companion-version", help="expected Core companion manifest version")
     parser.add_argument("--control-protocol", type=int, help="expected native panel protocol")
     parser.add_argument("--previous-native-source", help="previous verified canonical native source commit; not proof of installation or publication")
     args = parser.parse_args()
     paired = [args.companion_version, args.control_protocol, args.previous_native_source]
+    if args.app_only and any(value is not None for value in paired):
+        parser.error("App-only source comparison cannot be combined with paired arguments")
     if any(value is not None for value in paired) and (any(value is None for value in paired) or args.allow_unchanged):
         parser.error("paired release requires --companion-version, --control-protocol and --previous-native-source without --allow-unchanged")
     try:
-        if args.previous_native_source is not None:
+        if args.app_only:
+            result = check_app_source(ROOT, args.candidate, args.published, allow_unchanged=args.allow_unchanged)
+        elif args.previous_native_source is not None:
             result = paired_preflight(ROOT, args.candidate, args.published, args.previous_native_source,
                                       args.companion_version, args.control_protocol)
         else:

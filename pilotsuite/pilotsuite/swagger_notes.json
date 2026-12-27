@@ -233,6 +233,12 @@
   "POST /api/v1/maintenance/savepoints/{point_id}/restore": [
     "Restore after the endpoint's explicit confirmation and freshness checks."
   ],
+  "POST /api/v1/motion-provenance": [
+    "Canonical direct App Ingress only, exact current human administrator before and after the read. Bounded `prepare` and `revalidate` against saved local multi-zone motion relevance mappings and exact revisions. Conditional mapping only: no live HA Registry, State or Recorder read by the mapping, local or HA write, raw registry unique IDs or journal rows, learning permission or action authority."
+  ],
+  "POST /api/v1/motion-relevance-choice": [
+    "Same canonical direct App Ingress and current administrator checks. `inspect` reads one zone’s saved relevance choices; deliberate `choose` or explicit confirmation against the current identity binding and revision can commit one local selection revision and journal entry (`relevant` or `ignored`). Unchanged choices or a missing required confirmation need not write. No HA write, role change, learning activation, device action or Recorder authority. Stale binding returns `409`; a possibly committed write can return `503 outcome_uncertain`: re-read, never retry automatically."
+  ],
   "POST /api/v1/native-session-handoff": [
     "Deliberate same-origin Ingress check, `X-PilotSuite-Session-Handoff: 1`, no body/query. Exact supported Supervisor/Core versions, trusted peer and current human administrator before/after one fixed `get_panels` descriptor check of the explicitly visible administrative PilotSuite entry (not the hidden compatibility route). Returns availability only; no token, actor, URL, configuration or household data. Does not install a panel, authenticate, navigate the host or control devices."
   ],

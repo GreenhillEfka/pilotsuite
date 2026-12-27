@@ -6,7 +6,7 @@ const doc={hidden:false,createElement:tag=>Object.assign(node(tag),{ownerDocumen
 (async()=>{
  for(const file of ['custom_components/pilotsuite_single_action/afterrun_review_view.js','pilotsuite/pilotsuite/web/app-panel/afterrun-review-v1.js']){
   const source=fs.readFileSync(path.join(__dirname,'..',file));
-  const {mountAfterrunEditorComparison,mountExactAfterrunReview}=await import('data:text/javascript;base64,'+source.toString('base64'));
+  const {mountAfterrunEditorComparison,mountExactAfterrunReview,mountAfterrunTrial}=await import('data:text/javascript;base64,'+source.toString('base64'));
   const anchor='binary_sensor.demo',rule='automation.demo',helper='input_number.demo',stepPath='action/0/choose/0/sequence/0';
   const base={helper,minutes:12,grid:[6,24,3],reported:'2026-12-24T11:00:00Z'};
   let basis=base,reads=[],pending=null,hold=false;
@@ -64,6 +64,48 @@ const doc={hidden:false,createElement:tag=>Object.assign(node(tag),{ownerDocumen
   const initialRoot=initial.children[0],[initialLabel,initialButton,initialStatus]=initialRoot.children,initialInput=initialLabel.children[0];
   assert(initialInput.disabled&&initialButton.disabled);assert.equal(initialStatus.textContent,'Aktueller Nachlauf-Helfer nicht bestätigt. Öffne den Regler erneut.');assert.deepEqual([initialInput.min,initialInput.max,initialInput.step],['','','']);
   initialInput.valueAsNumber=15;await initialButton.onclick();assert.equal(initialReads,0);basis=base;initialRoot.syncAfterrun();assert(!initialInput.disabled&&!initialButton.disabled);assert.equal(initialStatus.textContent,'');assert.equal(initialReads,0);await initialButton.onclick();assert.equal(initialReads,1);
+  for(const state of ['metadata_only','expired','empty','unknown','unbound','applied']){
+   const panel=doc.createElement('main'),calls=[];
+   const receipt={available:true,state:['unbound','applied'].includes(state)?'metadata_only':state,baseline:10,candidate:7,starts:'2026-01-01T10:00:00Z',
+    expires:'2026-01-03T10:00:00Z',applied:state==='applied',observed_count:0};
+   let current=true;
+   mountAfterrunTrial(panel,{anchor,rule,helper,path:stepPath,isCurrent:()=>current,readBasis:()=>({...base,grid:[5,30,1]}),
+    readTrial:req=>{calls.push(req.operation);return {...(state==='empty'?{available:false}:receipt),
+     basis_protocol:1,basis:state==='unbound'?null:{minutes:base.minutes,grid:[5,30,1],reported:base.reported,digest:'a'.repeat(64)}};}});
+   await Promise.resolve();
+   const trial=panel.children[0],[,notice,minutes,days,start,result]=trial.children;
+   const editable=state==='expired'||state==='empty',active=state==='metadata_only';
+   for(const label of [minutes,days]){
+    assert.equal(!!label.hidden,!editable);assert.equal(label.children[0].disabled,!editable);
+   }
+   assert.equal(start.disabled,!editable);
+   const text=()=>notice.textContent+' '+result.textContent;
+   assert.equal(text().includes('Nur vorgemerkt. Die Automatik bleibt unverändert.'),active);
+   assert.equal(text().includes('Aktuelle Minutenbasis: 12 Min.'),active);
+   if(active){
+    assert.match(text(),/Testphase vorgemerkt: 7 Min\..+ bis /);
+    current=false;trial.syncAfterrun();current=true;trial.syncAfterrun();
+    assert.doesNotMatch(text(),/Aktuelle Minutenbasis: 12|Nur vorgemerkt|Testphase vorgemerkt/);assert(start.disabled);
+   }
+   assert.deepEqual(calls,['open']);
+  }
+  const emptyBasis={minutes:base.minutes,grid:base.grid,reported:base.reported,digest:'b'.repeat(64)};
+  const empty={available:false,basis_protocol:1,basis:emptyBasis};
+  for(const reply of [empty,{...empty,state:'metadata_only',applied:false},{...empty,state:'metadata_only',applied:true},
+   {...empty,state:'expired'},{...empty,applied:false},{...empty,extra:1},{available:false,basis_protocol:1},
+   {available:false,basis:emptyBasis},{...empty,basis_protocol:'1'},{...empty,basis:null},
+   {...empty,basis:{...emptyBasis,minutes:9}},{...empty,basis:{...emptyBasis,digest:[emptyBasis.digest]}}]){
+   const panel=doc.createElement('main'),calls=[];
+   mountAfterrunTrial(panel,{anchor,rule,helper,path:stepPath,isCurrent:()=>true,readBasis:()=>base,
+    readTrial:req=>{calls.push(req.operation);return reply;}});
+   await Promise.resolve();
+   const [,,minutes,days,start,result]=panel.children[0].children,valid=reply===empty;
+   assert.equal(result.textContent.includes('Keine Testphase vorgemerkt.'),valid);
+   assert.equal(start.disabled,!valid);
+   for(const label of [minutes,days]){assert.equal(label.hidden,!valid);assert.equal(label.children[0].disabled,!valid);}
+   if(!valid){assert.match(result.textContent,/nicht bestätigt|Keine aktuelle serverseitige Basisbestätigung/);start.onclick();}
+   assert.deepEqual(calls,['open']);
+  }
   console.log(file,JSON.stringify(failures),'exact bounds, malformed basis, held reply and explicit valid recovery checked');
   if(failures.length)process.exitCode=1;
  }

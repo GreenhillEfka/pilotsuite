@@ -7,7 +7,7 @@ from math import isfinite
 import re
 
 COMMANDS={'play':'media_play','pause':'media_pause','stop':'media_stop','volume':'volume_set',
-          'volume_up':'volume_up','volume_down':'volume_down','source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
+          'volume_up':'volume_up','volume_down':'volume_down','mute':'volume_mute','source':'select_source','turn_on':'turn_on','turn_off':'turn_off'}
 
 def media_sources(attrs):
     sources=attrs.get('source_list')
@@ -27,7 +27,9 @@ def allowed_media(attrs,kind,features,*,trusted_feature_type=None):
         mask=int(mask)
     return (kind in COMMANDS and type(mask) is int and mask>=0 and not attrs.get('restored')
             and not attrs.get('assumed_state') and bool(mask & features.get(kind,0))
-            and (kind!='source' or bool(media_sources(attrs))))
+            and (kind!='source' or bool(media_sources(attrs)))
+            and (kind!='mute' or type(attrs.get('is_volume_muted')) is bool and
+                 all(key not in attrs or attrs[key] is False for key in ('restored','assumed_state'))))
 
 
 def sonos_singleton_group(entity,state,other_states):
@@ -80,6 +82,17 @@ def direct_media_stop(entity, entry, state, other_states):
                 direct_volume_step(entity,entry,state,other_states))
 
 
+def media_mute_state(state):
+    """Known awake HA mute Boolean, never infer from volume or a toggle."""
+    if not state or state.state not in ('playing','paused','idle','buffering','on'):
+        return None
+    attrs=state.attributes
+    current=attrs.get('is_volume_muted')
+    if type(current) is not bool or any(k in attrs and attrs[k] is not False for k in ('restored','assumed_state')):
+        return None
+    return current
+
+
 def media_command(kind,value,state,reported,features,*,trusted_feature_type=None):
     if not state or state.state in ('unavailable','unknown') or not allowed_media(
             state.attributes,kind,features,trusted_feature_type=trusted_feature_type):
@@ -92,6 +105,9 @@ def media_command(kind,value,state,reported,features,*,trusted_feature_type=None
             return None
     except (ValueError,TypeError):
         return None
+    if kind=='mute':
+        muted=media_mute_state(state)
+        return (COMMANDS[kind],{'is_volume_muted':value}) if type(value) is bool and muted is not None and value is not muted else None
     if kind=='stop' and not media_stop_state(state):
         return None
     if kind=='volume':
@@ -217,10 +233,14 @@ class MediaCommandWitnesses:
         if (not public or not owner or not entry or owner.entity_id!=scope[3] or entry.entity_id!=scope[4] or
             public['entity']!=scope[4] or not kinds or not set(kinds)<=set(COMMANDS)|{'remote'}):
             self._expire();return None
+        # Keep the existing public receipt schema. A mute use additionally
+        # binds the exact server Boolean captured with that existing State.
+        muted=media_mute_state(state) if 'mute' in kinds else None
+        if 'mute' in kinds and muted is None:self._expire();return None
         while len(self.rows)>=self.MAX_LEASES:self.rows.popitem(last=False)
         token=token_hex(32)
         if token in self.rows:self._expire();return None
-        self.rows[token]=(self.loop.time()+self.TTL,scope,owner,entry,state,tuple(kinds),public)
+        self.rows[token]=(self.loop.time()+self.TTL,scope,owner,entry,state,tuple(kinds),public,muted)
         self._expire();return {**public,'token':token}
     def take(self,scope,token):
         # A foreign scope must not consume another connection's receipt. Once
@@ -234,4 +254,5 @@ class MediaCommandWitnesses:
     @staticmethod
     def matches(row,owner,entry,state,kind,revision,trusted_feature_type):
         return bool(row and row[2] is owner and row[3] is entry and row[4] is state and kind in row[5] and
-                    row[6]['revision']==revision and row[6]==native_media_witness_row(state,trusted_feature_type))
+                    row[6]['revision']==revision and row[6]==native_media_witness_row(state,trusted_feature_type) and
+                    (kind!='mute' or type(row[7]) is bool and media_mute_state(state) is row[7]))

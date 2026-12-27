@@ -72,7 +72,7 @@ function start(exe,script,args){
     const ha=metricProof.panel.ha;metricProof.connection=ha.connection;
     return {kinds:cards.map(c=>c.dataset.psMetricKind),rows:cards.map(c=>c.querySelector('[data-ps-sensor-reading]')?.dataset.psSensorReading),registry:!!ha.entities,actor:ha.user.id};
    },scope);
-   assert.deepEqual(initialNodes.kinds,['humidity','illuminance']);assert.deepEqual(initialNodes.rows,[scope.humidity,scope.lux]);
+   assert.deepEqual(initialNodes.kinds,['illuminance','humidity']);assert.deepEqual(initialNodes.rows,[scope.lux,scope.humidity]);
    assert.equal(initialNodes.actor,actor);assert(initialNodes.registry);
    await grid.scrollIntoViewIfNeeded();
    // Allow the existing viewport-triggered chart target to complete, once;
@@ -81,7 +81,7 @@ function start(exe,script,args){
    const baseline=allWS.slice(),ordinary=requests.length,storage=await page.evaluate(()=>JSON.stringify(Object.entries(localStorage)));
    assert.equal(ordinary,1);
    const order=()=>grid.evaluate(g=>[...g.children].map(c=>c.dataset.psMetricKind));
-   await pin('illuminance').focus();await page.keyboard.press('Space');assert.deepEqual(await order(),['illuminance','humidity']);
+   await pin('illuminance').focus();await page.keyboard.press('Space');assert.deepEqual(await order(),['illuminance','humidity']);assert.equal(await pin('illuminance').getAttribute('aria-pressed'),'true');
    assert(await pin('illuminance').evaluate(b=>b===b.getRootNode().activeElement));
    await pin('humidity').focus();await page.keyboard.press('Space');
    await grid.getByRole('button',{name:'Luftfeuchte nach oben'}).focus();await page.keyboard.press('Space');

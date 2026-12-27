@@ -506,15 +506,16 @@ def project_active_paths(raw, binding, run_id, *, current_config, get_state, can
                     or field(field(state,'context'),'id')!=context_id):
                 continue
             if domain=='timer':
-                timer_evidence=(entity,state,updated)
+                timer_evidence=(entity,state,updated,index)
             else:
                 outputs.append((domain,entity,updated,index))
     if not timer_evidence or not outputs:return ()
-    timer,timer_state,timer_updated=timer_evidence
+    timer,timer_state,timer_updated,timer_index=timer_evidence
     expiry=_timestamp(field(field(timer_state,'attributes'),'finishes_at'))
     if not expiry or not now<expiry:return ()
     return tuple({**({'waiting':True} if running and exact_trigger else {}),
-        **({'step_number':index,'output_step':keys[index-1]} if len(plan)>2 and exact_trigger else {}),
+        **({'step_number':index,'output_step':keys[index-1],
+            'timer_step_number':timer_index,'timer_step':keys[timer_index-1]} if exact_trigger else {}),
         **({'input':receipt['input'],'rule':binding.rule} if exact_trigger else {}),
         'timer':timer,output_domain:output,
         'finishes_at':expiry.isoformat(),'timer_updated':timer_updated.isoformat(),

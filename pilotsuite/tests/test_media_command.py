@@ -172,3 +172,18 @@ class MediaCommandTest(unittest.TestCase):
         for group in ([],[entity,'media_player.foreign'],['media_player.foreign'],[entity,entity],'invalid'):
             self.assertFalse(check(entity,entry('androidtv'),state(group_members=group),[]))
         self.assertFalse(check(entity,entry('androidtv'),state(),[state('media_player.foreign',group_members=[entity])]))
+
+    def test_explicit_mute_is_boolean_inverse_of_actual_awake_stock_state(self):
+        features=FEATURES|{'mute':8}
+        for current in (False,True):
+            row=player(8,is_volume_muted=current)
+            self.assertEqual(command('mute',not current,row,TIME.isoformat(),features),('volume_mute',{'is_volume_muted':not current}))
+            for bad in (current,None,0,1,'true',[],{}):
+                self.assertIsNone(command('mute',bad,row,TIME.isoformat(),features))
+            self.assertIsNone(command('mute',not current,row,'2026-12-20T00:00:00Z',features))
+        for row in (player(4,is_volume_muted=False),player(8),player(8,is_volume_muted=None),
+                    player(8,is_volume_muted=0),player(8,is_volume_muted='false'),
+                    player(8,'standby',is_volume_muted=False),player(8,'off',is_volume_muted=False),
+                    player(8,'unknown',is_volume_muted=False),player(8,'unavailable',is_volume_muted=False),
+                    player(8,is_volume_muted=False,restored=True),player(8,is_volume_muted=False,assumed_state=None)):
+            self.assertIsNone(command('mute',True,row,TIME.isoformat(),features))

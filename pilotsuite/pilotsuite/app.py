@@ -35,6 +35,7 @@ from pilotsuite.product_atlas_reader import register_product_atlas_reader
 from pilotsuite.product_run_api import register_product_runs
 from pilotsuite.core.scoped_chat_evidence import passive_day
 from pilotsuite.chat_api import register_chat
+from pilotsuite.learning_entry_api import MOTION_PROVENANCE_PATH, MOTION_RELEVANCE_PATH
 from pilotsuite.styx_assist_api import assist_peer, register_styx_assist
 from pilotsuite.local_knowledge_api import bind_native_publication, local_knowledge_peer, register_local_knowledge
 from pilotsuite.native_lab_write import NativeLabAdapter, NativeLabAuthority, register_native_lab
@@ -61,6 +62,8 @@ async def ingress_guard(request: web.Request, handler: Any) -> web.StreamRespons
             and request.remote not in settings.ingress_allowed_peers):
         raise web.HTTPForbidden(text="Ingress access required")
     normalized = re.sub(r"/{2,}", "/", request.path)
+    if normalized in (MOTION_PROVENANCE_PATH, MOTION_RELEVANCE_PATH) and request.path != normalized:
+        return web.json_response({"error":"invalid_motion_scope"},status=400,headers={"Cache-Control":"no-store"})
     if request.app[SERVICE_KEY]._rescue_error is not None:
         recovery_paths = {'/', '/maintenance', '/health', '/health/ready', '/version', '/api/v1/status',
                           '/api/v1/maintenance', '/api/v1/maintenance/savepoint-summary', '/assets/maintenance.js', '/assets/maintenance.css', '/assets/styles.css',
@@ -199,7 +202,7 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
                               trace_reader=brain_trace_reader)
         from .native_adoption import register_native_adoption
         register_native_adoption(app, service, _live_habitus_inventory, _saved_habitus_profiles)
-        from .learning_entry_api import register_learning_entry
+        from .learning_entry_api import register_learning_entry, register_motion_provenance, register_motion_relevance
         app.router.add_get('/api/v1/habitus-rule-graph', _habitus_rule_graph, allow_head=False)
         from .core.follow_on_scope import resolve_follow_on_scope
         from .follow_on_review import register_follow_on_review
@@ -229,6 +232,8 @@ def create_app(settings: Settings | None = None, *, brain_recorder=None, brain_t
 
         register_learning_entry(app, service_key=SERVICE_KEY, read_inventory=_habitus_inventory,
                                 read_stop_inventory=lambda request: _habitus_inventory(request, projection_locked=True))
+        register_motion_provenance(app, service_key=SERVICE_KEY, read_owner=_ingress_owner_direct_read)
+        register_motion_relevance(app, service_key=SERVICE_KEY, read_owner=_ingress_owner_direct_read)
         register_product_runs(app, service, read_catalog=read_reviewed_runs,
                               pin=resolved.product_run_catalog_sha256,
                               read_authority=product_run_fixture_authority)
@@ -415,24 +420,60 @@ async def _habitus_guidance(request: web.Request) -> web.Response:
     return web.json_response(guidance, headers={'Cache-Control': 'no-store'})
 
 
-async def _ingress_owner_direct_read(request, reader):
+async def _ingress_owner_direct_read(request, reader, *, motion_local=False, relevance_prepare=None,
+                                     relevance_dispatched=None, relevance_active=None):
     from .hermes_catalog_api import ingress_actor,verify_admin
-    settings=request.app[SERVICE_KEY].settings
-    if not settings.canonical_build:
-        return await reader(request)
+    service=request.app[SERVICE_KEY]
+    settings=service.settings
     denied=lambda:web.json_response({'error':'authority_unavailable'},status=403,headers={'Cache-Control':'no-store'})
+    relevance_local=relevance_prepare is not None
+    local=motion_local or relevance_local
+    if not settings.canonical_build:
+        return denied() if local else await reader(request)
     if not settings.supervisor_token:return denied()
     actor=ingress_actor(request,settings)
     transport=request.transport
     def current():
         return (actor is not None and request.app[SERVICE_KEY].settings is settings and request.transport is transport
                 and transport is not None and not transport.is_closing() and ingress_actor(request,settings)==actor)
-    if not current() or request.headers.getall('Sec-Fetch-Site',[]) not in ([],['same-origin']):
+    admitted=current
+    if local:
+        from .app_host_session_api import EXPECTED_ACTOR, _OLD
+        from .learning_entry_api import MOTION_PROVENANCE_PATH, MOTION_RELEVANCE_PATH
+        local_path=MOTION_RELEVANCE_PATH if relevance_local else MOTION_PROVENANCE_PATH
+        store,retired=service.selections,False
+        store_path=store.path
+        def motion_current():
+            nonlocal retired
+            if retired:return False
+            try:
+                if (current() and request.app[SERVICE_KEY] is service and service.selections is store
+                        and store.path==store_path and request.method=='POST' and request.path==local_path
+                        and request.raw_path==local_path and not request.query
+                        and request.headers.getall(EXPECTED_ACTOR,[])==[actor]
+                        and request.headers.getall('Sec-Fetch-Site',[]) in ([],['same-origin'])
+                        and not any(request.headers.getall(key,[]) for key in _OLD)
+                        and (not relevance_local or relevance_active())):
+                    return True
+            except Exception:
+                pass
+            retired=True;return False
+        admitted=motion_current
+    if not admitted() or request.headers.getall('Sec-Fetch-Site',[]) not in ([],['same-origin']):
         return denied()
-    if not await verify_admin(settings.supervisor_token,actor) or not current():return denied()
-    response=await reader(request)
-    if not current() or not await verify_admin(settings.supervisor_token,actor) or not current():return denied()
+    if relevance_local:
+        # A held request body must not inherit a stale pre-write admin check.
+        problem=await relevance_prepare()
+        if not admitted():return denied()
+        if problem is not None:return problem
+    if not await verify_admin(settings.supervisor_token,actor) or not admitted():return denied()
+    response=await reader(request,admitted) if local else await reader(request)
+    if not admitted() or not await verify_admin(settings.supervisor_token,actor) or not admitted():
+        if relevance_local and relevance_dispatched():
+            return web.json_response({'error':'outcome_uncertain'},status=503,headers={'Cache-Control':'no-store'})
+        return denied()
     return response
+
 
 async def _owner_habitus_inventory(request):
     return await _ingress_owner_direct_read(request,_habitus_inventory)

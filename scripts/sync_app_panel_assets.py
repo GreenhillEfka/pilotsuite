@@ -4,16 +4,158 @@ from pathlib import Path
 import runpy
 import hashlib
 import re
+import ast
+import json
+import sys
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).absolute().parents[1]
 package = root / "pilotsuite/pilotsuite"
-manifest_data = runpy.run_path(str(package / "panel_assets.py"))
+_app_identity = runpy.run_path(str(Path(__file__).with_name("app_panel_identity.py")))
+read_regular_app_asset = _app_identity["read_regular_app_asset"]
+read_app_web_assets = _app_identity["read_app_web_assets"]
+_loaded_manifest = _app_identity["read_regular_app_asset_snapshot"](package / "panel_assets.py")
+manifest_data = _app_identity["reviewed_panel_manifest"](_loaded_manifest[0])
 manifest = manifest_data["PANEL_ASSETS"]
 data_manifest = manifest_data["PANEL_DATA_ASSETS"]
 data_hashes = manifest_data["PANEL_DATA_SHA256"]
 source = root / "custom_components/pilotsuite_single_action"
 destination = package / "web/app-panel"
 
+
+
+def app_panel_asset_identity(records, classic_scene):
+    """App-owned panel bundle digest, not a loaded-byte or runtime attestation.
+
+    The caller supplies the exact regular-file bytes from one source/package.
+    This pure checker neither reads the native tree nor interprets its stamp.
+    The full App image/source identity and runtime acceptance are separate.
+    """
+    names = set(manifest) | set(data_manifest)
+    if (set(manifest) & set(data_manifest) or set(data_manifest) != set(data_hashes)
+            or type(records) is not dict or set(records) != names
+            or any(type(content) is not bytes or not content for content in records.values())):
+        raise ValueError("Unexpected App panel asset inventory")
+    for name, expected in data_hashes.items():
+        if hashlib.sha256(records[name]).hexdigest() != expected:
+            raise ValueError(f"Unexpected App static data asset checksum: {name}")
+    scene = records["brain-scene-v5.js"]
+    export = b"\nexport {BrainScene,brainZoneColors};\n"
+    if (type(classic_scene) is not bytes or not classic_scene
+            or not scene.endswith(export) or scene.count(export) != 1
+            or classic_scene != scene[:-len(export)]):
+        raise ValueError("Missing or stale App classic Brain renderer")
+    files = {f"app-panel/{name}": content for name, content in records.items()}
+    files["brain-scene.js"] = classic_scene
+    digest = hashlib.sha256(b"PilotSuite App panel assets v1\0")
+    for name, content in sorted(files.items()):
+        digest.update(name.encode("utf-8") + b"\0" + str(len(content)).encode() + b"\0" + content)
+    return digest.hexdigest()
+
+
+# App-local generation is intentionally separate from the complete file manifest.
+APP_PANEL_BUILD_MARKER = _app_identity["APP_PANEL_BUILD_MARKER"]
+APP_PANEL_BUILD_PATHS = _app_identity["APP_PANEL_BUILD_PATHS"]
+
+
+def app_panel_generation(records, *, require_current=True):
+    panel = {name.removeprefix("app-panel/"): content for name, content in records.items()
+             if name.startswith("app-panel/")}
+    app_panel_asset_identity(panel, records["brain-scene.js"])
+    return _app_identity["app_panel_generation"](records, require_current=require_current)
+
+
+def app_workspace_asset_contract(workspace_source):
+    """Read the exact existing App workspace route contract without importing HA."""
+    tree = ast.parse(workspace_source)
+    stores = [node for node in ast.walk(tree) if isinstance(node, ast.Name)
+              and node.id == "ASSETS" and isinstance(node.ctx, ast.Store)]
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                   and node.targets[0].id == "ASSETS"]
+    if len(stores) != 1 or len(assignments) != 1:
+        raise ValueError("Unexpected App workspace asset declaration")
+    assets = ast.literal_eval(assignments[0].value)
+    if (type(assets) is not tuple or not assets
+            or any(type(name) is not str or not re.fullmatch(r"[a-z0-9_-]+[.](?:js|css)", name)
+                   for name in assets)
+            or len(set(assets)) != len(assets)):
+        raise ValueError("Unexpected App workspace asset inventory")
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "register_workspace"]
+    if len(functions) != 1:
+        raise ValueError("Missing App workspace asset routes")
+    prefix = "/assets/{name:"
+    routes = [node.args[0].value for node in ast.walk(functions[0])
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "add_get" and len(node.args) >= 2
+              and isinstance(node.args[0], ast.Constant)
+              and isinstance(node.args[0].value, str)
+              and node.args[0].value.startswith(prefix)
+              and isinstance(node.args[1], ast.Name) and node.args[1].id == "asset"]
+    if len(routes) != 1 or not routes[0].endswith("}"):
+        raise ValueError("Unexpected App workspace asset route")
+    pattern = routes[0][len(prefix):-1]
+    try:
+        covered = pattern and all(re.fullmatch(pattern, name) is not None for name in assets)
+    except re.error:
+        covered = False
+    if not covered:
+        raise ValueError("App workspace asset route does not cover its inventory")
+    return tuple(sorted(assets)), pattern
+
+
+def app_web_asset_metadata(records, workspace_source):
+    """Canonical identity of App-owned packaged web bytes, not runtime authority.
+
+    The caller supplies the complete regular-file web inventory. The already
+    reviewed panel/data allowlists remain closed. The workspace route contract
+    also has to admit each stock helper; no missing workspace asset or
+    unregistered stock helper can be silently stamped. Other packaged web files are hashed, not newly served.
+    The metadata file belongs outside web/ to avoid self-reference.
+    """
+    if (type(records) is not dict or not records
+            or any(type(name) is not str
+                   or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part)
+                          for part in name.split("/"))
+                   or type(content) is not bytes
+                   for name, content in records.items())
+            or len({name.casefold() for name in records}) != len(records)):
+        raise ValueError("Unexpected App web asset inventory")
+    assets, pattern = app_workspace_asset_contract(workspace_source)
+    required_workspace = {"workspace.js", "workspace-model.js", "workspace.css", "appearance.js"}
+    if not required_workspace <= set(assets):
+        raise ValueError("Missing canonical App workspace entry")
+    required = set(assets) | {"index.html", "styles.css", "brain-scene.js"}
+    if not required <= set(records):
+        raise ValueError("Missing App web asset")
+    helpers = {name for name in records if re.fullmatch(r"stock-[a-z0-9_-]+[.]js", name)}
+    if helpers - set(assets):
+        raise ValueError("Unregistered App stock helper: " + ", ".join(sorted(helpers - set(assets))))
+    panel = {name.removeprefix("app-panel/"): content for name, content in records.items()
+             if name.startswith("app-panel/")}
+    panel_digest = app_panel_asset_identity(panel, records["brain-scene.js"])
+    body = {
+        "schema": "pilotsuite-app-web-assets-v1",
+        "workspace_assets": list(assets),
+        "workspace_route_pattern": pattern,
+        "workspace_source_sha256": hashlib.sha256(workspace_source if type(workspace_source) is bytes
+                                                    else workspace_source.encode("utf-8")).hexdigest(),
+        "panel_sha256": panel_digest,
+        "app_panel_generation": app_panel_generation(records),
+        "files": [{"path": name, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+                  for name, content in sorted(records.items())],
+    }
+
+    def canonical(value):
+        return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+    body["sha256"] = hashlib.sha256(b"PilotSuite App web asset manifest v1\0" + canonical(body)).hexdigest()
+    return canonical(body) + b"\n"
+
+
+def verify_app_web_asset_metadata(metadata, records, workspace_source):
+    """Require the complete canonical bytes, including every path and hash."""
+    return type(metadata) is bytes and metadata == app_web_asset_metadata(records, workspace_source)
 
 
 def check_workspace_theme(check):
@@ -75,12 +217,41 @@ def check_entity_glyphs():
 
 def main():
     parser = ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    check = parser.parse_args().check
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--app-identity", action="store_true",
+                      help="Print canonical App-only asset metadata; never write a file")
+    mode.add_argument("--check-app-identity", action="store_true",
+                      help="Verify packaged App-only metadata; never read native source")
+    args = parser.parse_args()
+    if args.app_identity or args.check_app_identity:
+        try:
+            def compute(docs, records):
+                if _app_identity["reviewed_panel_manifest"](docs["panel_assets.py"]) != manifest_data:
+                    raise ValueError("Changed App panel manifest")
+                expected = app_web_asset_metadata(records, docs["workspace_api.py"])
+                version = re.findall(rb'^VERSION = "([^"]+)"$', docs["__init__.py"], re.M)
+                if version != [json.loads(expected)["app_panel_generation"]["version"].encode("ascii")]:
+                    raise ValueError("App package version differs from panel generation")
+                if args.check_app_identity and docs["app_asset_identity.json"] != expected:
+                    raise ValueError("Stale App web asset metadata")
+                return expected, len(records)
+            expected, count = _app_identity["stable_app_identity_snapshot"](
+                package, _loaded_manifest, compute, check_metadata=args.check_app_identity)
+            # Publish the local diagnostic only after both complete observations
+            # and all ancestor descriptors have been checked.
+            if args.app_identity:
+                sys.stdout.buffer.write(expected)
+            else:
+                print(f"Verified {count} App-owned packaged web assets (exact bytes).")
+        except (OSError, ValueError, SyntaxError, TypeError) as error:
+            raise SystemExit(f"App-only asset identity not confirmed: {error}") from None
+        return
+    check = args.check
     from sync_native_build_identity import sync as sync_build_identity
     from sync_hermes_native_transport import check as check_hermes_transport
     check_hermes_transport()
-    sync_build_identity(True)
+    native_projection = sync_build_identity(True)
     check_workspace_theme(check)
     check_entity_glyphs()
     # The classic standalone Brain/Chat script is another exact projection
@@ -107,8 +278,9 @@ def main():
         raise SystemExit(f"Unlisted files: {sorted(metadata-expected)}")
     for name, original in manifest.items():
         path = destination / name
-        content = (source / original).read_text(encoding="utf-8").replace(
-            "import('/pilotsuite-single-action/", "import('./")
+        content = (native_projection[Path("pilotsuite/pilotsuite/web/app-panel/zone-v27.js")].decode("utf-8")
+                   if name == "zone-v27.js" else (source / original).read_text(encoding="utf-8").replace(
+                       "import('/pilotsuite-single-action/", "import('./"))
         actual = path.read_text(encoding="utf-8") if path.exists() else None
         if actual == content:
             continue

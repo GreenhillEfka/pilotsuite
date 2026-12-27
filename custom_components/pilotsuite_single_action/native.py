@@ -41,7 +41,7 @@ from .scene_scope import SCENE_LABEL, native_scene, mixed_scene_dry
 from .native_end_script_revision import loaded_end_script_revision
 from .switch_wrapper import wrapper_proof
 from .zone_activity_evidence import recorder_zone_activity
-from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, androidtv_remote_command, direct_volume_step, direct_media_stop, matching_androidtv_remote, media_command, sonos_singleton_group, MediaCommandWitnesses
+from .media_command import ANDROIDTV_KEYS, COMMANDS, allowed_media, androidtv_remote_command, direct_volume_step, direct_media_stop, matching_androidtv_remote, media_command, media_mute_state, sonos_singleton_group, MediaCommandWitnesses
 from .zone_scene_snapshot import capture_scene, compare_loaded_light_scene, valid_draft_overlap_rows
 from .lux_proof import condition_projection as project_lux_condition
 from .percent_proof import ROLE as PERCENT_ROLE, trigger_projection as project_percent_trigger
@@ -54,7 +54,7 @@ ADMIN_ZONE_DISCOVERY_READY = False
 # Disabled until genuine native management UI role-loss acceptance.
 NATIVE_MANAGEMENT_WATCH_READY = False
 # Generated source build stamp, captured by the loaded module; not a runtime file scan.
-NATIVE_BACKEND_BUILD = "96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252"
+NATIVE_BACKEND_BUILD = "ea927c2aacd8561640e5df0f8865853c18fd37809c4dd1cc52289c89794d58be"
 DOMAINS = ('light','switch','media_player','fan','input_number','input_boolean')
 READ_ONLY_COVER_CLASSES=frozenset(('blind','curtain','shade','shutter'))
 READ_ONLY_COVER_STATES=frozenset(('open','closed','opening','closing'))
@@ -800,6 +800,7 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
     members=[]
     helper_claims=[]
     device_original_claims=[]
+    ordinary_device_members={}
     thermostats=[]
     vacuums=[]
     covers=[]
@@ -870,7 +871,23 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         if row.domain in DOMAINS and readable(row.entity_id) and (result:=current(hass,anchor,row.entity_id,_inventory=True,_anchor_index=anchor_index,
                 **({'_percent_evidence':evidence} if evidence is not None else {}),
                 **({'_workspace_stock_switch':True} if include_ordinary_stock_switches is True else {}))):
-            members.append({'entity':row.entity_id,'name':result[1].name})
+            member={'entity':row.entity_id,'name':result[1].name}
+            members.append(member)
+            # Passive grouping hint for the already admitted plain admin
+            # inventory only. Never include a wrapper/group, unreliable
+            # State, or a guessed physical identity.
+            if (include_ordinary_stock_switches is True and user.is_admin is True
+                    and not include_helper_identities and not include_device_original_identities
+                    and row.domain in ('light','switch') and isinstance(row.platform,str) and row.platform
+                    and row.platform not in ('group','template','mqtt_template','switch_as_x','universal')
+                    and row.disabled is False and row.hidden_by is None and row.entity_category is None
+                    and type(row.id) is str and re.fullmatch(r'[0-9a-f]{32}',row.id)
+                    and type(row.device_id) is str and re.fullmatch(r'[0-9a-f]{32}',row.device_id)
+                    and result[1].entity_id==row.entity_id and result[1].state in ('on','off')
+                    and 'entity_id' not in result[1].attributes
+                    and all(key not in result[1].attributes or result[1].attributes[key] is False for key in ('restored','assumed_state'))
+                    and (result[0] is None or result[0].zone_id==anchor and result[0].member_id==row.entity_id and result[0].registry_id==row.id)):
+                ordinary_device_members[row.entity_id]=(member,row,row.id,row.device_id,result[1],row.platform)
             if evidence and evidence[0][0] is row:
                 binding,sample=result
                 proof=evidence[0][1]
@@ -915,9 +932,50 @@ def workspace_listing(hass, registry, user, anchor, *, weather_claims=None, weat
         schedule_sources['context']=(schedule_rows,anchor_owners,tags,entity_claims,visual_claims,owner)
     direct_membership=project_zone_label_membership(registry.entities.values(),anchor=anchor,
         tag_owners=ownership,readable_anchors=eligible,can_read=readable)
-    original_inventory=project_workspace_originals(direct_membership,anchor=anchor,registry_get=registry.async_get,
-        state_get=hass.states.get,device_lookup=devices.async_get,can_read=readable,
+    # Reuse the exact existing passive Original projection's row, State and
+    # parent lookups. Observation only; no new HA or registry read, no change
+    # to the closed Original receipt or to the deep action/device roster.
+    seen_rows={};seen_states={};seen_devices={}
+    def observe_lookup(lookup,claims,seen):
+        def read(key):
+            value=lookup(key)
+            if key in claims:
+                if key in seen and seen[key] is not value:seen[key]=None
+                else:seen.setdefault(key,value)
+            return value
+        return read
+    if ordinary_device_members:
+        device_keys={claim[3] for claim in ordinary_device_members.values()}
+        original_registry=observe_lookup(registry.async_get,ordinary_device_members,seen_rows)
+        original_state=observe_lookup(hass.states.get,ordinary_device_members,seen_states)
+        original_device=observe_lookup(devices.async_get,device_keys,seen_devices)
+    else:
+        original_registry,original_state,original_device=registry.async_get,hass.states.get,devices.async_get
+    original_inventory=project_workspace_originals(direct_membership,anchor=anchor,registry_get=original_registry,
+        state_get=original_state,device_lookup=original_device,can_read=readable,
         entity_counts=entity_claims,registry_counts=visual_claims)
+    if ordinary_device_members and original_inventory['truncated'] is False:
+        assignments={item['entity']:item['label_ids'][0] for item in direct_membership['items']
+                     if item['relation']=='assignment' and len(item['label_ids'])==1}
+        for original in original_inventory['items']:
+            entity=original['entity'];claim=ordinary_device_members.get(entity)
+            if claim is None or original['relation']!='assignment':continue
+            member,row,identity,device_id,sample,platform=claim
+            parent=seen_devices.get(device_id);tag=assignments.get(entity)
+            if (original['registry_id']==identity and entity_claims.get(entity)==1 and visual_claims.get(identity)==1
+                    and seen_rows.get(entity) is row and seen_states.get(entity) is sample
+                    and row.id==identity and row.entity_id==entity and row.device_id==device_id and row.platform==platform
+                    and row.disabled is False and row.hidden_by is None and row.entity_category is None
+                    and sample.entity_id==entity and sample.state in ('on','off') and 'entity_id' not in sample.attributes
+                    and all(key not in sample.attributes or sample.attributes[key] is False for key in ('restored','assumed_state'))
+                    and isinstance(row.labels,(set,frozenset)) and isinstance(tag,str) and tag in row.labels
+                    and zone_id and anchor_owners.get(tag)=={zone_id}
+                    and parent is not None and parent.id==device_id and parent.disabled_by is None
+                    and getattr(parent,'entry_type',None) is None and isinstance(parent.labels,(set,frozenset))
+                    and all(isinstance(label,str) for label in row.labels|parent.labels)
+                    and 'habitus_zone' not in row.labels|parent.labels
+                    and not ((row.labels|parent.labels)-{tag}) & anchor_owners.keys()):
+                member['device_id']=device_id
     lighting=lighting_preferences(hass,registry,anchor,members)
     if comparison_sources is not None:comparison_sources.update(rows=[],ids=visual_claims,entities=entity_claims)
     sensor_kwargs={} if comparison_sources is None else {'comparison_rows':comparison_sources['rows']}
@@ -2590,7 +2648,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
 
     media_features={'play':MediaPlayerEntityFeature.PLAY,'pause':MediaPlayerEntityFeature.PAUSE,'stop':MediaPlayerEntityFeature.STOP,
                     'volume':MediaPlayerEntityFeature.VOLUME_SET,'volume_up':MediaPlayerEntityFeature.VOLUME_STEP,
-                    'volume_down':MediaPlayerEntityFeature.VOLUME_STEP,'source':MediaPlayerEntityFeature.SELECT_SOURCE,
+                    'volume_down':MediaPlayerEntityFeature.VOLUME_STEP,'mute':MediaPlayerEntityFeature.VOLUME_MUTE,'source':MediaPlayerEntityFeature.SELECT_SOURCE,
                     'turn_on':MediaPlayerEntityFeature.TURN_ON,'turn_off':MediaPlayerEntityFeature.TURN_OFF}
 
     def media_scope(user,anchor):
@@ -2629,7 +2687,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                            vol.Optional('native_media_witness'):str,
                            vol.Optional('key'):vol.In(tuple(ANDROIDTV_KEYS)),
                            vol.Optional('remote_entity'):str,vol.Optional('remote_registry_id'):str,
-                           vol.Optional('value'):vol.Any(float,int),vol.Optional('source'):str})
+                           vol.Optional('value'):vol.Any(float,int),vol.Optional('muted'):bool,vol.Optional('source'):str})
     @ws.async_response
     async def zone_media_command(_hass,connection,msg):
         user=await source._principal(connection)
@@ -2658,6 +2716,9 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
         if witnessed and (receipt is None or user.is_admin is not True or not MediaCommandWitnesses.matches(
                 receipt,registry.async_get(msg['anchor']),entry,sample,msg['kind'],msg['revision'],MediaPlayerEntityFeature)):
             connection.send_error(msg['id'],'changed','Refresh required');return
+        if ('muted' in msg)!=(msg['kind']=='mute') or msg['kind']=='mute' and (
+                type(msg['muted']) is not bool or any(field in msg for field in ('value','source','key','remote_entity','remote_registry_id'))):
+            connection.send_error(msg['id'],'changed','Refresh required');return
         if msg['kind']=='remote':
             rows=list(registry.entities.values())
             scoped=project_players(msg['anchor'],rows,ar.async_get(hass).async_get_area,dr.async_get(hass).async_get,
@@ -2669,11 +2730,12 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
             domain='remote';service='send_command'
         else:
             kind=msg['kind']
-            if ((entry.platform=='sonos' and kind!='volume' and not sonos_singleton_group(entity,sample,sonos_states(registry))) or
+            if ((kind=='mute' and entry.platform!='sonos') or
+                (entry.platform=='sonos' and kind!='volume' and not sonos_singleton_group(entity,sample,sonos_states(registry))) or
                 (kind in ('volume_up','volume_down') and not direct_volume_step(entity,entry,sample,registered_media_states(registry))) or
                 (kind=='stop' and not direct_media_stop(entity,entry,sample,registered_media_states(registry)))):
                 connection.send_error(msg['id'],'changed','Refresh required');return
-            plan=media_command(kind,msg.get('source') if kind=='source' else msg.get('value'),sample,msg['revision'],media_features,
+            plan=media_command(kind,msg.get('source') if kind=='source' else msg.get('muted') if kind=='mute' else msg.get('value'),sample,msg['revision'],media_features,
                 trusted_feature_type=MediaPlayerEntityFeature)
             if ('source' in msg)!=(kind=='source') or kind in ('source','volume_up','volume_down','stop') and 'value' in msg or any(field in msg for field in ('key','remote_entity','remote_registry_id')) or not plan or not hass.services.has_service('media_player',plan[0]):
                 connection.send_error(msg['id'],'changed','Refresh required');return
@@ -3179,6 +3241,7 @@ async def register(hass,source,*,sidebar=False,http_origin=None,manual_light_evi
                                           trusted_feature_type=MediaPlayerEntityFeature)
                                       and (kind not in ('volume_up','volume_down') or step and sample.state not in ('off','standby'))
                                       and (kind!='stop' or stop)
+                                      and (kind!='mute' or sonos and entry.entity_id==entity and media_mute_state(sample) is not None)
                                       and hass.services.has_service('media_player',service)}
                         if sonos:caps[entity]['sonos_group_singleton']=True
                         if entry and entry.platform=='androidtv':

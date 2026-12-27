@@ -10,7 +10,7 @@ import asyncio
 HERE=Path(__file__).resolve().parent
 MODULE=HERE.parent/'media_command.py' if (HERE.parent/'media_command.py').exists() else HERE.parents[1]/'custom_components/pilotsuite_single_action/media_command.py'
 M=run_path(str(MODULE))
-class Feature(IntFlag):PAUSE=1;STOP=4096;PLAY=16384
+class Feature(IntFlag):PAUSE=1;MUTE=8;STOP=4096;PLAY=16384
 class Loop:
     def __init__(self):self.now=1
     def time(self):return self.now
@@ -136,4 +136,68 @@ class Test(unittest.TestCase):
         features={'pause':1,'play':16384}
         self.assertEqual(M['media_command']('pause',None,self.state,self.state.last_updated.isoformat(),features,trusted_feature_type=Feature),('media_pause',{}))
         self.assertIsNone(M['media_command']('pause',None,self.state,'2026-12-25T02:44:11.349Z',features,trusted_feature_type=Feature))
+    def test_exact_mute_handler_sonos_singleton_current_boolean_and_receipt(self):
+        module=ast.parse(MODULE.with_name('native.py').read_text())
+        handler=next(node for node in ast.walk(module) if isinstance(node,ast.AsyncFunctionDef) and node.name=='zone_media_command')
+        handler.decorator_list=[]
+        self.entry.platform='sonos'
+        self.state.attributes.update(supported_features=Feature.MUTE,group_members=[self.entry.entity_id],is_volume_muted=False)
+        user=SimpleNamespace(id='actor',is_admin=True,permissions=SimpleNamespace(check_entity=lambda *_:True))
+        async def principal(_):return user
+        calls=[]
+        async def spy(*args,**kw):calls.append((args,kw))
+        service=SimpleNamespace(has_service=lambda *a:a==('media_player','volume_mute'),async_call=spy)
+        class Connection:
+            user=SimpleNamespace(id='actor')
+            refresh_token_id='session'
+            def __init__(self):self.replies=[]
+            def send_error(self,*args):self.replies.append(('error',args))
+            def send_result(self,*args):self.replies.append(('result',args))
+        connection=Connection()
+        self.scope=(connection,'actor','session',self.owner.entity_id,self.entry.entity_id)
+        other=[];allowed=[self.entry.entity_id]
+        registry=SimpleNamespace(async_get=lambda key:{self.owner.entity_id:self.owner,self.entry.entity_id:self.entry}.get(key))
+        ns=dict(M,source=SimpleNamespace(_principal=principal),media_witnesses=self.cache,
+            media_scope=lambda actor,anchor:allowed if actor is user and anchor==self.owner.entity_id else [],
+            hass=SimpleNamespace(states={self.entry.entity_id:self.state},services=service),
+            er=SimpleNamespace(async_get=lambda _:registry),POLICY_CONTROL='control',Context=lambda **kw:kw,
+            registered_media_states=lambda _: [self.state,*other],sonos_states=lambda _: [self.state,*other],
+            MediaPlayerEntityFeature=Feature,media_features={'mute':Feature.MUTE})
+        exec(compile(ast.Module(body=[handler],type_ignores=[]),str(MODULE),'exec'),ns)
+        def invoke(receipt,**extra):
+            connection.replies.clear()
+            message={'id':1,'entity':self.entry.entity_id,'anchor':self.owner.entity_id,'kind':'mute',
+                'muted':True,'revision':receipt['revision'],'native_media_witness':receipt['token'],**extra}
+            asyncio.run(ns['zone_media_command'](None,connection,message))
+            return connection.replies[0][0]
+        def issue():return self.issue(kinds=('mute',))
+        receipt=issue();self.assertIsNotNone(receipt)
+        # No new public receipt field or changed existing facts.
+        self.assertEqual(set(receipt),{'entity','revision','native_ms','context','facts','token'})
+        self.assertEqual(len(receipt['facts']),6)
+        self.assertEqual(invoke(receipt),'result')
+        self.assertEqual(invoke(receipt),'error')
+        self.state.attributes['is_volume_muted']=True
+        self.assertEqual(invoke(issue(),muted=False),'result')
+        self.assertEqual(calls,[(('media_player','volume_mute',{'entity_id':self.entry.entity_id,'is_volume_muted':desired}),
+                                 {'blocking':True,'context':{'user_id':'actor'}}) for desired in (True,False)])
+        self.state.attributes['is_volume_muted']=False
+        for extra in ({'muted':False},{'muted':1},{'muted':None},{'value':1},{'source':'x'},
+                      {'key':'select'},{'revision':'2026-12-25T02:44:11.349Z'},{'kind':'pause'}):
+            self.assertEqual(invoke(issue(),**extra),'error')
+        for platform in ('androidtv','androidtv_remote','group','universal'):
+            receipt=issue();self.entry.platform=platform
+            self.assertEqual(invoke(receipt),'error');self.entry.platform='sonos'
+        for group in (None,[],['media_player.peer'],[self.entry.entity_id,'media_player.peer']):
+            receipt=issue();self.state.attributes['group_members']=group
+            self.assertEqual(invoke(receipt),'error');self.state.attributes['group_members']=[self.entry.entity_id]
+        receipt=issue();other.append(SimpleNamespace(entity_id='media_player.peer',attributes={'group_members':[self.entry.entity_id]}))
+        self.assertEqual(invoke(receipt),'error');other.clear()
+        receipt=issue();allowed.clear()
+        self.assertEqual(invoke(receipt),'error');allowed.append(self.entry.entity_id)
+        self.assertEqual(invoke(receipt),'error')
+        receipt=issue();self.state.attributes['is_volume_muted']=True
+        self.assertEqual(invoke(receipt,muted=False),'error','same object changed Boolean must not use old receipt')
+        self.assertEqual(len(calls),2)
+
 if __name__=='__main__':unittest.main()

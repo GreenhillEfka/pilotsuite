@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import tempfile
+from time import monotonic
 from unittest.mock import patch
 
 from aiohttp import ClientSession
@@ -18,6 +19,7 @@ from homeassistant.components import websocket_api as ws
 from homeassistant.components.network import network
 from homeassistant.components.scene.const import DATA_COMPONENT
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar,entity_registry as er,label_registry as lr
@@ -124,11 +126,73 @@ async def run():
                     seq+=1;await client.send_json({'id':seq,'type':DOMAIN+'/'+command,**fields})
                     answer=await client.receive_json(timeout=12);assert answer['id']==seq and answer['success'],answer
                     return answer['result']
+                # Negative production-create witness: reviewing a scene is
+                # not a write, and demoting this exact isolated actor before
+                # confirmation must not store or register anything.
+                await hass.async_block_till_done()
+                before_review=await hass.async_add_executor_job(store.list)
+                assert before_review==(unrelated,)
+                watched_members={anchor.entity_id,lamp.entity_id}
+                def scene_registry():
+                    return {row.entity_id:row for row in registry.entities.values()
+                            if row.entity_id.startswith('scene.') or row.entity_id in watched_members}
+                def scene_states():
+                    return {state.entity_id:state for state in hass.states.async_all('scene')}
+                before_registry=scene_registry()
+                before_states=scene_states()
+                assert unrelated_id in before_registry and unrelated_id in before_states
+                assert before_states['scene.legacy_pilotsuite_scene'] is legacy
+                assert hass.states.get(lamp.entity_id) is initial
+                service_events=[];registry_events=[]
+                stop_service=hass.bus.async_listen(EVENT_CALL_SERVICE,
+                    lambda event:service_events.append((event.data.get('domain'),event.data.get('service'))))
+                stop_registry=hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED,
+                    lambda event:registry_events.append(event.data.get('entity_id'))
+                    if str(event.data.get('entity_id','')).startswith('scene.') or event.data.get('entity_id') in watched_members else None)
+                async def unchanged_creation_basis():
+                    await hass.async_block_till_done()
+                    assert await hass.async_add_executor_job(store.list)==before_review
+                    rows,states=scene_registry(),scene_states()
+                    assert rows.keys()==before_registry.keys() and all(rows[key] is old for key,old in before_registry.items())
+                    assert states.keys()==before_states.keys() and all(states[key] is old for key,old in before_states.items())
+                    assert hass.states.get(lamp.entity_id) is initial and hass.states.get('scene.legacy_pilotsuite_scene') is legacy
+                    assert not calls and not service_events and not registry_events
+                try:
+                    review_started=monotonic()
+                    revoked_review=await native('managed_scene_prepare',anchor=anchor.entity_id,name='Revoked scene',selected=[lamp.entity_id])
+                    assert revoked_review['status']=='ready' and revoked_review['anchor']==anchor.entity_id
+                    assert revoked_review['name']=='Revoked scene' and revoked_review['selected']==[lamp.entity_id]
+                    assert revoked_review['rows']==[{'entity':lamp.entity_id,'state':{'state':'off'}}] and revoked_review['seconds']==30
+                    revoked_receipt=revoked_review['receipt']
+                    assert isinstance(revoked_receipt,str) and len(revoked_receipt)==32
+                    await unchanged_creation_basis()
+                    await hass.auth.async_update_user(actor,group_ids=[GROUP_ID_READ_ONLY])
+                    try:
+                        assert not actor.is_admin and not actor.is_owner and not client.closed
+                        assert monotonic()-review_started<30
+                        seq+=1
+                        await client.send_json({'id':seq,'type':DOMAIN+'/managed_scene_confirm',
+                            'anchor':anchor.entity_id,'receipt':revoked_receipt,'confirmed':True})
+                        denied=await client.receive_json(timeout=12)
+                        assert denied.get('id')==seq and denied.get('type')=='result' and monotonic()-review_started<30
+                        assert (
+                            denied.get('success') is False and denied.get('error')=={'code':'unauthorized','message':'Unauthorized'} and 'result' not in denied
+                            or denied.get('success') is True and denied.get('result')=={'status':'unavailable'} and 'error' not in denied
+                        ),denied
+                        await unchanged_creation_basis()
+                    finally:
+                        await hass.auth.async_update_user(actor,group_ids=[GROUP_ID_ADMIN])
+                    assert actor.is_admin and not actor.is_owner and not client.closed
+                    await unchanged_creation_basis()
+                finally:
+                    stop_registry();stop_service()
+                print(f'PASS genuine Core {version("homeassistant")} ordinary scene review and same-session pre-confirm admin revocation: zero storage, registry or service change')
                 # Ordinary production create-only route, not a seeded DB row
                 # or a staged synthetic save receipt.
                 review=await native('managed_scene_prepare',anchor=anchor.entity_id,name='Original scene',selected=[lamp.entity_id])
                 assert review['status']=='ready',review
                 create_receipt=review['receipt']
+                assert create_receipt!=revoked_receipt
                 saved=await native('managed_scene_confirm',anchor=anchor.entity_id,receipt=create_receipt,confirmed=True)
                 assert saved['status']=='stored_registration_pending',saved
                 await hass.async_block_till_done()

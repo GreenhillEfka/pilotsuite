@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/workspace.js'),'utf8');
 const start=source.indexOf('event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);');
-const end=source.indexOf('const href=a?.getAttribute',start);
+const end=source.indexOf('const sidebarUtility=a&&sidebar.contains(a),maintenanceSection=',start);
 assert(start>=0&&end>start,'actual App hash menu handler');
 // Extract only the existing hash-link branch body, including route selection
 // and enter/leave dispatch; do not model or duplicate the route itself.
@@ -19,7 +19,8 @@ function fixture({width,state,next='native-settings',accepted=true}){
   route:hash=>hash.slice(4),dirty:()=>false,exactZone:x=>x,operatorPreview:false,readBrief:()=>{throw Error('wrong route');},say:()=>{},
   navigate(next,options){calls.push([next,JSON.parse(JSON.stringify(options))]);if(!accepted)return false;ctx.view=next;return true;},zoneHistory:(_next,dst)=>dst,
   history:{pushState(data,_title,hash){historyPushes.push([JSON.parse(JSON.stringify(data)),hash]);}},setMenu(value){menu.push(value);}};
- const dispatch=vm.runInNewContext(branch,ctx);
+ const sidebar=source.slice(source.indexOf(' function jumpNativeSidebarZone('),source.indexOf(' let connectionStatusNode,'));
+ const dispatch=vm.runInNewContext(sidebar+branch,ctx);
  const click=()=>dispatch(a,{preventDefault(){},stopImmediatePropagation(){}});
  return {ctx,panel,facade,connection,a,toggle,calls,historyPushes,menu,pending:()=>pending,click};
 }

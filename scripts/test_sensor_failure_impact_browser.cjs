@@ -72,7 +72,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   await exactChart.scrollIntoViewIfNeeded();await exactChart.locator('svg').waitFor();
   await exactChart.click();await detail.waitFor();await history.waitFor();
   const original=bundled?host.getByRole('button',{name:'Details in PilotSuite: Arbeitszimmerfenster mit langem Sensor-Namen',exact:true}):
-   host.getByRole('button',{name:'In Home Assistant öffnen',exact:true});
+   host.getByRole('button',{name:'In Home Assistant öffnen: Arbeitszimmerfenster mit langem Sensor-Namen',exact:true});
   await original.press('Enter');
   if(bundled){const dialog=host.getByRole('dialog',{name:'Entitätsdetails in PilotSuite'});
    await dialog.getByText('sensor.exact_lux',{exact:true}).waitFor();

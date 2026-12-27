@@ -76,6 +76,22 @@ function psManualValue(mapping,sample){
 }
 // END SHARED ENTITY GLYPHS
 
+// App-direct cover grouping reuses exact owned stock member IDs. This is
+// presentation only: no native revision, class, position or service proof.
+function psStockCoverMembers(members,enabled){
+  const counts=new Map();
+  if(enabled!==true||!Array.isArray(members)||members.length>2048)return new Set();
+  for(const row of members){
+    const id=Object.getOwnPropertyDescriptor(row??{},'entity')?.value;
+    if(typeof id==='string'&&/^cover\.[a-z0-9_]{1,192}$/.test(id))counts.set(id,(counts.get(id)??0)+1);
+  }
+  return new Set([...counts].filter(([,n])=>n===1).map(([id])=>id));
+}
+function psStockCoverDetails(id,mode,embedded,scopedConcrete,canEntityDetails){
+  return mode==='stock-direct'&&!embedded&&typeof id==='string'&&/^cover\.[a-z0-9_]{1,192}$/.test(id)&&
+    scopedConcrete.has(id)&&canEntityDetails?.(id)===true;
+}
+
 // Same German normalization as the workspace and the existing zone index.
 export function brainSearchKey(value){
   return String(value??'').toLocaleLowerCase('de-DE').normalize('NFD')
@@ -104,18 +120,18 @@ export function brainSearchCandidates(zones,scopes=[]){
   const validAnchor=value=>typeof value==='string'&&/^binary_sensor\.[a-z0-9_]{1,160}$/.test(value);
   const validEntity=value=>typeof value==='string'&&/^[a-z0-9_]{1,64}\.[a-z0-9_]{1,160}$/.test(value);
   const validDevice=value=>typeof value==='string'&&/^[a-zA-Z0-9_.:-]{1,225}$/.test(value);
-  const label=value=>typeof value==='string'&&value.trim()&&!/[\x00-\x1f\x7f]/.test(value)?value.trim().slice(0,160):null;
+  const label=(value,limit=160)=>typeof value==='string'&&value.trim()&&!/[\x00-\x1f\x7f]/.test(value)?value.trim().slice(0,limit):null;
   const bounded=(value,max)=>Array.isArray(value)?value.slice(0,max):[];
   const byZone=new Map(),conflicts=new Set(),entries=new Map(),ambiguous=new Set();
   for(const item of bounded(zones,128)){
     if(!validAnchor(item?.anchor)||!label(item.name))continue;
-    const name=label(item.name);
+    const name=label(item.name,320);
     if(byZone.has(item.anchor)&&byZone.get(item.anchor)!==name)conflicts.add(item.anchor);
     else byZone.set(item.anchor,name);
   }
   for(const key of conflicts)byZone.delete(key);
   const add=(zone,kind,id,name)=>{
-    const text=label(name),zoneName=byZone.get(zone);
+    const text=label(name,kind==='zone'?320:160),zoneName=byZone.get(zone);
     if(!zoneName||!text)return;
     const key=JSON.stringify([zone,kind,id]),existing=entries.get(key);
     // A conflicting projection must not silently pick a friendly name.
@@ -290,7 +306,12 @@ export function brainStandaloneSceneInventory(rows,grouping){
 }
 export function brainDeviceControlRows(device, members){
   const ids=new Set(device?.entities??[]);
-  return members.filter(row=>ids.has(row.entity)&&/^(?:light|switch)\.[a-z0-9_]+$/.test(row.entity));
+  // Same compact-device order as the Zone for the admitted light/switch
+  // subset: lights first, then exact entity IDs (not translated names).
+  // The ordinary zone browsing order and selected-device cap stay separate.
+  return members.filter(row=>ids.has(row.entity)&&/^(?:light|switch)\.[a-z0-9_]+$/.test(row.entity))
+    .sort((a,b)=>Number(b.entity.startsWith('light.'))-Number(a.entity.startsWith('light.'))||
+      (a.entity<b.entity?-1:a.entity>b.entity?1:0));
 }
 function brainLightReport(row,dimmable){
   const attributes=row?.attributes,brightness=attributes?.brightness;
@@ -341,10 +362,12 @@ const BRAIN_COVERAGE_ENTITIES=1024,BRAIN_COVERAGE_RULES=64;
 const BRAIN_COVERAGE_MAX_LINKS=2*BRAIN_COVERAGE_ENTITIES*BRAIN_COVERAGE_RULES;
 const coverageEntity=id=>typeof id==='string'&&/^[a-z0-9_]{1,64}\.[a-z0-9_]{1,248}$/.test(id);
 const coverageRule=id=>typeof id==='string'&&/^automation\.[a-z0-9_]{1,128}$/.test(id);
-// Stay within the existing native brain_topology.py literal domain contract,
-// never turn a merely admitted device into a configured source/target.
+// Keep the existing sensor and target vocabularies; a literal state
+// participant may additionally be a supported device in a configured graph.
+// Mere admission never makes a device a source/target.
 const coverageSourceId=id=>typeof id==='string'&&/^(?:binary_sensor|sensor|input_boolean|input_number|input_select|timer)\.[a-z0-9_]{1,128}$/.test(id);
 const coverageTargetId=id=>typeof id==='string'&&/^(?:light|switch|climate|media_player|fan|vacuum|scene|cover|humidifier|lock|script)\.[a-z0-9_]{1,128}$/.test(id);
+const coverageTriggerSourceId=(kind,id)=>kind==='state'?(coverageSourceId(id)||coverageTargetId(id)):kind==='numeric_state'&&coverageSourceId(id);
 const coverageTimerId=id=>typeof id==='string'&&/^timer\.[a-z0-9_]{1,128}$/.test(id);
 const coverageVirtual=new Set(['time','time_pattern','sun','event','device','template','webhook','calendar','tag','zone','homeassistant']);
 // Weak identity only: the page consumer accepts an immutable projection this
@@ -371,7 +394,7 @@ function boundedCoverageRelations(rule){
     rule.targets.some(id=>!coverageTargetId(id)&&!(coverageTimerId(id)&&timers.includes(id))))return false;
   for(const row of rule.sources){
     if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.kind!=='string')return false;
-    if(['state','numeric_state'].includes(row.kind)){if(!coverageSourceId(row.entity))return false;}
+    if(['state','numeric_state'].includes(row.kind)){if(!coverageTriggerSourceId(row.kind,row.entity))return false;}
     else if(!coverageVirtual.has(row.kind)||has(row,'entity'))return false;
   }
   return boundedCoverageConditions(rule);
@@ -654,13 +677,18 @@ export function brainPlayerSummary(row){
   return [status,title,level].filter(Boolean).join(' · ');
 }
 const deviceMetricKinds={temperature:'Temperatur',humidity:'Luftfeuchte',illuminance:'Helligkeit',battery:'Batterie'};
+function brainMetricValid(raw,unit){
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw))return false;
+  const n=Number(raw);
+  return Number.isFinite(n)&&!(unit==='lx'&&n<0)&&!(n===0&&/[1-9]/.test(raw.split(/[eE]/,1)[0]));
+}
 export function brainDeviceReadingRows(device, states){
   const values=[];
   for(const id of device?.entities??[]){
     if(!/^sensor\.[a-z0-9_]+$/.test(id))continue;
     const row=states?.[id], a=row?.attributes, kind=a?.device_class, unit=a?.unit_of_measurement;
     if(!Object.hasOwn(deviceMetricKinds,kind)||a?.restored||a?.assumed_state||
-       typeof row.state!=='string'||!row.state.trim()||!Number.isFinite(Number(row.state))||
+       typeof row.state!=='string'||!brainMetricValid(row.state.trim(),unit)||
        typeof unit!=='string'||!unit.trim()||unit.length>12)continue;
     values.push({id,kind,label:deviceMetricKinds[kind],value:Number(row.state),unit});
   }
@@ -669,10 +697,21 @@ export function brainDeviceReadingRows(device, states){
 // Reads only the already projected exact native device group. No matching
 // on names, unit-only inference, combining channels, or extra HA requests.
 function brainEnergyMemberIds(members){return new Set(members.map(row=>row.entity));}
-export function brainDeviceEnergyRows(device, states, members){
-  return brainDeviceEnergyRowsFromMembers(device,states,brainEnergyMemberIds(members));
+// The existing selected-zone sensor receipt may disclose a registry/State
+// contradiction. It only vetoes an exact device member; it never supplies a
+// value, class, device membership or positive reading authority.
+function brainEnergySensorEvidence(sensors){
+  const evidence=new Map();
+  for(const row of Array.isArray(sensors)?sensors:[]){
+    if(typeof row?.entity!=='string'||!/^sensor\.[a-z0-9_]+$/.test(row.entity))continue;
+    evidence.set(row.entity,evidence.has(row.entity)?null:row);
+  }
+  return evidence;
 }
-function brainDeviceEnergyRowsFromMembers(device,states,memberIds){
+export function brainDeviceEnergyRows(device, states, members, sensors=[]){
+  return brainDeviceEnergyRowsFromMembers(device,states,brainEnergyMemberIds(members),brainEnergySensorEvidence(sensors));
+}
+function brainDeviceEnergyRowsFromMembers(device,states,memberIds,sensorEvidence){
   const entities=[...new Set(device?.entities??[])];
   const relevant=entities.some(id=>memberIds.has(id)&&
     (id.startsWith('light.')||(/^switch\.[a-z0-9_]+$/.test(id)&&
@@ -689,7 +728,15 @@ function brainDeviceEnergyRowsFromMembers(device,states,memberIds){
       (a.state_class===undefined||a.state_class===null||a.state_class==='measurement');
     const energy=kind==='energy'&&['Wh','kWh'].includes(unit)&&['total','total_increasing'].includes(a?.state_class);
     if(!power&&!energy||Number(row.state)<0&&!(power&&a.state_class==='measurement'))continue;
-    readings.push({id,kind,label:power?'Aktuelle Leistung':'Energiezähler (kumuliert)',value:Number(row.state),unit});
+    if(sensorEvidence.has(id)){
+      const receipt=sensorEvidence.get(id),dimensions=receipt?.energy_candidate_dimensions;
+      if(!receipt||receipt.energy_candidate_conflict===true||
+        (dimensions!=null&&(!Array.isArray(dimensions)||dimensions.length!==1||dimensions[0]!==kind))||
+        (receipt.device_class!=null&&receipt.device_class!==''&&receipt.device_class!==kind)||
+        (receipt.unit!=null&&receipt.unit!==''&&!(power?['W','kW']:['Wh','kWh']).includes(receipt.unit)))continue;
+    }
+    const label=power?(a.state_class==='measurement'?'Aktuelle Leistung':'Leistungswert gemeldet · Messsemantik nicht bestätigt'):'Energiezähler (kumuliert)';
+    readings.push({id,kind,label,value:Number(row.state),unit});
   }
   return readings.sort((a,b)=>Number(b.kind==='power')-Number(a.kind==='power')||a.id.localeCompare(b.id));
 }
@@ -765,7 +812,7 @@ export function brainSearchRuleBindings(rules,parameters){
 }
 // Read-only annotations from the already projected exact rule. These
 // are configuration associations, never an executed condition or causal edge.
-export function brainRuleAssociations(rule,parameters,visiblePaths,nameFor=id=>id){
+export function brainRuleAssociations(rule,parameters,visiblePaths,nameFor=id=>id,configuredHelperScope=null){
   if(!/^automation\.[a-z0-9_]{1,128}$/.test(rule?.entity??''))return {nodes:[],links:[]};
   const nodes=[],links=[],groups=Array.isArray(rule.conditions)?rule.conditions.slice(0,16):[];
   const counts=new Map();
@@ -811,12 +858,96 @@ export function brainRuleAssociations(rule,parameters,visiblePaths,nameFor=id=>i
     nodes.push({key,kind:'helper',label:'Original-Helfer · '+binding.name+' · '+binding.minutes+' Min.',binding});
     links.push([key,'branch:'+binding.path]);
   }
+  // The direct configured projector can name this single existing basis
+  // helper, but cannot provide the loaded native comparison/binding proof.
+  // Use the ordinary configuration-edge layer, never a helper action.
+  if(!binding&&Object.isFrozen(rule)&&rule.incomplete===true&&typeof configuredHelperScope==='function'){
+    const expected=['action/0/choose/0/sequence/0','action/1/then/0'];
+    const rows=steps.filter(step=>Object.hasOwn(step??{},'configured_afterrun_helper'));
+    const own=(row,key)=>{const entry=row&&Object.getOwnPropertyDescriptor(row,key);return entry?.enumerable===true&&Object.hasOwn(entry,'value')?entry.value:undefined;};
+    const helper=own(rows[0],'configured_afterrun_helper'),timer=own(own(rows[0],'targets'),'0');
+    if(rows.length===2&&typeof helper==='string'&&/^input_number\.[a-z0-9_]{1,128}$/.test(helper)&&
+       typeof timer==='string'&&/^timer\.[a-z0-9_]{1,128}$/.test(timer)&&
+       expected.every(path=>rows.filter(row=>own(row,'path')===path).length===1)&&
+       rows.every(row=>Object.isFrozen(row)&&own(row,'configured_afterrun_helper')===helper&&
+         Array.isArray(own(row,'targets'))&&Object.isFrozen(row.targets)&&row.targets.length===1&&own(row.targets,'0')===timer&&
+         !Object.hasOwn(row,'configured_operation'))){
+      let admitted=false;try{admitted=configuredHelperScope(helper)===true&&configuredHelperScope(timer)===true;}catch{}
+      const visible=expected.filter(path=>paths.includes(path));
+      if(admitted&&visible.length){
+        const key='helper:'+helper;
+        nodes.push({key,kind:'helper',label:'Konfigurierter Basis-Helfer · '+nameFor(helper)+' · Dauer nicht berechnet',configuredReference:true});
+        for(const path of visible)links.push([key,'branch:'+path]);
+      }
+    }
+  }
   if(nodes.some(node=>node.key==='condition:global'))for(const lux of brainLuxConditionBindings(rule,parameters)){
     const key='helper:'+lux.helper;if(nodes.some(node=>node.key===key))continue;
     nodes.push({key,kind:'helper',label:'Original-Helfer · '+lux.name+' · '+lux.lx+' lx',binding:lux});
     links.push([key,'condition:global']);
   }
   return {nodes,links};
+}
+// Existing graph identities only. An at-read waiting receipt cannot add
+// an edge, an output or a condition that is missing from this visible page.
+// Read only the direct App's distinct normalized presentation fields.
+// Never reinterpret native automation State.current or a configured edge.
+function brainReportedAutomationCount(states,id,kind='rule'){
+  const own=(o,k)=>{const d=o&&Object.getOwnPropertyDescriptor(o,k);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+  try{
+    if(kind==='rule'?!/^automation[.][a-z0-9_]{1,192}$/.test(id):kind!=='zone'||!/^binary_sensor[.][a-z0-9_]{1,160}$/.test(id))return null;
+    const row=own(states,id),attrs=own(row,'attributes'),state=own(row,'state');
+    if(own(row,'entity_id')!==id||!attrs||typeof attrs!=='object'||Array.isArray(attrs)||
+       ['restored','assumed_state'].some(key=>key in attrs&&own(attrs,key)!==false)||
+       kind==='rule'&&!['on','off'].includes(state))return null;
+    const count=own(attrs,kind==='rule'?'reported_automation_current':'reported_running_rules');
+    return Number.isSafeInteger(count)&&count>=0&&count<=(kind==='rule'?1024:2048)?count:null;
+  }catch{return null;}
+}
+function brainStockWaitingPairs(value,rule,executionEdges,configurationLinks,shownNodes){
+  const own=(o,k)=>{const d=o&&Object.getOwnPropertyDescriptor(o,k);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+  const dense=a=>Array.isArray(a)&&Object.isFrozen(a)&&Reflect.ownKeys(a).length===a.length+1&&
+    Array.from({length:a.length},(_,i)=>own(a,String(i))).every(v=>v!==undefined);
+  try{
+    if(!value||!Object.isFrozen(value)||Reflect.ownKeys(value).length!==2||!Array.isArray(rule?.conditions))return [];
+    const edges=own(value,'edges'),conditions=own(value,'conditions'),ruleId=rule?.entity;
+    if(!dense(edges)||edges.length!==2||!dense(conditions)||conditions.length>2||
+       !edges.every(row=>dense(row)&&row.length===2&&row.every(id=>typeof id==='string')))return [];
+    const [[input,owner],[from,branch]]=edges;
+    if(owner!==ruleId||from!==ruleId||!/^binary_sensor[.][a-z0-9_]{1,128}$/.test(input)||
+       !Array.isArray(rule.sources)||rule.sources.length!==1||rule.sources[0].entity!==input||rule.sources[0].kind!=='state'||
+       typeof branch!=='string'||!branch.startsWith('branch:'))return [];
+    const path=branch.slice(7),steps=rule.steps?.filter(step=>step.path===path);
+    if(steps?.length!==1||!['delay','wait_template','wait_for_trigger'].includes(steps[0].configured_operation)||steps[0].targets?.length!==0)return [];
+    const expected=new Map();
+    const global=rule.conditions?.filter(group=>group.scope==='global');
+    if(global?.length>1)return [];
+    if(global?.length===1)expected.set('condition:global',[ruleId,true]);
+    if(path==='action/0'){}
+    else if(/^action\/0\/(?:then|else)\/0$/.test(path))expected.set('condition:action/0/if',[branch,path==='action/0/then/0']);
+    else if(/^action\/0\/choose\/[0-7]\/sequence\/0$/.test(path))expected.set('condition:'+path.split('/').slice(0,4).join('/'),[branch,true]);
+    else return [];
+    if(conditions.length!==expected.size)return [];
+    const matches=(a,b,rows)=>Array.isArray(rows)&&rows.filter(row=>row[0]===a&&row[1]===b).length===1;
+    const node=(key,kind)=>Array.isArray(shownNodes)&&shownNodes.filter(row=>row.key===key&&row.kind===kind).length===1;
+    if(!node(input,'input')||!node(ruleId,'rule')||!node(branch,'branch')||
+       !edges.every(([a,b])=>matches(a,b,executionEdges)))return [];
+    const seen=new Set(),rows=edges.map(([a,b])=>Object.freeze([a,b,'reached']));
+    for(const row of conditions){
+      if(!dense(row)||row.length!==3||typeof row[0]!=='string'||typeof row[1]!=='string'||typeof row[2]!=='boolean')return [];
+      const [a,b,passed]=row,scope=a.startsWith('condition:')?a.slice(10):'';
+      if(!node(a,'condition')||!matches(a,b,configurationLinks)||seen.has(a)||
+         rule.conditions?.filter(group=>group.scope===scope).length!==1)return [];
+      const required=expected.get(a);if(!required||required[0]!==b||required[1]!==passed)return [];
+      seen.add(a);
+      if(scope==='global'){if(b!==ruleId||!passed)return [];}
+      else if(scope==='action/0/if'){
+        if(b!==branch||path!=='action/0/'+(passed?'then':'else')+'/0')return [];
+      }else if(!/^action\/0\/choose\/[0-7]$/.test(scope)||!passed||b!==branch||path!==scope+'/sequence/0')return [];
+      rows.push(Object.freeze([a,b,passed?'passed':'false']));
+    }
+    return Object.freeze(rows);
+  }catch{return [];}
 }
 // Literal configured path captions are presentation only, never execution order.
 export function brainConfiguredPathLabel(path){
@@ -1015,23 +1146,55 @@ function brainCurrentPathPairs(paths,selected){
   const step=brainCurrentOutputStep(path,selected);
   if(!step)continue;
   const branch='branch:'+step.path;add(path.rule,branch);add(branch,path.output);
+  const timerStep=brainCurrentTimerStep(path,selected,step);
+  if(timerStep){const timerBranch='branch:'+timerStep.path;add(path.rule,timerBranch);add(timerBranch,path.timer);}
  }
  return current;
 }
 // One presentation-only, expiring arrival cue per visible overview marker.
 // A motion preference change retires, never restarts, already seen arrivals.
 function brainPresenceArrivalPulse(doc,current){
-  const win=doc.defaultView,motion=win?.matchMedia?.('(prefers-reduced-motion: no-preference)'),pulses=new Map();
+  const win=doc.defaultView,motion=win?.matchMedia?.('(prefers-reduced-motion: no-preference)'),pulses=new Map(),observations=new Map();
   let disposed=false;
   const retire=pin=>{const timer=pulses.get(pin);if(timer!==undefined)win.clearTimeout(timer);pulses.delete(pin);pin.toggleAttribute('data-presence-arrival',false);};
-  const clear=()=>{for(const pin of pulses.keys())retire(pin);};
+  const retireObserved=pin=>{
+    const cue=observations.get(pin);if(!cue)return;observations.delete(pin);
+    cue.marker.removeEventListener('animationend',cue.done);
+    cue.marker.removeEventListener('animationcancel',cue.done);
+    cue.marker.hidden=true;cue.notice.hidden=true;
+  };
+  const clearObserved=()=>{for(const pin of observations.keys())retireObserved(pin);};
+  const clear=()=>{for(const pin of pulses.keys())retire(pin);clearObserved();};
   const supported=typeof motion?.addEventListener==='function'&&typeof motion?.removeEventListener==='function';
   if(supported)motion.addEventListener('change',clear);
   // Use only the already rendered marker/ancestor state. Prune visits at
   // most currently active arrivals, not the full roster or new HA data.
   const visible=pin=>!disposed&&supported&&motion.matches&&!doc.hidden&&doc.visibilityState!=='hidden'&&
     pin.isConnected===true&&!pin.hidden&&typeof pin.closest==='function'&&!pin.closest('[hidden]')&&current(pin)===true;
+  const observedVisible=(pin,cue)=>{
+    try{
+      return !disposed&&supported&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+        pin.isConnected===true&&pin.ownerDocument===doc&&!pin.hidden&&typeof pin.closest==='function'&&!pin.closest('[hidden]')&&
+        [...pin.getClientRects()].some(rect=>Number.isFinite(rect.width)&&Number.isFinite(rect.height)&&rect.width>0&&rect.height>0)&&current(pin)===true&&
+        cue.marker.parentNode===pin&&cue.marker.isConnected&&cue.marker.ownerDocument===doc&&
+        cue.notice.parentNode===cue.row&&cue.notice.isConnected&&cue.notice.ownerDocument===doc&&cue.row.isConnected&&
+        cue.current()===true;
+    }catch{return false;}
+  };
   return {
+    observed(pin,marker,notice,row,isCurrent){
+      const old=observations.get(pin);
+      if(old){if(observedVisible(pin,old))return;retireObserved(pin);}
+      const cue={marker,notice,row,current:isCurrent,done:null};
+      if(!observedVisible(pin,cue))return;
+      cue.done=event=>{
+        if(event.currentTarget===marker&&event.target===marker&&
+           ['ps-zone-observed-activity','ps-zone-observed-activity-static'].includes(event.animationName)&&observations.get(pin)===cue)retireObserved(pin);
+      };
+      observations.set(pin,cue);marker.addEventListener('animationend',cue.done);marker.addEventListener('animationcancel',cue.done);
+      marker.hidden=false;notice.hidden=false;
+    },
+    clearObserved,
     update(pin,was,state){
       retire(pin);
       if(was!=='off'||state!=='on'||!visible(pin))return;
@@ -1039,7 +1202,7 @@ function brainPresenceArrivalPulse(doc,current){
       const timer=win.setTimeout(()=>{if(pulses.get(pin)===timer)retire(pin);},1000);
       pulses.set(pin,timer);
     },
-    prune(){for(const pin of pulses.keys())if(!visible(pin))retire(pin);},
+    prune(){for(const pin of pulses.keys())if(!visible(pin))retire(pin);for(const [pin,cue] of observations)if(!observedVisible(pin,cue))retireObserved(pin);},
     clear,
     dispose(){disposed=true;clear();if(supported)motion.removeEventListener('change',clear);},
   };
@@ -1055,6 +1218,18 @@ function brainCurrentOutputStep(path,rule){
  if(rule?.entity!==path.rule||!Array.isArray(rule.steps)||rule.steps.length>64||typeof path.outputStep!=='string'||!/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(path.outputStep)||!Number.isInteger(path.stepNumber)||Number(path.outputStep.at(-1))+1!==path.stepNumber)return null;
  const matches=rule.steps.filter(row=>row?.path===path.outputStep);
  return matches.length===1&&brainConfiguredStepTargets(matches[0]).filter(id=>id===path.output).length===1?matches[0]:null;
+}
+// The timer branch is another exact step from the same proved execution.
+// A legacy/coarse receipt cannot identify it, even with a configured timer.
+function brainCurrentTimerStep(path,rule,outputStep){
+ if(!outputStep||!/^timer\.[a-z0-9_]{1,128}$/.test(path.timer??'')||!Array.isArray(rule.timer_targets)||rule.timer_targets.filter(id=>id===path.timer).length!==1||
+    typeof path.timerStep!=='string'||!/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(path.timerStep)||
+    !Number.isInteger(path.timerStepNumber)||Number(path.timerStep.at(-1))+1!==path.timerStepNumber||
+    path.timerStep===outputStep.path||path.timerStep.slice(0,-1)!==outputStep.path.slice(0,-1))return null;
+ const matches=rule.steps.filter(row=>row?.path===path.timerStep);
+ if(matches.length!==1||!Object.hasOwn(matches[0],'path')||'configured_operation' in matches[0])return null;
+ const targets=brainConfiguredStepTargets(matches[0]);
+ return targets.length===1&&targets[0]===path.timer?matches[0]:null;
 }
 // One presentation channel for named marker hover, proven mesh hover and
 // keyboard/list focus. Stale clears cannot erase a newer exact region.
@@ -1199,7 +1374,7 @@ function brainQuickPeekPosition(region,width,height){
   return {x,y};
 }
 
-export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,prepareSensorHistory=null,onOverview,memberName,embeddedZoneControlTarget=null,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,canOpenOffMapOriginal,onOffMapOriginal,preparePassiveOriginal=null,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,mediaSiblingScope,cameraAdapter,prepareAnatomy,onOverviewAnatomySettled=null,stockOriginalOnly=false,observePaths=true,embedded=false,passiveConfiguredAssociations=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null,defaultAnatomy=false,onLevelChange=null,onOpenMotionRoutes=null,passiveTimerScopeCurrent=null,selectionScopeCurrent=null,ruleOperationText=null,configuredTimeSnapshotText=null}) {
+export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,prepareSensorHistory=null,onOverview,memberName,embeddedZoneControlTarget=null,onOriginalEntity,onEntityDetails,canEntityDetails,canOpenOriginalEntity,canOpenOffMapOriginal,onOffMapOriginal,preparePassiveOriginal=null,createDeviceControl,onRuleParameter,onRuleHelper,onManualMode,mountRuleComparison,onMediaAction,canMediaAction,mediaSiblingScope,cameraAdapter,closeDirectCamera=null,prepareAnatomy,onOverviewAnatomySettled=null,stockOriginalOnly=false,observePaths=true,embedded=false,passiveConfiguredAssociations=false,cameraOriginalNotice=false,loadRegistrySearch=null,watchRegistrySearch=null,mountAssistant=null,inlineEntityDetailsMode=null,onInlineDetailClosed=null,mountSceneCard=null,defaultAnatomy=false,onLevelChange=null,onOpenMotionRoutes=null,passiveTimerScopeCurrent=null,selectionScopeCurrent=null,ruleOperationText=null,configuredTimeSnapshotText=null,configuredTimeScopeCurrent=null,readCurrentStockEffect=null,readCurrentStockWaiting=null,readOverviewRulePair=null,renewSelectedDeviceAnatomy=null,reportedAutomationScopeCurrent=null}) {
   const svgNS='http://www.w3.org/2000/svg', doc=host.ownerDocument;
   // Only private static source rules enter this sheet. Constructible sheets
   // work under Home Assistant's stock style-src 'self' without a policy change.
@@ -1223,7 +1398,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(clean.length>=100)break;
     if(typeof row?.anchor!=='string'||!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(row.anchor)||
       typeof row.name!=='string'||!row.name.trim()||seen.has(row.anchor))continue;
-    seen.add(row.anchor);clean.push({key:row.anchor,label:row.name.trim().slice(0,160)});
+    // Include the qualified anchor and collision suffix in the display budget.
+    seen.add(row.anchor);clean.push({key:row.anchor,label:row.name.trim().slice(0,320)});
   }
   const overviewSearch=brainOverviewSearchCandidates(rows,id=>memberName?.(id)||id)
     .filter(row=>row.kind!=='zone'&&clean.some(zone=>zone.key===row.zone));
@@ -1409,6 +1585,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     ['verified-history','Historisch belegter Regelweg','.brain-verified-history'],
     ['verified','Neu bestätigter Regelweg','.brain-verified-edge.brain-verified-live,.brain-verified-live .brain-verified-edge'],
     ['active-path','Pfad läuft','.brain-running-path'],
+    ['stock-effect','Regel beendet · aktueller HA-Nachlauf und Ziel im selben Laufkontext','.brain-current-effect-path'],
+    ['stock-wait','Wartepfad beim Lesen belegt · kurze Momentaufnahme','.brain-stock-wait-read-path'],
+    ['stock-wait-false','Bedingung beim Lesen nicht erfüllt · Sonst-Zweig erreicht','.brain-stock-wait-condition-false'],
     ['overview-current','Umrandeter Zonenpunkt · belegter aktueller Pfad','[data-overview-current-path]'],
     ['timer','Nachlauf aktiv','.brain-timer-active'],
     ['target','Ziel aus Regelspur','.brain-resolved-target'],
@@ -1424,8 +1603,12 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     elem('p','','Hier erscheinen alle unterstützten Beispielzeichen, auch wenn sie in der aktuellen Karte nicht eingezeichnet sind.'),
     elem('p','','💡 Licht · 🔌 bestätigte Steckdose · ⏻ Schalter · 🔊 Mediengerät · 📷 Kamera · 🌡 Temperatur · ☀ Helligkeit. Symbole benennen den Typ, nicht den Schaltzustand.'),
     elem('p','','Die Farbe kennzeichnet die Zone. Eine kräftigere Segmentfarbe zeigt gemeldete Anwesenheit. Ein umrandeter Zonenpunkt zeigt einen belegten laufenden Pfad.'),
+    elem('p','','Eine gestrichelte Kontur einer symbolischen Zonenfläche zeigt denselben belegten laufenden Pfad, auch wenn der Zonenpunkt gerade nicht sichtbar ist.'),
     elem('p','','Ein aktiver Nachlauf ist ein von Home Assistant gemeldeter Timer. Er zeigt nicht, welche Regel ihn gestartet hat oder ob ein Gerät reagiert hat.'),
     elem('p','','Ein laufender Pfad verbindet einen belegten Regellauf mit dem aktiven Nachlauf und demselben eingeschalteten Gerät. Die Pfadnummer am Regelknoten verweist auf dieselbe Nummer in der Liste.'),
+    elem('p','','Die direkte App-Regelwirkung zeigt nur den aktuell von Home Assistant gemeldeten Nachlauf und das eingeschaltete Ziel im selben belegten, abgeschlossenen Laufkontext. Sie bestätigt keine laufende Regel und keine physische Gerätewirkung.'),
+    elem('p','','Der Wartepfad zeigt nur die beim Lesen belegten Auslöser, Bedingungen und den erreichten noch offenen Wartepfad. Die kurze Momentaufnahme bestätigt keine danach ausgeführte Zielaktion. Eine gesonderte Linie bezeichnet eine nicht erfüllte Bedingung im erreichten Sonst-Zweig.'),
+    elem('p','','Das gelbe Läuft-Abzeichen zeigt nur aktuell von Home Assistant gemeldete Regeldurchläufe. Es bestätigt weder ihre Ursache noch einen Regelpfad oder eine Gerätewirkung.'),
     elem('p','','Eine gedämpfte gestrichelte Regelspur zeigt einen historischen Schritt; eine durchgehende hervorgehobene Regelspur wurde neu bestätigt. Keine der beiden bestätigt den aktuellen Gerätezustand. Auch ein Ziel aus der Regelspur bestätigt für sich noch keine Gerätewirkung.'),
     elem('p','','Die kurz gestrichelte Linie für den manuellen Modus zeigt nur: Der zugeordnete Helfer und die Leuchte sind eingeschaltet. Sie zeigt weder eine Person noch die Ursache des Einschaltens.'),
     elem('p','','Die Raute am Regelknoten zeigt eine konfigurierte Bedingung, aber keinen belegten Stopp oder dessen Ursache.'),
@@ -1462,7 +1645,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   const ruleReceiptNote=elem('p','brain-timer-note brain-rule-receipt-note');ruleReceiptNote.hidden=true;
   const verifiedLane=elem('section','brain-active-timers brain-verified-lane'),
     verifiedHeading=elem('h3','','Letzte belegte Läufe'),verifiedPath=elem('ul','');
-  let recentReceipts=null,activePaths=[],activePathsTimeout=null,activePathsScheduledFor=null,activePathsLease=0,activePathStatus='unavailable',activePathsStartup=false;
+  let recentReceipts=null,activePaths=[],activePathsTimeout=null,activePathsScheduledFor=null,activePathsLease=0,activePathsDeadline=0,activePathStatus='unavailable',activePathsStartup=false;
   const activeLane=elem('section','brain-active-timers brain-active-paths'),activeList=elem('ul','');
   const activeHeading=elem('h3','','Belegte, laufende Pfade');activeHeading.tabIndex=-1;
   const activeCue=elem('button','brain-active-path-cue');activeCue.type='button';activeCue.hidden=true;
@@ -1616,7 +1799,24 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   }
   // Keep the read identity private. A retained passive result cannot become
   // a drill, a device card or a replacement read with the same entity ID.
-  const passiveProofs=new WeakMap();
+  const passiveProofs=new WeakMap(),deviceHints=new WeakMap();
+  // Only a complete registry hint may nominate a player, never grant its Original.
+  function rememberMediaHints(hints,data){
+    if(data.partial!==false)return;
+    for(const hint of hints){
+      if(hint.kind!=='device')continue;
+      const scopes=data.scopes.filter(s=>s.anchor===hint.zone);
+      if(scopes.length!==1||scopes[0].devices.length>128)continue;
+      const groups=scopes[0].devices.filter(d=>d?.id===hint.id),ids=groups[0]?.entities;
+      if(groups.length!==1||!Array.isArray(ids)||ids.length>128)continue;
+      const players=ids.filter(id=>typeof id==='string'&&id.startsWith('media_player.'));
+      if(!players.length)continue;
+      const [id]=players;
+      deviceHints.set(hint,players.length===1&&/^media_player\.[a-z0-9_]{1,128}$/.test(id)&&
+        scopes[0].devices.filter(d=>Array.isArray(d?.entities)&&d.entities.includes(id)).length===1&&
+        scopes[0].members.filter(r=>r?.entity===id).length===1?id:null);
+    }
+  }
   let passiveStatus=null;
   function samePassiveRead(a,b){
     const x=passiveProofs.get(a),y=passiveProofs.get(b);
@@ -1632,12 +1832,21 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const available=!access||access.current()===true;
     if(passiveStatus!==status)return;
     if(searchSelection.hidden||searchSelection.textContent!==text){clearPassiveStatus();return;}
-    if(hits.some(row=>samePassiveRead(hit,row)&&hit.serviceHint===row.serviceHint&&hit.label===row.label)){
+    if((!status.deviceCurrent||available&&status.deviceCurrent())&&
+       hits.some(row=>samePassiveRead(hit,row)&&hit.serviceHint===row.serviceHint&&hit.label===row.label)){
       if(!available){status.original?.remove();status.original=null;status.access=null;}
       return;
     }
     clearPassiveStatus();
     searchSelection.hidden=true;searchSelection.textContent='';
+  }
+  function showPassiveHit(row,deviceCurrent=null){
+    const fresh=passiveServiceHits(currentOverview()).find(hit=>hit.id===row.id&&hit.zone===row.zone);
+    if(!fresh||!samePassiveRead(row,fresh))return;
+    const text=fresh.label+' · '+fresh.serviceHint+' · Kein eigener Kartenpunkt.';
+    passiveStatus={hit:fresh,text,deviceCurrent};
+    searchSelection.textContent=text;
+    searchSelection.hidden=false;mountPassiveOriginal(passiveStatus);
   }
   function mountPassiveOriginal(status){
     const {hit,text}=status;
@@ -1651,6 +1860,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const current=()=>passiveStatus===status&&view.isConnected&&generation===searchGeneration&&zone?.key===hit.zone&&
       !selected&&!selectedDevice&&!selectedSensor&&!searchSelection.hidden&&searchSelection.textContent===text&&
       open.isConnected&&!open.closest('[hidden]')&&open.getClientRects().length>0&&access.current()===true&&
+      (!status.deviceCurrent||status.deviceCurrent())&&
       passiveServiceHits(currentOverview()).some(row=>samePassiveRead(hit,row)&&row.serviceHint===hit.serviceHint&&row.label===hit.label);
     const open=button(zoneSearch,'Home-Assistant-Original öffnen',async()=>{
       if(pending||!current())return;
@@ -1683,7 +1893,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   function locateSearchResult(target){
     if(embedded||!view.isConnected)return;
     let row=currentSearchCandidates().find(value=>value.zone===target.zone&&value.kind===target.kind&&value.id===target.id);
-    if(!row||target.serviceHint&&!samePassiveRead(target,row))return;
+    if(!row||target.serviceHint&&!samePassiveRead(target,row)||
+      row.kind==='device'&&row!==target&&(deviceHints.has(target)||deviceHints.has(row)))return;
     const wasDense=!!denseMode&&!selected&&!selectedDevice&&!selectedSensor;denseMode=null;
     if(wasDense){
       const initialZone=zone,initialGeneration=searchGeneration,initialInventory=scopedStandaloneInventory;
@@ -1709,20 +1920,32 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       Promise.resolve(onDrill(row.zone)).then(()=>{
         if(generation!==searchGeneration||!view.isConnected||zone?.key!==row.zone||
           selected||selectedSensor||selectedDevice||(scene?.manualCameraRevision??0)!==manual)return;
-        const fresh=currentSearchCandidates().find(value=>value.zone===row.zone&&value.kind===row.kind&&value.id===row.id);
+        const hits=currentSearchCandidates(),fresh=hits.find(value=>value.zone===row.zone&&value.kind===row.kind&&value.id===row.id);
         if(fresh)locateSearchResult(fresh);
+        else if(row.kind==='device'&&deviceHints.has(row)){
+          if(!currentOverview().includes(row))return;
+          const id=deviceHints.get(row),hit=hits.find(h=>h.zone===row.zone&&h.kind==='entity'&&h.id===id&&h.serviceHint==='In mehreren Zonen genutzt');
+          if(hit){
+            const {scope}=passiveProofs.get(hit),{entities}=mediaSiblingScope(row.zone,true)??{};
+            const own=(obj,key)=>obj&&!Array.isArray(obj)&&Object.getOwnPropertyDescriptor(obj,key)?.value,entry=own(entities,id);
+            const deviceCurrent=()=>{
+              const live=mediaSiblingScope(row.zone,true),items=scope.original_inventory?.items;
+              if(entry&&deviceHints.get(row)===id&&currentOverview().includes(row)&&live?.scope===scope&&
+                 live.entities===entities&&own(entities,id)===entry&&own(entry,'device_id')===row.id&&
+                 Array.isArray(items)&&items.length<=512&&items.filter(item=>item?.relation==='shared_service'&&
+                   typeof item.entity==='string'&&item.entity.startsWith('media_player.')&&
+                   own(own(entities,item.entity),'device_id')===row.id).length===1)return true;
+              deviceHints.set(row,null);return false;
+            };
+            if(deviceCurrent())return showPassiveHit(hit,deviceCurrent);
+          }
+          searchSelection.textContent='Kein eindeutiger Gerätetreffer. Bitte nach der Entität suchen.';searchSelection.hidden=false;
+        }
         else{rejectedOverview.add(overviewKey(row));refreshSearch();searchSelection.textContent='Zuordnung nicht mehr bestätigt. Kein Punkt ausgewählt.';searchSelection.hidden=false;}
       },()=>{});
       return;
     }
-    if(row.serviceHint){
-      const fresh=passiveServiceHits(currentOverview()).find(hit=>hit.id===row.id&&hit.zone===row.zone);
-      if(!fresh||!samePassiveRead(row,fresh))return;
-      const text=fresh.label+' · '+fresh.serviceHint+' · Kein eigener Kartenpunkt.';
-      passiveStatus={hit:fresh,text};
-      searchSelection.textContent=text;
-      searchSelection.hidden=false;mountPassiveOriginal(passiveStatus);return;
-    }
+    if(row.serviceHint)return showPassiveHit(row);
     if(row.kind==='rule'){
       const rule=rules.find(value=>value.entity===row.id);
       if(rule){showRule(rule);scene?.frameScope();}
@@ -1843,7 +2066,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const helperMatches=row.kind==='entity'&&row.zone===zone?.key?scopedSearchRuleBindings.filter(value=>value.helper===row.id):[];
       const item=elem('li',''),caption=row.serviceHint??(helperMatches.length===1?'Original-Helfer · '+helperMatches[0].ruleName:row.kind==='entity'&&row.id.startsWith('scene.')?'Szene':({zone:'Zone',rule:'Automation',device:'Gerät',entity:'Entität'})[row.kind]);
       // Ranking returns display copies. Keep the exact receipt on the button.
-      const target=row.serviceHint?candidates.find(hit=>hit.serviceHint&&hit.zone===row.zone&&hit.id===row.id):row;
+      const target=row.serviceHint?candidates.find(hit=>hit.serviceHint&&hit.zone===row.zone&&hit.id===row.id):
+        row.kind==='device'?candidates.find(hit=>hit.kind==='device'&&hit.zone===row.zone&&hit.id===row.id):row;
       const choose=button(item,'',()=>locateSearchResult(target));
       const key=overviewKey(row);
       searchResultKeys.set(choose,key);
@@ -1872,6 +2096,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         data.scopes.some(row=>!Array.isArray(row.members)||!Array.isArray(row.rules)||!Array.isArray(row.devices))||
         data.scopes.reduce((total,row)=>total+row.members.length+row.rules.length,0)>1024)throw Error('index');
       registrySearch=brainSearchCandidates(clean.map(row=>({anchor:row.key,name:row.label})),data.scopes).filter(row=>row.kind!=='zone');
+      rememberMediaHints(registrySearch,data);
       registryStatus='ready';registryPartial=data.partial;rejectedOverview.clear();
       registryExpiry=setTimeout(()=>{if(generation===registryGeneration){resetRegistry();searchRegistryStatus.textContent='Zuordnungsindex abgelaufen. Bei Bedarf erneut durchsuchen.';}},120000);
       searchRegistryStatus.textContent=registryPartial?'Zuordnungsindex teilweise verfügbar. Treffer können fehlen.':'Zuordnungsindex gelesen. Treffer sind vorläufig.';
@@ -1894,7 +2119,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     else buttons[at+(event.key==='ArrowDown'?1:-1)]?.focus();
   });
   searchClear.onclick=()=>{cancelSearchFlight();searchInput.value='';clearSearchSelection();refreshSearch();searchInput.focus();};
-  let cameraScope=null,anatomicalArrival=null;
+  let cameraScope=null,anatomicalArrival=null,deviceSensorReturn=null;
   function setCameraScope(key,overview=false,goUp=null,retainSelectedAnatomy=false){
     if(!scene)return;
     const switching=key!==cameraScope;
@@ -1928,11 +2153,104 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const keepSelected=retainSelectedAnatomy===true&&!switching&&!overview&&view.isConnected&&view.dataset.brainLevel==='zone'&&
       key==='zone:'+zone?.key&&miniAnatomy?.anchor===zone?.key&&!!miniAnatomy.presentation?.selectedVisualId&&
       miniAnatomy.presentation.symbolicAssignmentOnly!==true&&miniAnatomy.current()===true&&stage.dataset.anatomyMini==='true';
+    // Exact current retained group only. This is presentation custody,
+    // never a new device/Original grant or a different geometry loader.
+    scene.selectedInteriorGroup=keepAtlas&&view.dataset.brainLevel==='device'&&selectedDevice?
+      Object.freeze({id:selectedDevice.id,entities:Object.freeze([...selectedDevice.entities])}):null;
         scene.setScope(overview?'P':null,switching&&(!previous||!!adopt)&&!keepAnatomical&&!keepAtlas,false,overview,goUp,adopt,...(keepSelected||keepAtlas?[true]:[]));
     if(adopt){
       stage.classList.remove('brain-semantic-arrival');
       requestAnimationFrame(()=>{if(cameraScope===key&&stage.isConnected)stage.classList.add('brain-semantic-arrival');});
     }
+  }
+  // A camera handoff is one-use local presentation only. The new Full must
+  // independently admit its zone; never copy a renderer, selected entities
+  // or an old bookmark. The same normalized camera fields are used in both.
+  function zoneCameraPose(camera){
+    const pose={yaw:camera?.yaw,pitch:camera?.pitch,distance:camera?.distance,panX:camera?.panX??0,panY:camera?.panY??0};
+    return Object.values(pose).every(Number.isFinite)&&Math.abs(pose.yaw)<=360&&Math.abs(pose.pitch)<=75&&
+      pose.distance>=3.2&&pose.distance<=8&&Math.abs(pose.panX)<=.2&&Math.abs(pose.panY)<=.2?Object.freeze(pose):null;
+  }
+  function zoneCameraSurfaceCurrent(camera){
+    try{
+      const visible=node=>{const r=node.getBoundingClientRect(),css=doc.defaultView.getComputedStyle(node);
+        return node.isConnected&&!node.hidden&&node.ownerDocument===doc&&
+          [r.left,r.top,r.right,r.bottom,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&
+          css.display!=='none'&&css.visibility==='visible'&&Number(css.opacity)>0;};
+      return !mapFailed&&!doc.hidden&&doc.visibilityState!=='hidden'&&camera===scene&&camera.view===view&&camera.stage===stage&&
+        camera.lifetime.signal.aborted===false&&view.parentElement===host&&stage.parentElement===view&&
+        visible(host)&&visible(view)&&visible(stage);
+    }catch{return false;}
+  }
+  let miniCameraPoseRetired=false;
+  function captureMiniZoneCameraPose(anchor){
+    if(miniCameraPoseRetired||!embedded||zone?.key!==anchor||selected||selectedDevice||selectedSensor||
+       view.dataset.brainLevel!=='zone'||cameraScope!=='zone:'+anchor)return null;
+    try{
+      const camera=scene,scopeAtCapture=camera?.scope;
+      const basis=()=>zoneCameraSurfaceCurrent(camera)&&camera.scope===scopeAtCapture&&scopeAtCapture?.spatialOverview===false&&
+        zone?.key===anchor&&!selected&&!selectedDevice&&!selectedSensor&&view.dataset.brainLevel==='zone'&&cameraScope==='zone:'+anchor;
+      const current=()=>basis()&&selectionScopeCurrent?.(anchor)===true&&basis();
+      if(!current()){miniCameraPoseRetired=true;return null;}
+      if(camera.flight||camera.zoomTransfer)return null;
+      const pose=zoneCameraPose(camera.camera);
+      if(!current()){miniCameraPoseRetired=true;return null;}
+      return pose;
+    }catch{miniCameraPoseRetired=true;return null;}
+  }
+  // One stable selected atlas on each side of the direct Back traversal.
+  // Only five camera numbers cross mounts. A gesture always wins.
+  function zoneCameraReturn(anchor,visualId,take){
+    const binding=miniAnatomy,camera=scene,scope=camera?.scope,before=zoneCameraPose(camera?.camera);
+    if(!before||!binding||binding.anchor!==anchor||!visualId||binding.presentation?.selectedVisualId!==visualId||
+       !binding.presentation.volumeAtlasToken||binding.presentation.volumeAtlasRequired!==true)return null;
+    const manual=camera.manualCameraRevision??0;
+    const stable=()=>zoneCameraSurfaceCurrent(camera)&&camera.scope===scope&&scope?.spatialOverview===false&&
+      miniAnatomy===binding&&zone?.key===anchor&&!selected&&!selectedDevice&&!selectedSensor&&
+      view.dataset.brainLevel==='zone'&&cameraScope==='zone:'+anchor&&!camera.flight&&!camera.zoomTransfer&&
+      (camera.manualCameraRevision??0)===manual&&Object.keys(before).every(k=>(camera.camera[k]??0)===before[k]);
+    const ready=()=>stable()&&binding.result==='ready'&&binding.note?.isConnected&&!binding.presenceRetired&&
+      !!binding.renderer&&binding.renderer===camera.anatomyRenderer&&camera.anatomyMini===true&&
+      stage.dataset.anatomyMini==='true'&&stage.dataset.anatomyUnderlay==='true';
+    if(!stable())return null;
+    let spent=false;
+    const use=()=>{
+      if(spent)return null;spent=true;
+      try{
+        if(!ready())return null;
+        if(!embedded)return before;
+        const pose=zoneCameraPose(take());
+        if(pose&&ready()){camera.camera={...pose};camera.draw();}
+      }catch{}
+      return null;
+    };
+    if(!embedded)return use;
+    if(binding.result==='ready')use();else binding.returnReady=use;
+  }
+  function prepareMiniZoneCameraArrival(anchor,offered){
+    const pose=zoneCameraPose(offered),camera=scene;
+    if(embedded||!pose||zone||selected||selectedDevice||selectedSensor||view.dataset.brainLevel!=='overview'||
+       cameraScope!=='overview'||!zoneCameraSurfaceCurrent(camera)||camera.scope?.spatialOverview!==true||camera.flight||camera.zoomTransfer)return null;
+    const priorScope=camera.scope,revision=camera.manualCameraRevision??0,before=zoneCameraPose(camera.camera);
+    if(!before)return null;
+    let spent=false;
+    // Before publishing the fresh selected rows, check that the user did
+    // not move the new overview while its existing scoped read was pending.
+    return ()=>{
+      if(spent)return null;spent=true;
+      const now=zoneCameraPose(camera.camera);
+      if(!now||Object.keys(before).some(key=>now[key]!==before[key])||!zoneCameraSurfaceCurrent(camera)||
+         camera.scope!==priorScope||cameraScope!=='overview'||zone||(camera.manualCameraRevision??0)!==revision||camera.flight||camera.zoomTransfer)return null;
+      let applied=false;
+      return ()=>{
+        if(applied)return false;applied=true;
+        const current=()=>zoneCameraSurfaceCurrent(camera)&&camera.scope!==priorScope&&camera.scope?.spatialOverview===false&&
+          view.dataset.brainLevel==='zone'&&zone?.key===anchor&&!selected&&!selectedDevice&&!selectedSensor&&
+          cameraScope==='zone:'+anchor&&(camera.manualCameraRevision??0)===revision&&!camera.flight&&!camera.zoomTransfer;
+        try{if(!current()||selectionScopeCurrent?.(anchor)!==true||!current())return false;}catch{return false;}
+        camera.camera={...pose};camera.draw();return true;
+      };
+    };
   }
   const pulses=new Map();
   const clearPulses=()=>{for(const timer of pulses.values())clearTimeout(timer);pulses.clear();previous=new Map();};
@@ -1962,11 +2280,13 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     dot.setAttribute('fill',anatomicalColors?.get(key)??zoneColors.get(key));swatch.append(dot);
     return swatch;
   };
+  let zoneCrumb=null;
   const crumb=(level,label,action,key=null)=>{
     const b=button(crumbs,label,action);if(level)b.setAttribute('aria-current','location');
     if(denseMode){const lease=denseProjection,mode=denseMode,click=b.onclick;
       b.onclick=event=>{if(b.isConnected&&denseMode===mode&&denseScopeCurrent(lease))click?.(event);};}
-    const swatch=key&&zoneSwatch(key);if(swatch)b.prepend(swatch);
+    if(key)zoneCrumb=b.lastChild;
+    const swatch=key&&zoneSwatch(key);if(swatch)b.prepend(swatch);return b;
   };
   const quickHistory=elem('aside','brain-quick-history');
   quickHistory.setAttribute('role','tooltip');
@@ -2329,12 +2649,17 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   function originalClickPresentation(owner,key){
     const native=inlineEntityDetailsMode==='native';
     const admitted=()=>native?canOpenOriginalEntity?.(key)===true:canEntityDetails?.(key)===true;
-    if(!['app','native'].includes(inlineEntityDetailsMode)||!admitted()||!hitAuthorized()||!hitVisible(owner)||quickPinned||
+    const direct=inlineEntityDetailsMode==='stock-direct'&&/^(?:light|switch|fan|media_player|climate|vacuum|remote|cover)[.][a-z0-9_]+$/.test(key);
+    if(!(['app','native'].includes(inlineEntityDetailsMode)||direct)||!admitted()||!hitAuthorized()||!hitVisible(owner)||quickPinned||
       !scopedConcrete.has(key)||scopedCameras.includes(key))return null;
-    const prior={zone,scope:scene.scope,key:cameraScope,pose:{...scene.camera},manual:scene.manualCameraRevision??0};
+    const camera=scene,prior={zone,scope:scene.scope,key:cameraScope,pose:{...scene.camera},manual:scene.manualCameraRevision??0};
+    // This identity is local presentation custody, not selection or action
+    // authority. Only the exact animated flight actually created for it
+    // may be stopped by this receipt.
+    const flightOwner=direct?Object.freeze({}):null;
     let opened=false,stopped=false,flight=null;
     const current=()=>{
-      try{return !stopped&&hitAuthorized()&&zone===prior.zone&&scene.scope===prior.scope&&cameraScope===prior.key&&
+      try{return !stopped&&hitAuthorized()&&(!direct||scene===camera)&&zone===prior.zone&&scene.scope===prior.scope&&cameraScope===prior.key&&
         (scene.manualCameraRevision??0)===prior.manual&&regions.contains(owner)&&owner.dataset.brainKey===key&&
         scopedConcrete.has(key)&&admitted()&&!quickPinned;}
       catch{return false;}
@@ -2346,13 +2671,23 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       if(restore&&valid){scene.cancelFlight();scene.camera={...prior.pose};scene.draw();}
       else if(flight&&scene?.flight===flight)scene.cancelFlight();
     };
-    return {current,opened(proof){
+    return {...(direct?{matches:(opener,entity)=>opener===owner&&entity===key&&current()}:{}),current,opened(proof){
       const flightCurrent=()=>{
         let valid=false;try{valid=current()&&proof?.()===true;}catch{}
         if(!valid&&opened)finish(false);return valid;
       };
-      if(opened||!flightCurrent())return;if(scene.flyTo(key,{current:flightCurrent,allowMini:embedded})){
-        opened=true;flight=scene.flight;cameraBookmarks.set(prior.key,prior.pose);}},
+      if(opened||!flightCurrent())return;if(scene.flyTo(key,{current:flightCurrent,allowMini:embedded,...(direct?{flightOwner}:{})})){
+        // A callback or reduced-motion draw can synchronously admit a
+        // different presentation. A post-return pointer is not ownership.
+        if(direct){
+          const started=camera.flight?.presentationOwner===flightOwner?camera.flight:null;
+          if(camera.flight&&!started||!flightCurrent()||camera.flight&&camera.flight!==started){
+            if(started&&scene===camera&&camera.flight===started)camera.cancelFlight();
+            finish(false);return;
+          }
+          flight=started;
+        }else flight=scene.flight;
+        opened=true;cameraBookmarks.set(prior.key,prior.pose);}},
       pause(){if(flight&&scene?.flight===flight)scene.cancelFlight();flight=null;},
       closed(){finish(true);},cancel(){finish(false);}};
   }
@@ -2411,7 +2746,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(node.kind)m.dataset.nodeType=node.kind;
     // Name the existing actionable rule, not its decorative caption, glyph or path number.
     if(node.kind==='rule'&&typeof node.open==='function'&&!node.original)m.setAttribute('aria-label',node.label);
-    if(node.original&&!node.quick&&inlineEntityDetailsMode==='app'&&!scopedCameras.includes(node.key)){
+    if(node.original&&!node.quick&&(inlineEntityDetailsMode==='app'||inlineEntityDetailsMode==='stock-direct'&&
+        /^(?:light|switch|fan|media_player|climate|vacuum|remote|cover)[.][a-z0-9_]+$/.test(node.key))&&!scopedCameras.includes(node.key)){
       const existing=m.onclick;
       m.onclick=event=>{if(!view.isConnected)return;
         if(canEntityDetails?.(node.key)===true&&(event.isTrusted||chosenHitMarker===m))
@@ -2454,7 +2790,11 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         return hits.length===1&&hits[0]===m;
       }catch{return false;}
     };
-    if(node.kind==='input')m.dataset.nodeGlyph='sensor';
+    // A configured trigger can be an already admitted light/switch. Its
+    // graph role is not its device type and a trace must not change its glyph.
+    if(node.kind==='input'&&/^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)&&scopedConcrete.has(node.key))
+      m.dataset.nodeGlyph=node.key.split('.')[0];
+    else if(node.kind==='input')m.dataset.nodeGlyph='sensor';
     else if(node.kind==='rule'||node.kind==='branch')m.dataset.nodeGlyph='rule';
     else if(node.kind==='condition')m.dataset.nodeGlyph='condition';
     else if(node.kind==='helper')m.dataset.nodeGlyph='helper';
@@ -2476,6 +2816,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         if(entry?.startLive?.(false))scene?.flyTo(node.key);
       };
       m.setAttribute('aria-description','Plus oder gezielt hineinzoomen: Livebild. Minus: zurück zum Standbild.');
+    }
+    if(node.cardAction){
+      m.setAttribute('aria-label',node.label+': '+node.cardAction);
+      m.onclick=event=>node.open(m,event,()=>m.parentNode===regions&&regions.parentNode===stage&&stage.parentNode===view);
     }
     if(node.quick){
       // The sensor pin is the quick-history action; the list keeps Originalentität separate.
@@ -2696,8 +3040,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }else for(const entity of (rule.targets||[]))edges.push([rule.entity,put(outputNode(rule,entity))]);
       if(detail&&(!embedded||onRuleHelper||passiveConfiguredAssociations===true)){
         const annotation=brainRuleAssociations(rule,inlineRuleParameters,
-          (rule.steps??[]).slice(stepPage*stepPageSize,stepPage*stepPageSize+stepPageSize).map(step=>step.path),memberName);
-        for(const node of annotation.nodes)put({...node,open:node.kind==='condition'?origin=>showConditionPanel({origin}):origin=>{
+          (rule.steps??[]).slice(stepPage*stepPageSize,stepPage*stepPageSize+stepPageSize).map(step=>step.path),memberName,id=>scopedConcrete.has(id));
+        for(const node of annotation.nodes)put({...node,open:node.configuredReference===true?null:node.kind==='condition'?origin=>showConditionPanel({origin}):origin=>{
           if(onRuleHelper&&node.binding){
             const anchor=zone?.key, binding=node.binding;
             return onRuleHelper(anchor,binding,origin,scene?{...scene.camera}:null,()=>zone?.key===anchor&&selected===rule&&view.isConnected);
@@ -2777,10 +3121,48 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       miniAnatomy?.anchor===zone.key&&!!miniAnatomy.presentation?.selectedVisualId&&miniAnatomy.presentation.segmentOnly!==true&&miniAnatomy.presentation.symbolicAssignmentOnly!==true&&miniAnatomy.current()===true;}catch{}
     scene?.setSelectedCurrentPath?.(current);
   }
+  // The selected mesh belongs to one exact admitted zone. Presence is a
+  // separate current State sample, never a proof of an executing rule.
+  function refreshSelectedSegmentPresence(){
+    const owner=scene,binding=miniAnatomy,anchor=zone?.key,renderer=owner?.anatomyRenderer,model=owner?.scope,states=latestStates;
+    let row=null;
+    try{if(states&&typeof anchor==='string'&&Object.hasOwn(states,anchor))row=states[anchor];}catch{}
+    const sameBinding=()=>!!binding&&miniAnatomy===binding&&!binding.presenceRetired&&binding.anchor===anchor&&zone?.key===anchor&&
+      !!binding.presentation?.selectedVisualId&&binding.presentation.symbolicAssignmentOnly!==true&&binding.result==='ready'&&
+      binding.note?.isConnected===true&&!!renderer&&binding.renderer===renderer&&scene===owner&&owner.anatomyRenderer===renderer&&
+      owner.scope===model&&model?.spatialOverview===false&&owner.anatomyMini===true;
+    const physical=()=>owner.stage===stage&&owner.view===view&&host.isConnected&&host.ownerDocument===doc&&
+      view.isConnected&&view.ownerDocument===doc&&view.parentElement===host&&
+      stage.isConnected&&stage.ownerDocument===doc&&stage.parentElement===view;
+    const basis=()=>sameBinding()&&physical()&&!mapFailed&&!denseWithdrawn&&!host.hidden&&!view.hidden&&
+      ['zone','device'].includes(view.dataset.brainLevel)&&!stage.hidden&&
+      stage.dataset.anatomyMini==='true'&&stage.dataset.anatomyUnderlay==='true'&&
+      !doc.hidden&&doc.visibilityState!=='hidden';
+    // Moving a connected view to another host is still a retired physical
+    // presentation, not a way to reuse an old State witness.
+    const physicalCurrent=()=>{
+      if(!sameBinding())return false;
+      if(!physical()){binding.presenceRetired=true;return false;}
+      return true;
+    };
+    const current=()=>{
+      try{
+        if(!physicalCurrent()||!basis())return false;
+        let admitted=false;try{admitted=binding.current()===true;}catch{}
+        if(!admitted){binding.presenceRetired=true;return false;}
+        if(!physicalCurrent()||!basis()||latestStates!==states||!states||!Object.hasOwn(states,anchor)||states[anchor]!==row)return false;
+        return !!row&&typeof row==='object'&&!Array.isArray(row)&&Object.hasOwn(row,'entity_id')&&row.entity_id===anchor&&
+          Object.hasOwn(row,'state')&&row.state==='on'&&Object.hasOwn(row,'attributes')&&
+          !!row.attributes&&typeof row.attributes==='object'&&!Array.isArray(row.attributes)&&
+          !row.attributes.restored&&!row.attributes.assumed_state;
+      }catch{return false;}
+    };
+    owner?.setSelectedPresence?.(current()?current:null);
+  }
   function resetActivePaths(){
     scene?.setSelectedCurrentPath?.(false);
     clearTimeout(activePathsTimeout);activePathsTimeout=null;activePathsScheduledFor=null;
-    activePaths=[];activePathsLease=0;activePathStatus='unavailable';activePathsStartup=false;
+    activePaths=[];activePathsLease=0;activePathsDeadline=0;activePathStatus='unavailable';activePathsStartup=false;
     activeNumbers.clear();activeListSignature='';activeLane.hidden=true;clearActiveCue();stage.removeAttribute('data-active-light-paths');activeList.replaceChildren();
   }
   // These local markers only invalidate an accepted server proof; they never
@@ -2793,7 +3175,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const current=snapshotMarker(state);
     return captured.every((value,index)=>value===null||current[index]===value);
   };
-  const clearOnHidden=()=>{if(doc.hidden||doc.visibilityState==='hidden'){retireSymbolicAssignment();if(nativeQuickPeek&&!quickPinned&&quickOwner)closeQuick();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();}if(doc.hidden){clearConfiguredNextTime();closeAssistant();cancelSearchFlight();resetActivePaths();highlight();for(const entry of deepCameras.values())entry.suspend?.();}updateCountdowns();};
+  const clearOnHidden=()=>{if(doc.hidden||doc.visibilityState==='hidden'){if(deviceSensorReturn?.parent)deviceSensorReturn.parent.disabled=true;deviceSensorReturn=null;scene?.setSelectedPresence?.(null);scene?.syncOverviewCurrentProof?.(false);retireSymbolicAssignment();if(nativeQuickPeek&&!quickPinned&&quickOwner)closeQuick();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();}if(doc.hidden){if(typeof refreshReportedRunning==='function')refreshReportedRunning(null);clearConfiguredNextTime();closeAssistant();cancelSearchFlight();resetActivePaths();highlight();for(const entry of deepCameras.values())entry.suspend?.();}updateCountdowns();};
   doc.addEventListener('visibilitychange',clearOnHidden);
   // A scroll can clip a focused peek without moving its local map point.
   const quickPeekScroll=()=>{if(nativeQuickPeek&&!quickPinned&&quickOwner)syncQuickPeek();};
@@ -2802,14 +3184,17 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(scope!==doc)scope.addEventListener('scroll',quickPeekScroll,{capture:true,passive:true});
   }
   function refreshActivePaths(){
-    const now=Date.now();
-    const startupExpired=activePathsStartup&&(now>=activePathsLease||
-      (activePaths.length>0&&activePaths.every(path=>path.expires<=now)));
+    const now=Date.now(),elapsed=performance.now();
+    // Absolute HA timer dates and the accepted monotonic evidence horizon
+    // are both upper bounds. A local wall-clock adjustment cannot renew either.
+    const leaseExpired=now>=activePathsLease||!(elapsed<activePathsDeadline);
+    const startupExpired=activePathsStartup&&(leaseExpired||
+      (activePaths.length>0&&activePaths.every(path=>path.expires<=now||!(elapsed<path.timerMapDeadline))));
     activePaths=activePaths.filter(path=>{
       const output=latestStates?.[path.output],timer=latestStates?.[path.timer],ruleState=latestStates?.[path.rule];
-      const valid=path.expires>now&&activePathsLease>now&&timerActive(path.timer)&&
+      const valid=!leaseExpired&&path.expires>now&&elapsed<path.timerMapDeadline&&timerActive(path.timer)&&brainStrictPathState(timer,path.timer,'active')&&
         sameBrainActiveRuleInterval(path.ruleInterval,ruleState,path.rule)&&
-        Date.parse(timer.attributes?.finishes_at)===path.expires&&output?.state==='on'&&
+        Date.parse(timer.attributes?.finishes_at)===path.expires&&brainStrictPathState(output,path.output,'on')&&
         sameMarker(path.timerMarker,timer)&&sameMarker(path.outputMarker,output)&&
         !output.attributes?.restored&&!output.attributes?.assumed_state;
       // A reported zero runs withdraws only the waiting hint. It does not
@@ -2817,8 +3202,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       if(valid&&path.waiting&&ruleState.attributes?.current===0)path.waiting=false;
       return valid;
     });
-    if(activePathStatus==='snapshot'&&(!activePaths.length||now>=activePathsLease)||
-       activePathStatus==='empty'&&now>=activePathsLease)activePathStatus=startupExpired?'expired':'unavailable';
+    if(activePathStatus==='snapshot'&&(!activePaths.length||leaseExpired)||
+       activePathStatus==='empty'&&leaseExpired)activePathStatus=startupExpired?'expired':'unavailable';
     setHidden(activeLane,!observePaths||!zone||!!selectedSensor||doc.hidden);
     const showCue=!activeLane.hidden&&!!activePaths.length;
     stage.toggleAttribute('data-active-light-paths',showCue);
@@ -2887,14 +3272,26 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const caption=node.querySelector('.brain-rule-node-caption');
       if(caption)caption.prepend(badge);else node.append(badge);
     }
-    const signature=JSON.stringify(rows);
+    const qualifiedSteps=new Map();
+    for(const path of activePaths){
+      const key=pathKey(path);
+      if(qualifiedSteps.has(key)){qualifiedSteps.set(key,null);continue;}
+      const owners=rules.filter(rule=>rule.entity===path.rule);
+      const output=owners.length===1?brainCurrentOutputStep(path,owners[0]):null;
+      const timer=output?brainCurrentTimerStep(path,owners[0],output):null;
+      qualifiedSteps.set(key,output?{output:brainConfiguredPathLabel(output.path),
+        timer:timer?brainConfiguredPathLabel(timer.path):''}:null);
+    }
+    // A changed configured branch must retire its qualified caption even if
+    // the same current receipt still occupies this list row.
+    const signature=JSON.stringify([rows,[...qualifiedSteps]]);
     if(signature!==activeListSignature){
       activeListSignature=signature;
       const focusedPath=activeList.contains(scope.activeElement)?scope.activeElement.dataset.pathJump:null;
       const jumpButtons=new Map();
       activeList.replaceChildren(...rows.map(({key,number,inMap,ruleId,timer,names,expires,outputLabel,waiting,sharedTimer,stepNumber,output,outputStep})=>{
         const item=elem('li','brain-active-path-row'), roles=elem('dl','brain-active-path-roles');
-        const rule=rules.find(row=>row.entity===ruleId);
+        const rule=rules.find(row=>row.entity===ruleId),captions=qualifiedSteps.get(key);
         for(const [roleIndex,label] of ['Auslöser','Regel',sharedTimer?'Gemeinsamer Nachlauf':'Nachlauf',outputLabel].entries()){
           const pair=elem('div',''),value=elem('dd','');
           if(roleIndex===1&&rule){
@@ -2904,7 +3301,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
             jump.onclick=()=>{
               if(!jump.isConnected)return;
               const paths=activePaths.filter(path=>pathKey(path)===key),owners=rules.filter(row=>row.entity===ruleId);
-              if(paths.length!==1||owners.length!==1||activePathsLease<=Date.now()||paths[0].expires<=Date.now())return;
+              if(paths.length!==1||owners.length!==1||activePathsLease<=Date.now()||paths[0].expires<=Date.now()||
+                !(performance.now()<activePathsDeadline&&performance.now()<paths[0].timerMapDeadline))return;
               const current=owners[0],exact=brainCurrentOutputStep(paths[0],current);
               if(exact){showRule(current,null,null,exact.path);return;}
               const linked=(current.steps??[]).filter(step=>brainConfiguredStepTargets(step).includes(timer));
@@ -2914,6 +3312,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
             jumpButtons.set(jump.dataset.pathJump,jump);value.append(jump);
           }else{
             value.textContent=names[roleIndex];
+            if(roleIndex===2&&captions?.timer)value.append(' ',elem('span','brain-active-path-exact-step',captions.timer));
             if(roleIndex===3&&stepNumber!==null){
               const paths=activePaths.filter(path=>pathKey(path)===key);
               const step=paths.length===1?brainCurrentOutputStep(paths[0],rule):null;
@@ -2921,10 +3320,12 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
                 const jump=elem('button','brain-active-path-output-jump','Schritt '+stepNumber);
                 jump.type='button';jump.dataset.pathJump='output:'+key;
                 jump.setAttribute('aria-label','Zu Schritt '+stepNumber+': '+names[roleIndex]);
+                if(captions?.output)jump.setAttribute('aria-description',captions.output);
                 jump.onclick=()=>{
                   if(!jump.isConnected)return;
                   const paths=activePaths.filter(path=>pathKey(path)===key&&path.outputStep===outputStep),owners=rules.filter(row=>row.entity===ruleId);
-                  if(paths.length!==1||owners.length!==1||activePathsLease<=Date.now()||paths[0].expires<=Date.now())return;
+                  if(paths.length!==1||owners.length!==1||activePathsLease<=Date.now()||paths[0].expires<=Date.now()||
+                !(performance.now()<activePathsDeadline&&performance.now()<paths[0].timerMapDeadline))return;
                   const current=owners[0],exact=brainCurrentOutputStep(paths[0],current);
                   if(!exact)return;
                   showRule(current,null,null,exact.path);
@@ -2936,8 +3337,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
                   }
                 };
                 jumpButtons.set(jump.dataset.pathJump,jump);value.append(' ',jump);
-                if(/^action\/0\/(?:then|choose\/[0-7]\/sequence)\/[0-4]$/.test(step.path))
-                  value.append(' ',elem('span','brain-active-path-branch-cue','im Regelzweig'));
+                if(captions?.output)value.append(' ',elem('span',/^action\/0\/(?:then|choose\/[0-7]\/sequence)\/[0-4]$/.test(step.path)?
+                  'brain-active-path-branch-cue':'brain-active-path-exact-step',captions.output));
 
               }else value.append(' ',elem('small','brain-active-path-output-step','Schritt '+stepNumber));
             }
@@ -2963,10 +3364,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }
     }
     const expires=activePathStatus==='snapshot'||activePathStatus==='empty'?
-      Math.min(activePathsLease,...activePaths.map(path=>path.expires)):null;
+      Math.min(activePathsDeadline,...activePaths.map(path=>path.timerMapDeadline)):null;
     if(expires!==activePathsScheduledFor){
       clearTimeout(activePathsTimeout);activePathsTimeout=null;activePathsScheduledFor=expires;
-      if(expires!==null)activePathsTimeout=setTimeout(()=>{activePathsTimeout=null;activePathsScheduledFor=null;highlight();},Math.max(1,expires-Date.now()));
+      if(expires!==null)activePathsTimeout=setTimeout(()=>{activePathsTimeout=null;activePathsScheduledFor=null;highlight();},Math.max(1,expires-performance.now()));
     }
   }
   let focusedStep=null;
@@ -3033,7 +3434,41 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const focused=links.filter(([from,to])=>focusedStep&&(from===focusedStep||to===focusedStep));
     const scopedResolved=receipt?.scopedObserved===true&&run&&!selected&&!delayReceipt?
       executionEdges.filter(([a,b])=>a===run.rule&&run.resolved_targets?.includes(b)):[];
-    scene?.setSemanticGraph(graphLinks,{pairs,resolved:[...traceTargets,...scopedResolved],activeTimers,running,focused,configuration:configurationLinks,live:receipt?.live});
+    // The direct owning App may supply an exact current-pairs reader from
+    // its selected finished trace. It cannot grant native timer authority.
+    // Bind this callback to the actual selected rule, historical receipt and
+    // physical renderer. Camera redraws must recheck it, not reuse old rows.
+    const effectBasis=!embedded&&!mapFailed&&typeof readCurrentStockEffect==='function'&&scene&&
+      selected&&zone&&!selectedSensor&&!selectedDevice&&receipt?.live===false&&run?.rule===selected.entity&&view.dataset.brainLevel==='rule'?
+      {scene,zone,selected,receipt,scope:scene.scope}:null;
+    const currentStockEffect=effectBasis?()=>{
+      try{
+        if(doc.hidden||doc.visibilityState==='hidden'||view.hidden||!view.isConnected||!stage.isConnected||stage.parentNode!==view||
+           scene!==effectBasis.scene||scene.scope!==effectBasis.scope||zone!==effectBasis.zone||selected!==effectBasis.selected||
+           receipt!==effectBasis.receipt||selectedSensor||selectedDevice||view.dataset.brainLevel!=='rule')return [];
+        const rows=readCurrentStockEffect(zone.key,selected.entity);
+        if(!Array.isArray(rows)||!Object.isFrozen(rows)||rows.length!==5||rows.some(row=>!Array.isArray(row)||!Object.isFrozen(row)||row.length!==2||
+          row.some(id=>typeof id!=='string'))||new Set(rows.map(row=>JSON.stringify(row))).size!==5)return [];
+        const keys=new Set(executionEdges.map(row=>JSON.stringify(row)));
+        return rows.every(row=>keys.has(JSON.stringify(row)))?rows:[];
+      }catch{return [];}
+    }:null;
+    const waitingBasis=typeof readCurrentStockWaiting==='function'&&!embedded&&!observePaths&&inlineEntityDetailsMode==='stock-direct'&&
+      !mapFailed&&scene&&selected&&zone&&!receipt&&!selectedSensor&&!selectedDevice&&view.dataset.brainLevel==='rule'?
+      {scene,zone,selected,scope:scene.scope,links,configurationLinks,currentNodes}:null;
+    const currentStockWaiting=waitingBasis?()=>{
+      const current=()=>!doc.hidden&&doc.visibilityState!=='hidden'&&!view.hidden&&view.isConnected&&stage.isConnected&&stage.parentNode===view&&
+        scene===waitingBasis.scene&&scene.scope===waitingBasis.scope&&zone===waitingBasis.zone&&selected===waitingBasis.selected&&
+        links===waitingBasis.links&&configurationLinks===waitingBasis.configurationLinks&&currentNodes===waitingBasis.currentNodes&&
+        !receipt&&!selectedSensor&&!selectedDevice&&view.dataset.brainLevel==='rule';
+      try{
+        if(!current())return [];
+        const path=readCurrentStockWaiting(zone.key,selected.entity);
+        return current()?brainStockWaitingPairs(path,selected,executionEdges,configurationLinks,currentNodes):[];
+      }catch{return [];}
+    }:null;
+    scene?.setSemanticGraph(graphLinks,{pairs,resolved:[...traceTargets,...scopedResolved],activeTimers,running,focused,configuration:configurationLinks,live:receipt?.live,
+      ...(currentStockEffect?{currentStockEffect}:{}),...(currentStockWaiting?{currentStockWaiting}:{})});
     refreshLegend();
   };
   function failMap(focused=null){
@@ -3071,8 +3506,35 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     for(const entry of deepCameras.values())entry.dispose?.();
     deepCameras.clear();
   }
-  function showDeepCamera(parent,key){
-    if(!cameraAdapter)return;
+  function showDeepCamera(parent,key,deferPreview=false){
+    if(!cameraAdapter){
+      // A direct selected device has no legacy camera adapter. Offer its
+      // existing local entity detail, not an automatic still or stream.
+      if(embedded||inlineEntityDetailsMode!=='stock-direct'||typeof onEntityDetails!=='function'||
+         typeof selectionScopeCurrent!=='function'||typeof canEntityDetails!=='function')return;
+      const origin=zone,device=selectedDevice;
+      const admitted=()=>!!origin&&!!device&&zone===origin&&selectedDevice===device&&
+        scopedDevices.includes(device)&&scopedDevices.filter(row=>row.entities.includes(key)).length===1&&
+        device.entities.includes(key)&&scopedCameras.filter(id=>id===key).length===1&&
+        scopedConcrete.has(key)&&canEntityDetails(key)===true;
+      if(!admitted())return;
+      const slot=elem('div','brain-direct-camera-choice');parent.append(slot);
+      const caption='Kamera ansehen · Standbild: '+(memberName?.(key)||key);
+      const open=button(slot,caption,()=>{});open.dataset.brainKey=key;
+      open.setAttribute('aria-label',caption);
+      const present=()=>admitted()&&view.isConnected&&!view.hidden&&!doc.hidden&&doc.visibilityState!=='hidden'&&
+        view.dataset.brainLevel==='device'&&parent===controls&&controls.parentNode===view&&
+        slot.parentNode===parent&&open.parentNode===slot&&open.isConnected&&open.ownerDocument===doc&&
+        !open.disabled&&!open.closest('[hidden],[aria-hidden="true"]')&&
+        Array.from(open.getClientRects()).some(rect=>rect&&Number.isFinite(rect.width)&&rect.width>0&&
+          Number.isFinite(rect.height)&&rect.height>0);
+      open.onclick=event=>{
+        if(event?.isTrusted!==true||event.type!=='click'||event.currentTarget!==open||![2,3].includes(event.eventPhase)||
+           typeof event.composedPath!=='function'||!event.composedPath().includes(open))return;
+        try{if(present()&&selectionScopeCurrent(origin.key)===true&&present())onEntityDetails(key,open);}catch{}
+      };
+      return;
+    }
     const slot=elem('div','brain-deep-camera');parent.append(slot);
     const anchor=zone.key,device=selectedDevice;
     const entry={view:null,request:0,liveIntent:false,watchScope:null,watchReady:null,stopWatch:null};deepCameras.set(key,entry);
@@ -3160,7 +3622,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         if(showingLive&&focusBack)back.focus({preventScroll:true});
       }catch{if(current())clear('Kameradetail derzeit nicht verfügbar.');}
     }
-    void show(false);
+    if(deferPreview===true)entry.suspend();
+    else void show(false);
   }
 
   let deepMediaSiblings=null;
@@ -3201,7 +3664,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       entry.prior=row;entry.writable=writable;
       const cap=writable&&Object.hasOwn(mediaCapabilities,key)?mediaCapabilities[key]:{};
       entry.view.update({anchor,entity:key,readable:row?.entity_id===key,name:memberName?.(key),
-        state:row,revision:row?.last_updated,capabilities:{play:cap?.play===true,pause:cap?.pause===true,stop:cap?.stop===true,volume:cap?.volume===true,volume_up:cap?.volume_up===true,volume_down:cap?.volume_down===true,source:cap?.source===true,turn_on:cap?.turn_on===true,turn_off:cap?.turn_off===true,remote:cap?.remote,remote_unavailable:cap?.remote_unavailable===true,sonos_group_singleton:cap?.sonos_group_singleton===true,universal_read_only:cap?.universal_read_only===true}});
+        state:row,revision:row?.last_updated,capabilities:{play:cap?.play===true,pause:cap?.pause===true,stop:cap?.stop===true,volume:cap?.volume===true,volume_up:cap?.volume_up===true,volume_down:cap?.volume_down===true,mute:cap?.mute===true,source:cap?.source===true,turn_on:cap?.turn_on===true,turn_off:cap?.turn_off===true,remote:cap?.remote,remote_unavailable:cap?.remote_unavailable===true,sonos_group_singleton:cap?.sonos_group_singleton===true,universal_read_only:cap?.universal_read_only===true}});
     };
     entry.update=update;
     void import('./zone-media-detail-v1.js').then(module=>{
@@ -3214,6 +3677,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
 
   let ruleComparison=null;
   function reset(){
+    if(typeof clearReportedRunning==='function')clearReportedRunning();
+    deviceSensorReturn=null;
     syncSymbolicAssignment();clearSymbolicPaint();
     finishDeviceListFocus();closeHitChoice(false);cancelConfiguredNextExpiry();focusInventorySearch=null;
     passiveTimerSection=null;passiveTimerRows.clear();liveTimerPins.clear();liveTimerEdges=[];
@@ -3328,7 +3793,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     // unchanged. The anchor is an identity, not a new membership or grant.
     const zoneNameCollisions=inventoryNameCollisions(clean.map(row=>({id:row.key,name:row.label})));
     const zoneName=row=>inventoryAccessibleName({id:row.key,name:row.label},zoneNameCollisions);
+    let focusedZone=null;
     const focusRegion=(row=null)=>{
+      focusedZone=row;
       focusName.textContent=row?zoneName(row):'Eine Zone fokussieren oder auf eine farbige Modellregion zeigen.';
       scene?.highlightRegion(row?.key??null);
     };
@@ -3352,7 +3819,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       pin.brainAnatomyClick=()=>{if(view.isConnected&&view.dataset.brainLevel==='overview'&&scene?.scope?.spatialOverview&&regions.contains(pin))deliberateDrill();};
       pin.brainAnatomyHover=active=>{if(view.isConnected&&view.dataset.brainLevel==='overview'&&scene?.scope?.spatialOverview&&regions.contains(pin))focusDelivery.surface(row,active===true);};
       pin.dataset.brainZoneName=row.label;
-      const qualifiedName=zoneName(row);
+      let qualifiedName=zoneName(row),reveal=null;
       if(zoneNameCollisions.has(row.key)){
         pin.title=qualifiedName;pin.setAttribute('aria-label',qualifiedName);
       }
@@ -3360,7 +3827,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       pin.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse')focusDelivery.marker(row,true);});
       pin.addEventListener('pointerleave',()=>focusDelivery.marker(row,false));
       const li=elem('li','brain-overview-zone'), label=elem('span','brain-overview-name');
-      label.append(zoneSwatch(row.key),doc.createTextNode(row.label));
+      const zoneText=doc.createTextNode(row.label);label.append(zoneSwatch(row.key),zoneText);
       appendInventoryIdentity(label,{id:row.key,name:row.label},zoneNameCollisions);
       const occupancy=elem('span','brain-overview-presence'),actions=elem('div','brain-overview-actions');
       const currentPath=elem('span','brain-overview-current-path');currentPath.hidden=true;
@@ -3370,7 +3837,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       operate.setAttribute('aria-label',qualifiedName+' bedienen');
       if(!embedded&&!mapFailed&&scene){
         const status=elem('span','brain-overview-reveal-status');status.hidden=true;status.setAttribute('role','status');
-        const reveal=button(actions,'Auf Karte zeigen',()=>{
+        reveal=button(actions,'Auf Karte zeigen',()=>{
           if(revealStatus)revealStatus.hidden=true;
           status.hidden=true;revealStatus=status;
           cancelSearchFlight();scene.cancelFlight(true);scene.cancelGesture?.();
@@ -3399,10 +3866,20 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }
       for(const control of [zoom,operate])linkRegionFocus(control,row);
       li.append(label,occupancy,currentPath,actions);list.append(li);
-      overviewRows.set(row.key,{pin,zoom,occupancy,currentPath,label:qualifiedName,row:li,searchName:searchKey(row.label)+' '+brainSearchRomanized(row.label)});
+      const renameZone=name=>{
+        qualifiedName=name;pin.dataset.brainZoneName=name;
+        pin.firstChild.nodeValue=zoneText.nodeValue=name;
+        pin.title=name+(occupancy.textContent?' · '+occupancy.textContent:'');
+        pin.setAttribute('aria-label',name);
+        zoom.setAttribute('aria-label','In '+name+' zoomen');
+        operate.setAttribute('aria-label',name+' bedienen');
+        reveal?.setAttribute('aria-label',name+' auf Karte zeigen');
+        if(focusedZone===row)focusName.textContent=name;
+      };
+      overviewRows.set(row.key,{pin,zoom,occupancy,currentPath,renameZone,label:qualifiedName,row:li,searchName:searchKey(row.label)+' '+brainSearchRomanized(row.label)});
     }
     refreshSearch();
-    setCameraScope('overview',true);refreshOverviewPresence();refreshLegend();
+    setCameraScope('overview',true);refreshOverviewPresence();if(typeof refreshReportedRunning==='function')refreshReportedRunning(latestStates);refreshLegend();
     if(autoAnatomy&&defaultAnatomy&&!anatomyDisabledByUser&&!anatomyToggle.hidden&&!anatomyCheckbox.checked){
       anatomyCheckbox.checked=true;anatomyCheckbox.dispatchEvent(new Event('change'));
     }
@@ -3436,11 +3913,15 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   // One selected-zone presentation belongs to this mounted Full or Mini scope.
   // Semantic leaf navigation may rebuild its graph, but a fresh workspace
   // scope or a revoked owner must not inherit the previous segment.
-  function restoreMiniAnatomy(){
+  function restoreMiniAnatomy(deviceReturn=null){
     if(!scene||!['zone','device'].includes(view.dataset.brainLevel)||!miniAnatomy)return;
-    const binding=miniAnatomy,level=view.dataset.brainLevel;
-    const current=()=>{try{return binding.anchor===zone?.key&&binding.current()===true;}catch{return false;}};
-    const withdraw=()=>{if(miniAnatomy!==binding)return;if(binding.presentation?.symbolicAssignmentOnly===true)retireSymbolicAssignment();else miniAnatomy=null;if(!embedded)delete stage.dataset.anatomyMini;scene.setAnatomicalSurface(false);applyAnatomicalPalette(null);binding.note?.remove();};
+    const binding=miniAnatomy,level=view.dataset.brainLevel,renew=level==='device'&&deviceReturn?.binding===binding&&deviceReturn.camera===scene;
+    const current=()=>{try{return binding.anchor===zone?.key&&binding.current()===true&&(!renew||deviceReturn.current()===true&&miniAnatomy===binding);}catch{return false;}};
+    const fallbackText='Gerätekarte: symbolische Karte; vorheriges Modellsegment nicht mehr geladen.';
+    const withdraw=()=>{if(miniAnatomy!==binding)return;if(binding.presentation?.symbolicAssignmentOnly===true)retireSymbolicAssignment();else miniAnatomy=null;
+      if(!renew||deviceReturn.camera===scene){if(!embedded)delete stage.dataset.anatomyMini;scene.setAnatomicalSurface(false);applyAnatomicalPalette(null);}
+      if(renew&&deviceReturn.sameScope()&&binding.note?.isConnected)binding.note.textContent=fallbackText;
+      else binding.note?.remove();};
     if(!current()){withdraw();return;}
     const presentation=binding.presentation,verified=!!presentation?.selectedVisualId;
     if(presentation?.symbolicAssignmentOnly===true){
@@ -3453,16 +3934,22 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       paintSymbolicAssignment(entries,note,'zone',zone.key);mapActions.append(note);binding.note=note;return;
     }
     const keepAtlas=brainRetainSelectedAtlas({binding,scene,stage,anchor:zone?.key,level,scope:cameraScope,device:selectedDevice,devices:scopedDevices,concrete:scopedConcrete});
-    // Only the already loaded exact selected geometry can cross into this
-    // device card. Never initialize a new atlas there or reuse old fallback.
-    if(level==='device'&&!keepAtlas)return;
+    // Ordinary device entry retains only the already loaded selected
+    // geometry. A fresh exact same-device history return is the sole
+    // internal exception, never a generic device load or old fallback.
+    if(level==='device'&&!keepAtlas&&!renew)return;
     if(!embedded){if(!verified)return;stage.dataset.anatomyMini='true';}
     const note=elem('p','brain-mini-anatomy-status');note.setAttribute('role','status');mapActions.append(note);binding.note=note;
+    if(renew)note.textContent=fallbackText;
     const atlasRequired=presentation?.volumeAtlasRequired===true;
     const status=result=>{
       if(miniAnatomy!==binding)return;
       if(!current()){withdraw();return;}
-      if(result==='ready'){binding.result='ready';binding.renderer=scene.anatomyRenderer;if(!binding.note?.isConnected)return;if(verified)applyAnatomicalPalette([[zone.key,presentation.selectedColor]]);binding.note.textContent=(verified?(presentation.source==='shared'?'Dieselbe anatomische Zone · gemeinsame PilotSuite-Zuordnung':presentation.source==='browser-session'?'Dieselbe anatomische Zone · aktuelle Zonenliste (nicht gespeichert)':'Dieselbe anatomische Zone'):'Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt')+(verified?(presentation.segmentOnly===true?' · Nur Modellsegment; Entitäten und Regelstruktur hier nicht geladen.':' · Zugeordnete Entitäten auf diesem Modellsegment (symbolisch, keine physischen Geräteorte); Gruppen und Regelstruktur schematisch.'):' · Knotenpositionen weiterhin symbolisch.')+(verified&&presentation.segmentOnly!==true&&observePaths?' · Helligkeitsimpuls des Segments nur bei belegtem laufendem Pfad oder kurz neu beobachtetem Regelschritt. Anwesenheit bleibt separat.':'')+(view.dataset.brainLevel==='device'&&atlasRequired?' · Gerätekarte: räumliche Gerätegruppierung noch nicht dargestellt.':'')+' HRA, CC BY 4.0.';refreshActivePaths();}
+      if(result==='ready'){binding.result='ready';binding.renderer=scene.anatomyRenderer;if(!binding.note?.isConnected)return;if(verified)applyAnatomicalPalette([[zone.key,presentation.selectedColor]]);binding.note.textContent=(verified?(presentation.source==='shared'?'Dieselbe anatomische Zone · gemeinsame PilotSuite-Zuordnung':presentation.source==='browser-session'?'Dieselbe anatomische Zone · aktuelle Zonenliste (nicht gespeichert)':'Dieselbe anatomische Zone'):'Neutrale Gesamtkontur · Segmentzuordnung nicht bestätigt')+(verified?(presentation.segmentOnly===true?' · Nur Modellsegment; Entitäten und Regelstruktur hier nicht geladen.':' · Zugeordnete Entitäten auf diesem Modellsegment (symbolisch, keine physischen Geräteorte); Gruppen und Regelstruktur schematisch.'):' · Knotenpositionen weiterhin symbolisch.')+(verified&&presentation.segmentOnly!==true&&observePaths?' · Helligkeitsimpuls des Segments nur bei belegtem laufendem Pfad oder kurz neu beobachtetem Regelschritt. Anwesenheit bleibt separat.':'')+(view.dataset.brainLevel==='device'&&atlasRequired?(presentation.selectedInteriorPlan?' · Modellpunkte nur bei vollständiger, passender Gruppe; keine physischen Geräteorte. Entitätenliste bleibt verfügbar.':' · Gerätekarte: räumliche Gerätegruppierung noch nicht dargestellt.'):'')+' HRA, CC BY 4.0.';refreshSelectedSegmentPresence();refreshActivePaths();}
+      if(binding.returnReady){
+        const apply=binding.returnReady;binding.returnReady=null;
+        if(result==='ready')apply();
+      }
       if(result==='fallback'){
         // A retired exact atlas is terminal for this binding, including
         // when the former zone note was removed during device navigation.
@@ -3471,6 +3958,15 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }
     };
     if(keepAtlas){status('ready');return;}
+    if(renew){
+      if(!current()){withdraw();return;}
+      scene.selectedInteriorGroup=Object.freeze({id:selectedDevice.id,entities:Object.freeze([...selectedDevice.entities])});
+      scene.setAnatomicalSurface(true,result=>{
+        if(result==='ready'&&!deviceReturn.ready()){withdraw();return;}
+        status(result);
+      },presentation);
+      return true;
+    }
     scene.setAnatomicalSurface(true,status,presentation);
   }
   const denseScopeCurrentForInventory=anchor=>{
@@ -3514,10 +4010,11 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         /^automation\.[a-z0-9_]{1,128}$/.test(row.rule)).slice(0,32);
       scopedPlayers=[...new Set((Array.isArray(deviceScope?.players)?deviceScope.players:[])
         .filter(id=>typeof id==='string'&&/^media_player\.[a-z0-9_]+$/.test(id)))].slice(0,16);
+      const stockCovers=psStockCoverMembers(members,!embedded&&inlineEntityDetailsMode==='stock-direct'||embedded&&inlineEntityDetailsMode==='stock-direct-mini');
       scopedDevices=(Array.isArray(deviceScope?.devices)?deviceScope.devices:[]).slice(0,128)
         .filter(row=>typeof row?.name==='string'&&typeof row.id==='string'&&Array.isArray(row.entities))
         .map(row=>{
-          const entities=[...new Set(row.entities.filter(id=>typeof id==='string'&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)&&(!id.startsWith('cover.')||scopedCovers.some(row=>row.entity===id))))];
+          const entities=[...new Set(row.entities.filter(id=>typeof id==='string'&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)&&(!id.startsWith('cover.')||scopedCovers.some(row=>row.entity===id)||stockCovers.has(id))))];
           const {via_device_id,...device}=row;
           return {...device,reportedEntityTotal:entities.length,entities:entities.slice(0,128)};
         })
@@ -3632,7 +4129,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(selectedDevice===matches[0]){controls.querySelector('.brain-deep-camera button:not([hidden])')?.focus();return;}
     selected=null;selectedSensor=null;selectedDevice=matches[0];deviceOpenedFromList=true;drawLevel(true);
   }
-  function originalButton(slot,entity,label,accessibleLabel=label){
+  function originalButton(slot,entity,label,context=null){
     if(cameraAdapter&&scopedCameras.includes(entity)){
       const caption='Kamera in PilotSuite ansehen: '+(memberName?.(entity)||entity);
       const target=button(slot,caption,()=>openCameraDevice(entity));
@@ -3649,17 +4146,24 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     }
     const available=canOpenOriginalEntity?.(entity)!==false;
     if(primary&&!available)return primary;
-    const target=button(slot,!available?'Originaldialog hier nicht verfügbar':camera?'Kamera in Home Assistant öffnen':local?'Original in Home Assistant öffnen (neuer Tab)':label,()=>onOriginalEntity(entity,target));
-    if(!available){target.disabled=true;return target;}
-    if(local){
-      target.setAttribute('aria-label',accessibleLabel);
-      target.setAttribute('aria-description','Öffnet die Originalansicht in einem neuen Home-Assistant-Tab.');
+    const visibleLabel=!available?'Originaldialog hier nicht verfügbar':camera?'Kamera in Home Assistant öffnen':local?'Original in Home Assistant öffnen (neuer Tab)':label;
+    const target=button(slot,visibleLabel,()=>onOriginalEntity(entity,target));
+    // Keep the actual visible action in its accessible name. Use only the
+    // existing caller's admitted row context; do not resolve denied names.
+    if(!available){
+      target.disabled=true;
+      if(context!==null)target.setAttribute('aria-label',visibleLabel+': '+context);
+      return target;
     }
+    if(local)target.setAttribute('aria-description','Öffnet die Originalansicht in einem neuen Home-Assistant-Tab.');
     if(camera){
       target.setAttribute('aria-label','Kamera in Home Assistant öffnen: '+(memberName?.(entity)||entity));
       target.setAttribute('aria-description','Die HA-Ansicht kann Livebild starten.');
       slot.append(elem('p','brain-camera-original-notice','Die HA-Ansicht kann Livebild starten.'));
-    }else if(accessibleLabel!==label)target.setAttribute('aria-label',accessibleLabel);
+    }else{
+      const detail=context??label;
+      target.setAttribute('aria-label',visibleLabel===detail?visibleLabel+': in Home Assistant öffnen':visibleLabel+': '+detail);
+    }
     return target;
   }
   // Only an existing local history launch may carry the real event to a
@@ -3673,10 +4177,87 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     try{if(!embedded&&typeof prepareSensorHistory==='function'&&selectionScopeCurrent?.(zone.key)===true)historyLaunch=prepareSensorHistory(zone.key,item,origin,event);}catch{}
     showSensor(item,true,historyLaunch);
   }
+  // The sensor history is a child of the *current* physical device only
+  // when its exact existing selected member and camera scope are admitted.
+  // The token is local navigation evidence, never authority for a read.
+  function captureDeviceSensorReturn(item){
+    const device=selectedDevice;
+    if(!device||selected||selectedSensor||view.dataset.brainLevel!=='device'||stage.hidden||!scene?.scope)return null;
+    const origin=zone,anchor=origin?.key,id=device.id,entity=item?.entity,unit=item?.unit,camera=scene,model=camera.scope,key='device:'+anchor+'|'+id,
+      devices=scopedDevices,rows=sensors,concrete=scopedConcrete,members=device.entities,projection=denseProjection,mode=denseMode;
+    if(typeof anchor!=='string'||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)||typeof entity!=='string'||
+      !/^(sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(entity)||!(unit==null||typeof unit==='string')||
+      !Array.isArray(members)||!members.length||members.length>128||cameraScope!==key)return null;
+    const roster=members.slice();
+    const basis=()=>!!origin&&!mapFailed&&!denseWithdrawn&&zone===origin&&zone.key===anchor&&selectedDevice===device&&!selected&&
+      host.isConnected&&!host.hidden&&host.ownerDocument===doc&&view.isConnected&&!view.hidden&&view.ownerDocument===doc&&view.parentElement===host&&
+      stage.isConnected&&stage.ownerDocument===doc&&stage.parentElement===view&&scene===camera&&camera.view===view&&camera.stage===stage&&
+      !doc.hidden&&doc.visibilityState!=='hidden'&&denseProjection===projection&&denseMode===mode&&
+      scopedDevices===devices&&devices.filter(row=>row.id===id).length===1&&devices.includes(device)&&device.id===id&&
+      device.entities===members&&members.length===roster.length&&roster.every((value,i)=>value===members[i])&&
+      new Set(roster).size===roster.length&&roster.includes(entity)&&devices.filter(row=>row.entities?.includes(entity)).length===1&&
+      scopedConcrete===concrete&&roster.every(value=>typeof value==='string'&&concrete.has(value))&&
+      sensors===rows&&rows.includes(item)&&item.entity===entity&&item.unit===unit&&rows.filter(row=>row.entity===entity).length===1;
+    const current=()=>{try{return basis()&&denseScopeCurrent(projection)&&basis();}catch{return false;}};
+    const cameraCurrent=()=>scene===camera&&camera.scope===model&&model.spatialOverview===false&&cameraScope===key;
+    if(!current()||!cameraCurrent())return null;
+    const hadAtlas=brainRetainSelectedAtlas({binding:miniAnatomy,scene,stage,anchor,level:'device',scope:key,device,devices,concrete});
+    const atlas=hadAtlas&&!embedded&&inlineEntityDetailsMode==='stock-direct'&&typeof renewSelectedDeviceAnatomy==='function'?miniAnatomy.presentation:null;
+    return !selectedSensor&&view.dataset.brainLevel==='device'&&!stage.hidden&&current()&&cameraCurrent()?{device,entity,unit,camera,key,current,cameraCurrent,hadAtlas,atlas,fromList:deviceOpenedFromList}:null;
+  }
+  // One deliberate same-device history return may mint a fresh static
+  // selected-volume presentation. The old renderer was disposed by reset;
+  // no old GL mesh, timer, history read or camera request is retained.
+  function restoreReturnedDeviceAtlas(origin,manual){
+    const old=origin.atlas,prior=overviewAnatomy,camera=origin.camera,model=camera.scope,anchor=zone?.key,key=origin.key,
+      device=origin.device,originalZone=zone;
+    if(!old||embedded||inlineEntityDetailsMode!=='stock-direct'||typeof renewSelectedDeviceAnatomy!=='function'||
+       miniAnatomy||!prior||!old.volumeAtlasToken||!Object.hasOwn(old,'selectedInteriorPlan'))return false;
+    let binding=null,ready=false,retired=false;
+    const physical=()=>scene===camera&&camera.view===view&&camera.stage===stage&&zone===originalZone&&zone?.key===anchor&&
+      host.isConnected&&!host.hidden&&host.ownerDocument===doc&&view.isConnected&&!view.hidden&&view.ownerDocument===doc&&view.parentElement===host&&
+      stage.isConnected&&!stage.hidden&&stage.ownerDocument===doc&&stage.parentElement===view&&
+      !doc.hidden&&doc.visibilityState!=='hidden'&&!mapFailed&&!denseWithdrawn&&!selected&&!selectedSensor&&
+      ['zone','device'].includes(view.dataset.brainLevel);
+    const sameScope=()=>{const rect=stage.getClientRects()[0];return physical()&&!!rect&&Number.isFinite(rect.width)&&rect.width>0&&
+      Number.isFinite(rect.height)&&rect.height>0&&selectedDevice===device&&camera.scope===model&&cameraScope===key&&view.dataset.brainLevel==='device';};
+    const current=()=>{
+      if(retired)return false;
+      try{
+        const basis=()=>physical()&&(binding?miniAnatomy===binding:miniAnatomy===null);
+        const pending=()=>basis()&&sameScope()&&(camera.manualCameraRevision??0)===manual;
+        if(ready?basis():pending()&&origin.current()&&pending())return true;
+      }catch{}
+      retired=true;return false;
+    };
+    try{
+      if(!current()||!prior.overviewCurrent?.())return false;
+      const request=Object.freeze({anchor,device:device.id,entity:origin.entity,unit:origin.unit,visualId:old.selectedVisualId,
+        members:Object.freeze([...device.entities].sort())});
+      const renewed=renewSelectedDeviceAnatomy(request,current),presentation=renewed?.presentation;
+      if(!presentation||typeof renewed?.current!=='function'||!current()||!renewed.current()||!current()||
+         presentation.volumeAtlasRequired!==true||presentation.volumeAtlasToken===old.volumeAtlasToken||!presentation.volumeAtlasToken||
+         presentation.record!==old.record||presentation.selectedVisualId!==old.selectedVisualId||
+         !Object.hasOwn(presentation,'selectedInteriorPlan')||JSON.stringify(presentation.selectedInteriorPlan)!==JSON.stringify(old.selectedInteriorPlan)||
+         !brainSelectedAnatomyMatches(prior,presentation,anchor)||!prior.overviewCurrent()||!current())return false;
+      binding={anchor,presentation,current:()=>current()&&renewed.current()===true&&prior.overviewCurrent()===true&&current()};
+      miniAnatomy=binding;
+      const delivered={binding,camera,current,sameScope,ready:()=>{
+        if(!current()||camera.anatomyRenderer?.geometryMode!=='brain-volume-r48-v1'||camera.anatomyMini!==true||
+           stage.dataset.anatomyUnderlay!=='true')return false;
+        ready=true;return true;
+      }};
+      return restoreMiniAnatomy(delivered)===true;
+    }catch{
+      retired=true;
+      if(binding&&miniAnatomy===binding){miniAnatomy=null;if(scene===camera){delete stage.dataset.anatomyMini;scene.setAnatomicalSurface(false);applyAnatomicalPalette(null);}binding.note?.remove();}
+      return false;
+    }
+  }
   function showSensor(item,fromIndex=false,historyLaunch=null){
-    const returnAnchor=zone.key,returnRule=selected,returnDevice=selectedDevice;
-    const restoreIndex=()=>{
-      if(!fromIndex||zone?.key!==returnAnchor||
+    const returnAnchor=zone.key,returnRule=selected,returnDevice=selectedDevice,deviceOrigin=captureDeviceSensorReturn(item);
+    const restoreIndex=(deviceReturn=false)=>{
+      if((!fromIndex&&!deviceReturn)||zone?.key!==returnAnchor||
           sensors.filter(row=>row.entity===item.entity&&row.unit===item.unit).length!==1)return false;
       const matches=[...list.querySelectorAll('[data-brain-sensor-history-launch]')]
         .filter(el=>el.dataset.brainSensorHistoryLaunch===item.entity);
@@ -3686,6 +4267,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       return true;
     };
     clearSceneSearchCard();
+    // Only the exact immutable presentation identity (never its old GL
+    // renderer) can be offered for a fresh deliberate return.
+    if(deviceOrigin?.atlas&&miniAnatomy?.presentation===deviceOrigin.atlas)miniAnatomy=null;
     selectedSensor=item;activeLane.hidden=true;reset();currentNodes=[];links=null;
     title.textContent='Sensorverlauf';
     scene?.setSemanticGraph(null);
@@ -3699,11 +4283,59 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       showRule(returnRule);
       restoreIndex();
     });
+    if(deviceOrigin?.current()&&deviceOrigin.cameraCurrent()){
+      const {device,entity,camera,key}=deviceOrigin;
+      // reset() already closed transient peeks. Keep the stable device pose,
+      // not a later flight completion while the map is hidden.
+      camera.cancelFlight();camera.cancelGesture?.();
+      const pose={...camera.camera},manual=camera.manualCameraRevision??0;
+      if([pose.yaw,pose.pitch,pose.distance,pose.panX??0,pose.panY??0].every(Number.isFinite)&&pose.distance>0&&
+        deviceOrigin.current()&&deviceOrigin.cameraCurrent()){
+        deviceSensorReturn=deviceOrigin;
+        let parent;
+        const attached=()=>parent?.isConnected&&!parent.hidden&&!parent.disabled&&parent.ownerDocument===doc&&
+          parent.parentElement===crumbs&&view.contains(parent)&&parent.getAttribute('aria-hidden')!=='true'&&
+          parent.getClientRects().length>0;
+        parent=crumb(false,device.name,()=>{
+          if(deviceSensorReturn!==deviceOrigin)return;
+          let valid=false;
+          try{valid=attached()&&view.dataset.brainLevel==='sensor'&&selectedSensor===item&&
+            deviceOrigin.current()&&deviceOrigin.cameraCurrent()&&(camera.manualCameraRevision??0)===manual&&
+            deviceSensorReturn===deviceOrigin&&view.dataset.brainLevel==='sensor'&&selectedSensor===item&&attached();}catch{}
+          deviceSensorReturn=null;
+          if(!valid){parent.disabled=true;return;}
+          selectedSensor=null;deviceOpenedFromList=deviceOrigin.fromList;
+          camera.cancelFlight();camera.cancelGesture?.();camera.camera={...pose};
+          // Returning from an existing sensor history is local navigation.
+          // A camera sibling is not a new still/live viewing request.
+          drawLevel(false,true);
+          if(!deviceOrigin.current()||scene!==camera||cameraScope!==key||selectedSensor||view.dataset.brainLevel!=='device')return;
+          // The old renderer was released. Only this exact current
+          // deliberate direct return may request a fresh static volume.
+          const returnedScope=camera.scope;
+          const renewed=!!deviceOrigin.atlas&&stage.dataset.anatomyUnderlay!=='true'&&restoreReturnedDeviceAtlas(deviceOrigin,manual);
+          if(deviceOrigin.atlas&&(!deviceOrigin.current()||scene!==camera||camera.scope!==returnedScope||cameraScope!==key||selectedSensor||view.dataset.brainLevel!=='device'))return;
+          if(deviceOrigin.hadAtlas&&!renewed&&stage.dataset.anatomyUnderlay!=='true')
+            mapActions.append(elem('p','brain-timer-note','Gerätekarte: symbolische Karte; vorheriges Modellsegment nicht mehr geladen.'));
+          if(fromIndex&&restoreIndex())return;
+          const matches=[...regions.children].filter(pin=>pin.dataset.brainKey===entity);
+          if(hitAuthorized()&&matches.length===1&&hitVisible(matches[0])){restoreHitFocus(matches[0]);return;}
+          if(!restoreIndex(true))focusMapOrList(true);
+        });
+        deviceOrigin.parent=parent;
+        parent.dataset.brainDeviceSensorReturn='';
+        parent.setAttribute('aria-label','Zur Gerätekarte: '+device.name);
+        // Keep the existing dense crumb guard as well as a deliberate
+        // physical button activation; synthetic callbacks never navigate.
+        const activate=parent.onclick;
+        parent.onclick=event=>{if(event?.isTrusted===true)activate?.(event);};
+      }
+    }
     crumb(true,item.name,()=>{});
     instructions.textContent='Aktueller Wert und Aufzeichnungen aus Home Assistant.';
     const heading=elem('h3','brain-sensor-history-heading',item.name);heading.tabIndex=-1;detail.append(heading);
     refreshSearch();if(historyLaunch)onSensorDetail(zone.key,item,detail,{historyLaunch});else onSensorDetail(zone.key,item,detail);
-    if(onOriginalEntity)originalButton(detail,item.entity,'In Home Assistant öffnen');
+    if(onOriginalEntity)originalButton(detail,item.entity,'In Home Assistant öffnen',item.name);
     heading.focus();
   }
   function mountPager(kind,label,total,size,current,actions,update){
@@ -3766,7 +4398,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     const triggerRows=elem('ul','brain-condition-list');
     for(const row of Array.isArray(rule.sources)?rule.sources.slice(0,64):[]){
       if(!row||!Object.hasOwn(virtual,row.kind))continue;
-      const name=typeof row.entity==='string'&&/^(?:sensor|binary_sensor)\.[a-z0-9_]{1,128}$/.test(row.entity)?
+      // Use the same literal source vocabulary as the configured graph. A
+      // helper that is already an admitted source must not lose its name.
+      const name=coverageTriggerSourceId(row.kind,row.entity)?
         memberName(row.entity):'';
       triggerRows.append(elem('li','',virtual[row.kind]+(name?' · '+name:'')));
     }
@@ -3856,10 +4490,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(group&&group.dataset.brainLegacyAfterrun!==row.entity){group.remove();group=null;}
     if(!group){
       group=elem('div','');group.dataset.brainLegacyAfterrun=row.entity;
-      const link=button(group,'Nachlauf-Regler im Automationseditor',()=>{
-        if(legacyAfterrun(selected?.entity)===row)
-          onRuleParameter(zone.key,row,null,link,scene?{...scene.camera}:null,{legacy:true});
-      });
+      const anchor=zone.key,rule=selected;
+      const link=button(group,'Nachlauf-Regler im Automationseditor',()=>
+        openAfterrunShortcut(anchor,rule,row,null,link,true));
       group.append(elem('p',''));mapActions.append(group);
     }
     const state=latestStates[row.entity],value=Number(state.state);
@@ -3874,6 +4507,20 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     if(!path||!selected||!onRuleParameter)return null;
     const matches=afterrunParameters.filter(row=>row.rule===selected.entity&&row.step_paths.includes(path));
     return matches.length===1?matches[0]:null;
+  }
+  function openAfterrunShortcut(anchor,rule,row,path,origin,legacy=false){
+    // Navigation reuses the narrow current selected rule/path receipt. A
+    // retained compact rule card is not itself a selected-zone grant.
+    const current=()=>{
+      try{return !embedded&&zone?.key===anchor&&selected===rule&&rules.includes(rule)&&
+        !doc.hidden&&doc.visibilityState!=='hidden'&&view.isConnected&&origin?.isConnected===true&&
+        origin.ownerDocument===doc&&view.contains(origin)&&!origin.closest('[hidden],[inert],[aria-hidden="true"]')&&
+        origin.getClientRects().length>0&&doc.defaultView.getComputedStyle(origin).visibility==='visible'&&
+        (typeof selectionScopeCurrent!=='function'||selectionScopeCurrent(anchor)===true)&&
+        (legacy?legacyAfterrun(rule.entity)===row:exactAfterrun(path)===row);
+      }catch{return false;}
+    };
+    if(current())onRuleParameter(anchor,row,path,origin,scene?{...scene.camera}:null,{legacy,selected:current});
   }
   // HA State.as_dict and the topology route both serialize UTC datetimes.
   // Preserve all six microseconds: Date.parse alone aliases distinct updates.
@@ -3909,16 +4556,25 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   function updateConfiguredNextTime(){
     const node=controls.querySelector('[data-brain-configured-next-time]');
     if(!node||!selected){cancelConfiguredNextExpiry();return;}
-    const planned=selected.configured_next_time,row=latestStates?.[selected.entity];
+    const rule=selected,anchor=zone?.key;
+    // A precise State timestamp is not the selected topology's authority.
+    // Reuse the already owned selected scope and, where required by the
+    // normal App, its exact confirmed current registry witness.
+    let scoped=false;
+    try{scoped=!!anchor&&view.isConnected&&selectionScopeCurrent?.(anchor)===true&&
+      (configuredTimeScopeCurrent===null||configuredTimeScopeCurrent(anchor)===true);}
+    catch{}
+    if(selected!==rule||zone?.key!==anchor||controls.querySelector('[data-brain-configured-next-time]')!==node)return;
+    const planned=rule.configured_next_time,row=latestStates?.[rule.entity];
     const deadline=Date.parse(planned?.at),now=Date.now();
     const marker=utcStateMarker(row?.last_updated),expected=utcStateMarker(planned?.state_updated_at);
-    const valid=!withdrawnSchedules.has(selected)&&planned&&typeof planned.at==='string'&&typeof planned.evaluated_at==='string'&&
+    const valid=scoped&&!withdrawnSchedules.has(rule)&&planned&&typeof planned.at==='string'&&typeof planned.evaluated_at==='string'&&
       typeof planned.state_updated_at==='string'&&typeof planned.zone==='string'&&planned.zone.length<=128&&
       !doc.hidden&&doc.visibilityState!=='hidden'&&node.isConnected&&row?.entity_id===selected.entity&&row.state==='on'&&!row.attributes?.restored&&!row.attributes?.assumed_state&&
       marker!==null&&marker===expected&&
       deadline>now&&deadline-now<=26*3600000&&Date.parse(planned.evaluated_at)<deadline&&
       deadline-Date.parse(planned.evaluated_at)<=26*3600000;
-    if(!valid){cancelConfiguredNextExpiry();if(latestStates)withdrawnSchedules.add(selected);node.hidden=true;node.textContent='';return;}
+    if(!valid){cancelConfiguredNextExpiry();if(!scoped||latestStates)withdrawnSchedules.add(rule);node.hidden=true;node.textContent='';return;}
     try{
       const formatter=new Intl.DateTimeFormat('de-DE',{timeZone:planned.zone,dateStyle:'medium',timeStyle:'medium'});
       const label='Zum Stand '+formatter.format(new Date(planned.evaluated_at))+' · nächster konfigurierter Zeitpunkt: '+
@@ -4433,6 +5089,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     nav.hidden=rows.length<=size;section.append(focusStatus,body,nav);controls.append(section);render();
   }
   function updateInventory(states){
+    const allowReported=typeof currentReportedAutomationScope==='function'&&
+      [...inventoryValues.keys()].some(id=>id.startsWith('automation.')&&brainReportedAutomationCount(states,id)>0)&&currentReportedAutomationScope();
     // These are the current stock HA domain enums, not an inferred device
     // action or a capability grant. Climate State names the selected mode;
     // the separate hvac_action is deliberately not inferred from that mode.
@@ -4446,14 +5104,17 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         if(/^(light|switch)\./.test(id))text=brainLightReport(sample,id.startsWith('light.')).text||text;
         else if(/^(sensor|input_number)\./.test(id)){
           const raw=typeof sample.state==='string'?sample.state.trim():'',unit=a.unit_of_measurement;
-          if(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)&&Number.isFinite(Number(raw))&&
+          if(brainMetricValid(raw,unit)&&
             (unit==null||typeof unit==='string'&&/^[-+\p{L}\p{N}\p{Sc}°%‰·/^. *_]{1,16}$/u.test(unit)))
-            text=metricsFormat.format(Number(raw))+(unit?' '+unit:'');
+            text=metricText(Number(raw))+(unit?' '+unit:'');
         }else if(id.startsWith('vacuum.')||id.startsWith('climate.')){
           const labels=id.startsWith('vacuum.')?vacuumActivity:climateMode;
           if(typeof sample==='object'&&!Array.isArray(sample)&&Object.hasOwn(sample,'state')&&Object.hasOwn(sample,'attributes')&&typeof a==='object'&&!Array.isArray(a)&&
             ['restored','assumed_state'].every(key=>!(key in a)||Object.hasOwn(a,key)&&a[key]===false)&&
             typeof sample.state==='string'&&Object.hasOwn(labels,sample.state))text=labels[sample.state];
+        }else if(allowReported&&id.startsWith('automation.')&&['on','off'].includes(sample.state)){
+          const count=brainReportedAutomationCount(states,id);
+          text=(sample.state==='on'?'Ein':'Aus')+(count>0?' · Regel läuft gemeldet · '+count+(count===1?' Durchlauf':' Durchläufe'):'');
         }else if(['on','off','idle','active','paused','playing','heat','cool'].includes(sample.state))
           text=({on:'Ein',off:'Aus',idle:'Inaktiv',active:'Aktiv',paused:'Pausiert',playing:'Wiedergabe',heat:'Heizen',cool:'Kühlen'})[sample.state];
       }
@@ -4466,7 +5127,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     jump.hidden=!ordinary&&!shared;jump.dataset.psEmbeddedZoneReturn=shared?'shared':'ordinary';
     jump.textContent=shared?'Zu gemeinsam genutzten Originalen':'Zur Zonensteuerung';
   }
-  function drawLevel(focus){
+  function drawLevel(focus,deferCameraPreview=false){
     checkGateways();
     if(denseWithdrawn)return;
     if(directDeviceSelectionRetired()||(denseProjection||scopedStandaloneInventory.size)&&!denseScopeCurrent(denseProjection)){withdrawDenseCoverage();return;}
@@ -4494,11 +5155,14 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const mediaKeys=selectedDevice.entities.filter(id=>scopedPlayers.includes(id)).slice(0,4);
       showDeepMediaSiblings(controls,mediaKeys);
       for(const key of mediaKeys)showDeepMedia(controls,key);
-      for(const key of selectedDevice.entities.filter(id=>scopedCameras.includes(id)).slice(0,4)){
+      // The direct stock device choices are explicit, bounded by the
+      // already admitted camera roster. Legacy preview limits stay the same.
+      const cameraLimit=!embedded&&inlineEntityDetailsMode==='stock-direct'&&!cameraAdapter?16:4;
+      for(const key of selectedDevice.entities.filter(id=>scopedCameras.includes(id)).slice(0,cameraLimit)){
         if(cameraOriginalNotice&&onOriginalEntity)
           {const detail=elem('div','brain-camera-original');controls.append(detail);
             originalButton(detail,key,'Kamera in Home Assistant öffnen');}
-        else showDeepCamera(controls,key);
+        else showDeepCamera(controls,key,deferCameraPreview===true);
       }
 
       const switchable=brainDeviceControlRows(selectedDevice,lights).slice(0,8);
@@ -4601,9 +5265,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         if(row)options.push({row,path});
       }
       if(options.length===1){
-        const {row,path}=options[0];
+        const {row,path}=options[0],anchor=zone.key,rule=selected;
         const shortcut=button(mapActions,'Zum Nachlaufregler · '+row.minutes+' Min.',()=>
-          onRuleParameter(zone.key,row,path,shortcut,scene?{...scene.camera}:null));
+          openAfterrunShortcut(anchor,rule,row,path,shortcut));
       }
     }
     const deviceNodes=[];
@@ -4659,10 +5323,15 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           const item=elem('li','');
           const label=memberName?.(entity)||entity;
           if(entity.startsWith('cover.')){
-            const cover=scopedCovers.find(row=>row.entity===entity);
-            item.textContent=label+' · ';const value=elem('span','','Nicht verfügbar');item.append(value);
-            if(cover){deviceStateRows.set(entity,value);if(canOpenOriginalEntity?.(entity)===true)originalButton(item,entity,'Originalentität öffnen');}
-          }else if(onOriginalEntity)originalButton(item,entity,label);
+            if(!embedded&&inlineEntityDetailsMode==='stock-direct'||embedded&&inlineEntityDetailsMode==='stock-direct-mini'){
+              if(psStockCoverDetails(entity,inlineEntityDetailsMode,embedded,scopedConcrete,canEntityDetails))originalButton(item,entity,label,label);
+              else item.textContent=label;
+            }else{
+              const cover=scopedCovers.find(row=>row.entity===entity);
+              item.textContent=label+' · ';const value=elem('span','','Nicht verfügbar');item.append(value);
+              if(cover){deviceStateRows.set(entity,value);if(canOpenOriginalEntity?.(entity)===true)originalButton(item,entity,'Originalentität öffnen',label);}
+            }
+          }else if(onOriginalEntity)originalButton(item,entity,label,label);
           else item.textContent=label;
           entries.append(item);
         }
@@ -4860,10 +5529,36 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           onManualMode(anchor,mapping.projection,origin,access.slot,access.message,()=>manual===mapping&&zone?.key===anchor&&view.isConnected):null};
       }
       const owned=node.kind==='input'&&sensors.find(item=>item.entity===node.key);
+      const mini=embedded&&inlineEntityDetailsMode==='stock-direct-mini';
+      const control=mini&&node.kind==='output'&&
+        /^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)&&scopedConcrete.has(node.key);
+      if(mini&&(control||owned&&typeof onSensorDetail!=='function')){
+        // Mini only navigates. The mounted zone card owns all actions and history.
+        if(typeof onSelect!=='function'||typeof selectionScopeCurrent!=='function')return {...node,original:false,open:null};
+        const anchor=zone.key,misplaced=new WeakSet(),card={...node,original:false,
+          cardAction:control?'Gerätekarte öffnen':'Sensorkarte öffnen',open:(origin,event,inSlot)=>{
+          if(event?.type!=='click'||event.currentTarget!==origin||!(event.isTrusted===true||chosenHitMarker===origin))return;
+          const mounted=()=>{
+            if(event.currentTarget!==origin||misplaced.has(origin))return false;
+            if(!origin.isConnected||!view.contains(origin)||typeof inSlot!=='function'||inSlot()!==true){
+              misplaced.add(origin);return false;
+            }
+            return zone?.key===anchor&&currentNodes.includes(card);
+          };
+          // Only the registered pin/list slot from this draw can focus the
+          // existing card. Observed displacement spends that exact opener.
+          if(mounted()&&selectionScopeCurrent(anchor)===true&&mounted()){
+            if(control)onSelect(anchor,node.key,mounted);
+            else onSelect(anchor,owned.entity);
+          }
+        }};
+        return card;
+      }
       const helper=/^(input_boolean|input_number)\.[a-z0-9_]{1,128}$/.test(node.key);
       const original=!!onOriginalEntity&&scopedConcrete.has(node.key)&&
         (helper?!embedded&&!selected&&!node.binding&&(canEntityDetails?.(node.key)===true||canOpenOriginalEntity?.(node.key)===true):
-          !['rule','branch','device','condition','helper'].includes(node.kind)&&(!node.key.startsWith('cover.')||canOpenOriginalEntity?.(node.key)===true))&&
+          !['rule','branch','device','condition','helper'].includes(node.kind)&&(!node.key.startsWith('cover.')||canOpenOriginalEntity?.(node.key)===true||
+            psStockCoverDetails(node.key,inlineEntityDetailsMode,embedded,scopedConcrete,canEntityDetails)))&&
         (!selectedDevice||ownedIds.has(node.key))&&(!node.coveragePage||
           canEntityDetails?.(node.key)===true||canOpenOriginalEntity?.(node.key)===true||
           !!cameraAdapter&&scopedCameras.includes(node.key));
@@ -4873,11 +5568,16 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       currentNodes.find(node=>node.key===selectedDevice.entities[0]&&node.original&&!node.key.startsWith('camera.')):null;
     if(deviceOriginal){
       const target=originalButton(mapActions,deviceOriginal.key,'Original in Home Assistant öffnen',
-        (memberName?.(deviceOriginal.key)||deviceOriginal.label)+': in Home Assistant öffnen');
+        memberName?.(deviceOriginal.key)||deviceOriginal.label);
       target.classList.add('brain-device-original');
-    }else if(!embedded&&selectedDevice){
-      const count=new Set(currentNodes.filter(node=>node.original).map(node=>node.key)).size;
-      if(count>1)button(mapActions,count+' Originalentitäten anzeigen',()=>{
+    }else if(!embedded&&selectedDevice?.entities.length>1){
+      // Count the existing enabled Original actions, not local PilotSuite
+      // details or camera previews. Stock-only details are the actual Original.
+      const count=new Set(currentNodes.filter(node=>node.original&&
+        !(cameraAdapter&&scopedCameras.includes(node.key))&&
+        (canOpenOriginalEntity?.(node.key)!==false||
+          stockOriginalOnly&&canEntityDetails?.(node.key)===true)).map(node=>node.key)).size;
+      if(count>0)button(mapActions,count===1?'1 Originalentität anzeigen':count+' Originalentitäten anzeigen',()=>{
         if(!indexTitle.isConnected||index.hidden)return;
         index.open=true;indexTitle.focus({preventScroll:true});indexTitle.scrollIntoView({block:'nearest'});
       });
@@ -4892,10 +5592,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       mapActions.append(elem('p','brain-map-rule-note',graphNote));
     }
     if(currentNodes.length){
-      for(const [index,node] of currentNodes.entries()){
-        const pin=marker(node,index);
+      for(const [ordinal,node] of currentNodes.entries()){
+        const pin=marker(node,ordinal);
         const li=elem('li','');li.dataset.brainNodeEntity=node.key;
-        const text=node.coverageGroup?'Gruppe · '+node.label:(index+1)+' · '+({input:'Eingang',condition:'Bedingung',rule:'Automation',branch:'Zweig',helper:'Original-Helfer',output:'Ziel',device:'Gerät'}[node.kind])+' · '+node.label;
+        const text=node.coverageGroup?'Gruppe · '+node.label:(ordinal+1)+' · '+({input:'Eingang',condition:'Bedingung',rule:'Automation',branch:'Zweig',helper:node.configuredReference===true?'Konfiguriert':'Original-Helfer',output:'Ziel',device:'Gerät'}[node.kind])+' · '+node.label;
         if(node.coverageGroup){
           pin.dataset.brainCoverageGroup=node.coverageGroup.key;pin.setAttribute('aria-label',node.label+' · Gruppe öffnen');
           const caption=elem('span','brain-coverage-caption');caption.setAttribute('aria-hidden','true');
@@ -4913,7 +5613,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         }
         if(node.original){
           if(node===deviceOriginal)li.append(elem('span','',text));
-          else originalButton(li,node.key,text,text+': in Home Assistant öffnen');
+          else originalButton(li,node.key,text,text);
           if(node.quick){
             const launch=button(li,'Verlauf',()=>showSensor(node.quick,true));
             launch.dataset.brainSensorHistoryLaunch=node.key;
@@ -4936,6 +5636,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           if(node.targetZone&&!embedded&&!node.quick)entry.onclick=event=>{
             if(view.isConnected)node.open(entry,event.isTrusted);
           };
+          if(node.cardAction){entry.textContent=text+' · '+node.cardAction;entry.onclick=event=>node.open(entry,event,()=>entry.parentNode===li&&li.parentNode===list&&list.parentNode===index&&index.parentNode===view);}
           if(node.quick){entry.dataset.brainSensorHistoryLaunch=node.key;
             if(typeof prepareSensorHistory==='function')entry.onclick=event=>launchSensorHistory(node.quick,entry,event);
           }
@@ -4953,13 +5654,16 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
             tagDisplays.push({pin,chip,line,labels});
           }
         }
-        if(node.kind==='output'&&/^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)){
+        // Register actual State for admitted device inputs as well as the
+        // existing output presentation. Edges and node role stay unchanged.
+        if(node.kind==='output'&&/^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)||
+           node.kind==='input'&&/^(?:light|switch)\.[a-z0-9_]+$/.test(node.key)&&scopedConcrete.has(node.key)){
           const dimmable=node.key.startsWith('light.');
           if(dimmable)pin.classList.add('brain-light-pin');
           const badge=elem('span','brain-light-badge');badge.setAttribute('aria-hidden','true');badge.hidden=true;
           pin.append(badge);
           const value=elem('span','brain-light-value');value.hidden=true;
-          li.append(value);lightRows.set(node.key,{pin,badge,value,label:node.label,dimmable});
+          li.append(value);lightRows.set(node.key,{pin,badge,value,label:node.cardAction?node.label+': '+node.cardAction:node.label,dimmable,inputScoped:node.kind==='input'});
         }
         if(node.original&&node.kind==='input'&&node.key.startsWith('sensor.')){
           const badge=elem('span','brain-sensor-value');badge.hidden=true;
@@ -4995,8 +5699,9 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           const path=node.key.slice('branch:'.length);
           const row=exactAfterrun(path);
           if(row){
+            const anchor=zone.key,rule=selected;
             const open=button(li,'Nachlauf · '+row.minutes+' Min. im Editor öffnen',()=>
-              onRuleParameter(zone.key,row,path,open,scene?{...scene.camera}:null));
+              openAfterrunShortcut(anchor,rule,row,path,open));
             open.dataset.brainHelper=row.entity;
           }
 
@@ -5069,14 +5774,16 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   css+='.brain-region:is([data-node-glyph="switch"],[data-node-glyph="outlet"])>.brain-light-badge{box-sizing:border-box;min-width:2.05rem;text-align:center;padding:.15rem .3rem;font-size:.73rem;font-weight:750;line-height:1.15;background:#243550;color:#f5f8ff;border-color:#cdd8ec}.brain-region[data-switch-state="off"]>.brain-light-badge{border-style:dashed}';
   css+='.brain-device-state-reports{display:flex;flex-wrap:wrap;gap:.35rem .7rem;padding:0;list-style:none;margin:.25rem 0}.brain-device-state-reports li{min-width:0;max-width:100%;overflow-wrap:anywhere;border-inline-start:3px solid var(--primary-color,#53afd0);padding-inline-start:.5rem}';
   css+='.brain-active-path-cue:not([hidden]){display:block;max-width:100%;margin:.35rem 0;padding:.4rem .65rem;min-height:44px;text-align:start;overflow-wrap:anywhere;border-inline-start:4px solid #188c91}.brain-active-path-cue:focus-visible{outline:2px solid currentColor;outline-offset:2px}.brain-completed-run-cue:not([hidden]){display:block;max-width:100%;margin:.35rem 0;padding:.4rem .65rem;min-height:44px;text-align:start;white-space:normal;overflow-wrap:anywhere;border-inline-start:4px solid #27875e}.brain-completed-run-cue[data-proof="historical"]{border-inline-start-color:var(--secondary-text-color,#637a84)}.brain-completed-run-cue:focus-visible{outline:2px solid currentColor;outline-offset:2px}';
-  css+='@media(prefers-reduced-motion:no-preference){.brain-running-path{animation:ps-brain-current-edge-pulse 1.4s linear infinite}@keyframes ps-brain-current-edge-pulse{from{stroke-dashoffset:21px}to{stroke-dashoffset:0px}}}';
-  css+='.brain-running-path{stroke:#73eced;fill:none;stroke-width:4.6;stroke-linecap:round;stroke-dasharray:13 3 2 3}.brain-active-paths{border-inline-start:4px solid #188c91;overflow-wrap:anywhere}.brain-active-path-row + .brain-active-path-row{border-block-start:1px solid var(--divider-color,#9baeb9);margin-block-start:.7rem;padding-block-start:.65rem}.brain-active-paths .brain-active-path-identity{color:var(--secondary-text-color,#436168);font-size:.84rem;margin:0 0 .4rem}.brain-active-path-identity strong{color:var(--primary-text-color,#182c32)}.brain-live-path-number{position:absolute;inset:auto auto 0 50%;transform:translate(-50%,42%);pointer-events:none;padding:.13rem .29rem;border:1px solid #73eced;border-radius:.28rem;background:#132d40;color:#a8ffff;font-size:.72rem;font-weight:750;line-height:1;white-space:nowrap;z-index:2}.brain-active-path-roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.3rem),1fr));gap:.45rem .7rem;margin:0}.brain-active-path-roles>div{min-width:0}.brain-active-path-roles dt,.brain-active-paths .brain-active-path-expiry{color:var(--secondary-text-color,#436168);font-size:.82rem;line-height:1.35}.brain-active-path-roles dd{margin:0;font-weight:650;line-height:1.3;overflow-wrap:anywhere}.brain-active-paths .brain-active-path-expiry{margin:.5rem 0 0}.brain-active-path-expiry time{font-variant-numeric:tabular-nums}.brain-active-path-waiting{display:inline-block;border:1px solid var(--divider-color,#9baeb9);border-radius:.32rem;padding:.04rem .3rem;color:var(--primary-text-color,#182c32);background:var(--secondary-background-color,#eef4f7);font-weight:700;line-height:1.28}.brain-legend-active-path .brain-legend-sample::before{background:repeating-linear-gradient(90deg,#73eced 0 10px,transparent 10px 12px,#73eced 12px 14px,transparent 14px 16px)}';
+  css+='@media(prefers-reduced-motion:no-preference){.brain-running-path{animation:ps-brain-current-edge-pulse 1.4s linear infinite}.brain-current-effect-path{animation:ps-brain-current-edge-pulse 1.4s linear infinite}.brain-stock-wait-read-path{animation:ps-brain-current-edge-pulse 1.4s linear infinite}@keyframes ps-brain-current-edge-pulse{from{stroke-dashoffset:21px}to{stroke-dashoffset:0px}}}';
+  css+='.brain-reported-running-badge{position:absolute;right:-.2rem;top:-.28rem;z-index:3;pointer-events:none;padding:.13rem .28rem;border:1px solid #f6cb83;border-radius:.28rem;background:#3a2a12;color:#ffe4ad;font-size:.68rem;font-weight:700;line-height:1.15;white-space:nowrap}.brain-reported-running-notice:not([hidden]){display:inline-block;margin:.15rem .25rem;padding:.1rem .35rem;border:1px solid #c59242;border-radius:.3rem;color:var(--primary-text-color,#182c32);font-size:.8rem}';
+  css+='.brain-stock-wait-read-path{stroke:#73eced;fill:none;stroke-width:4.6;stroke-linecap:round;stroke-dasharray:13 3 2 3}.brain-stock-wait-condition-false{stroke:#f6cb83;fill:none;stroke-width:3;stroke-linecap:round;stroke-dasharray:3 4}.brain-legend-stock-wait .brain-legend-sample::before{background:repeating-linear-gradient(90deg,#73eced 0 10px,transparent 10px 12px,#73eced 12px 14px,transparent 14px 16px)}.brain-legend-stock-wait-false .brain-legend-sample::before{background:repeating-linear-gradient(90deg,#f6cb83 0 3px,transparent 3px 7px)}';
+  css+='.brain-running-path{stroke:#73eced;fill:none;stroke-width:4.6;stroke-linecap:round;stroke-dasharray:13 3 2 3}.brain-current-effect-path{stroke:#73eced;fill:none;stroke-width:4.6;stroke-linecap:round;stroke-dasharray:13 3 2 3}.brain-active-paths{border-inline-start:4px solid #188c91;overflow-wrap:anywhere}.brain-active-path-row + .brain-active-path-row{border-block-start:1px solid var(--divider-color,#9baeb9);margin-block-start:.7rem;padding-block-start:.65rem}.brain-active-paths .brain-active-path-identity{color:var(--secondary-text-color,#436168);font-size:.84rem;margin:0 0 .4rem}.brain-active-path-identity strong{color:var(--primary-text-color,#182c32)}.brain-live-path-number{position:absolute;inset:auto auto 0 50%;transform:translate(-50%,42%);pointer-events:none;padding:.13rem .29rem;border:1px solid #73eced;border-radius:.28rem;background:#132d40;color:#a8ffff;font-size:.72rem;font-weight:750;line-height:1;white-space:nowrap;z-index:2}.brain-active-path-roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.3rem),1fr));gap:.45rem .7rem;margin:0}.brain-active-path-roles>div{min-width:0}.brain-active-path-roles dt,.brain-active-paths .brain-active-path-expiry{color:var(--secondary-text-color,#436168);font-size:.82rem;line-height:1.35}.brain-active-path-roles dd{margin:0;font-weight:650;line-height:1.3;overflow-wrap:anywhere}.brain-active-paths .brain-active-path-expiry{margin:.5rem 0 0}.brain-active-path-expiry time{font-variant-numeric:tabular-nums}.brain-active-path-waiting{display:inline-block;border:1px solid var(--divider-color,#9baeb9);border-radius:.32rem;padding:.04rem .3rem;color:var(--primary-text-color,#182c32);background:var(--secondary-background-color,#eef4f7);font-weight:700;line-height:1.28}.brain-legend-active-path .brain-legend-sample::before{background:repeating-linear-gradient(90deg,#73eced 0 10px,transparent 10px 12px,#73eced 12px 14px,transparent 14px 16px)}.brain-legend-stock-effect .brain-legend-sample::before{background:repeating-linear-gradient(90deg,#73eced 0 10px,transparent 10px 12px,#73eced 12px 14px,transparent 14px 16px)}';
   css+='.brain-rule-node-caption:has(>.brain-rule-node-caption-label),.brain-rule-node-caption:has(>.brain-live-path-number){display:flex;align-items:center;gap:.22rem}.brain-rule-node-caption>.brain-rule-node-caption-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.brain-rule-node-caption>.brain-live-path-number{position:static;transform:none;pointer-events:none;flex:none;box-sizing:border-box;max-width:60%;overflow:hidden;text-overflow:ellipsis;font-size:inherit;line-height:inherit;padding:0 .18rem;border:0;box-shadow:inset 0 0 0 1px #73eced}';
   css+='.brain-active-path-shared-timer{font-weight:700;overflow-wrap:anywhere}';
   css+='.brain-active-path-output-step{display:inline-block;margin-inline-start:.18rem;color:var(--secondary-text-color,#436168);font-size:.77rem;font-weight:650;line-height:1.28;white-space:nowrap}';
   css+='.brain-active-path-roles :is(.brain-path-rule-jump,.brain-active-path-output-jump){display:inline-block;box-sizing:border-box;min-width:44px;min-height:44px;max-width:100%;margin:0;padding:.1rem .24rem .1rem 0;border:0;border-radius:.32rem;background:transparent;color:var(--primary-text-color,#182c32);font:inherit;text-align:start;text-decoration:underline;text-underline-offset:.18em;white-space:normal;overflow-wrap:anywhere;box-shadow:none}.brain-active-path-roles :is(.brain-path-rule-jump,.brain-active-path-output-jump):hover{background:var(--secondary-background-color,#eef4f7);text-decoration-thickness:2px}.brain-active-path-roles :is(.brain-path-rule-jump,.brain-active-path-output-jump):focus-visible{outline:2px solid currentColor;outline-offset:-2px}';
   css+='.brain-active-path-roles .brain-active-path-output-jump{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-inline-start:.18rem;padding:.1rem .23rem;font-size:.77rem;line-height:1.2;font-weight:650}';
-  css+='.brain-active-path-branch-cue{display:inline-block;margin-inline-start:.12rem;color:var(--secondary-text-color,#436168);font-size:.77rem;font-weight:550;line-height:1.28;white-space:nowrap}';
+  css+='.brain-active-path-branch-cue,.brain-active-path-exact-step{display:inline-block;max-width:100%;margin-inline-start:.12rem;color:var(--secondary-text-color,#436168);font-size:.77rem;font-weight:550;line-height:1.28;white-space:normal;overflow-wrap:anywhere}';
   css+='.brain-verified-lane{border-inline-start:4px solid #27875e;overflow-wrap:anywhere}.brain-verified-lane li+li{margin-block-start:.45rem}';
   css+='.brain-condition-marker{position:absolute;inset:calc(50% - 19px) auto auto calc(50% + 6px);z-index:1;display:grid;place-items:center;min-width:16px;height:16px;padding:0 .14rem;border:1px solid #d5deef;border-radius:.28rem;background:#253854;color:#fff;font-size:.81rem;font-weight:750;line-height:1}.brain-condition-map:focus-visible{outline:2px solid currentColor;outline-offset:2px}';
   css+='.brain-condition-map{border-inline-start:4px solid #6f7691;overflow-wrap:anywhere}.brain-condition-map .brain-condition-list{list-style-type:disc;margin:.25rem 0 .6rem;padding-inline-start:1.35rem}.brain-condition-list li+li{margin-block-start:.25rem}.brain-condition-map .brain-condition-scope{font-weight:650}';
@@ -5135,11 +5842,17 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     .brain-camera button:hover{border-color:var(--divider-color,#9baeb9)}
     .brain-region[data-zone-presence=on]:after{background:#096b89;box-shadow:0 0 0 2px #a6eaf5}
     .brain-zone-hull[data-presence=on]:not(.is-focused){stroke:#a6eaf5;stroke-width:1.75}
+    .brain-figure:not([data-anatomy-underlay]) .brain-zone-hull[data-overview-current-proof]{stroke-dasharray:4 3}
+    .brain-figure:not([data-anatomy-underlay]) .brain-zone-hull[data-overview-current-proof]:not([data-presence=on]):not(.is-focused){stroke:#73eced;stroke-width:2.25}
     @media(prefers-reduced-motion:no-preference){
       .brain-region[data-presence-arrival]:after{animation:ps-zone-arrival 1s ease-out 1}
       @keyframes ps-zone-arrival{0%{box-shadow:0 0 0 2px #a6eaf5}45%{box-shadow:0 0 0 6px #a6eaf577}100%{box-shadow:0 0 0 2px #a6eaf5}}
     }
     .brain-region[data-zone-presence=unknown]:after{border-style:dashed;border-color:#ffe0a6}
+    .brain-zone-observed-activity:not([hidden]){position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:calc(100% + 6px);height:30px;box-sizing:border-box;border:2px solid #ffd080;border-radius:.65rem;pointer-events:none;animation:ps-zone-observed-activity-static 1s steps(1,end) 1}
+    .brain-overview-observed-activity{font-size:.81rem;color:var(--secondary-text-color,#436168)}
+    @keyframes ps-zone-observed-activity-static{from{opacity:1}to{opacity:0}}
+    @media(prefers-reduced-motion:no-preference){.brain-zone-observed-activity:not([hidden]){animation:ps-zone-observed-activity 1s ease-out 1}@keyframes ps-zone-observed-activity{0%{opacity:1;box-shadow:0 0 0 0 #ffd080}45%{opacity:.9;box-shadow:0 0 0 5px #ffd08066}100%{opacity:0;box-shadow:none}}}
     .brain-pager{margin:.5rem 0;padding:.48rem .6rem;border:1px solid var(--divider-color,#9baeb9);border-radius:.7rem;background:var(--card-background-color,#fff)}
     .brain-pager>div:first-child{display:flex;flex-wrap:wrap;gap:.22rem .55rem;align-items:baseline}
     .brain-pager span{font-size:.83rem;color:var(--secondary-text-color,#436168)}
@@ -5203,9 +5916,11 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const renderer=new BrainScene(view,regions,failMap);
       if(mapFailed)renderer.destroy();else{
         scene=renderer;
+        if(!embedded&&!observePaths&&typeof readOverviewRulePair==='function')renderer.readOverviewRulePair=readOverviewRulePair;
         renderer.onAmbiguousPointerHit=offerHitChoice;renderer.onHitGeometryChanged=()=>{checkHitChoice();presenceArrival.prune();refreshLegend();if(nativeQuickPeek&&!quickPinned&&quickOwner)syncQuickPeek();};
         renderer.closeInlineDetail=()=>{
           for(const entry of deepCameras.values())if(entry.returnToStill?.())return true;
+          if(zone&&closeDirectCamera?.(view,zone.key)===true)return true;
           if(!quickOwner)return false;
           dismissQuick();return true;
         };
@@ -5213,6 +5928,112 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     }catch{failMap();}
     showOverview();
   }else{stage.hidden=camera.hidden=legend.hidden=true;status.textContent='Keine bestätigten Habituszonen.';}
+  // Only display names of the already mounted anchors. Preserve the same
+  // camera, marker buttons, swatches, active detail, presence and rule paths.
+  function updateZoneLabels(names){
+    if(!view.isConnected||names?.size!==clean.length||!clean.every(row=>{
+      const name=names.get(row.key);return typeof name==='string'&&name.trim()&&name.length<=320;
+    }))return;
+    let changed=false;
+    for(const row of clean){
+      const name=names.get(row.key),prior=row.label;
+      if(name===prior)continue;
+      changed=true;row.label=name;
+      const entry=overviewRows.get(row.key);
+      if(entry){
+        entry.label=name;entry.searchName=searchKey(name)+' '+brainSearchRomanized(name);
+        entry.renameZone(name);
+      }
+      if(zone===row){
+        if(zoneCrumb?.isConnected)zoneCrumb.nodeValue=name;
+        if(title.textContent==='Zonenkarte: '+prior)title.textContent='Zonenkarte: '+name;
+      }
+    }
+    if(changed)refreshSearch();
+  }
+  function clearObservedOverviewActivity(){presenceArrival.clearObserved();}
+  function showObservedOverviewActivity(anchors,isCurrent){
+    if(embedded||observePaths||typeof isCurrent!=='function'||!Array.isArray(anchors)||!Object.isFrozen(anchors)||
+       anchors.length>13||Reflect.ownKeys(anchors).length!==anchors.length+1||new Set(anchors).size!==anchors.length||anchors.some(key=>typeof key!=='string'||!overviewRows.has(key)))return;
+    const owner=scene,scope=owner?.scope;
+    const current=()=>{try{return !mapFailed&&view.isConnected&&view.parentElement===host&&stage.isConnected&&stage.parentElement===view&&
+      !view.hidden&&!stage.hidden&&view.dataset.brainLevel==='overview'&&scene===owner&&owner?.scope===scope&&scope?.spatialOverview===true&&
+      isCurrent()===true;}catch{return false;}};
+    if(!current())return;
+    for(const key of anchors){
+      const entry=overviewRows.get(key);
+      if(!entry.pin.isConnected||entry.pin.hidden||!regions.contains(entry.pin)||!entry.row.isConnected||entry.row.parentNode!==list||!view.contains(list))continue;
+      if(!entry.observedMarker){
+        const marker=elem('span','brain-zone-observed-activity'),notice=elem('span','brain-overview-observed-activity',
+          'Neu beobachtete Zustandsänderung · keine Regelverbindung bestätigt');
+        marker.hidden=notice.hidden=true;marker.setAttribute('aria-hidden','true');
+        entry.pin.append(marker);entry.row.append(notice);entry.observedMarker=marker;entry.observedNotice=notice;
+      }
+      presenceArrival.observed(entry.pin,entry.observedMarker,entry.observedNotice,entry.row,()=>
+        overviewRows.get(key)===entry&&regions.contains(entry.pin)&&entry.row.parentNode===list&&view.contains(list)&&current());
+    }
+  }
+  function currentReportedAutomationScope(){
+    if(typeof reportedAutomationScopeCurrent!=='function'||embedded||observePaths||inlineEntityDetailsMode!=='stock-direct')return false;
+    const basis=()=>!doc.hidden&&doc.visibilityState!=='hidden'&&!view.hidden&&view.isConnected&&view.parentElement===host;
+    try{return basis()&&reportedAutomationScopeCurrent()===true&&basis();}catch{return false;}
+  }
+  // These spans belong only to this mounted presentation. Keep exact node
+  // identities until the existing reset/dispose paths retire them, even if a
+  // marker or row was moved outside its original connected slot meanwhile.
+  const reportedRunningNodes=new Set();
+  function retireReportedRunningNode(node){
+    if(!reportedRunningNodes.delete(node))return;
+    node.hidden=true;if(node.textContent)node.textContent='';
+  }
+  function clearReportedRunning(){
+    for(const node of reportedRunningNodes)retireReportedRunningNode(node);
+  }
+  function refreshReportedRunning(states){
+    if(typeof reportedAutomationScopeCurrent!=='function'||embedded||observePaths||inlineEntityDetailsMode!=='stock-direct')return;
+    const level=view.dataset.brainLevel,zoneCounts=new Map(),ruleCounts=new Map();
+    if(states){
+      if(level==='overview')for(const [key] of overviewRows){const n=brainReportedAutomationCount(states,key,'zone');if(n>0)zoneCounts.set(key,n);}
+      if(zone)for(const node of currentNodes)if(node.kind==='rule'&&rules.filter(rule=>rule.entity===node.key).length===1){const n=brainReportedAutomationCount(states,node.key);if(n>0)ruleCounts.set(node.key,n);}
+    }
+    const current=(zoneCounts.size>0||ruleCounts.size>0)&&currentReportedAutomationScope()&&view.dataset.brainLevel===level;
+    const touched=new Set();
+    const update=(slot,prior,cls,text,decorative=false)=>{
+      const usable=slot?.isConnected&&view.contains(slot);
+      if(prior&&(!usable||prior.parentNode!==slot)){retireReportedRunningNode(prior);prior=null;}
+      if(!usable)return null;
+      if(!prior&&text){
+        prior=elem('span',cls);prior.hidden=true;if(decorative)prior.setAttribute('aria-hidden','true');slot.append(prior);
+      }
+      if(prior?.parentNode===slot){
+        reportedRunningNodes.add(prior);touched.add(prior);
+        if(prior.textContent!==text)prior.textContent=text;
+        prior.hidden=!text;
+      }
+      return prior;
+    };
+    for(const [key,entry] of overviewRows){
+      const count=current?zoneCounts.get(key):null;
+      const active=count>0&&entry.pin.parentNode===regions&&entry.row.parentNode===list;
+      entry.reportedBadge=update(entry.pin,entry.reportedBadge,'brain-reported-running-badge',active?'Läuft · '+count:'',true);
+      entry.reportedNotice=update(entry.row,entry.reportedNotice,'brain-reported-running-notice',active?
+        count+(count===1?' laufende Regel gemeldet':' laufende Regeln gemeldet'):'');
+    }
+    const pins=new Map(),entries=new Map();
+    for(const pin of regions.querySelectorAll('[data-node-type="rule"]'))
+      if(!pins.has(pin.dataset.brainKey))pins.set(pin.dataset.brainKey,pin);
+    for(const row of list.querySelectorAll('[data-brain-node-entity]'))
+      if(!entries.has(row.dataset.brainNodeEntity))entries.set(row.dataset.brainNodeEntity,row);
+    for(const node of currentNodes){
+      if(node.kind!=='rule')continue;
+      const count=current?ruleCounts.get(node.key):null;
+      const pin=pins.get(node.key),row=entries.get(node.key),active=count>0&&pin?.parentNode===regions&&row?.parentNode===list;
+      node.reportedBadge=update(pin,node.reportedBadge,'brain-reported-running-badge',active?'Läuft · '+count:'',true);
+      node.reportedNotice=update(row,node.reportedNotice,'brain-reported-running-notice',active?
+        'Regel läuft gemeldet · '+count+(count===1?' Durchlauf':' Durchläufe'):'');
+    }
+    for(const prior of reportedRunningNodes)if(!touched.has(prior))retireReportedRunningNode(prior);
+  }
   function refreshOverviewPresence(){
     if(!overviewRows.size)return;
     const counts={on:0,off:0,unknown:0};
@@ -5354,10 +6175,12 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
   }
   const metricsFormat=new Intl.NumberFormat('de',{maximumFractionDigits:2});
   const energyFormat=new Intl.NumberFormat('de',{maximumSignificantDigits:15});
+  const metricText=value=>value===0?'0':Math.abs(value)<1e-6?value.toExponential().replace('.',','):
+    (Math.abs(value)<.005?energyFormat:metricsFormat).format(value);
   const updateSensors=states=>{
     if(passiveStatus)checkPassiveStatus(passiveServiceHits(currentOverview()));
     checkGateways();
-    latestStates=states;if(denseWithdrawn||(directDeviceSelectionRetired()||(denseProjection||scopedStandaloneInventory.size)&&!denseScopeCurrent(denseProjection))&&withdrawDenseCoverage())return;checkHitChoice();syncSymbolicAssignment();if(deviceListFocus&&!deviceListFocus.current())finishDeviceListFocus();if(clickFocus&&!hitAuthorized())closeQuick();updateInventory(states);updatePassiveTimers(states);
+    latestStates=states;if(denseWithdrawn||(directDeviceSelectionRetired()||(denseProjection||scopedStandaloneInventory.size)&&!denseScopeCurrent(denseProjection))&&withdrawDenseCoverage()){scene?.setSelectedPresence?.(null);return;}refreshSelectedSegmentPresence();checkHitChoice();syncSymbolicAssignment();if(deviceListFocus&&!deviceListFocus.current())finishDeviceListFocus();if(clickFocus&&!hitAuthorized())closeQuick();updateInventory(states);updatePassiveTimers(states);
     for(const [pin,{item,open}] of binaryHistoryPins){
       const eligible=!!psBinaryHistoryKind(item.entity,states?.[item.entity],item.unit);
       if(eligible!==!!pin.brainInlineDetail){
@@ -5407,7 +6230,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     for(const {row,node,limit} of deviceReadings.values()){
       if(!node.isConnected)continue;
       const reading=brainDeviceReadingRows(row,states).slice(0,limit);
-      const text=reading.map(item=>metricsFormat.format(item.value)+' '+item.unit+' '+item.label).join(' · ');
+      const text=reading.map(item=>metricText(item.value)+' '+item.unit+' '+item.label).join(' · ');
       if(node.textContent!==text)node.textContent=text;
       setHidden(node,!text);
     }
@@ -5417,12 +6240,13 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     }
     // Index this render's fixed scoped roster once per update, not once per
     // device. Outlet qualification and sensor state remain freshly checked.
-    let energyMemberIds;
+    let energyMemberIds,energySensorEvidence;
     for(const entry of deviceEnergyReadings.values()){
       const {row,node}=entry;
       if(!node.isConnected)continue;
       energyMemberIds??=brainEnergyMemberIds(lights);
-      const readings=brainDeviceEnergyRowsFromMembers(row,states,energyMemberIds);
+      energySensorEvidence??=brainEnergySensorEvidence(sensors);
+      const readings=brainDeviceEnergyRowsFromMembers(row,states,energyMemberIds,energySensorEvidence);
       const visible=readings.slice(0,8).map(reading=>({kind:reading.kind,
         label:reading.label+' ('+(memberName?.(reading.id)||reading.id)+'): ',
         value:energyFormat.format(reading.value)+' '+reading.unit}));
@@ -5453,14 +6277,14 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       setData(pin,'nodeGlyph',psEntityGlyph(key,row,expectedUnit));
       const hasUnit=typeof unit==='string'&&!!unit.trim()&&unit.length<=12;
       const hasExpectedUnit=typeof expectedUnit==='string'&&!!expectedUnit;
-      const numeric=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)&&Number.isFinite(Number(raw));
+      const numeric=brainMetricValid(raw,unit);
       // Unitless scoped sensors can have real numeric values; do not infer a
       // missing unit or substitute a value when the known source is unavailable.
       const unitMatches=hasUnit?(!hasExpectedUnit||unit===expectedUnit):unit==null&&!hasExpectedUnit;
       const valid=unitMatches&&numeric&&!attrs?.restored&&!attrs?.assumed_state;
       const knownNumeric=entry.knownNumeric||hasUnit||hasExpectedUnit||valid;
       entry.knownNumeric=knownNumeric;
-      const value=valid?metricsFormat.format(Number(raw))+(hasUnit?' '+unit:''):knownNumeric?'—':'';
+      const value=valid?metricText(Number(raw))+(hasUnit?' '+unit:''):knownNumeric?'—':'';
       const full=label+(valid?' · '+value:knownNumeric?' · Messwert nicht verfügbar':'');
       if(badge.textContent!==value)badge.textContent=value;
       setHidden(badge,!value);
@@ -5469,14 +6293,22 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       if(pin.getAttribute('aria-label')!==accessible)pin.setAttribute('aria-label',accessible);
     }
     for(const [key,{pin,badge,value,label,dimmable}] of lightRows){
-      const {state,text}=brainLightReport(states?.[key],dimmable);
+      // A new input badge is presentation-only and only reads the exact
+      // existing local State while the original member admission remains.
+      const entry=lightRows.get(key),inputScoped=entry?.inputScoped===true;
+      if(inputScoped&&!scopedConcrete.has(key))entry.inputRetired=true;
+      const sample=inputScoped?(!entry.inputRetired?Object.getOwnPropertyDescriptor(states??{},key)?.value:null):states?.[key];
+      const admittedSample=inputScoped&&Object.getOwnPropertyDescriptor(sample??{},'entity_id')?.value!==key?null:sample;
+      const {state,text}=brainLightReport(admittedSample,dimmable);
       if(value.textContent!==text)value.textContent=text;
       setHidden(value,!state);
       if(badge.textContent!==text)badge.textContent=text;
       setHidden(badge,!state);
       if(dimmable)setData(pin,'lightState',state||null);
       else{
-        setData(pin,'nodeGlyph',outletGlyph(key,states));
+        // The new input may classify an outlet only from that SAME admitted
+        // sample; never reread the map after scope loss or invalid State.
+        setData(pin,'nodeGlyph',inputScoped?(state?psEntityGlyph(key,admittedSample):'switch'):outletGlyph(key,states));
         setData(pin,'switchState',state||null);
       }
       const full=text?label+' · '+text:label;
@@ -5488,19 +6320,41 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const label=(Object.getOwnPropertyDescriptor(sample??{},'entity_id')?.value===key?(cover?psCoverReport(cover,sample):brainLightReport(sample,key.startsWith('light.')).text):'')||'Nicht verfügbar';
       if(value.textContent!==label)value.textContent=label;
     }
+    // The marker and manual associations share the same exact current
+    // State witness. No missing/foreign sample can light a manual edge.
+    const manualState=id=>{
+      try{
+        const data=(object,key)=>{
+          const field=Object.getOwnPropertyDescriptor(object,key);
+          return field&&Object.hasOwn(field,'value')?field.value:undefined;
+        };
+        if(!states||typeof states!=='object'||Array.isArray(states))return null;
+        const row=data(states,id);
+        if(!row||typeof row!=='object'||Array.isArray(row))return null;
+        const entity_id=data(row,'entity_id'),value=data(row,'state'),attrs=data(row,'attributes');
+        if(!attrs||typeof attrs!=='object'||Array.isArray(attrs))return null;
+        const flags=Object.create(null);
+        for(const key of ['restored','assumed_state']){
+          const field=Object.getOwnPropertyDescriptor(attrs,key);
+          if(field){
+            if(!Object.hasOwn(field,'value'))return null;
+            flags[key]=field.value;
+          }else if(key in attrs)return null;
+        }
+        // Validate the witnessed data values, not a second read of the row.
+        return (value==='on'||value==='off')&&brainStrictPathState({entity_id,state:value,attributes:flags},id,value)?value:null;
+      }catch{return null;}
+    };
+    const manualModeState=manual?manualState(manual.helper):null;
     if(manual){
-      const state=psManualValue(manual.projection,states?.[manual.helper]);
+      const state=manualModeState;
       const label='Manueller Modus · '+(state==='on'?'Ein':state==='off'?'Aus':'Nicht verfügbar');
       const pin=[...regions.querySelectorAll('[data-brain-key]')].find(item=>item.dataset.brainKey===manual.helper);
       if(pin&&pin.title!==label){pin.title=label;pin.setAttribute('aria-label',label);
         const caption=pin.querySelector('.brain-rule-node-caption');if(caption)caption.textContent=label;}
     }
-    const isOn=id=>{
-      const row=states?.[id];
-      return row?.state==='on'&&!row.attributes?.restored&&!row.attributes?.assumed_state;
-    };
-    const manualPairs=!stage.hasAttribute('data-brain-coverage-map')&&manual&&manualStatus.isConnected&&isOn(manual.helper)?
-      currentNodes.filter(node=>manual.targets.has(node.key)&&isOn(node.key))
+    const manualPairs=!stage.hasAttribute('data-brain-coverage-map')&&manual&&manualStatus.isConnected&&manualModeState==='on'?
+      currentNodes.filter(node=>manual.targets.has(node.key)&&manualState(node.key)==='on')
         .map(node=>[manual.helper,node.key]):[];
     scene?.setManualEdges(manualPairs);
     setHidden(manualStatus,!manualPairs.length);
@@ -5508,7 +6362,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       const text='Manueller Modus · '+manualPairs.length+' zugeordnete Leuchte(n) an. Kein Nachweis, wodurch sie eingeschaltet wurden.';
       if(manualStatus.textContent!==text)manualStatus.textContent=text;
     }
-    refreshOverviewPresence();
+    refreshOverviewPresence();if(typeof refreshReportedRunning==='function')refreshReportedRunning(states);
     refreshTimerSummary(true);
     if(activePaths.length)highlight();
     if(links){
@@ -5529,7 +6383,8 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
     refreshLegend();
   };
   return {
-    showZone,showOverview,captureFailedDrillOverview,recoverFailedDrillOverview,updateSensors,clearConfiguredNextTime,refreshRuleOperation,
+    showZone,showOverview,captureFailedDrillOverview,recoverFailedDrillOverview,updateSensors,updateZoneLabels,showObservedOverviewActivity,clearObservedOverviewActivity,clearConfiguredNextTime,refreshRuleOperation,
+    captureMiniZoneCameraPose,prepareMiniZoneCameraArrival,zoneCameraReturn,
     refreshMedia(){for(const entry of deepMedia.values())entry.update?.();},
     refreshZoneControl(){
       const jump=controls.querySelector('[data-ps-embedded-zone-control]');
@@ -5583,6 +6438,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       }
       return returnContext?!!exact:true;
     },
+    refreshOverviewRuleLink(){if(!embedded&&!observePaths&&typeof readOverviewRulePair==='function'&&scene?.scope?.spatialOverview===true&&
+      view.dataset.brainLevel==='overview'&&!view.hidden)scene.draw();},
+    refreshCurrentStockEffect(){if(typeof readCurrentStockEffect==='function'&&!embedded&&scene&&view.dataset.brainLevel==='rule')highlight();},
+    refreshCurrentStockWaiting(){if(typeof readCurrentStockWaiting==='function'&&!embedded&&!observePaths&&inlineEntityDetailsMode==='stock-direct'&&scene&&view.dataset.brainLevel==='rule')highlight();},
     historicalSelectionCurrent(anchor,run){
       return !!run&&zone?.key===anchor&&selected?.entity===run.rule&&!selectedSensor&&!selectedDevice&&
         view.dataset.brainLevel==='rule'&&receipt?.anchor===anchor&&receipt.live===false&&receipt.run===run;
@@ -5602,8 +6461,10 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       receipt={anchor,live,run,...(scopedObserved?{scopedObserved,until:options.until}:{})};scene?.setVerifiedRoute(anchor,live);
       if(changed&&!selectedSensor)drawLevel(false);else highlight();
     },
-    showOverviewActivePaths(rows){
-      if(zone||!overviewRows.size||(doc.hidden&&rows))return;
+    showOverviewActivePaths(rows,publication=null){
+      if(zone||!overviewRows.size)return;
+      let current=false;try{current=rows instanceof Map&&!doc.hidden&&doc.visibilityState!=='hidden'&&Object.isFrozen(publication)&&publication?.current()===true;}catch{}
+      if(!current)rows=null;
       for(const [key,entry] of overviewRows){
         const value=rows?.get(key),count=Number.isInteger(value)&&value>=0?value:null;
         const text=count===null?'Aktive Pfade nicht bestätigt':count===0?'Kein belegter aktueller Pfad':
@@ -5614,6 +6475,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
         if(entry.currentPath.dataset.proof!==(count===null?'unknown':count?'active':'empty'))
           entry.currentPath.dataset.proof=count===null?'unknown':count?'active':'empty';
       }
+      scene?.syncOverviewCurrentProof?.(rows!=null?publication:false);
       refreshLegend();
     },
     beginActivePaths(anchor){
@@ -5624,6 +6486,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       if(zone?.key!==anchor||doc.hidden)return false;
       if(!Array.isArray(rows)||rows.length>64){resetActivePaths();highlight();return false;}
       const knownRules=new Set(rules.map(rule=>rule.entity)),seen=new Set();
+      const acceptedAt=performance.now(),acceptedWall=Date.now();
       activePaths=[];
       for(const row of rows){
         if(!row||!['input','rule','timer','finishes_at'].every(key=>typeof row[key]==='string')||
@@ -5647,16 +6510,24 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
           brainStrictPathState(latestStates?.[row.rule],row.rule,'on')?timerIdentity:null;
         activePaths.push({input:row.input,rule:row.rule,timer:row.timer,output,expires,waiting:row.waiting===true,
           timerIdentity:verifiedTimer,timerProof,outputProof,ruleInterval,
-          timerMapDeadline:performance.now()+Math.max(0,Math.min(15000,expires-Date.now())),timerMapWithdrawn:false,
+          timerMapDeadline:acceptedAt+Math.max(0,Math.min(15000,expires-acceptedWall)),timerMapWithdrawn:false,
           stepNumber:Number.isInteger(row.step_number)&&row.step_number>=1&&row.step_number<=5?row.step_number:null,
           outputStep:typeof row.output_step==='string'
             && /^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(row.output_step)
             && Number(row.output_step.at(-1))+1===row.step_number?row.output_step:null,
+          ...(Object.hasOwn(row,'timer_step')&&Object.hasOwn(row,'timer_step_number')&&
+            Object.hasOwn(row,'output_step')&&Object.hasOwn(row,'step_number')&&
+            typeof row.timer_step==='string'&&/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(row.timer_step)&&
+            Number.isInteger(row.timer_step_number)&&Number(row.timer_step.at(-1))+1===row.timer_step_number&&
+            typeof row.output_step==='string'&&/^action\/(?:0\/(?:then|choose\/[0-7]\/sequence)\/)?[0-4]$/.test(row.output_step)&&
+            Number.isInteger(row.step_number)&&Number(row.output_step.at(-1))+1===row.step_number&&
+            row.timer_step!==row.output_step&&row.timer_step.slice(0,-1)===row.output_step.slice(0,-1)?
+            {timerStep:row.timer_step,timerStepNumber:row.timer_step_number}:{}),
           timerMarker:snapshotMarker(latestStates?.[row.timer]),outputMarker:snapshotMarker(latestStates?.[output])});
       }
       activePathsStartup=startup;
       activePathStatus=snapshotHadPaths?'snapshot':'empty';
-      activePathsLease=Date.now()+15000;
+      activePathsLease=acceptedWall+15000;activePathsDeadline=acceptedAt+15000;
       highlight();return true;
     },
     clearActivePaths(){resetActivePaths();highlight();},
@@ -5687,7 +6558,7 @@ export function mountNativeBrain(host, rows, {onSelect,onDrill,onSensorDetail,pr
       retireSymbolicAssignment();if(embedded)return;overviewAnatomy=null;overviewReadySurface=null;miniAnatomy=null;cancelAnatomyPreparation();delete stage.dataset.anatomyFullyBound;anatomyCheckbox.checked=false;anatomyStatus.hidden=true;delete stage.dataset.anatomyMini;scene?.setAnatomicalSurface(false);applyAnatomicalPalette(null);mapActions.querySelector('.brain-mini-anatomy-status')?.remove();
     },
     pauseCameras(){retireSymbolicAssignment();presenceArrival.clear();withdrawDenseCoverage();finishDeviceListFocus();for(const entry of deepCameras.values())entry.suspend?.();},
-    dispose(){retireSymbolicAssignment();clearCompletedRunCue(false);withdrawDenseCoverage(false);finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);if(nativeQuickPeek){doc.removeEventListener('scroll',quickPeekScroll,true);if(scope!==doc)scope.removeEventListener('scroll',quickPeekScroll,true);}presenceArrival.dispose();clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
+    dispose(){if(typeof clearReportedRunning==='function')clearReportedRunning();retireSymbolicAssignment();clearCompletedRunCue(false);withdrawDenseCoverage(false);finishDeviceListFocus();closeHitChoice(false);clearPassiveTimers();cancelConfiguredNextExpiry();cancelDetailHistory(quickHistory);cancelDetailHistory(detail);closeAssistant();clearTimeout(registryExpiry);registryGeneration++;stopRegistryWatch?.();ruleComparison?.dispose();ruleComparison=null;cancelSearchFlight();cancelAnatomyPreparation();doc.removeEventListener('visibilitychange',clearOnHidden);if(nativeQuickPeek){doc.removeEventListener('scroll',quickPeekScroll,true);if(scope!==doc)scope.removeEventListener('scroll',quickPeekScroll,true);}presenceArrival.dispose();clearTimeout(countdownTick);resetActivePaths();clearPulses();clearDeepMedia();clearCameras();scene?.destroy();detachStyle();view.remove();},
   };
 }
 
@@ -5709,7 +6580,10 @@ export function summarizeNativeHistory(rows,unit,start,end){
     lo=Math.min(lo,value);hi=Math.max(hi,value);
     measured.push({t:row.lu,value,run});
   }
-  if(measured.length<=256)return {samples:measured,lo,hi,count:measured.length,hasRejectedReports};
+  // Multiple different measurements at the same final Recorder timestamp
+  // have no unique latest value. Preserve all measured points and counts.
+  const final=measured.at(-1),ambiguousEndpoint=!!final&&measured.some(sample=>sample.t===final.t&&sample.value!==final.value);
+  if(measured.length<=256)return {samples:measured,lo,hi,count:measured.length,hasRejectedReports,ambiguousEndpoint};
   const bins=new Map(),width=64;
   for(const sample of measured){
     const bin=Math.max(0,Math.min(width-1,Math.floor(width*(sample.t-start)/(end-start))));
@@ -5721,7 +6595,7 @@ export function summarizeNativeHistory(rows,unit,start,end){
   }
   // Filter in original order even if extrema share the exact same timestamp.
   const keep=new Set([...bins.values()].flatMap(cell=>[cell.first,cell.lo,cell.hi,cell.last]));
-  return {samples:measured.filter(sample=>keep.has(sample)),lo,hi,count:measured.length,hasRejectedReports};
+  return {samples:measured.filter(sample=>keep.has(sample)),lo,hi,count:measured.length,hasRejectedReports,ambiguousEndpoint};
 }
 
 /* Use the exact same measurement notation for the chart endpoints and
@@ -5741,6 +6615,7 @@ export function describeNativeHistory(history,unit){
     (history.lo===history.hi?' Aufgezeichneter Wert: '+measurement(history.lo)+'.':
       ' Aufgezeichnete Spanne: '+measurement(history.lo)+' bis '+measurement(history.hi)+'.')+
     (history.hasRejectedReports?' Weitere Aufzeichnungen im Zeitraum wurden nicht als passende Messwerte übernommen.':'')+
+    (history.ambiguousEndpoint?' Letzter Messzeitpunkt nicht eindeutig.':'')+
     ' Durchgängige Abdeckung nicht belegt.';
 }
 
@@ -5827,15 +6702,18 @@ function mountHistoryDescription(host,button,text){
 }
 
 /* Compact historical view; same bounded samples/gap handling as the detail view. */
-export function drawCompactSensorHistory(host, rows, entry, start, end, onCursorReady=null){
+export function drawCompactSensorHistory(host, rows, entry, start, end, onCursorReady=null, reportedOnly=false){
   host.clearHistorySummary?.();
   if(entry.binaryClass)return drawBinaryTimeline(host,rows,entry,start,end,6,true);
   const data=summarizeNativeHistory(rows,entry.unit,start,end);
   host.replaceChildren();
-  if(!data?.samples.length){host.textContent='Keine passenden Messwerte';return;}
-  const {samples,lo,hi}=data,doc=host.ownerDocument;
+  if(!data){host.textContent='Verlauf nicht verfügbar oder zu viele Werte für diese Ansicht.';return;}
+  if(!data.samples.length){host.textContent='Keine passenden Messwerte';return;}
+  const {samples,lo,hi,ambiguousEndpoint}=data,doc=host.ownerDocument;
   const make=(tag,attrs)=>{const node=doc.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));return node;};
-  const describe=host.closest('button'),summary=describeNativeHistory(data,entry.unit);
+  const directReports=reportedOnly===true;
+  const describe=host.closest('button'),summary=describeNativeHistory(data,entry.unit)+
+    (directReports?' Nur aufgezeichnete Messpunkte; keine interpolierten Werte.':'');
   const chart=make('svg',describe?{viewBox:'0 0 240 86',role:'presentation','aria-hidden':'true'}:
     {viewBox:'0 0 240 86',role:'img','aria-label':summary});
   const last=samples.at(-1),number=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:10}),
@@ -5843,26 +6721,32 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
   // The endpoint is the last attested Recorder sample, not the current HA
   // state or the end of the requested time window. Give its label room on the
   // right without stretching a sparse chart or interpolating a trailing gap.
-  const endpoint=make('text',{'data-ps-history-end-label':'',fill:'var(--ps-accent-ink,#fff)','font-size':12,
-    'font-weight':700,'font-family':'system-ui,sans-serif'});
-  const split=measurement.length>15&&entry.unit;
-  if(split){
-    for(const text of [value,entry.unit]){const part=make('tspan',{});part.textContent=text;endpoint.append(part);}
-  }else endpoint.textContent=measurement;
-  host.append(chart);chart.append(endpoint);
-  const measured=split?Math.max(...Array.from(endpoint.children,part=>part.getComputedTextLength?.()||part.textContent.length*8)):
-    endpoint.getComputedTextLength?.()||measurement.length*8;
-  const labelWidth=Math.min(100,Math.max(24,Math.ceil(measured)+5)),left=43,maxRight=231,position=(last.t-start)/(end-start);
-  const right=position>0?Math.max(left+12,Math.min(maxRight,left+(234-left-7-labelWidth)/position)):maxRight;
-  // Long rare values/units stay inside the SVG; preserve every character in
-  // the exact visible timestamped stamp even if the inline label needs fit.
-  const endpointWidth=labelWidth-5;
-  if(measured>endpointWidth){
-    for(const part of split?Array.from(endpoint.children):[endpoint]){
-      if((part.getComputedTextLength?.()||part.textContent.length*8)>endpointWidth){part.setAttribute('textLength',endpointWidth);part.setAttribute('lengthAdjust','spacingAndGlyphs');}
+  let endpoint=null,split=false,labelWidth=0;
+  const left=43,maxRight=231;let right=maxRight;
+  host.append(chart);
+  if(!ambiguousEndpoint){
+    endpoint=make('text',{'data-ps-history-end-label':'',fill:'var(--ps-accent-ink,#fff)','font-size':12,
+      'font-weight':700,'font-family':'system-ui,sans-serif'});
+    split=measurement.length>15&&entry.unit;
+    if(split){
+      for(const text of [value,entry.unit]){const part=make('tspan',{});part.textContent=text;endpoint.append(part);}
+    }else endpoint.textContent=measurement;
+    chart.append(endpoint);
+    const measured=split?Math.max(...Array.from(endpoint.children,part=>part.getComputedTextLength?.()||part.textContent.length*8)):
+      endpoint.getComputedTextLength?.()||measurement.length*8;
+    labelWidth=Math.min(100,Math.max(24,Math.ceil(measured)+5));
+    const position=(last.t-start)/(end-start);
+    right=position>0?Math.max(left+12,Math.min(maxRight,left+(234-left-7-labelWidth)/position)):maxRight;
+    // Long rare values/units stay inside the SVG; preserve every character in
+    // the exact visible timestamped stamp even if the inline label needs fit.
+    const endpointWidth=labelWidth-5;
+    if(measured>endpointWidth){
+      for(const part of split?Array.from(endpoint.children):[endpoint]){
+        if((part.getComputedTextLength?.()||part.textContent.length*8)>endpointWidth){part.setAttribute('textLength',endpointWidth);part.setAttribute('lengthAdjust','spacingAndGlyphs');}
+      }
     }
+    endpoint.remove();
   }
-  endpoint.remove();
   const scale=Math.max(1,Math.abs(lo),Math.abs(hi)),span=hi/scale-lo/scale,pad=Math.max(span*.10,.01/scale);
   const x=t=>left+(right-left)*(t-start)/(end-start),y=v=>63-54*(v/scale-lo/scale+pad)/(span+2*pad);
   const tick=(text,left,top,align)=>{
@@ -5879,22 +6763,37 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
   tick(timeFmt.format(start*1000),left,80,'start');tick(timeFmt.format(end*1000),right,80,'end');
   let previous=-1,d='';
   for(const sample of samples){
-    const {t,value,run}=sample,cx=x(t),cy=y(value);d+=(previous===run?'L':'M')+cx+' '+cy+' ';previous=run;
-    if(sample!==last)chart.append(make('circle',{cx,cy,r:1.6,fill:'currentColor'}));
+    const {t,value,run}=sample,cx=x(t),cy=y(value);
+    if(!directReports){d+=(previous===run?'L':'M')+cx+' '+cy+' ';previous=run;}
+    if(ambiguousEndpoint||sample!==last)chart.append(make('circle',{cx,cy,r:1.6,fill:'currentColor',
+      ...(directReports?{'data-ps-history-recorded-point':'','data-time':t,'data-value':value}:{})}));
   }
-  chart.append(make('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'currentColor','stroke-width':1.7}));
-  const cx=x(last.t),cy=y(last.value),labelX=cx+7,labelY=Math.min(split?47:59,Math.max(13,cy+4));
-  chart.append(make('circle',{cx,cy,r:3.3,fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--secondary-background-color,var(--ps-soft,#eef4f7))',
-    'stroke-width':1.3,'data-ps-history-end-point':'','data-time':last.t,'data-value':last.value}));
-  endpoint.setAttribute('x',labelX);endpoint.setAttribute('y',labelY);
-  if(split)Array.from(endpoint.children).forEach((part,index)=>{part.setAttribute('x',labelX);part.setAttribute('dy',index?12:0);});
-  chart.append(make('rect',{x:labelX-3,y:labelY-11,width:labelWidth+2,height:split?28:16,rx:4,
-    fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--ps-brand-violet,#6747AE)','stroke-width':.8,
-    'data-ps-history-end-balloon':''}),endpoint);
+  // The direct selected read is a set of actual Recorder observations, not
+  // a reconstructed continuous value or interpolated history.
+  if(!directReports)chart.append(make('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'currentColor','stroke-width':1.7}));
+  if(endpoint){
+    const cx=x(last.t),cy=y(last.value),labelX=cx+7,labelY=Math.min(split?47:59,Math.max(13,cy+4));
+    chart.append(make('circle',{cx,cy,r:3.3,fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--secondary-background-color,var(--ps-soft,#eef4f7))',
+      'stroke-width':1.3,'data-ps-history-end-point':'','data-time':last.t,'data-value':last.value}));
+    endpoint.setAttribute('x',labelX);endpoint.setAttribute('y',labelY);
+    if(split)Array.from(endpoint.children).forEach((part,index)=>{part.setAttribute('x',labelX);part.setAttribute('dy',index?12:0);});
+    chart.append(make('rect',{x:labelX-3,y:labelY-11,width:labelWidth+2,height:split?28:16,rx:4,
+      fill:'var(--ps-brand-violet,#6747AE)',stroke:'var(--ps-brand-violet,#6747AE)','stroke-width':.8,
+      'data-ps-history-end-balloon':''}),endpoint);
+  }
   const stamp=doc.createElement('span');stamp.className='ps-inline-history-stamp';
   const recorded=formatHistoryMeasurement(last.value,entry.unit,new Intl.NumberFormat('de-DE',{maximumSignificantDigits:15}));
-  stamp.textContent='Letzte Aufzeichnung: '+recorded+' · '+new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  if(directReports){
+    const laterGap=rows.some(row=>row&&Number.isFinite(row.lu)&&row.lu>last.t&&row.lu<=end&&nativeNumericHistoryValue(row,entry.unit)===null);
+    stamp.setAttribute('data-time',String(last.t));
+    stamp.textContent=(ambiguousEndpoint?'Letzter Messzeitpunkt nicht eindeutig':'Letzter gültiger Messwert: '+recorded)+' · '+
+      new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})+
+      (laterGap?' · Spätere Aufzeichnung nicht auswertbar.':'')+
+      (samples.length<data.count?' · Ausgewählte Messpunkte: '+samples.length+' von '+data.count+'.':'');
+  }else stamp.textContent=(ambiguousEndpoint?'Letzter Messzeitpunkt nicht eindeutig':'Letzte Aufzeichnung: '+recorded)+' · '+new Date(last.t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   host.append(stamp);mountHistoryDescription(host,describe,summary);
+  // Current HA State is always a separate reading in the direct view.
+  if(directReports)return null;
   // Only an explicitly participating numeric card receives a transient exact
   // point lookup. Ambiguous duplicate timestamps and recorded gaps never
   // become a value, even if a valid sample at the same time was plotted.
@@ -5947,7 +6846,7 @@ export function drawCompactSensorHistory(host, rows, entry, start, end, onCursor
   const unambiguous=!rows.some(row=>row&&Number.isFinite(row.lu)&&row.lu>=last.t&&row.lu<=end&&
     (row.lu!==last.t||row.a?.unit_of_measurement!==entry.unit||row.a?.restored||row.a?.assumed_state||
       typeof row.s!=='string'||!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(row.s.trim())||Number(row.s)!==last.value));
-  return unambiguous?{t:last.t,value:last.value,unit:entry.unit}:null;
+  return !ambiguousEndpoint&&unambiguous?{t:last.t,value:last.value,unit:entry.unit}:null;
 }
 
 /* Native Recorder response is rendered locally; explicit missing values split the path. */
@@ -5962,7 +6861,7 @@ export function drawNativeSensorHistory(host, rows, entry, start, end, hours) {
   if(!history||!Number.isFinite(new Date(start*1000).getTime())||!Number.isFinite(new Date(end*1000).getTime())){
     host.textContent='Verlauf nicht verfügbar oder zu viele Werte für diese Ansicht.';return;
   }
-  const {samples,lo,hi,count}=history;
+  const {samples,lo,hi,count,ambiguousEndpoint}=history;
   if(!samples.length){host.textContent='Keine Messwerte mit passender Einheit aufgezeichnet.';return;}
   const scale=Math.max(1,Math.abs(lo),Math.abs(hi)),
     span=hi/scale-lo/scale,pad=Math.max(span*.10,.01/scale);
@@ -6000,14 +6899,15 @@ export function drawNativeSensorHistory(host, rows, entry, start, end, hours) {
   for(const sample of samples){
     const {t,value,run}=sample;
     d+=(previous===run?'L':'M')+x(t)+' '+y(value)+' ';previous=run;
-    const dot=svg('circle',{cx:x(t),cy:y(value),...(sample===last?{r:3.3,fill:'var(--ps-brand-violet,#6747AE)',
+    const lastUnique=!ambiguousEndpoint&&sample===last;
+    const dot=svg('circle',{cx:x(t),cy:y(value),...(lastUnique?{r:3.3,fill:'var(--ps-brand-violet,#6747AE)',
       stroke:'var(--secondary-background-color,var(--ps-soft,#eef4f7))','stroke-width':1.3,
       'data-ps-history-end-point':'','data-time':t,'data-value':value}:{r:2.6,fill:'currentColor'})});
     const title=svg('title',{});title.textContent=exactTime.format(t*1000)+' · '+measurement(value);
-    dot.append(title);if(sample===last)endpoint=dot;else chart.append(dot);
+    dot.append(title);if(lastUnique)endpoint=dot;else chart.append(dot);
   }
   chart.append(svg('path',{class:'brain-native-history-curve',d,fill:'none',stroke:'#299487','stroke-width':2.5}));
-  chart.append(endpoint);
+  if(endpoint)chart.append(endpoint);
   const valuesText=doc.createElement('p');
   valuesText.className='brain-history-summary';
   valuesText.textContent=(lo===hi?'Aufgezeichneter Wert: '+measurement(lo):
@@ -6019,6 +6919,7 @@ export function drawNativeSensorHistory(host, rows, entry, start, end, hours) {
   recent.className='brain-history-last';
   value.textContent=measurement(last.value);
   when.setAttribute('datetime',lastDate.toISOString());when.textContent=exactTime.format(lastDate);
-  recent.append('Zuletzt aufgezeichnet: ',value,' · ',when);
+  if(ambiguousEndpoint)recent.append('Letzter Messzeitpunkt nicht eindeutig · ',when);
+  else recent.append('Zuletzt aufgezeichnet: ',value,' · ',when);
   host.replaceChildren(recent,chart,valuesText);
 }

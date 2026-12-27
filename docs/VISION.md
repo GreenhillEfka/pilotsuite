@@ -1,18 +1,24 @@
 # PilotSuite — das eigene Haus verstehen und bedienen
 
-**Stand 2026-12-24.** Der [Neustart vom September](HABITUS_FOUNDATION_RESET.md)
+**Zielentscheidung 2026-12-27.** Der [Neustart vom September](HABITUS_FOUNDATION_RESET.md)
 mit Fokus auf Zonenstruktur war die damalige Lieferphase. Seine Regeln für
 Datenhoheit und Sicherheit gelten weiter. Die aktuelle [Roadmap](ROADMAP.md)
 und [gemeinsame Abnahme](NEXT_COMBINED_RELEASE_ACCEPTANCE.md) legen den
-weiteren Umfang fest, nicht ein früherer Installationsbericht.
+weiteren Umfang fest, nicht ein früherer Installationsbericht. Die neue
+Zielentscheidung ersetzt ältere Vorgaben einer gemeinsamen App-/Integrations-
+Auslieferung; deren Funktionsanforderungen und historische Belege bleiben erhalten.
 
 ## Eine Oberfläche, eine Quelle
 
 - Eine PilotSuite-App im Store und ein regulärer Einstieg in Home Assistant.
-  Die Oberfläche nutzt die native, persönliche HA-Sitzung. App und
-  Begleitkomponente sind Teile eines Produkts, keine konkurrierenden
-  Anwendungen. Ältere Einstiege werden erst dann entbehrlich, wenn die
-  benötigten Funktionen im gemeinsamen Weg verifiziert sind.
+  Die App nutzt die bestehende persönliche HA-Sitzung und unterstützte
+  Home-Assistant-Schnittstellen direkt. Ziel ist eine vollständige App ohne
+  zusätzliche oder versteckte PilotSuite-Core-Integration, zweiten Einstieg,
+  zweite Anmeldung oder eigene Zwischenschicht. Bestehende HA-Zustände,
+  Register, Regeln und Ausführung bleiben bei Home Assistant; PilotSuite-eigene
+  Darstellung, Entwürfe, überprüfbare Auswertung und Einstellungen bleiben in
+  der bestehenden App. Eine ältere Integration wird erst nach vollständiger
+  Funktionsabnahme, geprüfter Bestandsübernahme und gesonderter Freigabe entfernt.
 - Neben Übersicht und 3D-Brain stehen aufklappbare **Habitus-Zonen** mit
   lesbaren Zonennamen. **Automationen**, **Szenen**, **Zonen-Editor**, **Styx**,
   **Einstellungen** und **Diagnose** haben je eine Aufgabe. **Dokumentation**
@@ -68,17 +74,18 @@ weiteren Umfang fest, nicht ein früherer Installationsbericht.
 ## Styx, Hermes und Hauszustand
 
 Styx erklärt und gibt lokale Zonenauskunft. Manueller Textchat, ein bestätigter
-Anbieter-/Modellkatalog und ein nativer AI Task sind getrennte Fähigkeiten,
+Anbieter-/Modellkatalog und ein unterstützter HA-eigener AI Task sind getrennte Fähigkeiten,
 Freigaben und Prüfungen. Keine stillen Fallbacks oder pauschale Weitergabe
 von Hausdaten. Eine Hermes-Verbindung oder ein Katalogtest erlaubt weder
 Chat noch automatische Analyse oder freie Gerätebefehle. Dokumentation
 und Swagger unterscheiden ausführbare, begrenzte Wege von reiner Referenz.
 
-Erste lesende **House-State-Achsen** und begrenzte ergänzende Bedienwege
-sind bereits vorhanden. Die Rücknahme der Anwesenheits-Sammelanzeige bei
+Historische Komponentenbelege beschreiben erste lesende **House-State-Achsen**
+und begrenzte ergänzende Bedienwege des früheren gemeinsamen Stands. Die Rücknahme der Anwesenheits-Sammelanzeige bei
 Registry-Wechsel ist in isolierten App-Core-Tests auf beiden geprüften
-Versionen belegt; aktuelle Zuordnung, Datenabdeckung und Abnahme am
-Zielsystem bleiben eigenständige Anforderungen. Unbekannt bleibt unbekannt. Der weitere **House State / Equalizer** baut auf diesen
+Versionen belegt; dies ist kein Nachweis der vollständigen direkten App.
+Aktuelle Zuordnung, Datenabdeckung und Abnahme am Zielsystem bleiben
+eigenständige Anforderungen. Unbekannt bleibt unbekannt. Der weitere **House State / Equalizer** baut auf diesen
 verlässlich belegten Zuständen und Berechtigungen der fünf Wege auf,
 statt eine zweite Konfiguration oder Regelengine zu errichten.
 **Intent, Vorausschau und Systemgesundheit** werden schrittweise an den

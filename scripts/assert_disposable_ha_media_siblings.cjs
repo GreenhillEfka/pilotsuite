@@ -69,10 +69,26 @@ module.exports=async({page,view,panel,packaged,width,actor,data,mediaFixture,bra
  assert.equal(await a.getByRole('slider').count(),0);assert.equal(await b.getByRole('button',{name:'Pause'}).count(),0);
  const focus=group.getByRole('button',{name:'Zur Originalkarte: '+second,exact:true});
  await focus.click();assert(await b.locator('.ps-media-detail h3').evaluate(el=>el.getRootNode().activeElement===el));
+ await page.keyboard.press('Tab');
+ assert(await b.getByRole('slider',{name:'Lautstärke'}).evaluate(el=>el.getRootNode().activeElement===el));
  assert.equal(JSON.stringify(brainWire),before);assert.deepEqual(writes,[]);
  console.log(data.version,'Native',width,'PASS genuine same-device loaded originals exact IDs/status and individual controls; same-name different device excluded; exact focus no extra query/action');
  const old=await focus.elementHandle();
  await a.getByRole('button',{name:'Pause'}).focus();
+ // A genuine title update retires the old command witness. Only the focused
+ // heading must survive. Never click a player control or refresh its grant.
+ await firstRow.getByRole('button',{name:'Zur Originalkarte: '+first,exact:true}).click();
+ const heading=a.locator('.ps-media-detail h3'),original=await heading.elementHandle();
+ const stillFocused=()=>heading.evaluate((el,prior)=>el===prior&&el.isConnected&&el.getRootNode().activeElement===el,original);
+ assert(await stillFocused());
+ const changed=await mediaFixture('next_title');
+ assert.equal(changed.service_calls,0);assert.equal(changed.entity_calls,0);
+ await a.locator('.ps-media-detail').getByText('Wiedergabe · Fixture next title',{exact:true}).waitFor();
+ assert(await stillFocused(),'title refresh replaced or blurred the selected player heading');
+ await original.dispose();
+ assert(await focus.evaluate((el,prior)=>el===prior&&el.isConnected,old));
+ assert.equal(JSON.stringify(brainWire),before);assert.deepEqual(writes,[]);
+ console.log(data.version,'Native',width,'PASS second player Tab to volume and first player heading retained through title update');
  const moved=await mediaFixture('move_area');assert.equal(moved.area_id,d.foreign_area_id);assert(!moved.admitted.includes(second));
  assert.equal(moved.service_calls,0);assert.equal(moved.entity_calls,0);
  await group.waitFor({state:'detached'});

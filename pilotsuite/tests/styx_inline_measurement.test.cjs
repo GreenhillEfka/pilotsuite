@@ -16,6 +16,42 @@ test('routing recognises explicit measurement candidates, never infers a room or
  for(const value of [question,'Arbeitsbereich Temperatur','Wie warm ist es im Arbeitszimmer?','Wie warm ist es hier?','Wie ist die Helligkeit im Arbeitsbereich?','Wie hell ist es im Arbeitsbereich?','Temperatur im Arbeitsbereich','Wie hoch ist die Luftfeuchtigkeit in der Küche?', 'Lux im Laborbüro','Raumausleuchtung im Arbeitsbereich','Wie hoch ist die Temperatur?', 'Temperatur gestern im Arbeitsbereich','Temperatur im Arbeitsbereich und Küche','Stelle die Temperatur im Arbeitsbereich ein'])assert.equal(M.localStyxMeasurementIntent(value),true,value);
  for(const value of ['Guten Tag','Was bedeutet Temperatur?','Was bedeutet Helligkeit?','Erkläre den Begriff Temperatur','Was ist eine Automation?','Schalte das Licht im Arbeitsbereich ein','x'.repeat(2501),null,{}])assert.equal(M.localStyxMeasurementIntent(value),false,String(value));
 });
+for(const text of ['Ist die Präsenz in „Labor“ aktiv?','Präsenzsignal Labor'])test('explicit local chooser without model or cloud consent: '+text,()=>{
+ const route=chat.indexOf('const styxCloud ='),stop=chat.indexOf('const map =',route);
+ const start=chat.indexOf('const primary =',chat.indexOf('function controls()')),end=chat.indexOf('for (const el of',start);
+ assert(route>=0&&stop>route&&start>stop&&end>start);
+ const enabled=new Function('window','input','styxSettings','consent',
+  'const send={},busy=false,styxSettingsBusy=false,styxConnectionWriting=false;\n'+chat.slice(route,stop)+chat.slice(start,end)+'return !send.disabled;');
+ for(const settings of [null,{primary:null,default_local_model:null},{primary:{provider:'ollama_cloud',model:'test'}}]){
+  const allow=value=>enabled({PilotSuiteWorkspaceModel:M},{value},settings,{checked:false});
+  assert.equal(allow(text),true);assert.equal(allow('Wie funktioniert eine Automation?'),false);
+ }
+ const a=workspace.indexOf("if(form&&input&&submit)on(form,'submit',event=>{"),b=workspace.indexOf('},true);',a);
+ assert(a>=0&&b>a);
+ const form={contains:()=>true},input={value:text},submit={},nodes={'chat-form':form,'chat-prompt':input,'chat-send':submit};
+ let send;const calls=[];
+ new Function('M','form','input','submit','child','on','visible','sync','toLocal',workspace.slice(a,b+8))(
+  M,form,input,submit,{getElementById:id=>nodes[id]},(_el,_type,fn)=>{send=fn;},()=>true,()=>true,(...args)=>{calls.push(args);return true;});
+ const fire=trusted=>send({isTrusted:trusted,currentTarget:form,target:form,submitter:submit,
+  preventDefault(){calls.push('prevent');},stopImmediatePropagation(){calls.push('stop');}});
+ fire(false);assert.deepEqual(calls,[]);fire(true);assert.deepEqual(calls,[[],'prevent','stop']);
+});
+test('presence dispatch is a signal request, not general chat',()=>{
+ for(const value of ['Ist das Präsenzsignal aktiv?','Pra\u0308senzsignal Labor','Ist das Präsenzsignal im Labor Nord aktiv?',
+  'Präsenzsignal „Labor Nord“','Präsenzsignal im Labor','Temperatur im Labor','Lux im Labor'])
+  assert.equal(M.localStyxMeasurementIntent(value),true,value);
+ for(const value of ['Was ist ein Präsenzsignal?','Wie funktioniert eine Automation?','Erkläre mir das Präsenzsignal',
+  'Präsenzsignal und Automation vergleichen','Was bedeutet Präsenz?','Präsenz auf einer Messe'])
+  assert.equal(M.localStyxMeasurementIntent(value),false,value);
+});
+for(const text of ['Präsenzsignal erklären','Präsenzsignal Definition','Präsenzsignal Bedeutung',
+ 'Präsenzsignal interpretieren?','Präsenzsignal verstehen'])test('short explanation stays in free chat: '+text,()=>{
+ assert.equal(M.localStyxMeasurementIntent(text),false);
+});
+test('explicit location or quoted label keeps the local signal route',()=>{
+ for(const text of ['Präsenzsignal in „Bedeutung“','Präsenzsignal im Labor','Präsenzsignal „Definition“',
+  'Präsenzsignal in Labor','Präsenzsignal Labor?'])assert.equal(M.localStyxMeasurementIntent(text),true,text);
+});
 test('same explicit measurement uses one existing read, independent of provider',async()=>{
  const x=harness();assert.deepEqual(await x.run(),answer);assert.deepEqual(x.calls,['attest',{type:'pilotsuite_single_action/dialog',question,measurement_only:true}]);assert(!x.flights.has(x.basis.socket));
 });

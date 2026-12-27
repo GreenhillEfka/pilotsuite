@@ -398,7 +398,8 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
   const connectionMode=process.env.PILOTSUITE_EXPECT_CONNECTION_MODE;
   const versionMode=process.env.PILOTSUITE_TEST_VERSION_ATTESTATION;
   const expectedBuild=require('../pilotsuite/pilotsuite/web/workspace-model.js').nativeBuild;
-  const modernVersion=['modern','different','modern-no-build'].includes(versionMode);
+  const sameIdMismatch=versionMode==='version-only'||versionMode==='protocol-only';
+  const modernVersion=sameIdMismatch||['modern','different','modern-no-build'].includes(versionMode);
   const appStoreOriginal=process.env.PILOTSUITE_TEST_APP_UPDATE_ORIGINAL==='1';
   const updateFixture='update.fixture_renamed',updateStamp='2026-12-23T09:00:00.123456+00:00',updateContext='fixture-context';
   const registrySearchMode=process.env.PILOTSUITE_TEST_BRAIN_REGISTRY_SEARCH;
@@ -807,6 +808,10 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
      send({core_version:'2026.12.3',integration_version:'0.1.10',native_entry:true,runtime_attested:true,native_protocol:3,
       app_store_entry:{source:'ha_update_entity',state:'available',entity_id:updateFixture,installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999'},
       app_store_original:{schema:'pilotsuite/native-store-original/1',entity:updateFixture,registry_id:'a'.repeat(32),installed_version:'0.1.0-alpha.135',latest_version:'0.1.0-alpha.999',features:29,reported:updateStamp,context:updateContext}});
+    else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&sameIdMismatch)
+     send({core_version:'2026.12.3',integration_version:versionMode==='version-only'?'0.1.10':expectedBuild.version,
+      native_entry:true,runtime_attested:true,native_protocol:versionMode==='protocol-only'?2:expectedBuild.protocol,
+      native_backend_build:expectedBuild.backend});
     else if(row.type==='pilotsuite_single_action/workspace_diagnostics'&&modernVersion)
      send({core_version:'2026.12.3',integration_version:expectedBuild.version,native_entry:true,runtime_attested:true,native_protocol:3,
       ...(versionMode==='modern-no-build'?{}:{native_backend_build:versionMode==='modern'?expectedBuild.backend:'f'.repeat(64)})});
@@ -1140,10 +1145,16 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
      assert.equal(row.include_start_time_state,false);assert.equal(row.minimal_response,false);
      assert.equal(row.no_attributes,false);assert.equal(row.significant_changes_only,false);
      const first=Date.parse(row.start_time)/1000+60;
-     const sample=(s,offset,attrs={})=>({s,lu:first+offset,a:{device_class:'occupancy',...attrs}});
-     const result={[anchor]:[sample('off',0),sample('on',20),sample('off',30),sample('on',540),
+     // Exact full compressed Recorder row: lc is omitted when equal to lu.
+     const sample=(s,offset,attrs={},changed=offset)=>({s,lu:first+offset,
+      ...(changed===offset?{}:{lc:first+changed}),a:{device_class:'occupancy',...attrs}});
+     // Attribute-only OFF repeats keep last_changed; a later last_changed
+     // on the same OFF text interrupts comparison (not proof of a missed switch).
+     // Unknown, restored and the final open tail retain their old exclusions.
+     const result={[anchor]:[sample('off',0),sample('on',20),sample('off',30),sample('off',40,{},30),sample('on',540),
+      sample('off',550),sample('off',570,{},560),sample('on',580),
       sample('off',600),sample('unknown',601),sample('on',620),sample('off',630),
-      sample('on',650,{restored:true}),sample('off',700),sample('on',710),sample('off',800),sample('on',1490),sample('off',1500)]};
+      sample('on',650,{restored:true}),sample('off',700),sample('on',710),sample('off',800),sample('off',810,{},800),sample('on',1490),sample('off',1500)]};
      if(delayGapHistory)releaseGapHistory=()=>send(result);else send(result);
     }
     else if(row.type==='history/history_during_period'&&recordedHabitus&&row.no_attributes===false){
@@ -1305,16 +1316,42 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    assert.equal(before,1,'only existing native handshake read');
    const menu=page.locator('.ps-menu-toggle'),sidebar=page.locator('#ps-sidebar');
    if(!await sidebar.isVisible()&&await menu.isVisible())await menu.click();
-   const launch=sidebar.getByRole('link',{name:'Diagnose',exact:true});await launch.press('Enter');
-   const dialog=page.getByRole('region',{name:'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
-   await child.locator('#maintenance-version').getByText(/0\.1\.0-alpha\./).waitFor();
+   if(sameIdMismatch){
+    assert.equal(page.viewportSize().width,Number(process.env.PILOTSUITE_LEGACY_HABITUS_VIEWPORT));
+    const settings=sidebar.locator('details.ps-sidebar-settings');
+    if(!await settings.evaluate(el=>el.open))await settings.locator('summary').press('Enter');
+    await settings.getByRole('link',{name:'Version und Update',exact:true}).press('Enter');
+   }else await sidebar.getByRole('link',{name:'Diagnose',exact:true}).press('Enter');
+   const dialog=page.getByRole('region',{name:sameIdMismatch?'Diagnose · Version und Update':'Diagnose',exact:true}),child=dialog.frameLocator('iframe');
+   const expectedAppVersion=fs.readFileSync(path.join(root,'VERSION'),'utf8').replace(/\r?\n$/,'');
+   assert.match(expectedAppVersion,/^0\.1\.0-alpha\.[1-9]\d*$/);
+   const appVersion=child.locator('#maintenance-version');
+   await appVersion.filter({hasNotText:'—'}).waitFor();
+   assert.equal(await appVersion.innerText(),expectedAppVersion,'App runtime must match candidate VERSION');
    const status=child.locator('#maintenance-native-version'),protocol=child.locator('#maintenance-native-protocol');
    const marketplace=child.locator('#maintenance-native-marketplace'),unknownMarketplace='Nicht geprüft: Zuständigkeit, installierte und angebotene Paketversion, ausstehender Neustart und Veröffentlichung.';
    assert.equal(await marketplace.innerText(),unknownMarketplace);
    assert.match(await child.locator('#maintenance-version-note').innerText(),/Status lesen und App-Update allein erfordern keinen Core-Neustart/);
    const updateLink=child.locator('#native-install');await updateLink.getByText('Installierte Apps in Home Assistant öffnen',{exact:true}).waitFor();
    assert.equal(await updateLink.getAttribute('href'),'/config/apps/installed');assert.equal(await updateLink.getAttribute('target'),'_top');
-   if(modernVersion){
+   const checkUpdateLocked=async()=>{
+    const button=child.locator('#maintenance-app-update');
+    assert.equal(await button.evaluate(el=>el.hidden&&el.onclick===null),true);
+    assert.equal(await button.isVisible(),false);
+   };
+   if(sameIdMismatch){
+    assert.equal(await child.locator('body').evaluate(el=>el.ownerDocument.location.hash),'#maintenance-updates');
+    const versionOnly=versionMode==='version-only';
+    if(versionOnly)assert.notEqual(expectedBuild.version,'0.1.10');
+    else assert.notEqual(expectedBuild.protocol,2);
+    await status.getByText(versionOnly?'Geladen 0.1.10 · Diese App erwartet '+expectedBuild.version:
+     expectedBuild.version+' · native Laufzeit bestätigt',{exact:true}).waitFor();
+    await protocol.getByText(versionOnly?String(expectedBuild.protocol):'2',{exact:true}).waitFor();
+    const build=child.locator('#maintenance-native-build');await build.waitFor();
+    assert.equal(await build.innerText(),'Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft · '+expectedBuild.backend.slice(0,12));
+    assert.equal(await build.getAttribute('title'),'Backend: '+expectedBuild.backend+' · Erwartet: '+expectedBuild.backend+' · Frontend nicht geprüft');
+    await checkUpdateLocked();
+   }else if(modernVersion){
     await status.getByText(expectedBuild.version+' · native Laufzeit bestätigt',{exact:true}).waitFor();
     assert.equal(await protocol.innerText(),'3');
     const build=child.locator('#maintenance-native-build');
@@ -1342,6 +1379,10 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
     assert.equal(await protocol.innerText(),'Nicht bestätigt');
     assert.equal(await child.locator('#maintenance-native-build').innerText(),'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft');
     assert.equal(await child.locator('#maintenance-native-build').getAttribute('title'),'');
+    if(sameIdMismatch){
+     await checkUpdateLocked();
+     assert.equal(calls.filter(row=>row.type==='auth').length,1);
+    }
     assert.equal(await marketplace.innerText(),unknownMarketplace);
     assert.equal(calls.filter(row=>row.type.endsWith('/workspace_diagnostics')).length,before);
    }else{
@@ -2954,7 +2995,7 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
     assert.equal(history().length,2);
     assert.deepEqual([...subscriptions.keys()],['state_changed']);
     assert.ok(!calls.some(row=>/trace\/|call_service|parameter$|preview$|confirm$/.test(row.type)));
-    console.log(width+': actual App old mocked HA; explicit 2h anchor-only historical return comparison, excluded unknown/restored/open intervals and identity drift, no new subscriptions or writes');
+    console.log(width+': actual App old mocked HA; explicit 2h anchor-only historical return comparison, preserved attributes-only and excluded changed-last_changed/unknown/restored/open intervals and identity drift, no new subscriptions or writes');
     return;
    }
    await page.clock.install();
@@ -3967,9 +4008,9 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    }
    const deviceName=cameraOriginal?'Testkamera':vacuumOriginal?'Teststaubsauger':climateOriginal?'Testthermostat':mediaOriginal?'Testlautsprecher':null;
    const original=cameraOriginal?panel.locator('.brain-camera-original').getByRole('button',{name:'Kamera in Home Assistant öffnen: Testkamera',exact:true}):
-    multiDevice?panel.locator('.native-brain-list').getByRole('button',{name:/Testlautsprecher: in Home Assistant öffnen$/}):
-    deviceName?panel.locator('.brain-map-actions').getByRole('button',{name:deviceName+': in Home Assistant öffnen',exact:true}):
-    panel.locator('.native-brain-list').getByRole('button',{name:sensorOriginal?/Testtemperatur: in Home Assistant öffnen/:/Testlicht: in Home Assistant öffnen/});
+    multiDevice?panel.locator('.native-brain-list').getByRole('button',{name:/^Original in Home Assistant öffnen \(neuer Tab\): .*Testlautsprecher$/}):
+    deviceName?panel.locator('.brain-map-actions').getByRole('button',{name:'Original in Home Assistant öffnen (neuer Tab): '+deviceName,exact:true}):
+    panel.locator('.native-brain-list').getByRole('button',{name:sensorOriginal?/^Original in Home Assistant öffnen \(neuer Tab\): .*Testtemperatur$/:/^Original in Home Assistant öffnen \(neuer Tab\): .*Testlicht$/});
    if(deviceName){
     await panel.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
     await panel.locator('.brain-scoped-device summary').filter({hasText:deviceName}).click();
@@ -3985,12 +4026,12 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
       const before=calls.length;
       await shortcut.press('Enter');
       assert.ok(await summary.evaluate(el=>el.getRootNode().activeElement===el));
-      await list.getByRole('button',{name:/Testlicht: in Home Assistant öffnen$/}).waitFor();
+      await list.getByRole('button',{name:/^Original in Home Assistant öffnen \(neuer Tab\): .*Testlicht$/}).waitFor();
       assert.equal(calls.length,before,'opening the existing list needs no additional read');
       assert.deepEqual(brainOriginalVisits,[]);
      }else{
       await original.waitFor();
-      assert.equal(await panel.locator('.native-brain-list').getByRole('button',{name:new RegExp(deviceName+': in Home Assistant öffnen')}).count(),0);
+      assert.equal(await panel.locator('.native-brain-list').getByRole('button',{name:new RegExp('^Original in Home Assistant öffnen \\(neuer Tab\\): .*'+deviceName+'$')}).count(),0);
       assert.ok((await original.boundingBox()).height>=44);
      }
     }
@@ -4528,7 +4569,7 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
    assert(calls.slice(calls.findIndex(row=>row.type==='pilotsuite_single_action/confirm')+1)
     .some(row=>row.type==='pilotsuite_single_action/inspect'&&row.anchor===anchor&&row.entity===light));
    if(brainDevices){
-    const original=panel.locator('.brain-map-actions').getByRole('button',{name:'Testlicht: in Home Assistant öffnen',exact:true});
+    const original=panel.locator('.brain-map-actions').getByRole('button',{name:'Original in Home Assistant öffnen (neuer Tab): Testlicht',exact:true});
     const originalRequest=page.waitForEvent('popup');await original.click();
     const popup=await originalRequest;
     await popup.getByRole('heading',{name:'Isoliertes Originalgerät',exact:true}).waitFor({timeout:8000});
@@ -4586,7 +4627,7 @@ function cameraEpochGrant(lifecycle,gateway,{row,socket,frame,actor,current,send
     assert.deepEqual(calls.slice(beforeSocket).filter(row=>realCommands.has(row.type)).map(row=>row.type),
      ['pilotsuite_single_action/preview','pilotsuite_single_action/confirm']);
     assert(calls.slice(beforeSocket).some(row=>row.type==='pilotsuite_single_action/inspect'&&row.entity===socketId));
-    const socketOriginal=panel.locator('.brain-map-actions').getByRole('button',{name:'Teststeckdose: in Home Assistant öffnen',exact:true});
+    const socketOriginal=panel.locator('.brain-map-actions').getByRole('button',{name:'Original in Home Assistant öffnen (neuer Tab): Teststeckdose',exact:true});
     const socketRequest=page.waitForEvent('popup');await socketOriginal.click();
     const socketTab=await socketRequest;
     await socketTab.getByRole('heading',{name:'Isoliertes Originalgerät',exact:true}).waitFor({timeout:8000});

@@ -33,19 +33,74 @@ for(const file of files){
  const raw=fs.readFileSync(path.resolve(file),'utf8'),helper=cut(raw,'function psCompactDeviceLayout(','function psZoneGlyph()'),start=raw.indexOf('  async showWorkspace({focus'),loop=cut(raw,'      const groupedScope=nativeGroupProjection?','      const vacuums=',start),
   finder=cut(raw,'  mountWorkspaceDeviceFinder(','  historyDescriptor(');
  const run=new AsyncFunction('document','data','nativeGroupRows','nativeGroupProjection','nativeGroupCurrent','seq','anchor','scopeActor','scopeConnection','reportEntities','reportCurrent','room','inRoom','primarySection','device','shared','shortcuts','controlRow','reportAuthority','nativeGroupAdmin','nativeGroupLegacy','nativeGroupBorrowed','miniReadHidden','doc','nativeGroupSessionLost','nativeGroupContinuationStop',helper+';let openedDevice=false;const shown=new Set();'+loop+';return openedDevice');
- async function fixture({target=null,grouped=true,failSecondary=false,pinned=false,deferred=false}={}){
-  const extras=deferred?Array.from({length:6},(_,i)=>({entity:'light.early'+i,name:'Andere '+i})):[],fixtureRows=[...extras,...rows],fixtureData={...data,members:fixtureRows},fixtureScope={...scope,members:[...extras,...scope.members],device_scope:{...scope.device_scope,standalone:extras.map(row=>row.entity)}};
-  const mem=memoryDOM(),connection={connected:true},mounted=[],sections=new Map(),registry=Object.fromEntries([a,b,foreign,hidden,...extras.map(row=>row.entity)].map(entity=>[entity,{entity_id:entity,device_id:entity.startsWith('light.early')?null:id,hidden:entity===hidden,disabled:false}]));let live=true,reads=0,actions=0,retries=0,secondaryAttempts=0;
+ async function fixture({target=null,grouped=true,failSecondary=false,pinned=false,deferred=false,deviceName=undefined,twin=false,pinnedPrimary=false}={}){
+  const extras=deferred?Array.from({length:6},(_,i)=>({entity:'light.early'+i,name:'Andere '+i})):[],twins=twin?[{entity:'light.twin',name:'Leuchte C'},{entity:'switch.twin',name:'Steckdose D'}]:[],fixtureRows=[...extras,...rows,...twins],fixtureData={...data,members:fixtureRows},fixtureScope={...scope,members:[...extras,...scope.members,...twins],device_scope:{devices:[{...scope.device_scope.devices[0],name:deviceName},...(twin?[{id:'2'.repeat(32),name:deviceName,entities:twins.map(r=>r.entity)}]:[])],standalone:extras.map(row=>row.entity)}};
+  const mem=memoryDOM(),connection={connected:true},mounted=[],sections=new Map(),registry=Object.fromEntries([a,b,foreign,hidden,...extras.map(row=>row.entity),...twins.map(row=>row.entity)].map(entity=>[entity,{entity_id:entity,device_id:entity.startsWith('light.early')?null:entity.endsWith('.twin')?'2'.repeat(32):id,hidden:entity===hidden,disabled:false}]));let live=true,reads=0,actions=0,retries=0,secondaryAttempts=0;
   const panel={seq:1,anchor,room:null,isConnected:true,nativeView:null,offline:false,ha:{user:{id:'actor',is_admin:true},entities:registry,connection,panelContract:{legacy:false}},shadowRoot:mem.root,
-   workspaceSearchKey(value){return String(value??'').toLowerCase();},deviceObservation(){return{current:true,text:''};},workspaceShortcutIdentity(_data,_anchor,row){return pinned&&row.entity===b?{registry_id:'registry-secondary'}:null;},
+   workspaceSearchKey:new Function('return ({'+cut(raw,'  workspaceSearchKey(','  workspaceFavorites(')+'}).workspaceSearchKey')(),deviceObservation(){return{current:true,text:''};},workspaceShortcutIdentity(_data,_anchor,row){return pinned&&row.entity===b?{registry_id:'registry-secondary'}:pinnedPrimary&&row.entity===a?{registry_id:'registry-primary'}:null;},
    createWorkspaceDeviceControl(_anchor,row,guard,opts){assert(guard());assert.equal(opts.openDetails,true);if(row.entity===b){secondaryAttempts++;if(failSecondary)return null;}const node=mem.make('control');node.embedded={anchor,entity:row.entity};mounted.push({row,node,guard});return node;},
    workspaceSection(){throw Error('unexpected section');},showWorkspace(){retries++;},call(){reads++;throw Error('no new HA read');},ordinary(){actions++;throw Error('no direct action');}};
-  panel.mountWorkspaceDeviceFinder=new Function('document','return ({'+finder+'}).mountWorkspaceDeviceFinder')(mem.document);
+  panel.mountWorkspaceDeviceFinder=new Function('document',helper+'return ({'+finder+'}).mountWorkspaceDeviceFinder')(mem.document);
   const primarySection=(caption,kind)=>{const section=mem.make('section'),heading=mem.make('h2'),body=mem.make('body');heading.textContent=caption;section.append(heading,body);mem.root.append(section);sections.set(kind,{section,body});return {section,body};};
-  const receipt={current:()=>true};const shortcuts={get:()=>pinned?receipt:null,listen:()=>{}};
+  const receipt={current:()=>true};const shortcuts={get:()=>pinned||pinnedPrimary?receipt:null,listen:()=>{}};
   const opened=await run.call(panel,mem.document,fixtureData,grouped?fixtureRows:[],grouped?Promise.resolve(fixtureScope):null,()=>live,1,anchor,'actor',connection,registry,()=>live,null,()=>true,primarySection,target,{},shortcuts,()=>{throw Error('unexpected other row');},{current:()=>true},true,false,undefined,false,mem.document,false,null);
   return {...mem,panel,mounted,registry,sections,opened,reads:()=>reads,actions:()=>actions,retries:()=>retries,secondaryAttempts:()=>secondaryAttempts,invalidate(){live=false;},restore(){live=true;}};
  }
+ test(file+' physical device name is the current compact disclosure and one primary Finder alias',async()=>{
+  for(const deferred of [false,true]){
+   const f=await fixture({deviceName:'  Wändmodul <A>  ',deferred}),section=f.sections.get('light').section,body=f.sections.get('light').body,finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input'),results=finder.children.at(-1);
+   finder.open=true;input.value='Wandmodul';input.events.input();assert.equal(results.children.length,1,'alias maps to one primary, not its secondary');
+   const choice=results.children[0].children[0];assert.equal(choice.children[0].textContent,'Wändmodul <A> · Leuchte A');
+   if(deferred)assert(!f.mounted.some(item=>item.row.entity===a));
+   let prevented=false;input.events.keydown({key:'Enter',preventDefault(){prevented=true;}});assert(prevented);
+   const group=body.children.find(n=>n.dataset.psGroupedDevice===id),primary=group.children[0],details=group.children[1],summary=details.children[0];assert.equal(group.attrs['aria-label'],'Gerät: Wändmodul <A>');assert.equal(summary.textContent,'Wändmodul <A> · Weitere Entitäten (1)');
+   assert.equal(f.root.activeElement,primary);assert.equal(details.open,false);assert.equal(f.secondaryAttempts(),0);assert.equal(results.children[0].children[0],choice,'current alias did not recreate result');
+   choice.focus();f.registry[b].hidden=true;choice.click();assert.equal(results.children.length,0,'stale alias must not jump to the independently still valid primary');assert.equal(f.root.activeElement,input);assert.equal(group.attrs['aria-label'],'Gerät: Leuchte A');assert.equal(summary.textContent,'Weitere Entitäten (1)');
+   f.registry[b].hidden=false;f.restore();input.events.input();assert.equal(results.children.length,0,'observed group loss cannot revive alias');
+   input.value='Leuchte A';input.events.input();assert.equal(results.children.length,1,'ordinary independent primary remains findable');results.children[0].children[0].click();assert.equal(f.root.activeElement,primary);
+   assert.equal(f.reads()+f.actions()+f.retries()+f.secondaryAttempts(),0);
+  }
+  for(const deviceName of [undefined,'','  ','x'.repeat(129),'Fake\u0000Name',{},42]){
+   const f=await fixture({deviceName}),section=f.sections.get('light').section,group=f.sections.get('light').body.children[0],finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input');
+   assert.equal(group.attrs['aria-label'],'Gerät: Leuchte A');assert.equal(group.children[1].children[0].textContent,'Weitere Entitäten (1)');
+   input.value='Fake';input.events.input();assert.equal(finder.children.at(-1).children.length,0);assert.equal(f.reads()+f.actions()+f.retries(),0);
+  }
+ });
+ test(file+' projected entity-ID fallbacks never acquire a physical title or Finder alias',async()=>{
+  for(const deviceName of [a,b,foreign,hidden]){
+   const f=await fixture({deviceName}),section=f.sections.get('light').section,group=f.sections.get('light').body.children[0],finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input'),results=finder.children.at(-1);
+   assert.equal(group.attrs['aria-label'],'Gerät: Leuchte A');assert.equal(group.children[1].children[0].textContent,'Weitere Entitäten (1)');
+   finder.open=true;input.value=deviceName;input.events.input();assert.equal(results.children.length,0,'fallback is not an alias');
+   input.value='Leuchte A';input.events.input();assert.equal(results.children.length,1);results.children[0].children[0].click();assert.equal(f.root.activeElement,group.children[0]);
+   assert.equal(f.reads()+f.actions()+f.retries()+f.secondaryAttempts(),0);
+  }
+ });
+ test(file+' equal physical names keep two explicit primary choices and never auto-jump',async()=>{
+  const f=await fixture({deviceName:'Twin Modul',twin:true}),section=f.sections.get('light').section,finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input'),results=finder.children.at(-1);
+  finder.open=true;input.value='Twin Modul';input.events.input();assert.deepEqual(results.children.map(n=>n.children[0].children[0].textContent),['Twin Modul · Leuchte A','Twin Modul · Leuchte C']);
+  input.focus();let prevented=false;input.events.keydown({key:'Enter',preventDefault(){prevented=true;}});assert.equal(prevented,false);assert.equal(f.root.activeElement,input);
+  results.children[1].children[0].click();assert.equal(f.root.activeElement,f.mounted.find(item=>item.row.entity==='light.twin').node);
+  assert.equal(f.secondaryAttempts()+f.reads()+f.actions()+f.retries(),0);
+ });
+ test(file+' stale alias-only click or pin cannot mount or save an ordinary fallback under the old device name',async()=>{
+  for(const pin of [false,true]){
+   const f=await fixture({deviceName:'Device Alias',deferred:true,pinnedPrimary:pin}),section=f.sections.get('light').section,finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input'),results=finder.children.at(-1);
+   finder.open=true;input.value='Device Alias';input.events.input();assert.equal(results.children.length,1);const old=results.children[0].children[pin?1:0];assert(old);
+   old.focus();f.registry[b].hidden=true;old.click();assert.equal(results.children.length,0);assert.equal(f.root.activeElement,input);assert.equal(f.mounted.length,6);
+   assert.equal(finder.children[1].children[1].children.length,0);assert.equal(f.reads()+f.actions()+f.retries()+f.secondaryAttempts(),0);
+   f.registry[b].hidden=false;f.restore();input.events.input();assert.equal(results.children.length,0);
+   input.value='Leuchte A';input.events.input();assert.equal(results.children.length,1);results.children[0].children[0].click();assert(f.mounted.some(item=>item.row.entity===a),'ordinary fallback remains available');
+  }
+ });
+ test(file+' failed shell and deferred registry-only fallback withdraw the physical alias without hiding ordinary cards',async()=>{
+  for(const deferred of [false,true]){
+   const f=await fixture({deviceName:'Device Alias',deferred,failSecondary:!deferred}),section=f.sections.get('light').section,finder=f.all(section).find(n=>n.className==='zone-rule-search ps-device-finder'),input=f.all(finder).find(n=>n.tag==='input'),results=finder.children.at(-1);
+   finder.open=true;input.value='Device Alias';input.events.input();assert.equal(results.children.length,1);
+   if(deferred){f.invalidate();section.children.find(n=>n.tag==='button').click();}
+   else{const details=f.sections.get('light').body.children[0].children[1];details.open=true;details.events.toggle();}
+   assert.equal(results.children.length,0);input.value='Leuchte A';input.events.input();assert.equal(results.children.length,1);assert.equal(f.reads()+f.actions()+f.retries(),0);
+  }
+ });
  test(file+' drained primary queue exposes one existing collapsed finder for exact admitted compact secondary; search/Enter reveals only same card',async()=>{
   const f=await fixture(),section=f.sections.get('light').section,body=f.sections.get('light').body,group=body.children[0],primary=group.children[0],more=section.children.find(n=>n.tag==='button');
   assert.equal(more.hidden,true,'all primary device rows mounted');assert.deepEqual(f.mounted.map(r=>r.row.entity),[a]);assert.equal(group.children[1].open,false);

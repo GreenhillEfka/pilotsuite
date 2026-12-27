@@ -41,7 +41,7 @@ for(const [surface,brainFile,sceneFile,rendererFile] of [
   const proof={anchor,scopedObserved:true,live:true,run:{},until:500};assert.equal(pulse(proof),true);
   for(const [r,opts] of [[proof,{hidden:true}],[proof,{time:500}],[{...proof,anchor:'binary_sensor.foreign'},{}],[{...proof,live:false},{}],[{...proof,scopedObserved:false},{}],[{...proof,run:null},{}],[null,{}]])assert.equal(pulse(r,opts),false);
   const reset=excerpt(brain,'  function resetActivePaths(){','  // These local markers');assert.match(reset,/setSelectedCurrentPath(?:\?\.)?\(false\)/);
-  const ready=excerpt(brain,'  function restoreMiniAnatomy(){','  const denseScopeCurrentForInventory=');
+  const ready=excerpt(brain,'  function restoreMiniAnatomy(deviceReturn=null){','  const denseScopeCurrentForInventory=');
   assert.match(ready,/if\(result==='ready'\)\{[^\n]*refreshActivePaths\(\)/);
   assert.match(renderer,/const canPulse=\(\)=>canPaint\(\)&&!prefersReduced\(\)/);
  });

@@ -16,6 +16,7 @@ for(const [surface,base,brainName,sceneName,rendererName] of [
  const brain=read(base+brainName),scene=read(base+sceneName),renderer=read(base+rendererName);
  const timers=part(renderer,'  let activeSlots=new Set()','  doc.addEventListener(');
  const setters=part(renderer,'      setActiveSlots(slots){','      hide(){');
+ const preflight=part(renderer,'        const selectedPresent=','        const ratio=');
  const paint=part(renderer,'          for(const row of ranges){','            gl.drawElements(');
  const palette=JSON.parse(read(base+'brain-anatomy-segments-v1.json')).map(row=>rgb(row.color));
  const bg=rgb(brain.match(/\.brain-figure\{[^}]*?background:(#[a-f0-9]{6})/)[1]);
@@ -29,10 +30,10 @@ for(const [surface,base,brainName,sceneName,rendererName] of [
    setTimeout(fn,ms){assert.equal(ms,125);pending.add(fn);return fn},clearTimeout:fn=>pending.delete(fn)};
   const slots=Array.from({length:13},(_,i)=>['binary_sensor.zone_'+i,i]);
   const renderer=new Function('win','selected','assignedSlots',
-   'const closed=false,doc={hidden:false},stage={isConnected:true},canvas={hidden:false},admitted=()=>true,lost=()=>{throw Error("unexpected valid-lease retirement")};'+timers+
+   'const closed=false,atlas=null,doc={hidden:false},stage={isConnected:true,ownerDocument:doc},canvas={hidden:false,isConnected:true,ownerDocument:doc,parentElement:stage},admitted=()=>true,lost=()=>{throw Error("unexpected valid-lease retirement")};'+timers+
    'lastDraw=[];render=()=>{schedule();return true};return {'+setters+
-   'sample(row){const ranges=[row],baseColor={},presenceUniform={},out={present:false};'+
-   'const gl={uniform1i(k,v){out.present=!!v},uniform3f(k,...v){out.tint=v}};'+paint+'}return out}}')(
+   'sample(row){const ranges=[row],baseColor={},presenceUniform={},overviewProofUniform={},out={present:false};'+preflight+
+   'const gl={uniform1i(k,v){out.present=!!v},uniform3f(k,...v){out.tint=v},uniform1f(k,v){if(v!==0)throw Error("legacy/selected overview proof must be zero")}};'+paint+'}return out}}')(
     win,selected,new Set(selected?[]:slots.map(([,i])=>i)));
   const rows=new Map(slots.map(([key])=>[key,{pin:{dataset:{brainKey:key},toggleAttribute(){},setAttribute(k,v){this[k]=v}},occupancy:{dataset:{}}}]));
   const model=Object.assign(new Scene(),{anatomyRenderer:renderer,anatomyPresenceSlots:new Map(slots),anatomyMini:!!selected,

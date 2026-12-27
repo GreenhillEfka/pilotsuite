@@ -1,9 +1,8 @@
 # Development
 
 Use the existing repository and preserve uncommitted work. Read
-`AGENTS.md` when present, [AI_CONTEXT.md](../AI_CONTEXT.md) and the
-[release runbook](RELEASE_RUNBOOK.md) before changes. AGENTS.md may initially be
-local-only; it is not a runtime dependency.
+the versioned [AGENTS.md](../AGENTS.md), [AI_CONTEXT.md](../AI_CONTEXT.md)
+and the [release runbook](RELEASE_RUNBOOK.md) before changes.
 
 ## Local checks
 

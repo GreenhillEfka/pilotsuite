@@ -7,9 +7,11 @@ const cases=[['exact-on',own(valid()),'Fenster offen'],['exact-off',own({...vali
 let failures=0;
 for(const file of ['custom_components/pilotsuite_single_action/zone.js','pilotsuite/pilotsuite/web/app-panel/zone-v27.js']){
  const source=fs.readFileSync(path.join(root,file),'utf8'),first='        open.syncState=states=>{',last='        card.append(open);';const start=source.indexOf(first),end=source.indexOf(last,start);assert(start>=0&&end>start&&source.indexOf(first,start+1)===-1);
- const block=source.slice(start,end),open={textContent:'',hidden:true},host={offline:false},windows=[entity,other];vm.runInNewContext('(function(){'+block+'}).call(host)',{open,host,windows});
- let bad=[];for(const [name,states,text] of cases){open.textContent='prior positive';open.hidden=false;open.syncState(states);if(open.textContent!==text||open.hidden!==!text)bad.push(name);}
- host.offline=true;open.syncState(own(valid()));assert.equal(open.hidden,true);assert.equal(open.textContent,'');
+ const block=source.slice(start,end),windows=[entity,other],anchor='binary_sensor.test_zone',row={anchor,windows},roster=windows,
+  list={},entry={parentNode:list},card={parentNode:entry},open={textContent:'',hidden:true,isConnected:true,parentNode:card},host={offline:false,ha:{states:null}},windowObservation={current:()=>true};
+ vm.runInNewContext('(function(){let retired=false;'+block+'}).call(host)',{open,host,windows,anchor,row,roster,list,entry,card,windowObservation});
+ let bad=[];for(const [name,states,text] of cases){open.textContent='prior positive';open.hidden=false;host.ha.states=states;open.syncState(states);if(open.textContent!==text||open.hidden!==!text)bad.push(name);}
+ host.offline=true;host.ha.states=own(valid());open.syncState(host.ha.states);assert.equal(open.hidden,true);assert.equal(open.textContent,'');
  console.log(file,JSON.stringify({cases:cases.length,failed:bad,offlineHidden:true}));failures+=bad.length;
 }
 assert.equal(failures,0,'only exact current positive roster window may display an open badge');

@@ -153,6 +153,33 @@ test('actual owning host, actor and packaged HA dialog adapter dispatch only one
  }finally{x.stop()}
 });
 
+const renderNative=new Function('window','byId',slice(childJs,'  const versionString=',"  document.addEventListener('ps-native-attestation'")+
+ ';renderNativeAttestation();');
+const sameIdMismatch='Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft';
+for(const [name,fields,label,eligible] of [
+ ['version only',{integration_version:M.nativeBuild.version==='0.1.10'?'0.1.9':'0.1.10'},sameIdMismatch,false],
+ ['protocol only',{native_protocol:M.nativeBuild.protocol===2?3:2},sameIdMismatch,false],
+ ['different ID',{native_backend_build:'f'.repeat(64)},'Nativer Backend-Build weicht ab · Alter nicht belegt',false],
+ ['no ID',{native_backend_build:null},'Nativer Backend-Build nicht bestätigt · Frontend nicht geprüft',false],
+ ['full match',{},'Nativer Backend-Build entspricht der App-Erwartung · Frontend nicht geprüft',true]
+])test('maintenance build wording and original eligibility: '+name,async()=>{
+ const x=setup({integrated:true,change:({reply})=>Object.assign(reply,fields)});
+ try{
+  await x.flush();
+  const get=x.child.getElementById,actual=x.reply.native_backend_build;
+  renderNative({frameElement:x.frame},get);
+  assert.equal(get('maintenance-native-version').textContent,name==='version only'?
+   'Geladen '+fields.integration_version+' · Diese App erwartet '+M.nativeBuild.version:
+   M.nativeBuild.version+' · native Laufzeit bestätigt');
+  const build=get('maintenance-native-build');
+  assert.equal(build.textContent,label+(actual?' · '+actual.slice(0,12):''));
+  assert.equal(build.title,actual?'Backend: '+actual+' · Erwartet: '+M.nativeBuild.backend+' · Frontend nicht geprüft':'');
+  assert.equal(x.button.hidden,!eligible);
+  if(!eligible)await x.click();
+  assert.equal(x.calls.length,1);assert.deepEqual(x.opens,[]);
+ }finally{x.stop()}
+});
+
 test('the control opens the HA dialog for a changeable offer, only the HA click starts installation',async()=>{
  const x=setup();try{
   await x.flush();
@@ -235,17 +262,45 @@ test('held recheck, observed compact row replacement and return require a delibe
 });
 
 // Exercise the shipped readback text together with the owning dialog lifecycle.
-const renderOffer=new Function('byId','value',
+const renderOffer=new Function('byId','value','window',
  slice(childJs,'  const updateLabels =','  async function api(')+
  slice(childJs,'  const versionString=','  function renderNativeAttestation(')+
  slice(childJs,'  function renderStoreObservation(','  function render(value)')+
  slice(childJs,"    byId('maintenance-version').textContent = value.version;","    const history = byId('release-history');"));
 function readOffer(x){
  const get=k=>x.child.getElementById(k);
- renderOffer(get,x.data);
+ renderOffer(get,x.data,{PilotSuiteWorkspaceModel:M});
  return {card:get('maintenance-update-card'),message:get('update-message'),latest:get('maintenance-store-latest'),
   installed:get('maintenance-store-installed'),fallback:get('native-install')};
 }
+test('runtime mismatch is explained once between the Store offer and the actions',async()=>{
+ const x=setup({change:({data})=>{data.version='0.1.0-alpha.8'}});
+ try{
+  const ui=readOffer(x);await x.flush();
+  assert.equal(html.match(/id="update-message"/g)?.length,1);
+  assert.match(html,/id="maintenance-store-latest">[^<]*<\/dd><\/dl>\s*<p id="update-message">[^<]*<\/p>\s*<div class="selection-tools"><button [^>]*id="maintenance-app-update"/);
+  assert.equal(ui.message.textContent,'Store-Eintrag: Neue Version verfügbar. App-Laufzeit und Store-Meldung weichen ab. Prüfe die installierte Version mit „Status neu lesen“.');
+  assert(x.button.hidden);assert.equal(x.opens.length,0);assert.equal(x.calls.length,1);
+ }finally{x.stop()}
+});
+test('current App and differing loaded native version do not imply a Marketplace offer',async()=>{
+ const loaded=M.nativeBuild.version==='0.1.10'?'0.1.9':'0.1.10';
+ const x=setup({integrated:true,change:({data,reply,store})=>{
+  Object.assign(store,{state:'current',latest_version:installed});data.update.store_entry={...store};
+  delete reply.app_store_original;reply.integration_version=loaded;reply.native_backend_build='f'.repeat(64);
+ }});
+ try{
+  const ui=readOffer(x),get=x.child.getElementById;await x.flush();
+  const text=()=>{renderNative({frameElement:x.frame},get);return get('maintenance-native-version').textContent;};
+  assert.equal(ui.card.textContent,'Aktuell');
+  assert.equal(text(),'Geladen '+loaded+' · Diese App erwartet '+M.nativeBuild.version);
+  assert.match(html,/id="maintenance-native-marketplace">Nicht geprüft:/);
+  assert(x.button.hidden);assert.equal(x.button.onclick,null);
+  x.basis.conn.dispatchEvent(new Event('disconnected'));
+  assert.equal(text(),'Native Anbindung nicht bestätigt');
+  assert.equal(x.calls.length,1);assert.deepEqual(x.opens,[]);
+ }finally{x.stop()}
+});
 function assertWithdrawn(x,ui){
  assert(x.button.hidden);assert.equal(x.opens.length,0);
  assert.equal(ui.card.textContent,'Nicht bestätigt');assert.equal(ui.latest.textContent,'Nicht bestätigt');
@@ -628,4 +683,255 @@ test('hidden comparison is boolean only and cannot supply a host or authorize a 
    assert.equal(reads(),0);assert.equal(x.calls.length,1);assert.equal(x.opens.length,0);assert(x.button.hidden);
   }finally{x.stop()}
  }
+});
+
+for(const file of ['../../custom_components/pilotsuite_single_action/zone.js','../pilotsuite/web/app-panel/zone-v27.js']){
+ test(file+' shows the last HA App update report separately from runtime and dialog authority',async()=>{
+  const panel=fs.readFileSync(path.join(__dirname,file),'utf8');
+  const bind=new Function('document','open','result','feedback','PS_NATIVE_BUILD',
+   'let pending=false,generation=0;const current=()=>true;'+
+   slice(panel,'const versionString=value=>',";body.append(note,list([['Native Integration · Marketplace'")+';return open.onclick;');
+  const node=tag=>({tag,children:[],append(...items){this.children.push(...items)},replaceChildren(){this.children=[]},setAttribute(){},removeAttribute(){}});
+  const result=node(),feedback=node(),calls=[];
+  const store={source:'ha_update_entity',entity_id:id,installed_version:installed,latest_version:latest};
+  const proof={schema:'pilotsuite/native-store-original/1',registry_id:'a'.repeat(32),entity:id,installed_version:installed,latest_version:latest,features:1,context:'sample',reported};
+  const sample={entity_id:id,state:'on',attributes:{installed_version:installed,latest_version:latest,in_progress:false,supported_features:1},context:{id:'sample'},last_updated:reported};
+  const status={};
+  const read=bind.call({ha:{states:{[id]:sample}},call:async op=>{calls.push(op);return status}},{createElement:node},node(),result,feedback,M.nativeBuild);
+  for(const [entry,label,button=false,original=proof] of [
+   [{...store,state:'installing'},'Installation läuft'],[{...store,state:'skipped'},'Übersprungen'],
+   [{...store,state:'current',latest_version:installed},'Aktuell'],[{...store,state:'unknown'},'Unbekannt'],
+   [{...store,state:'current'},'Nicht bestätigt'],[{...store,state:'available',source:'other'},'Nicht bestätigt'],
+   [{...store,state:'installing',latest_version:null},'Nicht bestätigt'],[undefined,'Nicht bestätigt'],
+   [{...store,state:'unknown',installed_version:null,latest_version:null},'Nicht bestätigt'],
+   [{...store,state:'unavailable'},'Nicht bestätigt'],
+   [{...store,state:'available'},'Update verfügbar',true],
+   [{...store,state:'available'},'Update verfügbar',false,null]
+  ]){
+   status.app_store_entry=entry;status.app_store_original=original;await read();
+   assert.deepEqual(calls.splice(0),['workspace_diagnostics']);
+   assert.equal(feedback.textContent,'Status gelesen.');
+   const rows=result.children[0].children,values=key=>rows.filter((n,i)=>n.tag==='dd'&&rows[i-1].textContent===key).map(n=>n.textContent);
+   assert.deepEqual(values('App-Update laut Home Assistant · letzter Abruf'),[label]);
+   assert.deepEqual(values('App-Laufzeit'),['Nicht bestätigt · in der laufenden App-Diagnose prüfen']);
+   assert.deepEqual(result.children.filter(n=>n.tag==='button').map(n=>n.textContent),button?['Original-App-Updatekarte öffnen']:[]);
+  }
+  // The backend identity is a separate observation from version/protocol and
+  // from the existing stock update-card permission. Read the actual rendered
+  // rows; these comparisons must not alter the original-card decision.
+  const native={runtime_attested:true,integration_version:M.nativeBuild.version,native_protocol:M.nativeBuild.protocol,native_backend_build:M.nativeBuild.backend};
+  const version=M.nativeBuild.version==='0.1.10'?'0.1.9':'0.1.10',protocol=M.nativeBuild.protocol===2?3:2;
+  const sameMismatch='Backend-ID stimmt überein · Native Version oder Protokoll weicht ab · Frontend nicht geprüft';
+  for(const [fields,label] of [
+   [{},'Entspricht dem Paketstand dieses Panelmoduls'],
+   [{integration_version:version},sameMismatch],
+   [{native_protocol:protocol},sameMismatch],
+   [{integration_version:version,native_protocol:protocol},sameMismatch],
+   [{native_backend_build:'f'.repeat(64)},'Abweichender Build · Alter nicht belegt'],
+   [{native_backend_build:null},'Build nicht bestätigt · ältere Anbindung möglich'],
+   [{native_backend_build:'not-a-build'},'Build nicht bestätigt · ältere Anbindung möglich'],
+   [{runtime_attested:false},'Build nicht bestätigt · ältere Anbindung möglich']
+  ]){
+   Object.assign(status,native,fields,{app_store_entry:{...store,state:'available'},app_store_original:proof});await read();
+   assert.deepEqual(calls.splice(0),['workspace_diagnostics']);
+   assert.equal(feedback.textContent,'Status gelesen.');
+   const rows=result.children[0].children,values=key=>rows.filter((n,i)=>n.tag==='dd'&&rows[i-1].textContent===key).map(n=>n.textContent);
+   assert.deepEqual(values('Backend-Build'),[label]);
+   assert.deepEqual(values('App-Update laut Home Assistant · letzter Abruf'),['Update verfügbar']);
+   assert.deepEqual(result.children.filter(n=>n.tag==='button').map(n=>n.textContent),['Original-App-Updatekarte öffnen']);
+  }
+ });
+}
+
+for(const [from,to,allowed] of [['0.1.0-alpha.144','0.1.0-alpha.143',false],['0.1.0-alpha.144','unrecognized-build',false],['0.1.0-alpha.143','0.1.0-alpha.144',true]])test('reported Store offer '+from+' → '+to+' follows exact newer presentation and owning CTA',async()=>{
+  const x=setup({change:({data,store,sample,proof})=>{
+   data.version=from;
+   for(const value of [data.update.store_entry,store,sample.attributes,proof]){value.installed_version=from;value.latest_version=to;}
+  }});
+  try{
+   const ui=readOffer(x),first={card:ui.card.textContent,message:ui.message.textContent};
+   await x.flush();
+   assert.equal(ui.installed.textContent,from);assert.equal(ui.latest.textContent,to);
+   assert.equal(ui.fallback.textContent,'Installierte Apps in Home Assistant öffnen');
+   assert.equal(x.button.hidden,!allowed);assert.equal(x.calls.length,1);assert.equal(x.opens.length,0);
+   if(allowed){assert.equal(first.card,'Update verfügbar');assert.match(first.message,/Neue Version verfügbar/);await x.click();assert.equal(x.opens.length,1);assert.equal(x.opens[0].entity,id);}
+   else{
+    assert.deepEqual({initial:first.card,initialMessage:/Neuere Version nicht bestätigt/.test(first.message),retained:ui.card.textContent,retainedMessage:/Neuere Version nicht bestätigt/.test(ui.message.textContent),note:/Keine neuere Version bestätigt/.test(x.status.textContent)},
+      {initial:'Abweichendes Angebot',initialMessage:true,retained:'Abweichendes Angebot',retainedMessage:true,note:true});
+    await x.click();assert.equal(x.opens.length,0);assert.equal(x.calls.length,1);
+   }
+  }finally{x.stop()}
+});
+
+for(const [surface,zone] of [['App mirror',source('app-panel/zone-v27.js')],['Native',fs.readFileSync(path.resolve(__dirname,'../../custom_components/pilotsuite_single_action/zone.js'),'utf8')]])for(const [from,to,allowed] of [['0.1.0-alpha.144','0.1.0-alpha.143',false],['0.1.0-alpha.144','unrecognized-build',false],['0.1.0-alpha.143','0.1.0-alpha.144',true]])test(surface+' exact Original CTA and status '+from+' → '+to,()=>{
+  const original=slice(zone,'          const versionString=','          const list=rows=>');
+  const label=slice(zone,'              const store=status.app_store_entry,storeKnown=','              result.append(list([');
+  const evaluate=new Function('status',original+label+';return {proof:originalProof(status),updateState};');
+   const store={source:'ha_update_entity',state:'available',entity_id:id,installed_version:from,latest_version:to};
+   const proof={schema:'pilotsuite/native-store-original/1',entity:id,registry_id:'a'.repeat(32),installed_version:from,latest_version:to,features:29,reported,context:'context1'};
+   const sample={entity_id:id,state:'on',attributes:{installed_version:from,latest_version:to,supported_features:29,in_progress:false},context:{id:'context1'},last_updated:reported};
+   const context={dataset:{},ha:{states:{[id]:sample}}},status={app_store_entry:store,app_store_original:proof};
+   const result=evaluate.call(context,status);
+   assert.deepEqual({proof:!!result.proof,state:result.updateState},{proof:allowed,state:allowed?'Update verfügbar':'HA meldet abweichendes Angebot · neuere Version nicht bestätigt'});
+   if(allowed)assert.equal(result.proof[0],id);
+   context.dataset.pilotAppShell='true';assert.equal(evaluate.call(context,status).proof,null,'packaged diagnostics does not open native CTA');
+});
+
+test('recognized release comparator is the unchanged owning numeric grammar',()=>{
+ const exact=slice(js,'  const newer=(installed,latest)=>{','  // The compact HA display registry');
+ const previous=new Function(exact+'\nreturn newer;')();
+ for(const [a,b] of [['0.1.0-alpha.9','0.1.0-alpha.10'],['0.1.0-alpha.143','0.1.0-alpha.144'],['0.1.0-alpha.144','0.1.0-alpha.143'],
+  ['0.1.0-alpha.144','unrecognized-build'],['0.1.0-alpha.144','0.1.0-alpha.144'],['0.1.0-alpha.99','0.1.0-beta.1'],['0.1.0-rc.2','0.1.0'],
+  ['0.1.0','0.1.0-rc.99'],['1.9.9','2.0.0'],['01.1.0','1.1.0'],['0.1.0-alpha.1234567890','0.2.0']]){
+  assert.equal(M.releaseVersionNewer(a,b),previous(a,b),a+' → '+b);
+ }
+});
+
+// Exact child direct Updates branch, no old API mount. Inert DOM only;
+// actual parent marker and update identity are exercised in the H suite.
+function directUpdateChild(value,{marker=true}={}){
+ const owner={URL:'https://fixture.invalid/api/hassio_ingress/fixture/#ps-config'};
+ const document={URL:'https://fixture.invalid/api/hassio_ingress/fixture/maintenance#maintenance-updates',hidden:false},nodes=new Map();
+ class N{
+  constructor(tag,id){this.tagName=tag.toUpperCase();this.id=id;this.ownerDocument=document;this.children=[];this.parentNode=null;this.attrs={};this.textContent='';this.hidden=false;this.target='';this.listeners={};if(id)nodes.set(id,this);}
+  get isConnected(){return this===document.body||!!this.parentNode?.isConnected}
+  get parentElement(){return this.parentNode}
+  get previousElementSibling(){const at=this.parentNode?.children.indexOf(this);return at>0?this.parentNode.children[at-1]:null}
+  append(...rows){for(const row of rows){row.remove();row.parentNode=this;this.children.push(row);}}
+  replaceChildren(...rows){for(const row of [...this.children])row.remove();this.append(...rows)}
+  remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(row=>row!==this);this.parentNode=null;}}
+  setAttribute(k,v){this.attrs[k]=String(v)}
+  getAttribute(k){return this.attrs[k]??null}
+  addEventListener(type,fn){this.listeners[type]=fn;}
+  querySelector(tag){return this.children.find(x=>x.tagName===tag.toUpperCase())??null}
+  getClientRects(){return this.isConnected&&!this.hidden?[{width:24,height:16}]:[]}
+ }
+ document.body=new N('body');document.body.classList={add(){}};
+ document.defaultView={getComputedStyle:n=>({display:n.hidden?'none':'block',visibility:'visible'})};
+ document.getElementById=id=>nodes.get(id);
+ const main=new N('main'),panel=new N('section','maintenance-updates'),heading=new N('h2'),list=new N('dl'),label=new N('dt'),version=new N('dd','maintenance-version');
+ const installed=new N('dd','maintenance-store-installed'),latest=new N('dd','maintenance-store-latest'),status=new N('p','update-message'),actions=new N('div'),link=new N('a','native-install'),note=new N('p','maintenance-version-note');
+ const old=new N('button','maintenance-refresh');link.target='_top';link.setAttribute('href','/config/apps/installed');
+ list.append(label,version,new N('dt'),installed,new N('dt'),latest);actions.append(old,link);panel.append(heading,list,status,actions,note);main.append(panel,new N('section','maintenance-backups'));document.body.append(main);
+ let now=value,reads=0,keys=Object.keys(value??{});const frame={ownerDocument:owner,isConnected:true,hidden:false,contentDocument:document,src:document.URL,dataset:{psMaintenancePanel:'true'}};
+ if(marker)Object.defineProperties(frame,{psDirectUpdatesCurrent:{value:doc=>doc===document&&now?.path==='/config/app/0d79c5e8_pilotsuite/info'},psDirectUpdatesInfo:{value:doc=>{reads++;return doc===document?now:null;}}});
+ const window={frameElement:frame};
+ const start=childJs.indexOf('  function mountDirectUpdates('),end=childJs.indexOf('  // The host\'s modal',start);assert(start>=0&&end>start,'actual direct child implementation');
+ const run=new Function('document','URL','byId','frame',childJs.slice(start,end)+';mountDirectUpdates(frame);');
+ run(document,URL,document.getElementById,frame);
+ const click=(extra={})=>{let prevented=false;const event={isTrusted:true,currentTarget:link,button:0,defaultPrevented:false,preventDefault(){prevented=true;this.defaultPrevented=true;},...extra};link.listeners.click(event);return !prevented;};
+ return {document,frame,link,version,installed,latest,status,note,actions,old,click,reads:()=>reads,set:value=>now=value};
+}
+const directInfo=(over={})=>Object.freeze({running:'0.1.0-alpha.145',installed:null,latest:null,status:'unknown',path:'/config/app/0d79c5e8_pilotsuite/info',...over});
+test('direct App-Info child shows exact App link with unknown Store separately, no legacy controls or update action',()=>{
+ const x=directUpdateChild(directInfo());assert.equal(x.version.textContent,'0.1.0-alpha.145');assert.equal(x.installed.textContent,'Nicht bestätigt');assert.equal(x.latest.textContent,'Nicht bestätigt');
+ assert.equal(x.link.textContent,'PilotSuite in Home Assistant öffnen');assert.equal(x.link.getAttribute('href'),'/config/app/0d79c5e8_pilotsuite/info');assert(!x.old.isConnected);
+ assert.match(x.status.textContent,/Stand nicht bekannt/);assert.match(x.note.textContent,/Erst deine Bestätigung dort/);assert(x.click());
+ assert(!x.click({isTrusted:false}));assert(!x.click({currentTarget:{}}));assert(!x.click({metaKey:true}));assert(!x.click({button:1}));
+ x.actions.setAttribute('aria-hidden','true');assert(!x.click());x.actions.setAttribute('aria-hidden','false');assert(x.click());
+ const y=directUpdateChild(directInfo({path:'/config/apps/installed'}));assert.equal(y.link.textContent,'Installierte Apps in Home Assistant öffnen');assert(y.click());
+});
+test('direct App-Info child labels actual newer report and rejects stale offer, altered path or owner withdrawal',()=>{
+ const offer=directInfo({installed:'0.1.0-alpha.145',latest:'0.1.0-alpha.146',status:'available'});
+ const x=directUpdateChild(offer);assert.match(x.status.textContent,/Update verfügbar/);assert.equal(x.latest.textContent,'0.1.0-alpha.146');
+ x.set(directInfo());assert(!x.click());assert.match(x.status.textContent,/Stand nicht bekannt/);assert(x.click());
+ x.link.setAttribute('href','/config/app/other/info');assert(!x.click());
+ x.set(null);assert(!x.click());assert(!x.link.isConnected);assert.equal(x.installed.textContent,'Nicht bestätigt');
+ assert(!x.click());assert(!x.link.isConnected);
+});
+test('direct changed App offer explains the blocked click and requires a new deliberate click',()=>{
+ const offer=latest=>directInfo({installed:'0.1.0-alpha.145',latest,status:'available'});
+ const a=offer('0.1.0-alpha.146'),b=offer('0.1.0-alpha.147'),x=directUpdateChild(a);
+ const initial=x.status.textContent;assert.match(initial,/Update verfügbar/);assert.doesNotMatch(initial,/erneut/);
+ x.set(b);assert(!x.click());assert.equal(x.reads(),2);
+ assert.equal(x.installed.textContent,a.installed);assert.equal(x.latest.textContent,b.latest);
+ assert.equal(x.status.textContent,initial+' Das Angebot hat sich geändert. Prüfe die neue Version und wähle „PilotSuite in Home Assistant öffnen“ erneut.');
+ assert.equal(x.link.getAttribute('href'),'/config/app/0d79c5e8_pilotsuite/info');
+ assert(x.click());assert.equal(x.reads(),3);
+ const stable=directUpdateChild(a);assert(stable.click());assert.equal(stable.status.textContent,initial);
+ const lost=directUpdateChild(a);lost.set(b);assert(!lost.click());lost.set(null);assert(!lost.click());
+ assert(!lost.link.isConnected);assert.doesNotMatch(lost.status.textContent,/erneut/);
+ const synthetic=directUpdateChild(a);synthetic.set(b);assert(!synthetic.click({isTrusted:false}));
+ assert.equal(synthetic.status.textContent,initial);
+});
+test('direct installation is an at-read snapshot even after a change and guarded first click',()=>{
+ const x=directUpdateChild(directInfo({installed:'0.1.0-alpha.145',latest:'0.1.0-alpha.146',status:'installing'}));
+ const snapshot=x.status.textContent;assert.match(snapshot,/Beim letzten Abgleich.*Installation/);
+ x.set(directInfo({installed:'0.1.0-alpha.146',latest:'0.1.0-alpha.146',status:'current'}));
+ assert.equal(x.status.textContent,snapshot);assert.equal(x.reads(),1);
+ assert(!x.click());assert.match(x.status.textContent,/Beim letzten Abgleich.*aktuell/);
+ assert.equal(x.installed.textContent,'0.1.0-alpha.146');assert.equal(x.reads(),2);assert(x.click());
+ const current='Beim letzten Abgleich laut Home Assistant aktuell.';
+ assert.equal(x.version.textContent,'0.1.0-alpha.145');
+ assert.equal(x.status.textContent,current+' Diese Ansicht zeigt eine andere PilotSuite-Version als die in Home Assistant installierte App.');
+ const same='0.1.0-alpha.146';
+ const reopened=directUpdateChild(directInfo({running:same,installed:same,latest:same,status:'current'}));
+ assert.equal(reopened.status.textContent,current);assert.equal(reopened.reads(),1);
+});
+test('direct App-Info child fail-closed without owner info and no api requests from direct branch',()=>{
+ const x=directUpdateChild(null);assert(!x.link.isConnected);assert.match(x.status.textContent,/Stand nicht bekannt/);
+ const early=childJs.slice(childJs.indexOf("    if(Object.hasOwn(frame,'psDirectUpdatesCurrent'))"),childJs.indexOf("    const contents="));
+ assert.match(early,/mountDirectUpdates\(frame\);return;/);assert.equal(early.includes('api('),false);
+});
+
+
+test('direct App-Info independent zero-size exact Original link cannot navigate',()=>{
+ const outcomes=[];
+ for(const path of ['/config/app/0d79c5e8_pilotsuite/info','/config/apps/installed']){
+  const x=directUpdateChild(directInfo({path}));const old=x.link.getClientRects;
+  x.link.getClientRects=()=>[{width:0,height:0}];const accepted=x.click();
+  x.link.getClientRects=old;outcomes.push({path,accepted});
+ }
+ console.log('ZERO_LINK '+JSON.stringify(outcomes));
+ assert(outcomes.every(row=>!row.accepted));
+});
+
+test('direct App-Info exact child link permits fresh deliberate restored visibility only with current parent report',()=>{
+ for(const path of ['/config/app/0d79c5e8_pilotsuite/info','/config/apps/installed']){
+  const x=directUpdateChild(directInfo({path})),original=x.link.getClientRects;
+  for(const rect of [{width:0,height:18},{width:18,height:0},{width:Infinity,height:18},{width:18,height:NaN}]){
+   x.link.getClientRects=()=>[rect];assert(!x.click());
+   x.link.getClientRects=original;assert(x.click());
+  }
+  x.link.getClientRects=()=>[{width:0,height:0},{width:18,height:10}];assert(x.click());
+  x.link.getClientRects=()=>[{width:0,height:0}];x.set(null);assert(!x.click());
+  x.link.getClientRects=original;assert(!x.click());assert(!x.link.isConnected);
+ }
+});
+
+test('direct migration notice reads only an exact already owned legacy panel descriptor, never installation or removal',()=>{
+ const notice=new Function(slice(js,' function readDirectLegacyPanelNotice(',' function mainStockConnectionSummary(')+';return readDirectLegacyPanelNotice;')();
+ const native=(retired=false)=>({component_name:'custom',url_path:'pilotsuite-zone',config:{...(retired?{pilotsuite_workspace_retired:true}:{}),
+  _panel_custom:{name:retired?'ps-native-workspace-retired':'ps-zone-action',module_url:retired?'/pilotsuite-single-action/workspace-retired-v1.js':'/pilotsuite-single-action/zone-v27.js',embed_iframe:false,trust_external:false}}});
+ const root={hass:{panels:{}}},basis=Object.freeze({root,actor:'a'.repeat(32),conn:{},socket:{},source:{},parent:{}}),current=()=>({...basis});
+ const neutral=/nicht bestätigt\. Keine Aussage über die Installation oder eine Entfernung\./;
+ assert.match(notice(null,current),neutral);assert.match(notice(basis,()=>null),neutral);
+ root.hass.panels['pilotsuite-zone']=native();assert.match(notice(basis,current),/alten PilotSuite-Panel-Deskriptor beobachtet\. Das bestätigt weder die Installation noch eine Entfernung\./);
+ root.hass.panels['pilotsuite-zone']=native(true);assert.match(notice(basis,current),/alten Stilllegungs-Deskriptor beobachtet\. Eine Deinstallation ist damit nicht bestätigt\./);
+ delete root.hass.panels['pilotsuite-zone'];assert.match(notice(basis,current),/kein alter PilotSuite-Panel-Deskriptor.*beobachtet\. Keine Aussage über eine Deinstallation\./);
+ root.hass.panels['pilotsuite-zone']=native();assert.match(notice(basis,()=>({...basis,actor:'b'.repeat(32)})),neutral);
+ let calls=0;assert.match(notice(basis,()=>++calls===1?current():null),neutral);
+ root.hass.panels['pilotsuite-zone'].config._panel_custom.module_url='/foreign.js';assert.match(notice(basis,current),neutral);
+ const foreign={...native(),url_path:'foreign'};root.hass.panels['pilotsuite-zone']=foreign;assert.match(notice(basis,current),neutral);
+ let invoked=0;Object.defineProperty(root.hass.panels,'pilotsuite-zone',{enumerable:true,configurable:true,get(){invoked++;return native();}});
+ assert.match(notice(basis,current),neutral);assert.equal(invoked,0);
+ delete root.hass.panels['pilotsuite-zone'];root.hass.panels=Object.create({'pilotsuite-zone':native()});assert.match(notice(basis,current),neutral);
+ assert.match(js,/sidebarGuide\.addEventListener\('toggle'/);assert.match(js,/readDirectLegacyPanelNotice\(appStockSettingsReturn,directStockHost\)/);
+});
+test('direct migration guide leads to one Brain App and only staged manual HA preparation; historical diagnostics remain distinct',()=>{
+ const wiki=source('project-wiki.html');
+ assert.match(js,/PilotSuite-App mit dem Brain-Symbol/);
+ assert.match(js,/nach geprüftem Datenübergang, Sicherung und Wiederherstellung/);
+ assert.match(js,/Config-Entry oder YAML, native Szenen und abhängige Automationen/);
+ assert.match(js,/Einstellungen → Geräte & Dienste/);
+ assert.match(html,/Historische native Anbindung \(nur für den Umstieg\)/);
+ assert.match(html,/Status lesen und App-Update allein erfordern keinen Core-Neustart/);
+ assert.doesNotMatch(html,/Prüfe das native Paket im bestehenden PilotSuite-Marketplace-Eintrag/);
+ assert.match(wiki,/Empfohlen: die PilotSuite-App mit dem Brain-Symbol/);
+ assert.doesNotMatch(wiki,/Empfohlen: die vorhandene native HA-Sitzung/);
+ assert.match(wiki,/Historischer nativer Zuordnungsweg \(nicht für den direkten App-Einstieg\)/);
+ assert.match(wiki,/Keine Aussage über eine Deinstallation/);
+ assert.match(wiki,/Einstellungen → Geräte & Dienste/);
+ assert.match(wiki,/App installiert keine zusätzliche Integration und blendet vorhandene Einträge nicht automatisch aus/);
+ assert.match(childJs,/Historische|Native Anbindung nicht bestätigt/);
 });

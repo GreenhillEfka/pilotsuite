@@ -735,14 +735,14 @@ const {webkit,devices}=require(process.env.PLAYWRIGHT||'playwright');
     }
     const soundCloud=page.locator('[data-ps-soundcloud]');
     await soundCloud.getByText('Sonos spielt',{exact:true}).waitFor();
-    const switchOff=soundCloud.getByText('Geteilter Sonos · SoundCloud-Schalter: Aus',{exact:true});
+    const switchOff=soundCloud.getByText('Gemeinsamer SoundCloud-Schalter · kann Wiedergabe in anderen Zonen beeinflussen · Schalterstatus: Aus',{exact:true});
     assert.equal(await switchOff.isVisible(),false,'switch details are collapsed by default');
     await soundCloud.getByText('Wiedergabedetails',{exact:true}).click();
     await switchOff.waitFor();
     await page.getByRole('button',{name:'SoundCloud starten',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud starten bestätigen',exact:true}).tap();
     await page.getByRole('button',{name:'SoundCloud beenden',exact:true}).waitFor();
-    await soundCloud.getByText('Geteilter Sonos · SoundCloud-Schalter: Ein',{exact:true}).waitFor();
+    await soundCloud.getByText('Gemeinsamer SoundCloud-Schalter · kann Wiedergabe in anderen Zonen beeinflussen · Schalterstatus: Ein',{exact:true}).waitFor();
     await soundCloud.getByText('Sonos spielt',{exact:true}).waitFor();
     for(const name of ['Fixture Subroom One','Fixture Subroom Two']){
       await page.getByRole('button',{name,exact:true}).tap();

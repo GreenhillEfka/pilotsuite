@@ -76,7 +76,7 @@ jobs:
           node --check pilotsuite/pilotsuite/web/selections.js
           node --test pilotsuite/tests/*.test.cjs
           python scripts/sync_app_panel_assets.py --check
-          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs scripts/test_app_borrowed_host_actual.cjs scripts/test_recovered_native_grouped_secondary_finder_memory.cjs scripts/test_recovered_native_zone_device_group_memory.cjs scripts/test_recovered_native_zone_primary_authority_memory.cjs scripts/*.test.cjs
+          node --test scripts/test_app_panel_contract.cjs scripts/test_stock_panel_capability.cjs scripts/test_styx_local_app_handoff.cjs scripts/test_legacy_habitus_session.cjs scripts/test_legacy_zone_history.cjs scripts/test_app_borrowed_host_actual.cjs scripts/test_recovered_native_grouped_secondary_finder_memory.cjs scripts/test_recovered_native_zone_device_group_memory.cjs scripts/test_recovered_native_zone_primary_authority_memory.cjs scripts/test_app_direct_fallback_pending.cjs scripts/*.test.cjs
       - name: Install runtime and source-audit test dependencies
         run: python -m pip install --disable-pip-version-check --requirement pilotsuite/requirements.txt PyYAML==6.0.3
       - name: Compile Python
@@ -789,61 +789,3 @@ jobs:
       - name: Assert candidate source remained unchanged
         if: ${{ !cancelled() && steps.core_python.outcome == 'success' }}
         run: bash scripts/check_ci_candidate.sh "$CANDIDATE_SHA"
-
-  native-release-delivery:
-    name: Native release delivery (conditional, not a test gate)
-    needs: [test, container, browser, mobile-webkit, source, protocol]
-    if: ${{ success() && github.event_name == 'push' && github.repository == 'GreenhillEfka/pilotsuite' && github.ref == 'refs/heads/main' && !github.event.forced && !github.event.created && !github.event.deleted }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    concurrency:
-      group: pilotsuite-native-release-delivery
-      cancel-in-progress: false
-    steps:
-      - name: Check out exact successful main candidate without stored credentials
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Check for a newly committed deliberate release intent
-        id: intent
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          bash scripts/check_ci_candidate.sh "$GITHUB_SHA"
-          [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]
-          git merge-base --is-ancestor "$BEFORE_SHA" "$GITHUB_SHA"
-          if ! git cat-file -e "$GITHUB_SHA:docs/RELEASE_INTENT.json" 2>/dev/null; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- docs/RELEASE_INTENT.json; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            [[ "$status" == 1 ]]
-            echo 'changed=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Set up Python only for a deliberate release
-        if: steps.intent.outputs.changed == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-      - name: Download the exact same-run tested native artifact
-        if: steps.intent.outputs.changed == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: pilotsuite-native-installable
-          path: native-delivery
-      - name: Verify intent and publish only a byte-verified native release draft
-        if: steps.intent.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_PROMPT_DISABLED: '1'
-          PILOTSUITE_RELEASE_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          bash scripts/check_ci_candidate.sh "$GITHUB_SHA"
-          python scripts/native_release_github.py --asset native-delivery/pilotsuite-native.zip --receipt native-delivery/pilotsuite-native-receipt.json

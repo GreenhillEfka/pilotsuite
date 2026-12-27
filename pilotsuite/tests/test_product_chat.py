@@ -103,3 +103,34 @@ class ProductChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.get('/api/v1/chat/models')).status, 503)
             self.assertEqual((await client.post('/api/v1/chat', headers=HEADERS, json=QUESTION)).status, 503)
         self.assertEqual(self.calls, [])
+
+
+class PresenceRoutingTests(unittest.TestCase):
+    def test_local_signal_stops_before_provider(self):
+        from pilotsuite.core.styx_zone_turn import zone_turn
+
+        for text in ('Ist die Präsenz in „Labor“ aktiv?', 'Präsenzsignal Labor',
+                     'Pra\u0308senzsignal Labor', 'Ist das Präsenzsignal aktiv?',
+                     'Ist das Präsenzsignal im Labor Nord aktiv?', 'Präsenzsignal „Labor Nord“',
+                     'Präsenzsignal im Labor', 'Temperatur im Labor'):
+            with self.subTest(text=text):
+                self.assertEqual((zone_turn(text) or {}).get('mode'), 'zone_review')
+
+    def test_free_chat_stays_available(self):
+        from pilotsuite.core.styx_zone_turn import zone_turn
+
+        for text in ('Was ist ein Präsenzsignal?', 'Wie funktioniert eine Automation?',
+                     'Erkläre mir das Präsenzsignal', 'Präsenzsignal und Automation vergleichen', 'Guten Tag'):
+            self.assertIsNone(zone_turn(text), text)
+
+    def test_short_signal_explanations_and_explicit_names(self):
+        from pilotsuite.core.styx_zone_turn import zone_turn
+
+        for text in ('Präsenzsignal erklären', 'Präsenzsignal Definition', 'Präsenzsignal Bedeutung',
+                     'Präsenzsignal interpretieren?', 'Präsenzsignal verstehen'):
+            with self.subTest(text=text):
+                self.assertIsNone(zone_turn(text))
+        for text in ('Präsenzsignal in „Bedeutung“', 'Präsenzsignal im Labor', 'Präsenzsignal „Definition“',
+                     'Präsenzsignal in Labor', 'Präsenzsignal Labor?'):
+            with self.subTest(text=text):
+                self.assertEqual((zone_turn(text) or {}).get('mode'), 'zone_review')

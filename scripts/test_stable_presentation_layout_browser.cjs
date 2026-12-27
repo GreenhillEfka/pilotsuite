@@ -36,13 +36,13 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
    });
    const host=page.locator('ps-zone-action'),grid=host.locator('.ps-zone-summary .metric-grid');
    const order=()=>grid.locator(':scope > div').evaluateAll(nodes=>nodes.map(el=>el.dataset.psMetricKind));
-   const defaults=['temperature','humidity','illuminance','coverage'],changed=['illuminance','temperature','coverage','humidity'];
+   const defaults=['illuminance','temperature','humidity','coverage'],approvedPrior=['temperature','humidity','illuminance','coverage'],changed=['illuminance','temperature','coverage','humidity'];
    await grid.waitFor();assert.deepEqual(await order(),defaults);assert.equal(await page.evaluate(()=>fixture.logs.filter(op=>op==='presentation_zone_layout').length),0);
    // A and B arrive via the same in-page native renderer. First paint is
    // always default; applying a later approved layout moves existing nodes.
    await page.evaluate(()=>{fixture.offered=true;fixture.layout=layoutValue(138,['temperature','humidity','illuminance','coverage'],'standard');openZone();});
    await grid.locator('xpath=self::*[@data-ps-presentation-version="0.1.0-alpha.138"]').waitFor();
-   assert.deepEqual(await order(),defaults);
+   assert.deepEqual(await order(),approvedPrior,'explicit publisher profile still overrides default order');
    await page.evaluate(()=>{fixture.hold=true;fixture.layout=layoutValue(139,['illuminance','temperature','coverage','humidity'],'compact');openZone();});
    await page.waitForFunction(()=>!!fixture.release);assert.deepEqual(await order(),defaults);
    await grid.evaluate(el=>window.metricOriginals=[...el.children]);

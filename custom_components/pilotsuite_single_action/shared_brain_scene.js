@@ -204,6 +204,9 @@ class BrainScene {
     this.svg = view.querySelector('.brain-drawing');
     this.layer = view.querySelector('.brain-objects');
     this.regions = regions;
+    this.overviewProofHost=view.parentElement;this.overviewProofDocument=this.stage.ownerDocument;
+    this.overviewProofHostParent=this.overviewProofHost?.parentNode??null;
+    this.overviewProofRoot=this.overviewProofHost?.getRootNode()??null;
     this.camera = {...BRAIN_CAMERA_HOME};
     this.zones = [];
     this.replayVisible = false;
@@ -243,11 +246,11 @@ class BrainScene {
   }
 
   destroy() {
-    this.cancelFlight();this.lastProjection=null;
+    this.cancelFlight();this.lastProjection=null;this.overviewRuleLayer?.remove();
     this.setAnatomicalSurface(false);
     this.observer.disconnect();
     if(this.resizeFrame!=null)this.resizeWindow.cancelAnimationFrame(this.resizeFrame);
-    this.resizeFrame=null;this.lifetime.abort();
+    this.resizeFrame=null;this.lifetime.abort();this.syncOverviewCurrentProof(false);
   }
 
   // A future verified presentation may supply the already persisted
@@ -255,11 +258,17 @@ class BrainScene {
   // passes null until actor/instance binding is proven.
   setAnatomicalSurface(enabled,onStatus=()=>{},presentation=null) {
     this.clearOverviewSurfaceHover();
+    // Geometry fallback must not withdraw a still-current symbolic proof,
+    // but that exact publication cannot paint a replacement GL mount.
+    const proofBinding=this.overviewAnatomicalBinding;
+    if(proofBinding&&proofBinding.renderer===this.anatomyRenderer&&proofBinding.load===this.anatomyLoad&&this.overviewProofPublication)
+      (this.overviewRetiredGLPublications??=new WeakSet()).add(this.overviewProofPublication);
+    this.overviewAnatomicalBinding=null;
     this.anatomyLoad?.abort();
     this.anatomyLoad=null;
     this.anatomyRenderer?.destroy();
     this.anatomyRenderer=null;
-    delete this.stage.dataset.anatomyUnderlay;
+    delete this.stage.dataset.anatomyUnderlay;delete this.stage.dataset.brainInteriorPlacement;
     // Invalidate geometric markers with the exact renderer that owns them.
     // If the underlay was lost during a render, repaint once on the current
     // symbolic scope after that render, rather than recursing into draw().
@@ -271,7 +280,7 @@ class BrainScene {
     this.anatomyStatus=null;this.anatomyMini=false;this.anatomyPresenceSlots=null;
     const mini=this.stage.dataset.anatomyMini==='true'&&!!this.scope&&!this.scope.spatialOverview;
     if(!enabled||(!this.scope?.spatialOverview&&!mini)||this.lifetime.signal.aborted)return;
-    const controller=new AbortController();
+    const controller=new AbortController(),overviewScope=this.scope;
     this.anatomyLoad=controller;this.anatomyStatus=onStatus;this.anatomyMini=mini;
     const current=()=>this.anatomyLoad===controller&&!controller.signal.aborted&&
       (this.scope?.spatialOverview||(this.anatomyMini&&!!this.scope));
@@ -289,6 +298,7 @@ class BrainScene {
       if(!current()){renderer.destroy();return;}
       this.anatomyRenderer=renderer;
       this.anatomyPresenceSlots=mini?null:new Map(presentation?.presenceSlots??[]);
+      const proofSlots=this.anatomyPresenceSlots,proofBindings=proofSlots?[...proofSlots]:null;
       if(!mini&&this.scope?.spatialOverview){
         const keys=this.scope.nodes.map(node=>node.button.dataset.brainKey),bindings=presentation?.presenceSlots??[];
         const distinct=new Set(keys),slots=new Map(bindings);
@@ -298,24 +308,29 @@ class BrainScene {
           keys.every(key=>Number.isInteger(slots.get(key))&&slots.get(key)>=0&&slots.get(key)<13)&&
           new Set(slots.values()).size===keys.length){
           const points=keys.map(key=>[key,renderer.pointForSlot(slots.get(key))]);
+          if(this.anatomyRenderer!==renderer||!current())return;
           if(points.every(([,point])=>!!point)){
             this.cancelFlight();this.anatomyZonePoints=new Map(points);
             this.stage.dataset.anatomyAnchored='';
           }
         }
       }
+      if(!mini)this.bindOverviewAnatomicalProof(renderer,overviewScope,controller,proofSlots,proofBindings);
       this.refreshAnatomicalPresence();this.draw();
       if(this.stage.dataset.anatomyUnderlay==='true')onStatus('ready');
     }).catch(failed);
   }
 
   drawAnatomicalSurface(width,height,focal) {
-    if(!this.anatomyRenderer)return;
+    const renderer=this.anatomyRenderer;if(!renderer)return;
     try{
-      if((this.scope?.spatialOverview||this.anatomyMini)&&this.anatomyRenderer.draw(this.camera,width,height,focal)){
-        this.stage.dataset.anatomyUnderlay='true';return;
+      if(this.scope?.spatialOverview||this.anatomyMini){
+        const drawn=renderer.draw(this.camera,width,height,focal);
+        if(this.anatomyRenderer!==renderer)return;
+        if(drawn){this.stage.dataset.anatomyUnderlay='true';return;}
       }
     }catch{/* Preserve the SVG and its graph if the enhancement fails. */}
+    if(this.anatomyRenderer!==renderer)return;
     const status=this.anatomyStatus;
     this.setAnatomicalSurface(false);
     status?.('fallback');
@@ -395,11 +410,42 @@ class BrainScene {
     this.draw();
   }
 
+  currentStockEffectPairs(){
+    const read=this.semanticGraph?.proof?.currentStockEffect;
+    try{
+      if(typeof read!=='function'||this.scope?.spatialOverview||this.view.dataset.brainLevel!=='rule'||this.view.hidden||
+         !this.view.isConnected||!this.stage.isConnected||this.stage.parentNode!==this.view)return [];
+      const rows=read();
+      return Array.isArray(rows)&&Object.isFrozen(rows)&&rows.length===5&&rows.every(row=>Array.isArray(row)&&Object.isFrozen(row)&&
+        row.length===2&&row.every(id=>typeof id==='string'))?rows:[];
+    }catch{return [];}
+  }
+
+  currentStockWaitingPairs(){
+    const read=this.semanticGraph?.proof?.currentStockWaiting;
+    try{
+      if(typeof read!=='function'||this.scope?.spatialOverview||this.view.dataset.brainLevel!=='rule'||this.view.hidden||
+         !this.view.isConnected||!this.stage.isConnected||this.stage.parentNode!==this.view)return [];
+      const rows=read();
+      const dense=value=>Array.isArray(value)&&Object.isFrozen(value)&&Reflect.ownKeys(value).length===value.length+1&&
+        Array.from({length:value.length},(_,i)=>Object.getOwnPropertyDescriptor(value,String(i))).every(d=>d?.enumerable===true&&Object.hasOwn(d,'value'));
+      if(!dense(rows)||rows.length<2||rows.length>4||
+         rows.some(row=>!dense(row)||row.length!==3||
+           typeof row[0]!=='string'||typeof row[1]!=='string'||!['reached','passed','false'].includes(row[2]))||
+         rows.filter(row=>row[2]==='reached').length!==2||new Set(rows.map(row=>JSON.stringify(row.slice(0,2)))).size!==rows.length)return [];
+      return rows;
+    }catch{return [];}
+  }
+
   semanticRenderKey() {
     // All semantic proof styles, including live/historical, running, timer,
     // resolved, configuration and focus, plus layout-affecting scope data.
     // State badges/labels and live pulses are updated directly by the owner.
-    return JSON.stringify([this.semanticGraph,this.manualEdges,this.camera,
+    // Draw may pass the exact effect rows just painted, so expiry between
+    // drawing and recording the key cannot cache a stale active frame.
+    const effectRows=arguments.length?arguments[0]:(this.currentStockEffectPairs?.()??[]);
+    const waitingRows=arguments.length>1?arguments[1]:(this.currentStockWaitingPairs?.()??[]);
+    return JSON.stringify([this.semanticGraph,this.manualEdges,this.camera,effectRows,waitingRows,
       this.stage.hasAttribute('data-brain-rule-frame'),
       this.stage.hasAttribute('data-brain-primary-viewport'),this.stage.hasAttribute('data-brain-mini-viewport'),
       this.scope?.spatialOverview,this.scope?.structure,
@@ -458,11 +504,110 @@ class BrainScene {
     this.refreshAnatomicalPresence();
   }
 
+  setSelectedPresence(current) {
+    // A selected atlas can reflect only the exact current zone State.
+    // Never route occupancy through the selected active-path animation.
+    if(this.anatomyMini===true&&this.scope?.spatialOverview===false)
+      this.anatomyRenderer?.setSelectedPresence?.(typeof current==='function'?current:null);
+  }
+
   setAnatomicalPalette(palette) {
     this.anatomicalPalette=palette;
     const fallback=brainZoneColors((this.scope?.nodes??this.zones).map(node=>node.button.dataset.brainKey));
     for(const [key,volume] of this.zoneVolumes??[])
       volume.setAttribute('fill',palette?.get(key)??fallback.get(key)??'hsl(0 72% 54%)');
+  }
+
+  // A publication belongs to one exact existing aggregate response and
+  // physical overview mount. Camera paints and State feeds may only narrow
+  // this receipt; a new accepted publication is the sole way to re-arm it.
+  syncOverviewCurrentProof(publication=null,refreshAnatomy=true) {
+    const doc=this.overviewProofDocument,scope=this.scope,host=this.overviewProofHost;
+    const validPublication=value=>{try{return !!value&&typeof value==='object'&&Object.isFrozen(value)&&typeof value.current==='function'&&value.current()===true;}catch{return false;}};
+    const roster=()=>{
+      if(!doc||!host||this.scope!==scope||scope?.spatialOverview!==true||this.regions.dataset.zoneHulls!=='symbolic'||
+        this.lifetime.signal.aborted||doc.hidden||doc.visibilityState==='hidden'||!host.isConnected||host.ownerDocument!==doc||host.hidden||
+        !this.overviewProofHostParent||!this.overviewProofRoot||host.parentNode!==this.overviewProofHostParent||host.getRootNode()!==this.overviewProofRoot||
+        !this.view.isConnected||this.view.ownerDocument!==doc||this.view.parentElement!==host||this.view.hidden||
+        !this.stage.isConnected||this.stage.ownerDocument!==doc||this.stage.parentElement!==this.view||this.stage.hidden||
+        !this.regions.isConnected||this.regions.ownerDocument!==doc||this.regions.parentElement!==this.stage||this.regions.hidden||
+        !Array.isArray(scope.nodes)||!scope.nodes.length||scope.nodes.length>13)return null;
+      const {width,height}=this.stage.getBoundingClientRect();
+      if(!Number.isFinite(width)||width<=0||!Number.isFinite(height)||height<=0)return null;
+      const keys=new Map();
+      for(const node of scope.nodes){
+        const button=node?.button,key=button?.dataset?.brainKey;
+        if(!button?.isConnected||button.ownerDocument!==doc||button.parentElement!==this.regions||!this.regions.contains(button)||
+          !button.hasAttribute('data-brain-zone-name')||typeof key!=='string'||!/^binary_sensor\.[a-z0-9_]{1,160}$/.test(key)||keys.has(key))return null;
+        keys.set(key,button);
+      }
+      return keys;
+    };
+    let physical=roster();const clearPin=pin=>{if(pin?.hasAttribute('data-overview-current-path'))pin.toggleAttribute('data-overview-current-path',false);};
+    const retire=()=>{
+      for(const pin of this.overviewProofPins?.values()??[])clearPin(pin);
+      if(scope?.spatialOverview===true&&Array.isArray(scope.nodes))for(const node of scope.nodes)clearPin(node?.button);
+      this.overviewProofPins=null;this.overviewProofScope=null;this.overviewProofKeys=null;
+    };
+    if(publication===false)retire();
+    else if(publication&&publication!==this.overviewProofPublication){
+      // A late prior publication cannot retire, replace or extend a newer
+      // receipt. An invalid new publication still has no paint authority.
+      const live=validPublication(publication);physical=roster();
+      if(live){
+        this.overviewProofPublication=publication;
+        if(physical){
+          for(const [key,pin] of this.overviewProofPins??[])if(physical.get(key)!==pin)clearPin(pin);
+          this.overviewProofScope=scope;this.overviewProofPins=physical;
+          this.overviewProofKeys=new Set([...physical].filter(([,pin])=>pin.hasAttribute('data-overview-current-path')).map(([key])=>key));
+        }else retire();
+      }else if(!validPublication(this.overviewProofPublication))retire();
+    }
+    const pins=this.overviewProofPins,keys=this.overviewProofKeys;
+    if(pins){
+      const live=validPublication(this.overviewProofPublication);physical=roster();
+      if(!live||!physical||scope!==this.overviewProofScope||
+        physical.size!==pins.size||[...pins].some(([key,pin])=>physical.get(key)!==pin))retire();
+      else {
+        for(const key of keys)if(!pins.get(key).hasAttribute('data-overview-current-path'))keys.delete(key);
+        for(const [key,pin] of pins)if(!keys.has(key))clearPin(pin);
+      }
+    }else if(scope?.spatialOverview===true&&Array.isArray(scope.nodes))for(const node of scope.nodes)clearPin(node?.button);
+    for(const [key,volume] of this.zoneVolumes??[]){
+      const wanted=this.overviewProofKeys?.has(key)===true&&!this.stage.hasAttribute('data-anatomy-underlay')&&volume.getAttribute('data-zone-volume')===key;
+      if(volume.hasAttribute('data-overview-current-proof')!==wanted)volume.toggleAttribute('data-overview-current-proof',wanted);
+    }
+    // Only the existing owner publication/withdrawal may request a repaint.
+    // Renderer preflight and ordinary camera draws never re-enter it.
+    if(refreshAnatomy&&publication!==null)this.anatomyRenderer?.refreshOverviewCurrentProof?.();
+  }
+
+  bindOverviewAnatomicalProof(renderer,scope,load,slots,bindings) {
+    if(renderer?.geometryMode!=='brain-volume-r48-v1'||!scope?.spatialOverview||!load||
+      !Array.isArray(bindings)||bindings.length!==13||!(slots instanceof Map))return;
+    const expected=new Map(bindings),points=this.anatomyZonePoints;
+    if(!(points instanceof Map)||points.size!==13||expected.size!==13||new Set(expected.values()).size!==13||
+      [...expected.values()].some(slot=>!Number.isInteger(slot)||slot<0||slot>=13))return;
+    const expectedPoints=new Map(points);
+    const owns=()=>this.anatomyRenderer===renderer&&this.anatomyLoad===load;
+    const current=()=>owns()&&!load.signal.aborted&&this.scope===scope&&this.anatomyPresenceSlots===slots&&slots.size===13&&
+      this.stage.hasAttribute('data-anatomy-anchored')&&this.anatomyZonePoints===points&&points.size===13&&
+      Array.isArray(scope.nodes)&&scope.nodes.length===13&&new Set(scope.nodes.map(node=>node.button.dataset.brainKey)).size===13&&
+      scope.nodes.every(node=>expected.has(node.button.dataset.brainKey))&&
+      [...expected].every(([key,slot])=>slots.get(key)===slot&&points.has(key)&&points.get(key)===expectedPoints.get(key));
+    if(!current())return;
+    const bound=renderer.setOverviewCurrentProof?.(retire=>{
+      if(!owns())return []; // A late old renderer cannot retire a new mount.
+      if(retire||!current()){this.syncOverviewCurrentProof(false,false);return [];}
+      // Read the same sticky publication before EVERY GL draw, including
+      // direct presence/visibility redraws. No drawing or publication here.
+      this.syncOverviewCurrentProof(null,false);
+      if(!owns())return [];
+      if(!current()){this.syncOverviewCurrentProof(false,false);return [];}
+      return this.overviewProofScope===scope&&!this.overviewRetiredGLPublications?.has(this.overviewProofPublication)?
+        [...(this.overviewProofKeys??[])].map(key=>expected.get(key)):[];
+    });
+    if(bound===true&&owns())this.overviewAnatomicalBinding={renderer,load};
   }
 
   drawZoneRegions(spheres, stack, width, height, project) {
@@ -504,6 +649,7 @@ class BrainScene {
     for(const [key,volume] of this.zoneVolumes??[]){
       if(!keep.has(key)){volume.remove();this.zoneVolumes.delete(key);}
     }
+    this.syncOverviewCurrentProof();
     stack.push({element:group,depth:Infinity});
   }
 
@@ -526,6 +672,7 @@ class BrainScene {
         return {...node, button, edge};
       }),
     };
+    this.syncOverviewCurrentProof?.();
     if (adopt && this.resumeGesture?.(adopt)) {
       // Continue applying the same contact movement after the native read.
     } else if (reset) {
@@ -536,9 +683,26 @@ class BrainScene {
   }
 
   scopeLayout(width) {
+    if(this.stage.dataset)delete this.stage.dataset.brainInteriorPlacement;
     const {anchor, nodes} = this.scope;
     const onAnatomy=()=>{
       const renderer=this.anatomyRenderer;if(!this.anatomyMini||!renderer)return;
+      // An optional whole, exact selected GroupPlan can place the physical
+      // member batch in the same retained volume frame. No branch/rule
+      // point is promoted, and no partial set is committed on retirement.
+      if(renderer.geometryMode==='brain-volume-r48-v1'&&typeof renderer.selectedInteriorPoints==='function'){
+        const level=this.view.dataset.brainLevel,group=level==='device'?this.selectedInteriorGroup:null;
+        const keys=nodes.map(node=>node.button?.dataset.brainKey);
+        if(!['zone','device'].includes(level)||level==='device'&&!group||
+           nodes.some((node,i)=>!keys[i]||['rule','branch','condition','helper'].includes(node.button?.dataset.nodeType)||
+             /^(?:automation|scene|script|timer|counter|schedule|input_[a-z_]+)\./.test(keys[i])))return;
+        const points=renderer.selectedInteriorPoints(keys,group);
+        if(!this.anatomyMini||this.anatomyRenderer!==renderer||!Array.isArray(points)||points.length!==nodes.length||
+           points.some(point=>!Array.isArray(point)||point.length!==3||!point.every(Number.isFinite)))return;
+        for(let i=0;i<nodes.length;i++)nodes[i].world=points[i];
+        if(this.stage.dataset)this.stage.dataset.brainInteriorPlacement='true';
+        return;
+      }
       // Retain the exact selected volume behind the existing device graph,
       // but do not paint independent boundary hashes as a physical cluster.
       // Device-level entity geometry remains schematic until the separate
@@ -584,6 +748,21 @@ class BrainScene {
       });
       return {nodes, height, focal:Math.min(width,height)*1.48};
     }
+    const frameFor=height=>{
+      this.stage.style.height=`${height}px`;
+      if(!this.anatomyMini||this.anatomyRenderer?.geometryMode!=='brain-volume-r48-v1')
+        return {height,focal:1.15*Math.max(width,height)};
+      // The selected R48 mesh is centered and scaled to at most 1.8 in
+      // every axis. At the existing reset distance 5 its minimum depth
+      // is 4.1: 2*.9*2.2/4.1 < 1 on either axis. Limit the *lens*, not
+      // the camera or world points, so explicit zoom/rotation still work.
+      // Measure after setting the layout height; use this same stage
+      // rectangle for the SVG, markers and closed WebGL volume.
+      const box=this.stage.getBoundingClientRect();
+      width=box.width;height=box.height;
+      if(!Number.isFinite(width)||width<=0||!Number.isFinite(height)||height<=0)return {width:0,height:0,focal:0};
+      return {width,height,focal:Math.min(1.15*Math.max(width,height),2.2*Math.min(width,height))};
+    };
     if(this.semanticGraph){
       const ruleFrame=this.stage.hasAttribute('data-brain-rule-frame');
       const lanes=['input','condition','rule','branch','helper','output','device'].filter(lane=>nodes.some(node=>node.button.dataset.nodeType===lane));
@@ -592,9 +771,9 @@ class BrainScene {
         const columns=wholeZone?Math.max(1,Math.min(6,Math.floor(width/126))):Math.max(1,Math.min(3,Math.floor(width/88)));
         const groups=lanes.map(lane=>nodes.filter(node=>node.button.dataset.nodeType===lane));
         const count=groups.reduce((sum,group)=>sum+Math.ceil(group.length/columns),0);
-        const height=Math.max(viewportMin,300,30+count*(wholeZone?78:64));
-        this.stage.style.height=`${height}px`;
-        const focal=1.15*Math.max(width,height),scale=focal/BRAIN_SCOPE_HOME.distance;
+        const frame=frameFor(Math.max(viewportMin,300,30+count*(wholeZone?78:64)));
+        const {height,focal}=frame,scale=focal/BRAIN_SCOPE_HOME.distance;
+        if(!focal)return {nodes:[],...frame};
         let base=0;
         for(const group of groups){
           group.forEach((node,index)=>{
@@ -605,11 +784,11 @@ class BrainScene {
           });
           base+=Math.ceil(group.length/columns);
         }
-        onAnatomy();return {nodes,height,focal};
+        onAnatomy();return {nodes,...frame};
       }
-      const height=Math.max(viewportMin,300,Math.min(520,175+Math.ceil(nodes.length/4)*34));
-      this.stage.style.height=`${height}px`;
-      const focal=1.15*Math.max(width,height),scale=focal/BRAIN_SCOPE_HOME.distance;
+      const frame=frameFor(Math.max(viewportMin,300,Math.min(520,175+Math.ceil(nodes.length/4)*34)));
+      const {height,focal}=frame,scale=focal/BRAIN_SCOPE_HOME.distance;
+      if(!focal)return {nodes:[],...frame};
       lanes.forEach((lane,column)=>{
         const local=nodes.filter(node=>node.button.dataset.nodeType===lane);
         local.forEach((node,index)=>{
@@ -618,14 +797,14 @@ class BrainScene {
           node.radius=7/scale;node.hitWidth=Math.min(86,width/lanes.length-4);
         });
       });
-      onAnatomy();return {nodes,height,focal};
+      onAnatomy();return {nodes,...frame};
     }
     const columns = Math.min(Math.max(1, nodes.length), Math.max(1, Math.floor(width / 106)));
-    const height = Math.max(viewportMin,240, 104 + Math.ceil(nodes.length / columns) * 62);
-    this.stage.style.height = `${height}px`;
-    if (!anchor) return {nodes:[], height};
+    const frame=frameFor(Math.max(viewportMin,240,104+Math.ceil(nodes.length/columns)*62));
+    const {height,focal}=frame;
+    if(!focal)return {nodes:[],...frame};
+    if (!anchor) return frame.width===undefined?{nodes:[],height}:{nodes:[],...frame};
     // Fit the whole scope on entry, keeping even the outermost points in front of the orbit camera.
-    const focal = 1.15 * Math.max(width, height);
     const scale = focal / BRAIN_SCOPE_HOME.distance;
     const cell = width / columns;
     anchor.world = [0, (height/2 - (nodes.length ? 39 : height/2)) / scale, 0];
@@ -638,15 +817,21 @@ class BrainScene {
       node.radius = 9 / scale;
     });
     anchor.radius = 17 / scale;
-    onAnatomy();return {nodes:[anchor, ...nodes], height, focal};
+    onAnatomy();return {nodes:[anchor, ...nodes],...frame};
   }
 
   draw() {
-    if (this.view.hidden) return;
+    if (this.view.hidden){this.overviewRuleLayer?.remove();this.anatomyRenderer?.retireSelectedInteriorPoints?.();if(this.stage?.dataset)delete this.stage.dataset.brainInteriorPlacement;return;}
     try {
       const drawn=this.render();
-      const {width,height}=this.stage.getBoundingClientRect();this.lastDrawnSize={width,height};
-      this.lastSemanticDraw=drawn?{scope:this.scope,key:this.semanticRenderKey(),width,height}:null;
+      // A height/layout change can also change the actual width. A newer
+      // rectangle is not the selected frame that was just drawn; retain
+      // its actual projection size so the existing resize observer can
+      // detect the mismatch rather than skipping the needed next draw.
+      const selectedFrame=drawn&&this.anatomyMini&&this.anatomyRenderer?.geometryMode==='brain-volume-r48-v1'&&
+        this.lastProjection?.scope===this.scope?this.lastProjection:null;
+      const {width,height}=selectedFrame??this.stage.getBoundingClientRect();this.lastDrawnSize={width,height};
+      this.lastSemanticDraw=drawn?{scope:this.scope,key:this.semanticRenderKey(this.lastDrawnCurrentEffectPairs??[],this.lastDrawnCurrentWaitingPairs??[]),width,height}:null;
       this.onHitGeometryChanged?.();
     } catch {
       const focused = this.view.getRootNode().activeElement ?? this.view.ownerDocument.activeElement;
@@ -660,11 +845,61 @@ class BrainScene {
     }
   }
 
+  // One explicit stock overview rule, separate from selected entity edges
+  // and the native aggregate. Use only this frame's final visible endpoints.
+  paintOverviewRuleConnection(visibleFront){
+    const clear=()=>{this.overviewRuleLayer?.remove();};
+    try{
+      const scope=this.scope,doc=this.overviewProofDocument,host=this.overviewProofHost,read=this.readOverviewRulePair;
+      const physical=()=>typeof read==='function'&&this.readOverviewRulePair===read&&this.scope===scope&&scope?.spatialOverview===true&&
+        !this.lifetime.signal.aborted&&doc&&!doc.hidden&&doc.visibilityState!=='hidden'&&host?.isConnected&&host.ownerDocument===doc&&!host.hidden&&
+        host.parentNode===this.overviewProofHostParent&&host.getRootNode()===this.overviewProofRoot&&
+        this.view.parentElement===host&&this.view.isConnected&&!this.view.hidden&&this.view.dataset.brainLevel==='overview'&&
+        this.stage.parentElement===this.view&&this.stage.isConnected&&!this.stage.hidden&&this.stage.ownerDocument===doc&&
+        this.regions.parentElement===this.stage&&this.regions.isConnected&&!this.regions.hidden&&
+        this.svg.parentElement===this.stage&&this.svg.isConnected&&this.layer.parentElement===this.svg&&
+        (()=>{const box=this.stage.getBoundingClientRect();return Number.isFinite(box.width)&&Number.isFinite(box.height)&&box.width>0&&box.height>0;})();
+      if(!physical()){clear();return;}
+      const pair=read(),own=(row,key)=>{const d=row&&Object.getOwnPropertyDescriptor(row,key);return d?.enumerable===true&&Object.hasOwn(d,'value')?d.value:undefined;};
+      if(!Object.isFrozen(pair)||!pair||Reflect.ownKeys(pair).length!==5||!['configured','historical','current'].includes(own(pair,'kind'))||
+         !/^automation\.[a-z0-9_]{1,128}$/.test(own(pair,'rule'))||typeof own(pair,'step')!=='string'||
+         ![own(pair,'from'),own(pair,'to')].every(id=>typeof id==='string'&&/^binary_sensor\.[a-z0-9_]{1,160}$/.test(id))||pair.from===pair.to||!physical()){clear();return;}
+      const endpoint=key=>{
+        const nodes=scope.nodes.filter(node=>node.button?.dataset.brainKey===key);
+        if(nodes.length!==1)return null;
+        const button=nodes[0].button,visible=visibleFront.filter(node=>node.button===button);
+        if(visible.length!==1||!button.isConnected||button.ownerDocument!==doc||button.parentElement!==this.regions||button.hidden||
+           !button.hasAttribute('data-brain-zone-name'))return null;
+        const p=visible[0];return [p.x,p.y,p.r].every(Number.isFinite)&&p.r>0?p:null;
+      };
+      const a=endpoint(pair.from),b=endpoint(pair.to);
+      const geometry=a&&b&&brainTraceDirection(a,b,pair.kind!=='configured');
+      if(!geometry){clear();return;}
+      const line=svgObject('path');
+      line.setAttribute('class',pair.kind==='current'?'brain-current-effect-path':pair.kind==='historical'?'brain-verified-edge brain-verified-history':'brain-configured-edge');
+      line.setAttribute('data-brain-overview-rule-from',pair.from);line.setAttribute('data-brain-overview-rule-to',pair.to);
+      line.setAttribute('data-brain-overview-rule-kind',pair.kind);line.setAttribute('d',geometry);
+      if(read()!==pair||!physical()||endpoint(pair.from)!==a||endpoint(pair.to)!==b){clear();return;}
+      this.overviewRuleLayer??=svgObject('g');
+      this.overviewRuleLayer.setAttribute('aria-hidden','true');this.overviewRuleLayer.setAttribute('pointer-events','none');
+      this.overviewRuleLayer.replaceChildren(line);this.svg.insertBefore(this.overviewRuleLayer,this.layer);
+    }catch{clear();}
+  }
+
   render() {
-    const {width, height:stageHeight} = this.stage.getBoundingClientRect();
-    if (!width || !stageHeight) {this.graphEdges?.replaceChildren();return;}
+    this.lastDrawnCurrentEffectPairs=[];this.lastDrawnCurrentWaitingPairs=[];
+    let {width, height:stageHeight} = this.stage.getBoundingClientRect();
+    if (!Number.isFinite(width)||width<=0||!Number.isFinite(stageHeight)||stageHeight<=0) {
+      this.anatomyRenderer?.retireSelectedInteriorPoints?.();if(this.stage?.dataset)delete this.stage.dataset.brainInteriorPlacement;
+      this.syncOverviewCurrentProof?.(false);this.graphEdges?.replaceChildren();this.overviewRuleLayer?.remove();return;
+    }
     const scoped = this.scope && this.scopeLayout(width);
+    if(scoped?.width!==undefined)width=scoped.width;
     const height = scoped?.height ?? stageHeight;
+    if(width<=0||height<=0){
+      this.anatomyRenderer?.retireSelectedInteriorPoints?.();if(this.stage?.dataset)delete this.stage.dataset.brainInteriorPlacement;
+      this.lastProjection=null;this.syncOverviewCurrentProof?.(false);this.graphEdges?.replaceChildren();this.overviewRuleLayer?.remove();return;
+    }
     this.lastProjection=scoped?{scope:this.scope,width,height,focal:scoped.focal,nodes:scoped.nodes}:null;
     this.svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const lens = brainPerspective(this.camera, width, height, scoped?.focal);
@@ -707,10 +942,13 @@ class BrainScene {
       new Map(spheres.map(node=>[node.button?.dataset.brainKey,node])):null;
     if(this.semanticGraph&&!this.scope?.spatialOverview){
       const {links,proof}=this.semanticGraph;
+      this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+      const paintEdges=(effectRows,waitingRows)=>{
       const isVerified=brainEdgePairs(proof?.pairs),isResolved=brainEdgePairs(proof?.resolved),
         isTimer=brainEdgePairs(proof?.activeTimers),isRunning=brainEdgePairs(proof?.running),
-        isAssociation=brainEdgePairs(proof?.configuration),isFocused=brainEdgePairs(proof?.focused);
-      this.graphEdges??=svgObject('g');this.graphEdges.replaceChildren();
+        isAssociation=brainEdgePairs(proof?.configuration),isFocused=brainEdgePairs(proof?.focused),isEffect=brainEdgePairs(effectRows);
+      const waiting=new Map(waitingRows.map(([a,b,kind])=>[JSON.stringify([a,b]),kind]));
+      const inFrame=point=>[point.x,point.y,point.r].every(Number.isFinite)&&point.r>0&&point.x>=0&&point.x<width&&point.y>=0&&point.y<height;
       const paint=[];
       for(const [a,b] of links){
         const left=byKey.get(a),right=byKey.get(b);
@@ -719,31 +957,53 @@ class BrainScene {
         const resolved=isResolved(a,b);
         const activeTimer=isTimer(a,b);
         const running=isRunning(a,b);
-        const association=isAssociation(a,b);
+        const association=isAssociation(a,b),effect=!association&&isEffect(a,b);
+        const offered=waiting.size?waiting.get(JSON.stringify([a,b])):null;
+        const wait=offered&&inFrame(left)&&inFrame(right)&&(association?offered==='passed'||offered==='false':offered==='reached')?offered:null;
+        // A false guard is an evaluated relation to the reached else
+        // arm, not an accepted condition or a live output edge.
         const span=Math.hypot(right.x-left.x,right.y-left.y);
         if(!Number.isFinite(span)||!Number.isFinite(left.r)||!Number.isFinite(right.r))continue;
         const geometry=association?(span>=5?`M${left.x} ${left.y} L${right.x} ${right.y}`:''):
-          brainTraceDirection(left,right,!!(running||activeTimer||verified));
+          brainTraceDirection(left,right,!!(wait||effect||running||activeTimer||verified));
         // A logical relation can be present without drawable screen geometry.
         // Re-evaluate the exact pair on every camera render; never manufacture
         // a short edge or count an empty SVG path as a visible connection.
         if(!geometry)continue;
         const line=svgObject('path');
-        line.setAttribute('class',association?'brain-rule-association':running?'brain-running-path':activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge brain-verified-history'):
+        line.setAttribute('class',wait?(wait==='false'?'brain-stock-wait-condition-false':'brain-stock-wait-read-path'):association?'brain-rule-association':effect?'brain-current-effect-path':running?'brain-running-path':activeTimer?'brain-timer-active':verified?(proof.live?'brain-verified-edge brain-verified-live':'brain-verified-edge brain-verified-history'):
           resolved?'brain-resolved-target':'brain-configured-edge');
+        if(wait)line.setAttribute('data-brain-wait-result',wait);
         const focused=isFocused(a,b);
         if(focused)line.setAttribute('data-step-focus','selected');
         else if(proof?.focused?.length){
           line.setAttribute('data-step-focus','other');
-          line.setAttribute('opacity',running||activeTimer||verified||resolved?'.65':'.24');
-        }else if(proof?.running?.length&&!running&&!activeTimer&&!verified&&!resolved)
+          line.setAttribute('opacity',wait||effect||running||activeTimer||verified||resolved?'.65':'.24');
+        }else if((proof?.running?.length||effectRows.length||waitingRows.length)&&!wait&&!effect&&!running&&!activeTimer&&!verified&&!resolved)
           line.setAttribute('opacity','.42');
-        if(focused)line.style.strokeWidth=running||activeTimer||verified||resolved?'4':'3';
+        if(focused)line.style.strokeWidth=wait||effect||running||activeTimer||verified||resolved?'4':'3';
         line.setAttribute('d',geometry);
         // Identity is already present in the same admitted marker/list pair.
         line.setAttribute('data-brain-edge-from',a);line.setAttribute('data-brain-edge-to',b);
-        paint.push({line,rank:running?4:activeTimer?3:verified?2:resolved?1:0});
+        paint.push({line,wait:!!wait,rank:wait?6:effect?5:running?4:activeTimer?3:verified?2:resolved?1:0});
       }
+      return paint;
+      };
+      // Check the exact current relation immediately before semantic paint.
+      // If it retires during geometry/class assembly, paint the same logical
+      // edges once more in their original neutral/historical/native styles.
+      let effectRows=this.currentStockEffectPairs?.()??[],waitingRows=this.currentStockWaitingPairs?.()??[];
+      let paint=paintEdges(effectRows,waitingRows);
+      if(effectRows.length&&JSON.stringify(this.currentStockEffectPairs?.()??[])!==JSON.stringify(effectRows)){
+        effectRows=[];paint=paintEdges(effectRows,waitingRows);
+      }
+      // A clipped, omitted or retired waiting relation cannot make a
+      // partial active chain. Keep the same configured geometry neutral.
+      if(waitingRows.length&&(paint.filter(item=>item.wait).length!==waitingRows.length||
+         JSON.stringify(this.currentStockWaitingPairs?.()??[])!==JSON.stringify(waitingRows))){
+        waitingRows=[];paint=paintEdges(effectRows,waitingRows);
+      }
+      this.lastDrawnCurrentEffectPairs=effectRows;this.lastDrawnCurrentWaitingPairs=waitingRows;
       this.graphEdges.append(...paint.sort((a,b)=>a.rank-b.rank).map(item=>item.line));
       this.svg.insertBefore(this.graphEdges,this.layer);
     }else this.graphEdges?.remove();
@@ -830,6 +1090,7 @@ class BrainScene {
       if(!button.hidden)visibleFront.push(item);
       front.push({...item, hit:button.hidden ? r : d/2});
     }
+    this.paintOverviewRuleConnection?.(visibleFront);
     return true;
   }
 
@@ -849,10 +1110,15 @@ class BrainScene {
 
   // Presentation only; no click, semantic zoom, network, or selection event.
   // Position must come from the already projected exact current scene.
-  flyTo(key=null,{revealNamed=false,onComplete=null,current=null,allowMini=false,keepVisible=false}={}) {
-    this.cancelFlight();
+  flyTo(key=null,{revealNamed=false,onComplete=null,current=null,allowMini=false,keepVisible=false,flightOwner=null}={}) {
+    const previous=this.flight;
+    if(flightOwner===null)this.cancelFlight();
     if(!(this.stage.hasAttribute('data-brain-primary-viewport')||allowMini&&this.stage.hasAttribute('data-brain-mini-viewport'))||this.view.hidden||!this.stage.isConnected||
       this.stage.ownerDocument.hidden||this.stage.hidden||!this.scope||current&&current()!==true)return false;
+    // A precise local presentation may synchronously lose its current
+    // detail during the existing callback. Do not cancel a newer flight
+    // it did not supersede on this deliberate gesture.
+    if(flightOwner!==null){if(this.flight!==previous)return false;this.cancelFlight();}
     const projection=this.lastProjection;
     if(!projection||projection.scope!==this.scope||!projection.nodes.length)return false;
     const {width,height,focal,nodes}=projection;
@@ -909,13 +1175,16 @@ class BrainScene {
       onComplete?.();return true;
     }
     const scope=this.scope,started=win.performance.now(),duration=420;
-    const flight={win,frame:null};this.flight=flight;this.stage.dataset.brainFlight='active';
+    const flight={win,frame:null,...(flightOwner===null?{}:{presentationOwner:flightOwner})};this.flight=flight;this.stage.dataset.brainFlight='active';
     const interpolate=stamp=>{
       if(this.flight!==flight)return;
       if(this.scope!==scope||!this.stage.isConnected||this.stage.hidden||this.view.hidden||this.stage.ownerDocument.hidden||current&&current()!==true||
         this.lastProjection?.width!==width||this.lastProjection?.height!==height){
-        this.cancelFlight();return;
+        if(this.flight===flight)this.cancelFlight();return;
       }
+      // current() may synchronously replace this flight. Never draw the
+      // earlier camera into the newly accepted presentation.
+      if(this.flight!==flight)return;
       const progress=brainClamp((stamp-started)/duration,0,1),eased=progress*progress*(3-2*progress);
       this.camera={...start,yaw:start.yaw+(target.yaw-start.yaw)*eased,pitch:start.pitch+(target.pitch-start.pitch)*eased,
         distance:start.distance+(target.distance-start.distance)*eased,
@@ -1098,12 +1367,28 @@ class BrainScene {
     stage.addEventListener('wheel',()=>this.clearOverviewSurfaceHover(),{passive:true,signal:this.lifetime.signal});
     const acceptsPinch=event=>stage.dataset.cameraZoom==='anchored'&&stageFocused()&&
       !event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]');
-    let safariScale=null,safariMarker=null;
-    // Safari can finish a gesture outside the map after focus moved to a
-    // nearby control. Do not retain its scale and swallow the next pinch.
-    stage.addEventListener('focusout',()=>{
+    let safariScale=null,safariMarker=null,safariScope=null,safariRetired=false;
+    const resetSafari=()=>{safariScale=safariMarker=safariScope=null;safariRetired=false;};
+    const retireSafariTarget=()=>{safariMarker=null;safariRetired=true;};
+    const safariTargetCurrent=marker=>{
+      try{
+        if(!marker||marker!==safariMarker||this.scope!==safariScope||!stage.isConnected||stage.hidden||!this.view.isConnected||this.view.hidden||
+          stage.ownerDocument.hidden||stage.ownerDocument.visibilityState==='hidden'||this.lifetime.signal.aborted||
+          !marker.isConnected||marker.ownerDocument!==stage.ownerDocument||marker.hidden||marker.disabled||
+          marker.getAttribute('aria-hidden')==='true'||marker!==stage.getRootNode().activeElement||!this.regions.contains(marker))return false;
+        const matches=this.scope?.nodes?.filter(row=>row.button?.dataset.brainKey===marker.dataset.brainKey);
+        const map=stage.getBoundingClientRect(),box=marker.getBoundingClientRect();
+        return matches?.length===1&&matches[0].button===marker&&[map.width,map.height,box.width,box.height].every(n=>Number.isFinite(n)&&n>0);
+      }catch{return false;}
+    };
+    // A continuous Safari gesture retains its original focus only. A
+    // focus departure inside the map (including an observed A→B→A) ends
+    // semantic intent, but remaining scale changes may still move the camera.
+    stage.addEventListener('focusout',event=>{
+      if(safariScale!==null&&safariMarker&&event.target===safariMarker&&event.relatedTarget!==safariMarker)retireSafariTarget();
       queueMicrotask(()=>{
-        if(!stageFocused()){safariScale=safariMarker=null;hoverWheel=null;}
+        if(!stageFocused()){resetSafari();hoverWheel=null;}
+        else if(safariScale!==null&&safariMarker&&!safariTargetCurrent(safariMarker))retireSafariTarget();
       });
     },{signal:this.lifetime.signal});
     const intentionalMarker=event=>{
@@ -1148,19 +1433,21 @@ class BrainScene {
           selectedDeviceWheelCurrent(marker,{x:event.clientX,y:event.clientY})?marker:null;
       }catch{return null;}
     };
-    const trackpadZoom=(factor,marker,hoverEntry=false,selectedWheelPoint=null)=>{
+    const trackpadZoom=(factor,marker,hoverEntry=false,selectedWheelPoint=null,safariEntry=false)=>{
       const before=this.camera.distance;
       const after=brainClamp(before*factor,3.2,8);
       // A focused region/device can open deeper, but ordinary entity,
       // original-detail, rule and actuator buttons never receive a click.
-      const inward=(before>=3.9||hoverEntry)&&factor<1&&after<3.9&&marker&&(!marker.hidden||hoverEntry&&namedOverviewMarker(marker,true))&&
+      const inward=(before>=3.9||hoverEntry||selectedWheelPoint!==null)&&factor<1&&after<3.9&&marker&&(!marker.hidden||hoverEntry&&namedOverviewMarker(marker,true))&&
         marker.getAttribute('aria-hidden')!=='true'&&this.regions.contains(marker)&&
         (this.scope?.spatialOverview||(marker.dataset.nodeType==='device'||marker.brainInlineDetail===true)&&typeof marker.brainZoom==='function')&&
         (!selectedWheelPoint||selectedDeviceWheelCurrent(marker,selectedWheelPoint));
       const outward=before<5.7&&after>=5.7&&(this.closeInlineDetail||this.scope?.goUp);
       const enabled=(stage.dataset.cameraSemanticWheel==='true'||marker?.brainInlineDetail===true)&&!this.zoomTransfer;
       if(enabled&&inward&&marker.brainInlineDetail===true){
-        this.zoom(factor);this.semanticZoom(true,marker);
+        this.zoom(factor);
+        if(safariEntry&&!safariTargetCurrent(marker)){retireSafariTarget();return;}
+        this.semanticZoom(true,marker);
       }else if(enabled&&inward){
         const map=stage.getBoundingClientRect(),target=marker.getBoundingClientRect(),scope=this.scope;
         const pan=(value,origin,length)=>Number.isFinite(value)?brainClamp((value-origin)/Math.max(1,length)-.5,-.20,.20):0;
@@ -1183,6 +1470,10 @@ class BrainScene {
         // The camera step itself moves the physical marker. Only the exact
         // still-visible/current admission may adopt this transfer; do not
         // demand the old pixel again or erase another scope's transfer.
+        if(safariEntry&&(this.scope!==scope||this.zoomTransfer!==transfer||!safariTargetCurrent(marker))){
+          retireSafariTarget();if(this.zoomTransfer===transfer)this.zoomTransfer=null;
+          return;
+        }
         if(selectedWheelPoint&&(this.scope!==scope||this.zoomTransfer!==transfer||!selectedDeviceWheelCurrent(marker))){
           if(this.zoomTransfer===transfer)this.zoomTransfer=null;
           return;
@@ -1200,6 +1491,7 @@ class BrainScene {
         this.zoom(factor);
       }else if(stage.dataset.cameraSemanticWheel==='true'&&enabled&&outward){
         this.zoom(factor);
+        if(safariEntry&&!safariTargetCurrent(marker)){retireSafariTarget();return;}
         this.semanticZoom(false);
       }else this.zoom(factor);
     };
@@ -1207,16 +1499,24 @@ class BrainScene {
     // than a control-modified wheel event. Do not zoom the browser elsewhere.
     stage.addEventListener('gesturestart',event=>{
       if(!acceptsPinch(event))return;
-      this.cancelFlight(true);safariScale=1;safariMarker=intentionalMarker(event);event.preventDefault();
+      this.cancelFlight(true);safariScale=1;safariScope=this.scope;safariRetired=false;safariMarker=intentionalMarker(event);
+      if(safariMarker&&!safariTargetCurrent(safariMarker))retireSafariTarget();
+      event.preventDefault();
     },{passive:false});
     stage.addEventListener('gesturechange',event=>{
-      if(safariScale===null||!acceptsPinch(event)||!Number.isFinite(event.scale)||event.scale<=0)return;
+      if(safariScale===null)return;
+      if(!acceptsPinch(event)){retireSafariTarget();return;}
+      if(!Number.isFinite(event.scale)||event.scale<=0)return;
+      if(this.scope!==safariScope||safariMarker&&!safariTargetCurrent(safariMarker))retireSafariTarget();
       event.preventDefault();
-      trackpadZoom(safariScale/event.scale,safariMarker);safariScale=event.scale;
+      const factor=safariScale/event.scale;
+      if(safariRetired)this.zoom(factor);
+      else trackpadZoom(factor,safariMarker,false,null,!!safariMarker);
+      safariScale=event.scale;
     },{passive:false});
     stage.addEventListener('gestureend',event=>{
       if(safariScale!==null&&acceptsPinch(event))event.preventDefault();
-      safariScale=safariMarker=null;
+      resetSafari();
     },{passive:false});
     stage.addEventListener('wheel', event => {
       if (!event.deltaY || event.metaKey || event.target.closest('.brain-quick-history[data-pinned], [data-brain-hit-choice]')) return;

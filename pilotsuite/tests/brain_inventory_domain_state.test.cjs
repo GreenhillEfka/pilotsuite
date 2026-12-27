@@ -3,9 +3,12 @@ const assert=require('node:assert/strict'),{test}=require('node:test'),fs=requir
 for(const file of ['../../custom_components/pilotsuite_single_action/native_brain.js','../pilotsuite/web/app-panel/brain-v7.js']){
  const raw=fs.readFileSync(path.resolve(__dirname,file),'utf8'),start=raw.indexOf('  function updateInventory(states){'),end=raw.indexOf('  function drawLevel(',start);assert(start>=0&&end>start);
  const lightStart=raw.indexOf('function brainLightReport('),lightEnd=raw.indexOf('// Associations are configured only;',lightStart);assert(lightStart>=0&&lightEnd>lightStart);
+ const fmt=raw.indexOf('  const metricsFormat='),limit=raw.indexOf('  const updateSensors=states=>',fmt);assert(fmt>=0&&limit>fmt);
+ const group=raw.slice(raw.indexOf('const deviceMetricKinds='),raw.indexOf('// Reads only the already projected exact native device group.'));
+ const formats=group.replace('export function','function')+raw.slice(fmt,limit);
  const run=(states,ids=Object.keys(states))=>{
   const inventoryValues=new Map(ids.map(id=>[id,{textContent:'initial'}]));
-  vm.runInNewContext(raw.slice(lightStart,lightEnd)+'\n'+raw.slice(start,end)+'\nupdateInventory(states);',{states,inventoryValues,metricsFormat:new Intl.NumberFormat('de-DE')});
+  vm.runInNewContext(formats+raw.slice(lightStart,lightEnd)+'\n'+raw.slice(start,end)+'\nupdateInventory(states);',{states,inventoryValues});
   return Object.fromEntries([...inventoryValues].map(([id,node])=>[id,node.textContent]));
  };
  const row=(id,state,attributes={})=>({entity_id:id,state,attributes});
@@ -36,6 +39,23 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
    const inheritedState=Object.assign(Object.create({state}),{entity_id:id,attributes:{}}),inheritedAttrs=Object.assign(Object.create({attributes:{}}),{entity_id:id,state});
    assert.equal(run({[id]:inheritedState})[id],expected);assert.equal(run({[id]:inheritedAttrs})[id],expected);
    for(const malformed of [Object.assign([],{entity_id:id,state,attributes:{}}),Object.assign(()=>{},{entity_id:id,state,attributes:{}})])assert.equal(run({[id]:malformed})[id],expected);
+  }
+ });
+ test(file+' small sensor readings keep their sign on the badge, title, accessible name and inventory',()=>{
+  const a=raw.indexOf('    for(const [key,entry] of numericPins){'),b=raw.indexOf('    for(const [key,{pin,badge,value,label,dimmable}] of lightRows){',a);
+  assert(a>=0&&b>a);
+  const id='sensor.fixture',pin={getAttribute(){return this.name;},setAttribute(k,v){assert.equal(k,'aria-label');this.name=v;}},badge={};
+  for(const [state,unit,text] of [['0.001','lx','0,001 lx'],['-0.001','°C','-0,001 °C'],['0','lx','0 lx'],['-0','°C','0 °C'],['21.234','°C','21,23 °C'],['unknown','lx',null],
+    ['1e-400','lx',null],['-1e-400','lx',null],['-.10E-399','°C',null],['-0.00E-400','lx','0 lx'],
+    ['1e-300','lx','1e-300 lx'],['-1.25e-300','°C','-1,25e-300 °C'],['5e-324','lx','5e-324 lx'],['-1e-300','lx',null]]){
+   const states={[id]:row(id,state,{unit_of_measurement:unit})},numericPins=new Map([[id,{pin,badge,label:'Sensor',expectedUnit:unit}]]);
+   vm.runInNewContext(formats+raw.slice(a,b),{states,numericPins,psEntityGlyph:()=>'',setData(){},setHidden(n,v){n.hidden=v;}});
+   const title='Sensor · '+(text??'Messwert nicht verfügbar');
+   assert.equal(badge.textContent,text??'—');assert.equal(badge.hidden,false);assert.equal(pin.title,title);
+   assert.equal(pin.name,title+': Verlauf anzeigen');assert.equal(run(states)[id],text??'Nicht verfügbar');
+   states[id].attributes.device_class=unit==='lx'?'illuminance':'temperature';
+   const rows=vm.runInNewContext(formats+"brainDeviceReadingRows({entities:[id]},states).map(r=>metricText(r.value)+' '+r.unit)",{id,states});
+   assert.deepEqual(Array.from(rows),text===null?[]:[text]);
   }
  });
  test(file+' existing light dimming, switch, numeric and generic status labels unchanged',()=>{

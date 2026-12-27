@@ -27,6 +27,342 @@ SLUG='0d79c5e8_pilotsuite'
 def reply(data):
     print(PREFIX+json.dumps(data),flush=True)
 
+
+def editor_seed_documents(config):
+    """Only stock private fixture files, JSON values are valid YAML."""
+    assert set(config)=={'homeassistant','http','api','websocket_api','config','frontend','recorder','history','light','scene','automation'}
+    assert len(config['automation'])==len(config['scene'])==1
+    assert config['automation'][0]['id']=='fixture_manual_route_existing' and config['scene'][0]['id']=='fixture_manual_route_arrival'
+    docs={'automations.yaml':(json.dumps(config['automation'],ensure_ascii=True)+'\n').encode(),
+          'scenes.yaml':(json.dumps(config['scene'],ensure_ascii=True)+'\n').encode()}
+    lines=[f'{key}: {json.dumps(value,ensure_ascii=True)}\n' for key,value in config.items() if key not in ('automation','scene')]
+    docs['configuration.yaml']=(''.join(lines)+'automation: !include automations.yaml\nscene: !include scenes.yaml\n').encode()
+    return docs
+
+def write_editor_seed(temp,config):
+    from homeassistant.config import load_yaml_config_file
+    import stat
+    docs=editor_seed_documents(config)
+    paths={name:Path(temp,name) for name in docs}
+    assert Path(temp).is_dir() and not Path(temp).is_symlink() and all(not p.exists() and not p.is_symlink() for p in paths.values())
+    for name,p in paths.items():
+        with p.open('xb') as f:f.write(docs[name])
+    def snapshot():
+        result={}
+        for name,p in paths.items():
+            s=p.lstat()
+            assert stat.S_ISREG(s.st_mode) and not p.is_symlink() and p.read_bytes()==docs[name]
+            result[name]=(s.st_dev,s.st_ino,s.st_size)
+        return result
+    initial=snapshot()
+    loaded=load_yaml_config_file(str(paths['configuration.yaml']))
+    assert loaded==config and snapshot()==initial
+    return loaded,lambda:snapshot()==initial
+
+async def prepare_effect(hass,domain,registry,area,tag,motion,timer,rule,output,config):
+    """One synthetic sensor edge, real stock single-mode rule, timer and inert output."""
+    from homeassistant.components.automation.const import EVENT_AUTOMATION_TRIGGERED
+    from homeassistant.components.light import DATA_COMPONENT, ColorMode, LightEntity
+    from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT, SwitchEntity
+    from homeassistant.components.timer.const import DATA_TIMER
+    from homeassistant.components.timer.entity import Timer
+    from homeassistant.components.trace.util import async_get_trace, async_list_traces
+    from homeassistant.core import Context, callback
+
+    state=hass.states.get
+    calls=[];starts=[];ends=[];runs=[];transitions=[];attempts=[]
+    trigger=None;lost=None;accepted=None
+    class Target(LightEntity if domain=='light' else SwitchEntity):
+        _attr_name='Direct Effect Output'
+        _attr_unique_id='direct_effect_output'
+        _attr_should_poll=False
+        _attr_is_on=False
+        if domain=='light':
+            _attr_supported_color_modes={ColorMode.ONOFF}
+            _attr_color_mode=ColorMode.ONOFF
+        async def async_turn_on(self,**kwargs):
+            attempts.append('on')
+            assert not kwargs and attempts==['on'] and trigger and not self._attr_is_on
+            assert self._context.parent_id==trigger.id and self._context.user_id is None
+            self._attr_is_on=True
+            self.async_write_ha_state()
+        async def async_turn_off(self,**kwargs):
+            attempts.append('off')
+            raise AssertionError('No reverse action')
+    target=Target()
+    await hass.data[DATA_COMPONENT if domain=='light' else SWITCH_COMPONENT].async_add_entities([target])
+    assert target.entity_id==output and registry.async_get_entity_id('automation','automation','direct_effect')==rule
+    for key in (rule,timer,output):
+        registry.async_update_entity(key,area_id=area.id,labels={tag})
+    attrs={'device_class':'motion','friendly_name':'Direct Effect Motion'}
+    hass.states.async_set(motion,'off',attrs)
+    await hass.async_block_till_done()
+    entries={key:registry.async_get(key) for key in (motion,rule,timer,output)}
+    loaded=hass.data[DATA_TIMER].component.get_entity(timer)
+    def verify_registry():
+        assert type(loaded) is Timer and loaded.hass is hass and loaded.registry_entry is entries[timer]
+        assert target.registry_entry is entries[output] and len({e.id for e in entries.values()})==4
+        for key,e in entries.items():
+            assert e is registry.async_get(key) and e.area_id==area.id and e.labels=={tag}
+            assert e.hidden_by is e.disabled_by is e.entity_category is None and e.unique_id
+    verify_registry()
+    initial={key:state(key) for key in entries}
+    assert [s.state for s in initial.values()]==['off','on','idle','off']
+    assert initial[rule].attributes['current']==0 and not initial[rule].attributes.get('last_triggered')
+    assert not await async_list_traces(hass,'automation',rule)
+    @callback
+    def observe(e):
+        key=e.data.get('entity_id')
+        if e.event_type=='call_service':calls.append(e)
+        elif e.event_type==EVENT_AUTOMATION_TRIGGERED:runs.append(e)
+        elif e.event_type=='state_changed' and key in entries:transitions.append(e)
+        elif e.event_type=='timer.started':starts.append(e)
+        elif e.event_type=='timer.finished':ends.append(e)
+    for event in ('call_service',EVENT_AUTOMATION_TRIGGERED,'state_changed','timer.started','timer.finished'):
+        hass.bus.async_listen(event,observe)
+    def events(key):
+        return [e for e in transitions if e.data['entity_id']==key]
+    def check_calls():
+        assert len(runs)==len(starts)==1 and runs[0].data['entity_id']==rule and starts[0].data['entity_id']==timer
+        assert len(calls)==2 and attempts==['on']
+        for e,(kind,op,key) in zip(calls,[('timer','start',timer),(domain,'turn_on',output)],strict=True):
+            assert e.data['domain']==kind and e.data['service']==op
+            assert e.data['service_data'] in ({'entity_id':key},{'entity_id':[key]})
+        for e in [*calls,*runs]:
+            assert e.context.id==accepted['context'] and e.context.parent_id==trigger.id and e.context.user_id is None
+    async def operation(cmd):
+        nonlocal trigger,lost,accepted
+        verify_registry()
+        if cmd=={'operation':'effect-trigger'}:
+            assert trigger is None and not any((calls,runs,starts,ends,transitions,attempts))
+            assert all(state(k) is v for k,v in initial.items())
+            trigger=Context()
+            hass.states.async_set(motion,'on',attrs,context=trigger)
+            await hass.async_block_till_done()
+            [event]=runs
+            trace=await async_get_trace(hass,rule,event.data['run_id'])
+            assert trace['item_id']=='direct_effect' and trace['run_id']==event.data['run_id'] and trace['config']==config
+            assert trace['state']=='stopped' and trace['script_execution']=='finished' and trace['last_step']=='action/1'
+            assert set(trace['trace'])=={'trigger/0','action/0','action/1'}
+            ctx=trace['context']
+            assert ctx.parent_id==trigger.id and ctx.id!=trigger.id and ctx.user_id is None
+            assert state(rule).attributes['current']==0 and state(rule).attributes['last_triggered']
+            assert state(motion).context.id==trigger.id and len(events(motion))==1
+            for key in (timer,output):
+                [change]=events(key)
+                assert change.data['old_state'] is initial[key] and change.data['new_state'] is state(key)
+                assert change.context.id==ctx.id and state(key).last_changed>initial[key].last_changed
+            assert all(state(k).context.id==ctx.id and state(k).context.parent_id==trigger.id and
+                       state(k).context.user_id is None for k in (rule,timer,output))
+            assert state(timer).state=='active' and state(output).state=='on' and not ends
+            assert state(timer).attributes['last_transition']=='started'
+            assert state(timer).last_changed<=state(output).last_changed
+            accepted={'run':trace['run_id'],'context':ctx.id,'parent':trigger.id,'end':state(timer).attributes['finishes_at']}
+            check_calls()
+            return accepted
+        assert cmd=={'operation':'effect-context'} and domain=='light' and accepted and not lost
+        before=state(output)
+        assert state(timer).state=='active' and before.state=='on' and before.context.id==accepted['context']
+        # A new report on the same inert entity, no second service and no UI State override.
+        lost=Context()
+        target.async_set_context(lost)
+        target._attr_extra_state_attributes={'fixture_revision':2}
+        target.async_write_ha_state()
+        await hass.async_block_till_done()
+        assert state(output).state=='on' and state(output).last_changed==before.last_changed
+        assert state(output).context.id==lost.id!=accepted['context'] and len(events(output))==2
+        assert events(output)[1].data['old_state'] is before and events(output)[1].data['new_state'] is state(output)
+        assert state(output).last_updated>before.last_updated and state(timer).context.id==accepted['context']
+        return {'changed':lost.id}
+    async def audit():
+        verify_registry();check_calls()
+        [run]=await async_list_traces(hass,'automation',rule)
+        assert run['run_id']==accepted['run'] and state(rule).context.id==accepted['context']
+        assert len(events(motion))==1 and state(motion).context.id==trigger.id and state(output).state=='on'
+        if domain=='light':
+            assert lost and state(output).context.id==lost.id and len(events(output))==2 and not ends
+            assert len(events(timer))==1 and state(timer).state=='active' and state(timer).context.id==accepted['context']
+        else:
+            assert lost is None and len(events(output))==1 and state(output).context.id==accepted['context']
+            [end]=ends
+            assert end.data['entity_id']==timer and state(timer).state=='idle' and len(events(timer))==2
+            assert set(end.data)=={'entity_id','finished_at'} and events(timer)[1].data['new_state'] is state(timer)
+            assert events(timer)[1].data['old_state'] is events(timer)[0].data['new_state']
+            assert state(timer).last_updated<=end.time_fired
+            assert datetime.fromisoformat(end.data['finished_at'])==datetime.fromisoformat(accepted['end'])<=end.time_fired
+        return {'effect':accepted,'withdrawn':'context' if lost else 'timer.finished'}
+    return {key:{'registry':e.id,'uid':e.unique_id,'platform':e.platform} for key,e in entries.items()},operation,audit
+
+
+
+async def prepare_direct_fan(hass,registry,area,tag,owner):
+    """One registered inert stock FanEntity; private availability stimulus only."""
+    from homeassistant.components.fan import DATA_COMPONENT, FanEntity, FanEntityFeature
+    from homeassistant.core import Context, callback
+
+    calls=[];transitions=[];invocations=[];phase=0
+    unavailable_state=restored_state=None
+    class InertFan(FanEntity):
+        _attr_name='Direct Fixture Fan'
+        _attr_unique_id='direct_fixture_fan'
+        _attr_should_poll=False
+        _attr_supported_features=FanEntityFeature.SET_SPEED
+        _attr_speed_count=5
+        _fixture_available=True
+        _fixture_percentage=40
+        @property
+        def available(self):
+            return self._fixture_available
+        @property
+        def percentage(self):
+            return self._fixture_percentage
+        async def async_set_percentage(self,percentage):
+            invocations.append(percentage)
+            assert phase==3 and invocations==[100] and len(calls)==1
+            assert self.available and self.percentage==40 and hass.states.get(key) is restored_state
+            event=calls[0]
+            assert event.data=={'domain':'fan','service':'set_percentage','service_data':{'entity_id':key,'percentage':100}}
+            assert event.context.user_id==owner.id and event.context.parent_id is None and self._context is event.context
+            self._fixture_percentage=100
+            self.async_write_ha_state()
+        async def async_turn_on(self,*args,**kwargs):
+            raise AssertionError('No unrequested fan power service')
+        async def async_turn_off(self,**kwargs):
+            raise AssertionError('No unrequested fan power service')
+
+    fan=InertFan()
+    await hass.data[DATA_COMPONENT].async_add_entities([fan])
+    key=fan.entity_id
+    assert key=='fan.direct_fixture_fan' and registry.async_get(key) is fan.registry_entry
+    registry.async_update_entity(key,area_id=area.id,labels={tag},name=fan.name)
+    await hass.async_block_till_done()
+    entry=registry.async_get(key)
+    assert entry is fan.registry_entry and entry.unique_id==fan.unique_id and entry.area_id==area.id and entry.labels=={tag}
+    assert entry.hidden_by is entry.disabled_by is entry.entity_category is None and entry.supported_features==1
+    assert entry.platform and len(entry.id)==32 and all(ch in '0123456789abcdef' for ch in entry.id)
+    initial=hass.states.get(key)
+    def verify_state(sample,state,percentage):
+        assert sample.entity_id==key and sample.state==state and sample.attributes['supported_features']==1
+        assert 'restored' not in sample.attributes and 'assumed_state' not in sample.attributes
+        if percentage is None:
+            assert 'percentage' not in sample.attributes and 'percentage_step' not in sample.attributes
+        else:
+            assert sample.attributes['percentage']==percentage and sample.attributes['percentage_step']==20
+        assert registry.async_get(key) is entry and fan.registry_entry is entry
+    verify_state(initial,'on',40)
+    @callback
+    def record_service(event):
+        calls.append(event)
+    @callback
+    def record_state(event):
+        if event.data['entity_id']==key:
+            transitions.append(event)
+    hass.bus.async_listen('call_service',record_service)
+    hass.bus.async_listen('state_changed',record_state)
+    def verify_stimulus(event,old,new,context):
+        assert event.data['entity_id']==key and event.data['old_state'] is old and event.data['new_state'] is new
+        assert new.context.id==event.context.id==context.id and context.user_id is None and context.parent_id is None
+        assert new is not old and new.context.id!=old.context.id and not calls and not invocations
+    async def stimulus(request):
+        nonlocal phase,unavailable_state,restored_state
+        assert not calls and not invocations and registry.async_get(key) is entry
+        if phase==0 and request=={'operation':'fan-unavailable'}:
+            assert not transitions and hass.states.get(key) is initial
+            context=Context()
+            fan._fixture_available=False
+            fan.async_set_context(context)
+            fan.async_write_ha_state()
+            await hass.async_block_till_done()
+            unavailable_state=hass.states.get(key)
+            verify_state(unavailable_state,'unavailable',None)
+            assert len(transitions)==1
+            verify_stimulus(transitions[0],initial,unavailable_state,context)
+            phase=1
+            return {'phase':'unavailable','context':context.id,'state':'unavailable'}
+        if phase==1 and request=={'operation':'fan-restore'}:
+            assert len(transitions)==1 and hass.states.get(key) is unavailable_state
+            context=Context()
+            fan._fixture_available=True
+            fan.async_set_context(context)
+            fan.async_write_ha_state()
+            await hass.async_block_till_done()
+            restored_state=hass.states.get(key)
+            verify_state(restored_state,'on',40)
+            assert len(transitions)==2
+            verify_stimulus(transitions[1],unavailable_state,restored_state,context)
+            phase=2
+            return {'phase':'restored','context':context.id,'state':'on','percentage':40}
+        if phase==2 and request=={'operation':'fan-stale-check'}:
+            await hass.async_block_till_done()
+            assert len(transitions)==2 and not calls and not invocations and hass.states.get(key) is restored_state
+            verify_state(restored_state,'on',40)
+            phase=3
+            return {'phase':'stale-denied','context':restored_state.context.id,'state':'on','percentage':40}
+        raise ValueError('Unsupported fan fixture operation')
+    async def audit():
+        await hass.async_block_till_done()
+        assert phase==3 and invocations==[100] and len(calls)==1 and len(transitions)==3
+        live=hass.states.get(key);verify_state(live,'on',100)
+        event=transitions[2]
+        assert event.data['old_state'] is restored_state and event.data['new_state'] is live
+        assert live.context.id!=restored_state.context.id
+        for context in (calls[0].context,event.context,live.context):
+            assert context.id==live.context.id and context.user_id==owner.id and context.parent_id is None
+        return {'fan_context':live.context.id,'fan_actor':live.context.user_id,'fan_state':'on',
+                'fan_percentage':100,'fan_availability_transitions':2,'fan_registry_unchanged':True}
+    return {'entity':key,'name':fan.name,'registry':entry.id,'uid':entry.unique_id,'platform':entry.platform,'area':area.id,
+            'tag':tag,'state':'on','percentage':40,'step':20,'features':1},stimulus,audit
+
+async def prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag):
+    """Three genuine stock SwitchEntity reports. No service is permitted."""
+    from homeassistant.components.switch import DATA_COMPONENT as SWITCH_COMPONENT, SwitchEntity
+
+    attempts=[]
+    class HouseSwitch(SwitchEntity):
+        _attr_should_poll=False
+        _attr_is_on=False
+        _fixture_available=True
+        @property
+        def available(self):
+            return self._fixture_available
+        async def async_turn_on(self,**kwargs):
+            attempts.append((self.entity_id,'on'))
+            raise AssertionError('No House fixture service')
+        async def async_turn_off(self,**kwargs):
+            attempts.append((self.entity_id,'off'))
+            raise AssertionError('No House fixture service')
+    class SharedSwitch(HouseSwitch):
+        _attr_name='Direct House Shared Switch'
+        _attr_unique_id='direct_house_shared_switch'
+        _attr_is_on=True
+    class UnknownSwitch(HouseSwitch):
+        _attr_name='Direct House Unknown Switch'
+        _attr_unique_id='direct_house_unknown_switch'
+        _fixture_available=False
+    class HiddenSwitch(HouseSwitch):
+        _attr_name='Direct House Hidden Switch'
+        _attr_unique_id='direct_house_hidden_switch'
+    shared,unknown,hidden=SharedSwitch(),UnknownSwitch(),HiddenSwitch()
+    await hass.data[SWITCH_COMPONENT].async_add_entities([shared,unknown,hidden])
+    assignments=((shared,area,{tag,b_tag},None,'on'),
+                 (unknown,b_area,{b_tag},None,'unavailable'),
+                 (hidden,area,{tag,b_tag},entity_registry.RegistryEntryHider.USER,'off'))
+    for entity,place,tags,hider,value in assignments:
+        assert entity.entity_id=='switch.'+entity.unique_id
+        row=registry.async_get(entity.entity_id)
+        assert row is entity.registry_entry and row.unique_id==entity.unique_id and row.platform=='switch'
+        registry.async_update_entity(entity.entity_id,area_id=place.id,labels=tags,hidden_by=hider)
+    await hass.async_block_till_done()
+    for entity,place,tags,hider,value in assignments:
+        row=registry.async_get(entity.entity_id);state=hass.states.get(entity.entity_id)
+        assert row is entity.registry_entry and row.area_id==place.id and row.labels==tags
+        assert row.hidden_by is hider and row.disabled_by is row.device_id is None
+        assert row.platform=='switch' and state is not None and state.state==value
+        assert not state.attributes.get('restored') and not state.attributes.get('assumed_state')
+    assert not attempts
+    return (shared,unknown,hidden),attempts
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING,stream=sys.stderr)
     with tempfile.TemporaryDirectory(prefix='ps-direct-stock-core-') as temp:
@@ -39,6 +375,61 @@ async def main():
         config={'homeassistant':{'name':'Disposable stock direct App','latitude':0,'longitude':0,'elevation':0,'time_zone':'UTC','unit_system':'metric'},
                 'http':{'server_host':'127.0.0.1','server_port':port},'api':{},'websocket_api':{},'config':{},
                 'frontend':{},'recorder':{'commit_interval':0},'history':{}}
+        one_light=sys.argv[1:]==['--main-app','--light-on']
+        daily_fan=sys.argv[1:]==['--main-app','--daily-fan']
+        house_shared=sys.argv[1:]==['--main-app','--house-shared-switches']
+        if '--house-shared-switches' in sys.argv and not house_shared:raise ValueError('Invalid shared House fixture mode')
+        if '--daily-fan' in sys.argv and not daily_fan:raise ValueError('Invalid daily fan fixture mode')
+        brain_mode=next((mode for mode in ('complete','partial') if sys.argv[1:]==['--main-app','--brain-'+mode]),None)
+        editor_modes=('--rule-original','--scene-original','--rule-original-editor','--scene-original-editor')
+        editor_mode=next((mode for mode in editor_modes if sys.argv[1:]==['--main-app',mode]),None)
+        if any(mode in sys.argv for mode in editor_modes) and editor_mode is None:raise ValueError('Invalid Original editor fixture mode')
+        label_modes=('--zone-label-original','--zone-label-save')
+        label_mode=next((mode for mode in label_modes if sys.argv[1:]==['--main-app',mode]),None)
+        if any(mode in sys.argv for mode in label_modes) and label_mode is None:raise ValueError('Invalid zone label fixture mode')
+        label_save=label_mode=='--zone-label-save'
+        zone_journey=sys.argv[1:]==['--main-app','--zone-b-journey']
+        observation_modes=('--zone-observation','--zone-observation-no-profile','--zone-observation-stale')
+        observation_mode=next((mode for mode in observation_modes if sys.argv[1:]==['--main-app',mode]),None)
+        if any(arg.startswith('--zone-observation') for arg in sys.argv[1:]) and observation_mode is None:raise ValueError('Invalid selected observation fixture mode')
+        if '--zone-b-journey' in sys.argv and not zone_journey:raise ValueError('Invalid Zone B journey fixture mode')
+        rules_current=sys.argv[1:]==['--main-app','--rules-scenes-current']
+        if '--rules-scenes-current' in sys.argv and not rules_current:raise ValueError('Invalid current read-only fixture mode')
+        rules_scenes=sys.argv[1:]==['--main-app','--rules-scenes'] or rules_current or editor_mode is not None or zone_journey
+        if '--rules-scenes' in sys.argv and sys.argv[1:]!=['--main-app','--rules-scenes']:raise ValueError('Invalid read-only fixture mode')
+        effect=next((d for d in ('light','switch') if sys.argv[1:]==['--main-app','--brain-effect-'+d]),None)
+        main_app=one_light or daily_fan or house_shared or rules_scenes or brain_mode is not None or effect is not None or label_mode is not None or observation_mode is not None or sys.argv[1:]==['--main-app']
+        if '--light-on' in sys.argv and not one_light:raise ValueError('Invalid light fixture mode')
+        if any(arg.startswith('--brain-') for arg in sys.argv[1:]) and brain_mode is None and effect is None:raise ValueError('Invalid Brain fixture mode')
+        if main_app:
+            if not __debug__:raise RuntimeError('Fixture assertions required')
+            config['light']={}
+        if daily_fan:config['fan']={}
+        if house_shared:config['switch']={}
+        if effect:
+            motion='binary_sensor.direct_fixture_motion';timer='timer.direct_effect'
+            rule='automation.direct_effect';output=effect+'.direct_effect_output'
+            config[effect]={}
+            config['timer']={'direct_effect':{'duration':'00:01:00' if effect=='light' else '00:00:10'}}
+            recipe={'id':'direct_effect','alias':'Direct Effect','mode':'single',
+                'triggers':[{'trigger':'state','entity_id':motion,'from':'off','to':'on'}],
+                'actions':[{'action':'timer.start','target':{'entity_id':timer}},
+                           {'action':effect+'.turn_on','target':{'entity_id':output}}]}
+            config['automation']=[recipe]
+        if rules_scenes:
+            # Stock route fixture IDs/trigger. Even an accidental trigger can only stop.
+            never='pilot_manual_route_never_fired'
+            config['scene']=[{'id':'fixture_manual_route_arrival','name':'Route manual arrival fixture',
+                'entities':{'light.direct_fixture_light':{'state':'on','color_mode':'onoff'}}}]
+            config['automation']=[{'id':'fixture_manual_route_existing','alias':'Route manual existing fixture',
+                'triggers':[{'trigger':'event','event_type':never}],'actions':[{'stop':'inert fixture'}]}]
+        if zone_journey:
+            config['scene'].append({'id':'fixture_journey_scene_b','name':'Route journey B scene fixture',
+                'entities':{'light.direct_journey_light_b':{'state':'on','color_mode':'onoff'}}})
+            config['automation'].append({'id':'fixture_journey_rule_b','alias':'Route journey B rule fixture',
+                'triggers':[{'trigger':'event','event_type':never}],'actions':[{'stop':'inert fixture'}]})
+        editor_unchanged=None
+        if editor_mode is not None:config,editor_unchanged=await asyncio.to_thread(write_editor_seed,temp,config)
         try:
             assert await async_from_config_dict(config,hass) is hass
             frontend.async_register_built_in_panel(hass,'app',frontend_url_path=SLUG,sidebar_title='Fixture PilotSuite App',
@@ -72,10 +463,109 @@ async def main():
                 registry.async_update_entity(result.entity_id,area_id=area.id,labels={tag,*extra},name=name)
                 return result.entity_id
             anchor=row('binary_sensor','presence','Direct Fixture Zone',(ancestor,))
-            light=row('light','light','Direct Fixture Light')
+            if main_app:
+                from homeassistant.components.light import ColorMode, DATA_COMPONENT, LightEntity
+                from homeassistant.core import callback
+
+                changes,invocations=[],[]
+                class InertLight(LightEntity):
+                    _attr_name='Direct Fixture Light'
+                    _attr_unique_id='direct_fixture_light'
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    async def async_turn_on(self,**kwargs):
+                        invocations.append('on')
+                        if (not one_light or kwargs or invocations!=['on'] or changes or len(calls)!=1 or
+                            hass.states.get(light) is not initial or calls[0].context.user_id!=owner.id or
+                            calls[0].context.parent_id is not None or self._context is not calls[0].context or
+                            calls[0].data!={'domain':'light','service':'turn_on','service_data':{'entity_id':light}}):
+                            raise AssertionError('Unapproved light call')
+                        self._attr_is_on=True
+                        self.async_write_ha_state()
+                    async def async_turn_off(self,**kwargs):
+                        invocations.append('off')
+                        raise AssertionError('No reverse action')
+                bulb=InertLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([bulb])
+                light=bulb.entity_id
+                assert light=='light.direct_fixture_light' and registry.async_get(light) is not None
+                registry.async_update_entity(light,area_id=area.id,labels={tag},name=bulb.name)
+                await hass.async_block_till_done()
+            else:
+                light=row('light','light','Direct Fixture Light')
+            fan_proof={}
+            if daily_fan:fan_proof,fan_stimulus,fan_audit=await prepare_direct_fan(hass,registry,area,tag,owner)
+            label_proof={}
+            if label_mode:
+                keep=labels.async_create('Direct Fixture Keep').label_id
+                assert keep=='direct_fixture_keep'
+                class AssignmentLight(LightEntity):
+                    _attr_name='Direct Fixture Untagged Light'
+                    _attr_unique_id='direct_fixture_untagged_light'
+                    _attr_is_on=False
+                    _attr_should_poll=False
+                    _attr_supported_color_modes={ColorMode.ONOFF}
+                    _attr_color_mode=ColorMode.ONOFF
+                    async def async_turn_on(self,**kwargs):raise AssertionError('No label fixture service')
+                    async def async_turn_off(self,**kwargs):raise AssertionError('No label fixture service')
+                assignment=AssignmentLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([assignment])
+                assigned=assignment.entity_id
+                assert assigned=='light.direct_fixture_untagged_light'
+                registry.async_update_entity(assigned,area_id=area.id,labels={keep})
+                await hass.async_block_till_done()
+                ent=registry.async_get(assigned)
+                assert ent is assignment.registry_entry and ent.unique_id==assignment.unique_id and ent.labels=={keep}
+                assert ent.name is ent.icon is ent.device_id is ent.config_entry_id is ent.disabled_by is ent.hidden_by is None
+                assert ent.area_id==area.id and ent.original_name==assignment.name and len(ent.id)==32
+                label_proof={'mode':label_mode,'entity':assigned,'registry':ent.id,'uid':ent.unique_id,'platform':ent.platform,
+                    'name':assignment.name,'keep':keep,'tag':tag}
+            journey_proof={}
+            if zone_journey or house_shared:
+                b_name='Direct Journey Zone B'
+                b_tag=labels.async_create(b_name).label_id
+                b_area=area_registry.async_get(hass).async_create(b_name,labels={b_tag})
+                assert b_tag=='direct_journey_zone_b' and b_area.id!=area.id
+                b_anchor=registry.async_get_or_create('binary_sensor','protocol_test','direct_journey_presence_b',
+                    suggested_object_id='direct_journey_presence_b').entity_id
+                assert b_anchor=='binary_sensor.direct_journey_presence_b'
+                registry.async_update_entity(b_anchor,area_id=b_area.id,labels={ancestor,b_tag},name=b_name)
+                hass.states.async_set(b_anchor,'off',{'device_class':'occupancy','friendly_name':b_name})
+                class JourneyLight(InertLight):
+                    _attr_name='Direct Journey Light B'
+                    _attr_unique_id='direct_journey_light_b'
+                    async def async_turn_on(self,**kwargs):raise AssertionError('No journey service')
+                    async def async_turn_off(self,**kwargs):raise AssertionError('No journey service')
+                journey_bulb=JourneyLight()
+                await hass.data[DATA_COMPONENT].async_add_entities([journey_bulb])
+                b_light=journey_bulb.entity_id
+                assert b_light=='light.direct_journey_light_b'
+                registry.async_update_entity(b_light,area_id=b_area.id,labels={b_tag},name=journey_bulb.name)
+                if zone_journey:
+                    b_rule=registry.async_get_entity_id('automation','automation','fixture_journey_rule_b')
+                    b_scene=registry.async_get_entity_id('scene','homeassistant','fixture_journey_scene_b')
+                    assert (b_rule,b_scene)==('automation.route_journey_b_rule_fixture','scene.route_journey_b_scene_fixture')
+                    for entity in (b_rule,b_scene):registry.async_update_entity(entity,area_id=b_area.id,labels={b_tag})
+                await hass.async_block_till_done()
+                b_entry=registry.async_get(b_light)
+                assert b_entry is journey_bulb.registry_entry and b_entry.unique_id==journey_bulb.unique_id and b_entry.labels=={b_tag}
+                if zone_journey:
+                    journey_proof={'anchor':b_anchor,'name':b_name,'light':b_light,'registry':b_entry.id,'uid':b_entry.unique_id,
+                        'area':b_area.id,'tag':b_tag,'rule':b_rule,'scene':b_scene}
+            if house_shared:
+                house_switches,house_attempts=await prepare_house_shared_switches(hass,registry,area,tag,b_area,b_tag)
             temperature=row('sensor','temperature','Direct Fixture Temperature')
             hass.states.async_set(anchor,'on',{'device_class':'occupancy','friendly_name':'Direct Fixture Zone'})
-            hass.states.async_set(light,'off',{'supported_features':0,'friendly_name':'Direct Fixture Light','supported_color_modes':['onoff']})
+            if not main_app:hass.states.async_set(light,'off',{'supported_features':0,'friendly_name':'Direct Fixture Light','supported_color_modes':['onoff']})
+            if rules_scenes:
+                rule=registry.async_get_entity_id('automation','automation','fixture_manual_route_existing')
+                scene=registry.async_get_entity_id('scene','homeassistant','fixture_manual_route_arrival')
+                assert (rule,scene)==('automation.route_manual_existing_fixture','scene.route_manual_arrival_fixture')
+                for entity in (rule,scene):
+                    registry.async_update_entity(entity,area_id=area.id,labels={tag})
+                await hass.async_block_till_done()
             start=(datetime.now(UTC)-timedelta(seconds=5)).isoformat()
             for value in ('17.25','unavailable','18.75'):
                 hass.states.async_set(temperature,value,{'device_class':'temperature','unit_of_measurement':'°C','friendly_name':'Direct Fixture Temperature'})
@@ -83,24 +573,302 @@ async def main():
                 await get_instance(hass).async_block_till_done()
             end=datetime.now(UTC).isoformat()
             assert hass.states.get(temperature).state=='18.75'
+            observation_receipt={}
+            if observation_mode:
+                # The real stock Recorder sees only disposable synthetic State
+                # changes. The selected root stays occupancy, not a motion input.
+                selected=row('binary_sensor','observation_motion','Direct Fixture Relevant Motion')
+                ignored=row('binary_sensor','observation_ignored','Direct Fixture Ignored Motion')
+                assert (selected,ignored)==('binary_sensor.direct_fixture_observation_motion','binary_sensor.direct_fixture_observation_ignored')
+                def observed_entry(key,device_class,root=False):
+                    entry=registry.async_get(key);state=hass.states.get(key)
+                    assert entry and state and entry.entity_id==key and entry.platform=='protocol_test'
+                    assert entry.unique_id=='direct_fixture_'+key.split('direct_fixture_',1)[1]
+                    assert entry.area_id==area.id and entry.labels==({tag,ancestor} if root else {tag})
+                    assert entry.hidden_by is entry.disabled_by is None and state.attributes['device_class']==device_class
+                    return {'entity_id':key,'registry_id':entry.id,'platform':entry.platform,'unique_id':entry.unique_id,
+                            'device_class':device_class}
+                def micros(value):
+                    return (value-datetime(1970,1,1,tzinfo=UTC))//timedelta(microseconds=1)
+                async def seed(key,values,name):
+                    events=[]
+                    for value in values:
+                        hass.states.async_set(key,value,{'device_class':'motion','friendly_name':name})
+                        await hass.async_block_till_done();await get_instance(hass).async_block_till_done()
+                        state=hass.states.get(key)
+                        assert state.state==value and state.last_changed==state.last_updated
+                        # The stock Recorder retains the original State binary64
+                        # clock, not a reconstruction from its UTC datetime.
+                        # Retain both independent exact seed witnesses.
+                        raw=state.last_updated_timestamp
+                        assert type(raw) is float and 0<raw<=(2**53-1)/1000000
+                        assert state.last_changed_timestamp==raw and datetime.fromtimestamp(raw,UTC)==state.last_changed
+                        event={'state':value,'at_us':micros(state.last_changed),'recorder_seconds':raw}
+                        assert not events or (event['at_us']>events[-1]['at_us'] and raw>events[-1]['recorder_seconds'])
+                        events.append(event)
+                    return events
+                selected_events=await seed(selected,('off','on','off','unknown','on'),'Direct Fixture Relevant Motion')
+                ignored_events=await seed(ignored,('off','on'),'Direct Fixture Ignored Motion')
+                observation_entries={key:registry.async_get(key) for key in (anchor,selected,ignored)}
+                observation_states={key:hass.states.get(key) for key in observation_entries}
+                observation_receipt={'mode':observation_mode,'label_id':tag,
+                    'root':observed_entry(anchor,'occupancy',True),'relevant':observed_entry(selected,'motion'),
+                    'ignored':observed_entry(ignored,'motion'),'temperature':observed_entry(temperature,'temperature'),'events':selected_events,'ignored_events':ignored_events}
+            brain_receipt={}
+            if effect:
+                assert row('binary_sensor','motion','Direct Effect Motion')==motion
+                identities,effect_operation,effect_audit=await prepare_effect(hass,effect,registry,area,tag,motion,timer,rule,output,recipe)
+                brain_receipt={'effect':identities}
+            if brain_mode:
+                # The actual HA Registry supplies every visual identity. A
+                # partial case deliberately retains 13 visible valid roots
+                # with one additional hidden declared root (not a fake 12).
+                brain_roots=[anchor]
+                for i in range(1,14 if brain_mode=='partial' else 13):
+                    name=f'Direct Brain Zone {i:02d}'
+                    label=labels.async_create(name).label_id
+                    a=area_registry.async_get(hass).async_create(name,labels={label})
+                    key=registry.async_get_or_create('binary_sensor','protocol_test',f'direct_brain_presence_{i:02d}',
+                        suggested_object_id=f'direct_brain_presence_{i:02d}').entity_id
+                    assert key==f'binary_sensor.direct_brain_presence_{i:02d}'
+                    registry.async_update_entity(key,area_id=a.id,labels={ancestor,label},name=name,
+                        **({'hidden_by':entity_registry.RegistryEntryHider.USER} if i==13 else {}))
+                    hass.states.async_set(key,'unavailable' if i==2 else 'on' if i%3==0 else 'off',
+                        {'device_class':'occupancy','friendly_name':name})
+                    brain_roots.append(key)
+                    if i==1:
+                        b_temp=registry.async_get_or_create('sensor','protocol_test','direct_brain_temperature_01',
+                            suggested_object_id='direct_brain_temperature_01').entity_id
+                        assert b_temp=='sensor.direct_brain_temperature_01'
+                        registry.async_update_entity(b_temp,area_id=a.id,labels={label},name='Direct Brain Temperature 01')
+                        hass.states.async_set(b_temp,'19.25',{'device_class':'temperature','unit_of_measurement':'°C',
+                            'friendly_name':'Direct Brain Temperature 01'})
+                await hass.async_block_till_done()
+                def brain_row(key):
+                    r=registry.async_get(key);state=hass.states.get(key)
+                    assert r is not None and state is not None and r.disabled_by is None
+                    assert ancestor in r.labels and len(r.labels)==2
+                    return {'entity':key,'registry_id':r.id,'name':r.name,'tag':next(iter(r.labels-{ancestor})),
+                        'area':r.area_id,'state':state.state,'hidden':r.hidden_by is not None}
+                recorded=[brain_row(key) for key in brain_roots]
+                assert len(recorded)==(14 if brain_mode=='partial' else 13)
+                assert [r['entity'] for r in recorded if r['hidden']]==([brain_roots[-1]] if brain_mode=='partial' else [])
+                for field in ('entity','registry_id','tag','area'):
+                    assert len({r[field] for r in recorded})==len(recorded)
+                assert all(len(r['registry_id'])==32 and all(c in '0123456789abcdef' for c in r['registry_id']) for r in recorded)
+                b_entry=registry.async_get(b_temp)
+                assert b_entry.area_id==recorded[1]['area'] and b_entry.labels=={recorded[1]['tag']}
+                brain_state_basis={key:hass.states.get(key) for key in [*brain_roots,b_temp]}
+                brain_receipt={'brain':{'mode':brain_mode,'roots':recorded,
+                    'member':{'entity':b_temp,'registry_id':b_entry.id,'area':b_entry.area_id,'tag':recorded[1]['tag'],'state':'19.25'}}}
             light_row=registry.async_get(light)
             light_registry_basis=(light_row.id,light_row.name,light_row.area_id,light_row.device_id,light_row.labels)
+            if rules_scenes:
+                def listed():
+                    rows=[]
+                    for entity in (rule,scene):
+                        entry=registry.async_get(entity);state=hass.states.get(entity)
+                        assert entry.area_id==area.id and entry.labels=={tag} and entry.hidden_by is entry.disabled_by is None
+                        assert state.entity_id==entity and not state.attributes.get('restored') and not state.attributes.get('assumed_state')
+                        rows.append((entry,state))
+                    assert rows[0][1].state=='on' and rows[0][1].attributes.get('id')=='fixture_manual_route_existing'
+                    assert rows[0][1].attributes.get('last_triggered') is None and rows[1][1].state=='unknown'
+                    return rows
+                before=listed()
+            rules_current_proof={}
+            if rules_current:
+                for index,(entry,state) in enumerate(before):
+                    key='fixture_manual_route_existing' if index==0 else 'fixture_manual_route_arrival'
+                    assert entry.unique_id==key and entry.platform==('automation' if index==0 else 'homeassistant')
+                    assert state.attributes.get('id')==key and state.attributes.get('restored',False) is False and state.attributes.get('assumed_state',False) is False
+                    assert len(entry.id)==32 and all(ch in '0123456789abcdef' for ch in entry.id)
+                    rules_current_proof[state.entity_id]={'id':key,'registry_id':entry.id}
+            editor={}
+            if editor_mode is not None:
+                kind='automation' if editor_mode.startswith('--rule-') else 'scene'
+                index=0 if kind=='automation' else 1
+                entry,state=before[index]
+                key='fixture_manual_route_existing' if index==0 else 'fixture_manual_route_arrival'
+                assert entry.unique_id==key and entry.platform==('automation' if index==0 else 'homeassistant') and state.attributes.get('id')==key
+                assert len(entry.id)==32 and all(ch in '0123456789abcdef' for ch in entry.id)
+                assert editor_unchanged is not None and await asyncio.to_thread(editor_unchanged)
+                editor={'mode':editor_mode,'kind':kind,'entity':state.entity_id,'id':key,'registry_id':entry.id}
+            if label_mode:
+                label_registry_basis={entry.entity_id:entry for entry in registry.entities.values()}
+                label_state_basis=hass.states.get(assigned)
+                label_entry_basis=label_registry_basis[assigned]
+                assert label_state_basis.state=='off' and label_entry_basis is assignment.registry_entry and not assignment.is_on
+                label_events=[]
+            if zone_journey:
+                journey_ids=(anchor,light,temperature,rule,scene,b_anchor,b_light,b_rule,b_scene)
+                assert len(set(journey_ids))==len(journey_ids)
+                journey_before={key:(registry.async_get(key),hass.states.get(key)) for key in journey_ids}
+                assert all(entry is not None and state is not None for entry,state in journey_before.values())
+                assert all(journey_before[key][0].area_id==b_area.id and journey_before[key][0].labels=={b_tag}
+                           and journey_before[key][0].hidden_by is journey_before[key][0].disabled_by is None for key in (b_light,b_rule,b_scene))
+                assert journey_before[b_anchor][0].labels=={ancestor,b_tag}
+                assert [journey_before[key][1].state for key in (b_anchor,b_light,b_rule,b_scene)]==['off','off','on','unknown']
+                assert journey_before[b_rule][1].attributes.get('id')=='fixture_journey_rule_b'
+                assert 'last_triggered' in journey_before[b_rule][1].attributes and journey_before[b_rule][1].attributes['last_triggered'] is None
+            house_receipt={}
+            if house_shared:
+                # Genuine returned registry ids and State references, never
+                # fabricated device/group or projected frontend rows.
+                roots=[]
+                for key,place,zone_tag,expected in ((anchor,area,tag,'on'),(b_anchor,b_area,b_tag,'off')):
+                    entry=registry.async_get(key);state=hass.states.get(key)
+                    assert entry and state and entry.platform=='protocol_test' and state.state==expected
+                    assert entry.labels=={zone_tag,ancestor} and entry.area_id==place.id
+                    assert entry.hidden_by is entry.disabled_by is entry.device_id is None and state.attributes['device_class']=='occupancy'
+                    roots.append({'entity':key,'registry':entry.id,'uid':entry.unique_id,'platform':entry.platform,'name':entry.name,
+                                  'area':place.id,'tag':zone_tag,'state':expected})
+                controls=[]
+                for entity,place,tags,expected,hider in (
+                    (bulb,area,{tag},'off',None),(journey_bulb,b_area,{b_tag},'off',None),
+                    (house_switches[0],area,{tag,b_tag},'on',None),(house_switches[1],b_area,{b_tag},'unavailable',None),
+                    (house_switches[2],area,{tag,b_tag},'off',entity_registry.RegistryEntryHider.USER)):
+                    row=registry.async_get(entity.entity_id);state=hass.states.get(entity.entity_id)
+                    assert row is entity.registry_entry and row.unique_id==entity.unique_id and row.platform==entity.entity_id.split('.')[0]
+                    assert row.area_id==place.id and row.labels==tags and row.hidden_by is hider and row.disabled_by is row.device_id is None
+                    assert state is not None and state.state==expected and not state.attributes.get('restored') and not state.attributes.get('assumed_state')
+                    controls.append({'entity':entity.entity_id,'registry':row.id,'uid':row.unique_id,'platform':row.platform,
+                                     'name':entity.name,'area':place.id,'labels':sorted(tags),'state':expected,
+                                     'hidden':row.hidden_by.value if row.hidden_by is not None else None,'device':row.device_id})
+                assert len({v['registry'] for v in roots+controls})==7
+                declared={entry.entity_id for entry in registry.entities.values() if ancestor in entry.labels}
+                points={entry.entity_id for entry in registry.entities.values()
+                        if entry.entity_id.startswith(('light.','switch.')) and entry.labels&{tag,b_tag}}
+                assert declared=={v['entity'] for v in roots} and points=={v['entity'] for v in controls}
+                house_receipt={'roots':roots,'controls':controls}
+                house_registry_basis={entry.entity_id:entry for entry in registry.entities.values()}
+                house_states={key:hass.states.get(key) for key in [*(v['entity'] for v in roots+controls),temperature]}
+                assert all(state is not None for state in house_states.values()) and not house_attempts
             audit={'services':0,'registry':0}
             def service_seen(_):audit['services']+=1
-            def registry_seen(_):audit['registry']+=1
+            def registry_seen(event):
+                audit['registry']+=1
+                if label_mode:label_events.append(event)
             hass.bus.async_listen('call_service',service_seen)
             for event in ('entity_registry_updated','device_registry_updated','area_registry_updated','label_registry_updated'):
                 hass.bus.async_listen(event,registry_seen)
+            if main_app:
+                initial=hass.states.get(light)
+                assert initial.state=='off' and light_row is bulb.registry_entry and light_row.labels=={tag}
+                assert light_row.area_id==area.id and light_row.unique_id==bulb.unique_id
+                @callback
+                def observe(event):
+                    if event.data['entity_id'] in (anchor,light,temperature) or label_mode and event.data['entity_id']==assigned:changes.append(event)
+                    if rules_scenes and event.data['entity_id'] in (rule,scene):changes.append(event)
+                    if zone_journey and event.data['entity_id'] in (b_anchor,b_light,b_rule,b_scene):changes.append(event)
+                    if observation_mode and event.data['entity_id'] in (selected,ignored):changes.append(event)
+                    if house_shared and event.data['entity_id'] in house_states and event.data['entity_id'] not in (anchor,light,temperature):changes.append(event)
+                if one_light:
+                    calls=[]
+                    @callback
+                    def service_event(event):calls.append(event)
+                    hass.bus.async_listen('call_service',service_event)
+                if rules_scenes:
+                    @callback
+                    def unexpected_trigger(event):changes.append(event)
+                    hass.bus.async_listen(never,unexpected_trigger)
+                hass.bus.async_listen('state_changed',observe)
             reply({'port':port,'owner':owner.id,'token':token,'browser':{'username':username,'password':password},
-                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True})
+                   'anchor':anchor,'light':light,'temperature':temperature,'area':area.id,'start':start,'end':end,'native_absent':True,**brain_receipt,**({'editor':editor} if editor_mode is not None else {}),**({'rules_current':rules_current_proof} if rules_current else {}),**({'zone_label':label_proof} if label_mode else {}),**({'zone_journey':journey_proof} if zone_journey else {}),**({'zone_observation':observation_receipt} if observation_mode else {}),**({'daily_fan':fan_proof} if daily_fan else {}),**({'house_shared':house_receipt} if house_shared else {})})
             while line:=await asyncio.to_thread(sys.stdin.readline):
+                if daily_fan and json.loads(line)!={'operation':'audit'}:
+                    assert not changes and not invocations and audit=={'services':0,'registry':0}
+                    reply(await fan_stimulus(json.loads(line)))
+                    continue
+                if effect and json.loads(line)!={'operation':'audit'}:
+                    assert not changes and not invocations and not audit['registry']
+                    reply(await effect_operation(json.loads(line)))
+                    continue
                 if json.loads(line)!={'operation':'audit'}:raise ValueError('Unsupported fixture operation')
                 await hass.async_block_till_done()
                 current_light=registry.async_get(light)
                 assert current_light is not None
                 registry_same=(current_light.id,current_light.name,current_light.area_id,current_light.device_id,current_light.labels)==light_registry_basis
+                extra={}
+                if rules_scenes:
+                    assert audit=={'services':0,'registry':0}
+                    assert all(a is c and b is d for (a,b),(c,d) in zip(before,listed(),strict=True))
+                    extra={'rules_scenes_unchanged':True}
+                    if rules_current:extra['rules_current_unchanged']=True
+                    if editor_mode is not None:
+                        assert await asyncio.to_thread(editor_unchanged)
+                        # Verify terminal after the filesystem await as well.
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations
+                        assert all(a is c and b is d for (a,b),(c,d) in zip(before,listed(),strict=True))
+                        extra['editor_yaml_unchanged']=True
+                if zone_journey:
+                    assert audit=={'services':0,'registry':0} and not changes and not invocations and not journey_bulb.is_on
+                    assert all(registry.async_get(key) is entry and hass.states.get(key) is state
+                               for key,(entry,state) in journey_before.items())
+                    extra['zone_b_journey_unchanged']=True
+                if label_mode:
+                    current=registry.async_get(assigned)
+                    assert current is assignment.registry_entry and current is not None and not assignment.is_on
+                    new_state=hass.states.get(assigned)
+                    assert new_state.state==label_state_basis.state=='off' and new_state.attributes==label_state_basis.attributes
+                    assert new_state.last_changed==label_state_basis.last_changed
+                    assert set(entry.entity_id for entry in registry.entities.values())==set(label_registry_basis)
+                    assert all(registry.async_get(key) is entry for key,entry in label_registry_basis.items() if key!=assigned)
+                    assert audit=={'services':0,'registry':int(label_save)} and not changes and not invocations
+                    if label_save:
+                        assert current is not label_entry_basis and current.labels=={keep,tag}
+                        [event]=label_events
+                        assert event.event_type=='entity_registry_updated' and event.data=={'action':'update','entity_id':assigned,'changes':{'labels':{keep}}}
+                        assert event.context.user_id is None and event.context.parent_id is None
+                        assert current.modified_at>label_entry_basis.modified_at
+                        from attr import fields
+                        def stable(entry):return {f.name:getattr(entry,f.name) for f in fields(type(entry)) if f.name not in ('labels','modified_at','_cache')}
+                        assert stable(current)==stable(label_entry_basis)
+                    else:
+                        assert current is label_entry_basis and current.labels=={keep} and not label_events
+                    extra={'zone_label':{'entity':assigned,'registry':current.id,'state':'off','labels':sorted(current.labels),
+                        'one_registry_event':label_save,'all_other_entries_unchanged':True}}
+                if main_app:
+                    if one_light:
+                        assert audit=={'services':1,'registry':0} and len(calls)==len(changes)==1 and invocations==['on']
+                        live=hass.states.get(light)
+                        change=changes[0]
+                        assert change.data['entity_id']==light and change.data['old_state'] is initial
+                        assert change.data['new_state'] is live and live.state=='on' and live.last_changed>initial.last_changed
+                        assert live.context.id and live.context.id!=initial.context.id
+                        for ctx in (calls[0].context,change.context,live.context):
+                            assert ctx.id==live.context.id and ctx.user_id==owner.id and ctx.parent_id is None
+                        extra={'light_context':live.context.id,'light_actor':live.context.user_id,'light_state':live.state}
+                    else:
+                        assert not changes and not invocations and hass.states.get(light) is initial
+                    if daily_fan:
+                        extra=await fan_audit()
+                        assert audit=={'services':1,'registry':0} and not changes and not invocations
+                    if effect:
+                        extra=await effect_audit()
+                        assert audit=={'services':2,'registry':0} and not changes and not invocations
+                    if observation_mode:
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations
+                        assert all(registry.async_get(key) is entry and hass.states.get(key) is observation_states[key]
+                                   for key,entry in observation_entries.items())
+                        extra={'zone_observation_unchanged':True}
+                    if house_shared:
+                        assert audit=={'services':0,'registry':0} and not changes and not invocations and not house_attempts
+                        assert set(entry.entity_id for entry in registry.entities.values())==set(house_registry_basis)
+                        assert all(registry.async_get(key) is value for key,value in house_registry_basis.items())
+                        assert all(hass.states.get(key) is value for key,value in house_states.items())
+                        extra={'house_shared_unchanged':True}
+                    if brain_mode:
+                        assert audit=={'services':0,'registry':0}
+                        assert recorded==[brain_row(key) for key in brain_roots]
+                        assert all(hass.states.get(key) is value for key,value in brain_state_basis.items())
+                        assert registry.async_get(b_temp) is b_entry
+                        extra={'brain_roster_unchanged':True,'brain_states_unchanged':True}
+                    assert registry_same and current_light is bulb.registry_entry and hass.states.get(anchor).state=='on'
+                    assert 'pilotsuite_single_action' not in hass.config.components and 'pilotsuite_single_action' not in hass.data
+                    assert not Path(temp,'custom_components').exists() and not frontend.async_panel_exists(hass,'pilotsuite-zone')
+                    assert not hass.config_entries.async_entries('pilotsuite_single_action')
                 reply({'audit':dict(audit),'registry_unchanged':registry_same,'native_absent':'pilotsuite_single_action' not in hass.config.components and not frontend.async_panel_exists(hass,'pilotsuite-zone'),
-                       'light_unchanged':hass.states.get(light).state=='off','temperature_unchanged':hass.states.get(temperature).state=='18.75'})
+                       'light_unchanged':hass.states.get(light).state=='off','temperature_unchanged':hass.states.get(temperature).state=='18.75',**extra})
         finally:
             await hass.async_stop()
 

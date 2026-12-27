@@ -75,7 +75,8 @@ class ManagedSceneStore:
             con.close()
             raise
 
-    def _validated(self,zone,name,targets,bindings,uid):
+    @staticmethod
+    def _validated(zone,name,targets,bindings,uid):
         if (not isinstance(uid,str) or not _UID.fullmatch(uid) or not isinstance(zone,str)
             or not _KEY.fullmatch(zone) or not isinstance(name,str) or not 1<=len(name.strip())<=120
             or any(ord(char)<32 or ord(char)==127 for char in name)

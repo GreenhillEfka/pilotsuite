@@ -62,7 +62,7 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
   assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();refreshLegend();presenceArrival.prune();};'),/legend must observe retired hidden cue/);
   assert.throws(()=>verify('renderer.onHitGeometryChanged=()=>{checkHitChoice();presenceArrival.prune();refreshLegend();syncQuickPeek();};'),/exact renderer callback order and optional quick peek/);
   const helper=block(raw,'function brainPresenceArrivalPulse(','function brainCoverageLinkSummary(');
-  assert.match(helper,/prune\(\)\{for\(const pin of pulses\.keys\(\)\)if\(!visible\(pin\)\)retire\(pin\);\}/);
+  assert.match(helper,/prune\(\)\{for\(const pin of pulses\.keys\(\)\)if\(!visible\(pin\)\)retire\(pin\);for\(const \[pin,cue\] of observations\)if\(!observedVisible\(pin,cue\)\)retireObserved\(pin\);\}/);
   assert.equal((helper.match(/setTimeout\(/g)||[]).length,1);assert(!helper.includes('querySelector'));assert(!helper.includes('MutationObserver'));
  });
 }

@@ -11,31 +11,33 @@ for(const [surface,dir,sceneFile,brainFile] of [
   ['App','../pilotsuite/web/app-panel','brain-scene-v5.js','brain-v7.js']
 ]){
   const read=name=>fs.readFileSync(path.resolve(__dirname,dir,name),'utf8'),shared=read(sceneFile),brain=read(brainFile);
-  const {BrainScene}=vm.runInNewContext(shared.replace('export {BrainScene,brainZoneColors};','')+'\n;({BrainScene})',{}),proto=BrainScene.prototype;
+  const {BrainScene}=vm.runInNewContext(shared.replace('export {BrainScene,brainZoneColors};','')+'\n;({BrainScene})',{queueMicrotask}),proto=BrainScene.prototype;
   function fixture(){
-    let active,hit,current=true,stack,allowed=true,inRegions=true,aria=null,drawHook,clicks=0,drills=0,up=0,prevented=0,transfer=null;
+    let active,hit,current=true,stack,allowed=true,inRegions=true,aria=null,drawHook,clicks=0,drills=0,secondDrills=0,up=0,prevented=0,transfer=null;
     const listeners=new Map(),add=(k,cb)=>{const list=listeners.get(k)??[];list.push(cb);listeners.set(k,list);};
     const marker={dataset:{brainKey:deviceKey,nodeType:'device'},hidden:false,disabled:false,isConnected:true,
       getAttribute:n=>n==='aria-hidden'?aria:null,
       getBoundingClientRect:()=>({x:100,y:50,width:44,height:44,left:100,right:144,top:50,bottom:94}),
       closest:n=>n==='button[data-brain-key]'?marker:null,contains:n=>n===marker||n===child,
       click:()=>clicks++,focus:()=>{active=marker;}};
+    const second={...marker,dataset:{brainKey:'device:'+'b'.repeat(32),nodeType:'device'},closest:n=>n==='button[data-brain-key]'?second:null,contains:n=>n===second,focus:()=>{active=second;}};
     const child={closest:n=>n==='button[data-brain-key]'?marker:null};
     const blank={closest:()=>null};
     active=hit=marker;stack=[marker];
-    const doc={hidden:false,visibilityState:'visible',elementFromPoint:()=>hit,defaultView:{performance:{now:()=>0}}};
+    const doc={hidden:false,visibilityState:'visible',elementFromPoint:()=>hit,defaultView:{performance:{now:()=>0}}};marker.ownerDocument=second.ownerDocument=doc;
     const stage={dataset:{cameraZoom:'anchored',cameraSemanticWheel:'true'},isConnected:true,hidden:false,ownerDocument:doc,
-      contains:n=>n===stage||n===marker||n===child||n===blank,
+      contains:n=>n===stage||n===marker||n===second||n===child||n===blank,
       getRootNode:()=>({activeElement:active}),getBoundingClientRect:()=>({x:0,y:0,width:400,height:300}),
-      clientHeight:300,addEventListener:add};
-    const scope={spatialOverview:false,nodes:[{button:marker}],goUp:()=>{up++;scene.scope={spatialOverview:true};}};
+      clientHeight:300,addEventListener:add,closest:()=>null};
+    const scope={spatialOverview:false,nodes:[{button:marker},{button:second}],goUp:()=>{up++;scene.scope={spatialOverview:true};}};
     const scene={stage,scope,camera:{yaw:27,pitch:14,distance:5,panX:0,panY:0},
-      view:{hidden:false,querySelector:()=>({addEventListener(){}})},
-      regions:{contains:n=>inRegions&&n===marker},lifetime:{signal:{}},
+      view:{hidden:false,isConnected:true,querySelector:()=>({addEventListener(){}})},
+      regions:{contains:n=>inRegions&&(n===marker||n===second)},lifetime:{signal:{}},
       cancelFlight(){},draw(){drawHook?.();},zoom:proto.zoom,semanticZoom:proto.semanticZoom,
       clearOverviewSurfaceHover(){},queueOverviewSurfaceHover(){},installGestures(){}};
     marker.brainWheelZoomCurrent=point=>current&&allowed&&(!point||stack.length===1&&stack[0]===marker);
     marker.brainZoom=()=>{drills++;transfer=scene.zoomTransfer;scene.scope={spatialOverview:false,goUp:()=>up++};scene.zoomTransfer=null;};
+    second.brainZoom=()=>{secondDrills++;scene.zoomTransfer=null;};
     proto.installControls.call(scene);
     function wheel(deltaY=-100,overrides={}){
       const event={deltaY,deltaX:0,deltaMode:0,ctrlKey:false,metaKey:false,isTrusted:true,cancelable:true,
@@ -43,11 +45,108 @@ for(const [surface,dir,sceneFile,brainFile] of [
       for(const cb of listeners.get('wheel'))cb(event);
     }
     function plus(){for(const cb of listeners.get('keydown'))cb({key:'+',target:marker,preventDefault(){prevented++;}});}
-    return {scene,stage,doc,marker,child,blank,scope,wheel,plus,
+    const safari=(type,scale=1,target=marker)=>{const event={scale,target,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;prevented++;}};for(const cb of listeners.get(type))cb(event);return event.defaultPrevented;};
+    const focusEvent=n=>{const target=active;active=n;for(const cb of listeners.get('focusout'))cb({target,relatedTarget:n});};
+    return {scene,stage,doc,marker,second,child,blank,scope,wheel,plus,safari,focusEvent,secondDrills:()=>secondDrills,
       focus:n=>{active=n;},hit:n=>{hit=n;},stack:n=>{stack=n;},current:v=>{current=v;},allowed:v=>{allowed=v;},
       region:v=>{inRegions=v;},aria:v=>{aria=v;},onDraw:fn=>{drawHook=fn;},
       counts:()=>({clicks,drills,up,prevented}),transfer:()=>transfer};
   }
+
+  test(surface+' Safari pinch retains exact original focus only; A→B/Map/A cannot open either device and does not retarget',async()=>{
+    for(const mode of ['B','map','ABA','scope','disabled','detached','collapsed']){
+      const f=fixture();assert(f.safari('gesturestart',1));assert.equal(f.counts().drills,0);
+      if(mode==='B')f.focusEvent(f.second);
+      if(mode==='map')f.focusEvent(f.stage);
+      if(mode==='ABA'){f.focusEvent(f.second);f.focusEvent(f.marker);}
+      if(mode==='scope')f.scene.scope={...f.scope};
+      if(mode==='disabled')f.marker.disabled=true;
+      if(mode==='detached')f.marker.isConnected=false;
+      const rect=f.stage.getBoundingClientRect;if(mode==='collapsed')f.stage.getBoundingClientRect=()=>({x:0,y:0,width:0,height:300});
+      await Promise.resolve();
+      assert(f.safari('gesturechange',1.4,mode==='B'?f.second:f.marker));assert(f.scene.camera.distance<3.9);
+      assert.equal(f.counts().drills,0,mode+' no old A device route');assert.equal(f.secondDrills(),0,mode+' no retargeted B route');assert.equal(f.counts().clicks,0);
+      assert(f.scene.zoomTransfer==null);
+      f.focusEvent(f.second);f.safari('gesturechange',.65,f.second);
+      assert.equal(f.counts().up,0,'retired gesture remains camera-only on outward scale too');
+      assert(f.scene.camera.distance>5.7);assert(f.safari('gestureend',.65,f.second));
+      f.scene.scope=f.scope;f.marker.disabled=false;f.marker.isConnected=true;f.stage.getBoundingClientRect=rect;
+      assert(f.safari('gesturestart',1,f.second));f.safari('gesturechange',2.5,f.second);assert.equal(f.secondDrills(),1,'fresh deliberate B gesture only');assert.equal(f.counts().drills,0);
+    }
+  });
+  test(surface+' Safari pinch rechecks exact focus after camera draw and never clears new unrelated transfer',()=>{
+    for(const foreign of [false,true]){
+      const f=fixture();f.safari('gesturestart',1);
+      const replacement={key:'other'};
+      f.onDraw(()=>{f.focusEvent(f.second);if(foreign)f.scene.zoomTransfer=replacement;});
+      f.safari('gesturechange',1.4);
+      assert.equal(f.counts().drills,0);assert.equal(f.secondDrills(),0);assert.equal(f.counts().clicks,0);
+      if(foreign)assert.equal(f.scene.zoomTransfer,replacement);else assert.equal(f.scene.zoomTransfer,null);
+    }
+    const inline=fixture();let detail=0;inline.marker.brainInlineDetail=true;inline.marker.brainZoom=()=>detail++;
+    inline.safari('gesturestart',1);inline.onDraw(()=>inline.focusEvent(inline.second));inline.safari('gesturechange',1.4);
+    assert.equal(detail,0,'inline history/camera path also cannot open after focus departure');
+  });
+  test(surface+' Safari unchanged exact deliberate device and original blank camera gesture remain separate',()=>{
+    const f=fixture();f.safari('gesturestart',1);f.safari('gesturechange',1.4);
+    assert.equal(f.counts().drills,1);assert.equal(f.secondDrills(),0);assert.equal(f.counts().clicks,0);
+    const inline=fixture();let detail=0;inline.marker.dataset.brainKey='camera.fixture';inline.marker.dataset.nodeType='output';inline.marker.brainInlineDetail=true;inline.marker.brainZoom=()=>detail++;
+    inline.safari('gesturestart',1);inline.safari('gesturechange',1.4);assert.equal(detail,1,'unchanged deliberate inline detail action');
+    const blank=fixture();blank.focus(blank.stage);blank.safari('gesturestart',1,blank.stage);blank.safari('gesturechange',1.4,blank.stage);
+    assert(blank.scene.camera.distance<3.9);assert.equal(blank.counts().drills,0);assert.equal(blank.secondDrills(),0);
+  });
+
+  test(surface+' independent Safari outward camera draw cannot navigate retired A or a replacement scope',()=>{
+    const failures=[];
+    for(const mode of ['focus','scope','disable','collapse']){
+      const f=fixture();f.safari('gesturestart',1);
+      let foreignUp=0;
+      f.onDraw(()=>{
+        if(mode==='focus')f.focusEvent(f.second);
+        if(mode==='scope')f.scene.scope={...f.scope,goUp:()=>foreignUp++};
+        if(mode==='disable')f.marker.disabled=true;
+        if(mode==='collapse')f.stage.getBoundingClientRect=()=>({x:0,y:0,width:0,height:300});
+      });
+      f.safari('gesturechange',.75);
+      assert(f.scene.camera.distance>5.7);
+      if(f.counts().up+foreignUp!==0)failures.push({mode,oldUp:f.counts().up,foreignUp});
+    }
+    assert.deepEqual(failures,[],'no stale semantic outward navigation after camera draw');
+
+    const other=fixture(),transfer={key:'foreign-transfer'};other.safari('gesturestart',1);
+    other.onDraw(()=>{other.focusEvent(other.second);other.scene.zoomTransfer=transfer;});
+    other.safari('gesturechange',.75);assert.equal(other.counts().up,0);assert.equal(other.scene.zoomTransfer,transfer,'do not clear another transfer');
+    other.onDraw(null);other.safari('gesturechange',.65);assert.equal(other.counts().up,0,'remaining scale is camera-only');
+    const current=fixture();current.safari('gesturestart',1);current.safari('gesturechange',.75);
+    assert.equal(current.counts().up,1,'unchanged current deliberate outward gesture');
+    const blank=fixture();blank.focus(blank.stage);blank.safari('gesturestart',1,blank.stage);blank.safari('gesturechange',.75,blank.stage);
+    assert.equal(blank.counts().up,1,'blank stage outward behavior unchanged');
+  });
+  function deepCameraOnly(f){
+    f.focus(f.stage);f.hit(f.blank);
+    for(let i=0;i<4;i++)f.wheel(-100,{target:f.blank,composedPath:()=>[f.blank,f.stage]});
+    assert.equal(f.scene.camera.distance,3.2);assert.equal(f.counts().drills,0);
+    f.focus(f.marker);f.hit(f.marker);
+  }
+  test(surface+' fresh exact physical device at camera-only lower limit can continue deliberate semantic zoom once',()=>{
+    const f=fixture();deepCameraOnly(f);
+    f.wheel();assert.equal(f.counts().drills,1);
+    assert.deepEqual([f.scene.camera.yaw,f.scene.camera.pitch],[27,14]);
+    assert.equal(f.counts().clicks,0);assert.equal(f.scene.zoomTransfer,null);
+    f.wheel();assert.equal(f.counts().drills,1);
+  });
+  test(surface+' already deep camera still requires current physical admission before and after drawing',()=>{
+    for(const [why,change] of [['focus',f=>{f.focus(f.stage);return{};}],
+      ['foreign hit',f=>{f.hit(f.blank);return{};}],['overlap',f=>{f.stack([f.marker,{}]);return{};}],
+      ['retired owner',f=>{f.current(false);return{};}],['untrusted',()=>({isTrusted:false})],
+      ['uncancellable',()=>({cancelable:false})],['preconsumed',()=>({defaultPrevented:true})],
+      ['not cancelled',()=>({preventDefault(){}})],['scope moves after draw',f=>{f.onDraw(()=>{f.scene.scope={...f.scope};});return{};}],
+      ['focus moves after draw',f=>{f.onDraw(()=>f.focus(f.stage));return{};}]]) {
+      const f=fixture();deepCameraOnly(f);const options=change(f);f.wheel(-100,options);
+      assert.equal(f.counts().drills,0,why);assert.equal(f.counts().clicks,0,why);
+      assert(f.scene.zoomTransfer==null,why);
+    }
+  });
   test(surface+' intended physical device inward wheel crosses once through the existing zoom transfer, never clicks',()=>{
     for(const nested of [false,true]){
       const f=fixture();if(nested)f.hit({shadowRoot:{elementFromPoint:()=>f.child}});
@@ -200,7 +299,12 @@ for(const [surface,dir,sceneFile,brainFile] of [
     }
   });
   test(surface+' production marker callback admits only exact unique current hit and still-visible bound row',()=>{
-    const src=cut(brain,"    if(typeof node.wheelCurrent==='function'", "    if(node.kind==='input')");
+    const start="    if(typeof node.wheelCurrent==='function'&&typeof m.brainZoom==='function')m.brainWheelZoomCurrent=point=>{";
+    const end="    // A configured trigger can be an already admitted light/switch. Its\n";
+    assert.equal(brain.split(start).length,2,'one exact marker callback');
+    assert.equal(brain.split(end).length,2,'one exact following glyph boundary');
+    const src=cut(brain,start,end);
+    assert(src.endsWith('    };\n'),'extract only the complete callback before the device glyph');
     const install=new Function('node','m','hitVisible','hitStack',src);
     let allowed=true,visible=true,hits=[];const m={brainZoom(){}};
     install({wheelCurrent:()=>allowed},m,()=>visible,()=>hits);

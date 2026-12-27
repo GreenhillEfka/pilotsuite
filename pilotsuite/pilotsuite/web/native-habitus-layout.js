@@ -23,7 +23,67 @@
     return orders[surface].filter(role => !duplicates.has(role) && allowedKinds.has(roles.get(role)))
       .map(id => ({id,kind:roles.get(id),collapsed:surface === 'overview' && foldedOverview.has(id)}));
   }
-  const api = Object.freeze({plan});
+
+  // One admitted zone in member order. Each link is null or an owner-checked
+  // scalar projection: entity, recorded device, current Device Registry id, name.
+  function devicePlan(ids,links) {
+    if (!Array.isArray(ids)||ids.length>2048||!Array.isArray(links)||links.length!==ids.length||
+        new Set(ids).size!==ids.length) return null;
+    const field=(o,k)=>{const d=o&&Object.getOwnPropertyDescriptor(o,k);return d?.enumerable?d.value:undefined;};
+    const groups=new Map(), used=new Set(), devices=[];
+    const order=['light','media_player','climate','switch','fan','vacuum'];
+    const rank=e=>{const i=order.indexOf(e.split('.')[0]);return i<0?order.length:i;};
+    for (const [i,entity] of ids.entries()) {
+      if (typeof entity!=='string'||!/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(entity)) return null;
+      const row=field(links,i),id=field(row,'id');
+      if (field(row,'entity')!==entity||typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)||field(row,'device')!==id) continue;
+      const name=field(row,'name');
+      if (typeof name!=='string'||!name.trim()||name.length>128||/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(name)) continue;
+      const group=groups.get(id)??{id,name:name.trim(),entities:[]};
+      if (group.name!==name.trim()) group.name=null;
+      group.entities.push(entity);groups.set(id,group);
+    }
+    for (const group of groups.values()) {
+      if (!group.name||group.entities.length<2||group.entities.length>128) continue;
+      group.entities.sort((a,b)=>rank(a)-rank(b));
+      for (const id of group.entities) used.add(id);
+      Object.freeze(group.entities);devices.push(Object.freeze(group));
+    }
+    if (devices.length>128) return null;
+    return Object.freeze({devices:Object.freeze(devices),ungrouped:Object.freeze(ids.filter(id=>!used.has(id)))});
+  }
+
+  // Only the current zone's already admitted member snapshots. Never used for access.
+  function memberLabels(members) {
+    const labels=new Map(), reserved=new Set(), repeated=new Set();
+    if (!Array.isArray(members) || members.length>2048) return labels;
+    const own=(row,k)=>{
+      const d=Object.getOwnPropertyDescriptor(row??{},k);
+      return d?.enumerable && Object.hasOwn(d,'value') ? d.value : undefined;
+    };
+    const key=name=>name.normalize('NFC').replace(/\s+/gu,' ').trim();
+    for (let i=0;i<members.length;i++) {
+      const row=own(members,i), id=own(row,'id'), name=own(row,'name'), state=own(row,'state');
+      if (typeof id!=='string' || !/^[a-z0-9_]{1,48}\.[a-z0-9_]{1,192}$/.test(id) ||
+          typeof name!=='string' || !key(name) || typeof state!=='string' || !state.trim()) continue;
+      labels.set(id,labels.has(id) && labels.get(id)!==name ? null : name);
+    }
+    for (const [id,name] of labels) {
+      if (name===null) { labels.delete(id); continue; }
+      const k=key(name);
+      if (reserved.has(k)) repeated.add(k);
+      reserved.add(k);
+    }
+    for (const [id,name] of labels) {
+      if (name===id || !repeated.has(key(name))) continue;
+      const base=name+' ('+id+')';
+      let label=base;
+      for (let n=2;reserved.has(key(label));n++) label=base+' #'+n;
+      reserved.add(key(label));labels.set(id,label);
+    }
+    return labels;
+  }
+  const api = Object.freeze({plan,devicePlan,memberLabels});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PilotSuiteNativeHabitusLayout = api;
 })(globalThis);

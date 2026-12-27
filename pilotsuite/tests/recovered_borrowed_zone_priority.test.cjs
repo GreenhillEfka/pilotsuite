@@ -40,12 +40,12 @@ for(const [surface,file] of [['Native','custom_components/pilotsuite_single_acti
  }
  test(surface+' actual selected renderer presence and Lux-led readings before controls, scenes and helpers, Mini last',async()=>{
   const lux={entity:'sensor.lux',kind:'illuminance',name:'Fenster',value:42,unit:'lx'},temp={entity:'sensor.temp',kind:'temperature',name:'Temperatur',value:20.5,unit:'°C'},hum={entity:'sensor.hum',kind:'humidity',name:'Feuchte',value:55,unit:'%'};
-  const sensors=[{entity:'sensor.old',name:'Einzelmessung'}],data={zone:'Arbeitsbereich',members:[member('input_boolean.helper'),member('switch.socket'),member('media_player.audio'),member('light.a'),member('light.b'),member('light.a'),member('invalid'),member('sensor.not_control')],thermostats:[member('climate.thermostat')],scenes:[member('scene.saved')],readings:[temp,hum,lux],sensors:{items:sensors,truncated:false}};
+  const sensors=[{entity:'sensor.old',name:'Einzelmessung'}],data={zone:'Arbeitsbereich',members:[member('input_boolean.helper'),member('switch.socket'),member('media_player.audio'),member('light.a'),member('light.b'),member('light.a'),member('invalid'),member('sensor.not_control')],thermostats:[member('climate.thermostat')],scenes:[member('scene.saved')],readings:[hum,temp,lux],sensors:{items:sensors,truncated:false}};
   const actual=await fixture(data,{selected:true});assert.deepEqual(actual.reads,[['workspace',{anchor:'binary_sensor.fixture'}]]);assert.deepEqual(actual.events,['nav']);
   assert.deepEqual(actual.layouts,[{kind:'presence'},{kind:'metrics',readings:[lux,temp,hum]},
    {kind:'light',ids:['light.a','light.b']},{kind:'media',ids:['media_player.audio']},{kind:'climate',ids:['climate.thermostat']},{kind:'switch',ids:['switch.socket']},{kind:'scene',ids:['scene.saved']},
    {kind:'sensors',rows:sensors},{kind:'helpers',ids:['input_boolean.helper']},{kind:'mini'}]);
-  assert.deepEqual(actual.actions,['light.a','light.b','media_player.audio','climate.thermostat','switch.socket','scene.saved','input_boolean.helper']);assert.deepEqual(data.readings,[temp,hum,lux]);
+  assert.deepEqual(actual.actions,['light.a','light.b','media_player.audio','climate.thermostat','switch.socket','scene.saved','input_boolean.helper']);assert.deepEqual(data.readings,[hum,temp,lux]);
  });
  test(surface+' live zero Lux stays zero and an absent or unknown sample never reuses a number',async()=>{
   const lux={entity:'sensor.lux',kind:'illuminance',name:'Fenster',value:0,unit:'lx'};

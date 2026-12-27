@@ -47,8 +47,9 @@ function fixture(zoneSrc,brainSrc){
  let originalTicket={received:false},observing=null,wanted=null,detail=null,operationRead={clear:()=>log.push('clear-operation')},retry=null;
  const current=()=>ticketCurrent,stopDrillRegistry=t=>log.push('stop-watch'),pauseObservation=()=>log.push('pause'),setHistoricalStatus=text=>log.push(text),
  allowRead=(a,w,d)=>{retry={a,w,d};log.push('offer-retry');};
- const panel={setBrainWorkspaceSelection:()=>log.push('clear-selection')},start=function(){${capture}
- return {fail:(publication=false)=>{if(publication){${mark}}try{throw Error('workspace');${catcher}},
+ const panel={setBrainWorkspaceSelection:()=>log.push('clear-selection')},start=function(withPose=false){${capture}
+ const cameraOffer=withPose?{stop(){log.push('pose-stop');}}:null;let activeMiniCamera=cameraOffer;
+ return {fail:(publication=false)=>{if(publication){${mark}}try{try{throw Error('workspace');${catcher}},
   witness:typeof failedOverview==='undefined'?null:failedOverview};};
  const change=(kind)=>{
   if(kind==='selected'){zone={key:anchor};view.dataset.brainLevel='zone';}
@@ -70,7 +71,7 @@ function fixture(zoneSrc,brainSrc){
   if(kind==='new-ready'){scene.anatomyRenderer={geometryMode:'brain-volume-r48-v1'};scene.scope={spatialOverview:true};canvas={...canvas};canvases=[canvas];anatomyPreparation={signal:{aborted:false}};loadReady({...prior});}
   if(kind==='superseded')ticketCurrent=false;
  };
- return {start:()=>start.call(panel),change,log,calls,scene,stage,prior,ready:()=>overviewReadySurface,currentPrior:()=>overviewAnatomy,retry:()=>retry,overview:()=>showOverview(true),
+ return {start:(...args)=>start.call(panel,...args),change,log,calls,scene,stage,prior,ready:()=>overviewReadySurface,currentPrior:()=>overviewAnatomy,retry:()=>retry,overview:()=>showOverview(true),
  retryFresh(freshId=id){zone={key:anchor};view.dataset.brainLevel='zone';const fresh={visual_id:freshId},active=()=>currentOwner();
    const presentation=psSelectedBrainAnatomy(data,fresh,anchor,prior,active);
    return presentation?brain.showZoneAnatomy(presentation,active):false;},selected:()=>miniAnatomy,originalTicket};
@@ -123,3 +124,7 @@ for(const [i,[z,b]] of files.entries()){
   assert.equal(r.currentPrior(),prior);assert.deepEqual(r.log,['clear-operation']);assert.equal(r.retry(),null);
  });
 }
+
+for(const [i,[z,b]] of files.entries())test((i?'App mirror':'Native')+' failed selected drill retires the one-use pose through its actual outer cleanup',()=>{
+ const f=fixture(fs.readFileSync(path.join(root,z),'utf8'),fs.readFileSync(path.join(root,b),'utf8'));const step=f.start(true);step.fail();assert.equal(f.log.filter(v=>v==='pose-stop').length,1);
+});

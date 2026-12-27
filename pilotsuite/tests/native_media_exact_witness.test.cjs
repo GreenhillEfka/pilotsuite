@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const p=fs.existsSync(path.join(__dirname,'zone.js'))?path.join(__dirname,'zone.js'):path.join(__dirname,'../../custom_components/pilotsuite_single_action/zone.js');
 const s=fs.readFileSync(p,'utf8');
-const helper=s.slice(s.indexOf('function psNativeMediaWitnessRequired('),s.indexOf('// Generated package expectation.'));
+const helper=s.slice(s.indexOf('function psMediaMuteCurrent('),s.indexOf('// Generated package expectation.'));
 const methods=s.slice(s.indexOf('  scopedMediaCapabilities(scope,entity){'),s.indexOf('  scopedCameraAdapter('));
 const retirementMethod=s.slice(s.indexOf('  workspaceRetirementObserved(hass='),s.indexOf('  retireWorkspacePresentation('));
 const callMethod=s.slice(s.indexOf('  async call(op,data,timeoutMs='),s.indexOf('  observeWorkspaceRegistryLabels('));
@@ -80,4 +80,25 @@ test('STOP exact current active capability and existing one-use witness only',()
    const bad=prepare(app);change(bad);assert.equal(bad.send(),null);assert.deepEqual(bad.calls,[]);
   }
  }
+});
+
+test('mute exact current Boolean inverse, existing receipt only, no ambiguous state or group',()=>{
+ const prepare=(app=false)=>{
+  const f=fixture({app,exact:app});Object.assign(f.state.attributes,{supported_features:8,is_volume_muted:false,group_members:[f.id]});
+  f.row.facts[1]=8;f.row.facts[5]=[f.id];f.scope.device_scope.media_capabilities[f.id]={mute:true,sonos_group_singleton:true};
+  Object.assign(f.request,{kind:'mute',muted:true});if(!app){f.proof=f.read();f.proof.bind(f.scope);assert(f.proof.get(f.id));}return f;
+ };
+ for(const app of [false,true]){
+  const f=prepare(app);assert(f.send()?.submitted);assert.equal(f.calls[0][1].muted,true);
+  if(!app){assert.equal(f.calls[0][1].native_media_witness,f.row.token);assert.equal(f.send(),null);}
+  for(const change of [f=>f.state.attributes.is_volume_muted=true,f=>f.state.attributes.is_volume_muted=0,
+   f=>f.request.muted=1,f=>f.request.muted=false,f=>f.request.value=1,f=>f.state.state='standby',
+   f=>f.state.attributes.supported_features=4,f=>f.state.attributes.group_members=[f.id,'media_player.peer'],
+   f=>delete f.scope.device_scope.media_capabilities[f.id].sonos_group_singleton,
+   f=>f.state.attributes.assumed_state=null]){
+   const bad=prepare(app);change(bad);assert.equal(bad.send(),null);assert.deepEqual(bad.calls,[]);
+  }
+ }
+ const observed=prepare();observed.state.attributes.is_volume_muted=true;observed.proof.sync();observed.state.attributes.is_volume_muted=false;
+ assert.equal(observed.send(),null,'observed mute State loss irreversibly retires the exact receipt');
 });

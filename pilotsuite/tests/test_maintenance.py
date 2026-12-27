@@ -100,6 +100,34 @@ class UpdateViewTests(unittest.TestCase):
         self.assertEqual(3,len({r['version'] for r in rows}))
 
 
+class ReleasePackageMarkupTests(unittest.TestCase):
+    def package(self, markup):
+        import json
+        import re
+        match = re.search(r'<script type="application/json" id="app-release-package">(.*?)</script>', markup, re.S)
+        self.assertIsNotNone(match)
+        return json.loads(match[1]), match[1]
+
+    def test_canonical_workspace_embeds_only_bundled_package_metadata(self):
+        from pilotsuite.workspace_api import workspace_page
+        web = Path(__file__).resolve().parents[1] / 'pilotsuite' / 'web'
+        data, _ = self.package(workspace_page(web, canonical_build=True))
+        self.assertEqual({'version': VERSION, 'release_history': release_history()}, data)
+        self.assertNotIn('app-release-package', workspace_page(web, canonical_build=False))
+        self.assertNotIn('app-release-package', workspace_page(web, canonical_build=True, inventory_preview=True))
+
+    def test_package_notes_escape_script_terminator_without_changing_text(self):
+        from pilotsuite.workspace_api import workspace_page
+        web = Path(__file__).resolve().parents[1] / 'pilotsuite' / 'web'
+        notes = [{'version': VERSION, 'running': True, 'notes': '</script><img src=x>&'}]
+        with unittest.mock.patch('pilotsuite.core.maintenance.release_history', return_value=notes):
+            data, payload = self.package(workspace_page(web, canonical_build=True))
+        self.assertEqual({'version': VERSION, 'release_history': notes}, data)
+        self.assertNotIn('<', payload)
+        self.assertNotIn('>', payload)
+        self.assertNotIn('&', payload)
+
+
 class ExistingHelperInspectionTests(unittest.TestCase):
     def test_timer_storage_key_not_current_name_and_no_ownership_claim(self):
         rows=[{'entity_id':'timer.renamed','name':'Nachlauf','platform':'timer','unique_id':'original', 'decision':'unreviewed'}]

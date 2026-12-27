@@ -147,7 +147,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   const notice=make('p');notice.setAttribute('role','status');
   host.append(root,notice);
   let snapshot=null,pending=false,closed=false,scopeVersion=0,sourceDraft=null;
-  let artwork=null,artworkKey=null;
+  let artwork=null,artworkKey=null,availableHeading=null;
   const clearArtwork=()=>{if(artwork){artwork.onerror=null;artwork.remove();}artwork=null;artworkKey=null;};
 
   async function send(view,action){
@@ -166,14 +166,21 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
   function render(){
     const view=snapshot,active=root.getRootNode()?.activeElement;
     const keep=root.contains(active)?active?.dataset?.mediaControl:null;
-    const heading=make('h3',view?.name||'Mediengerät');heading.tabIndex=-1;
+    // A sibling jump focuses this heading. Leave it in place during a valid
+    // readback instead of removing it and trying to reclaim focus later.
+    const retain=view?.available&&availableHeading&&active===availableHeading&&
+      root.isConnected&&root.parentNode===host&&active.parentNode===root;
+    const heading=retain?active:make('h3'),name=view?.name||'Mediengerät';
+    if(heading.textContent!==name)heading.textContent=name;
+    if(!retain)heading.tabIndex=-1;
+    availableHeading=view?.available?heading:null;
     // HA may advance the action revision on unrelated readbacks. Rebuild
     // all revision-bound controls as before; retain only an unchanged local
     // artwork node in this same authorized card (not a response cache).
     const nextArtwork=view?.available&&view.cover?JSON.stringify([view.cover,view.title,view.source]):null;
     if(!nextArtwork||artworkKey!==nextArtwork||artwork?.parentNode!==root)clearArtwork();
-    for(const child of [...root.childNodes])if(child!==artwork)child.remove();
-    root.prepend(heading);
+    for(const child of [...root.childNodes])if(child!==artwork&&child!==heading)child.remove();
+    if(!retain)root.prepend(heading);
     const restore=()=>{
       if(!keep)return;
       const matching=[...root.querySelectorAll('[data-media-control]')].find(el=>el.dataset.mediaControl===keep);
@@ -199,7 +206,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     const actionable=view.powerOn&&['off','standby'].includes(view.playback)||
       view.powerOff&&!['off','standby'].includes(view.playback)||
       view.play&&view.playback!=='playing'||view.pause&&view.playback==='playing'||view.stop||
-      view.volumeSet&&view.volume!==null||view.volumeUp||view.volumeDown||view.sources.length>0||view.remoteKeys.length>0;
+      view.volumeSet&&view.volume!==null||view.volumeUp||view.volumeDown||view.mute!==null||view.sources.length>0||view.remoteKeys.length>0;
     const enabled=typeof onAction==='function'&&Boolean(view.revision)&&actionable;
     group.setAttribute('aria-label',enabled?'Mediensteuerung':'Medienstatus');
     if(!enabled)root.append(make('p','Für den aktuellen Zustand sind keine direkten Medienbefehle bestätigt.'));
@@ -237,6 +244,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
     }else if(view.volume!==null)group.append(make('p','Lautstärke '+Math.round(view.volume*100)+' %'));
     if(view.volumeDown)button('Leiser',{kind:'volume_down'});
     if(view.volumeUp)button('Lauter',{kind:'volume_up'});
+    if(view.mute!==null)button(view.mute?'Ton einschalten':'Stumm schalten',{kind:'mute',muted:!view.mute});
     if(view.sources.length){
       const label=make('label','Quelle '),select=make('select'),initial=view.sources.includes(view.currentSource)?view.currentSource:'';
       label.append(select);const placeholder=make('option','Quelle auswählen');placeholder.value='';placeholder.disabled=true;select.append(placeholder);
@@ -279,6 +287,7 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
      */
     update(payload){
       if(closed)return;
+      const previous=snapshot?.playback;
       snapshot=null;
       if(payload?.anchor===anchor&&payload.entity===entity&&payload.readable===true){
         const {state,capabilities}=payload;
@@ -305,6 +314,9 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
           source:available&&state.state!=='off'?safeText(attrs.source):'',
           cover:playing?mediaArtwork(entity,attrs.entity_picture):null,
           volume:available&&safeVolume(attrs.volume_level)?attrs.volume_level:null,
+          mute:available&&Object.hasOwn(capabilities??{},'mute')&&capabilities.mute===true&&Object.hasOwn(capabilities,'sonos_group_singleton')&&capabilities.sonos_group_singleton===true&&singleton&&owns(attrs,'group_members')&&
+            !['off','standby'].includes(state.state)&&owns(attrs,'supported_features')&&Number.isSafeInteger(attrs.supported_features)&&attrs.supported_features>=0&&
+            (attrs.supported_features&8)!==0&&owns(attrs,'is_volume_muted')&&Object.hasOwn(Object.getOwnPropertyDescriptor(attrs,'is_volume_muted'),'value')&&typeof attrs.is_volume_muted==='boolean'?attrs.is_volume_muted:null,
           volumeSet:capabilities?.volume===true,volumeUp:volumeStep&&capabilities?.volume_up===true,
           volumeDown:volumeStep&&capabilities?.volume_down===true,play:singleton&&capabilities?.play===true,
           pause:singleton&&capabilities?.pause===true,
@@ -314,7 +326,10 @@ export function mountZoneMediaDetail(host,{anchor,entity,onAction}={}){
       }
       if(sourceDraft&&(!snapshot?.available||snapshot.universalReadOnly||!snapshot.revision||snapshot.currentSource!==sourceDraft.base||
         !snapshot.sources.includes(sourceDraft.choice)))sourceDraft=null;
-      if(!snapshot?.available){scopeVersion++;notice.textContent='';}
+      const next=snapshot?.playback;
+      if(!snapshot?.available||(previous!==next&&[previous,next].some(state=>state==='standby'||state==='off'))){
+        scopeVersion++;notice.textContent='';
+      }
       render();
     },
     destroy(){closed=true;snapshot=null;sourceDraft=null;clearArtwork();root.remove();notice.remove();}

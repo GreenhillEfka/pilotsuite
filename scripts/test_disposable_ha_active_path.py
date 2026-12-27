@@ -939,7 +939,96 @@ async def run_historical_pin_browser(hass,temp,comp,admin,tokens,url,reg,motion,
       if reload_unsubscribe:reload_unsubscribe()
 
 
+async def run_configured_wait_core_fixture(hass,admin,anchor,motion,guard,gate,timer,light,call_fixture):
+    from custom_components.pilotsuite_single_action.brain_provenance import BrainBinding,configured_active_pairs,project_literal_global_condition,retained_literal_condition_review
+    from custom_components.pilotsuite_single_action.parameters import native_component
+    rule='automation.chain_fixture'
+    loaded=native_component(hass,'automation').get_entity(rule)
+    assert loaded is not None and loaded.entity_id==rule and loaded.hass is hass
+    assert configured_active_pairs(loaded.raw_config)==()
+    binding=BrainBinding(anchor,rule,'chain_fixture',frozenset({motion,guard}))
+    readable=lambda e:e in binding.inputs and admin.permissions.check_entity(e,'read')
+    def snap():
+      states={k:hass.states.get(k) for k in (rule,light,timer,guard,gate)}
+      assert all(v is not None and v.entity_id==k for k,v in states.items())
+      r=states[rule];current=r.attributes.get('current')
+      assert type(current) is int and current in (0,1)
+      return {'ruleState':r.state,'current':current,'output':hass.states.get(light).state,
+              'timer':hass.states.get(timer).state,'guard':hass.states.get(guard).state,'gate':hass.states.get(gate).state}
+    def expected(current,output,timer_state,guard_state='on',gate_state='off'):
+      return {'ruleState':'on','current':current,'output':output,'timer':timer_state,'guard':guard_state,'gate':gate_state}
+    off=expected(0,'off','idle','off');held=expected(1,'off','idle')
+    completed=expected(0,'on','active','on','on');timed_out=expected(0,'off','idle')
+    async def observe(wanted,seconds):
+      limit=asyncio.get_running_loop().time()+seconds
+      while snap()!=wanted and asyncio.get_running_loop().time()<limit:
+        await asyncio.sleep(.025)
+      actual=snap();assert actual==wanted,actual
+      return actual
+    async def run_ids():
+      rows=await async_list_traces(hass,'automation',rule)
+      return {row['run_id'] for row in rows}
+    async def begin(guard_state):
+      assert snap()['current']==0
+      await call_fixture('light','turn_off',light)
+      await call_fixture('timer','cancel',timer)
+      hass.states.async_set(guard,guard_state,{'friendly_name':'Fixture wait guard'})
+      hass.states.async_set(gate,'off',{'friendly_name':'Fixture wait gate'})
+      hass.states.async_set(motion,'off',{'device_class':'motion','friendly_name':'Fixture wait trigger'})
+      await hass.async_block_till_done()
+      assert snap()==expected(0,'off','idle',guard_state)
+      before=await run_ids()
+      hass.states.async_set(motion,'on',{'device_class':'motion','friendly_name':'Fixture wait trigger'},context=Context())
+      return before
+    async def new_trace(before):
+      fresh=await run_ids()-before;assert len(fresh)==1
+      run=next(iter(fresh))
+      raw=await async_get_trace(hass,rule,run)
+      assert raw['run_id']==run and raw['item_id']==binding.native_rule_id and raw['state']=='stopped'
+      return raw,run
+    assert snap()==off
+    receipts=[]
+    for op in ('wait_start','wait_release','wait_start_timeout','wait_timeout','wait_blocked'):
+      trace=None
+      if op in ('wait_start','wait_start_timeout'):
+        before=await begin('on')
+        state=await observe(held,2)
+      elif op=='wait_release':
+        assert snap()==held
+        hass.states.async_set(gate,'on',{'friendly_name':'Fixture wait gate'})
+        state=await observe(completed,4)
+        await hass.async_block_till_done()
+        raw,run=await new_trace(before)
+        assert raw['script_execution']=='finished' and raw['last_step']=='action/2'
+        assert {'action/0','action/1','action/2'}<=set(raw['trace'])
+        trace='finished'
+      elif op=='wait_timeout':
+        assert snap()==held
+        state=await observe(timed_out,12)
+        await hass.async_block_till_done()
+        raw,run=await new_trace(before)
+        review=retained_literal_condition_review([raw],binding,loaded.raw_config,readable)
+        assert review['observed_wait_timeout_stops']['count']==1 and review['coverage']=='retained_qualified_only'
+        assert raw['last_step']=='action/0' and not set(raw['trace'])&{'action/1','action/2'}
+        trace='timeout'
+      else:
+        before=await begin('off')
+        await hass.async_block_till_done()
+        state=snap();assert state==off
+        raw,run=await new_trace(before)
+        blocked=project_literal_global_condition(raw,binding,run,loaded.raw_config,readable)
+        assert blocked and blocked['outcome']=='blocked' and blocked['condition']==guard
+        trace='blocked'
+      assert state==snap()
+      receipts.append({'op':op,'state':state,'trace':trace})
+    return receipts
+
+
 async def main():
+  wait_core='--configured-wait-core' in sys.argv
+  if wait_core:
+    # Core-only: do not run the inherited stock browser transport.
+    assert sys.argv[1:]==['--configured-wait-core'] and __version__=='2026.12.3'
   with tempfile.TemporaryDirectory() as temp:
     comp='pilotsuite_single_action'
     src=Path(__file__).resolve().parents[1]/'custom_components'/comp
@@ -947,7 +1036,7 @@ async def main():
     # The mixed/saved-scene fixture attests the actual disposable copy.
     # CI intentionally inherits the checkout on PYTHONPATH for other tests;
     # place this fixture's copied integration first before Core imports it.
-    if '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv or '--departure-coverage' in sys.argv or '--departure-coverage-browser' in sys.argv or '--passive-timer-projection' in sys.argv or '--overview-reenable-proof' in sys.argv or '--timer-identity-sidecar' in sys.argv or '--overview-live-browser' in sys.argv or '--scene-aftercheck-browser' in sys.argv or '--historical-spur-revision' in sys.argv or '--historical-pin-browser' in sys.argv:
+    if wait_core or '--scene-overlap' in sys.argv or '--mixed-scene-dry' in sys.argv or '--departure-coverage' in sys.argv or '--departure-coverage-browser' in sys.argv or '--passive-timer-projection' in sys.argv or '--overview-reenable-proof' in sys.argv or '--timer-identity-sidecar' in sys.argv or '--overview-live-browser' in sys.argv or '--scene-aftercheck-browser' in sys.argv or '--historical-spur-revision' in sys.argv or '--historical-pin-browser' in sys.argv:
       sys.path.insert(0,temp)
     staged_undo='--direct-undo-timeline' in sys.argv
     direct_undo=staged_undo or '--direct-undo-timeline-default' in sys.argv
@@ -1015,6 +1104,14 @@ async def main():
           'triggers':[{'trigger':'state','entity_id':'binary_sensor.overview_motion','to':'on'}],
           'actions':[{'action':'timer.start','target':{'entity_id':'timer.overview_fixture'}},
                      {'action':'light.turn_on','target':{'entity_id':'light.alternate_fixture'}}]})
+    wait_guard='binary_sensor.wait_guard_fixture';wait_gate='binary_sensor.wait_gate_fixture'
+    if wait_core:
+      # One literal state condition, one real conditional wait with abort
+      # timeout, then the existing inert timer/light actions. This recipe
+      # is deliberately NOT a configured_active_pairs candidate.
+      config['automation'][0]['conditions']=[{'condition':'state','entity_id':wait_guard,'state':'on'}]
+      config['automation'][0]['actions'].insert(0,{'wait_template':"{{ is_state('binary_sensor.wait_gate_fixture', 'on') }}",
+        'timeout':'00:00:10','continue_on_timeout':False})
     timeline_route='--timeline-route' in sys.argv
     timeline_proof=timeline_route or '--timeline-proof' in sys.argv
     if timeline_proof:
@@ -1110,9 +1207,9 @@ async def main():
     await hass.async_start()
     historical_pin_owner='--historical-pin-owner-browser' in sys.argv
     scene_aftercheck_owner='--scene-aftercheck-owner-browser' in sys.argv
-    if aftercheck and not scene_aftercheck_owner or direct_undo or (mixed_dry and not overlap) or overview_browser or departure or historical_pin_browser and not historical_pin_owner:await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
+    if aftercheck and not scene_aftercheck_owner or direct_undo or (mixed_dry and not overlap) or overview_browser or wait_core or departure or historical_pin_browser and not historical_pin_owner:await hass.auth.async_create_user('Fixture owner',group_ids=[GROUP_ID_ADMIN])
     admin=await hass.auth.async_create_user('Scoped test admin',group_ids=[GROUP_ID_ADMIN])
-    if aftercheck and not scene_aftercheck_owner or direct_undo or (mixed_dry and not overlap) or overview_browser or departure or historical_pin_browser and not historical_pin_owner:assert not admin.is_owner
+    if aftercheck and not scene_aftercheck_owner or direct_undo or (mixed_dry and not overlap) or overview_browser or wait_core or departure or historical_pin_browser and not historical_pin_owner:assert not admin.is_owner
     if historical_pin_owner:assert historical_pin_browser and admin.is_owner
     if scene_aftercheck_owner:assert aftercheck and '--scene-aftercheck-browser' in sys.argv and admin.is_owner
     viewer=await hass.auth.async_create_user('Scoped test viewer',group_ids=[GROUP_ID_USER])
@@ -1143,6 +1240,11 @@ async def main():
       entry=reg.async_get_or_create('binary_sensor','proof_test',name,suggested_object_id=name)
       reg.async_update_entity(entry.entity_id,area_id=area.id,labels={top,tag} if name=='anchor' else {tag})
     hass.states.async_set('binary_sensor.anchor','off',{'device_class':'occupancy'})
+    if wait_core:
+      for name,friendly in (('wait_guard_fixture','Fixture wait guard'),('wait_gate_fixture','Fixture wait gate')):
+        entry=reg.async_get_or_create('binary_sensor','proof_test',name,suggested_object_id=name)
+        reg.async_update_entity(entry.entity_id,area_id=area.id,labels={tag})
+        hass.states.async_set(entry.entity_id,'off',{'friendly_name':friendly})
     for entity in ('automation.chain_fixture',motion,timer,light)+((alt_timer,alt_light) if choose else (alt_light,) if multi or aftercheck else ()):
       reg.async_update_entity(entity,area_id=area.id,labels={tag})
     if direct_undo:
@@ -1171,6 +1273,24 @@ async def main():
         assert (await ws.receive_json())['type']=='auth_ok'
         await ws.send_json({'id':1,'type':comp+'/brain_runs','anchor':anchor})
         return await ws.receive_json()
+
+    if wait_core:
+      from custom_components.pilotsuite_single_action import native
+      from test_native_workspace_install_core import assert_disposable_modules
+      try:
+        assert_disposable_modules(Path(temp)/'custom_components'/comp,'','.native','.brain_provenance')
+        assert native.OVERVIEW_ACTIVE_PATHS_READY is False and admin.is_admin and not admin.is_owner
+        hass.states.async_set(motion,'off',{'device_class':'motion','friendly_name':'Fixture wait trigger'})
+        await hass.async_block_till_done()
+        async def call_fixture(domain,action,entity):
+          assert (domain,action,entity) in {('light','turn_off',light),('timer','cancel',timer)}
+          await hass.services.async_call(domain,action,{'entity_id':entity},blocking=True,context=Context())
+          await hass.async_block_till_done()
+        result=await run_configured_wait_core_fixture(hass,admin,'binary_sensor.anchor',motion,wait_guard,wait_gate,timer,light,call_fixture)
+        assert native.OVERVIEW_ACTIVE_PATHS_READY is False
+      finally:await hass.async_stop()
+      print('PILOTSUITE_CONFIGURED_WAIT_CORE:'+json.dumps({'version':__version__,'stages':result,'overview_gate_enabled':False,'browser':False}),flush=True)
+      return
 
     if historical_pin_browser:
       try:await run_historical_pin_browser(hass,temp,comp,admin,tokens,url,reg,motion,timer,light)
@@ -2208,6 +2328,7 @@ async def main():
           assert {r['light']:r['step_number'] for r in rows}=={light:2,alt_light:3}, rows
           prefix='action/0/then/' if guarded else 'action/'
           assert {r['light']:r['output_step'] for r in rows}=={light:prefix+'1',alt_light:prefix+'2'}, rows
+          assert {(r['timer_step_number'],r['timer_step']) for r in rows}=={(1,prefix+'0')}, rows
         assert not (await query(tokens[1])).get('success')
         await service('light','turn_off',alt_light)
         await service('light','turn_on',alt_light)
@@ -2351,7 +2472,10 @@ async def main():
               can_use=allowed.__contains__,now=utcnow(),rule_enabled_since=rule_state.last_changed)
       positive=proof()
       assert positive and positive[domain]==light and positive['timer']==timer, positive
-      assert frozenset(positive)==frozenset({'input','rule','timer',domain,'finishes_at','timer_updated',domain+'_updated','timer_context',domain+'_context'})
+      assert frozenset(positive)==frozenset({'input','rule','timer',domain,'finishes_at','timer_updated',domain+'_updated','timer_context',domain+'_context','step_number','output_step','timer_step_number','timer_step'})
+      expected_step='action/0/choose/1/sequence/1' if choose else 'action/0/then/1' if guarded else 'action/1'
+      assert (positive['step_number'],positive['output_step'])==(2,expected_step),positive
+      assert (positive['timer_step_number'],positive['timer_step'])==(1,expected_step[:-1]+'0'),positive
       assert positive[domain+'_context']==hass.states.get(light).context.id
       assert positive['timer_context']==hass.states.get(timer).context.id
       assert positive[domain+'_updated']==hass.states.get(light).last_updated.isoformat()

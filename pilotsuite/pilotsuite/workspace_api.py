@@ -1,15 +1,16 @@
 """Progressive workspace shell. The existing HTML and configuration owners stay canonical."""
 import re
+import json
 from html import escape
 from pathlib import Path
 from aiohttp import web
 from . import VERSION
 from .panel_assets import PANEL_ASSETS, PANEL_DATA_ASSETS
 
-ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js", "stock-habitus-inventory.js", "stock-brain.js", "stock-brain-motion.js", "stock-scene-preview.js", "legacy-habitus-observer.js", "legacy-habitus-session.js", "legacy-zone-history.js")
+ASSETS = ("rooms.js", "rooms.css", "workspace-model.js", "workspace.js", "workspace.css", "appearance.js", "presence-shadow.js", "zone-presence.js", "zone-presence.css", "zone-presence-model.js", "light-dependencies.js", "release-header.js", "native-habitus-layout.js", "stock-habitus-inventory.js", "stock-brain.js", "stock-brain-motion.js", "stock-brain-rule-projection.js", "stock-brain-trace-projection.js", "stock-scene-preview.js", "legacy-habitus-observer.js", "legacy-habitus-session.js", "legacy-zone-history.js")
 INVENTORY_ROUTE = 'synthetic-inventory-preview'
 # Bump only after the release notes and verified/open statements were reviewed.
-PROJECT_WIKI_TARGET = "0.1.0-alpha.144"
+PROJECT_WIKI_TARGET = "0.1.0-alpha.145"
 
 def register_project_wiki(app: web.Application, web_dir: Path) -> None:
     async def documentation(request: web.Request) -> web.Response:
@@ -73,6 +74,15 @@ def workspace_page(web_dir: Path, *, chat: bool = False, run_inspector: bool = F
             '<a class="mode" data-ps-primary-styx href="chat">Styx</a>', 1)
     if canonical_build and not inventory_preview:
         from .soundcloud_favorite import unbound_zone_favorite_section
+        from .core.maintenance import release_history
+
+        # Local bundled package notes only. No service.status(), HA State,
+        # Store metadata, credentials or application authority.
+        package = json.dumps({'version': VERSION, 'release_history': release_history()},
+                             ensure_ascii=True, separators=(',', ':'))
+        package = package.replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
+        source = source.replace('</body>', '<script type="application/json" id="app-release-package">'
+                                + package + '</script>\n  </body>', 1)
 
         source = source.replace('<div id="zone-tabs"',
             '<section class="panel" id="logic-visualization" aria-labelledby="logic-visualization-title">'
@@ -110,7 +120,7 @@ def register_workspace(app: web.Application, web_dir: Path) -> None:
             raise web.HTTPNotFound()
         return web.FileResponse(web_dir / name, headers={"Cache-Control": "no-cache"})
     register_project_wiki(app, web_dir)
-    app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js|stock-habitus-inventory[.]js|stock-brain[.]js|stock-brain-motion[.]js|stock-scene-preview[.]js|legacy-habitus-(?:observer|session)[.]js|legacy-zone-history[.]js}', asset)
+    app.router.add_get('/assets/{name:rooms[.](?:js|css)|workspace(?:-model)?[.]js|workspace[.]css|appearance[.]js|presence-shadow[.]js|zone-presence(?:-model)?[.]js|zone-presence[.]css|light-dependencies[.]js|release-header[.]js|native-habitus-layout[.]js|stock-habitus-inventory[.]js|stock-brain[.]js|stock-brain-motion[.]js|stock-brain-rule-projection[.]js|stock-brain-trace-projection[.]js|stock-scene-preview[.]js|legacy-habitus-(?:observer|session)[.]js|legacy-zone-history[.]js}', asset)
 
     async def panel_asset(request: web.Request) -> web.Response:
         name = request.match_info["name"]

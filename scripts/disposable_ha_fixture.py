@@ -96,7 +96,8 @@ async def main():
         undo_host_test = app_undo_test or native_undo_test
         app_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-qualified-humidity']
         native_humidity_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-qualified-humidity']
-        admin_configured_ui_save_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui-save']
+        admin_configured_ui_shared_review_save_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui-shared-review-save']
+        admin_configured_ui_save_test = admin_configured_ui_shared_review_save_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui-save']
         admin_configured_ui_test = admin_configured_ui_save_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-ui']
         admin_configured_registry_test = admin_configured_ui_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery-registry-watch']
         admin_configured_discovery_test = admin_configured_registry_test or sys.argv[1:] == ['--native-browser','--native-sidebar','--native-staged-configured-discovery']
@@ -122,7 +123,8 @@ async def main():
         app_manual_route_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-manual-route-app']
         app_finite_route_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-app-host','--native-staged-finite-route-app']
         app_route_fixture = app_manual_route_test or app_finite_route_test
-        dense_homonym_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain-homonyms']
+        dense_zone_secondaries_test = sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain-zone-secondary-homonyms']
+        dense_homonym_test = dense_zone_secondaries_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain-homonyms']
         dense_brain_test = dense_homonym_test or sys.argv[1:] == ['--native-browser','--native-app-host','--native-dense-brain']
         offmap_original_test = roster_focus_test or dense_brain_test or sys.argv[1:] in (['--native-browser','--native-offmap-original'],['--native-browser','--native-app-host','--native-offmap-original'])
         climate_overview_test = sys.argv[1:] == ['--native-browser','--native-sidebar','--native-handoff-app-optical-climate']
@@ -1152,6 +1154,20 @@ actions:
                             assert len({row['registry_id'] for row in rows})==2 and len({row['entity'] for row in rows})==2
                             return rows
                         dense_brain['homonyms']=dense_homonym_receipt()
+                    if dense_zone_secondaries_test:
+                        # Same five existing, inert stock registry rows. Only
+                        # the two existing homonym names differ from default.
+                        def dense_zone_secondary_receipt():
+                            rows=[]
+                            for entity in switches:
+                                row=registry.async_get(entity);sample=hass.states.get(entity)
+                                assert row.device_id==hardware.id and owner_tag in row.labels and sample.entity_id==row.entity_id==entity
+                                assert row.original_name==sample.attributes['friendly_name'] and sample.state=='off'
+                                rows.append({'entity':entity,'registry_id':row.id,'name':sample.attributes['friendly_name'],'state':sample.state})
+                            assert len(rows)==len({row['entity'] for row in rows})==len({row['registry_id'] for row in rows})==5
+                            assert rows[-2:]==dense_homonym_receipt()
+                            return {'device_id':hardware.id,'rows':rows}
+                        dense_brain['zone_secondaries']=dense_zone_secondary_receipt()
                 offmap_calls=[];hass.bus.async_listen(EVENT_CALL_SERVICE,lambda event:offmap_calls.append(event.data.get('domain','?')))
                 offmap_armed=False;offmap_changed=False
                 original_subrooms=native_module.existing_subrooms
@@ -1732,10 +1748,13 @@ actions:
                 if admin_configured_ui_save_test:
                     discovery_preserve_label=labels.async_create('Fixture Discovery Preserve').label_id
                     assert discovery_preserve_label not in (discovery_tag,discovery_other_tag,'habitus_zone')
-                    discovery_save_candidate=registry.async_get('light.fixture_discovery_003')
-                    assert not discovery_save_candidate.labels and discovery_save_candidate.area_id==discovery_anchor.area_id
-                    discovery_save_candidate=registry.async_update_entity(discovery_save_candidate.entity_id,labels={discovery_preserve_label})
-                    assert discovery_save_candidate.labels=={discovery_preserve_label}
+                    discovery_save_entity='light.fixture_discovery_001' if admin_configured_ui_shared_review_save_test else 'light.fixture_discovery_003'
+                    discovery_save_candidate=registry.async_get(discovery_save_entity)
+                    initial_zone_labels={discovery_other_tag} if admin_configured_ui_shared_review_save_test else set()
+                    assert discovery_save_candidate.labels==initial_zone_labels and discovery_save_candidate.area_id==discovery_anchor.area_id
+                    discovery_save_before_labels=frozenset(initial_zone_labels | {discovery_preserve_label})
+                    discovery_save_candidate=registry.async_update_entity(discovery_save_candidate.entity_id,labels=set(discovery_save_before_labels))
+                    assert discovery_save_candidate.labels==discovery_save_before_labels
                     assert hass.states.get(discovery_save_candidate.entity_id) is None
                     discovery_preserve_row=labels.async_get_label(discovery_preserve_label)
                     assert discovery_preserve_row is not None
@@ -1813,7 +1832,8 @@ actions:
                     discovery_ui_candidate=registry.async_get('light.fixture_discovery_002')
                     assert discovery_ui_candidate.labels==set() and discovery_ui_candidate.area_id==discovery_anchor.area_id
                     admin_discovery['editor_candidate']={'entity':discovery_ui_candidate.entity_id,'label':discovery_tag,'untagged':True}
-                    if admin_configured_ui_save_test:admin_discovery['editor_save_candidate']={'entity':discovery_save_candidate.entity_id,'label':discovery_tag,'preserve':discovery_preserve_label}
+                    if admin_configured_ui_save_test:admin_discovery['editor_save_candidate']={'entity':discovery_save_candidate.entity_id,'label':discovery_tag,'preserve':discovery_preserve_label,
+                        **({'other_zone_tag':discovery_other_tag} if admin_configured_ui_shared_review_save_test else {})}
             qualified_humidity={}
             if humidity_test:
                 import hashlib
@@ -2148,10 +2168,10 @@ actions:
                         current_saved=registry.async_get(discovery_save_candidate.entity_id)
                         assert hass.states.get(current_saved.entity_id) is None and labels.async_get_label(discovery_preserve_label) is discovery_preserve_row
                         assert (current_saved.id,current_saved.unique_id,current_saved.device_id,current_saved.area_id,current_saved.name)==(discovery_save_candidate.id,discovery_save_candidate.unique_id,discovery_save_candidate.device_id,discovery_save_candidate.area_id,discovery_save_candidate.name)
-                        if ('light.fixture_discovery_003','update') in discovery_registry_receipts:
-                            assert discovery_registry_mutated and current_saved.labels=={discovery_preserve_label,discovery_tag}
-                            expected_discovery_receipts.append(('light.fixture_discovery_003','update'))
-                        else:assert current_saved.labels=={discovery_preserve_label}
+                        if (discovery_save_candidate.entity_id,'update') in discovery_registry_receipts:
+                            assert discovery_registry_mutated and current_saved.labels==discovery_save_before_labels | {discovery_tag}
+                            expected_discovery_receipts.append((discovery_save_candidate.entity_id,'update'))
+                        else:assert current_saved.labels==discovery_save_before_labels
                     assert discovery_registry_receipts==expected_discovery_receipts
                     assert discovery_events==['entity_registry_updated']*len(expected_discovery_receipts)
                     reply({'admin_discovery_audit':operation,'admin':user.is_admin,'owner':user.is_owner,'registry_events':len(discovery_events),'services':len(discovery_services),'role_events':len(discovery_roles),'canonical_gate':False,'copied_gate':True});continue
@@ -2369,7 +2389,19 @@ actions:
                     reply({'handoff_panel':mode,'visible':current_panel.show_in_sidebar,'protocol':current_panel.config['pilotsuite_control_protocol'],
                            'native_light_calls':len(native_light_calls)});continue
                 if media_sibling_test and data.get('operation')=='native_media_siblings':
-                    mode=data['value'];assert mode in ('audit','move_area','restore','revoke')
+                    mode=data['value'];assert mode in ('audit','move_area','restore','revoke','next_title')
+                    if mode in ('next_title','restore'):
+                        player=media_loaded['first']
+                        player_id=media_siblings['first']['entity']
+                        assert media_component.get_entity(player_id) is player and player.entity_id==player_id
+                        assert registry.async_get(player_id).id==media_siblings['first']['registry_id']
+                        prior_title=hass.states.get(player_id).attributes['media_title']
+                        if mode=='next_title':assert prior_title=='Fixture playback title'
+                        expected_title='Fixture next title' if mode=='next_title' else 'Fixture playback title'
+                        if prior_title!=expected_title:
+                            player._attr_media_title=expected_title
+                            player.async_write_ha_state()
+                        assert hass.states.get(player_id).attributes['media_title']==expected_title
                     second=media_siblings['second']['entity']
                     if mode=='move_area':
                         registry.async_update_entity(second,area_id=foreign_owner.area_id)
@@ -2522,7 +2554,8 @@ actions:
                     await hass.async_block_till_done()
                     row=registry.async_get(dense_revoked);assert row.id==dense_prior.id
                     reply({'native_dense_brain':mode,'admitted':owner_tag in row.labels,'same_device':row.device_id==hardware.id,
-                           'service_calls':len(offmap_calls),**({'homonyms':dense_homonym_receipt()} if dense_homonym_test else {})});continue
+                           'service_calls':len(offmap_calls),**({'homonyms':dense_homonym_receipt()} if dense_homonym_test else {}),
+                           **({'zone_secondaries':dense_zone_secondary_receipt()} if dense_zone_secondaries_test else {})});continue
                 if roster_focus_test and data.get('operation')=='native_roster_focus':
                     mode=data['value'];assert mode in ('audit','registry_revoke','restore')
                     if mode=='registry_revoke':

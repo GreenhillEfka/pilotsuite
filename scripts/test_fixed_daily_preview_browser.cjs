@@ -21,8 +21,18 @@ async function checkFixedDaily(browser){
    const next={at:new Date(Date.now()+3600000).toISOString(),zone:'Europe/Berlin',evaluated_at:now,state_updated_at:precise};
    const rule={entity,name:'Zeitregel',state:'on',sources:[{kind:'time'}],targets:[],steps:[],configured_next_time:next};
    const state={entity_id:entity,state:'on',last_updated:precise.replace('+00:00','Z'),attributes:{}};
-   window.calls=[];window.rule=rule;window.panel=el;window.state=state;
+   window.calls=[];window.rule=rule;window.panel=el;window.state=state;window.configuredTimeWatch=null;
+   // Authored browser fixture: emulate only the existing App registry-watch
+   // lifetime; the production selected read still owns ACK/current/stop.
+   // No synthetic registry map and no extra HA business request.
+   const watchNativeBrainScope=invalidate=>{
+     let stopped=false,confirmed=false;
+     const handle={ready:Promise.resolve().then(()=>{confirmed=!stopped;return confirmed;}),
+       current:()=>confirmed&&!stopped,stop:()=>{stopped=true;confirmed=false;}};
+     window.configuredTimeWatch=handle;return handle;
+   };
    el.hass={connection:Object.assign(new EventTarget(),{connected:true}),user:{id:'fixture',is_admin:true},states:{[entity]:state},
+    ...(app?{panelContract:{mode:'native',legacy:false},watchNativeBrainScope}:{}),
     callWS:async req=>{
      calls.push(req);
      const type=req.type.split('/').at(-1);
@@ -35,10 +45,12 @@ async function checkFixedDaily(browser){
   },app);
   const note=page.locator('[data-brain-configured-next-time]');
   await note.waitFor({state:'visible'});
+  if(app)assert.equal(await page.evaluate(()=>window.configuredTimeWatch?.current()===true),true);
   assert.match(await note.textContent(),/^Zum Stand .*nächster konfigurierter Zeitpunkt: .*Europe\/Berlin.*Bedingungen können die Ausführung verhindern\.$/);
   async function fresh(){
    await page.evaluate(()=>{panel.ha={...panel.ha,user:{id:'fixture',is_admin:true}};window.open();});
    await note.waitFor({state:'visible'});
+   if(app)assert.equal(await page.evaluate(()=>window.configuredTimeWatch?.current()===true),true);
    return page.evaluate(()=>calls.length);
   }
   async function withdrawn(before){

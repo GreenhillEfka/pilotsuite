@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/workspace.js'),'utf8');
 const start=source.indexOf('event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);');
-const end=source.indexOf('const href=a?.getAttribute',start);
+const end=source.indexOf('const sidebarUtility=a&&sidebar.contains(a),maintenanceSection=',start);
 assert(start>=0&&end>start,'actual App hash menu handler');
 const raw=source.slice(start,end),branchEnd=raw.lastIndexOf('return;');assert(branchEnd>0);
 const branch='(function(a,event){'+raw.slice(0,branchEnd)+'return;})';

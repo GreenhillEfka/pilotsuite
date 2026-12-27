@@ -5,7 +5,7 @@ const A='binary_sensor.old_a',B='binary_sensor.new_b';
 const methodSource=(start,end)=>{const a=zone.indexOf(start),b=zone.indexOf(end,a);assert(a>=0&&b>a);return zone.slice(a,b);};
 const methods=new Function('return class {'+methodSource('  workspaceLocation(){','  consumeUtilityReturn()')+'}')().prototype;
 const handlerStart=app.indexOf("nativePanel.addEventListener('ps-native-workspace-location',event=>{"),handlerEnd=app.indexOf('   nativeHost.replaceChildren(nativePanel);',handlerStart);assert(handlerStart>=0&&handlerEnd>handlerStart);
-const menuStart=app.indexOf('event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);'),menuEnd=app.indexOf('const href=a?.getAttribute',menuStart);assert(menuStart>=0&&menuEnd>menuStart);
+const menuStart=app.indexOf('event.preventDefault();event.stopImmediatePropagation();const next=route(a.hash);'),menuEnd=app.indexOf('const sidebarUtility=a&&sidebar.contains(a),maintenanceSection=',menuStart);assert(menuStart>=0&&menuEnd>menuStart);
 const menuSource=app.slice(menuStart,menuEnd),branchEnd=menuSource.lastIndexOf('return;');assert(branchEnd>0);
 const exactZone=x=>typeof x==='string'&&/^binary_sensor\.[a-z0-9_]{1,128}$/.test(x)?x:null;
 function fixture(width=1280){

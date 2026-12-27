@@ -1,6 +1,9 @@
 const byId = (id) => document.getElementById(id);
 const structureOnly = document.body.dataset.psFoundation === 'true';
 const foundationStatusOnly = structureOnly && document.body.dataset.psOperatorPreview !== 'true';
+// Same canonical Ingress placement as the main workspace. The browser's
+// exact stock owner, not the App service snapshot, supplies this view.
+const directStockMain = document.body.dataset.psOperatorPreview !== 'true' && /^\/api\/hassio_ingress\/[A-Za-z0-9_-]+\/$/.test(window.location.pathname) && !!document.querySelector('.topbar a[href="belege"]');
 let structureData = null, zoneStructures = {}, zoneAreaNames = {};
 const zoneListPath = structureOnly ? 'api/v1/zones?structure=1' : 'api/v1/zones';
 function rememberStructureList(data){if(data.structure)zoneStructures=data.structure;if(data.areas)zoneAreaNames=Object.fromEntries(data.areas.map(a=>[a.area_id,a.name||a.area_id]));}
@@ -42,7 +45,7 @@ function rememberDashboardStatus(status, request) {
   window.PilotSuiteRenderReleaseStatus?.(status);
 }
 async function refreshFoundationStatus() {
-  if (statusRefreshPending) return;
+  if (directStockMain || statusRefreshPending) return;
   statusRefreshPending = true;
   const request = ++statusRequest;
   try {
@@ -158,7 +161,7 @@ function keepReadingPosition(update) {
 }
 
 async function load({background = false} = {}) {
-  if (background && backgroundLoading) return;
+  if (directStockMain || background && backgroundLoading) return;
   if (background) backgroundLoading = true;
   try {
   if(byId('release-install'))byId('release-install').hidden=true;
@@ -205,8 +208,12 @@ async function load({background = false} = {}) {
   } finally { if (background) backgroundLoading = false; }
 }
 
-async function refresh() {
+async function refresh(event) {
   const button = byId("refresh");
+  if (directStockMain) {
+    if (event?.isTrusted === true && event.currentTarget === button) window.PilotSuiteRefreshDirectStock?.(event);
+    return;
+  }
   button.disabled = true;
   button.textContent = "Gleiche ab …";
   window.PilotSuiteZonePresence?.invalidate();
@@ -770,8 +777,8 @@ load().catch((error) => {
   byId("error").hidden = false;
 });
 
-// Refresh the display without forcing additional HA snapshots.
-setInterval(() => {
+// Legacy display refresh stays outside the direct owning App route.
+if (!directStockMain) setInterval(() => {
   if (document.hidden) return;
   if (foundationStatusOnly) {
     void refreshFoundationStatus();

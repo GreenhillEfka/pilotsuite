@@ -16,8 +16,8 @@ const registry={[anchor]:{entity_id:anchor,id:owner,labels:['habitus_zone','zone
 const states=Object.fromEntries(rows.map(r=>[r.entity,{entity_id:r.entity,state:r.state,attributes:r.entity===one?{device_class:'smoke'}:r.entity===water?{device_class:'water',unit_of_measurement:'L',state_class:'total_increasing'}:r.entity===window?{device_class:'window'}:r.entity===battery?{device_class:'battery',unit_of_measurement:'%'}:{unit_of_measurement:'%'}}]));
 states[climate]={entity_id:climate,state:'heat',attributes:{hvac_action:'heating'}};
 const el=()=>({dataset:{},children:[],append(...x){this.children.push(...x)},remove(){this.removed=true;}}),doc={hidden:false,visibilityState:'visible',createElement:el};const calls=[];
-const panel={dataset:{},ownerDocument:doc,anchor,room:null,nativeView:null,ha:{states},workspaceSensorSample(s,id){calls.push(id);return s[id]}};
-const open=()=>Panel.prototype.mountWorkspaceReportTimes.call(panel,anchor,data,1,{entities:registry,current:()=>true},()=>{});
+const panel={dataset:{},ownerDocument:doc,anchor,room:null,nativeView:null,ha:{states,devices:{}},workspaceSensorSample(s,id){calls.push(id);return s[id]}};
+const open=()=>{const devices=panel.ha.devices;return Panel.prototype.mountWorkspaceReportTimes.call(panel,anchor,data,1,{entities:registry,current:()=>true,deviceGroupsCurrent:()=>panel.ha.devices===devices},()=>{});};
 let p=0,f=0;function test(n,fn){try{fn();p++}catch(e){f++;console.log(ver,n,'RED',e.message)}}
 const groupNames=scope=>[...(scope.observationGroups?.()??new Map()).keys()];
 let scope=open();let typed=scope.binaryRows(rows);test('two legacy typed',()=>assert.equal(typed.size,2));test('all groups',()=>assert.deepEqual(groupNames(scope),['battery:1','cluster:1','window-climate']));test('no extra initial sample',()=>{for(const r of [...rows,{entity:climate}])assert.equal(calls.filter(x=>x===r.entity).length,1,r.entity)});scope.dispose();

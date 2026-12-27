@@ -66,7 +66,7 @@ for(const file of ['custom_components/pilotsuite_single_action/zone.js','pilotsu
   const run=(borrowed,overviewOptical)=>{
     const devices=[],opticalItems=new Set(),entry=mk(),panel={ha:{panelContract:{borrowedOriginalOnly:borrowed}},workspaceSearchKey:v=>v,historySource:()=>true,selectWorkspaceLocation:(...args)=>events.push(args)};
     const scopeSearchCurrent=()=>!borrowed||overviewOptical?.current()===true;
-    new Function('overview','row','entry','devices','document','borrowedOptical','overviewOptical','opticalItems','scopeSearchCurrent',raw.slice(a,b)).call(panel,true,row,entry,devices,{createElement:mk},borrowed,overviewOptical,opticalItems,scopeSearchCurrent);
+    new Function('overview','row','entry','devices','document','borrowedOptical','overviewOptical','opticalItems','scopeSearchCurrent','lightSourceCurrent',raw.slice(a,b)).call(panel,true,row,entry,devices,{createElement:mk},borrowed,overviewOptical,opticalItems,scopeSearchCurrent,null);
     return {devices,opticalItems};
   };
   assert.equal(run(true,null).devices.length,0);

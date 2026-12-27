@@ -14,10 +14,10 @@ from typing import Any
 from .adoption_lighting import project_lighting, unique_object
 from .core.organization import (ENTITY, PRESENCE_DEVICE_CLASSES, PRESENCE_OUTPUT_ROLES, ROLES,
                                SCHEMA as ORGANIZATION_SCHEMA, build_profile, identity, presence_evaluation_conflicts)
-from .core.selections import InvalidSelection, SelectionConflict
+from .core.selections import InvalidSelection, SELECTION_SCHEMA_VERSION, SelectionConflict, SelectionStore
 from .core.zone_presence_store import KEY as PRESENCE_KEY
 from .core.zone_scope import scope_membership
-from .core.zone_structure import (HA_LINK_DOMAINS, KEY, SCHEMA as STRUCTURE_SCHEMA,
+from .core.zone_structure import (HA_LINK_DOMAINS, KEY, MAX_MEMBERS, SCHEMA as STRUCTURE_SCHEMA,
                                   saved_structure_conflicts, setup_profile)
 from .core.zones import ZoneStore
 
@@ -43,6 +43,419 @@ def _identity_key(row):
     if isinstance(platform, str) and platform and isinstance(uid, str) and uid:
         return row['entity_id'].partition('.')[0], platform, uid
     return None
+
+
+def _selection_binding_scope(selection, journal, *, schema_version, zone_id, revision, label_id):
+    return (type(schema_version) is int and schema_version == SELECTION_SCHEMA_VERSION == 9
+            and all(isinstance(v, str) and v.strip() for v in (zone_id, label_id)) and label_id != 'habitus_zone'
+            and type(revision) is int and 1 <= revision <= 5000 and isinstance(selection, dict)
+            and selection.get('zone_id') == zone_id and selection.get('active') is True
+            and type(selection.get('revision')) is int and selection['revision'] == revision
+            and isinstance(selection.get('decisions'), dict) and isinstance(journal, list)
+            and len(journal) == revision)
+
+
+def preview_selection_bindings(selection, journal, *, schema_version, zone_id, revision, label_id, admitted_members):
+    """Mapping only. Caller supplies a single local v9 snapshot and fresh, owner-admitted label members.
+
+    Require every local zone revision from 1 through the snapshot, in order.
+    A pruned prefix makes even an apparently matching suffix inconclusive.
+    Omission is neutral. Never persist the result or use it as an activation list.
+    """
+    neutral = {'authority': 'mapping_only', 'retained': {}}
+    if (not _selection_binding_scope(selection, journal, schema_version=schema_version,
+                                     zone_id=zone_id, revision=revision, label_id=label_id)
+            or not isinstance(admitted_members, list) or not 0 < len(admitted_members) <= MAX_MEMBERS):
+        return neutral
+
+    current, seen = {}, set()
+    for row in admitted_members:
+        eid = row.get('entity_id') if isinstance(row, dict) else None
+        if not isinstance(eid, str) or not ENTITY.fullmatch(eid) or eid in seen:
+            return neutral
+        seen.add(eid)
+        key = _identity_key(row)
+        if not key or not all(part.strip() for part in key):
+            continue
+        if key in seen:
+            return neutral
+        seen.add(key)
+        labels, inherited = row.get('labels', []), row.get('device_labels', [])
+        if (row.get('in_registry') is True and not row.get('disabled') and row.get('disabled_by') is None
+                and not row.get('hidden') and row.get('hidden_by') is None
+                and isinstance(labels, list) and isinstance(inherited, list)
+                and label_id in labels + inherited and 'habitus_zone' not in labels + inherited
+                and selection['decisions'].get(eid) in ('relevant', 'ignored')):
+            current[eid] = identity(row)
+
+    if not current:
+        return neutral
+    return _replay_selection_bindings(selection, journal, zone_id=zone_id, label_id=label_id,
+                                      matches_identity=lambda eid, saved: eid in current and saved == current[eid])
+
+
+def _replay_selection_bindings(selection, journal, *, zone_id, label_id, matches_identity, validation=None):
+    neutral = {'authority': 'mapping_only', 'retained': {}}
+    if validation is not None:
+        validation.clear()
+        validation['valid'] = False
+
+    def matches(profile):
+        if (not isinstance(profile, dict) or profile.get('schema') != STRUCTURE_SCHEMA
+                or profile.get('label_id') != label_id or not isinstance(profile.get('members'), dict)):
+            return set()
+        matched, counts = {}, defaultdict(int)
+        for eid, member in profile['members'].items():
+            saved = member.get('identity') if isinstance(member, dict) else None
+            if not isinstance(saved, dict) or not isinstance(saved.get('entity_id'), str):
+                continue
+            key = _identity_key(saved)
+            counts[key] += 1
+            if (matches_identity(eid, saved) and isinstance(member.get('roles'), list)
+                    and 'Habitus Zone' not in member['roles']):
+                matched[eid] = key
+        return {eid for eid, key in matched.items() if counts[key] == 1}
+
+    def pair(value):
+        return isinstance(value, dict) and set(value) == {'before', 'after'}
+
+    def bound(ref, eid):
+        return (isinstance(ref, dict) and ref.get('entity_id') == eid and isinstance(eid, str)
+                and ENTITY.fullmatch(eid) and set(ref) == {'entity_id', 'platform', 'unique_id'}
+                and all(isinstance(v, str) and v.strip() for v in ref.values()))
+
+    def profile_ok(profile):
+        if (not isinstance(profile, dict) or profile.get('schema') != STRUCTURE_SCHEMA
+                or not {'schema', 'label_id', 'members'} <= profile.keys()
+                or profile.keys() - {'schema', 'label_id', 'members', 'ha_links', 'label_name'}
+                or not isinstance(profile['members'], dict) or len(profile['members']) > MAX_MEMBERS):
+            return False
+        label = profile['label_id']
+        if (label is None) != ('label_name' in profile):
+            return False
+        name = profile.get('label_name', label)
+        links = profile.get('ha_links', {})
+        if not isinstance(name, str) or not name.strip() or not isinstance(links, dict):
+            return False
+        for kind, link in links.items():
+            if (kind not in HA_LINK_DOMAINS or not isinstance(link, dict) or set(link) != {'identity', 'entity_id'}
+                    or not bound(link['identity'], link['entity_id'])
+                    or not link['entity_id'].startswith(HA_LINK_DOMAINS[kind] + '.')):
+                return False
+        from .core.zone_ontology import ROLES as zone_roles
+        for eid, member in profile['members'].items():
+            if (not isinstance(member, dict) or set(member) != {'roles', 'identity'}
+                    or not bound(member['identity'], eid) or not isinstance(member['roles'], list)
+                    or not all(isinstance(r, str) and r in zone_roles for r in member['roles'])
+                    or member['roles'] != sorted(set(member['roles']))):
+                return False
+        return True
+
+    def side_event(changes):
+        if len(changes) != 1:
+            return False
+        kind, value = next(iter(changes.items()))
+        if not isinstance(value, dict):
+            return False
+        if kind == '$zone_audio':
+            return set(value) == {'restored'} and type(value['restored']) is bool
+        if kind == '$zone_lighting':
+            return (set(value) == {'restored', 'mode'} and type(value['restored']) is bool
+                    and value['mode'] in ('compare', 'paused', 'not_configured'))
+        if kind == '$organization':
+            from .core.organization import validate_saved
+            return (set(value) == {'before', 'profile_hash'} and isinstance(value['profile_hash'], str)
+                    and re.fullmatch('[0-9a-f]{64}', value['profile_hash'])
+                    and (value['before'] is None or validate_saved(value['before']) == value['before']))
+        if kind == '$context':
+            from .core.context import ROLE_KINDS, validate_detector
+            flags = ('learning', 'reset', 'context_learning')
+            roles = value.get('roles')
+            return (set(value) == {'roles', 'detector', *flags} and all(type(value[k]) is bool for k in flags)
+                    and isinstance(roles, dict) and roles.keys() <= ROLE_KINDS.keys()
+                    and all(isinstance(ids, list) and len(ids) <= 20
+                            and all(isinstance(e, str) and 0 < len(e) <= 255 for e in ids)
+                            and ids == sorted(set(ids)) for ids in roles.values())
+                    and set(roles.get('temperature', ())).isdisjoint(roles.get('reference_temperature', ()))
+                    and (not value['context_learning'] or value['learning'])
+                    and (not value['learning'] or (not value['reset'] and roles.get('presence')))
+                    and validate_detector(value['detector']) == value['detector'])
+        return False
+
+    definition = profile = None
+    # Only journalled outcomes are known. A choice can outlive its identity proof.
+    known_choices = {}
+    plain_relevant = set()
+    retained = {}
+    for expected, event in enumerate(journal, 1):
+        if (not isinstance(event, (tuple, list)) or len(event) != 3 or event[0] != zone_id
+                or type(event[1]) is not int or event[1] != expected or not isinstance(event[2], str)):
+            return neutral
+        try:
+            changes = json.loads(event[2], object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            return neutral
+        if not isinstance(changes, dict) or not changes:
+            return neutral
+        confirmation = set(changes) == {'$definition', '$structure', '$relevance', '$relevance_confirmation'}
+        atomic = confirmation or set(changes) == {'$definition', '$structure', '$relevance'}
+        try:
+            if atomic or set(changes) == {'$definition'}:
+                change = changes['$definition']
+                if not pair(change):
+                    return neutral
+                prior, following = change['before'], change['after']
+                # A bootstrapped area can predate the first journalled definition.
+                if ((prior is None and expected != 1)
+                        or (prior is not None and ZoneStore.validate(prior) != prior)
+                        or (definition is not None and prior != definition)
+                        or (not atomic and prior == following)
+                        or ZoneStore.validate(following) != following):
+                    return neutral
+                definition = following
+                if not atomic:
+                    continue
+            elif len(changes) <= 500 and all(len(k) <= 255 and ENTITY.fullmatch(k) for k in changes):
+                choices = ('relevant', 'ignored', 'unreviewed')
+                for eid, change in changes.items():
+                    if (not pair(change) or change['before'] not in choices or change['after'] not in choices
+                            or change['before'] == change['after']
+                            or (eid in known_choices and change['before'] != known_choices[eid])):
+                        return neutral
+                    known_choices[eid] = change['after']
+                    if change['after'] == 'relevant':
+                        plain_relevant.add(eid)
+                    else:
+                        plain_relevant.discard(eid)
+                    retained.pop(eid, None)  # No stable identity in a plain patch.
+                continue
+            elif side_event(changes):
+                continue
+            else:
+                return neutral
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return neutral
+        structure, delta = changes['$structure'], changes['$relevance']
+        if (not pair(structure) or not isinstance(delta, dict)
+                or structure['before'] != profile or not profile_ok(structure['after'])
+                or (not confirmation and prior == following and profile == structure['after'] and not delta)):
+            return neutral
+        if confirmation:
+            reaffirmed = changes['$relevance_confirmation']
+            if (prior != following or profile is None or structure['after'] != profile or delta
+                    or not isinstance(reaffirmed, dict) or set(reaffirmed) != {'entity_id', 'decision'}
+                    or not isinstance(reaffirmed['entity_id'], str) or reaffirmed['decision'] != 'relevant'):
+                return neutral
+            eid = reaffirmed['entity_id']
+            if (not re.fullmatch(r'binary_sensor\.[a-z0-9_]{1,192}', eid) or eid not in plain_relevant or known_choices.get(eid) != 'relevant' or eid not in profile['members']
+                    or 'Habitus Zone' in profile['members'][eid]['roles'] or eid in retained):
+                return neutral
+        previous, profile = profile, structure['after']
+        if next(saved_structure_conflicts(profile, previous, ()), None):
+            return neutral
+        for eid, decision in delta.items():
+            if (decision not in ('relevant', 'ignored') or known_choices.get(eid) == decision
+                    or (eid not in profile['members']
+                        and not (decision == 'ignored' and previous and eid in previous['members']))):
+                return neutral
+        known_choices.update(delta)
+        plain_relevant.difference_update(delta)
+        after = matches(profile)
+        if retained:
+            continuing = (after & matches(previous)) - delta.keys()
+            retained = {eid: value for eid, value in retained.items() if eid in continuing}
+        for eid in after & delta.keys():
+            if delta[eid] == selection['decisions'][eid]:
+                retained[eid] = delta[eid]
+        if confirmation:
+            eid = reaffirmed['entity_id']
+            plain_relevant.discard(eid)
+            if eid in after and selection['decisions'].get(eid) == 'relevant':
+                retained[eid] = 'relevant'
+    if validation is not None:
+        validation.update(valid=True, definition=definition, profile=profile, choices=known_choices,
+                          plain_relevant=frozenset(plain_relevant))
+    return {'authority': 'mapping_only', 'retained': dict(sorted(retained.items()))}
+
+
+def _motion_candidate_identity(value):
+    """Exact local comparison tuple; no current Registry or motion assertion."""
+    if type(value) is not tuple or len(value) != 3:
+        return None
+    eid, platform, uid = value
+    if (type(eid) is not str or not re.fullmatch(r'binary_sensor\.[a-z0-9_]{1,192}', eid)
+            or type(platform) is not str or not re.fullmatch(r'[a-z0-9_]{1,128}', platform)
+            or type(uid) is not str or not uid.strip() or re.search(r'[\x00-\x1f\x7f]', uid)):
+        return None
+    try:
+        # Same bound as the private browser copy, without normalizing its opaque uid.
+        if len(uid.encode('utf-16-le')) // 2 > 512:
+            return None
+    except UnicodeError:
+        return None
+    return value
+
+
+def _motion_candidate_digest(value, nonce):
+    # Optional one-operation comparison data, never a credential or grant.
+    # No nonce or digest is retained or returned. Domain binds stable Registry
+    # identity; entity_id is separately matched to the exact selected row.
+    _, platform, uid = value
+    body = json.dumps([nonce, 'binary_sensor', platform, uid],
+                      ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return sha256(b"PilotSuite motion candidate identity v1\0" + body).hexdigest()
+
+
+def _motion_candidate_set(candidates, nonce, entities, identities):
+    """Validate the same bounded candidate identities for both local entry points."""
+    if type(candidates) is not tuple or not 0 < len(candidates) <= MAX_MEMBERS:
+        return None
+    proposed = {}
+    for candidate in candidates:
+        if nonce is None:
+            value = _motion_candidate_identity(candidate)
+            if value is None:
+                return None
+            eid, platform, uid = value
+            key = (platform, uid)
+        else:
+            if type(candidate) is not tuple or len(candidate) != 2:
+                return None
+            eid, value = candidate
+            if (type(eid) is not str or not re.fullmatch(r'binary_sensor\.[a-z0-9_]{1,192}', eid)
+                    or type(value) is not str or not re.fullmatch(r'[a-f0-9]{64}', value)):
+                return None
+            key = value
+        if eid in entities or key in identities:
+            return None
+        entities.add(eid)
+        identities.add(key)
+        proposed[eid] = value
+        if len(entities) > MAX_MEMBERS:
+            return None
+    return proposed
+
+
+def preview_motion_provenance_candidates(snapshots, scope, *, nonce=None):
+    """Conditional local choices, not current HA Registry, consent or history.
+
+    Use only the existing owner-bracketed local multi-zone read transaction.
+    Scope is an exact immutable tuple of (zone_id, revision, label_id,
+    candidate tuples). Candidates are local comparison hypotheses, not
+    admitted Registry assertions. Default (entity_id, platform, unique_id)
+    stays in process; optional (entity_id, digest) uses one-operation nonce
+    for comparison only. Never return journal rows, raw uid or a grant.
+    The actual owning App must independently verify current exclusive motion
+    admission and two distinct relevant anchors before a separate History read.
+    """
+    neutral = {'authority': 'mapping_only', 'evidence': 'conditional_local_identity_at_read', 'matches': {}}
+    if (type(scope) is not tuple or not 2 <= len(scope) <= 128 or type(snapshots) is not dict
+            or not 2 <= len(snapshots) <= len(scope)
+            or nonce is not None and (type(nonce) is not str or not re.fullmatch(r'[a-f0-9]{32}', nonce))):
+        return neutral
+    requested, labels, entities, identities = {}, set(), set(), set()
+    for entry in scope:
+        if type(entry) is not tuple or len(entry) != 4:
+            return neutral
+        zid, rev, label, candidates = entry
+        if (type(zid) is not str or not zid.strip() or len(zid) > 128 or zid in requested
+                or type(rev) is not int or not 1 <= rev <= 5000 or type(label) is not str
+                or not label.strip() or len(label) > 256 or label == 'habitus_zone' or label in labels):
+            return neutral
+        proposed = _motion_candidate_set(candidates, nonce, entities, identities)
+        if proposed is None:
+            return neutral
+        labels.add(label)
+        requested[zid] = (rev, label, proposed)
+    if not snapshots.keys() <= requested.keys():
+        return neutral
+    total = 0
+    for zid, snapshot in snapshots.items():
+        rev, label, _ = requested[zid]
+        if (type(snapshot) is not dict or set(snapshot) != {'schema_version', 'zone_id', 'revision', 'selection', 'journal'}
+                or snapshot['zone_id'] != zid or type(snapshot['revision']) is not int or snapshot['revision'] != rev
+                or not _selection_binding_scope(snapshot['selection'], snapshot['journal'],
+                                                schema_version=snapshot['schema_version'], zone_id=zid,
+                                                revision=rev, label_id=label)):
+            return neutral
+        total += rev
+        if total > 5000:
+            return neutral
+
+    matches = {}
+    for zid in sorted(snapshots):
+        rev, label, proposed = requested[zid]
+        selection, journal = snapshots[zid]['selection'], snapshots[zid]['journal']
+
+        def comparison(eid, saved):
+            expected = proposed.get(eid)
+            if expected is None or selection['decisions'].get(eid) not in ('relevant', 'ignored'):
+                return False
+            candidate = _motion_candidate_identity((saved.get('entity_id'), saved.get('platform'), saved.get('unique_id')))
+            return candidate is not None and (candidate == expected if nonce is None
+                                               else _motion_candidate_digest(candidate, nonce) == expected)
+
+        result = _replay_selection_bindings(selection, journal, zone_id=zid, label_id=label,
+                                            matches_identity=comparison)
+        if result['retained']:
+            matches[zid] = {'revision': rev, 'label_id': label, 'retained': result['retained']}
+    return {**neutral, 'matches': matches}
+
+
+async def preview_motion_provenance_by_labels(store, label_candidates, *, owner, current, nonce=None):
+    """Join one existing local label snapshot to conditional motion comparison.
+
+    This is an in-process read, not an ingress endpoint or a Registry grant.
+    The actual owning App must supply its existing exact current-operation
+    witness; claims in label_candidates are comparison hypotheses only.
+    No caller-supplied local zone or revision, journal, UID or nonce is returned.
+    A later deliberate HA History operation requires independent current
+    exclusive motion admission and the existing post-read local revalidation.
+    """
+    neutral = {'authority': 'mapping_only', 'evidence': 'conditional_local_identity_at_read', 'matches': {}}
+    if (type(store) is not SelectionStore or type(owner) is not object
+            or type(label_candidates) is not tuple or not 2 <= len(label_candidates) <= 128
+            or nonce is not None and (type(nonce) is not str or not re.fullmatch(r'[a-f0-9]{32}', nonce))):
+        return neutral
+
+    requested, entities, identities = {}, set(), set()
+    for entry in label_candidates:
+        if type(entry) is not tuple or len(entry) != 2:
+            return neutral
+        label, candidates = entry
+        if (not store._motion_label_id(label) or label in requested
+                or _motion_candidate_set(candidates, nonce, entities, identities) is None):
+            return neutral
+        requested[label] = candidates
+    labels = tuple(requested)
+    path, retired = store.path, False
+
+    def admitted():
+        nonlocal retired
+        if retired:
+            return False
+        try:
+            accepted = current(store, label_candidates) is owner and store.path == path
+        except Exception:
+            accepted = False
+        if not accepted:
+            retired = True
+        return accepted
+
+    def label_current(actual_store, actual_labels):
+        nonlocal retired
+        if actual_store is not store or actual_labels is not labels:
+            retired = True
+            return None
+        return owner if admitted() else None
+
+    prepared = await store.motion_provenance_by_labels(labels, owner=owner, current=label_current)
+    if retired or prepared is None:
+        return neutral
+    bindings, snapshots = prepared
+    scope = tuple((zone_id, revision, label, requested[label]) for zone_id, revision, label in bindings)
+    result = preview_motion_provenance_candidates(snapshots, scope, nonce=nonce)
+    return result if admitted() else neutral
 
 
 def _entity_view(row):

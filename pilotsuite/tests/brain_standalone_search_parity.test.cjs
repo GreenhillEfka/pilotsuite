@@ -137,11 +137,12 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
  });
  function observePassiveStatus(f){
   const {ctx}=f;
-  Object.assign(ctx,{denseWithdrawn:false,denseProjection:null,denseScopeCurrent:()=>true,
+  Object.assign(ctx,{denseWithdrawn:false,denseProjection:null,denseScopeCurrent:()=>true,miniAnatomy:null,latestStates:null,
    searchResultKeys:new WeakMap(),zoneSearch:{},searchRegistry:{},registryLoading:false,refreshAssistantDraft(){},
    searchCaption:{},overviewSearch:[],loadRegistrySearch:null,searchHelp:{},registryStatus:'ready',overviewRows:new Map(),
    searchClear:{},searchResults:{replaceChildren(){}},searchStatus:{}});
   const update=slice('  function directDeviceSelectionRetired(){','  function withdrawDenseCoverage(')+
+   slice('  function refreshSelectedSegmentPresence(){','  function resetActivePaths(){')+
    slice('  const updateSensors=states=>{','checkHitChoice();')+'};';
   const refresh=slice('  function refreshSearch(','  const resetRegistry=');
   vm.runInContext('const searchKey=brainSearchKey;'+update+refresh+';this.tick=()=>updateSensors({});this.refresh=()=>refreshSearch(false);',ctx);
@@ -232,6 +233,62 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
   const select=()=>{const hit=ctx.candidates().find(row=>row.id===f.id);assert(hit);ctx.locate(hit);return buttons.at(-1);};
   return {buttons,select};
  }
+ async function deviceSearch({held=false,partial=false,many=false,app=false,mutate}={}){
+  const f=serviceFixture(),{ctx,id,entities}=f,device='speaker_ab',results=[];
+  entities[id].device_id=device;
+  const group={id:device,name:'Tragbares Radio',entities:[id]};
+  if(many){
+   const extra='media_player.extra',registry_id='d'.repeat(32);
+   group.entities.push(extra);entities[extra]={...entities[id],entity_id:extra,id:registry_id};
+   f.scope.original_inventory.items.push({...f.item,entity:extra,registry_id});
+   f.scope.label_membership.items.push({...f.member,entity:extra});
+  }
+  observePassiveStatus(f);
+  const access=nativeAccess(f,{held,app}),ui=visibleOriginal(f,access),original=ctx.button;
+  let focused=null,indexReads=0;
+  Object.assign(ctx,{zone:null,registryGeneration:0,registryExpiry:null,registrySearch:[],searchRegistryStatus:{},
+   currentOverview:()=>ctx.registrySearch.filter(row=>!ctx.rejectedOverview.has(ctx.overviewKey(row))),
+   loadRegistrySearch:async()=>{indexReads++;return {partial,scopes:[{anchor,rules:[],devices:[group],members:group.entities.map(entity=>({entity,name:'Move'}))}]};},
+   button(parent,label,click){if(parent===ctx.zoneSearch)return original(parent,label,click);
+    const entry={click,append(){},setAttribute(){},focus(){focused=entry;}};results.push(entry);return entry;},
+   setTimeout(){},clearTimeout(){}});
+  Object.assign(ctx.searchResults,{getRootNode:()=>({activeElement:focused}),append(){},replaceChildren(){results.length=0;focused=null;}});
+  vm.runInContext(slice('  searchRegistry.onclick=async()=>{',"  searchInput.addEventListener('input'"),ctx);
+  ctx.searchInput.value=group.name;await ctx.searchRegistry.onclick();assert.equal(results.length,1);
+  results[0].focus();ctx.refreshSearch();assert.equal(focused,results[0]);
+  mutate?.(f);results[0].click();await new Promise(ok=>setImmediate(ok));
+  assert.equal(indexReads,1);assert.equal(f.calls.read,1);assert.equal(f.calls.card+f.calls.action+access.calls.length+access.opened.length,0);
+  assert.deepEqual(f.calls.mark,[]);assert.deepEqual(ctx.scopedPlayers,[]);
+  return {...f,access,ui,device};
+ }
+ test(file+' device name reaches only a verified shared Original after deliberate click',async()=>{
+  const f=await deviceSearch(),[button]=f.ui.buttons;
+  assert.equal(f.searchSelection.textContent,'Sonos Move · In mehreren Zonen genutzt · Kein eigener Kartenpunkt.');
+  assert.equal(f.ctx.rejectedOverview.size,0);assert.equal(f.ui.buttons.length,1);
+  await button.click();assert.deepEqual(f.access.calls,[['workspace',{anchor}]]);assert.deepEqual(f.access.opened,[[f.id,button]]);
+ });
+ test(file+' partial, ambiguous, foreign or unsupported device never substitutes an Original',async()=>{
+  for(const opts of [{many:true},{partial:true},{app:true},{mutate:f=>{f.entities[f.id].device_id='different';}},
+   {mutate:f=>{delete f.entities[f.id].device_id;}},{mutate:f=>Object.defineProperty(f.entities[f.id],'device_id',{get:()=> 'speaker_ab'})},
+   {mutate:f=>{f.item.relation=f.member.relation='service_zone';}},{mutate:f=>f.setAllowed(false)}]){
+   const f=await deviceSearch(opts);assert.equal(f.ui.buttons.length,0);
+   if(opts.many)assert.equal(f.searchSelection.textContent,'Kein eindeutiger Gerätetreffer. Bitte nach der Entität suchen.');
+  }
+ });
+ test(file+' observed device change retires the button even after restoration',async()=>{
+  const f=await deviceSearch(),[button]=f.ui.buttons,row=f.entities[f.id];assert(button);
+  row.device_id='other';f.ctx.tick();row.device_id=f.device;f.ctx.tick();
+  assert(!button.isConnected);await button.click();assert.deepEqual(f.access.calls,[]);
+ });
+ test(file+' held Original denies device replacement, revoke, expiry and observed A-B-A',async()=>{
+  for(const drop of [f=>{f.entities[f.id].device_id='other';},f=>f.access.revoke(),f=>{f.ctx.registrySearch=[];},
+   f=>{f.entities[f.id]={...f.entities[f.id]};},f=>{f.ctx.zone={key:other};},
+   f=>{f.entities[f.id].device_id='other';f.ctx.tick();f.entities[f.id].device_id=f.device;}]){
+   const f=await deviceSearch({held:true}),[button]=f.ui.buttons;
+   assert(button);const wait=button.click();assert.equal(f.access.calls.length,1);drop(f);f.access.release();await wait;
+   assert.deepEqual(f.access.opened,[]);assert.equal(f.access.calls.length,1);
+  }
+ });
  test(file+' Full shared media sibling opens one exact Native stock Original; no exclusive point or action grant',async()=>{
   const f=serviceFixture(),access=nativeAccess(f),ui=visibleOriginal(f,access),button=ui.select();
   assert.equal(f.searchSelection.textContent,'Sonos Move · In mehreren Zonen genutzt · Kein eigener Kartenpunkt.');
@@ -351,7 +408,7 @@ for(const file of ['../../custom_components/pilotsuite_single_action/native_brai
  });
  test(file+' Mini existing named return switches only to existing shared heading when ordinary section absent',()=>{
   const ordinary={},shared={},jump={dataset:{}};let normal=ordinary,passive=shared;
-  const sync=new Function('embeddedZoneControlTarget',slice('  function syncEmbeddedZoneReturn(jump,anchor){','  function drawLevel(focus){')+'return syncEmbeddedZoneReturn;')((id,kind)=>id===anchor?(kind==='shared-originals'?passive:normal):null);
+  const sync=new Function('embeddedZoneControlTarget',slice('  function syncEmbeddedZoneReturn(jump,anchor){','  function drawLevel(focus,deferCameraPreview=false){')+'return syncEmbeddedZoneReturn;')((id,kind)=>id===anchor?(kind==='shared-originals'?passive:normal):null);
   sync(jump,anchor);assert.equal(jump.textContent,'Zur Zonensteuerung');assert.equal(jump.dataset.psEmbeddedZoneReturn,'ordinary');assert.equal(jump.hidden,false);
   normal=null;sync(jump,anchor);assert.equal(jump.textContent,'Zu gemeinsam genutzten Originalen');assert.equal(jump.dataset.psEmbeddedZoneReturn,'shared');assert.equal(jump.hidden,false);
   passive=null;sync(jump,anchor);assert.equal(jump.hidden,true);

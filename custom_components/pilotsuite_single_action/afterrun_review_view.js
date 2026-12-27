@@ -265,15 +265,20 @@ export function mountAfterrunTrial(host,{anchor,rule,helper,path,isCurrent,readB
   const validCandidate=value=>!!frozen&&whole(value,5,30)&&value!==frozen.minutes&&
     value>=lower&&value<=upper&&(value-grid[0])%grid[2]===0;
   const initial=[frozen?.minutes-grid[2],frozen?.minutes+grid[2]].find(validCandidate);
+  const draft=[];
+  const lockDraft=locked=>{
+    start.disabled=locked;
+    for(const [label,input] of draft){label.hidden=locked;input.disabled=locked;}
+  };
   const field=(title,value,min,max,step=1)=>{
     const label=doc.createElement('label'),input=doc.createElement('input');
     label.textContent=title+' ';input.type='number';input.min=String(min);input.max=String(max);
-    input.step=String(step);input.value=value===undefined?'':String(value);label.append(input);root.append(label);return input;
+    input.step=String(step);input.value=value===undefined?'':String(value);label.append(input);draft.push([label,input]);root.append(label);return input;
   };
   root.append(heading,status);
   const candidate=field('Testwert (Minuten)',initial,lower,upper,grid[2]);
   const days=field('Dauer (Tage)',7,1,14);
-  start.type='button';start.textContent='Testphase vormerken';start.disabled=true;
+  start.type='button';start.textContent='Testphase vormerken';lockDraft(true);
   root.dataset.psAfterrunComparison='';
   root.append(start,out);host.append(root);
   let disposed=false,busy=false,invalidated=false,generation=0,acceptedBasis=null;
@@ -282,7 +287,7 @@ export function mountAfterrunTrial(host,{anchor,rule,helper,path,isCurrent,readB
   const invalidMessage='Aktuelle Minutenbasis oder Freigabe nicht mehr bestätigt. Öffne den Regler erneut, um eine eventuell gespeicherte Vormerkung zu prüfen.';
   const invalidate=()=>{
     if(invalidated)return;
-    invalidated=true;generation++;busy=false;acceptedBasis=null;start.disabled=true;out.textContent=invalidMessage;
+    invalidated=true;generation++;busy=false;acceptedBasis=null;lockDraft(true);status.textContent='';out.textContent=invalidMessage;
   };
   root.syncAfterrun=()=>{if(!sameBasis())invalidate();};
   const hidden=()=>{if(doc.hidden)invalidate();};
@@ -306,18 +311,24 @@ export function mountAfterrunTrial(host,{anchor,rule,helper,path,isCurrent,readB
     if(invalidated||busy)return;
     if(!sameBasis()){invalidate();return;}
     const request=++generation;
-    busy=true;start.disabled=true;
+    busy=true;lockDraft(true);
     out.textContent=operation==='open'?'Vormerkung wird gelesen …':'Vormerkung wird gespeichert …';
     let reply=null;
     try{reply=await readTrial({anchor,rule,helper,path,operation,basis_protocol:1,...fields});}catch{/* no retry */}
     if(request!==generation||disposed)return;
     if(!sameBasis()){invalidate();return;}
     busy=false;
-    if(operation==='open')acceptedBasis=reply?.basis_protocol===1?serverBasis(reply.basis):null;
     if(operation==='open'&&reply?.available===false){
-      out.textContent='Keine Testphase vorgemerkt.'+(acceptedBasis?'':noBasis);
-      start.disabled=!acceptedBasis||initial===undefined;return;
+      // The Store also returns available:false when it cannot verify the current basis.
+      const exact=typeof reply==='object'&&!Array.isArray(reply)&&Reflect.ownKeys(reply).length===3&&
+        ['available','basis_protocol','basis'].every(key=>Object.hasOwn(reply,key))&&
+        reply.basis_protocol===1&&typeof reply.basis?.digest==='string';
+      acceptedBasis=exact?serverBasis(reply.basis):null;
+      out.textContent=acceptedBasis?'Keine Testphase vorgemerkt.':
+        'Vormerkung konnte für diesen Regler nicht bestätigt werden.'+noBasis;
+      lockDraft(!acceptedBasis||initial===undefined);return;
     }
+    if(operation==='open')acceptedBasis=reply?.basis_protocol===1?serverBasis(reply.basis):null;
     const a=Date.parse(reply?.starts),b=Date.parse(reply?.expires);
     if(reply?.available!==true||!['metadata_only','expired'].includes(reply.state)||
        reply.applied!==false||reply.observed_count!==0||
@@ -336,7 +347,11 @@ export function mountAfterrunTrial(host,{anchor,rule,helper,path,isCurrent,readB
       '. '+(operation==='open'?'Damals vorgemerkter Ausgangswert: '+reply.baseline+' Min. (kein aktueller Messwert). ':
         'Ausgangswert: '+reply.baseline+' Min. ')+'Kein Helferwert geändert, keine Beobachtungen erfasst.';
     if(operation==='open'&&!acceptedBasis)out.textContent+=noBasis;
-    start.disabled=!acceptedBasis||!expired||initial===undefined;
+    if(!expired&&acceptedBasis){
+      status.textContent='Aktuelle Minutenbasis: '+frozen.minutes+' Min.';
+      out.textContent+=' Nur vorgemerkt. Die Automatik bleibt unverändert. Nach Ablauf den Regler erneut öffnen.';
+    }
+    lockDraft(!acceptedBasis||!expired||initial===undefined);
   }
   start.onclick=()=>{
     if(invalidated||busy||start.disabled||!acceptedBasis)return;

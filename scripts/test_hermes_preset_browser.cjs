@@ -7,6 +7,55 @@ const {mkdtemp, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const {chromium,webkit} = require(process.env.PILOTSUITE_PLAYWRIGHT || 'playwright');
+// Observe one real held browser fetch without replacing its response, clock or
+// AbortController. The existing nested fixture wrapper still owns the hold.
+function installHermesDeadlineProbe(){
+ const button=document.getElementById('styx-hermes-test');
+ if(!button?.isConnected||window.hermesDeadlineProbe)throw Error('Missing unique Hermes deadline witness');
+ const probe=window.hermesDeadlineProbe={clickedAt:null,dispatchedAt:null,abortAt:null,signal:null,abortEvents:0,returned:false,jsonReads:0};
+ button.addEventListener('click',event=>{
+  if(event.isTrusted===true&&event.target===button)probe.clickedAt=performance.now();
+ },{capture:true,once:true});
+ const previous=window.fetch;
+ window.fetch=async(...args)=>{
+  if(args[0]!=='api/v1/chat/hermes-models')return previous(...args);
+  window.fetch=previous; // Exactly one observed catalogue request, no fresh interception.
+  probe.dispatchedAt=performance.now();probe.signal=args[1]?.signal;
+  if(!(probe.signal instanceof AbortSignal)||probe.signal.aborted)throw Error('Missing live Hermes AbortSignal');
+  probe.signal.addEventListener('abort',()=>{probe.abortEvents++;probe.abortAt=performance.now();},{once:true});
+  const response=await previous(...args);
+  const json=response.json;
+  const observedJson=function(...args){probe.jsonReads++;return json.apply(this,args);};
+  Object.defineProperty(response,'json',{configurable:true,value:observedJson});
+  if(Object.getOwnPropertyDescriptor(response,'json')?.value!==observedJson||response.json!==observedJson)throw Error('Missing exact Hermes response observer');
+  probe.returned=true;
+  return response;
+ };
+}
+function readHermesDeadlineProbe(){
+ const p=window.hermesDeadlineProbe;
+ return {clickedAt:p.clickedAt,dispatchedAt:p.dispatchedAt,abortAt:p.abortAt,signalPresent:p.signal instanceof AbortSignal,
+  aborted:p.signal?.aborted===true,abortEvents:p.abortEvents,returned:p.returned,jsonReads:p.jsonReads,
+  releasePending:typeof window.releaseHermes==='function'};
+}
+async function releaseHermesDeadlineProbe(){
+ window.releaseHermes();window.releaseHermes=null;
+ // Resolve the inner hold, outer observing fetch and actual listener's fetch
+ // continuation in order. A stale decode would synchronously increment jsonReads.
+ for(let i=0;i<4;i++)await Promise.resolve();
+}
+function assertHermesDeadlineProbe(p,phase){
+ assert(['pending','expired','released'].includes(phase));
+ assert(Number.isFinite(p.clickedAt)&&Number.isFinite(p.dispatchedAt)&&p.dispatchedAt>=p.clickedAt);
+ assert.equal(p.signalPresent,true);assert.equal(p.jsonReads,0);
+ assert.equal(p.returned,phase==='released');assert.equal(p.releasePending,phase!=='released');
+ if(phase==='pending'){
+  assert.equal(p.abortAt,null);assert.equal(p.aborted,false);assert.equal(p.abortEvents,0);
+ }else{
+  assert(Number.isFinite(p.abortAt)&&p.abortAt>=p.dispatchedAt&&p.abortAt-p.clickedAt>=20000,'actual trusted-click deadline elapsed');
+  assert.equal(p.aborted,true);assert.equal(p.abortEvents,1);
+ }
+}
 async function run(){
  const dir=await mkdtemp(path.join(tmpdir(),'ps-hermes-preset-'));
  const actualDenied=process.env.PILOTSUITE_TEST_HERMES_DENIED_ROUTE==='1';
@@ -89,8 +138,8 @@ async function run(){
      };
    });
    const neutral=()=>preset.getByText(/Kein gültiger separater Hermes-Anschluss in der App-Konfiguration bestätigt/).waitFor();
-   const held=async()=>{
-     simulated={status:'connected',model_count:2};
+   const held=async(count=2)=>{
+     simulated={status:'connected',model_count:count};
      await page.evaluate(()=>{window.releaseHermes=null;window.holdHermes=true;});
      await button.click();await page.waitForFunction(()=>typeof window.releaseHermes==='function');
    };
@@ -118,9 +167,36 @@ async function run(){
    await button.click();await preset.getByText('Modellliste bestätigt: 2 Modelle. Kein Chat getestet.',{exact:true}).waitFor();
    assert(await manual.isDisabled());assert.equal(await key.inputValue(),'');
    assert.equal(requests.filter(([method])=>method==='POST').length,beforeLifecycle+7);
+   // One compact viewport is sufficient for the unchanged JS deadline;
+   // preserve every preceding 1280/320 case and avoid two real 20-second waits.
+   if(width===320){
+    const beforeDeadline=requests.filter(([method])=>method==='POST').length;
+    await page.evaluate(installHermesDeadlineProbe);
+    await held(7);
+    assert(await preset.getByText('Administrator und Hermes-Modellliste werden geprüft …',{exact:true}).isVisible());
+    assert(await button.isDisabled());
+    assertHermesDeadlineProbe(await page.evaluate(readHermesDeadlineProbe),'pending');
+    assert.equal(requests.filter(([method])=>method==='POST').length,beforeDeadline+1);
+    const timeoutNote=preset.getByText('Zeitlimit beim Prüfen. Modellliste nicht bestätigt. Keine automatische Wiederholung.',{exact:true});
+    await timeoutNote.waitFor();
+    assert(await button.isEnabled());
+    assertHermesDeadlineProbe(await page.evaluate(readHermesDeadlineProbe),'expired');
+    assert.equal(requests.filter(([method])=>method==='POST').length,beforeDeadline+1);
+    await page.evaluate(releaseHermesDeadlineProbe);
+    assert(await timeoutNote.isVisible());assert(await button.isEnabled());
+    assertHermesDeadlineProbe(await page.evaluate(readHermesDeadlineProbe),'released');
+    assert.equal(requests.filter(([method])=>method==='POST').length,beforeDeadline+1);
+    simulated={status:'connected',model_count:3};
+    await button.click();
+    await preset.getByText('Modellliste bestätigt: 3 Modelle. Kein Chat getestet.',{exact:true}).waitFor();
+    assert(await button.isEnabled());assert(await manual.isDisabled());assert.equal(await key.inputValue(),'');
+    assertHermesDeadlineProbe(await page.evaluate(readHermesDeadlineProbe),'released');
+    assert.equal(requests.filter(([method])=>method==='POST').length,beforeDeadline+2);
+    console.log('320: actual browser catalogue deadline, held synthetic response retired, explicit fresh count, no automatic retry');
+   }
    await page.reload();await preset.waitFor();assert.equal(await origin.inputValue(),'https://homeassistant.local:8443');
    assert(requests.every(([method,r])=>new URL(r).origin===local&&(method==='GET'||(method==='POST'&&new URL(r).pathname.endsWith('/api/v1/chat/hermes-models')))));
-   assert.equal(requests.filter(([method])=>method==='POST').length,beforeLifecycle+7);
+   assert.equal(requests.filter(([method])=>method==='POST').length,beforeLifecycle+7+(width===320?2:0));
    assert(!requests.some(([,r])=>r.includes('/v1/models')||r.includes('fixture.invalid')));
    if(actualDenied){
     child.stdin.write('snapshot\n');let snapshotTimer;

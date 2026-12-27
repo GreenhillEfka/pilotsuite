@@ -18,7 +18,7 @@ const inventory={entity_labels:{'media_player.office':['Audio','<b>Lesen</b>'],'
  id:'desk',name:'Arbeitsplatz',entities:['light.desk','sensor.temp','sensor.humidity']
 }]};
 const states={
- 'light.desk':{state:'on',attributes:{brightness:128}},
+ 'light.desk':{entity_id:'light.desk',state:'on',attributes:{brightness:128}},
  'light.other':{state:'on',attributes:{}},
  'light.external':{state:'on',attributes:{}},
  'sensor.temp':{state:'21.4',attributes:{device_class:'temperature',unit_of_measurement:'°C'}},
@@ -153,7 +153,7 @@ window.presence=(state,attributes={})=>{
   states[anchor]={entity_id:anchor,state,attributes};brain.updateSensors(states);
 };
 window.manual=(state,attributes={})=>{
-  states['input_boolean.test_manual']={state,attributes};brain.updateSensors(states);
+  states['input_boolean.test_manual']={entity_id:'input_boolean.test_manual',state,attributes};brain.updateSensors(states);
 };
 window.loseTemp=()=>{delete states['sensor.temp'];brain.updateSensors(states);};
 show();brain.updateSensors(states);window.fixtureReady=true;
@@ -487,7 +487,7 @@ const server=http.createServer(async(req,res)=>{
       await page.getByRole('button',{name:'Geräte im Brain auswählen',exact:true}).click();
       const powerSummary=page.locator('.brain-scoped-device').filter({hasText:'Messsteckdose'}).locator('.brain-device-energy');
       await powerSummary.waitFor({state:'visible'});
-      assert.match(await powerSummary.textContent(),/Aktuelle Leistung \(sensor.power_now\): 12,5 W/);
+      assert.match(await powerSummary.textContent(),/Leistungswert gemeldet · Messsemantik nicht bestätigt \(sensor.power_now\): 12,5 W/);
       assert.match(await powerSummary.textContent(),/Energiezähler \(kumuliert\) \(sensor.power_energy\): 24,7 kWh/);
       assert.doesNotMatch(await powerSummary.textContent(),/900|power_bad|power_absent/);
       assert.deepEqual(await powerSummary.locator('[data-energy-kind]').evaluateAll(rows=>rows.map(row=>[row.dataset.energyKind,row.querySelector('.brain-energy-value').textContent])),[['power','12,5 W'],['energy','24,7 kWh']]);
@@ -500,7 +500,7 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await powerSummary.locator('[data-energy-kind="power"]').count(),0,'unavailable or conflicting source never appears as actual power');
         assert.match(await powerSummary.textContent(),/24,7 kWh/);
       }
-      await page.evaluate(()=>window.setPowerMetadata('12.5',null));assert.match(await powerSummary.textContent(),/12,5 W/);
+      await page.evaluate(()=>window.setPowerMetadata('12.5',null));assert.match(await powerSummary.textContent(),/Leistungswert gemeldet · Messsemantik nicht bestätigt \(sensor.power_now\): 12,5 W/);
       for(const args of [['switch.foreign','outlet',{}],['switch.power_outlet','switch',{}],['switch.power_outlet','outlet',{restored:true}],['switch.power_outlet','outlet',{assumed_state:true}]]){
         await page.evaluate(args=>window.setPowerOutlet(...args),args);
         assert.equal(await powerSummary.locator('[data-energy-kind]').count(),0,'outlet identity and reliable current class remain required after each update');

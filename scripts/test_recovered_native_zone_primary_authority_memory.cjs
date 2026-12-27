@@ -85,7 +85,7 @@ for(const file of files){
 }
 
 function readFixture(raw,entity=primary){
- const inspect=slice(raw,'  async inspectOrdinary(scope,seq,receipt,prior){','  focusOrdinaryStatus('),read=slice(raw,'  async read(receipt,prior,preservedFeedback,returnFocus=false){','  failure(text)'),queue=slice(raw,'  queueDeviceRefresh(){','  deviceObservation(');
+ const inspect=slice(raw,'  async inspectOrdinary(scope,seq,receipt,prior){','  focusOrdinaryStatus('),read=slice(raw,'  async read(receipt,prior,preservedFeedback,returnFocus=false){','  failure(text)'),queue=slice(raw,'  queueDeviceRefresh(){','  // A collision caption is local rendering only.');
  const calls=[],draws=[],timers=[];let live=true,held=null;
  const fakeTimeout=(fn,delay)=>{timers.push({fn,delay});return timers.length;};
  const methods=new Function('setTimeout','clearTimeout','return ({'+inspect+','+read+','+queue+'})')(fakeTimeout,()=>{});

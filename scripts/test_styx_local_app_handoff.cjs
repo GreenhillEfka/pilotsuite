@@ -6,6 +6,12 @@ const read=name=>fs.readFileSync(path.join(root,name),'utf8');
 const workspace=read('pilotsuite/pilotsuite/web/workspace.js');
 const chat=read('pilotsuite/pilotsuite/web/chat.js');
 const native=read('custom_components/pilotsuite_single_action/zone.js');
+const localBlock=raw=>{
+ const begin='// BEGIN SHARED STYX LOCAL MOUNT\n',end='// END SHARED STYX LOCAL MOUNT\n';
+ if(!raw.includes(begin)&&!raw.includes(end))return '';
+ assert.equal(raw.split(begin).length,2);assert.equal(raw.split(end).length,2);
+ const a=raw.indexOf(begin)+begin.length,b=raw.indexOf(end,a);assert(b>a);return raw.slice(a,b);
+};
 function segment(source,first,last){
  const a=source.indexOf(first),b=source.indexOf(last,a+first.length);
  assert.ok(a>=0&&b>a);return source.slice(a,b);
@@ -80,7 +86,7 @@ test('App native form starts empty, no scope reads, model or submission until ex
   call:async(type,payload)=>{calls.push({type,payload:{...payload}});return {answer:'Belegt',choices:[]};}};
  const shared=segment(native,'  mountNativeStyxLocal(parent,','  showNativeStyx({draft=');
  const body=segment(native,'  showNativeStyx({draft=','  mountBrainAssistant(slot,');
- const methods=vm.runInNewContext('({'+shared+','+body+'})',{document:{createElement:el}});
+ const methods=vm.runInNewContext(localBlock(native)+'({'+shared+','+body+'})',{document:{createElement:el}});
  local.mountNativeStyxLocal=methods.mountNativeStyxLocal;
  methods.showNativeStyx.call(local);
  const form=root.children[0].children[0],input=form.children[1];

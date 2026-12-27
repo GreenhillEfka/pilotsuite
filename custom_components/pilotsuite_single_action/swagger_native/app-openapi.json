@@ -2,7 +2,7 @@
   "info": {
     "description": "Statischer Stand des kanonischen App-Routers. Verfügbarkeit zur Laufzeit hängt von Konfiguration, Anbieter, Quellen, Zuordnung und Rechten ab. Lab-Routen sind nicht enthalten. Keine Operation ist in dieser Hausansicht ausführbar.",
     "title": "PilotSuite-App REST · Referenz",
-    "version": "0.1.0-alpha.144"
+    "version": "0.1.0-alpha.145"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -611,6 +611,32 @@
           }
         },
         "summary": "Berechnete Stimmungen lesen",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/motion-provenance": {
+      "post": {
+        "description": "Canonical direct App Ingress only, exact current human administrator before and after the read. Bounded `prepare` and `revalidate` against saved local multi-zone motion relevance mappings and exact revisions. Conditional mapping only: no live HA Registry, State or Recorder read by the mapping, local or HA write, raw registry unique IDs or journal rows, learning permission or action authority.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_motion_provenance",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/motion-provenance",
+        "x-pilotsuite-try": false
+      }
+    },
+    "/api/v1/motion-relevance-choice": {
+      "post": {
+        "description": "Same canonical direct App Ingress and current administrator checks. `inspect` reads one zone’s saved relevance choices; deliberate `choose` or explicit confirmation against the current identity binding and revision can commit one local selection revision and journal entry (`relevant` or `ignored`). Unchanged choices or a missing required confirmation need not write. No HA write, role change, learning activation, device action or Recorder authority. Stale binding returns `409`; a possibly committed write can return `503 outcome_uncertain`: re-read, never retry automatically.\n\nNur Referenz. Kein ausführbares Swagger-Rezept und keine Zusage, dass diese Operation in der aktuellen Konfiguration freigeschaltet ist.",
+        "operationId": "post_api_v1_motion_relevance_choice",
+        "responses": {
+          "default": {
+            "description": "Antwort abhängig von Operation, Scope und aktuellem System. Kein Testschema hinterlegt."
+          }
+        },
+        "summary": "POST /api/v1/motion-relevance-choice",
         "x-pilotsuite-try": false
       }
     },
@@ -2466,7 +2492,7 @@
   },
   "x-pilotsuite-coverage": {
     "mode": "reference-only",
-    "registered_operations": 115,
+    "registered_operations": 117,
     "reviewed_read_tests": 0,
     "scope": "canonical-app-build"
   }

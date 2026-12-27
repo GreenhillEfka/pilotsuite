@@ -132,7 +132,9 @@ export function mountBrainMotionRoutes(host, {zones=[],zone=null,report=null,onO
     const ambiguous=[...seen.values()].includes(null);
     if(ambiguous)output.append(el('p','Mehrdeutige Verbindungen sind aus dieser Ansicht ausgeschlossen.'));
     const unresolved=edges.some(edge=>!edge.zeroKnown&&(!edge.out||!edge.in));
-    const compare=!unresolved&&!ambiguous;
+    // A positive count is still historical evidence, but an explicitly contradictory
+    // modern coverage receipt cannot support a comparison of direction shares.
+    const compare=!unresolved&&!ambiguous&&(!modernCoverage||(modernCoverageValid&&edges.every(edge=>edge.zeroKnown)));
     if(!compare)frequency.textContent=frequencyUnknown;
     const outgoing=edges.reduce((n,edge)=>n+edge.out,0);
     const incoming=edges.reduce((n,edge)=>n+edge.in,0);

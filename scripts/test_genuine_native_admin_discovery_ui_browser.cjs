@@ -5,9 +5,30 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const {createHash}=require('node:crypto'),{spawn}=require('node:child_process'),readline=require('node:readline');
 const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
 const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+timeout;while(performance.now()<end){if(fn())return;await new Promise(r=>setTimeout(r,25));}throw Error('Timeout: '+label);};
+// The distinct review case checks only a real shared direct label projection,
+// never a state or control grant. The existing ordinary save probe stays separate.
+function assertSharedReviewCandidate(item,candidate,assigned){
+ assert.equal(item?.entity,candidate.entity);assert.equal(item.domain,'light');assert.equal(item.disposition,'review');
+ assert.deepEqual(item.reasons,assigned?['direct_zone_tag','unique_area','other_zone_tag','multiple_zone_tags']:['unique_area','other_zone_tag']);
+ assert(!Object.hasOwn(item,'configured_evidence'));
+}
+function sharedReviewProjection(value,candidate,anchor){
+ const labels=value?.label_membership,originals=value?.original_inventory;
+ if(labels?.truncated!==false||!Array.isArray(labels.items)||labels.items.length>512||
+    originals?.schema!=='pilotsuite/workspace-originals/1'||typeof anchor!=='string'||!anchor||originals.anchor!==anchor||originals.truncated!==false||!Array.isArray(originals.items)||originals.items.length>512||
+    !Array.isArray(value.members)||value.members.length>128)return null;
+ return {labels:labels.items.filter(row=>row?.entity===candidate.entity),
+  member:value.members.some(row=>row?.entity===candidate.entity),original:originals.items.some(row=>row?.entity===candidate.entity)};
+}
+function assertSharedReviewProjection(projection,candidate,assigned){
+ assert.deepEqual(projection,{labels:assigned?[{entity:candidate.entity,label_ids:[candidate.label],relation:'shared_assignment'}]:[],member:false,original:false});
+}
 (async()=>{
- const saveProbe=process.env.PROBE_DISCOVERY_EXPLICIT_SAVE==='1';
- const child=spawn(process.env.HA_PROTOCOL_PYTHON,[path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser','--native-sidebar',saveProbe?'--native-staged-configured-discovery-ui-save':'--native-staged-configured-discovery-ui'],{stdio:['pipe','pipe','inherit']});
+ const ordinarySaveProbe=process.env.PROBE_DISCOVERY_EXPLICIT_SAVE==='1',sharedReviewSave=process.env.PROBE_DISCOVERY_SHARED_REVIEW_SAVE==='1';
+ assert(!(ordinarySaveProbe&&sharedReviewSave),'Select exactly one disposable save case');
+ if(sharedReviewSave){assert.equal(process.env.PILOTSUITE_EXPECTED_CORE||'2026.12.3','2026.12.3');assert.equal(Number(process.env.PROBE_WIDTH||1280),1280);}
+ const saveProbe=ordinarySaveProbe||sharedReviewSave;
+ const child=spawn(process.env.HA_PROTOCOL_PYTHON,[path.join(__dirname,'disposable_ha_fixture.py'),'--native-browser','--native-sidebar',sharedReviewSave?'--native-staged-configured-discovery-ui-shared-review-save':saveProbe?'--native-staged-configured-discovery-ui-save':'--native-staged-configured-discovery-ui'],{stdio:['pipe','pipe','inherit']});
  const exit=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
  const lines=readline.createInterface({input:child.stdout}),messages=[];let waiter=null,browser;
  lines.on('line',line=>{if(!line.startsWith('PILOTSUITE_PROTOCOL:'))return;const payload=JSON.parse(line.slice('PILOTSUITE_PROTOCOL:'.length));if(waiter&&waiter.predicate(payload)){const cb=waiter;waiter=null;clearTimeout(cb.timer);cb.resolve(payload);}else messages.push(payload);});
@@ -24,7 +45,10 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
   assert.equal(hash(fs.readFileSync(path.join(source,'zone.js'))),scope.zone_sha);
   assert.equal(hash(fs.readFileSync(path.join(source,'zone_membership_review.py'))),scope.projector_sha);
   const editorCandidate=scope.editor_candidate;assert(editorCandidate&&editorCandidate.entity==='light.fixture_discovery_002'&&editorCandidate.untagged===true&&typeof editorCandidate.label==='string'&&editorCandidate.label.length>0);
-  const saveCandidate=scope.editor_save_candidate;assert(saveProbe?saveCandidate?.entity==='light.fixture_discovery_003'&&saveCandidate.label===editorCandidate.label&&typeof saveCandidate.preserve==='string'&&saveCandidate.preserve!==saveCandidate.label:saveCandidate===undefined);
+  const saveCandidate=scope.editor_save_candidate,saveEntity=sharedReviewSave?'light.fixture_discovery_001':'light.fixture_discovery_003';
+  assert(saveProbe?saveCandidate?.entity===saveEntity&&saveCandidate.label===editorCandidate.label&&typeof saveCandidate.preserve==='string'&&saveCandidate.preserve!==saveCandidate.label:saveCandidate===undefined);
+  if(sharedReviewSave)assert(typeof saveCandidate.other_zone_tag==='string'&&saveCandidate.other_zone_tag.length>0&&new Set([saveCandidate.label,saveCandidate.preserve,saveCandidate.other_zone_tag]).size===3);
+  const saveQuery=saveEntity.slice('light.'.length);
   assert(scope.configured);for(const [name,sha] of Object.entries(scope.configured.loaded_sha))assert.equal(hash(fs.readFileSync(path.join(source,name))),sha);
   const origin='http://127.0.0.1:'+data.port;browser=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
   const context=await browser.newContext({viewport:{width:1280,height:900},locale:'en-US',hasTouch:width===320});
@@ -52,7 +76,8 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
      if(r?.type==='event'&&watches.has(r.id))watchEvents.push({sid,id:r.id,event:r.event,order:++order});
      const record=ids.get(r?.id);
      if(record&&r.type==='result'){
-      const result={record,success:r.success===true,order:++order,page:r.result?.admin_zone_discovery??null,capability:r.result?.admin_zone_discovery_supported??null,...(record.type==='pilotsuite_single_action/zone_label_membership'?{membership:r.result}: {})};results.push(result);ids.delete(r.id);
+      const result={record,success:r.success===true,order:++order,page:r.result?.admin_zone_discovery??null,capability:r.result?.admin_zone_discovery_supported??null,...(record.type==='pilotsuite_single_action/zone_label_membership'?{membership:r.result}: {}),
+       ...(sharedReviewSave&&record.type==='pilotsuite_single_action/workspace'&&record.review&&record.anchor===scope.anchor&&record.options===null&&r.success===true?{sharedReview:sharedReviewProjection(r.result,saveCandidate,scope.anchor)}:{})};results.push(result);ids.delete(r.id);
       if(holdArmed&&record.options?.offset===50&&record.options?.query==='fixture_discovery'){
        holdArmed=false;matched=result;
       }
@@ -115,7 +140,7 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
    assert(review?.success&&review.record.anchor===scope.anchor&&review.record.sid===activeSocket&&review.record.order>ack.order);
    assert.deepEqual(review.capability,{schema:'pilotsuite/admin-zone-discovery/1',anchor:scope.anchor,page_size:50});
    assert.equal(await discovery.evaluate(el=>el.open),false);await discovery.locator('summary').click();await query.waitFor({state:'visible'});
-   assert.equal(discoveryCount(),before.discovery);return {watch,ack};
+   assert.equal(discoveryCount(),before.discovery);return {watch,ack,...(sharedReviewSave?{sharedReview:review.sharedReview}:{})};
   };
   await audit();assert.equal(discoveryCount(),0);assert.equal(watchCount(),0);
   // Enter Devices from the overview, not a zone details page that can
@@ -129,6 +154,7 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
   await desired.waitFor({state:'visible'});assert.equal(await desired.count(),1);await desired.click();await region.waitFor();await assertAnchor();
   assert.equal(watchCount(),0);assert.equal(discoveryCount(),0);
   await editor.click();await open.waitFor({state:'visible'});const firstWatch=await openWatched();
+  if(sharedReviewSave)assertSharedReviewProjection(firstWatch.sharedReview,saveCandidate,false);
   await query.fill('fixture_discovery');assert.equal(discoveryCount(),0);await search.click();
   const first=(await exactPage(1,'fixture_discovery',0)).page;
   assert.equal(first.total,550);assert.equal(first.items.length,50);assert.equal(first.next_offset,50);assert(typeof first.revision==='string'&&/^[a-f0-9]{64}$/.test(first.revision),'Opaque page witness missing');
@@ -200,9 +226,14 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
    // Separate opt-in: one explicit native label write on a disposable inert
    // registry identity carrying a non-zone preservation label. No direct
    // fixture mutation after setup other than the existing renamed 002 row.
-   await query.fill('fixture_discovery_003');assert.equal(discoveryCount(),4);await search.click();
-   const candidatePage=(await exactPage(5,'fixture_discovery_003',0)).page;
-   assert.equal(candidatePage.total,1);const item=candidatePage.items[0];assert(item.entity===saveCandidate.entity&&item.disposition==='suggested'&&item.reasons.includes('unique_area')&&!item.reasons.includes('direct_zone_tag'));
+   await query.fill(saveQuery);assert.equal(discoveryCount(),4);await search.click();
+   const candidatePage=(await exactPage(5,saveQuery,0)).page;
+   assert.equal(candidatePage.total,1);const item=candidatePage.items[0];
+   if(sharedReviewSave){
+    assertSharedReviewCandidate(item,saveCandidate,false);
+    const reviewRow=rowLoc.filter({hasText:saveCandidate.entity});await reviewRow.waitFor({state:'visible'});assert.equal(await reviewRow.count(),1);
+    assert((await reviewRow.innerText()).includes('Zuordnung prüfen'));assert((await reviewRow.innerText()).includes('Eindeutiger HA-Bereich · Anderes Zonen-Tag'));assert(!(await reviewRow.innerText()).includes('Zuordnungsvorschlag'));
+   }else assert(item.entity===saveCandidate.entity&&item.disposition==='suggested'&&item.reasons.includes('unique_area')&&!item.reasons.includes('direct_zone_tag'));
    const candidateButton=choices.filter({hasText:saveCandidate.entity});await candidateButton.waitFor({state:'visible'});assert.equal(await candidateButton.count(),1);
    const beforeSelect=counts();await candidateButton.click();assert.equal(await input.inputValue(),saveCandidate.entity);assert.deepEqual(counts(),beforeSelect);assert.equal(membership.length,2);
    await inspect.click();await prepare.waitFor({state:'visible'});assert.equal(membership.length,3);
@@ -216,10 +247,29 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
    assert(typeof proof.membership?.preview==='string'&&proof.membership.preview.length===32);assert.deepEqual(proof.membership,{...beforeBinding,desired:true,preview:proof.membership.preview});
    await region.getByText('Vorschau: '+saveCandidate.entity+' · direkten Tag '+saveCandidate.label+' hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();
    assert(!(await region.innerText()).includes(proof.membership.preview));assert.deepEqual(counts(),beforeSelect);await audit('discovery-audit',1);
+   let currentProof=proof,saveIndex=4;
+   if(sharedReviewSave){
+    // Cancel the actual review-only preview without mutation, then create
+    // a separate deliberately fresh proof of the same selected membership.
+    const cancelledSave=await save.elementHandle();await region.getByRole('button',{name:'Abbrechen',exact:true}).click();
+    await region.getByText('Abgebrochen. Nichts geändert.',{exact:true}).waitFor();assert.equal(await save.count(),0);assert.equal(await cancelledSave.evaluate(el=>el.isConnected),false);
+    assert.equal(membership.length,4);assert.deepEqual(counts(),beforeSelect);await audit('discovery-audit',1);
+    await inspect.click();await prepare.waitFor({state:'visible'});assert.equal(membership.length,5);
+    const again=membership[4],againResult=results.find(r=>r.record===again);
+    assert(again.sid===activeSocket&&againResult?.success);assert.deepEqual(again.keys,['action','anchor','entity','id','type']);assert.equal(again.action,'inspect');assert.equal(again.anchor,scope.anchor);assert.equal(again.entity,saveCandidate.entity);assert.deepEqual(againResult.membership,beforeBinding);
+    await prepare.click();await save.waitFor({state:'visible'});assert.equal(membership.length,6);
+    const newPreview=membership[5],newProof=results.find(r=>r.record===newPreview);
+    assert(newPreview.sid===activeSocket&&newProof?.success);assert.deepEqual(newPreview.keys,['action','anchor','entity','id','present','revision','type']);assert.equal(newPreview.action,'preview');assert.equal(newPreview.anchor,scope.anchor);assert.equal(newPreview.entity,saveCandidate.entity);assert.equal(newPreview.present,true);assert.equal(newPreview.revision,beforeBinding.revision);
+    assert(typeof newProof.membership?.preview==='string'&&newProof.membership.preview.length===32&&newProof.membership.preview!==proof.membership.preview);
+    assert.deepEqual(newProof.membership,{...beforeBinding,desired:true,preview:newProof.membership.preview});
+    await region.getByText('Vorschau: '+saveCandidate.entity+' · direkten Tag '+saveCandidate.label+' hinzufügen. Andere Tags und Geräte-Zuordnungen bleiben erhalten.',{exact:true}).waitFor();
+    assert(!(await region.innerText()).includes(newProof.membership.preview));assert.deepEqual(counts(),beforeSelect);await audit('discovery-audit',1);
+    currentProof=newProof;saveIndex=6;
+   }
    const beforeSave=counts(),beforeSaveRequest=requests.length,oldSave=await save.elementHandle(),oldSaveView=await discovery.elementHandle();
-   await save.click();await waitUntil(()=>membership.length===5&&results.some(r=>r.record===membership[4])&&watchEvents.some(r=>r.sid===activeSocket&&r.id===freshWatch.watch.id),'actual save result and existing fixed registry invalidation');
-   const applied=membership[4],application=results.find(r=>r.record===applied),invalidation=watchEvents.find(r=>r.sid===activeSocket&&r.id===freshWatch.watch.id);
-   assert(applied.sid===activeSocket&&application?.success);assert.deepEqual(applied.keys,['action','anchor','entity','id','present','preview','revision','type']);assert.equal(applied.action,'save');assert.equal(applied.anchor,scope.anchor);assert.equal(applied.entity,saveCandidate.entity);assert.equal(applied.present,true);assert.equal(applied.revision,beforeBinding.revision);assert.equal(applied.preview,proof.membership.preview);
+   await save.click();await waitUntil(()=>membership.length===saveIndex+1&&results.some(r=>r.record===membership[saveIndex])&&watchEvents.some(r=>r.sid===activeSocket&&r.id===freshWatch.watch.id),'actual save result and existing fixed registry invalidation');
+   const applied=membership[saveIndex],application=results.find(r=>r.record===applied),invalidation=watchEvents.find(r=>r.sid===activeSocket&&r.id===freshWatch.watch.id);
+   assert(applied.sid===activeSocket&&application?.success);assert.deepEqual(applied.keys,['action','anchor','entity','id','present','preview','revision','type']);assert.equal(applied.action,'save');assert.equal(applied.anchor,scope.anchor);assert.equal(applied.entity,saveCandidate.entity);assert.equal(applied.present,true);assert.equal(applied.revision,beforeBinding.revision);assert.equal(applied.preview,currentProof.membership.preview);
    assert.deepEqual(invalidation.event,{invalidated:true});assert(invalidation.order>applied.order&&application.order>applied.order);
    const afterBinding={...beforeBinding,present:true,revision:application.membership?.revision};
    assert(typeof afterBinding.revision==='string'&&/^[a-f0-9]{64}$/.test(afterBinding.revision)&&afterBinding.revision!==beforeBinding.revision);assert.deepEqual(application.membership,afterBinding);
@@ -232,15 +282,22 @@ const waitUntil=async(fn,label,timeout=14000)=>{const end=performance.now()+time
    const automaticConfirmation=requests.slice(beforeSaveRequest).filter(r=>r.type==='pilotsuite_single_action/workspace');
    assert(automaticConfirmation.length<=1);for(const read of automaticConfirmation)assert(read.sid===activeSocket&&read.anchor===scope.anchor&&read.review&&read.options===null&&read.order>application.order&&read.order<invalidation.order);
    assert.equal(watchCount(),beforeSave.watch);assert.equal(discoveryCount(),beforeSave.discovery);assert.equal(counts().workspace,beforeSave.workspace+automaticConfirmation.length);
-   await page.waitForTimeout(600);assert.equal(membership.length,5);assert.deepEqual(counts(),{...beforeSave,workspace:beforeSave.workspace+automaticConfirmation.length});assert.deepEqual(unexpected,[]);await audit('discovery-audit',2);await sameSession();
+   await page.waitForTimeout(600);assert.equal(membership.length,saveIndex+1);assert.deepEqual(counts(),{...beforeSave,workspace:beforeSave.workspace+automaticConfirmation.length});assert.deepEqual(unexpected,[]);await audit('discovery-audit',2);await sameSession();
    const readbackWatch=await openWatched();assert.notEqual(readbackWatch.watch.id,freshWatch.watch.id);
-   await query.fill('fixture_discovery_003');assert.equal(discoveryCount(),5);await search.click();const confirmedPage=(await exactPage(6,'fixture_discovery_003',0)).page;
-   assert.equal(confirmedPage.total,1);assert.equal(confirmedPage.items[0].entity,saveCandidate.entity);assert.equal(confirmedPage.items[0].disposition,'assigned');assert(confirmedPage.items[0].reasons.includes('direct_zone_tag'));
-   const confirmedChoose=choices.filter({hasText:saveCandidate.entity});await confirmedChoose.waitFor({state:'visible'});const beforeReadback=counts();await confirmedChoose.click();assert.equal(await input.inputValue(),saveCandidate.entity);assert.deepEqual(counts(),beforeReadback);assert.equal(membership.length,5);
-   await inspect.click();await region.getByText(saveCandidate.entity+' · '+saveCandidate.label+' ist zugeordnet.',{exact:true}).waitFor();assert.equal(membership.length,6);
-   const readback=membership[5],confirmed=results.find(r=>r.record===readback);assert(readback.sid===activeSocket&&confirmed?.success);assert.deepEqual(readback.keys,['action','anchor','entity','id','type']);assert.equal(readback.action,'inspect');assert.equal(readback.anchor,scope.anchor);assert.equal(readback.entity,saveCandidate.entity);assert.deepEqual(confirmed.membership,afterBinding);
-   assert.deepEqual(membership.map(r=>r.action),['inspect','preview','inspect','preview','save','inspect']);assert.equal(await save.count(),0);assert.deepEqual(counts(),beforeReadback);assert.equal(watchCount(),3);assert.equal(watchEvents.length,2);assert.equal(discoveryCount(),6);assert.deepEqual(unexpected,[]);await audit('discovery-audit',2);await sameSession();
-   explicitSaveReceipt={oneNativeSave:true,readbackPresent:true,otherLabelPreservedByActualRegistryAudit:true,identityPreservedByActualRegistryAudit:true,registryOnlyStateAbsenceUnchanged:true,withdrawalText,fixedWatchInvalidation:true,confirmationReadBeforeNotice:automaticConfirmation.length,oldButtonsRetired:true,disposableCleanupOnly:true};
+   if(sharedReviewSave)assertSharedReviewProjection(readbackWatch.sharedReview,saveCandidate,true);
+   await query.fill(saveQuery);assert.equal(discoveryCount(),5);await search.click();const confirmedPage=(await exactPage(6,saveQuery,0)).page;
+   assert.equal(confirmedPage.total,1);assert.equal(confirmedPage.items[0].entity,saveCandidate.entity);
+   if(sharedReviewSave){
+    assertSharedReviewCandidate(confirmedPage.items[0],saveCandidate,true);
+    const reviewRow=rowLoc.filter({hasText:saveCandidate.entity});await reviewRow.waitFor({state:'visible'});assert.equal(await reviewRow.count(),1);
+    assert((await reviewRow.innerText()).includes('Zuordnung prüfen'));assert((await reviewRow.innerText()).includes('Direktes Zonen-Tag · Eindeutiger HA-Bereich · Anderes Zonen-Tag · Mehrere Zonen-Tags'));assert(!(await reviewRow.innerText()).includes('Direkt zugeordnet'));
+   }else{assert.equal(confirmedPage.items[0].disposition,'assigned');assert(confirmedPage.items[0].reasons.includes('direct_zone_tag'));}
+   const confirmedChoose=choices.filter({hasText:saveCandidate.entity});await confirmedChoose.waitFor({state:'visible'});const beforeReadback=counts();await confirmedChoose.click();assert.equal(await input.inputValue(),saveCandidate.entity);assert.deepEqual(counts(),beforeReadback);assert.equal(membership.length,saveIndex+1);
+   await inspect.click();await region.getByText(saveCandidate.entity+' · '+saveCandidate.label+' ist zugeordnet.',{exact:true}).waitFor();assert.equal(membership.length,saveIndex+2);
+   const readback=membership[saveIndex+1],confirmed=results.find(r=>r.record===readback);assert(readback.sid===activeSocket&&confirmed?.success);assert.deepEqual(readback.keys,['action','anchor','entity','id','type']);assert.equal(readback.action,'inspect');assert.equal(readback.anchor,scope.anchor);assert.equal(readback.entity,saveCandidate.entity);assert.deepEqual(confirmed.membership,afterBinding);
+   assert.deepEqual(membership.map(r=>r.action),sharedReviewSave?['inspect','preview','inspect','preview','inspect','preview','save','inspect']:['inspect','preview','inspect','preview','save','inspect']);assert.equal(await save.count(),0);assert.deepEqual(counts(),beforeReadback);assert.equal(watchCount(),3);assert.equal(watchEvents.length,2);assert.equal(discoveryCount(),6);assert.deepEqual(unexpected,[]);await audit('discovery-audit',2);await sameSession();
+   explicitSaveReceipt={oneNativeSave:true,readbackPresent:true,otherLabelPreservedByActualRegistryAudit:true,identityPreservedByActualRegistryAudit:true,registryOnlyStateAbsenceUnchanged:true,withdrawalText,fixedWatchInvalidation:true,confirmationReadBeforeNotice:automaticConfirmation.length,oldButtonsRetired:true,disposableCleanupOnly:true,
+    ...(sharedReviewSave?{reviewOnlyBeforeAndAfter:true,cancelledReviewPreviewNoWrite:true,freshReviewProof:true,otherZoneTagPreservedByActualRegistryAudit:true,sharedAssignmentReadback:true,noMemberOrOriginalBinding:true}:{})};
   }
 
   console.log('PASS staged native configured discovery UI',JSON.stringify({core:version,width,selectedAnchor:true,stockNativePanel:true,registryCandidates:first.total,firstPage:first.items.length,heldNextPage:oldNext.page.items.length,heldRawReleaseCount:releases,configuredRows:configured.items.length,typedCapabilityAfterWatchAck:true,explicitDiscoveryRequests:discoveryCount(),deliberateWatchRequests:watchCount(),sameExposedRoutedSocket:true,routeAuthCounts:initialCounts,eligibleTextboxOnly:true,untaggedUniqueAreaSuggestion:true,deliberateNativeMembershipInspectPreviewCancel:true,membershipRequests:membership.length,zeroLabelWrites:!saveProbe,explicitSaveReceipt,excludedNoChoose:true,staticConfiguredSourceSubsetOnly:true,rawConfiguredReferenceIdsNotInSourceRows:true,hiddenSourcesAbsent:true,postSetupRegistryEvents:saveProbe?2:1,services:0,historyRequests:0,roleEvents:0,noAutomaticRewatchOrRead:true,heldNextNeverRevived:true,canonicalGates:false,copiedGates:true,scope:'stock_native_UI_staged_only_no_household_Supervisor_unseen_ABA_unload_claim'}));

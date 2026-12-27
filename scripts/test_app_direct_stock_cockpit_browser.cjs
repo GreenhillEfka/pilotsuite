@@ -2,46 +2,1483 @@
 // Actual stock Core + original HA host. Supervisor Ingress metadata and
 // trusted-peer boundary are test-only simulations, never a deployment proof.
 const assert=require('node:assert/strict');
-const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT||'playwright');
+const {webkit,devices}=require(process.env.PILOTSUITE_PLAYWRIGHT||process.env.PLAYWRIGHT||'playwright');
 const {spawn}=require('node:child_process'),readline=require('node:readline'),path=require('node:path');
 const root=path.resolve(__dirname,'..'),prefix='PILOTSUITE_PROTOCOL:',width=Number(process.env.PROBE_WIDTH||1280);
-function start(exe,script,prefix=''){
- const child=spawn(exe,[script],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
+const mainApp=process.argv.includes('--main-app'),slug='0d79c5e8_pilotsuite';
+const miniMode=process.argv.includes('--brain-mini-complete');
+const currentMiniStock=process.argv.includes('--current-mini-stock');
+const houseOverview=process.argv.includes('--house-overview');
+const houseShared=process.argv.includes('--house-shared-switches');
+const brainMode=miniMode?'complete':['complete','partial'].find(mode=>process.argv.includes('--brain-'+mode))??null;
+const observationModes=['--zone-observation','--zone-observation-no-profile','--zone-observation-stale'];
+const observationMode=observationModes.find(mode=>process.argv.includes(mode))??null;
+if(process.argv.slice(2).some(arg=>arg.startsWith('--zone-observation'))&&!observationMode)throw Error('Invalid selected observation fixture mode');
+const observationAssetPath='assets/legacy-zone-history.js',observationAssetPin={bytes:26373,sha256:'7d5b9256c1670fbd72c36b007a4a1c6b69c10fa4c8e64632e976884cda95b6b2'};
+// Explicit opt-in current pin; preserve the historical selection above.
+const currentObservationAssetPin=Object.freeze({bytes:34255,sha256:'76bac599d20f1cd4ee4ca424facd6aaf510900a7a99d5de1e5ed897e3fd983e9'});
+const observationExpectedPin=currentMiniStock?currentObservationAssetPin:observationAssetPin;
+const observationHash=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex');
+const observationRelevant='binary_sensor.direct_fixture_observation_motion',observationIgnored='binary_sensor.direct_fixture_observation_ignored';
+function validateObservationSeed(seed,anchor,temperature){
+ assert(editorExact(seed,['mode','label_id','root','relevant','ignored','temperature','events','ignored_events'])&&seed.mode===observationMode&&seed.label_id==='direct_fixture_zone');
+ for(const [role,id,kind] of [['root',anchor,'occupancy'],['relevant',observationRelevant,'motion'],['ignored',observationIgnored,'motion'],['temperature',temperature,'temperature']]){
+  const row=seed[role];assert(editorExact(row,['entity_id','registry_id','platform','unique_id','device_class'])&&row.entity_id===id&&row.device_class===kind&&
+   row.platform==='protocol_test'&&row.unique_id==='direct_fixture_'+id.split('direct_fixture_')[1]&&/^[a-f0-9]{32}$/.test(row.registry_id));
+ }
+ assert.equal(new Set(['root','relevant','ignored','temperature'].map(role=>seed[role].registry_id)).size,4);
+ for(const [key,states] of [['events',['off','on','off','unknown','on']],['ignored_events',['off','on']]]){
+  assert(Array.isArray(seed[key]));assert.deepEqual(seed[key].map(row=>row.state),states);
+  assert(seed[key].every((row,i)=>editorExact(row,['state','at_us','recorder_seconds'])&&Number.isSafeInteger(row.at_us)&&row.at_us>0&&
+   typeof row.recorder_seconds==='number'&&Number.isFinite(row.recorder_seconds)&&row.recorder_seconds>0&&
+   (!i||row.at_us>seed[key][i-1].at_us&&row.recorder_seconds>seed[key][i-1].recorder_seconds)));
+ }
+}
+function observationInspectBody(raw,seed){
+ let body;try{body=JSON.parse(raw);}catch{return false;}
+ if(JSON.stringify(body)!==raw||!editorExact(body,['operation','label_id','nonce','anchor','candidates'])||body.operation!=='inspect'||body.label_id!==seed.label_id||
+    !/^[a-f0-9]{32}$/.test(body.nonce)||!Array.isArray(body.candidates)||body.candidates.length!==2)return false;
+ const matches=(value,row)=>editorExact(value,['entity','digest'])&&value.entity===row.entity_id&&value.digest===observationHash(Buffer.concat([
+  Buffer.from('PilotSuite motion candidate identity v1\0'),Buffer.from(JSON.stringify([body.nonce,'binary_sensor',row.platform,row.unique_id]))]));
+ return matches(body.anchor,seed.root)&&[seed.relevant,seed.ignored].every(row=>body.candidates.filter(value=>matches(value,row)).length===1);
+}
+function observationHistoryPacket(r,raw,seed){
+ const keys=['id','type','entity_ids','start_time','end_time','include_start_time_state','minimal_response','no_attributes','significant_changes_only'];
+ return editorExact(r,keys)&&r.type==='history/history_during_period'&&Number.isSafeInteger(r.id)&&r.id>0&&JSON.stringify(r)===raw&&
+  Array.isArray(r.entity_ids)&&r.entity_ids.length===1&&r.entity_ids[0]===seed.relevant.entity_id&&
+  typeof r.start_time==='string'&&typeof r.end_time==='string'&&Number.isFinite(Date.parse(r.start_time))&&Number.isFinite(Date.parse(r.end_time))&&
+  new Date(Date.parse(r.start_time)).toISOString()===r.start_time&&new Date(Date.parse(r.end_time)).toISOString()===r.end_time&&
+  Date.parse(r.end_time)-Date.parse(r.start_time)===21600000&&Math.abs(Date.now()-Date.parse(r.end_time))<12000&&
+  seed.events.every(event=>event.at_us>Date.parse(r.start_time)*1000&&event.at_us<Date.parse(r.end_time)*1000&&
+   event.recorder_seconds>Date.parse(r.start_time)/1000&&event.recorder_seconds<Date.parse(r.end_time)/1000)&&
+  r.include_start_time_state===true&&r.minimal_response===false&&r.no_attributes===false&&r.significant_changes_only===false;
+}
+function observationHistoryResult(row,seed){
+ if(row?.type!=='result'||row.success!==true||!editorExact(row.result,[seed.relevant.entity_id]))return false;
+ const rows=row.result[seed.relevant.entity_id];
+ return Array.isArray(rows)&&rows.length===seed.events.length&&rows.every((sample,i)=>
+  sample?.s===seed.events[i].state&&Object.keys(sample).every(key=>['s','lu','a','lc','ei','c','lr'].includes(key))&&
+  // Core independently correlated these exact producer floats to State UTC
+  // microseconds before the read; never ask the product decoder to grade itself.
+  typeof sample.lu==='number'&&Number.isFinite(sample.lu)&&sample.lu===seed.events[i].recorder_seconds&&
+  (!Object.hasOwn(sample,'lc')||typeof sample.lc==='number'&&Number.isFinite(sample.lc)&&sample.lc===seed.events[i].recorder_seconds)&&
+  (!Object.hasOwn(sample,'ei')||sample.ei===seed.relevant.entity_id)&&sample.a?.device_class==='motion');
+}
+
+// Exact independent opt-in for stock configuration UI, no saves or activation.
+const editorCases=Object.freeze({
+ '--rule-original':Object.freeze({kind:'automation',section:'rules',entity:'automation.route_manual_existing_fixture',id:'fixture_manual_route_existing',name:'Route manual existing fixture',tag:'ha-automation-editor',asset:'62225.dc36554a705fe837.js',assetSHA:'e9b7290a396a6c07feed4ddc06939f0cd6c32d1db65e5bcbc4590bf5667dc133',edit:false}),
+ '--scene-original':Object.freeze({kind:'scene',section:'scenes',entity:'scene.route_manual_arrival_fixture',id:'fixture_manual_route_arrival',name:'Route manual arrival fixture',tag:'ha-scene-editor',asset:'86722.bf1cfe8bbb065e28.js',assetSHA:'3c2a0288c04ab8d5e8f9ad86952b5cfd5688c25274b7b381dd8e73e91401e401',edit:false}),
+ '--rule-original-editor':Object.freeze({kind:'automation',section:'rules',entity:'automation.route_manual_existing_fixture',id:'fixture_manual_route_existing',name:'Route manual existing fixture',tag:'ha-automation-editor',asset:'62225.dc36554a705fe837.js',assetSHA:'e9b7290a396a6c07feed4ddc06939f0cd6c32d1db65e5bcbc4590bf5667dc133',edit:true}),
+ '--scene-original-editor':Object.freeze({kind:'scene',section:'scenes',entity:'scene.route_manual_arrival_fixture',id:'fixture_manual_route_arrival',name:'Route manual arrival fixture',tag:'ha-scene-editor',asset:'86722.bf1cfe8bbb065e28.js',assetSHA:'3c2a0288c04ab8d5e8f9ad86952b5cfd5688c25274b7b381dd8e73e91401e401',edit:true})
+});
+const editorRoute=spec=>'/config/'+spec.kind+'/edit/'+spec.id;
+const editorAPI=spec=>'/api/config/'+spec.kind+'/config/'+spec.id;
+const editorExact=(value,keys)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&
+ Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
+function editorRegistryAnswer(value,spec,registry,area){
+ return value?.entity_id===spec.entity&&value.id===registry&&value.unique_id===spec.id&&
+  value.platform===(spec.kind==='automation'?'automation':'homeassistant')&&value.area_id===area&&
+  value.hidden_by===null&&value.disabled_by===null&&Array.isArray(value.labels)&&value.labels.length===1&&value.labels[0]==='direct_fixture_zone';
+}
+function editorSelectedRead(r,raw,spec,phase){
+ if(!spec||!Number.isSafeInteger(r?.id)||r.id<=0||JSON.stringify(r)!==raw||!editorExact(r,['id','type','entity_id'])||r.entity_id!==spec.entity)return false;
+ return r.type==='config/entity_registry/get'||phase==='editor'&&spec.kind==='automation'&&r.type==='automation/config';
+}
+function editorConfigRequest(u,method,frame,main,body,spec,phase){
+ return !!spec?.edit&&phase==='editing'&&method==='GET'&&frame===main&&!body&&u.pathname===editorAPI(spec)&&!u.search&&!u.hash;
+}
+function editorExpectedConfig(spec){
+ return spec.kind==='automation'?{id:spec.id,alias:spec.name,triggers:[{trigger:'event',event_type:'pilot_manual_route_never_fired'}],actions:[{stop:'inert fixture'}]}:
+  {id:spec.id,name:spec.name,entities:{'light.direct_fixture_light':{state:'on',color_mode:'onoff'}}};
+}
+function editorCounts(spec){return spec.edit?{proofs:3,watches:8,lists:2,offs:8,moduleReads:2}:{proofs:2,watches:4,lists:1,offs:4,moduleReads:1};}
+// END EXACT STOCK RULE/SCENE ORIGINAL FIXTURE
+// Exact opt-ins for registered stock label Settings. No custom label mutation.
+const zoneLabelModes=Object.freeze(['--zone-label-original','--zone-label-save']);
+const zoneLabelMode=zoneLabelModes.find(mode=>process.argv.includes(mode))??null;
+const zoneLabelSave=zoneLabelMode==='--zone-label-save';
+const zoneLabelEntity='light.direct_fixture_untagged_light',zoneLabelName='Direct Fixture Untagged Light';
+const zoneLabelKeep='direct_fixture_keep',zoneLabelTag='direct_fixture_zone';
+const zoneLabelHelperSHA="fec68ccf00f0097eeed7ac4453c0d5d38a679bec53c32b1f621f718425875637";
+const zoneLabelSame=require('node:util').isDeepStrictEqual;
+const zoneLabelSet=(value,expected)=>Array.isArray(value)&&zoneLabelSame([...value].sort(),[...expected].sort());
+function zoneLabelEntry(value,proof,area,labels){
+ return !!value&&value.entity_id===proof.entity&&value.id===proof.registry&&value.unique_id===proof.uid&&value.platform===proof.platform&&
+  value.original_name===proof.name&&value.name===null&&value.icon===null&&value.device_id===null&&value.config_entry_id===null&&
+  value.hidden_by===null&&value.disabled_by===null&&value.area_id===area&&zoneLabelSet(value.labels,labels);
+}
+function zoneLabelSaveRequest(r,raw,proof,area,gate){
+ return gate===true&&Number.isSafeInteger(r?.id)&&r.id>0&&JSON.stringify(r)===raw&&
+  zoneLabelSame(r,{id:r.id,type:'config/entity_registry/update',entity_id:proof.entity,name:null,icon:null,area_id:area,
+   labels:[proof.keep,proof.tag],new_entity_id:proof.entity});
+}
+function zoneLabelSaveAnswer(row,prior,proof,area,id){
+ if(!editorExact(row,['id','type','success','result'])||row.id!==id||row.type!=='result'||row.success!==true||
+    !editorExact(row.result,['entity_entry'])||!zoneLabelEntry(row.result.entity_entry,proof,area,[proof.keep,proof.tag]))return false;
+ const next=row.result.entity_entry,stable=({labels,modified_at,...rest})=>rest;
+ return Number.isFinite(prior?.modified_at)&&Number.isFinite(next.modified_at)&&next.modified_at>prior.modified_at&&
+  zoneLabelSame(stable(prior),stable(next));
+}
+function zoneLabelRegistryEvent(row,id,proof){
+ const event=row?.event;
+ return editorExact(row,['id','type','event'])&&row.id===id&&row.type==='event'&&editorExact(event,['event_type','data','origin','time_fired','context'])&&event.event_type==='entity_registry_updated'&&event.origin==='LOCAL'&&
+  editorExact(event.data,['action','entity_id','changes'])&&event.data.action==='update'&&event.data.entity_id===proof.entity&&
+  editorExact(event.data.changes,['labels'])&&zoneLabelSet(event.data.changes.labels,[proof.keep])&&
+  editorExact(event.context,['id','parent_id','user_id'])&&typeof event.context.id==='string'&&!!event.context.id&&event.context.user_id===null&&event.context.parent_id===null&&
+  typeof event.time_fired==='string'&&Number.isFinite(Date.parse(event.time_fired));
+}
+// M5. One complete admitted zone, no Atlas or native API. The extra modules
+// below are the existing direct imports and two deliberate projection reads.
+function selectedEffect(domain,current=false){
+ const {isDeepStrictEqual:same}=require('node:util'),hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+ assert(['light','switch'].includes(domain));
+ const historicalSources=[
+  ['stock-brain.js','bcd8c9107d4de0d0b74e4b1be601626345deb548b9bf899987628784ed70b4a4'],
+  ['stock-brain-motion.js','4935092af60cf406f48e333fb7e6a55429d2c3ff182ce585acdcef65c89f7c29'],
+  ['stock-scene-preview.js','85d7c108a42abfa8dedbbb4be37633a5ee8f8938dc278b355075c1119f7ff044'],
+  ['app-panel/brain-v7.js','9108269cd6f16515ad638a6bb6871ed8bb13aca03cc1239a41473a1ca99df3a1'],
+  ['app-panel/brain-scene-v5.js','fb03391ee4da1aece8853145278f29ba59906938b56b0d551513cc3ac9b195b5'],
+  ['stock-brain-rule-projection.js','f43c3782afc0467c1424c5c1a619454bc7f3c85b528d6217b33859123fc0f40c','m5-rule'],
+  ['stock-brain-trace-projection.js','9eec92f33739099619b4735dd48193e9521328f99c305b62200461f804b4eeff','m5-trace']
+ ];
+ const historicalBase=[['workspace.js','385e602361ae23d7defacb4288f0e9f411e606d94b8e138d4ffae5eb11d8c380'],
+  ['stock-habitus-inventory.js','8c1bd8351ffaf8aaba2b1f5aaf1dcbccfb5d885cfcff23ce42551aa293c130a1']];
+ const sources=current?historicalSources.map(([name,,phase])=>[name,currentMiniPinSource[name].sha256,phase]):historicalSources,
+  base=current?historicalBase.map(([name])=>[name,currentMiniPinSource[name].sha256]):historicalBase;
+ // The current Mini already imports these five original modules in this
+ // same exact frame. The deliberate Rule and Trace imports remain separate.
+ const modules=new Map(sources.filter(([, ,stage])=>!current||!!stage).map(([name,sha,stage='m5-zone'])=>['assets/'+name,{sha,stage}]));
+ const rule='automation.direct_effect',key='direct_effect',motion='binary_sensor.direct_fixture_motion',
+  timer='timer.direct_effect',output=domain+'.direct_effect_output',ids={rule,motion,timer,output};
+ const config={id:key,alias:'Direct Effect',mode:'single',triggers:[{trigger:'state',entity_id:motion,from:'off',to:'on'}],
+  actions:[{action:'timer.start',target:{entity_id:timer}},{action:domain+'.turn_on',target:{entity_id:output}}]};
+ const wires=new Map(),reads=['automation/config','trace/list','trace/get'];
+ let seed,run,until,stamp,done=0;
+ function registry(rows,proof,area){
+  if(!editorExact(proof,Object.values(ids))||proof[rule]?.uid!==key||proof[rule]?.platform!=='automation'||
+     proof[timer]?.platform!=='timer'||proof[output]?.uid!=='direct_effect_output'||proof[motion]?.uid!=='direct_fixture_motion')return false;
+  return Object.values(ids).every(id=>{
+   const r=proof[id],hits=rows.filter(x=>x?.entity_id===id||x?.id===r.registry),x=hits[0];
+   return hits.length===1&&/^[a-f0-9]{32}$/.test(r.registry)&&x.id===r.registry&&x.entity_id===id&&x.platform===r.platform&&
+    !!r.uid&&x.unique_id===r.uid&&x.hidden_by===null&&x.disabled_by===null&&x.area_id===area&&same(x.labels,['direct_fixture_zone']);
+  });
+ }
+ function permit(r,raw,stage,proof,seen){
+  const i=wires.size;
+  if(!seed||!proof||i>=3||done!==i||r.type!==reads[i]||stage!==(i<2?'m5-rule':'m5-trace')||
+     !Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id)||JSON.stringify(r)!==raw)return false;
+  const exact=i===0?{entity_id:rule}:{domain:'automation',item_id:key,...(i===2?{run_id:run}: {})};
+  if(!same(r,{type:r.type,id:r.id,...exact}))return false;
+  wires.set(r.id,i);seen.add(r.id);return true;
+ }
+ function reply(row){
+  const i=wires.get(row.id),x=row.result;
+  if(i!==done||!editorExact(row,['type','id','success','result'])||row.type!=='result'||row.success!==true)return false;
+  if(i===0&&!same(x,{config}))return false;
+  if(i===1){
+   if(!Array.isArray(x)||x.length!==1||x[0]?.domain!=='automation'||x[0].item_id!==key||
+      x[0].state!=='stopped'||x[0].run_id!==seed.run)return false;
+   run=x[0].run_id;stamp=x[0].timestamp;
+   until=Date.parse(stamp?.finish)+15000;
+   if(!(until>Date.now()&&until<=Date.now()+15000))return false;
+  }
+  if(i===2&&(x?.run_id!==run||x.domain!=='automation'||x.item_id!==key||x.state!=='stopped'||
+    !same(x.timestamp,stamp)||Date.now()>=until||x.script_execution!=='finished'||x.last_step!=='action/1'||!same(x.config,config)||
+    !same(x.context,{id:seed.context,parent_id:seed.parent,user_id:null})||
+    x.trace?.['trigger/0']?.[0]?.changed_variables?.trigger?.to_state?.context?.id!==seed.parent||
+    !same(Object.keys(x.trace).sort(),['action/0','action/1','trigger/0'])))return false;
+  if(i===2){
+   const first=x.trace['trigger/0'],f=first[0]?.changed_variables?.trigger;
+   if(!Array.isArray(first)||first.length!==1||first[0].path!=='trigger/0'||f.platform!=='state'||f.entity_id!==motion||
+      f.from_state?.entity_id!==motion||f.to_state?.entity_id!==motion||f.from_state.state!=='off'||f.to_state.state!=='on')return false;
+   for(const [j,{action,target}] of config.actions.entries()){
+    const path='action/'+j,rows=x.trace[path],[domain,service]=action.split('.');
+    if(!Array.isArray(rows)||rows.length!==1||rows[0]?.path!==path||Object.hasOwn(rows[0],'error')||
+       ![target,{entity_id:[target.entity_id]}].some(t=>same(rows[0].result,
+        {running_script:false,params:{domain,service,service_data:{},target:t}})))return false;
+   }
+  }
+  done++;return true;
+ }
+ return {domain,ids,modules,hash,wires,reads,registry,permit,reply,
+  preflight(){for(const [name,sha] of [...base,...sources])assert.equal(hash(require('node:fs').readFileSync(path.join(root,'pilotsuite/pilotsuite/web',name))),sha,name);},
+  bind(value){
+   assert(!seed&&editorExact(value,['run','context','parent','end'])&&/^[a-f0-9]{32}$/.test(value.run)&&
+    value.context&&value.parent&&value.context!==value.parent&&Date.parse(value.end)>Date.now());
+   seed=Object.freeze(value);
+  },
+  get seed(){return seed;},get until(){return until;},get done(){return done;}
+ };
+}
+
+// Run inside the actual App frame. Require positive interior stroke geometry
+// inside the clipped frame and host viewport. No claim about unobscured pixels.
+function effectFrame({panel,button,ids,anchor,seed,mode,other,until}){
+ const {rule,motion,timer,output}=ids,root=panel.closest('.ps-stock-brain-workspace');
+ if(!(Date.now()<until)||!root?.isConnected||panel.ownerDocument!==document||panel.dataset.brainLevel!=='rule'||document.hidden||
+    location.hash!=='#ps-native-brain'||history.state?.psNativeSensor?.anchor!==anchor||
+    !button?.isConnected||!root.contains(button)||button.disabled)return false;
+ const stage=panel.querySelector(':scope > .brain-figure'),svg=stage?.querySelector(':scope > svg.brain-drawing'),
+  regions=stage?.querySelector(':scope > .native-brain-markers'),detail=button.closest('section[aria-label="Direkt gelesene Regelspur"]');
+ if(!svg||!regions||!detail||detail.parentElement!==root||detail.hidden||detail.querySelector('h3')?.textContent!=='Direct Effect'||
+    !detail.innerText.includes('Konfigurierte Regel beim Lesen bestätigt.'))return false;
+ const expected=[[motion,rule],[rule,'branch:action/0'],['branch:action/0',timer],[rule,'branch:action/1'],['branch:action/1',output]];
+ const pins=[...regions.children],paths=[...svg.querySelectorAll('path[data-brain-edge-from][data-brain-edge-to]')];
+ for(const id of new Set(expected.flat())){
+  const nodes=pins.filter(n=>n.dataset.brainKey===id);
+  if(nodes.length!==1||!nodes[0].isConnected||nodes[0].ownerDocument!==document||nodes[0].parentElement!==regions||
+     !nodes[0].matches('button.brain-region'))return false;
+ }
+ const note=root.querySelectorAll('[data-brain-current-stock-effect]'),live=mode==='current';
+ if(document.querySelectorAll('.brain-current-effect-path').length!==(live?5:0)||note.length!==Number(live)||
+    panel.querySelector('.brain-verified-live,.brain-running-path,.brain-timer-active'))return false;
+ if(live&&(!detail.contains(note[0])||!note[0].getClientRects().length||note[0].getAttribute('role')!=='status'||
+    note[0].innerText!=='Regel beendet · aktueller HA-Nachlauf und eingeschaltetes Ziel im selben Laufkontext gemeldet. Keine bestätigte physische Gerätewirkung.'))return false;
+ const states=parent.document.querySelector('home-assistant')?.hass?.states;
+ const inRun=id=>states?.[id]?.context?.id===seed.context&&states[id].context.parent_id===seed.parent&&states[id].context.user_id===null;
+ if(!inRun(rule)||states[rule].attributes.current!==0||states[motion]?.context?.id!==seed.parent||states[motion].state!=='on'||
+    states[output]?.state!=='on'||(other?states[output].context.id!==other:!inRun(output)))return false;
+ if(mode==='finished'){
+  if(states[timer]?.state!=='idle'||Date.now()<Date.parse(seed.end))return false;
+ }else if(!inRun(timer)||states[timer].state!=='active'||states[timer].attributes.finishes_at!==seed.end||
+   Date.now()>=Date.parse(seed.end))return false;
+ if(mode==='configured')return !detail.innerText.includes('Historische Regelspur')&&
+   !panel.querySelector('.brain-verified-history,.brain-resolved-target')&&paths.length>0&&
+   paths.every(path=>path.classList.contains('brain-configured-edge')&&expected.some(([a,b])=>
+    a===path.dataset.brainEdgeFrom&&b===path.dataset.brainEdgeTo));
+ if(!paths.every(q=>expected.some(([a,b])=>q.dataset.brainEdgeFrom===a&&q.dataset.brainEdgeTo===b))||
+    !detail.innerText.includes('Historische Regelspur: erreichte Schritte, keine bestätigte Gerätewirkung.')||
+    (live&&paths.length!==5))return false;
+ // At retirement, neutral short links may be omitted by the real painter.
+ const previous=['brain-verified-history','brain-configured-edge','brain-configured-edge','brain-verified-history','brain-resolved-target'];
+ function inside(n,x,y){
+  const win=n.ownerDocument.defaultView;
+  if(!(x>0&&x<win.innerWidth&&y>0&&y<win.innerHeight))return false;
+  for(let a=n;a;a=a.parentElement||a.getRootNode().host){
+   const style=win.getComputedStyle(a),r=a.getBoundingClientRect();
+   if(!a.isConnected||style.visibility!=='visible'||style.display==='none'||!(Number(style.opacity)>0)||
+     style.clipPath&&style.clipPath!=='none'||style.maskImage&&style.maskImage!=='none')return false;
+   if((a===stage||a===svg||style.overflowX!=='visible')&&!(x>r.left&&x<r.right)||
+      (a===stage||a===svg||style.overflowY!=='visible')&&!(y>r.top&&y<r.bottom))return false;
+  }
+  return true;
+ }
+ const host=window.frameElement,box=host.getBoundingClientRect();
+ for(const [i,[a,b]] of expected.entries()){
+  const pair=paths.filter(q=>q.dataset.brainEdgeFrom===a&&q.dataset.brainEdgeTo===b);
+  if(!live&&!pair.length&&previous[i]!=='brain-verified-history')continue;
+  if(pair.length!==1||!pair[0].classList.contains(live?'brain-current-effect-path':previous[i]))return false;
+  if(!live)continue;
+  const path=pair[0],style=getComputedStyle(path),length=path.getTotalLength(),matrix=path.getScreenCTM();
+  if(!Number.isFinite(length)||length<=0||!matrix||!path.getAttribute('d')||!Number.isFinite(matrix.a*matrix.d-matrix.b*matrix.c)||
+     matrix.a*matrix.d===matrix.b*matrix.c||['none','transparent','rgba(0, 0, 0, 0)'].includes(style.stroke)||
+     !(parseFloat(style.strokeWidth)>0&&parseFloat(style.strokeOpacity)>0))return false;
+  if(!Array.from({length:15},(_,j)=>path.getPointAtLength(length*(j+1)/16).matrixTransform(matrix)).some(({x,y})=>
+    inside(path,x,y)&&inside(host,box.left+host.clientLeft+x,box.top+host.clientTop+y)))return false;
+ }
+ return true;
+}
+
+// Exact separate P1 navigation fixture; current private test package pins
+// bind the App identity generated from reviewed source aac6c127df7987bd419086943ef011fc8918f375.
+const zoneBCrosslinks=process.argv.includes('--zone-b-crosslinks');
+const zoneBJourney=process.argv.includes('--zone-b-journey')||zoneBCrosslinks;
+const journeyAssetPins=new Map(Object.entries({"assets/stock-brain.js":{"bytes":164664,"sha256":"bb3660b9e548671edfd9ea530235f3584c1fb13d6a0a59b4c0c7826f1af50419"},"assets/app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"assets/stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"assets/stock-scene-preview.js":{"bytes":59805,"sha256":"be452026236a6fab42425fe65a0705cd08b63870edaca411794177b071a1ccd5"},"assets/app-panel/brain-v7.js":{"bytes":507988,"sha256":"d2ed741f275a1c0c3e6150ba695dad7298130c17f6ac4ac8f9dd2cfa40bf0b2f"},"assets/app-panel/zone-v27.js":{"bytes":1329791,"sha256":"03d5bd544d10364a692e682713a42e291b0d060cc0649e20844d3247ed1cbe65"},"assets/app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"assets/app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"assets/app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"assets/app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"}}));
+const journeyMetadataPin=Object.freeze({"bytes":2692,"sha256":"ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"});
+// Exact two-root Core fixture. Bind geometry only to the same already ACKed
+// stock Registry, not a zone name, generated ordering, or a second read.
+const journeyMetadata='assets/app-panel/brain-anatomy-segments-v1.json',
+ journeySlots='assets/app-panel/brain-anatomy-slots-v1.js',journeyHelper='assets/app-panel/zone-v27.js',
+ journeyStages=Object.freeze(['journey-brain','journey-back-brain']),
+ journeyMiniStages=Object.freeze(['journey-select','journey-crosslink-select','journey-crosslink-zone','journey-crosslink-back-zone',
+  'journey-rules-crosslink-zone','journey-rules-crosslink-back-zone']),
+ journeyMasks=Object.freeze([4733,3458]),
+ journeyUnionPins=Object.freeze({4733:[722904,336816,'88eeedf21e36d815d23059eb9ca5a98869930086b96b7f138284efa7325e88b4','47537efeb141fa60fe99a99bf0c239b5418b017f5bf05863997fc1ca682271cc'],3458:[620808,285744,'772edc2a5e21722e5eefeed633b5d2aa6a2082982c92536b47a30a0496e7f5d6','05e9fefccc814b57829105feec21fdc192b49ac8e1de54e40f7daa701567382c']});
+function journeyR48Plan(rows,data,journey,atlas,palette){
+ try{
+  if(!Array.isArray(rows)||rows.length>8192)return null;
+  const roots=rows.filter(r=>Array.isArray(r?.labels)&&r.labels.includes('habitus_zone'));
+  const specs=[[data.anchor,data.area,'direct_fixture_zone'],[journey.anchor,journey.area,journey.tag]];
+  if(roots.length!==2||new Set(specs.map(x=>x[0])).size!==2||new Set(specs.map(x=>x[1])).size!==2)return null;
+  const admitted=specs.map(([entity,area,tag])=>{
+   const r=roots.find(x=>x?.entity_id===entity);
+   if(!r||r.platform!=='protocol_test'||!/^[a-f0-9]{32}$/.test(r.id??'')||rows.filter(x=>x?.id===r.id||x?.entity_id===entity).length!==1||
+      r.area_id!==area||r.hidden_by!==null||r.disabled_by!==null||!Array.isArray(r.labels)||
+      r.labels.length!==2||!r.labels.includes(tag)||!r.labels.includes('habitus_zone'))throw Error('journey registry root');
+   return {entity,id:r.id};
+  }).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  const slot=admitted.findIndex(r=>r.entity===journey.anchor),mask=journeyMasks[slot],pin=journeyUnionPins[mask];
+  if(!pin||admitted[0].id===admitted[1].id)return null;
+  const color=palette.find(row=>row.id===slot)?.color;
+  if(typeof color!=='string'||!/^#[a-f0-9]{6}$/i.test(color))return null;
+  const views=Array.from({length:13},(_,i)=>'slot-'+i).filter((_,i)=>mask&(1<<i));
+  // Lane5 independently reviewed the packed union buffers; retain the
+  // conservative same union closure fit test, not a product-generated proof.
+  const [vertexBytes,indexBytes,vertexSHA,indexSHA]=pin,
+   vertices=Float32Array.from(views.flatMap(name=>Array.from(atlas.views.get(name).vertices))),
+   selected={name:'union-'+mask,vertices,vertexBytes,indexBytes,vertexSHA,indexSHA,expected:[[4,5123,indexBytes/2,0]]};
+  const geometry=new Set(['overview',...views].flatMap(view=>Object.keys(atlas.manifest.views[view].files).map(file=>'assets/app-panel/'+file)));
+  if(geometry.size!==3*(1+views.length))return null;
+  return {slot,mask,color,selected,geometry};
+ }catch{return null;}
+}
+function journeyMiniGeometry(plan){return [...plan.geometry].filter(path=>!path.includes('brain-volume-r48-v1-overview.'));}
+function journeyR48Offer(path,stage,plan,geometryPins,counts){
+ const original=path===journeyHelper,metadata=path===journeyMetadata,module=journeyAssetPins.get(path),geometry=geometryPins.get(path),
+  mini=journeyMiniStages.includes(stage);
+ if(!plan||!(original?stage==='journey-original':journeyStages.includes(stage)||mini))return null;
+ if(geometry&&!(mini?journeyMiniGeometry(plan).includes(path):plan.geometry.has(path)))return null;
+ if(!module&&!metadata&&!geometry)return null;
+ if(module&&stage!=='journey-brain'&&stage!=='journey-select'&&!original)return null;
+ const pin=module??(metadata?journeyMetadataPin:geometry),key=(module?'module':stage)+'|'+path,count=counts.get(key)??0;
+ const limit=metadata?!mini&&[...plan.geometry].every(url=>counts.get(stage+'|'+url)===1)?3:2:module&&path===journeySlots?2:1;
+ return count<limit?{pin,key,count}:null;
+}
+function journeyR48Audit(plan,counts,miniPhases=[]){
+ if(!plan||!Array.isArray(miniPhases)||new Set(miniPhases).size!==miniPhases.length||miniPhases.some(phase=>!journeyMiniStages.includes(phase)))return false;
+ for(const path of journeyAssetPins.keys()){
+  const n=counts.get('module|'+path);
+  if(path===journeySlots?n!==1&&n!==2:n!==1)return false;
+ }
+ for(const stage of journeyStages){
+  // Exact assets must have been requested in each actual selected mount.
+  for(const path of plan.geometry)if(counts.get(stage+'|'+path)!==1)return false;
+  const n=counts.get(stage+'|'+journeyMetadata)??0;
+  if(n<1||n>3)return false;
+ }
+ for(const stage of miniPhases){
+  for(const path of journeyMiniGeometry(plan))if(counts.get(stage+'|'+path)!==1)return false;
+  const n=counts.get(stage+'|'+journeyMetadata)??0;if(n<1||n>2)return false;
+ }
+ return true;
+}
+// Explicit current singleton recipe. Historical mode pins and phases stay unchanged.
+// Exact reviewed product aac6c127df7987bd419086943ef011fc8918f375; final
+// package generation must independently match, never a dynamic source repin.
+const currentMiniPinSource=Object.freeze({"workspace.js":{"bytes":822097,"sha256":"09aa009cbdc4cc9e892f9011039198c6702b2db3fc7295eb8b56094b132bbbcf"},"stock-habitus-inventory.js":{"bytes":115063,"sha256":"89541615eddaba39e08c18195463a05e813ef6e6268a1c92e05d5aa45cc7e05f"},"stock-brain.js":{"bytes":164664,"sha256":"bb3660b9e548671edfd9ea530235f3584c1fb13d6a0a59b4c0c7826f1af50419"},"app-panel/brain-scene-v5.js":{"bytes":99479,"sha256":"54eaec470296ebfd1946ec142cb3f6ef8e70c46d2db3c903a361d4ad983e8043"},"stock-brain-motion.js":{"bytes":17677,"sha256":"8e0c81a3958ee30a42c5e10139625a71a32f990dfb51eb2d5ddd07ebac696a3d"},"stock-scene-preview.js":{"bytes":59805,"sha256":"be452026236a6fab42425fe65a0705cd08b63870edaca411794177b071a1ccd5"},"app-panel/brain-v7.js":{"bytes":507988,"sha256":"d2ed741f275a1c0c3e6150ba695dad7298130c17f6ac4ac8f9dd2cfa40bf0b2f"},"app-panel/brain-anatomy-preferences-v1.js":{"bytes":6189,"sha256":"46cc5e2ec36006baa809d0e3ccb822d56d26468cde6f6e19dced8422012bf17a"},"app-panel/brain-anatomy-slots-v1.js":{"bytes":3663,"sha256":"69ee0db199a50588bb38fbb0202d6939a5336ee4df85035a669159f78554f4e7"},"app-panel/brain-anatomy-renderer-v1.js":{"bytes":55795,"sha256":"434a068b9c88786e21648399bf1cc85d82bc7522c1c997ebedd9fbeb905538fc"},"app-panel/brain-anatomy-paint-v1.js":{"bytes":2521,"sha256":"ea0ae9238a98b01c0ff1b98c65a7bb6cdca453d021344731d30e457afbee791e"},"app-panel/brain-anatomy-segments-v1.json":{"bytes":2692,"sha256":"ceedc98fc666f9a9ea5bb1aa06cb33e4d25ab83fdf8e68f3e071806c0a07cd96"},"app-panel/brain-volume-r48-v1-manifest.json":{"bytes":9737,"sha256":"e0e3b8991b80c711c8542e8c59aac8bdb49e0fbce0cbcd9fb29487fea0092a20"},"app-panel/zone-v27.js":{"bytes":1329791,"sha256":"03d5bd544d10364a692e682713a42e291b0d060cc0649e20844d3247ed1cbe65"},"stock-brain-rule-projection.js":{"bytes":25676,"sha256":"7cfecf6cb9b288870ef6f3bcc724c7db631a2b15e34a867bb84f8839ebece73b"},"stock-brain-trace-projection.js":{"bytes":46114,"sha256":"ad0935e9894b44b997cdaa6a26b4fe903a11105c7da9cad0e81199341d4c8c5b"}});
+const currentMiniModules=new Map(["stock-brain.js","app-panel/brain-scene-v5.js","stock-brain-motion.js","stock-scene-preview.js","app-panel/brain-v7.js","app-panel/brain-anatomy-preferences-v1.js","app-panel/brain-anatomy-slots-v1.js","app-panel/brain-anatomy-renderer-v1.js","app-panel/brain-anatomy-paint-v1.js"].map(name=>['assets/'+name,currentMiniPinSource[name]]));
+const currentMiniMeta='assets/app-panel/brain-anatomy-segments-v1.json';
+const currentMiniGeometry=new Map(Object.entries({"brain-volume-r48-v1-overview.vertices.bin":{"sha256":"96972d4fd20bcdc8d17267868c5c3e34b00ba9d588d42e866087de454a20b374","bytes":819624},"brain-volume-r48-v1-overview.indices.bin":{"sha256":"b8f93075fa47644f3845294d6872e364280c1279b139d504b7d481c1c431dfff","bytes":409860},"brain-volume-r48-v1-overview.ranges.json":{"sha256":"6c1b6574e9f0c171de78bbf4a1766c0330b97d26cdc094dbb5b66697e662e3eb","bytes":914}}).map(([name,pin])=>['assets/app-panel/'+name,pin]));
+const currentMiniScenePath='assets/stock-scene-preview.js',currentMiniStage='stock-main-current-mini',
+ currentObservationReturnStage='stock-main-current-observation-return-mini';
+function currentMiniRoot(rows,data){
+ if(!Array.isArray(rows)||rows.length>8192)return null;
+ const roots=rows.filter(r=>Array.isArray(r?.labels)&&r.labels.includes('habitus_zone'));
+ const root=roots[0];
+ if(roots.length!==1||root.entity_id!==data.anchor||root.platform!=='protocol_test'||root.unique_id!=='direct_fixture_presence'||
+    !/^[a-f0-9]{32}$/.test(root.id??'')||rows.filter(r=>r?.entity_id===root.entity_id||r?.id===root.id).length!==1||
+    root.area_id!==data.area||root.hidden_by!==null||root.disabled_by!==null||!zoneLabelSet(root.labels,['habitus_zone','direct_fixture_zone']))return null;
+ return Object.freeze({id:root.id,entity:root.entity_id,uid:root.unique_id});
+}
+function currentMiniOffer(path,phase,counts){
+ let pin,limit;
+ if(phase==='mini'&&currentMiniModules.has(path)){pin=currentMiniModules.get(path);limit=1;}
+ else if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)&&currentMiniGeometry.has(path)){pin=currentMiniGeometry.get(path);limit=1;}
+ else if(['mini','full-overview','full-zone','observation-return-mini'].includes(phase)&&path===currentMiniMeta){
+  pin=currentMiniPinSource['app-panel/brain-anatomy-segments-v1.json'];limit=phase==='full-zone'?1:2;
+ }
+ if(!pin)return null;
+ const key=phase+'|'+path,count=counts.get(key)??0;
+ if(!Number.isSafeInteger(count)||count<0||count>=limit)return null;
+ return {key,count,pin};
+}
+function currentMiniAudit(counts,phase){
+ if(!['mini','full-overview','full-zone','observation-return-mini'].includes(phase))return false;
+ const roster=new Map([...currentMiniGeometry].map(([path])=>[path,1]));
+ if(phase==='mini')for(const [path] of currentMiniModules)roster.set(path,1);
+ for(const [path,n] of roster)if(counts.get(phase+'|'+path)!==n)return false;
+ const metadata=counts.get(phase+'|'+currentMiniMeta)??0;
+ if(metadata<1||metadata>(phase==='full-zone'?1:2))return false;
+ for(const [key,n] of counts){const i=key.indexOf('|');if(key.slice(0,i)===phase&&key.slice(i+1)!==currentMiniMeta&&!roster.has(key.slice(i+1)))return false;}
+ return true;
+}
+// M6 read-only House overview: only the already-qualified genuine M3
+// complete/partial seed. No new stock operation or synthetic device model.
+function houseOverviewMode(args){
+ return Array.isArray(args)&&args.length===3&&args[0]==='--main-app'&&
+  ['--brain-complete','--brain-partial'].includes(args[1])&&args[2]==='--house-overview';
+}
+// Six report lines remain exact; this additional fixture expectation is
+// the current navigation-only review surface, not a shutdown or click proof.
+function houseReviewExpected(roots,affected){
+ return Object.freeze({text:Object.freeze([
+  'Haus verlassen · Ein-Meldungen prüfen',
+  'Öffnet nur die jeweilige Zone. Dort kannst du bestätigte Geräte, ein vorhandenes Abschaltskript im HA-Original oder Szenen prüfen. Es wird nichts geschaltet.',
+  affected?'Zonen mit lesbaren Ein-Meldungen: 2. Gemeinsam zugeordnete Schaltpunkte können mehrere Zonen betreffen.':
+   'Keine Ein-Meldung unter den lesbaren Schaltpunkten. Unbekannte oder nicht gelesene Zustände bleiben offen.'
+ ]),rows:Object.freeze(roots.map(row=>Object.freeze({anchor:row.entity,
+  caption:affected?'Zone prüfen: '+row.name+' · 1 Ein gemeldet':''})))});
+}
+function houseOverviewSeed(rows,data,m3){
+ if(!Array.isArray(rows)||rows.length>8192||!m3||!['complete','partial'].includes(m3.mode)||
+    data.anchor!=='binary_sensor.direct_fixture_presence'||data.light!=='light.direct_fixture_light')return null;
+ const roots=m3.roots,visible=roots.filter(row=>!row.hidden),tags=new Set(roots.map(row=>row.tag));
+ if(roots.length!==(m3.mode==='complete'?13:14)||visible.length!==13||tags.size!==roots.length)return null;
+ const actualRoots=rows.filter(row=>Array.isArray(row?.labels)&&row.labels.includes('habitus_zone'));
+ if(actualRoots.length!==roots.length||!roots.every(root=>actualRoots.filter(row=>row.entity_id===root.entity&&row.id===root.registry_id).length===1))return null;
+ const controls=rows.filter(row=>typeof row?.entity_id==='string'&&/^(?:light|switch)\./.test(row.entity_id)&&
+  Array.isArray(row.labels)&&row.labels.some(tag=>tags.has(tag)));
+ const [point]=controls;
+ if(controls.length!==1||point.entity_id!==data.light||point.unique_id!=='direct_fixture_light'||point.platform!=='light'||
+    point.area_id!==data.area||point.device_id!==null||point.hidden_by!==null||point.disabled_by!==null||
+    !/^[a-f0-9]{32}$/.test(point.id??'')||rows.filter(row=>row?.entity_id===point.entity_id||row?.id===point.id).length!==1||
+    !Array.isArray(point.labels)||point.labels.length!==1||point.labels[0]!=='direct_fixture_zone')return null;
+ const present=visible.filter(row=>row.state==='on').length,absent=visible.filter(row=>row.state==='off').length,
+  unknown=visible.filter(row=>row.state==='unavailable').length;
+ if(present!==5||absent!==7||unknown!==1||!visible.some(row=>row.entity===data.anchor&&row.state==='on'&&row.tag==='direct_fixture_zone'))return null;
+ const rootComplete=m3.mode==='complete';
+ return Object.freeze({mode:m3.mode,declaredRoots:roots.length,rows:Object.freeze(visible.map(row=>Object.freeze({
+  title:row.name+' · '+(row.state==='on'?'Anwesend':row.state==='off'?'Nicht anwesend':'Unbekannt'),
+  line:'Schaltpunkte: 0 Ein · '+(row.entity===data.anchor?1:0)+' Aus · 0 Unbekannt'}))),
+  text:Object.freeze(['Hausübersicht · beim Lesen gemeldet',
+   'Präsenzsignale der sichtbaren Zonen: 5 aktiv · 7 inaktiv · 1 unbekannt.',
+   'Schaltpunkte: 0 Ein · 1 Aus · 0 Unbekannt.',
+   'Keine bestätigte HA-Gerätegruppierung. 1 Schaltpunkt ohne bestätigte Gerätezuordnung.',
+   rootComplete?'Nicht gelesene direkt registrierte Schaltpunkte: 0.':
+    'Zonenbestand nicht vollständig bestätigt. Umfang weiterer zugeordneter Schaltpunkte nicht bestimmbar.',
+   'Nur aktuelle HA-Meldungen der zugeordneten Zonen. Kein Nachweis, dass das Haus leer oder ausgeschaltet ist; keine Szenenausführung geprüft.']),
+  rootComplete,review:houseReviewExpected(visible,false)});
+}
+// Exact read-only DOM witness. Actual owner/frame and wire custody remains
+// in the existing outer check(); this is not a new navigation or service.
+function houseOverviewDOM(expected){
+ try{
+  const owner=document.querySelector('#ps-native-workspace'),sections=owner?.querySelectorAll(':scope > section.panel.ps-stock-inventory');
+  if(sections?.length!==1||document.hidden||location.hash!=='#ps-native-zones'||
+     history.state?.psNativeZone?.anchor!==null||history.state.psNativeZone.room!==null)return false;
+  const section=sections[0],panels=section.querySelectorAll('[data-ps-stock-house-overview="true"]');
+  if(panels.length!==1||section.querySelector('[data-ps-stock-selected-mini="true"],.ps-stock-brain-renderer'))return false;
+  const panel=panels[0],content=panel.parentNode;
+  const visible=node=>node.isConnected&&node.ownerDocument===document&&!node.hidden&&!node.inert&&
+   node.getAttribute('aria-hidden')!=='true'&&getComputedStyle(node).display!=='none'&&getComputedStyle(node).visibility==='visible'&&
+   [...node.getClientRects()].some(r=>Number.isFinite(r.width)&&Number.isFinite(r.height)&&r.width>0&&r.height>0);
+  // Preserve all six original at-read texts and the same zone rows.
+  // The seventh exact review surface may expose only the two known-on
+  // navigation invitations, or hidden+disabled rows for all-off M3.
+  const children=[...panel.children],review=children[expected.text.length],proof=expected.review;
+  if(!visible(section)||!visible(panel)||!section.contains(panel)||
+     children.length!==expected.text.length+1||!children.slice(0,expected.text.length).every((child,i)=>visible(child)&&child.textContent===expected.text[i])||
+     !review||review.parentNode!==panel||review.getRootNode()!==document||review.getAttribute('data-ps-stock-house-review')!=='true'||
+     !visible(review)||review.children.length!==4||!proof||!Array.isArray(proof.rows))return false;
+  const [heading,note,status,list]=review.children;
+  if(![heading,note,status].every((child,i)=>child.parentNode===review&&visible(child)&&child.textContent===proof.text[i])||
+     heading.tagName!=='H3'||note.tagName!=='P'||status.tagName!=='P'||status.getAttribute('role')!=='status'||
+     list.parentNode!==review||list.tagName!=='UL'||list.children.length!==proof.rows.length)return false;
+  const affected=proof.rows.filter(row=>row.caption).length,observedButtons=[],seen=new Set();
+  if(list.hidden!==(affected===0)||affected>0&&!visible(list))return false;
+  for(const item of list.children){
+   const button=item.children[0],anchor=button?.getAttribute('data-ps-stock-house-review-zone'),
+    match=proof.rows.filter(row=>row.anchor===anchor),caption=match[0]?.caption;
+   if(item.tagName!=='LI'||item.parentNode!==list||item.ownerDocument!==document||item.getRootNode()!==document||!item.isConnected||
+      item.children.length!==1||!button||button.parentNode!==item||button.ownerDocument!==document||button.getRootNode()!==document||
+      !button.isConnected||button.tagName!=='BUTTON'||button.type!=='button'||match.length!==1||seen.has(anchor)||
+      button.textContent!==caption||button.getAttribute('aria-label')!==caption)return false;
+   seen.add(anchor);observedButtons.push(button);
+   if(caption){
+    if(button.disabled||item.hidden||button.hidden||!visible(item)||!visible(button))return false;
+   }else if(!item.hidden||!button.hidden||!button.disabled)return false;
+  }
+  const interactive=[...panel.querySelectorAll('button,a,input,select,textarea')];
+  if(interactive.length!==observedButtons.length||interactive.some(button=>!observedButtons.includes(button))||
+     seen.size!==proof.rows.length)return false;
+  const observed=[...content.querySelectorAll(':scope > details')].map(zone=>{
+   const title=zone.querySelector(':scope > summary > [data-ps-stock-zone-title="true"]'),
+    line=zone.querySelector(':scope > summary > [data-ps-stock-house-zone="true"]');
+   return title&&line&&visible(title)&&visible(line)?{title:title.textContent,line:line.textContent}:null;
+  });
+  return observed.length===expected.rows.length&&observed.every(row=>row&&expected.rows.filter(x=>x.title===row.title&&x.line===row.line).length===1)&&
+   expected.rows.every(row=>observed.filter(x=>x.title===row.title&&x.line===row.line).length===1);
+ }catch{return false;}
+}
+// M6 shared/unknown/hidden stock switches, complete two-root overview.
+// Only the exact inert Core seed below; no synthetic DeviceEntry or Atlas.
+function houseSharedMode(args){
+ return Array.isArray(args)&&args.length===2&&args[0]==='--main-app'&&args[1]==='--house-shared-switches';
+}
+const houseSharedPinSource=Object.freeze({
+ 'workspace.js':{bytes:822097,sha256:'09aa009cbdc4cc9e892f9011039198c6702b2db3fc7295eb8b56094b132bbbcf'},
+ 'stock-habitus-inventory.js':{bytes:115063,sha256:'89541615eddaba39e08c18195463a05e813ef6e6268a1c92e05d5aa45cc7e05f'},
+ 'native-habitus-layout.js':{bytes:4922,sha256:'31b0bcead743d82d3524bc936fd175fce4c6835324cc94bb335e8e26c0e559a9'}
+});
+function houseSharedReceipt(data){
+ const r=data?.house_shared;
+ if(!editorExact(r,['roots','controls'])||!Array.isArray(r.roots)||r.roots.length!==2||
+    !Array.isArray(r.controls)||r.controls.length!==5||typeof data.area!=='string'||!data.area||
+    data.anchor!=='binary_sensor.direct_fixture_presence'||data.light!=='light.direct_fixture_light')return null;
+ const [a,b]=r.roots;
+ const root=(v,entity,uid,name,tag,area,state)=>editorExact(v,['entity','registry','uid','platform','name','area','tag','state'])&&
+  v.entity===entity&&v.uid===uid&&v.platform==='protocol_test'&&v.name===name&&v.tag===tag&&v.area===area&&v.state===state&&/^[a-f0-9]{32}$/.test(v.registry);
+ if(!root(a,data.anchor,'direct_fixture_presence','Direct Fixture Zone','direct_fixture_zone',data.area,'on')||
+    typeof b?.area!=='string'||!b.area||b.area===a.area||
+    !root(b,'binary_sensor.direct_journey_presence_b','direct_journey_presence_b','Direct Journey Zone B','direct_journey_zone_b',b.area,'off'))return null;
+ const specs=[
+  [data.light,'direct_fixture_light','light','Direct Fixture Light',a.area,[a.tag],'off',null],
+  ['light.direct_journey_light_b','direct_journey_light_b','light','Direct Journey Light B',b.area,[b.tag],'off',null],
+  ['switch.direct_house_shared_switch','direct_house_shared_switch','switch','Direct House Shared Switch',a.area,[a.tag,b.tag],'on',null],
+  ['switch.direct_house_unknown_switch','direct_house_unknown_switch','switch','Direct House Unknown Switch',b.area,[b.tag],'unavailable',null],
+  ['switch.direct_house_hidden_switch','direct_house_hidden_switch','switch','Direct House Hidden Switch',a.area,[a.tag,b.tag],'off','user']
+ ];
+ for(let i=0;i<specs.length;i++){
+  const [entity,uid,platform,name,area,labels,state,hidden]=specs[i],v=r.controls[i];
+  if(!editorExact(v,['entity','registry','uid','platform','name','area','labels','state','hidden','device'])||
+     v.entity!==entity||v.uid!==uid||v.platform!==platform||v.name!==name||v.area!==area||
+     !zoneLabelSet(v.labels,labels)||v.state!==state||v.hidden!==hidden||v.device!==null||!/^[a-f0-9]{32}$/.test(v.registry))return null;
+ }
+ if(new Set([...r.roots,...r.controls].map(v=>v.registry)).size!==7)return null;
+ return r;
+}
+function houseSharedRegistry(key,rows,receipt){
+ if(!receipt||!Array.isArray(rows)||rows.length>8192)return false;
+ const {roots,controls}=receipt;
+ if(key==='config/label_registry/list')return roots.every(v=>rows.filter(r=>r?.label_id===v.tag).length===1)&&rows.filter(r=>r?.label_id==='habitus_zone').length===1;
+ if(key==='config/area_registry/list')return roots.every(v=>{
+  const list=rows.filter(r=>r?.area_id===v.area||Array.isArray(r?.labels)&&r.labels.includes(v.tag));
+  return list.length===1&&list[0].area_id===v.area&&zoneLabelSet(list[0].labels,[v.tag]);
+ });
+ if(key!=='config/entity_registry/list')return false;
+ const tags=new Set(roots.map(v=>v.tag)),declared=rows.filter(r=>Array.isArray(r?.labels)&&r.labels.includes('habitus_zone')),
+  points=rows.filter(r=>/^(?:light|switch)\./.test(r?.entity_id??'')&&Array.isArray(r.labels)&&r.labels.some(tag=>tags.has(tag)));
+ if(declared.length!==2||points.length!==5)return false;
+ for(const v of [...roots,...controls]){
+  const list=rows.filter(r=>r?.entity_id===v.entity||r?.id===v.registry),[row]=list;
+  if(list.length!==1||row.entity_id!==v.entity||row.id!==v.registry||row.unique_id!==v.uid||row.platform!==v.platform||
+     row.area_id!==v.area||row.device_id!==null||row.disabled_by!==null||
+     row.hidden_by!==(v.hidden??null)||!zoneLabelSet(row.labels,v.labels??['habitus_zone',v.tag]))return false;
+ }
+ return roots.every(v=>declared.some(row=>row.entity_id===v.entity))&&controls.every(v=>points.some(row=>row.entity_id===v.entity));
+}
+function houseSharedExpected(receipt){
+ if(!receipt)return null;
+ const [a,b]=receipt.roots;
+ return Object.freeze({rows:Object.freeze([
+  Object.freeze({title:a.name+' · Anwesend',line:'Schaltpunkte: 1 Ein · 1 Aus · 0 Unbekannt · Nicht gelesen: 1'}),
+  Object.freeze({title:b.name+' · Nicht anwesend',line:'Schaltpunkte: 1 Ein · 1 Aus · 1 Unbekannt · Nicht gelesen: 1'})
+ ]),text:Object.freeze(['Hausübersicht · beim Lesen gemeldet',
+  'Präsenzsignale der sichtbaren Zonen: 1 aktiv · 1 inaktiv · 0 unbekannt.',
+  'Schaltpunkte: 1 Ein · 2 Aus · 1 Unbekannt · 1 gemeinsam zugeordnet (einmal gezählt).',
+  'Keine bestätigte HA-Gerätegruppierung. 4 Schaltpunkte ohne bestätigte Gerätezuordnung.',
+  'Nicht gelesene direkt registrierte Schaltpunkte: 1.',
+  'Nur aktuelle HA-Meldungen der zugeordneten Zonen. Kein Nachweis, dass das Haus leer oder ausgeschaltet ist; keine Szenenausführung geprüft.']),review:houseReviewExpected([a,b],true)});
+}
+const effectMode=['light','switch'].find(d=>process.argv.includes('--brain-effect-'+d))??null;
+const m5=effectMode?selectedEffect(effectMode,currentMiniStock):null;
+const editorMode=Object.keys(editorCases).find(mode=>process.argv.includes(mode))??null,editorCase=editorMode===null?null:editorCases[editorMode];
+const dailyFan=process.argv.includes('--daily-fan');
+const oneLight=process.argv.includes('--light-on'),rulesCurrent=process.argv.includes('--rules-scenes-current'),rulesScenes=process.argv.includes('--rules-scenes')||rulesCurrent||editorCase!==null;
+const actionService=oneLight||dailyFan;
+const opt=houseShared?['--main-app','--house-shared-switches']:dailyFan?['--main-app','--daily-fan']:observationMode?['--main-app',observationMode]:zoneBJourney?['--main-app',zoneBCrosslinks?'--zone-b-crosslinks':'--zone-b-journey']:zoneLabelMode?['--main-app',zoneLabelMode]:m5?['--main-app','--brain-effect-'+effectMode]:brainMode?['--main-app',miniMode?'--brain-mini-complete':'--brain-'+brainMode]:oneLight?['--main-app','--light-on']:editorCase?['--main-app',editorMode]:rulesCurrent?['--main-app','--rules-scenes-current']:rulesScenes?['--main-app','--rules-scenes']:['--main-app'];
+const rule='automation.route_manual_existing_fixture',scene='scene.route_manual_arrival_fixture';
+if(houseShared)assert(houseSharedMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!houseOverview);
+if(houseOverview)assert(houseOverviewMode(process.argv.slice(2))&&mainApp&&!currentMiniStock&&!miniMode&&!!brainMode);
+// Label and observation each use their existing exact stock mode, optionally
+// with the explicitly selected current Mini asset/mount contract below.
+if(currentMiniStock)assert(mainApp&&!brainMode&&!zoneBJourney&&
+ (!rulesScenes||rulesCurrent||editorCase)&&!process.argv.includes('--rules-scenes'));
+if(mainApp||oneLight||rulesScenes||brainMode||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan){
+ assert.deepEqual(process.argv.slice(2),houseOverview?[...opt,'--house-overview']:currentMiniStock?[...opt,'--current-mini-stock']:opt);assert([320,1280].includes(width));
+}
+if(dailyFan)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode&&!zoneBJourney);
+if(editorCase)assert(mainApp&&!oneLight&&!brainMode&&width===1280);
+if(zoneBJourney)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&!zoneLabelMode);
+if(zoneLabelMode)assert(mainApp&&!oneLight&&!rulesScenes&&!brainMode&&!m5&&width===1280);
+if(rulesCurrent)assert(mainApp&&!oneLight&&!brainMode&&!editorCase);
+if(process.argv.slice(2).some(arg=>arg.startsWith('--brain-')))assert((brainMode||m5)&&mainApp&&!oneLight);
+const brainOriginal=brainMode==='complete';
+const assets=new Set(['styles.css','workspace.css','rooms.css','workspace-model.js','selections.js','release-header.js',
+ 'app.js','learning-entry.js','light-dependencies.js','rooms.js','native-habitus-layout.js','workspace.js']
+ .map(name=>'assets/'+name+'?v=0.1.0-alpha.145'));
+assets.add('assets/stock-habitus-inventory.js');
+const watches=['entity_registry_updated','label_registry_updated','area_registry_updated','device_registry_updated'];
+const lists=['config/label_registry/list','config/area_registry/list','config/entity_registry/list'];
+const stockReads=new Set([
+ 'auth','auth/current_user','supported_features','ping','get_config','get_services','get_states','get_panels',
+ 'subscribe_entities','unsubscribe_events','frontend/get_themes','frontend/subscribe_user_data','frontend/subscribe_system_data',
+ 'frontend/get_user_data','frontend/get_system_data','frontend/get_translations','persistent_notification/subscribe',
+ 'config/device_registry/list','config/floor_registry/list','config/entity_registry/list_for_display','repairs/list_issues','recorder/info'
+]);
+function passive(r,simulated){
+ if(!r||Array.isArray(r)||typeof r.type!=='string'||JSON.stringify(r).includes('pilotsuite_single_action'))return false;
+ if(simulated)return ['supervisor/ingress/session','supervisor/ingress/info','supervisor/ingress/validate_session'].includes(r.type)||
+  r.type==='supervisor/api'&&r.endpoint==='/ingress/panels'&&r.method==='GET';
+ if(r.type==='subscribe_events')return [...watches,'component_loaded','core_config_updated','floor_registry_updated',
+  'panels_updated','repairs_issue_registry_updated','service_registered','service_removed','state_changed','themes_updated'].includes(r.event_type);
+ return stockReads.has(r.type)||lists.includes(r.type);
+}
+async function bounded(work,ms=10000){
+ let timer;try{return await Promise.race([work,new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('Close deadline')),ms);})]);}
+ finally{clearTimeout(timer);}
+}
+async function stopMain(f){
+ if(!f)return;
+ const {child,life}=f;
+ const early=child.exitCode!==null||child.signalCode!==null||child.stdin.destroyed;
+ try{
+  child.stdin.end();
+  const [code,signal]=await bounded(life.closed);
+  assert.deepEqual([early,code,signal,life.fault,life.drained,child.stdin.writableFinished,child.stdout.readableEnded],
+   [false,0,null,false,true,true,true]);
+  assert(life.empty());
+ }catch(e){
+  const kill=signal=>{if(child.exitCode===null&&child.signalCode===null)child.kill(signal);};
+  try{
+   kill('SIGTERM');
+   try{await bounded(life.closed,2000);}catch{kill('SIGKILL');await bounded(life.closed,2000);}
+  }finally{child.stdin.destroy();child.stdout.destroy();}
+  throw e;
+ }
+}
+function start(exe,script,prefix='',args=[]){
+ const child=spawn(exe,[script,...args],{cwd:root,env:{...process.env,PYTHONPATH:path.join(root,'pilotsuite')},stdio:['pipe','pipe','inherit']});
  const queue=[],waiters=[];
- readline.createInterface({input:child.stdout}).on('line',line=>{
+ const lines=readline.createInterface({input:child.stdout});
+ const life=mainApp?{fault:false,drained:false,empty:()=>!queue.length&&!waiters.length,
+  closed:new Promise(ok=>child.once('close',(code,signal)=>ok([code,signal])))}:null;
+ if(life){
+  for(const pipe of [child,child.stdin,child.stdout,lines])pipe.on('error',()=>{life.fault=true;});
+  lines.once('close',()=>{life.drained=true;});
+ }
+ lines.on('line',line=>{
   if(prefix&&!line.startsWith(prefix)||!prefix&&!line.startsWith('{'))return;
   let data;try{data=JSON.parse(line.slice(prefix.length));}catch{return;}
   const waiter=waiters.shift();if(waiter)waiter(data);else queue.push(data);
  });
- return {child,send:value=>child.stdin.write(JSON.stringify(value)+'\n'),receive:(ms=120000)=>queue.length?Promise.resolve(queue.shift()):new Promise((resolve,reject)=>{
+ return {child,life,send:value=>child.stdin.write(JSON.stringify(value)+'\n'),receive:(ms=120000)=>queue.length?Promise.resolve(queue.shift()):new Promise((resolve,reject)=>{
   const deadline=setTimeout(()=>reject(Error('fixture receipt timed out')),ms);
   waiters.push(data=>{clearTimeout(deadline);resolve(data);});
-  child.once('exit',()=>{clearTimeout(deadline);reject(Error('fixture exited'));});
+  child.once(life?'close':'exit',()=>{clearTimeout(deadline);reject(Error('fixture exited'));});
  })};
 }
 async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.child.exitCode!==null?ok():f.child.once('exit',ok));}
 (async()=>{
- let b,core,app,stage='setup';
+ let b,core,app,diagnose,brainTerminal=null,crosslinkTerminal=null,houseTerminal=null,stage='setup';
  try{
-  core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/app_direct_core_fixture.py',prefix);
+  if(m5)m5.preflight();
+  if(observationMode){
+   const fs=require('node:fs'),packageDir=path.join(root,'pilotsuite/pilotsuite'),name=observationAssetPath.slice('assets/'.length),
+    raw=fs.readFileSync(path.join(packageDir,'web',name)),meta=JSON.parse(fs.readFileSync(path.join(packageDir,'app_asset_identity.json'),'utf8'));
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');
+   assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(meta.app_panel_generation?.generation??'')&&!/^0+$/.test(meta.app_panel_generation.generation));
+   assert.deepEqual({bytes:raw.length,sha256:observationHash(raw)},observationExpectedPin);
+   assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...observationExpectedPin}]);
+  }
+  const fanPins=new Map(),fanAssets=new Map(),housePins=new Map(),houseAssets=new Map();
+  if(houseShared){
+   // Reviewed source receipts only. Actual final independently generated
+   // nonzero App identity and matching bytes are a separate hard prerequisite.
+   const fs=require('node:fs'),sha=body=>require('node:crypto').createHash('sha256').update(body).digest('hex'),
+    dir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(dir,'app_asset_identity.json'),'utf8')),
+    generation=process.env.PILOTSUITE_QA_WEB_GENERATION;
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation)&&meta.app_panel_generation.generation===generation);
+   for(const [name,pin] of Object.entries(houseSharedPinSource)){
+    const raw=fs.readFileSync(path.join(dir,'web',name));
+    assert.deepEqual({bytes:raw.length,sha256:sha(raw)},pin);
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...pin}]);housePins.set('assets/'+name,pin);
+   }
+  }
+  if(dailyFan){
+   // This new actual mode is only valid on the final independently pinned
+   // App generation, never on this unstamped source or a stale fallback.
+   const fs=require('node:fs'),sha=body=>require('node:crypto').createHash('sha256').update(body).digest('hex'),
+    dir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(dir,'app_asset_identity.json'),'utf8')),
+    generation=process.env.PILOTSUITE_QA_WEB_GENERATION;
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation)&&meta.app_panel_generation.generation===generation);
+   for(const name of ['workspace.js','stock-habitus-inventory.js','app-panel/zone-v27.js']){
+    const body=fs.readFileSync(path.join(dir,'web',name)),pin={bytes:body.length,sha256:sha(body)};
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...pin}]);fanPins.set('assets/'+name,pin);
+   }
+  }
+  const journeyBrain=zoneBJourney?require('./app_direct_brain_fixture_helpers.cjs'):null;
+  const miniBrain=brainMode||zoneBJourney||currentMiniStock?require('./app_direct_brain_fixture_helpers.cjs'):null,miniPackagePins=new Map();
+  // One outer owner: both the generic selected branch and observation use
+  // this receipt; the terminal audit is outside either branch.
+  let currentMiniView=null,currentMiniRootReceipt=null,singletonMiniCanvasId=null,
+   observationReturnMiniCanvasId=null,observationReturnArmed=false;
+  const currentMiniCounts=new Map(),currentMiniAssets=new Map();
+  if(currentMiniStock){
+   const fs=require('node:fs'),digest=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex'),
+    dir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(dir,'app_asset_identity.json'),'utf8')),
+    generation=process.env.PILOTSUITE_QA_WEB_GENERATION;
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation)&&meta.app_panel_generation.generation===generation);
+   const atlas=miniBrain.loadAtlasDirectory(path.join(dir,'web','app-panel')),exterior=atlas.views.get('overview');
+   assert.equal(exterior.vertexBytes,819624);assert.equal(exterior.indexBytes,409860);assert.equal(exterior.indices.length,204930);
+   assert.equal(atlas.manifest.activeSlotMask,'0x1fff');
+   currentMiniView=Object.freeze({...exterior,name:'union-8191',expected:[[4,5123,204930,0]]});
+   for(const [name,pin] of [...Object.entries(currentMiniPinSource),...Object.entries(atlas.manifest.views.overview.files).map(([name,pin])=>['app-panel/'+name,pin])]){
+    const raw=fs.readFileSync(path.join(dir,'web',name));assert.deepEqual({bytes:raw.length,sha256:digest(raw)},pin,'current Mini exact pin '+name);
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...pin}]);
+    if(name!=='app-panel/brain-volume-r48-v1-manifest.json')miniPackagePins.set('assets/'+name+(name==='workspace.js'?'?v=0.1.0-alpha.145':''),pin);
+   }
+  }
+  if(miniBrain&&!currentMiniStock){
+   // The exact independently generated final App web identity is a hard
+   // prerequisite for the new selected Mini asset phases, not an unstamped
+   // local or prior-generation source claim.
+   const fs=require('node:fs'),digest=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex'),
+    dir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(dir,'app_asset_identity.json'),'utf8')),
+    generation=process.env.PILOTSUITE_QA_WEB_GENERATION;
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');
+   assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(generation??'')&&!/^0+$/.test(generation)&&meta.app_panel_generation.generation===generation);
+   const atlas=miniBrain.loadAtlasDirectory(path.join(dir,'web','app-panel')),staticPins=new Map([...journeyAssetPins,[journeyMetadata,journeyMetadataPin]]);
+   for(const view of Object.values(atlas.manifest.views))for(const [file,pin] of Object.entries(view.files))
+    staticPins.set('assets/app-panel/'+file,{bytes:pin.bytes,sha256:pin.sha256});
+   assert.equal(staticPins.size,journeyAssetPins.size+1+42);
+   for(const [request,pin] of staticPins){
+    const name=request.slice('assets/'.length),raw=fs.readFileSync(path.join(dir,'web',name));
+    assert.deepEqual({bytes:raw.length,sha256:digest(raw)},pin,'Mini final module/geometry pin '+name);
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,bytes:pin.bytes,sha256:pin.sha256}]);
+   }
+   for(const name of ['workspace.js','stock-habitus-inventory.js']){
+    const raw=fs.readFileSync(path.join(dir,'web',name)),pin={bytes:raw.length,sha256:digest(raw)};
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,...pin}]);
+    miniPackagePins.set('assets/'+name+(name==='workspace.js'?'?v=0.1.0-alpha.145':''),pin);
+   }
+  }
+  let journeyAtlas=null,journeyPalette=null,journeyPlan=null;
+  const journeyGeometryPins=new Map(),journeyRequests=new Map();
+  if(zoneBJourney){
+   // The final exact App generation and explicit module repin are mandatory
+   // before an actual run of this source-only fixture.
+   const fs=require('node:fs'),digest=raw=>require('node:crypto').createHash('sha256').update(raw).digest('hex'),
+    packageDir=path.join(root,'pilotsuite/pilotsuite'),meta=JSON.parse(fs.readFileSync(path.join(packageDir,'app_asset_identity.json'),'utf8'));
+   assert.equal(meta.schema,'pilotsuite-app-web-assets-v1');
+   assert.equal(meta.app_panel_generation?.version,'0.1.0-alpha.145');
+   assert(/^[a-f0-9]{64}$/.test(meta.app_panel_generation?.generation??'')&&!/^0+$/.test(meta.app_panel_generation.generation));
+   journeyAtlas=journeyBrain.loadAtlasDirectory(path.join(packageDir,'web','app-panel'));
+   journeyPalette=JSON.parse(fs.readFileSync(path.join(packageDir,'web','app-panel','brain-anatomy-segments-v1.json'),'utf8'));
+   assert.equal(journeyPalette.length,14);
+   assert.equal(journeyAtlas.manifest.sourceAssetPins['brain-anatomy-segments-v1.json'],journeyMetadataPin.sha256);
+   for(const row of Object.values(journeyAtlas.manifest.views))for(const [file,pin] of Object.entries(row.files)){
+    assert(!journeyGeometryPins.has('assets/app-panel/'+file));
+    journeyGeometryPins.set('assets/app-panel/'+file,{bytes:pin.bytes,sha256:pin.sha256});
+   }
+   assert.equal(journeyGeometryPins.size,42);
+   for(const [request,pin] of [...journeyAssetPins,[journeyMetadata,journeyMetadataPin],...journeyGeometryPins]){
+    const name=request.slice('assets/'.length),raw=fs.readFileSync(path.join(packageDir,'web',name));
+    assert.deepEqual({bytes:raw.length,sha256:digest(raw)},pin,'Journey final App module pin '+name);
+    assert.deepEqual(meta.files.filter(row=>row.path===name),[{path:name,bytes:pin.bytes,sha256:pin.sha256}]);
+   }
+  }
+  // Crosslinks use the exact pre-existing genuine two-zone Core seed.
+  core=start(process.env.HA_PROTOCOL_PYTHON,'scripts/app_direct_core_fixture.py',prefix,mainApp?(zoneBCrosslinks?['--main-app','--zone-b-journey']:miniMode?['--main-app','--brain-complete']:opt):[]);
   const data=await core.receive();assert.equal(data.native_absent,true);
+  const houseReceipt=houseShared?houseSharedReceipt(data):null;
+  if(houseShared)assert(houseReceipt);else assert.equal(data.house_shared,undefined);
+  const houseRegistryAccepted=new Set();
+  const journey=data.zone_journey;
+  const observation=data.zone_observation;
+  if(observationMode)validateObservationSeed(observation,data.anchor,data.temperature);else assert.equal(observation,undefined);
+  if(zoneBJourney){
+   assert(editorExact(journey,['anchor','name','light','registry','uid','area','tag','rule','scene']));
+   assert.equal(journey.anchor,'binary_sensor.direct_journey_presence_b');
+   assert.equal(journey.name,'Direct Journey Zone B');assert.equal(journey.light,'light.direct_journey_light_b');
+   assert.equal(journey.uid,'direct_journey_light_b');assert(/^[a-f0-9]{32}$/.test(journey.registry));
+   assert(journey.area&&journey.area!==data.area);assert.equal(journey.tag,'direct_journey_zone_b');
+   assert.equal(journey.rule,'automation.route_journey_b_rule_fixture');assert.equal(journey.scene,'scene.route_journey_b_scene_fixture');
+  }else assert.equal(journey,undefined);
+  const fanProof=data.daily_fan;
+  if(dailyFan){
+   assert(editorExact(fanProof,['entity','name','registry','uid','platform','area','tag','state','percentage','step','features']));
+   assert.equal(fanProof.entity,'fan.direct_fixture_fan');assert.equal(fanProof.name,'Direct Fixture Fan');assert.equal(fanProof.uid,'direct_fixture_fan');
+   assert(/^[a-f0-9]{32}$/.test(fanProof.registry)&&typeof fanProof.platform==='string'&&fanProof.platform);
+   assert.equal(fanProof.area,data.area);assert.equal(fanProof.tag,'direct_fixture_zone');
+   assert.deepEqual([fanProof.state,fanProof.percentage,fanProof.step,fanProof.features],['on',40,20,1]);
+  }else assert.equal(fanProof,undefined);
+  const actionEntity=dailyFan?fanProof.entity:zoneBJourney?journey.light:data.light,actionArea=zoneBJourney?journey.area:data.area;
+  const journeyAssets=new Map();
+  const brain=brainMode?require('./app_direct_brain_fixture_helpers.cjs'):null;
+  const m3=brain?brain.prepareM3(root,data,{miniMode}):null;if(m3)assert.equal(m3.mode,brainMode);
+  let houseSeed=null;
+  if(zoneLabelMode){
+   const v=data.zone_label;assert(editorExact(v,['mode','entity','registry','uid','platform','name','keep','tag'])&&
+    v.mode===zoneLabelMode&&v.entity===zoneLabelEntity&&v.uid==='direct_fixture_untagged_light'&&v.name===zoneLabelName&&
+    /^[a-f0-9]{32}$/.test(v.registry)&&typeof v.platform==='string'&&v.platform&&v.keep===zoneLabelKeep&&v.tag===zoneLabelTag);
+  }
+  if(editorCase){
+   assert(editorExact(data.editor,['mode','kind','entity','id','registry_id'])&&data.editor.mode===editorMode&&
+    data.editor.kind===editorCase.kind&&data.editor.entity===editorCase.entity&&data.editor.id===editorCase.id&&/^[a-f0-9]{32}$/.test(data.editor.registry_id));
+  }
+  if(rulesCurrent){
+   assert(editorExact(data.rules_current,[rule,scene]));
+   for(const [id,key]of [[rule,'fixture_manual_route_existing'],[scene,'fixture_manual_route_arrival']]){
+    const proof=data.rules_current[id];assert(editorExact(proof,['id','registry_id'])&&proof.id===key&&/^[a-f0-9]{32}$/.test(proof.registry_id));
+   }
+  }
   const origin='http://127.0.0.1:'+data.port;
   app=start(process.env.PYTHON,'scripts/app_direct_stock_app_fixture.py');
-  app.send(Object.fromEntries(['port','owner','token','area','temperature','anchor','light'].map(k=>[k,data[k]])));
+  const appInput=Object.fromEntries(['port','owner','token','area','temperature','anchor','light'].map(k=>[k,data[k]]));
+  if(observationMode)appInput.zone_observation=Object.fromEntries(['mode','label_id','root','relevant','ignored','temperature'].map(k=>[k,observation[k]]));
+  app.send(appInput);
   const ap=await app.receive(),appURL=new URL(ap.workspace),ingress=appURL.pathname;
   b=await webkit.launch({executablePath:process.env.PILOTSUITE_WEBKIT_PATH});
-  const c=await b.newContext({viewport:{width,height:900},locale:'en-US',userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Home Assistant/2026.12 Mobile/HomeAssistant, like Safari'}),p=await c.newPage();p.setDefaultTimeout(25000);
+  const c=await b.newContext(mainApp?{...(width===320?devices['iPhone 13']:{}),viewport:{width,height:900},locale:'en-US',serviceWorkers:'block'}:
+   {viewport:{width,height:900},locale:'en-US',userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Home Assistant/2026.12 Mobile/HomeAssistant, like Safari'}),p=await c.newPage();p.setDefaultTimeout(25000);
+  if(brainOriginal)await c.addInitScript(brain.installAtlasProbe);
+  if(zoneBJourney)await c.addInitScript(journeyBrain.installAtlasProbe);
+  if(currentMiniStock)await c.addInitScript(miniBrain.installAtlasProbe);
   let liveActor=null,afterLogin=false,afterAppReady=false,popups=0,authRequests=0,custom=[],customResults=[],writes=[],inventory=null,inventoryReads=0,historyReads=0,mocks=[];
-  c.on('page',page=>{if(page!==p&&afterLogin)popups++;});
+  c.on('page',page=>{if(page!==p&&(mainApp||afterLogin))popups++;});
   const httpEvidence=[],consoleEvidence={typeError:0,referenceError:0,otherError:0,failedHostCheck:0};
   p.on('pageerror',error=>{const key=error.name==='TypeError'?'typeError':error.name==='ReferenceError'?'referenceError':'otherError';consoleEvidence[key]++;});
 
-  await c.routeWebSocket(u=>u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
+  let sockets=0,authFrames=0,tokens=0,loginSteps=0,owner,appFrame,posted=0,attested=false,closing=false;
+  const traffic={host:{},frame:{}},offs=new Set();
+  const denied=[],actorRequests=new Set(),sent=new Map(),acked=new Set(),seen=new Set();
+  const effectAssets=new Map();
+  if(m5){
+   const settle=(req,finished)=>{
+    const entry=[...effectAssets.values()].find(v=>v.req===req);
+    if(!entry)return;
+    if(!finished||entry.terminal)denied.push('brain module terminal');
+    entry.terminal=true;entry.end(finished);
+   };
+   c.on('requestfailed',req=>settle(req,false));
+   c.on('requestfinished',req=>settle(req,true));
+  }
+  if(currentMiniStock){
+   const settle=(req,finished)=>{
+    const entry=currentMiniAssets.get(req);if(!entry)return;
+    if(!finished||entry.terminal)denied.push('current Mini asset terminal');
+    entry.terminal=true;entry.end(finished);
+   };
+   c.on('requestfailed',req=>settle(req,false));c.on('requestfinished',req=>settle(req,true));
+  }
+  let actorReceipts=0,appActor=null,actorConfirmed=false,queue=Promise.resolve();
+  let observationAsset=null,observationLocalRequests=[],observationLocalReplies=[],observationHistoryId=null,
+   observationHistoryReceipt=false,observationHeld=null,observationRelease=null;
+  let observationReady;
+  const observationTerminal=observationMode&&new Promise(resolve=>{observationReady=resolve;});
+  const currentOwner=()=>owner.evaluate((v,{actor,slug})=>{
+   const h=v.host.hass,d=h.panels?.[slug];
+   return v.doc===document&&v.host.isConnected&&v.host===document.querySelector('home-assistant')&&
+    h.user.id===actor&&h.user.is_admin===true&&h.connection===v.conn&&v.conn.connected===true&&v.conn.socket===v.socket&&
+    v.socket?.readyState===1&&d?.component_name==='app'&&d.url_path===slug&&d.config?.addon===slug&&d.require_admin===true;
+  },{actor:data.owner,slug});
+  let postRequest,postResponse=false,postDone=false,postFulfilled=false;
+  let moduleRequest,moduleFulfill,finishModule;
+  const moduleDone=rulesScenes&&new Promise(done=>{finishModule=done;});
+  if(rulesScenes){
+   c.on('requestfinished',req=>{if(req===moduleRequest)finishModule(req);});
+   c.on('requestfailed',req=>{if(req===moduleRequest){denied.push('rules failed');finishModule(null);}});
+  }
+  if(mainApp){
+   c.on('response',res=>{
+    if(res.request()!==postRequest)return;
+    if(postResponse||res.status()!==200||res.frame()!==appFrame)denied.push('actor response');
+    else postResponse=true;
+   });
+   c.on('requestfinished',req=>{if(req===postRequest)postDone=postResponse;});
+   c.on('requestfailed',req=>{if(req===postRequest)denied.push('actor failed');});
+  }
+
+  // Only the explicit exact editor case may leave the original App frame.
+  // All other fixture modes keep the old one-frame, closed wire classifier.
+  let editorPhase='app',editorMenu=null,editorConfig=null,editorChunk=null,returnedModule=null,returnModuleFulfill=null;
+  const editorResults=new Map(),editorWire=new Map(),editorOffs=new Map(),editorOffAck=new Set();
+  let resolveConfig,resolveChunk;const configDone=editorCase&&new Promise(ok=>{resolveConfig=ok;});
+  const chunkDone=editorCase&&new Promise(ok=>{resolveChunk=ok;});
+  let firstEditorFrame=null;
+  const editorParent=async pathName=>!!editorCase&&await currentOwner()&&await owner.evaluate((v,expected)=>
+   v.doc===document&&v.host===document.querySelector('home-assistant')&&location.pathname===expected&&
+   v.host.hass.connection===v.conn&&v.conn.socket===v.socket&&v.host.hass.user.is_admin===true, pathName);
+  const originalClickCurrent=async()=>{
+   if(!editorCase||editorPhase!=='app'||!gesture||!await physical(appFrame)||!await clicked())return false;
+   return owner.evaluate((v,{entity,id})=>v.host.hass.states[entity]===v.sample&&v.sample?.attributes?.id===id&&
+    location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData&&v.requests.length===0,{entity:editorCase.entity,id:editorCase.id});
+  };
+  const editorMenuClicked=async()=>!!editorMenu&&await editorMenu.evaluate(g=>g.hits===1&&g.valid===true).catch(()=>false);
+  // Retire old subscriptions on the genuine Edit navigation. New IDs still
+  // use the same physical stock socket; no generic read/write permission.
+  function editorOutgoing(r,raw,simulated){
+   if(!editorCase)return null;
+   if(!r||simulated||!Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id)||JSON.stringify(r)!==raw||closing||denied.length)return editorPhase==='editing'&&!closing?false:null;
+   if(editorPhase==='app'&&r.type==='config/entity_registry/get'){
+    if(proofNumber!==2||!editorSelectedRead(r,raw,editorCase,'original')||[...editorWire.values()].some(v=>v.phase==='original'))return false;
+    seen.add(r.id);editorWire.set(r.id,{phase:'original',type:r.type});return true;
+   }
+   if(editorPhase!=='editing')return null;
+   if(r.type==='unsubscribe_events'){
+    if(!editorExact(r,['id','type','subscription'])||!watches.includes(sent.get(r.subscription))||offs.has(r.subscription))return false;
+    seen.add(r.id);offs.add(r.subscription);editorOffs.set(r.id,r.subscription);traffic.frame.unsubscribe_events=(traffic.frame.unsubscribe_events??0)+1;return true;
+   }
+   if(r.type==='ping'&&editorExact(r,['id','type'])){seen.add(r.id);return true;}
+   if(!editorSelectedRead(r,raw,editorCase,'editor')||[...editorWire.values()].some(v=>v.phase==='editor'&&v.type===r.type))return false;
+   seen.add(r.id);editorWire.set(r.id,{phase:'editor',type:r.type});return true;
+  }
+  function editorIncoming(row){
+   if(!editorCase||!row?.id)return null;
+   if(editorOffs.has(row.id)){
+    if(editorOffAck.has(row.id)||row.type!=='result'||row.success!==true||row.result!==null)return false;
+    editorOffAck.add(row.id);return true;
+   }
+   const item=editorWire.get(row.id);if(!item)return null;
+   if(editorResults.has(row.id)||row.type!=='result'||row.success!==true)return false;
+   if(item.type==='config/entity_registry/get'?!editorRegistryAnswer(row.result,editorCase,data.editor.registry_id,data.area):
+      !editorExact(row.result,['config'])||row.result.config?.id!==editorCase.id)return false;
+   editorResults.set(row.id,true);return true;
+  }
+  const editingCurrent=async()=>editorCase?.edit===true&&editorPhase==='editing'&&await editorMenuClicked()&&await editorParent(editorRoute(editorCase));
+  const editorReturnCurrent=async()=>editorCase?.edit===true&&editorPhase==='returning'&&editorOffAck.size===4&&
+   editorConfig&&editorChunk&&await editorMenuClicked()&&await editorParent('/'+slug);
+  if(editorCase){
+   c.on('requestfinished',req=>{
+    if(req===editorConfig)resolveConfig(req);
+    if(req===editorChunk)resolveChunk(req);
+   });
+   c.on('requestfailed',req=>{
+    if(req===editorConfig){denied.push('editor config failed');resolveConfig(null);}
+    if(req===editorChunk){denied.push('editor module failed');resolveChunk(null);}
+   });
+  }
+  // Native HA label Settings has a separate stock context/read/write roster.
+  // Never count these as App-owned registry reads or general stock permission.
+  const labelOps=new Map(),labelResults=new Set(),labelHostEvents=new Set(),labelHostAck=new Set(),labelOffs=new Map(),labelOffAck=new Set();
+  let labelPhase='app',labelOriginal=null,labelWrite=null,labelWriteAck=false,labelPreviousEntry=null,labelRegistryEvent=null,
+   labelAppEvent=false,labelHostEvent=false,labelRefresh=false,labelSettingsGesture=null,labelSaveGesture=null,labelRetryGesture=null;
+  const labelProof=data.zone_label;
+  let finishLabel;const labelRetired=zoneLabelSave&&new Promise(ok=>{finishLabel=ok;});
+  const settleLabel=()=>{if(labelWriteAck&&labelAppEvent&&labelHostEvent&&labelRefresh&&labelOffAck.size===4)finishLabel?.();};
+  const labelContext=async(view='settings')=>!!zoneLabelMode&&await currentOwner()&&await owner.evaluate((v,{entity,registry,view})=>{
+   const m=v.host.shadowRoot.querySelector('ha-more-info-dialog');
+   return v.doc===document&&v.host===document.querySelector('home-assistant')&&location.pathname==='/'+v.panel.panel.url_path&&
+    m?.shadowRoot.querySelector('ha-adaptive-dialog[open]')&&m._currView===view&&m._entityId===entity&&m._entry?.id===registry&&
+    v.host.hass.states[entity]?.state==='off'&&v.requests.length===1&&v.requests[0]===true;
+  },{entity:labelProof.entity,registry:labelProof.registry,view});
+  const labelClicked=async g=>!!g&&await g.evaluate(x=>x.hits===1&&x.valid===true&&x.current()).catch(()=>false);
+  const labelOriginalCurrent=async()=>!!zoneLabelMode&&labelPhase==='original'&&!!gesture&&await physical(appFrame)&&await clicked()&&
+   await owner.evaluate(v=>v.host.hass.states[v.sample.entity_id]===v.sample&&v.sample.state==='off'&&
+    location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData&&v.requests.length===0);
+  const labelSettingsCurrent=async()=>!!zoneLabelMode&&labelPhase==='settings'&&await labelClicked(labelSettingsGesture)&&
+   await physical(appFrame)&&await labelContext();
+  const labelSaveCurrent=async()=>zoneLabelSave&&labelPhase==='save'&&await labelClicked(labelSaveGesture)&&
+   await physical(appFrame)&&await labelContext();
+  const labelRetryCurrent=async()=>zoneLabelSave&&labelPhase==='retry'&&labelWriteAck&&labelAppEvent&&labelHostEvent&&labelRefresh&&
+   labelOffAck.size===4&&await physical(appFrame)&&await labelClicked(labelRetryGesture)&&await owner.evaluate(v=>
+    v.requests.length===1&&v.requests[0]===true&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData);
+  const labelHostCommand=async(r,watch)=>await owner.evaluate((v,{id,watch,actor,slug})=>{
+   // Reprove the exact original stock owner and mounted frame in the same
+   // final synchronous command inspection; a retained old commands map is
+   // not evidence after role, actor, connection, socket or frame withdrawal.
+   const h=v.host.hass,d=h?.panels?.[slug],el=v.frame,host=el?.getRootNode()?.host;
+   if(v.doc!==document||v.host.isConnected!==true||v.host!==document.querySelector('home-assistant')||
+      h?.user?.id!==actor||h.user.is_admin!==true||h.connection!==v.conn||v.conn.connected!==true||
+      v.conn.socket!==v.socket||v.socket?.readyState!==1||d?.component_name!=='app'||d.url_path!==slug||
+      d.config?.addon!==slug||d.require_admin!==true||!el?.isConnected||el.ownerDocument!==v.doc||
+      host!==v.panel||host?.localName!=='ha-panel-app'||host.panel?.url_path!==slug||
+      host.shadowRoot?.querySelector('iframe')!==el||location.pathname!=='/'+slug||
+      v.previousFrame&&(v.previousFrame.isConnected||el===v.previousFrame))return false;
+   const cmd=v.conn.commands?.get(id);
+   return !!cmd&&(watch?typeof cmd.callback==='function'&&Object.getPrototypeOf(cmd.callback)===Function.prototype:!Object.hasOwn(cmd,'callback'));
+  },{id:r.id,watch,actor:data.owner,slug});
+  function labelOutgoing(r,raw,simulated){
+   if(!zoneLabelMode||!appFrame)return null;
+   const type=r?.type,subscription=r?.subscription;
+   const nativeContext=type==='config/label_registry/list'&&labelPhase==='settings'||
+    type==='subscribe_events'&&r.event_type==='label_registry_updated'&&labelPhase==='settings';
+   const nativeContextOff=type==='unsubscribe_events'&&labelOps.get(subscription)==='context-watch';
+   const oldOff=type==='unsubscribe_events'&&labelAppEvent&&!closing&&sent.has(subscription);
+   const targetRead=type==='config/entity_registry/get',targetWrite=type==='config/entity_registry/update',
+    hostRefresh=type==='config/entity_registry/list_for_display';
+   if(!nativeContext&&!nativeContextOff&&!oldOff&&!targetRead&&!targetWrite&&!hostRefresh)return null;
+   if(simulated||!Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id)||JSON.stringify(r)!==raw||denied.length)return false;
+   let kind;
+   if(targetRead){
+    if(closing||labelPhase!=='original'||proofNumber!==2||!helper||labelOriginal!==null||
+       !editorExact(r,['id','type','entity_id'])||r.entity_id!==labelProof.entity)return false;
+    labelOriginal=r.id;kind='entry';
+   }else if(targetWrite){
+    if(closing||!zoneLabelSave||labelPhase!=='save'||proofNumber!==2||labelWrite!==null||!labelPreviousEntry||
+       !zoneLabelSaveRequest(r,raw,labelProof,data.area,true))return false;
+    labelWrite=r.id;kind='save';
+   }else if(hostRefresh){
+    if(closing||!zoneLabelSave||labelPhase!=='save'||!labelHostEvent||[...labelOps.values()].includes('display-refresh')||
+       !editorExact(r,['id','type']))return false;
+    kind='display-refresh';
+   }else if(oldOff){
+    if(!zoneLabelSave||labelPhase!=='save'||!watches.includes(sent.get(subscription))||offs.has(subscription)||
+       !editorExact(r,['id','type','subscription']))return false;
+    offs.add(subscription);labelOffs.set(r.id,subscription);
+    traffic.frame.unsubscribe_events=(traffic.frame.unsubscribe_events??0)+1;kind='old-off';
+   }else if(nativeContextOff){
+    if([...labelOps.values()].includes('context-off')||!editorExact(r,['id','type','subscription'])||
+       !labelResults.has(subscription)||!['settings','close','save','retry','returned'].includes(labelPhase))return false;
+    kind='context-off';
+   }else{
+    kind=type==='subscribe_events'?'context-watch':'context-list';
+    if(closing||[...labelOps.values()].includes(kind)||!editorExact(r,kind==='context-watch'?['id','type','event_type']:['id','type']))return false;
+   }
+   seen.add(r.id);labelOps.set(r.id,kind);return true;
+  }
+  function labelIncoming(row){
+   if(!zoneLabelMode||!row?.id)return null;
+   if(labelHostEvents.has(row.id)&&!labelHostAck.has(row.id)){
+    if(!editorExact(row,['id','type','success','result'])||row.type!=='result'||row.success!==true||row.result!==null)return false;
+    labelHostAck.add(row.id);return true;
+   }
+   if(row.type==='event'&&appFrame){
+    const fromApp=sent.get(row.id)==='entity_registry_updated',fromHost=labelHostEvents.has(row.id);
+    if(fromApp||fromHost){
+     if(fromHost&&!labelHostAck.has(row.id))return false;
+     if(!zoneLabelSave||labelPhase!=='save'||labelWrite===null||fromApp&&labelAppEvent||fromHost&&labelHostEvent||
+        !zoneLabelRegistryEvent(row,row.id,labelProof)||labelRegistryEvent&&!zoneLabelSame(labelRegistryEvent,row.event))return false;
+     labelRegistryEvent=row.event;if(fromApp)labelAppEvent=true;else labelHostEvent=true;
+     settleLabel();return true;
+    }
+    if(labelOps.get(row.id)==='context-watch')return false;
+   }
+   const kind=labelOps.get(row.id);if(!kind)return null;
+   if(labelResults.has(row.id)||!editorExact(row,['id','type','success','result'])||row.type!=='result'||row.success!==true)return false;
+   if(kind==='entry'){
+    if(!zoneLabelEntry(row.result,labelProof,data.area,[labelProof.keep]))return false;
+    labelPreviousEntry=row.result;
+   }else if(kind==='save'){
+    if(!zoneLabelSaveAnswer(row,labelPreviousEntry,labelProof,data.area,labelWrite))return false;
+    labelWriteAck=true;
+   }else if(kind==='display-refresh'){
+    const rows=row.result?.entities,found=Array.isArray(rows)?rows.filter(x=>x?.ei===labelProof.entity):[];
+    if(found.length!==1||found[0].ai!==data.area||found[0].pl!==labelProof.platform||!zoneLabelSet(found[0].lb,[labelProof.keep,labelProof.tag]))return false;
+    labelRefresh=true;
+   }else if(kind==='context-list'){
+    if(!Array.isArray(row.result)||!zoneLabelSame(row.result.map(x=>x.label_id).sort(),['direct_fixture_keep','direct_fixture_zone','habitus_zone']))return false;
+   }else{
+    if(row.result!==null)return false;
+    if(kind==='old-off')labelOffAck.add(row.id);
+   }
+   labelResults.add(row.id);settleLabel();return true;
+  }
+  async function forwardLabel(r,raw){
+   const kind=labelOps.get(r.id);
+   if(kind==='entry'){
+    if(!proofReady()||!await clicked()||!await physical(appFrame)||!await owner.evaluate((v,entity)=>{
+     const m=v.host.shadowRoot.querySelector('ha-more-info-dialog');
+     return m?._entityId===entity&&m._open===true&&v.host.hass.states[entity]===v.sample&&v.requests.length===1&&v.requests[0]===true;
+    },labelProof.entity))throw Error('Retired label Original');
+   }else if(kind==='save'){
+    if(!proofReady()||!await labelSaveCurrent()||!await labelHostCommand(r,false))throw Error('Retired stock label Save');
+   }else if(kind==='context-list'||kind==='context-watch'){
+    if(!proofReady()||!await labelSettingsCurrent()||!await labelHostCommand(r,kind==='context-watch'))throw Error('Retired label context');
+   }else if(kind==='display-refresh'){
+    if(!labelHostEvent||!await physical(appFrame)||!await labelHostCommand(r,false))throw Error('Retired display refresh');
+   }else if(kind==='old-off'){
+    if(!labelAppEvent||!await physical(appFrame))throw Error('Retired label watch disposal');
+   }else if(kind==='context-off'){
+    if(!await physical(appFrame)||!await labelHostCommand(r,false))throw Error('Retired label context disposal');
+   }else throw Error('Unknown label operation');
+   return true;
+  }
+  const mount={attempts:0,current:0,last:'none'};
+  let firstFrame=null,firstHTTP=null,firstBrainAssetDenial=null,brainSubstep=null,brainFocusFailure=null,brainMarkerReveal=null,brainRectFailure=null;
+  const frameReasons=Object.freeze(['frame-record','draw-count','canvas-lifetime','stage-roster','paintability','dimensions','frame-size','frame-retired','pose-or-final-frame','exception']);
+  const poseReasons=Object.freeze(['probe-fault','pose-record','pose-basis','pose-stage','pose-scope','pose-level','pose-revision','pose-value','would-read','exception','unavailable']);
+  const focusBooleans=Object.freeze(['frameCurrent','sameFrameId','sameFrameSerial','sameCanvasSize','sameStageSize','basisCurrent','sameScene','sameScope','samePose','samePoseSerial',
+   'lastRevisionSame','revisionPlusOne','sameLastSemanticDraw','sameDrawSize','noFlightOrTransfer']);
+  const recordFocusFailure=value=>{
+   if(stage!=='stock-main-brain-zone-a'||brainSubstep!=='focus-frame'||!value||Array.isArray(value)||
+      Object.keys(value).length!==focusBooleans.length+2||!Object.hasOwn(value,'frameReason')||!Object.hasOwn(value,'poseReason')||
+      !frameReasons.includes(value.frameReason)||!poseReasons.includes(value.poseReason)||
+      !focusBooleans.every(key=>Object.hasOwn(value,key)&&typeof value[key]==='boolean'))return;
+   brainFocusFailure=Object.freeze({frameReason:value.frameReason,poseReason:value.poseReason,...Object.fromEntries(focusBooleans.map(key=>[key,value[key]]))});
+  };
+  const rectDeltas=Object.freeze(['dx','dy','dw','dh']),rectDimensions=Object.freeze(['stageWidth','stageHeight','canvasWidth','canvasHeight']);
+  const rectBooleans=Object.freeze(['badX','badY','badWidth','badHeight','markerEpoch','sameFrameId','sameFrameSerial','sameCanvasSize','sameStageSize','samePoseSerial','sameScene','sameScope','samePose','revisionPlusOne']);
+  const rectStyleNumbers=Object.freeze(['borderX','borderY','paddingX','paddingY']);
+  const rectStyleBooleans=Object.freeze(['canvasAbsolute','canvasInsetZero','canvasBorderBox','stageBorderBox','directCanvasParent']);
+  const exactRectFields=(value,keys)=>{
+   if(!value||Array.isArray(value)||Reflect.ownKeys(value).length!==keys.length)return null;
+   const out={};for(const key of keys){
+    const d=Object.getOwnPropertyDescriptor(value,key);if(!d?.enumerable||!Object.hasOwn(d,'value'))return null;
+    out[key]=d.value;
+   }return out;
+  };
+  const recordRectFailure=value=>{
+   if(stage!=='stock-main-brain-zone-a'||brainSubstep!=='focus-frame')return;
+   const out=exactRectFields(value,['slot',...rectDeltas,...rectDimensions,...rectBooleans,'style']);
+   if(!out||!Number.isInteger(out.slot)||out.slot<0||out.slot>=13||
+      !rectDeltas.every(key=>Number.isFinite(out[key])&&Math.abs(out[key])<=4096)||
+      !rectDimensions.every(key=>Number.isFinite(out[key])&&out[key]>0&&out[key]<=4096)||
+      !rectBooleans.every(key=>typeof out[key]==='boolean')||
+      !['badX','badY','badWidth','badHeight'].some(key=>out[key]===true))return;
+   if(out.style!==null){
+    const style=exactRectFields(out.style,[...rectStyleNumbers,...rectStyleBooleans]);
+    if(!style||!rectStyleNumbers.every(key=>Number.isFinite(style[key])&&style[key]>=0&&style[key]<=128)||
+       !rectStyleBooleans.every(key=>typeof style[key]==='boolean'))return;
+    out.style=Object.freeze(style);
+   }
+   brainRectFailure=Object.freeze(out);
+  };
+  const recordMarkerReveal=value=>{
+   if(stage!=='stock-main-brain-zone-a'||!['member-visible','member-reveal'].includes(brainSubstep)||!value||Array.isArray(value)||
+      Object.keys(value).length!==4||!['slot','initialVisible','steps','visible'].every(key=>Object.hasOwn(value,key))||
+      !Number.isInteger(value.slot)||value.slot<0||value.slot>=13||!Number.isInteger(value.steps)||value.steps<0||value.steps>6||
+      typeof value.initialVisible!=='boolean'||typeof value.visible!=='boolean'||
+      value.initialVisible&&(value.steps!==0||!value.visible)||value.steps===0&&value.visible!==value.initialVisible)return;
+   brainMarkerReveal=Object.freeze({slot:value.slot,initialVisible:value.initialVisible,steps:value.steps,visible:value.visible});
+  };
+  const brainSubsteps=Object.freeze(["detail-owner","focus-before-frame","focus-frame","focus-identity","focus-reset","hit-choice","member-click","member-focus","member-heading","member-reveal","member-values","member-visible","open-zone-a","partial-no-anatomy","selected-draw","selected-fit","selected-frame","selected-identity","selected-reset","selected-wheel","zone-heading","zone-history","zone-history-depth","zone-level","zone-no-path","zone-owner"]);
+  const recordBrainSubstep=value=>{if(stage==='stock-main-brain-zone-a'&&brainSubsteps.includes(value))brainSubstep=value;};
+  const forwarded=new Set(),blocked=[],tracked=[],collisions=new Set(),sentToCore={beforeFrame:0,afterFrame:0};
+  let blockedTotal=0;
+  const progress=keys=>({classified:keys.filter(k=>[...sent.values()].includes(k)).length,
+   forwarded:keys.filter(k=>forwarded.has(k)).length,ack:keys.filter(k=>acked.has(k)).length,
+   notForwarded:keys.filter(k=>[...sent.values()].includes(k)&&!forwarded.has(k)),
+   outstanding:keys.filter(k=>forwarded.has(k)&&!acked.has(k)),missing:keys.filter(k=>!acked.has(k))});
+  function noteFrame(r,simulated,duplicate){
+   blockedTotal++;if(blocked.length>=32)return;
+   const value=r&&!Array.isArray(r)?Object.getOwnPropertyDescriptor(r,'type')?.value:null;
+   const type=typeof value==='string'&&value.length<=80&&/^[a-z0-9_]+(?:\/[a-z0-9_]+){0,4}$/.test(value)?value:'other';
+   const valid=Number.isSafeInteger(r?.id)&&r.id>0;
+   const reason=!passive(r,simulated)?'passive':type==='auth'?'auth':!valid?'invalid-id':duplicate?'duplicate-id':
+    type==='auth/current_user'?'actor':type==='unsubscribe_events'?'off':closing?'closing':simulated?'ingress':
+    type==='ping'?'ping':type!=='subscribe_events'&&!lists.includes(type)?'phase':!actorConfirmed?'actor':'registry';
+   const phase=closing?'closing':!afterLogin?'bootstrap':!appFrame?'host-before-frame':!attested?'frame-before-attest':
+    !actorConfirmed?'frame-before-user':!watches.every(k=>acked.has(k))?'frame-watch':'frame-registry';
+   blocked.push({type,reason,phase,actor:actorConfirmed,attested,simulated,watch:progress(watches),list:progress(lists)});
+   tracked.push(valid&&!duplicate?r.id:null);
+  }
+  if(mainApp)diagnose=async error=>{
+   const sites=[...String(error?.stack??'').matchAll(/^[ \t]*at [^\r\n]*[/\\]test_app_direct_stock_cockpit_browser\.cjs:(\d{1,5}):(\d{1,5})\)?$/gm)]
+    .slice(0,2).map(m=>[Number(m[1]),Number(m[2])]);
+   const helperSites=m3?[...String(error?.stack??'').matchAll(/^[ \t]*at [^\r\n]*[/\\]app_direct_brain_fixture_helpers\.cjs:(\d{1,5}):(\d{1,5})\)?$/gm)]
+    .slice(0,2).map(m=>[Number(m[1]),Number(m[2])]):[];
+   const reasons=['actor response','actor failed','socket','result','frame','owner','origin','outside','http','document','proxy','upstream','fulfill',...(m3?['brain-asset','helper']:[])];
+   const counts={};let first=null;
+   for(const item of denied){
+    const key=reasons.includes(item)?item:'other';first??=key;counts[key]=(counts[key]??0)+1;
+   }
+   const ids=tracked.map(id=>collisions.has(id)?null:id),active=[...sent].filter(([,k])=>watches.includes(k));
+   const proof={stage,sites,first,counts,firstFrame,firstHTTP,mount:{...mount},sentToCore:{...sentToCore},blocked:[...blocked],overflow:blockedTotal-blocked.length,
+    frameBound:!!appFrame,sockets,authFrames,tokenPosts:tokens,loginSteps,popups,
+    attest:{posted,request:!!postRequest,available:attested,fulfilled:postFulfilled,response:postResponse,finished:postDone},
+    currentUser:{host:traffic.host['auth/current_user']??0,app:traffic.frame['auth/current_user']??0,
+     confirmed:actorConfirmed,totalReceipts:actorReceipts,pending:actorRequests.size},
+    watches:progress(watches),lists:progress(lists),off:offs.size,writes:writes.length,custom:custom.length,
+    ...(m3?{firstBrainAssetDenial,brainSubstep,helperSites,brainFocusFailure,brainMarkerReveal,...(brainRectFailure?{brainRectFailure}:{})}:{})};
+   // Snapshot first. Only a live, matching connection's subscription callback can prove its realm.
+   const realms=owner&&await bounded(owner.evaluate((v,{keys,actor})=>{
+    if(document!==v.doc||!v.host.isConnected||v.host.hass.user?.id!==actor||v.host.hass.user.is_admin!==true||
+       v.host.hass.connection!==v.conn||v.conn.socket!==v.socket||
+       v.socket.readyState!==1||!v.conn.connected||!(v.conn.commands instanceof Map))return null;
+    const win=v.frame?.isConnected&&v.panel?.shadowRoot?.querySelector('iframe')===v.frame?v.frame.contentWindow:null;
+    return keys.map(id=>{
+     const command=id&&v.conn.commands.get(id);
+     if(!command)return 'unknown';
+     const cb=Object.getOwnPropertyDescriptor(command,'callback')?.value;
+     if(typeof cb!=='function')return 'no-callback';
+     const proto=Object.getPrototypeOf(cb);
+     return proto===Function.prototype?'host':win&&proto===win.Function.prototype?'app':'unknown';
+    });
+   },{actor:data.owner,keys:ids.concat(active.map(([id])=>collisions.has(id)?null:id))}),1000).catch(()=>null);
+   const realm=i=>['host','app','no-callback'].includes(realms?.[i])?realms[i]:'unknown';
+   proof.blocked.forEach((row,i)=>{row.callbackRealm=realm(i);});
+   proof.watchCallbackRealm=Object.fromEntries(active.map(([,k],i)=>[k,realm(ids.length+i)]));
+   console.error('M1 failure '+JSON.stringify(proof));
+  };
+  const physical=async f=>{
+   mount.attempts++;mount.last='owner-or-frame';
+   if(!owner||f.parentFrame()!==p.mainFrame()||appFrame&&appFrame!==f||!await currentOwner())return false;
+   mount.last='element';const el=await f.frameElement();
+   try{const same=await owner.evaluate((v,{el,slug})=>{
+    const host=el.getRootNode().host;
+    if(!el.isConnected||el.ownerDocument!==v.doc||host?.localName!=='ha-panel-app'||host.panel?.url_path!==slug||
+       host.shadowRoot.querySelector('iframe')!==el||location.pathname!=='/'+slug)return false;
+    if(v.previousFrame&&(v.previousFrame.isConnected||el===v.previousFrame))return false;
+    v.frame??=el;v.panel??=host;return el===v.frame&&host===v.panel;
+   },{el,slug});
+    if(same){mount.current++;mount.last='current';}
+    return same;
+   }finally{await el.dispose();}
+  };
+  let proofNumber=1,gesture,helper=false,serviceID,readID,contextID,entry=false,miniLightIdentity=null;
+  let acceptService;
+  const serviceAck=actionService&&new Promise(ok=>{acceptService=ok;});
+  const proofReady=()=>postRequest&&postFulfilled&&postResponse&&postDone&&postRequest.frame()===appFrame&&
+   actorConfirmed&&attested&&posted===proofNumber&&!actorRequests.size;
+  const clicked=()=>gesture.evaluate(g=>g.hits===1&&g.valid&&g.current());
+  const observationReturnBasis=()=>currentMiniStock&&!!observationMode&&observationReturnArmed&&!!currentMiniRootReceipt&&
+   Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0&&proofNumber===2&&!!observationAsset&&observationHistoryReceipt&&
+   (observationMode==='--zone-observation'?observationLocalRequests.length===2&&observationLocalReplies.length===2:
+    observationMode==='--zone-observation-stale'&&!!observationHeld&&observationLocalRequests.length===1&&observationLocalReplies.length===1);
+  const miniPhaseRow=phase=>{
+   if(phase===currentMiniStage&&currentMiniStock&&currentMiniRootReceipt)return {entity:data.anchor,name:'Direct Fixture Zone',state:'on',proof:1};
+   if(phase===currentObservationReturnStage&&observationReturnBasis())return {entity:data.anchor,name:'Direct Fixture Zone',state:'on',proof:2};
+   if(zoneBJourney&&journeyMiniStages.includes(phase))return {entity:journey.anchor,name:journey.name,state:'off',proof:phase==='journey-select'?1:2};
+   const row=m3?.miniPhase(phase);return row?{...row,proof:phase==='stock-main-mini-a'?1:2}:null;
+  };
+  const miniRouteBasis=(phase,f,row=miniPhaseRow(phase))=>{
+   const live=miniPhaseRow(phase);
+   return !!row&&!!live&&!!miniBrain&&phase===stage&&f===appFrame&&!closing&&!denied.length&&sent.size===7&&acked.size===7&&
+    live.entity===row.entity&&live.name===row.name&&live.state===row.state&&live.proof===row.proof&&proofNumber===row.proof&&
+    !!proofReady()&&(phase==='stock-main-mini-a'||phase==='journey-select'||phase===currentMiniStage&&currentMiniStock&&!!currentMiniRootReceipt||
+     phase===currentObservationReturnStage&&observationReturnBasis()||!!entry&&!!readID);
+  };
+  const miniRouteCurrent=async(phase,f,row=miniPhaseRow(phase))=>{
+   const basis=()=>miniRouteBasis(phase,f,row);
+   const mountCurrent=()=>f.evaluate(miniBrain.miniMountCurrent,{anchor:row.entity,name:row.name,state:row.state});
+   if(!basis()||!await physical(f)||!basis()||!await mountCurrent()||!basis())return false;
+   // The final physical owner await can retire either the phase or the actual
+   // selected mount. Observe the same mount again before a synchronous gate.
+   return !!(await physical(f))&&basis()&&!!(await mountCurrent())&&basis();
+  };
+  const currentFullBasis=f=>currentMiniStock&&!!m5&&!!currentMiniRootReceipt&&stage==='m5-zone'&&f===appFrame&&!closing&&!denied.length&&
+   sent.size===7&&acked.size===7&&proofNumber===1&&!!proofReady();
+  const currentStockAssetBasis=(phase,f)=>phase==='mini'?miniRouteBasis(currentMiniStage,f):
+   phase==='observation-return-mini'?miniRouteBasis(currentObservationReturnStage,f):currentFullBasis(f);
+  const currentFullLevel=f=>f.evaluate(miniBrain.currentSingletonFullMountPhase,data.anchor);
+  const currentStockAssetCurrent=async(phase,f)=>{
+   if(phase==='mini')return miniRouteCurrent(currentMiniStage,f);
+   if(phase==='observation-return-mini')return miniRouteCurrent(currentObservationReturnStage,f);
+   if(!['full-overview','full-zone'].includes(phase))return false;
+   const level=phase.slice(5),basis=()=>currentFullBasis(f);
+   if(!basis()||!await physical(f)||!basis()||await currentFullLevel(f)!==level||!basis())return false;
+   return !!(await physical(f))&&basis()&&await currentFullLevel(f)===level&&basis();
+  };
+  const verifyCurrentMiniAssets=async phase=>{
+   const rows=[...currentMiniAssets.values()].filter(row=>row.phase===phase);
+   assert(currentMiniAudit(currentMiniCounts,phase));assert.equal(rows.length,[...currentMiniCounts].filter(([key])=>key.startsWith(phase+'|')).reduce((n,[,count])=>n+count,0));
+   await bounded(Promise.all(rows.map(async row=>{
+    if(row.checked)return;assert(row.delivery&&await row.finished);await row.delivery;
+    const response=await row.req.response();assert(response&&response.request()===row.req&&response.status()===200&&response.frame()===row.frame&&row.req.frame()===row.frame);
+    const raw=await response.body();assert.equal(raw.length,row.pin.bytes);assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'),row.pin.sha256);row.checked=true;
+   })));
+  };
+  const observationClick=async()=>!!observationMode&&!closing&&!denied.length&&!!gesture&&appFrame&&stage==='observation'&&proofNumber===2&&
+   await clicked()&&await physical(appFrame)&&await owner.evaluate((v,ids)=>{
+    const rows=v.host.hass.states;
+    return !v.requests?.length&&!history.state?.dialog&&!history.state?.dialogData&&[ids.root,ids.relevant,ids.ignored].every(id=>rows[id]?.state==='on');
+   },{root:observation?.root.entity_id,relevant:observation?.relevant.entity_id,ignored:observation?.ignored.entity_id});
+  const effectClick=async()=>!!m5&&!closing&&!denied.length&&!!gesture&&appFrame&&
+   (stage==='m5-rule'&&proofNumber===2||stage==='m5-trace'&&proofNumber===3)&&
+   await clicked()&&await physical(appFrame)&&await owner.evaluate((v,{k,s})=>{
+    const rows=v.host.hass.states;
+    return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
+     rows[k.motion]?.context.id===s.parent&&rows[k.motion].state==='on'&&rows[k.rule]?.attributes.current===0&&
+     rows[k.timer]?.state==='active'&&rows[k.timer].attributes.finishes_at===s.end&&Date.parse(s.end)>Date.now()&&
+     rows[k.output]?.state==='on'&&[k.rule,k.timer,k.output].every(id=>rows[id].context.id===s.context&&
+      rows[id].context.parent_id===s.parent&&rows[id].context.user_id===null);
+   },{k:m5.ids,s:m5.seed});
+  const liveAction=async()=>!closing&&!denied.length&&await physical(appFrame)&&await clicked()&&
+   await owner.evaluate((v,{id,opening,fan})=>v.host.hass.states[id]===v.sample&&
+    (fan?v.sample.state==='on'&&v.sample.attributes?.percentage===(opening?100:40)&&v.sample.attributes.percentage_step===20&&v.sample.attributes.supported_features===1:
+     v.sample.state===(opening?'on':'off'))&&v.requests.length===0&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData,
+    {id:actionEntity,opening:actionService&&proofNumber===3,fan:dailyFan});
+  function actionFrame(r,raw){
+   if(!(actionService||brainOriginal||zoneBJourney)||!appFrame||closing||denied.length||!actorConfirmed||!attested||posted!==proofNumber||
+      !Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id)||JSON.stringify(r)!==raw)return false;
+   if(r.type==='call_service'){
+    if(!actionService||proofNumber!==2||serviceID||Object.keys(r).length!==6||r.return_response!==false)return false;
+    if(dailyFan){
+     if(stage!=='stock-main-fan-speed'||r.domain!=='fan'||r.service!=='set_percentage'||
+        !editorExact(r.service_data,['entity_id','percentage'])||r.service_data.entity_id!==fanProof.entity||r.service_data.percentage!==100)return false;
+    }else if(r.domain!=='light'||r.service!=='turn_on'||r.service_data?.entity_id!==data.light||Object.keys(r.service_data).length!==1)return false;
+    serviceID=r.id;
+   }else{
+    if(r.type!=='config/entity_registry/get'||proofNumber!==(actionService?3:2)||!helper||actionService&&!contextID||dailyFan&&stage!=='stock-main-fan-original'||readID||
+       Object.keys(r).length!==3||r.entity_id!==actionEntity)return false;
+    readID=r.id;
+   }
+   seen.add(r.id);return true;
+  }
+  function actionResult(row){
+   if(row.type!=='result'||row.success!==true)return false;
+   if(row.id===serviceID){
+    const ctx=row.result?.context;
+    if(contextID||!ctx||typeof ctx.id!=='string'||!ctx.id||ctx.user_id!==data.owner||ctx.parent_id!==null)return false;
+    contextID=ctx.id;acceptService();
+   }else{
+    if(entry||row.result?.entity_id!==actionEntity||row.result.area_id!==actionArea||zoneBJourney&&(row.result.id!==journey.registry||row.result.unique_id!==journey.uid)||miniMode&&(!miniLightIdentity||row.result.id!==miniLightIdentity.id||row.result.unique_id!==miniLightIdentity.uid||row.result.platform!==miniLightIdentity.platform))return false;
+    if(dailyFan&&(stage!=='stock-main-fan-original'||row.result.id!==fanProof.registry||row.result.unique_id!==fanProof.uid||
+       row.result.platform!==fanProof.platform||row.result.hidden_by!==null||row.result.disabled_by!==null||!zoneLabelSet(row.result.labels,[fanProof.tag])))return false;
+    entry=true;
+   }
+   return true;
+  }
+  // Stock 20261125 dashboard only. These IDs can never attest an App read.
+  const brands='brands/access_token',httpConfig='http/config',labs='labs/subscribe';
+  const hostOps=new Map(),hostAck=new Set();
+  let challenge=null,authenticated=false,winter=false,checking=0,releaseHost;
+  const hostReady=mainApp&&new Promise(ok=>{releaseHost=ok;});
+  const settleHost=()=>{if(hostOps.size===3&&hostAck.size===3&&winter&&!checking)releaseHost();};
+  const record=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+  const keys=(v,...names)=>record(v)&&Object.keys(v).length===names.length&&names.every(k=>Object.hasOwn(v,k));
+  const hostPhase=type=>{
+   const url=new URL(p.url());
+   if(!mainApp||appFrame||closing||!authenticated||sockets!==1||authFrames!==1||tokens!==1||loginSteps!==2||
+      popups||p.frames().length!==1||url.origin!==origin||url.pathname!=='/profile/dashboard')return false;
+   // The stock dashboard can dispatch before the driver's login continuation.
+   return type===brands||traffic.host['auth/current_user']===1&&actorReceipts===1&&!actorRequests.size;
+  };
+  const hostAnswer=(row,type)=>{
+   const v=row.result,e=row.event;
+   if(row.type==='event'){
+    if(type!==labs||!hostAck.has(type)||winter||!keys(row,'id','type','event')||
+       !keys(e,'domain','preview_feature','enabled','is_built_in','feedback_url','learn_more_url','report_issue_url')||
+       e.domain!=='frontend'||e.preview_feature!=='winter_mode'||e.enabled!==false||e.is_built_in!==true||
+       e.feedback_url!==''||e.learn_more_url!==''||e.report_issue_url!=='')return false;
+    winter=true;return true;
+   }
+   if(hostAck.has(type)||!keys(row,'id','type','success','result')||row.type!=='result'||row.success!==true)return false;
+   if(type===brands? !keys(v,'token')||typeof v.token!=='string'||!/^[a-f0-9]{1,64}$/.test(v.token):
+      type===labs? v!==null:
+      !keys(v,'stable','pending','default','revert_at','active_config_type')||!record(v.stable)||!record(v.default)||
+      v.pending!==null||v.revert_at!==null||v.active_config_type!=='stable')return false;
+   hostAck.add(type);return true;
+  };
+  function outgoing(r,simulated,raw){
+   if(observationMode&&r?.type==='history/history_during_period'){
+    if(observationMode==='--zone-observation-no-profile'||simulated||!authenticated||!appFrame||closing||denied.length||
+       stage!=='observation'||!proofReady()||acked.size!==7||observationLocalReplies.length!==1||observationHistoryId!==null||
+       !observationHistoryPacket(r,raw,observation)||seen.has(r.id))return false;
+    observationHistoryId=r.id;seen.add(r.id);traffic.frame[r.type]=(traffic.frame[r.type]??0)+1;return true;
+   }
+   if(m5&&m5.reads.includes(r?.type)){
+    if(simulated||!authenticated||!appFrame||closing||denied.length||acked.size!==7||
+       !m5.permit(r,raw,stage,proofNumber===(stage==='m5-rule'?2:3)&&actorConfirmed&&attested&&posted===proofNumber&&!actorRequests.size,seen))return false;
+    traffic.frame[r.type]=(traffic.frame[r.type]??0)+1;return true;
+   }
+   const bootstrap=[brands,httpConfig,labs].includes(r?.type);
+   if(bootstrap){
+    if(simulated||!hostPhase(r.type)||traffic.host[r.type]||JSON.stringify(r)!==raw)return false;
+    if(r.type===labs?!keys(r,'id','type','domain','preview_feature')||r.domain!=='frontend'||r.preview_feature!=='winter_mode':
+       !keys(r,'id','type'))return false;
+   }else if(!passive(r,simulated))return false;
+   const phase=appFrame?traffic.frame:traffic.host;
+   phase[r.type]=(phase[r.type]??0)+1;
+   if(r.type==='auth')return !appFrame&&++authFrames===1&&Object.keys(r).length===2&&typeof r.access_token==='string'&&!!r.access_token&&r.access_token!==data.token;
+   if(!Number.isSafeInteger(r.id)||r.id<=0||seen.has(r.id))return false;
+   seen.add(r.id);
+   if(bootstrap)hostOps.set(r.id,r.type);
+   if(r.type==='auth/current_user'){
+    if(appFrame){if(closing||!attested||appActor!==null||Object.keys(r).length!==2)return false;appActor=r.id;}
+    actorRequests.add(r.id);return true;
+   }
+   if(!appFrame){
+    if(zoneLabelMode&&r.type==='subscribe_events'&&r.event_type==='entity_registry_updated')labelHostEvents.add(r.id);
+    return true; // Stock dashboard bootstrap cannot satisfy the App evidence.
+   }
+   if(r.type==='unsubscribe_events'){
+    if(!closing||Object.keys(r).length!==3||!watches.includes(sent.get(r.subscription))||offs.has(r.subscription))return false;
+    offs.add(r.subscription);return true;
+   }
+   if(closing)return false;
+   if(r.type==='ping')return Object.keys(r).length===2;
+   if(simulated)return r.type==='supervisor/ingress/validate_session'&&Object.keys(r).length===3&&
+    r.session==='fixture-only-session'&&mocks.includes('supervisor/ingress/session');
+   const watch=r.type==='subscribe_events'&&watches.includes(r.event_type);
+   if(!watch&&!lists.includes(r.type))return false;
+   const key=watch?r.event_type:r.type;
+   if(!actorConfirmed||Object.keys(r).length!==(watch?3:2)||[...sent.values()].includes(key)||
+      !watch&&!watches.every(k=>acked.has(k)))return false;
+   sent.set(r.id,key);return true;
+  }
+  function incoming(row){
+   if(observationMode&&observationHistoryId!==null&&row?.id===observationHistoryId){
+    if(observationHistoryReceipt||!observationHistoryResult(row,observation))return false;
+    observationHistoryReceipt=true;return true;
+   }
+   const labelResult=labelIncoming(row);if(labelResult!==null)return labelResult;
+   if(m5&&m5.wires.has(row?.id))return m5.reply(row);
+   if(row?.type==='auth_required'||row?.type==='auth_ok'){
+    if(!keys(row,'type','ha_version')||!['2026.12.2','2026.12.3'].includes(row.ha_version)||(editorCase||rulesCurrent||m5||zoneLabelMode||zoneBJourney||observationMode||dailyFan||houseShared)&&row.ha_version!=='2026.12.3'||appFrame||authenticated)return false;
+    if(row.type==='auth_required'){if(challenge)return false;challenge=row.ha_version;return true;}
+    if(challenge!==row.ha_version||authFrames!==1)return false;
+    authenticated=true;return true;
+   }
+   if(hostOps.has(row?.id)){
+    if(!hostAnswer(row,hostOps.get(row.id)))return false;
+    settleHost();return true;
+   }
+   if((actionService||brainOriginal||zoneBJourney)&&row?.id&&(row.id===serviceID||row.id===readID))return actionResult(row);
+   const editorResult=editorIncoming(row);if(editorResult!==null)return editorResult;
+   if(editorCase&&row?.type==='event'&&[...editorOffs.values()].includes(row.id))return false;
+   if(row?.type==='event'&&sent.has(row.id))return false;
+   if(row?.type!=='result')return true;
+   if(actorRequests.delete(row.id)){
+    if(row.success!==true||row.result?.id!==data.owner||row.result.is_admin!==true)return false;
+    actorReceipts++;if(row.id===appActor)actorConfirmed=true;
+   }
+   const key=sent.get(row.id);if(!key)return true;
+   if(acked.has(key)||row.success!==true||(watches.includes(key)?row.result!==null:!Array.isArray(row.result)))return false;
+   if(!watches.includes(key)){
+    const [field,ids]=key===lists[0]?['label_id',['habitus_zone','direct_fixture_zone',...(zoneBJourney?[journey.tag]:[])]]:
+     key===lists[1]?['area_id',[data.area,...(zoneBJourney?[journey.area]:[])]]:['entity_id',[data.anchor,data.light,data.temperature,...(dailyFan?[fanProof.entity]:[]),...(zoneBJourney?[journey.anchor,journey.light,rule,scene,journey.rule,journey.scene]:[])]];
+    if(!ids.every(id=>row.result.filter(entry=>entry?.[field]===id).length===1))return false;
+    if(zoneBJourney&&key===lists[1]){
+     for(const [area,tag] of [[data.area,'direct_fixture_zone'],[journey.area,journey.tag]]){
+      const found=row.result.filter(x=>x?.area_id===area||Array.isArray(x?.labels)&&x.labels.includes(tag));
+      if(found.length!==1||found[0].area_id!==area||!Array.isArray(found[0].labels)||found[0].labels.length!==1||found[0].labels[0]!==tag)return false;
+     }
+    }
+    if(zoneBJourney&&key===lists[2]){
+     if(journeyPlan)return false;
+     journeyPlan=journeyR48Plan(row.result,data,journey,journeyAtlas,journeyPalette);
+     if(!journeyPlan)return false;
+    }
+    if(observationMode&&key===lists[2])for(const entry of [observation.root,observation.relevant,observation.ignored,observation.temperature]){
+     const matches=row.result.filter(r=>r?.entity_id===entry.entity_id||r?.id===entry.registry_id),[actual]=matches;
+     if(matches.length!==1||actual.entity_id!==entry.entity_id||actual.id!==entry.registry_id||actual.platform!==entry.platform||
+        actual.unique_id!==entry.unique_id||actual.area_id!==data.area||actual.hidden_by!==null||actual.disabled_by!==null||
+        !Array.isArray(actual.labels)||JSON.stringify([...actual.labels].sort())!==JSON.stringify(entry===observation.root?['direct_fixture_zone','habitus_zone']:['direct_fixture_zone']))return false;
+    }
+    if(zoneLabelMode&&key===lists[0]&&row.result.filter(x=>x?.label_id===zoneLabelKeep).length!==1)return false;
+    if(zoneLabelMode&&key===lists[2]){
+     const rows=row.result.filter(x=>x?.entity_id===labelProof.entity||x?.id===labelProof.registry);
+     if(rows.length!==1||!zoneLabelEntry(rows[0],labelProof,data.area,proofNumber===3?[labelProof.keep,labelProof.tag]:[labelProof.keep]))return false;
+    }
+    if(dailyFan&&key===lists[2]){
+     const rows=row.result.filter(x=>x?.entity_id===fanProof.entity||x?.id===fanProof.registry),x=rows[0];
+     if(rows.length!==1||x.entity_id!==fanProof.entity||x.id!==fanProof.registry||x.unique_id!==fanProof.uid||x.platform!==fanProof.platform||
+        x.area_id!==fanProof.area||x.hidden_by!==null||x.disabled_by!==null||!zoneLabelSet(x.labels,[fanProof.tag]))return false;
+    }
+    if(m3&&!m3.validateRegistry(key,row.result))return false;
+    if(houseShared){if(houseRegistryAccepted.has(key)||!houseSharedRegistry(key,row.result,houseReceipt))return false;houseRegistryAccepted.add(key);}
+    if(houseOverview&&key===lists[2]){if(houseSeed||(houseSeed=houseOverviewSeed(row.result,data,m3))===null)return false;}
+    if(currentMiniStock&&key===lists[2]){
+     const root=currentMiniRoot(row.result,data);if(!root)return false;
+     if(currentMiniRootReceipt&&(root.id!==currentMiniRootReceipt.id||root.entity!==currentMiniRootReceipt.entity||root.uid!==currentMiniRootReceipt.uid))return false;
+     currentMiniRootReceipt=root;
+    }
+    if(miniMode&&key===lists[2]){
+     const hits=row.result.filter(r=>r?.entity_id===data.light),[r]=hits;
+     // Core 2026.12.3 EntityComponent initializes the default LightEntity
+     // platform with (domain, domain); EntityPlatform records platform_name.
+     if(miniLightIdentity||hits.length!==1||!/^[a-f0-9]{32}$/.test(r.id??'')||row.result.filter(x=>x?.id===r.id).length!==1||
+        r.unique_id!=='direct_fixture_light'||r.platform!=='light'||r.area_id!==data.area||
+        r.hidden_by!==null||r.disabled_by!==null||!zoneLabelSet(r.labels,['direct_fixture_zone']))return false;
+     miniLightIdentity=Object.freeze({id:r.id,uid:r.unique_id,platform:r.platform});
+    }
+    if(m5&&key===lists[2]&&!m5.registry(row.result,data.effect,data.area))return false;
+    if(rulesScenes&&key===lists[2])for(const [id,platform] of [[rule,'automation'],[scene,'homeassistant']]){
+     const matches=row.result.filter(x=>x?.entity_id===id),x=matches[0];
+     if(matches.length!==1||x.platform!==platform||x.area_id!==data.area||x.hidden_by||x.disabled_by||
+        !Array.isArray(x.labels)||x.labels.length!==1||x.labels[0]!=='direct_fixture_zone')return false;
+     if(editorCase&&id===editorCase.entity&&!editorRegistryAnswer(x,editorCase,data.editor.registry_id,data.area))return false;
+     if(rulesCurrent){const exact=data.rules_current[id];
+      if(!editorRegistryAnswer(x,{entity:id,id:exact.id,kind:id===rule?'automation':'scene'},exact.registry_id,data.area))return false;
+     }
+    }
+   }
+   acked.add(key);return true;
+  }
+  await c.routeWebSocket(u=>mainApp||u.host===new URL(origin).host&&u.pathname==='/api/websocket',socket=>{
+   if(mainApp&&(socket.url()!==origin.replace('http:','ws:')+'/api/websocket'||++sockets!==1)){denied.push('socket');return socket.close();}
    const server=socket.connectToServer(),pending=new Map();
    server.onMessage(raw=>{
     let decoded;try{decoded=typeof raw==='string'?JSON.parse(raw):null;}catch{}
     for(const row of Array.isArray(decoded)?decoded:[decoded])if(row?.type==='result'&&pending.has(row.id)){customResults.push({type:pending.get(row.id),success:row.success,code:row.error?.code});pending.delete(row.id);}
+    const rows=Array.isArray(decoded)?decoded:[decoded];
+    if(mainApp&&!rows.every(incoming)){denied.push('result');return;}
+    if(observationMode==='--zone-observation-stale'&&observationHistoryId!==null&&rows.some(row=>row?.id===observationHistoryId)){
+     if(rows.length!==1||observationHeld||!observationHistoryReceipt){denied.push('observation hold');return;}
+     observationHeld=raw;observationRelease=()=>{observationRelease=null;socket.send(raw);};
+     observationReady();return;
+    }
     socket.send(raw);
+    if(observationMode&&observationHistoryId!==null&&rows.some(row=>row?.id===observationHistoryId))observationReady();
    });
    socket.onMessage(raw=>{
     let r;try{r=typeof raw==='string'?JSON.parse(raw):null;}catch{}
@@ -50,16 +1487,212 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
     else if(r?.type==='supervisor/ingress/info'&&r.slug==='0d79c5e8_pilotsuite')result={name:'Fixture PilotSuite App',slug:'0d79c5e8_pilotsuite',state:'started',version:'0.0.0-fixture',ingress_url:ingress};
     else if(r?.type==='supervisor/ingress/validate_session'&&r.session==='fixture-only-session')result={};
     else if(r?.type==='supervisor/api'&&r.endpoint==='/ingress/panels')result={panels:{}};
-    if(result!==undefined){mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;}
+    const duplicate=mainApp&&seen.has(r?.id);
+    if(mainApp&&Number.isSafeInteger(r?.id)&&(duplicate||tracked.includes(r.id)))collisions.add(r.id);
+    const action=actionService&&(r?.type==='call_service'||r?.type==='config/entity_registry/get')||(brainOriginal||zoneBJourney)&&r?.type==='config/entity_registry/get';
+    const labelSpecial=labelOutgoing(r,raw,result!==undefined),special=editorOutgoing(r,raw,result!==undefined);
+    // The parent stock App bootstrap after Back may only reuse simulated
+    // Supervisor's existing bounded read-only session commands, never the
+    // broad pre-frame dashboard allowance.
+    const reentry=editorCase?.edit===true&&editorPhase==='returning'&&!appFrame;
+    const legalReentry=reentry&&result!==undefined&&['supervisor/ingress/info','supervisor/ingress/session','supervisor/ingress/validate_session','supervisor/api'].includes(r.type)&&
+      Number.isSafeInteger(r.id)&&r.id>0&&!seen.has(r.id)&&JSON.stringify(r)===raw&&
+      (r.type==='supervisor/ingress/info'||r.type==='supervisor/ingress/session'?keys(r,'id','type','slug')&&r.slug===slug:
+       r.type==='supervisor/ingress/validate_session'?keys(r,'id','type','session')&&r.session==='fixture-only-session':
+       keys(r,'id','type','endpoint','method')&&r.endpoint==='/ingress/panels'&&r.method==='GET');
+    if(legalReentry)seen.add(r.id);
+    if(mainApp&&!(reentry?legalReentry:labelSpecial!==null?labelSpecial:special!==null?special:action?actionFrame(r,raw):outgoing(r,result!==undefined,raw))){
+     noteFrame(r,result!==undefined,duplicate);
+     firstFrame??=Array.isArray(r)?'batch':stockReads.has(r?.type)||lists.includes(r?.type)?r.type:
+      ['subscribe_events','call_service','supervisor/ingress/validate_session'].includes(r?.type)?r.type:
+      typeof r?.type==='string'&&r.type.startsWith('pilotsuite_single_action/')?'custom':'other';
+     denied.push('frame');return;
+    }
+    if(result!==undefined){
+     if(reentry){queue=queue.then(async()=>{if(!await editorReturnCurrent())throw Error('Retired editor return');
+       mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));}).catch(()=>{denied.push('owner');});return;}
+     mocks.push(r.type);socket.send(JSON.stringify({id:r.id,type:'result',success:true,result}));return;
+    }
     if(afterLogin&&typeof r?.type==='string'){
      if(r.type.startsWith('pilotsuite_single_action/')){custom.push({type:r.type,selected:Object.hasOwn(r,'anchor')});pending.set(r.id,r.type);}
      if(r.type==='call_service'||/^config\/(?:entity|label|device|area)_registry\/(?:create|update|delete|remove)$/.test(r.type))writes.push(r.type);
     }
+    if(labelSpecial===true){
+     queue=queue.then(async()=>{await forwardLabel(r,raw);server.send(raw);sentToCore.afterFrame++;}).catch(()=>{denied.push('owner');});return;
+    }
+    if(special===true){
+     queue=queue.then(async()=>{
+      if(editorPhase==='app'){
+       if(!proofReady()||!await clicked()||!await physical(appFrame)||!await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.host.hass.states[v.sample.entity_id]===v.sample))throw Error('Retired stock Original');
+      }else if(!await editingCurrent())throw Error('Retired stock editor');
+      server.send(raw);sentToCore.afterFrame++;
+     }).catch(()=>{denied.push('owner');});return;
+    }
+    // Preserve increasing Core command IDs while verifying the live host locally.
+    if(mainApp&&!appFrame&&(checking||hostOps.has(r.id)&&r.type!==brands)){
+     checking++;
+     queue=queue.then(async()=>{
+      if(appFrame||closing)throw Error('Retired host');
+      if(hostOps.has(r.id)){
+       const valid=await p.evaluate(({id,actor,watch})=>{
+        const root=document.querySelector('home-assistant'),h=root?.hass,conn=h?.connection,cmd=conn?.commands?.get(id);
+        return root?.isConnected&&h.user?.id===actor&&h.user.is_admin===true&&conn.connected===true&&
+         conn.socket?.readyState===1&&!!cmd&&(watch?typeof cmd.callback==='function'&&
+          Object.getPrototypeOf(cmd.callback)===Function.prototype:!Object.hasOwn(cmd,'callback'));
+       },{id:r.id,actor:data.owner,watch:r.type===labs});
+       if(!valid||!hostPhase(r.type))throw Error('Retired host');
+      }
+      server.send(raw);sentToCore.beforeFrame++;
+     }).catch(()=>{denied.push('owner');}).finally(()=>{checking--;settleHost();});return;
+    }
+    if(mainApp&&appFrame&&!closing){
+     queue=queue.then(async()=>{
+      if(!await physical(appFrame))throw Error('Retired owner');
+      if(observationMode&&(r.id===observationHistoryId||r.type==='auth/current_user'&&proofNumber>1)&&
+         (!await observationClick()||closing||denied.length||r.id===observationHistoryId&&!proofReady()))throw Error('Retired observation gesture');
+      if(m5&&(m5.wires.has(r.id)||r.type==='auth/current_user'&&proofNumber>1)&&
+         (!await effectClick()||closing||denied.length||m5.wires.has(r.id)&&!proofReady()))throw Error('Retired effect gesture');
+      if(action){
+       const ok=r.id===serviceID?await liveAction():await clicked()&&await owner.evaluate((v,{id,expected,fan})=>
+        v.requests.length===1&&v.requests[0]&&v.host.hass.states[id]===v.sample&&v.sample.state===expected&&
+        (!fan||v.sample.attributes?.percentage===100&&v.sample.attributes.supported_features===1),{id:actionEntity,expected:actionService?'on':'off',fan:dailyFan});
+       if(!ok||closing||denied.length||!proofReady())throw Error('Gesture retired');
+       if(zoneBJourney&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Journey Original owner retired');
+       if(dailyFan&&(!await labelHostCommand(r,false)||closing||denied.length||!proofReady()))throw Error('Fan stock action owner retired');
+      }
+      server.send(raw);
+      sentToCore.afterFrame++;if(sent.has(r.id))forwarded.add(sent.get(r.id));
+     }).catch(()=>{denied.push('owner');});return;
+    }
     server.send(raw);
+    if(mainApp)sentToCore[appFrame?'afterFrame':'beforeFrame']++;
    });
   });
   await c.route('**/*',async r=>{
-   const req=r.request(),u=new URL(req.url());
+   const req=r.request(),u=new URL(req.url());let brainAsset=null,effectAsset=null,journeyAsset=null,currentMiniAsset=null;
+   if(mainApp){
+    const method=req.method(),reject=reason=>{
+     firstHTTP??=u.pathname===ingress+'api/v1/status'?'status':u.pathname===ingress+'api/v1/maintenance'?'maintenance':
+      u.pathname===ingress+'api/v1/app-host-session'?'attestation':u.pathname.startsWith(ingress+'assets/')?'asset':
+      u.pathname.startsWith(ingress)?'ingress':u.pathname.startsWith('/api/')?'stock-api':'other';
+     denied.push(reason);return r.abort();
+    };
+    if(u.origin!==origin)return reject('origin');
+    if(!u.pathname.startsWith(ingress)){
+     if(editorCase?.edit===true&&u.pathname===editorAPI(editorCase)){
+      if(editorConfig||!editorConfigRequest(u,method,req.frame(),p.mainFrame(),req.postDataBuffer()?.length,editorCase,editorPhase)||
+         req.redirectedFrom()||!await editingCurrent().catch(()=>false))return reject('editor config');
+      editorConfig=req;return r.continue();
+     }
+     if(editorCase?.edit===true&&u.pathname==='/frontend_latest/'+editorCase.asset&&editorPhase==='editing'){
+      if(editorChunk||method!=='GET'||u.search||req.frame()!==p.mainFrame()||req.redirectedFrom()||!await editingCurrent().catch(()=>false))return reject('editor module');
+      editorChunk=req;return r.continue();
+     }
+     if(u.pathname.startsWith('/api/hassio_ingress')||afterLogin&&(u.pathname.startsWith('/auth/')||u.pathname.startsWith('/api/'))||
+        req.frame()!==p.mainFrame())return reject('outside');
+     if(method==='GET'||method==='HEAD')return r.continue();
+     if(method==='POST'&&!afterLogin&&!u.search&&(u.pathname==='/auth/login_flow'&&++loginSteps===1||
+        /^\/auth\/login_flow\/[a-f0-9]{32}$/.test(u.pathname)&&++loginSteps===2||
+        u.pathname==='/auth/token'&&loginSteps===2&&++tokens===1))return r.continue();
+     return reject('http');
+    }
+    const path=u.href.slice((origin+ingress).length),f=req.frame();
+    if(!afterLogin||!await physical(f).catch(()=>false))return reject('owner');
+    if(!appFrame&&path===''&&method==='GET'&&req.isNavigationRequest()){
+     if(editorPhase==='returning'&&(!await editorReturnCurrent().catch(()=>false)||f===firstEditorFrame))return reject('editor return owner');
+     appFrame=f;
+    }
+    else if(!appFrame||req.isNavigationRequest())return reject('document');
+    else if(method==='POST'&&path==='api/v1/app-host-session'&&req.headers()['x-pilotsuite-expected-actor']===data.owner&&
+            !req.postDataBuffer()?.length&&++posted===proofNumber){
+      if(proofNumber>1&&!(observationMode?await observationClick().catch(()=>false):zoneLabelMode?(proofNumber===2?await labelOriginalCurrent().catch(()=>false):proofNumber===3&&await labelRetryCurrent().catch(()=>false)):m5?await effectClick().catch(()=>false):editorCase?(proofNumber===2?await originalClickCurrent().catch(()=>false):proofNumber===3&&await editorReturnCurrent().catch(()=>false)):
+          await liveAction().catch(()=>false)))return reject('gesture');
+      postRequest=req;
+    }
+    else if(observationMode&&path===observationAssetPath){
+     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||closing||denied.length||
+        observationAsset||acked.size!==7||!await observationClick().catch(()=>false))return reject('observation module');
+     observationAsset=req;
+    }
+    else if(observationMode&&path==='api/v1/motion-relevance-choice'){
+     const raw=req.postDataBuffer()?.toString('utf8');
+     if(method!=='POST'||req.redirectedFrom()||f!==appFrame||closing||denied.length||!proofReady()||
+        !observationAsset||req.headers()['x-pilotsuite-expected-actor']!==data.owner||!observationInspectBody(raw,observation)||
+        !await observationClick().catch(()=>false)||observationLocalRequests.length>=(observationMode==='--zone-observation'?2:1)||
+        observationLocalRequests.length===1&&(!observationHistoryReceipt||raw!==observationLocalRequests[0].raw))return reject('observation inspect');
+     observationLocalRequests.push({req,raw});
+    }
+    else if(zoneBJourney&&(journeyAssetPins.has(path)||path===journeyMetadata||journeyGeometryPins.has(path))){
+     const original=path===journeyHelper,phase=stage;
+     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||closing||denied.length||
+        sent.size!==7||acked.size!==7||!proofReady())return reject('journey asset');
+     if(original){if(helper||proofNumber!==2||!await liveAction().catch(()=>false)||helper)return reject('journey helper');}
+     else if(journeyMiniStages.includes(phase)){
+      const row=miniPhaseRow(phase);
+      if(!await miniRouteCurrent(phase,f,row).catch(()=>false)||!miniRouteBasis(phase,f,row)||req.frame()!==f)return reject('journey mini');
+     }else if(proofNumber!==2||!entry||!readID)return reject('journey brain');
+     if(closing||denied.length||!proofReady()||phase!==stage)return reject('journey asset retired');
+     const offer=journeyR48Offer(path,phase,journeyPlan,journeyGeometryPins,journeyRequests);
+     if(!offer)return reject('journey asset scope');
+     const {key,count,pin}=offer;
+     journeyRequests.set(key,count+1);if(original)helper=true;
+     journeyAsset={req,path,pin,phase,delivery:null};journeyAssets.set(key+'|'+count,journeyAsset);
+    }
+    else if(currentMiniStock&&(currentMiniModules.has(path)||path===currentMiniMeta||currentMiniGeometry.has(path))&&
+      !(editorCase?.edit===true&&editorPhase==='returning'&&stage==='stock-main-editor-return'&&path===currentMiniScenePath)){
+     if(method!=='GET'||req.postDataBuffer()?.length||req.redirectedFrom()||f!==appFrame||currentMiniAssets.has(req))return reject('current Mini asset');
+     const phase=stage===currentMiniStage?'mini':stage===currentObservationReturnStage&&observationReturnBasis()?'observation-return-mini':
+      currentFullBasis(f)?'full-'+await currentFullLevel(f).catch(()=>null):null;
+     if(!phase||!await currentStockAssetCurrent(phase,f).catch(()=>false)||!currentStockAssetBasis(phase,f)||req.frame()!==f)return reject('current Mini retired');
+     const offer=currentMiniOffer(path,phase,currentMiniCounts);if(!offer)return reject('current Mini scope');
+     const {key,count,pin}=offer;currentMiniCounts.set(key,count+1);
+     currentMiniAsset={req,frame:f,path,phase,pin,delivery:null};currentMiniAsset.finished=new Promise(end=>{currentMiniAsset.end=end;});currentMiniAssets.set(req,currentMiniAsset);
+     if(rulesScenes&&path===currentMiniScenePath){if(moduleRequest||phase!=='mini')return reject('current rules module');moduleRequest=req;}
+    }
+    else if(rulesScenes&&path==='assets/stock-scene-preview.js'){
+     const returning=editorCase?.edit===true&&editorPhase==='returning'&&stage==='stock-main-editor-return';
+     if((returning?returnedModule||proofNumber!==3:stage!=='stock-main-rules'||moduleRequest||proofNumber!==1)||
+        method!=='GET'||req.postDataBuffer()?.length||f!==appFrame||closing||denied.length||!proofReady()||acked.size!==7)return reject('rules module');
+     if(returning)returnedModule=req;else moduleRequest=req;
+     if(!await f.evaluate(({anchor,key})=>location.hash==='#ps-native-'+key&&history.state?.psNativeRules?.anchor===anchor&&
+       history.state.psNativeRules.section===key,{anchor:data.anchor,key:returning?editorCase.section:'rules'}).catch(()=>false))return reject('rules route');
+    }
+    else if(zoneLabelMode&&method==='GET'&&path==='assets/app-panel/zone-v27.js'){
+     if(helper||!proofReady()||proofNumber!==2||!await labelOriginalCurrent().catch(()=>false))return reject('label helper');
+     helper=true;
+    }
+    else if(editorCase&&method==='GET'&&path==='assets/app-panel/zone-v27.js'){
+     if(helper||!proofReady()||!(proofNumber===2&&await originalClickCurrent().catch(()=>false)))return reject('helper');
+     helper=true;
+    }
+    else if((actionService||brainOriginal)&&method==='GET'&&path==='assets/app-panel/zone-v27.js'){
+     if(helper||proofNumber!==(actionService?3:2)||!proofReady()||actionService&&!contextID||dailyFan&&stage!=='stock-main-fan-original'||!await liveAction().catch(()=>false)){
+      if(m3&&!firstBrainAssetDenial)try{firstBrainAssetDenial={assetKey:'original-helper',kind:'helper',phase:m3.assetPhase(stage),reason:'helper-gate'};}catch{/* Still deny. */}
+      return reject('helper');
+     }
+     helper=true;
+    }
+    else if(m5&&m5.modules.has(path)){
+     const pin=m5.modules.get(path);
+     if(method!=='GET'||stage!==pin.stage||closing||denied.length||effectAssets.has(path)||f!==appFrame||
+        req.postDataBuffer()?.length||req.redirectedFrom()||acked.size!==7)return reject('brain-asset');
+     effectAsset={req,sha:pin.sha};effectAssets.set(path,effectAsset);
+     effectAsset.finished=new Promise(end=>{effectAsset.end=end;});
+     if(!(stage==='m5-zone'?proofNumber===1&&proofReady():await effectClick().catch(()=>false)))return reject('brain-asset');
+    }
+    else if(m3&&m3.files.has(path)){
+     const hasBody=!!req.postDataBuffer()?.length,phase=stage;
+     if(m3.miniPhase(phase)){
+      const row=miniPhaseRow(phase);
+      if(req.redirectedFrom()||!await miniRouteCurrent(phase,f,row).catch(()=>false)||!miniRouteBasis(phase,f,row)||req.frame()!==f)return reject('brain mini');
+     }
+     let prePermit=null;
+     try{prePermit=m3.diagnosticPermit(path,method,phase,hasBody);}catch{/* Diagnostics cannot change admission. */}
+     brainAsset=m3.permit(path,method,phase,hasBody);
+     if(!brainAsset){if(!firstBrainAssetDenial)firstBrainAssetDenial=prePermit;return reject('brain-asset');}
+    }
+    else if(!['GET','HEAD'].includes(method)||!assets.has(path))return reject('proxy');
+   }
    if(u.origin!==origin)return r.abort();
    if(afterLogin&&u.pathname.startsWith('/auth/')){
     let appInitiated=false;try{appInitiated=new URL(req.frame().url()).pathname.startsWith(ingress);}catch{}
@@ -67,7 +1700,7 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    }
    if(!u.pathname.startsWith(ingress))return r.continue();
    if(liveActor!==data.owner)return r.abort();
-   if(u.pathname.startsWith(ingress+'api/v1/')&&['app-host-session','habitus-inventory','history'].includes(u.pathname.split('/').at(-1))){
+   if(u.pathname.startsWith(ingress+'api/v1/')&&['app-host-session','habitus-inventory','history',...(observationMode?['motion-relevance-choice']:[])].includes(u.pathname.split('/').at(-1))){
     const current=await p.evaluate(()=>{const h=document.querySelector('home-assistant')?.hass;return {actor:h?.user?.id,admin:h?.user?.is_admin,connected:h?.connection?.connected===true};});
     if(current.actor!==data.owner||current.admin!==true||!current.connected){consoleEvidence.failedHostCheck++;return r.abort();}
    }
@@ -88,10 +1721,111 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
     httpEvidence.push({kind:'inventory',status:response.status,receipt:['current','label_missing','limit_exceeded','unavailable','lab_snapshot','lab_snapshot_unavailable'].includes(doc?.source_status)?doc.source_status:doc?.error==='authority_unavailable'?'authority_unavailable':'other',total:Number.isSafeInteger(doc?.total)?doc.total:null});
    }
    if(u.pathname===ingress+'api/v1/zones/'+ap.zone_id+'/history')historyReads++;
+   if(mainApp){
+    const proof=u.pathname===ingress+'api/v1/app-host-session';
+    const local=observationMode&&observationLocalRequests.some(entry=>entry.req===req);
+    if(local){
+     let doc;try{doc=JSON.parse(body);}catch{denied.push('observation inspect response');return r.abort();}
+     if(observationMode==='--zone-observation-no-profile'){
+      if(response.status!==409||!editorExact(doc,['error'])||doc.error!=='local_binding_unavailable'){denied.push('observation missing profile');return r.abort();}
+     }else{
+      const expected={zone_id:ap.zone_id,revision:ap.revision,label_id:observation.label_id,
+       choices:{[observationRelevant]:{decision:'relevant',status:'bound'},[observationIgnored]:{decision:'ignored',status:'bound'}}};
+      if(response.status!==200||!editorExact(doc,Object.keys(expected))||doc.zone_id!==expected.zone_id||doc.revision!==expected.revision||
+         doc.label_id!==expected.label_id||!editorExact(doc.choices,Object.keys(expected.choices))||
+         !Object.entries(expected.choices).every(([id,want])=>editorExact(doc.choices[id],Object.keys(want))&&Object.entries(want).every(([k,v])=>doc.choices[id][k]===v))){
+       denied.push('observation local binding');return r.abort();}
+     }
+     if(!await observationClick().catch(()=>false)){denied.push('observation retired response');return r.abort();}
+     observationLocalReplies.push(response.status);
+    }
+    if(req===observationAsset&&(body.length!==observationExpectedPin.bytes||observationHash(body)!==observationExpectedPin.sha256)){
+     denied.push('observation module bytes');return r.abort();
+    }
+    if(response.status!==200&&!(local&&observationMode==='--zone-observation-no-profile'&&response.status===409)||!await physical(req.frame()).catch(()=>false)||
+       proof&&httpEvidence.at(-1)?.receipt!=='available'){denied.push('upstream');return r.abort();}
+    if(proof)attested=true;
+    if(dailyFan){
+     const key=u.pathname.slice(ingress.length),pin=fanPins.get(key);
+     if(pin){
+      if(fanAssets.has(key)||req.method()!=='GET'||req.frame()!==appFrame||response.status!==200||
+         body.length!==pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==pin.sha256){
+       denied.push('fan asset bytes');return r.abort();
+      }
+      fanAssets.set(key,{req,pin});
+     }
+    }
+    if(houseShared){
+     const key=u.pathname.slice(ingress.length),pin=housePins.get(key);
+     if(pin){
+      if(houseAssets.has(key)||req.method()!=='GET'||req.frame()!==appFrame||response.status!==200||
+         body.length!==pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==pin.sha256){
+       denied.push('House asset bytes');return r.abort();
+      }
+      houseAssets.set(key,{req,pin});
+     }
+    }
+    const miniPackagePin=miniPackagePins.get(u.href.slice((origin+ingress).length));
+    if(miniPackagePin&&(req.method()!=='GET'||response.status!==200||body.length!==miniPackagePin.bytes||
+       require('node:crypto').createHash('sha256').update(body).digest('hex')!==miniPackagePin.sha256)){
+     denied.push('mini package bytes');return r.abort();
+    }
+    const selectedMiniPhase=journeyAsset&&journeyMiniStages.includes(journeyAsset.phase)?journeyAsset.phase:
+      brainAsset&&m3?.miniPhase(brainAsset.stage)?brainAsset.stage:null;
+    const selectedMiniFrame=selectedMiniPhase?req.frame():null,selectedMiniRow=selectedMiniPhase?miniPhaseRow(selectedMiniPhase):null;
+    if(selectedMiniPhase&&(!await miniRouteCurrent(selectedMiniPhase,selectedMiniFrame,selectedMiniRow).catch(()=>false)||
+       !miniRouteBasis(selectedMiniPhase,selectedMiniFrame,selectedMiniRow)||req.frame()!==selectedMiniFrame)){
+     denied.push('mini retired body');return r.abort();
+    }
+    if(currentMiniAsset&&(!await currentStockAssetCurrent(currentMiniAsset.phase,currentMiniAsset.frame).catch(()=>false)||
+       !currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame||
+       body.length!==currentMiniAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==currentMiniAsset.pin.sha256)){
+     denied.push('current Mini retired body');return r.abort();
+    }
+    if(journeyAsset&&(stage!==journeyAsset.phase||closing||denied.length||!proofReady()||body.length!==journeyAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==journeyAsset.pin.sha256)){
+     denied.push('journey asset bytes');return r.abort();
+    }
+    if(effectAsset&&m5.hash(body)!==effectAsset.sha){denied.push('upstream');return r.abort();}
+    if(brainAsset&&(body.length!==brainAsset.pin.bytes||require('node:crypto').createHash('sha256').update(body).digest('hex')!==brainAsset.pin.sha256)){
+     denied.push('upstream');return r.abort();
+    }
+    if(brainOriginal&&u.pathname===ingress+'assets/app-panel/zone-v27.js'&&(body.length!==m3.originalPin.bytes||
+       require('node:crypto').createHash('sha256').update(body).digest('hex')!==m3.originalPin.sha256)){
+     denied.push('upstream');return r.abort();
+    }
+    if((req===moduleRequest||req===returnedModule)&&require('node:crypto').createHash('sha256').update(body).digest('hex')!==
+       (currentMiniStock?currentMiniPinSource['stock-scene-preview.js'].sha256:editorCase||rulesCurrent?'85d7c108a42abfa8dedbbb4be37633a5ee8f8938dc278b355075c1119f7ff044':'d456080a895f1bd1a20741d6c52749a7897486f37b3d0f8fbb6b18389bea2b64')){
+     denied.push('rules bytes');return r.abort();
+    }
+    if(zoneLabelMode&&u.pathname===ingress+'assets/app-panel/zone-v27.js'&&require('node:crypto').createHash('sha256').update(body).digest('hex')!==
+      (currentMiniStock?currentMiniPinSource['app-panel/zone-v27.js'].sha256:zoneLabelHelperSHA)){denied.push('label helper bytes');return r.abort();}
+    if(editorCase&&u.pathname===ingress+'assets/app-panel/zone-v27.js'&&require('node:crypto').createHash('sha256').update(body).digest('hex')!==(currentMiniStock?currentMiniPinSource['app-panel/zone-v27.js'].sha256:'fec68ccf00f0097eeed7ac4453c0d5d38a679bec53c32b1f621f718425875637')){
+     denied.push('helper bytes');return r.abort();
+    }
+    if(selectedMiniPhase&&(!miniRouteBasis(selectedMiniPhase,selectedMiniFrame,selectedMiniRow)||req.frame()!==selectedMiniFrame)){
+     denied.push('mini retired body');return r.abort();
+    }
+    if(currentMiniAsset&&(!currentStockAssetBasis(currentMiniAsset.phase,currentMiniAsset.frame)||req.frame()!==currentMiniAsset.frame)){
+     denied.push('current Mini retired body');return r.abort();
+    }
+    try{
+     const delivery=r.fulfill({status:response.status,headers:returned,body});
+     if(currentMiniAsset)currentMiniAsset.delivery=delivery;
+     if(effectAsset)effectAsset.delivery=delivery;
+     if(journeyAsset)journeyAsset.delivery=delivery;
+     if(dailyFan){const fanAsset=fanAssets.get(u.pathname.slice(ingress.length));if(fanAsset?.req===req)fanAsset.delivery=delivery;}
+     if(houseShared){const houseAsset=houseAssets.get(u.pathname.slice(ingress.length));if(houseAsset?.req===req)houseAsset.delivery=delivery;}
+     if(req===moduleRequest)moduleFulfill=delivery;
+     if(req===returnedModule)returnModuleFulfill=delivery;
+     await delivery;if(proof)postFulfilled=true;
+     if(brainAsset&&!m3.complete(brainAsset,stage,body))denied.push('upstream');return;
+    }
+    catch{denied.push('fulfill');return;}
+   }
    return r.fulfill({status:response.status,headers:returned,body});
   });
   stage='one-stock-owner-login';
-  await p.goto(origin+'/profile/general');
+  await p.goto(origin+(mainApp?'/profile/dashboard':'/profile/general'));
   await p.locator('input[name="username"]').fill(data.browser.username);
   await p.locator('input[name="password"]').fill(data.browser.password);
   const loginResponse=p.waitForResponse(r=>r.request().method()==='POST'&&/\/auth\/login_flow\//.test(new URL(r.url()).pathname));
@@ -105,11 +1839,1291 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
    return {nativeAbsent:!Object.hasOwn(panels,'pilotsuite-zone'),componentAbsent:!h.config.components.includes('pilotsuite_single_action'),actor:h.user.id};
   });
   assert.deepEqual(stock,{nativeAbsent:true,componentAbsent:true,actor:data.owner});
-  await p.goto(origin+'/0d79c5e8_pilotsuite');
+  const operate=el=>width===320?el.tap():(zoneBJourney||observationMode)?el.focus().then(()=>el.press('Enter')):el.click();
+  if(mainApp){
+   stage='stock-sidebar';
+   await Promise.all([p.locator('ha-profile-dashboard').waitFor({state:'attached'}),bounded(hostReady.then(()=>queue))]);
+   assert(actorReceipts>0);assert.deepEqual(denied,[]);
+   await p.waitForFunction(({area,light})=>{
+    const h=document.querySelector('home-assistant')?.hass;
+    return h?.areas?.[area]&&h.entities?.[light]&&h.states?.[light]?.state==='off';
+   },{area:data.area,light:data.light});
+   owner=await p.evaluateHandle(()=>{
+    const host=document.querySelector('home-assistant'),conn=host.hass.connection;
+    return {host,doc:document,conn,socket:conn.socket};
+   });
+   assert(await currentOwner());
+   if(actionService||brainOriginal||rulesScenes||m5||zoneLabelMode||zoneBJourney)await owner.evaluate((v,id)=>{
+    v.requests=[];
+    const record=e=>v.requests.push(e.composedPath()[0]===v.frame&&e.detail?.entityId===id);
+    window.addEventListener('hass-more-info',record,true);
+    v.stop=()=>window.removeEventListener('hass-more-info',record,true);
+   },zoneLabelMode?labelProof.entity:editorCase?editorCase.entity:actionEntity);
+   const entry=p.locator('ha-sidebar a[href="/'+slug+'"]');
+   if(width===320)await p.locator('ha-profile-dashboard ha-menu-button').tap();
+   await entry.waitFor();assert.equal(await entry.count(),1);
+   assert.equal(await p.locator('ha-sidebar a[href="/pilotsuite-zone"]').count(),0);
+   await operate(entry);await p.waitForURL(origin+'/'+slug);
+  }else await p.goto(origin+'/0d79c5e8_pilotsuite');
   const ha=p.locator('ha-panel-app');await ha.waitFor();
   const frame=ha.frameLocator('iframe[title="Fixture PilotSuite App"]');await frame.locator('body.ps-workspace-ready').waitFor({timeout:60000});
   assert.equal(await ha.locator('iframe').getAttribute('sandbox'),null);afterAppReady=true;
   const close=frame.locator('#app-release-notice[open] #app-release-close');if(await close.count())await close.click();
+  if(mainApp){
+   stage='stock-main-zones';assert.deepEqual(denied,[]);
+   const shell=frame.locator('body.ps-workspace-ready'),held=await shell.elementHandle();
+   const section=frame.locator('#ps-native-workspace > section.panel.ps-stock-inventory');
+   const check=async(expected='off')=>{
+    assert(appFrame&&await physical(appFrame));assert.equal(await ha.count(),1);assert.equal(await ha.locator('iframe').count(),1);
+    assert(await shell.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document,held));
+    assert.equal(await frame.locator('aside#ps-sidebar').count(),1);
+    assert.equal(await frame.locator('#ps-sidebar #ps-main-navigation').count(),1);
+    assert.equal(await frame.locator('section.panel.ps-stock-inventory').count(),1);assert(await section.isVisible());
+    assert.equal(await frame.locator('#ps-cockpit:visible,.ps-room-tile:visible,[data-pilot-app-shell]').count(),0);
+    assert.equal(await frame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
+    assert(await owner.evaluate((v,{a,l,t,expected})=>{
+     const states=v.host.hass.states;
+     return states[a]?.state==='on'&&states[l]?.state===expected&&states[t]?.state==='18.75';
+    },{a:data.anchor,l:data.light,t:data.temperature,expected}));
+    assert(actorConfirmed&&attested&&posted===proofNumber&&sent.size===7&&acked.size===7);
+    assert.deepEqual(denied,[]);
+   };
+   const sidebar=frame.locator('aside#ps-sidebar');
+   const menu=frame.locator('button.ps-menu-toggle[aria-controls="ps-sidebar"]');
+   await menu.waitFor();
+   if(await menu.getAttribute('aria-expanded')==='false'){
+    assert.equal(await menu.innerText(),'Menü öffnen');await operate(menu);
+   }
+   await sidebar.waitFor();assert.equal(await menu.getAttribute('aria-expanded'),'true');
+   const branch=sidebar.locator('#ps-main-navigation > details.ps-sidebar-zones');
+   let m3Receipt=null;
+   if(houseShared){
+    await check();assert(proofNumber===1&&proofReady()&&houseRegistryAccepted.size===3);
+    const expected=houseSharedExpected(houseReceipt);
+    const currentStates=()=>owner.evaluate((v,r)=>{
+     const hass=v.host.hass;
+     return !!hass.devices&&typeof hass.devices==='object'&&r.roots.every(row=>hass.states[row.entity]?.state===row.state&&
+      hass.states[row.entity]?.attributes?.device_class==='occupancy')&&r.controls.filter(row=>row.hidden===null).every(row=>hass.states[row.entity]?.state===row.state);
+    },houseReceipt);
+    const hidden=houseReceipt.controls.find(v=>v.hidden==='user');
+    assert(await currentStates());
+    const house=section.locator('[data-ps-stock-house-overview="true"]');
+    await house.getByRole('heading',{name:expected.text[0],exact:true}).waitFor();assert.equal(await house.count(),1);
+    assert(await appFrame.evaluate(houseOverviewDOM,expected));
+    const text=await section.textContent();assert(!text.includes(hidden.entity)&&!text.includes(hidden.name));
+    await check();assert(await currentStates()&&proofNumber===1&&proofReady()&&!readID&&!serviceID&&!contextID&&!helper);
+    assert.equal(houseAssets.size,housePins.size);
+    for(const a of houseAssets.values()){
+     assert(a.delivery&&a.req.frame()===appFrame);await bounded(a.delivery);
+     const response=await a.req.response();assert(response?.request()===a.req&&response.status()===200&&response.frame()===appFrame);
+     const body=await response.body();assert.equal(body.length,a.pin.bytes);assert.equal(require('node:crypto').createHash('sha256').update(body).digest('hex'),a.pin.sha256);
+    }
+    houseTerminal=Object.freeze({width,mode:'shared-switches',visibleRoots:2,controls:{on:1,off:2,unknown:1,shared:1,unmapped:4},
+     omitted:1,registeredGroupingProven:false,wholeHouseComplete:false,oneExistingOwner:true,
+     reviewNavigationOffered:expected.review.rows.filter(row=>row.caption).length,reviewNavigationClicked:false});
+   }else if(m3){
+    await check();
+    if(houseOverview){
+     assert(houseSeed&&proofNumber===1&&proofReady());
+     const rootStates=()=>owner.evaluate((v,{roots,light})=>{
+      const hass=v.host.hass;
+      return !!hass.devices&&typeof hass.devices==='object'&&roots.every(row=>hass.states[row.entity]?.state===row.state&&
+       hass.states[row.entity]?.attributes?.device_class==='occupancy')&&hass.states[light]?.state==='off';
+     },{roots:m3.roots,light:data.light});
+     assert(await rootStates());
+     const house=section.locator('[data-ps-stock-house-overview="true"]');
+     await house.getByRole('heading',{name:houseSeed.text[0],exact:true}).waitFor();
+     assert.equal(await house.count(),1);
+     assert(await appFrame.evaluate(houseOverviewDOM,houseSeed));
+     await check();assert(await rootStates()&&proofNumber===1&&proofReady()&&!readID&&!serviceID&&!contextID);
+     houseTerminal=Object.freeze({width,mode:houseSeed.mode,declaredRoots:houseSeed.declaredRoots,visibleRoots:houseSeed.rows.length,
+      rootRosterComplete:houseSeed.rootComplete,presence:{on:5,off:7,unknown:1},controls:{on:0,off:1,unknown:0,unmapped:1},
+      sharedOrRegisteredGroupingProven:false,omitted:houseSeed.rootComplete?0:null,wholeHouseComplete:false,oneExistingOwner:true,
+      reviewNavigationOffered:houseSeed.review.rows.filter(row=>row.caption).length,reviewNavigationClicked:false});
+    }
+    const brainCheck=async()=>{
+     assert(appFrame&&await physical(appFrame));assert.equal(await ha.count(),1);assert.equal(await ha.locator('iframe').count(),1);
+     assert(await shell.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document,held));
+     assert.equal(await frame.locator('aside#ps-sidebar #ps-main-navigation').count(),1);
+     assert.equal(await frame.locator('.ps-stock-brain-renderer > .brain-panel').count(),1);
+     if(houseOverview)assert.equal(await frame.locator('[data-ps-stock-house-overview=\"true\"]').count(),0);
+     assert.equal(await frame.locator('#ps-cockpit:visible,.ps-room-tile:visible,[data-pilot-app-shell]').count(),0);
+     assert.equal(await frame.getByRole('button',{name:'Mit Home Assistant verbinden',exact:true}).count(),0);
+     assert(await owner.evaluate((v,{roots,member,light,temperature})=>{
+      const states=v.host.hass.states;
+      return roots.filter(row=>!row.hidden).every(row=>states[row.entity]?.state===row.state&&states[row.entity]?.attributes?.device_class==='occupancy')&&
+       states[member.entity]?.state===member.state&&states[light]?.state==='off'&&states[temperature]?.state==='18.75';
+     },{roots:m3.roots,member:m3.member,light:data.light,temperature:data.temperature}));
+     assert(actorConfirmed&&attested&&posted===proofNumber&&sent.size===7&&acked.size===7);
+     assert.deepEqual(denied,[]);
+    };
+    const openOriginal=async(info,marker,fromMini=false)=>{
+     assert(brainOriginal&&proofNumber===1&&!gesture&&!readID&&!serviceID&&!contextID);
+     const target=info.getByRole('button',{name:fromMini?'Original in Home Assistant öffnen: Direct Fixture Light':'Original in Home Assistant öffnen',exact:true});
+     await target.waitFor();assert.equal(await target.count(),1);
+     assert(await physical(appFrame)&&proofReady()&&denied.length===0);
+     assert(await owner.evaluate((v,id)=>{
+      v.sample=v.host.hass.states[id];v.url=location.href;
+      return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
+       !new URL(v.url).searchParams.has('more-info-entity-id')&&v.sample.state==='off';
+     },data.light));
+     gesture=await target.evaluateHandle((el,{marker,id,anchor,fromMini})=>{
+      const info=el.closest('section.ps-stock-brain-info'),pane=info?.parentElement,body=el.parentNode,
+        map=pane?.querySelector('.ps-stock-brain-renderer>.brain-panel[data-brain-level="zone"]'),
+        card=fromMini?el.closest('details'):null,zone=card?.parentElement.closest('details');
+      const current=()=>fromMini?el.isConnected&&el.ownerDocument===document&&el.closest('details')===card&&card.open&&
+       !!zone&&zone.open&&zone.contains(card)&&card.querySelector(':scope > code')?.textContent===id&&
+       !!zone.querySelector(':scope > section[data-ps-stock-selected-mini="true"]')&&
+       location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor:
+       el.isConnected&&el.ownerDocument===document&&el.parentNode===body&&info?.contains(el)&&!info.hidden&&
+       pane?.isConnected&&map?.isConnected&&map.dataset.brainLevel==='zone'&&marker.isConnected&&map.contains(marker)&&
+       marker.dataset.brainKey===id&&[...body.querySelectorAll('p')].some(row=>row.textContent===id)&&
+       document.defaultView.location.hash==='#ps-native-brain'&&document.defaultView.history.state?.psNativeSensor?.anchor===anchor;
+      const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+      function capture(e){
+       g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&current();
+      }
+      el.addEventListener('click',capture,true);return g;
+     },{marker,id:data.light,anchor:data.anchor,fromMini});
+     try{
+      proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+      await operate(target);assert(await clicked());
+      const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
+      await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+      const toggle=modal.locator('ha-state-control-toggle ha-control-switch').getByRole('switch');
+      await toggle.waitFor();assert.equal(await toggle.getAttribute('aria-checked'),'false');
+      await p.waitForFunction(id=>{
+       const m=document.querySelector('home-assistant').shadowRoot.querySelector('ha-more-info-dialog');
+       return (m?._entityId??m?.entityId)===id&&m._entry?.entity_id===id;
+      },data.light);
+      assert(helper&&readID&&entry&&proofReady());assert(!serviceID&&!contextID);
+      if(fromMini)assert(await owner.evaluate((v,registry)=>{
+       const dialog=v.host.shadowRoot.querySelector('ha-more-info-dialog');return dialog?._entry?.id===registry;
+      },miniLightIdentity.id));
+      await (fromMini?check:brainCheck)();
+      const dismiss=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});
+      await dismiss.waitFor();await operate(dismiss);await dialog.waitFor({state:'detached'});
+      await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled,gesture);
+      assert(await owner.evaluate((v,id)=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&
+       !history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame&&
+       v.host.hass.states[id]===v.sample&&v.sample.state==='off',data.light));
+      assert(await clicked());await (fromMini?check:brainCheck)();
+     }finally{
+      if(gesture){try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}}
+     }
+    };
+    try{
+     const phase=value=>{stage=value;brainSubstep=null;brainFocusFailure=null;brainRectFailure=null;};
+     if(miniMode)m3Receipt=await brain.runMiniM3({m3,data,frame,appFrame,operate,menu,sidebar,branch,check,brainCheck,phase,openOriginal,width});
+     else m3Receipt=await brain.runM3({m3,data,frame,p,operate,menu,sidebar,branch,check:brainCheck,miniCheck:check,
+      phase,substep:recordBrainSubstep,reportFocusFailure:recordFocusFailure,reportMarkerReveal:recordMarkerReveal,reportRectFailure:recordRectFailure,openOriginal,moduleURL:origin+ingress+'assets/app-panel/brain-scene-v5.js',width});
+    }finally{if(brainOriginal)await owner.evaluate(v=>v.stop());}
+    assert.deepEqual(m3Receipt.variant,brainMode);
+    m3Receipt.assets=m3.verifyAssets();assert.equal(m3Receipt.original,brainOriginal?1:0);
+   }else if(observationMode){
+    // Selected current zone, then existing Engine; no new profile creation,
+    // service, or history until its sole deliberate stock action.
+    await check();
+    const settingsBranch=sidebar.locator('#ps-main-navigation > details.ps-sidebar-settings');
+    const openMenu=async()=>{
+     if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+     await sidebar.waitFor();
+    };
+    const chooseZone=async(returning=false)=>{
+     await openMenu();const summary=branch.locator(':scope > summary');
+     if(!await branch.evaluate(el=>el.open))await operate(summary);
+     const choice=branch.locator('button[data-zone-anchor="'+data.anchor+'"]');
+     await choice.waitFor();assert.equal(await choice.count(),1);
+     if(currentMiniStock){
+      if(returning){
+       assert(!observationReturnArmed&&observationReturnMiniCanvasId===null&&proofReady()&&await observationClick());
+       observationReturnArmed=true;assert(observationReturnBasis());stage=currentObservationReturnStage;
+      }else{
+       assert(proofNumber===1&&singletonMiniCanvasId===null&&!observationReturnArmed&&proofReady());stage=currentMiniStage;
+      }
+     }
+     await operate(choice);
+     await appFrame.waitForFunction(a=>location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===a,data.anchor);
+     await section.locator('[data-ps-stock-zone-title="true"]').filter({hasText:'Direct Fixture Zone'}).waitFor();
+    };
+    const verifyObservationMini=async returning=>{
+     if(!currentMiniStock)return;
+     const phase=returning?'observation-return-mini':'mini',stageExpected=returning?currentObservationReturnStage:currentMiniStage;
+     const verified=await miniBrain.verifySelectedMini({frame,row:{entity:data.anchor,name:'Direct Fixture Zone',state:'on'},
+      selectedView:currentMiniView,color:'#66b0f3',present:1});
+     await verifyCurrentMiniAssets(phase);assert(await miniRouteCurrent(stageExpected,appFrame));
+     assert(Number.isSafeInteger(verified.id)&&verified.id>0);
+     if(returning){assert(observationReturnMiniCanvasId===null&&verified.id!==singletonMiniCanvasId&&observationReturnBasis());observationReturnMiniCanvasId=verified.id;}
+     else{assert(singletonMiniCanvasId===null);singletonMiniCanvasId=verified.id;}
+     stage='stock-main-selection';
+    };
+    const enterEngine=async()=>{
+     await openMenu();if(!await settingsBranch.evaluate(el=>el.open))await operate(settingsBranch.locator(':scope > summary'));
+     const engine=settingsBranch.locator('a[href="#ps-native-settings"]');await engine.waitFor();assert.equal(await engine.count(),1);await operate(engine);
+     await appFrame.waitForFunction(a=>location.hash==='#ps-native-settings'&&history.state?.psNativeSettings?.anchor===a&&history.state.psNativeSettings.section==='habitus',data.anchor);
+     const box=frame.locator('[data-ps-stock-zone-observation]');await box.waitFor();assert.equal(await box.count(),1);return box;
+    };
+    await chooseZone();await verifyObservationMini(false);await check();const box=await enterEngine(),button=box.getByRole('button',{name:'Bewegungsbeobachtung lesen (6 Std.)',exact:true});
+    await button.waitFor();assert(await button.isEnabled());assert.equal(await button.count(),1);
+    assert(await box.getByRole('status').filter({hasText:'Noch keine Recorder-Beobachtung gelesen.'}).isVisible());
+    assert(!observationAsset&&!observationHistoryId&&observationLocalRequests.length===0&&proofReady());
+    assert(await owner.evaluate((v,ids)=>[ids.root,ids.relevant,ids.ignored].every(id=>v.host.hass.states[id]?.state==='on'),
+     {root:data.anchor,relevant:observationRelevant,ignored:observationIgnored}));
+    assert(await shell.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document,held));
+    gesture=await button.evaluateHandle((el,anchor)=>{
+     const box=el.closest('[data-ps-stock-zone-observation]'),pane=box.closest('section.panel.ps-stock-inventory');
+     const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentElement===box&&box.isConnected&&pane.contains(box)&&
+      !box.hidden&&el.getClientRects().length>0&&location.hash==='#ps-native-settings'&&history.state?.psNativeSettings?.anchor===anchor&&
+      history.state.psNativeSettings.section==='habitus';
+     const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+     function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
+     el.addEventListener('click',capture,true);return g;
+    },data.anchor);
+    try{
+     stage='observation';proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(button);assert(await clicked());
+     if(observationMode==='--zone-observation'){
+      await bounded(observationTerminal);
+      await box.getByRole('status').filter({hasText:'Gemeldete Aktivierungen: 1 · Zusammengefasste Folgen mit mindestens 5 Minuten Abstand: 1.'}).waitFor();
+      const status=await box.getByRole('status').innerText();assert.match(status,/Frühere Gerätezuordnung und durchgängige Abdeckung nicht belegt; beim Lesen geprüft, nichts gespeichert/);
+      const rows=box.locator('ul > li');assert.equal(await rows.count(),1);
+      assert.match(await rows.innerText(),new RegExp('^'+observationRelevant.replaceAll('.','\\.')+': 1 beobachtete Aktivierungen · 4 auswertbare Meldungen · Lücken oder fehlende Ausgangslage$'));
+      assert(proofReady()&&observationHistoryReceipt&&observationLocalReplies.length===2&&observationAsset);
+      await chooseZone(true);assert.equal(await box.count(),0);assert(!await clicked());
+      await verifyObservationMini(true);const fresh=await enterEngine();await fresh.getByRole('status').filter({hasText:'Noch keine Recorder-Beobachtung gelesen.'}).waitFor();
+      assert.equal(await fresh.locator('ul > li').count(),0);assert.equal(observationLocalRequests.length,2);
+     }else if(observationMode==='--zone-observation-no-profile'){
+      await box.getByRole('status').filter({hasText:'Beobachtung nicht mehr aktuell oder nicht verfügbar.'}).waitFor();
+      assert.equal(await box.locator('ul > li').count(),0);assert(proofReady()&&observationLocalReplies.length===1&&observationLocalReplies[0]===409&&!observationHistoryId&&observationAsset);
+     }else{
+      // One genuine Core result held unchanged; leave the physical selected
+      // read before releasing it. No second read or replacement response.
+      await bounded(observationTerminal);assert(observationRelease&&observationHeld&&observationHistoryReceipt&&observationLocalReplies.length===1);
+      await chooseZone(true);assert.equal(await box.count(),0);assert(!await clicked());
+      observationRelease();
+      await p.waitForFunction(id=>{const commands=document.querySelector('home-assistant')?.hass?.connection?.commands;return commands instanceof Map&&!commands.has(id);},observationHistoryId);
+      await verifyObservationMini(true);const fresh=await enterEngine();
+      await fresh.getByRole('status').filter({hasText:'Noch keine Recorder-Beobachtung gelesen.'}).waitFor();
+      assert.equal(await fresh.locator('ul > li').count(),0);assert.equal(observationLocalRequests.length,1);assert.equal(observationLocalReplies.length,1);
+     }
+     assert(await currentOwner()&&await physical(appFrame));assert.equal(sent.size,7);assert.equal(acked.size,7);assert.deepEqual(denied,[]);
+     assert(await shell.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document,held));
+    }finally{
+     if(observationRelease)observationRelease();
+     if(gesture){try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}}
+    }
+   }else if(zoneBJourney){
+    // One session and two distinct admitted HA roots. No fake anatomical
+    // roster, no synthetic click, no injected route or history state.
+    await check();
+    const summary=branch.locator(':scope > summary');
+    await summary.waitFor();if(!await branch.evaluate(el=>el.open))await operate(summary);
+    const choices=branch.locator('button[data-zone-anchor]:visible');
+    assert.equal(await choices.count(),2);
+    assert.deepEqual((await choices.evaluateAll(nodes=>nodes.map(el=>el.dataset.zoneAnchor))).sort(),[data.anchor,journey.anchor].sort());
+    const bChoice=branch.locator('button[data-zone-anchor="'+journey.anchor+'"]');
+    assert.equal(await bChoice.count(),1);assert.equal(await bChoice.innerText(),journey.name);
+    stage='journey-select';await operate(bChoice);
+    const selected=section.locator('details[open]').filter({hasText:journey.name});
+    const title=section.locator('[data-ps-stock-zone-title="true"]');
+    const card=selected.locator('li > details').filter({hasText:journey.light});
+    const historyIs=async(key,state)=>{
+     assert.deepEqual(await appFrame.evaluate(({key})=>[location.hash,history.state?.[key]],{key}),state);
+    };
+    const exactZoneB=async()=>{
+     await selected.waitFor();assert.equal(await selected.count(),1);
+     assert.equal(await title.count(),1);assert.equal(await title.innerText(),journey.name+' · Nicht anwesend');
+     assert.equal(await section.getByText(data.light,{exact:true}).count(),0);
+     assert.equal(await section.getByText(rule,{exact:true}).count(),0);
+     assert.equal(await section.getByText(scene,{exact:true}).count(),0);
+     assert.equal(await card.count(),1);assert.equal(await card.locator(':scope > code').textContent(),journey.light);
+     await historyIs('psNativeZone',['#ps-native-zones',{anchor:journey.anchor,room:null}]);await check();
+    };
+    const journeyMiniFrames=[];
+    const checkMiniB=async()=>{
+     assert(journeyPlan&&journeyMiniStages.includes(stage));
+     const verified=await journeyBrain.verifySelectedMini({frame,row:{entity:journey.anchor,name:journey.name,state:'off'},
+      selectedView:journeyPlan.selected,color:journeyPlan.color,present:0});
+     assert(!journeyMiniFrames.includes(verified.id));journeyMiniFrames.push(verified.id);await check();
+    };
+    await exactZoneB();await checkMiniB();
+    const summaryB=card.locator(':scope > summary');assert.equal(await summaryB.innerText(),'Direct Journey Light B');
+    if(!await card.evaluate(el=>el.open))await operate(summaryB);
+    const target=card.getByRole('button',{name:'Original in Home Assistant öffnen: Direct Journey Light B',exact:true});await target.waitFor();
+    assert.equal(await target.count(),1);assert(await target.isEnabled()&&await physical(appFrame)&&proofReady());
+    assert(await owner.evaluate((v,id)=>{
+     v.sample=v.host.hass.states[id];v.url=location.href;
+     return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
+      !new URL(v.url).searchParams.has('more-info-entity-id')&&v.sample?.entity_id===id&&v.sample.state==='off';
+    },journey.light));
+    gesture=await target.evaluateHandle((el,{anchor,id,name})=>{
+     const row=el.closest('details'),zone=row.parentElement.closest('details');
+     const current=()=>el.isConnected&&el.ownerDocument===document&&el.closest('details')===row&&row.open&&
+      zone.open&&zone.contains(row)&&row.querySelector(':scope > code').textContent===id&&
+      zone.querySelector(':scope > summary > [data-ps-stock-zone-title="true"]')?.innerText===name+' · Nicht anwesend'&&
+      location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor;
+     const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+     function capture(e){
+      g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&current();
+     }
+     el.addEventListener('click',capture,true);return g;
+    },{anchor:journey.anchor,id:journey.light,name:journey.name});
+    try{
+     stage='journey-original';proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(target);assert(await clicked());
+     const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
+     await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+     const toggle=modal.locator('ha-state-control-toggle ha-control-switch').getByRole('switch');
+     await toggle.waitFor();assert.equal(await toggle.getAttribute('aria-checked'),'false');
+     const modalProof=await p.waitForFunction(({id,registry})=>{
+      const m=document.querySelector('home-assistant').shadowRoot.querySelector('ha-more-info-dialog');
+      return (m?._entityId??m?.entityId)===id&&m._entry?.entity_id===id&&m._entry.id===registry;
+     },{id:journey.light,registry:journey.registry});
+     await modalProof.dispose();assert(helper&&readID&&entry&&proofReady()&&!serviceID&&!contextID);
+     await exactZoneB();
+     stage='journey-close';
+     const closeOriginal=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});
+     await closeOriginal.waitFor();assert.equal(await closeOriginal.count(),1);await operate(closeOriginal);await dialog.waitFor({state:'detached'});
+     await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled&&g.el.getAttribute('aria-busy')==='false',gesture);
+     assert(await clicked());
+     await exactZoneB();
+     assert(await owner.evaluate((v,id)=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&
+      !history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame&&
+      v.host.hass.states[id]===v.sample&&v.sample.state==='off',journey.light));
+    }finally{
+     if(gesture){try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}}
+    }
+    const enterRoute=async(key,name)=>{
+     if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+     const link=sidebar.locator('#ps-main-navigation > a[href="#ps-native-'+key+'"]');
+     await link.waitFor();assert.equal(await link.count(),1);assert.equal(await link.innerText(),name);
+     await operate(link);return link;
+    };
+    const checkStable=async()=>{
+     await check();assert(proofNumber===2&&readID&&entry&&helper&&!serviceID&&!contextID&&proofReady());
+     assert(await owner.evaluate((v,k)=>{
+      const s=v.host.hass.states;
+      return v.requests.length===1&&v.requests[0]&&location.href===v.url&&!history.state?.dialog&&!history.state?.dialogData&&
+       s[k.anchor]?.state==='off'&&s[k.light]===v.sample&&v.sample.state==='off'&&s[k.rule]?.state==='on'&&
+       s[k.rule].attributes.id==='fixture_journey_rule_b'&&s[k.rule].attributes.last_triggered===null&&s[k.scene]?.state==='unknown';
+     },journey));
+    };
+    const journeyFrames=[];
+    const checkBrainB=async()=>{
+     const panel=frame.locator('.ps-stock-brain-renderer > .brain-panel[data-brain-level="zone"]');
+     await panel.getByRole('heading',{name:'Zonenkarte: '+journey.name,exact:true}).waitFor();assert.equal(await panel.count(),1);
+     const bMember=panel.locator('[data-brain-inventory-entity="'+journey.light+'"]');
+     await bMember.waitFor({state:'visible'});assert.equal(await bMember.count(),1);
+     for(const id of [data.light,data.temperature,rule,scene])assert.equal(await panel.locator('[data-brain-inventory-entity="'+id+'"]').count(),0);
+     assert(journeyPlan&&journeyStages.includes(stage));
+     const canvas=panel.locator('.brain-figure[data-anatomy-underlay="true"] > canvas.brain-anatomy-underlay');
+     await canvas.waitFor({state:'visible'});assert.equal(await canvas.count(),1);
+     const notice=panel.locator('.brain-mini-anatomy-status');
+     await notice.filter({hasText:'Dieselbe anatomische Zone · aktuelle Zonenliste (nicht gespeichert)'}).waitFor({state:'visible'});
+     const verified=await journeyBrain.actualCurrentFrame(canvas,journeyPlan.selected);
+     journeyBrain.exactSelectedBounds(journeyPlan.selected,verified);
+     assert.equal(verified.draws.length,1);journeyBrain.exactTint(verified.draws[0],journeyPlan.color,0);
+     assert.equal(verified.draws[0].presentRead,0);assert.equal(verified.draws[0].proofRead,0);
+     assert(!journeyFrames.includes(verified.id));journeyFrames.push(verified.id);
+     assert(await owner.evaluate((v,ids)=>{
+      const s=v.host.hass.states;
+      return s[ids[0]]?.state==='on'&&s[ids[1]]?.state==='off'&&ids.every(id=>s[id].entity_id===id&&s[id].attributes.device_class==='occupancy');
+     },[data.anchor,journey.anchor]));
+     await historyIs('psNativeSensor',['#ps-native-brain',{anchor:journey.anchor}]);await checkStable();
+    };
+    const checkListB=async(key)=>{
+     const ruleMode=key==='rules',name=ruleMode?'Automationen':'Szenen',id=ruleMode?journey.rule:journey.scene,
+      label=ruleMode?'Route journey B rule fixture':'Route journey B scene fixture';
+     await section.getByRole('heading',{name:name+' · '+journey.name,exact:true}).waitFor();
+     const item=section.locator('ul > li');assert.equal(await item.count(),1);
+     assert.equal(await item.locator(':scope > strong').innerText(),label);
+     assert(await item.getByText('Dieser Zone zugeordnet',{exact:true}).isVisible());
+     assert(await section.getByText(ruleMode?'1 Automation direkt zugeordnet.':'1 Szene direkt zugeordnet.',{exact:true}).isVisible());
+     const original=item.getByRole('button',{name:'Original in Home Assistant · '+label+' ('+id+')',exact:true});
+     assert.equal(await original.count(),1);assert(await original.isVisible());
+     for(const other of [rule,scene])assert.equal(await item.getByText(other,{exact:true}).count(),0);
+     await historyIs('psNativeRules',['#ps-native-'+key,{anchor:journey.anchor,section:key}]);await checkStable();
+    };
+    stage='journey-brain';const brainLink=await enterRoute('brain','Brain');await checkBrainB();assert.equal(await brainLink.getAttribute('aria-current'),'page');
+    stage='journey-rules';const rulesLink=await enterRoute('rules','Automationen');await checkListB('rules');assert.equal(await rulesLink.getAttribute('aria-current'),'page');
+    stage='journey-scenes';const scenesLink=await enterRoute('scenes','Szenen');await checkListB('scenes');assert.equal(await scenesLink.getAttribute('aria-current'),'page');
+    // Real child session-history traversal, not setState/route injection.
+    stage='journey-back-rules';await appFrame.evaluate(()=>history.back());await checkListB('rules');
+    stage='journey-back-brain';await appFrame.evaluate(()=>history.back());await checkBrainB();
+    if(zoneBCrosslinks){
+     // The genuine stock Brain/rule/scene and Original journey above remains
+     // unchanged. Start from a freshly selected B, with no forward entry,
+     // then exercise the two new contextual buttons without capture/action.
+     stage='journey-crosslink-select';
+     if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+     if(!await branch.evaluate(el=>el.open))await operate(summary);
+     await bChoice.waitFor({state:'visible'});assert.equal(await bChoice.count(),1);
+     await operate(bChoice);await exactZoneB();await checkMiniB();await checkStable();
+     const historyReceipt=()=>appFrame.evaluate(()=>({length:history.length,hash:location.hash,state:history.state}));
+     const zoneState={psNativeZone:{anchor:journey.anchor,room:null}},sceneState={psNativeRules:{anchor:journey.anchor,section:'scenes'}};
+     const initial=await historyReceipt();
+     assert.deepEqual([initial.hash,initial.state],['#ps-native-zones',zoneState]);
+     assert(Number.isSafeInteger(initial.length)&&initial.length>0);
+     const captureCTA=section.getByRole('button',{name:'So gefällt’s mir · Lichtzustände erfassen',exact:true});
+     const toScenes=section.getByRole('button',{name:'Szenen dieser Zone · Lichtzustände erfassen',exact:true});
+     const toZone=section.getByRole('button',{name:'Aktuelle Geräte dieser Zone ansehen',exact:true});
+     assert.equal(await toZone.count(),0);assert.equal(await captureCTA.count(),0);
+     const clickExact=async(button,{hash,state})=>{
+      await button.waitFor({state:'visible'});assert.equal(await button.count(),1);
+      assert(await button.isEnabled()&&await physical(appFrame)&&proofReady());
+      const mark=await button.evaluateHandle((el,{hash,state})=>{
+       const panel=el.closest('#ps-native-workspace > section.panel.ps-stock-inventory'),parent=el.parentNode;
+       const receipt={hits:0,valid:false,el,panel,stop:()=>el.removeEventListener('click',observe,true)};
+       function observe(event){
+        receipt.hits++;receipt.valid=event.isTrusted===true&&event.type==='click'&&event.currentTarget===el&&
+         [2,3].includes(event.eventPhase)&&event.composedPath().includes(el)&&event.composedPath().includes(panel)&&
+         el.isConnected&&el.ownerDocument===document&&el.parentNode===parent&&panel?.isConnected&&panel.contains(el)&&
+         !el.hidden&&!el.disabled&&[...el.getClientRects()].some(r=>r.width>0&&r.height>0)&&location.hash===hash&&
+         JSON.stringify(history.state)===JSON.stringify(state);
+       }
+       el.addEventListener('click',observe,true);return receipt;
+      },{hash,state});
+      try{
+       await operate(button);
+       assert(await mark.evaluate(v=>v.hits===1&&v.valid===true));
+       await appFrame.waitForFunction(v=>!v.el.isConnected&&!v.panel.isConnected,mark);
+       return true;
+      }finally{try{await mark.evaluate(v=>v.stop());}finally{await mark.dispose();}}
+     };
+     stage='journey-crosslink-scenes';
+     assert(await clickExact(toScenes,{hash:'#ps-native-zones',state:zoneState}));
+     await checkListB('scenes');assert.equal(await toScenes.count(),0);
+     assert.deepEqual(await historyReceipt(),{length:initial.length+1,hash:'#ps-native-scenes',state:sceneState});
+     // The explicit capture control remains separate. It is not clicked,
+     // and the unchanged closed HTTP/WS allowlist/audit rejects its load
+     // or any unrequested read, mutation or service.
+     assert.equal(await captureCTA.count(),1);assert(await captureCTA.isVisible());
+     stage='journey-crosslink-zone';
+     assert(await clickExact(toZone,{hash:'#ps-native-scenes',state:sceneState}));
+     await exactZoneB();await checkMiniB();await checkStable();assert.equal(await toZone.count(),0);assert.equal(await captureCTA.count(),0);
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-zones',state:zoneState});
+     // Traverse actual child history, not a synthetic route or state write.
+     stage='journey-crosslink-back-scenes';await appFrame.evaluate(()=>history.back());await checkListB('scenes');
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-scenes',state:sceneState});
+     assert.equal(await toZone.count(),1);assert.equal(await captureCTA.count(),1);
+     stage='journey-crosslink-back-zone';await appFrame.evaluate(()=>history.back());await exactZoneB();await checkMiniB();await checkStable();
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-zones',state:zoneState});
+     assert.equal(await toScenes.count(),1);assert(await toScenes.isVisible());assert.equal(await toZone.count(),0);
+     assert.equal(await captureCTA.count(),0);assert.deepEqual(denied,[]);assert.deepEqual(writes,[]);
+     // The first complete Scenes round trip is retained above. Its two
+     // forward entries remain until this new deliberate Automation click
+     // truncates them; no synthetic history.replaceState or route injection.
+     const rulesState={psNativeRules:{anchor:journey.anchor,section:'rules'}};
+     const toRules=section.getByRole('button',{name:'Automationen dieser Zone öffnen',exact:true});
+     const rulesToZone=section.getByRole('button',{name:'Zu den Geräten dieser Zone',exact:true});
+     assert.equal(await toRules.count(),1);assert(await toRules.isVisible());
+     assert.equal(await rulesToZone.count(),0);
+     const backExact=async(button,{hash,state})=>{
+      await button.waitFor({state:'visible'});assert.equal(await button.count(),1);
+      assert(await physical(appFrame)&&proofReady());
+      const mark=await button.evaluateHandle((el,{hash,state})=>{
+       const panel=el.closest('#ps-native-workspace > section.panel.ps-stock-inventory');
+       if(!panel?.isConnected||!el.isConnected||el.ownerDocument!==document||!panel.contains(el)||
+          location.hash!==hash||JSON.stringify(history.state)!==JSON.stringify(state))throw Error('Retired journey crosslink');
+       return {el,panel};
+      },{hash,state});
+      try{
+       await appFrame.evaluate(()=>history.back());
+       await appFrame.waitForFunction(v=>!v.el.isConnected&&!v.panel.isConnected,mark);
+      }finally{await mark.dispose();}
+     };
+     stage='journey-rules-crosslink-rules';
+     assert(await clickExact(toRules,{hash:'#ps-native-zones',state:zoneState}));
+     await checkListB('rules');assert.equal(await toRules.count(),0);assert.equal(await toScenes.count(),0);
+     assert.equal(await captureCTA.count(),0);assert.equal(await toZone.count(),0);
+     assert.equal(await rulesToZone.count(),1);assert(await rulesToZone.isVisible());
+     assert.deepEqual(await historyReceipt(),{length:initial.length+1,hash:'#ps-native-rules',state:rulesState});
+     // This is navigation-only. The genuine B automation has an inert
+     // event→stop config, not configured branches/waits. Do not click Details,
+     // fabricate configured facts, execute a rule, or expand the closed wire.
+     stage='journey-rules-crosslink-zone';
+     assert(await clickExact(rulesToZone,{hash:'#ps-native-rules',state:rulesState}));
+     await exactZoneB();await checkMiniB();await checkStable();
+     assert.equal(await rulesToZone.count(),0);assert.equal(await captureCTA.count(),0);
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-zones',state:zoneState});
+     stage='journey-rules-crosslink-back-rules';
+     await backExact(toRules,{hash:'#ps-native-zones',state:zoneState});await checkListB('rules');
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-rules',state:rulesState});
+     assert.equal(await rulesToZone.count(),1);assert(await rulesToZone.isVisible());
+     assert.equal(await captureCTA.count(),0);assert.equal(await toZone.count(),0);
+     stage='journey-rules-crosslink-back-zone';
+     await backExact(rulesToZone,{hash:'#ps-native-rules',state:rulesState});
+     await exactZoneB();await checkMiniB();await checkStable();
+     assert.deepEqual(await historyReceipt(),{length:initial.length+2,hash:'#ps-native-zones',state:zoneState});
+     assert.equal(await toRules.count(),1);assert(await toRules.isVisible());
+     assert.equal(await toScenes.count(),1);assert(await toScenes.isVisible());
+     assert.equal(await rulesToZone.count(),0);assert.equal(await toZone.count(),0);assert.equal(await captureCTA.count(),0);
+     assert.deepEqual(denied,[]);assert.deepEqual(writes,[]);
+     crosslinkTerminal=Object.freeze({width,trustedClicks:4,historyPushes:4,backSteps:4,
+      scenes:{trustedClicks:2,historyPushes:2,backSteps:2},automations:{trustedClicks:2,historyPushes:2,backSteps:2},
+      sameZone:true,sameOwner:true,capture:false,configuredBranchWaitProven:false});
+    }
+    assert.equal(journeyFrames.length,2);
+    assert.equal(journeyMiniFrames.length,zoneBCrosslinks?6:1);
+    assert(journeyMiniFrames.every(id=>!journeyFrames.includes(id)));
+    assert(journeyR48Audit(journeyPlan,journeyRequests,zoneBCrosslinks?journeyMiniStages:['journey-select']));
+    assert.equal(journeyAssets.size,[...journeyRequests.values()].reduce((a,b)=>a+b,0));
+    for(const entry of journeyAssets.values()){
+     await bounded(entry.delivery);const response=await entry.req.response();
+     assert(response?.request()===entry.req&&response.status()===200&&response.frame()===appFrame&&entry.req.frame()===appFrame);
+     const body=await response.body();assert.equal(body.length,entry.pin.bytes);
+     assert.equal(require('node:crypto').createHash('sha256').update(body).digest('hex'),entry.pin.sha256);
+    }
+    assert(await owner.evaluate(v=>{v.stop();return v.requests.length===1&&v.requests[0];}));
+   }else{
+   const summary=branch.locator(':scope > summary');
+   await summary.waitFor();assert.equal(await summary.innerText(),'Habitus-Zonen');
+   if(!await branch.evaluate(el=>el.open))await operate(summary);
+   const zone=branch.locator('button[data-zone-anchor]:visible');
+   await zone.waitFor();assert.equal(await zone.count(),1);assert(await branch.evaluate(el=>el.open));
+   assert.equal(await zone.getAttribute('data-zone-anchor'),data.anchor);
+   assert.match(await zone.innerText(),/Direct Fixture Zone/);await check();
+   const selected=section.locator('details[open]').filter({hasText:'Direct Fixture Zone'});
+   assert.equal(await selected.count(),0);
+   if(currentMiniStock)stage=currentMiniStage;
+   await operate(zone);
+   if(!currentMiniStock)stage='stock-main-selection';
+   await selected.waitFor();assert.equal(await selected.count(),1);await check();
+   if(currentMiniStock){
+    const verified=await miniBrain.verifySelectedMini({frame,row:{entity:data.anchor,name:'Direct Fixture Zone',state:'on'},
+     selectedView:currentMiniView,color:'#66b0f3',present:1});
+    await verifyCurrentMiniAssets('mini');assert(await miniRouteCurrent(currentMiniStage,appFrame));
+    singletonMiniCanvasId=verified.id;assert(Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0);
+    stage='stock-main-selection';await check();
+   }
+   // The selected zone title and reported measurements occupy distinct owned spans.
+   const checkSummary=async(expected='off')=>{
+    assert(['off','on'].includes(expected));
+    const title=selected.locator(':scope > summary > [data-ps-stock-zone-title="true"]');
+    const coverage=selected.locator(':scope > summary > [data-ps-stock-zone-summary="true"]');
+    assert.equal(await title.count(),1);assert.equal(await title.innerText(),'Direct Fixture Zone · Anwesend');
+    assert.equal(await coverage.count(),1);assert(await coverage.isVisible());
+    assert.equal(await coverage.getAttribute('aria-label'),'Aktuell gemeldete Werte');
+    const values=coverage.locator(':scope > span');assert.equal(await coverage.locator(':scope > *').count(),2);
+    assert.equal(await values.count(),2);assert(await values.nth(0).isVisible()&&await values.nth(1).isVisible());
+    assert.deepEqual(await values.allTextContents(),
+     ['Temperatur: 18.75 °C','Lesbare Lichter: '+(expected==='on'?'Ein gemeldet':'Aus gemeldet')]);
+   };
+   await checkSummary();
+   for(const [name,id,state] of [['Direct Fixture Light',data.light,'Aus'],['Direct Fixture Temperature',data.temperature,'18.75 °C']]){
+    const row=selected.locator('li > details').filter({hasText:id});
+    const label=row.locator(':scope > summary');
+    assert.equal(await label.innerText(),name);
+    if(!await row.evaluate(el=>el.open))await operate(label);
+    const reading=row.locator(':scope > p:not([role])');await reading.waitFor();
+    assert.equal(await reading.innerText(),'Aktuell gemeldet: '+state);
+    assert.equal(await row.locator(':scope > code').textContent(),id);
+   }
+   await check();await checkSummary();
+   if(m5){
+    const {ids}=m5;
+    const panel=frame.locator('.ps-stock-brain-renderer > .brain-panel[data-brain-layout="primary"]');
+    const detail=frame.getByRole('region',{name:'Direkt zugeordnete Entität',exact:true});
+    const proof=frame.getByRole('region',{name:'Direkt gelesene Regelspur',exact:true});
+    const assertOwner=async()=>{
+     assert(!closing&&!denied.length&&sent.size===7&&acked.size===7&&proofReady()&&await physical(appFrame));
+     assert(await shell.evaluate((el,prior)=>el===prior&&el.isConnected&&el.ownerDocument===document,held));
+     assert.equal(await panel.count(),1);assert(await panel.isVisible());
+     if(!currentMiniStock)assert.equal(await frame.locator('#ps-cockpit:visible,.ps-room-tile:visible,[data-pilot-app-shell],.brain-anatomy-underlay,.brain-figure[data-anatomy-anchored],.brain-figure[data-anatomy-fully-bound]').count(),0);
+     else{
+      assert.equal(await frame.locator('#ps-cockpit:visible,.ps-room-tile:visible,[data-pilot-app-shell],[data-ps-stock-selected-mini="true"]').count(),0);
+      const level=await panel.getAttribute('data-brain-level');
+      assert(['zone','rule'].includes(level));
+      assert.equal(await frame.locator('canvas.brain-anatomy-underlay').count(),level==='zone'?1:0);
+     }
+     assert(await panel.evaluate((el,a)=>location.hash==='#ps-native-brain'&&history.state?.psNativeSensor?.anchor===a,data.anchor));
+     assert(await owner.evaluate(v=>!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData));
+    };
+    async function deliberate(target,phase){
+     await target.waitFor();assert.equal(await target.count(),1);await assertOwner();
+     gesture=await target.evaluateHandle((el,{anchor,rule,trace})=>{
+      const slot=el.parentElement,region=el.closest('section');
+      const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentElement===slot&&slot.closest('section')===region&&
+       !region.hidden&&el.getClientRects().length>0&&location.hash==='#ps-native-brain'&&history.state?.psNativeSensor?.anchor===anchor&&
+       (trace?region.getAttribute('aria-label')==='Direkt gelesene Regelspur'&&region.querySelector('h3')?.textContent==='Direct Effect':
+        region.matches('section.ps-stock-brain-info')&&[...slot.querySelectorAll('p')].some(p=>p.textContent===rule));
+      const g={current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+      function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
+      el.addEventListener('click',capture,true);return g;
+     },{anchor:data.anchor,rule:ids.rule,trace:phase==='m5-trace'});
+     stage=phase;proofNumber++;postRequest=appActor=null;
+     attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(target);
+    }
+    const release=async()=>{
+     if(gesture){try{assert(await gesture.evaluate(g=>{g.stop();return g.hits===1&&g.valid;}));}
+      finally{await gesture.dispose();gesture=null;}}
+    };
+    let map,traceButton;
+    try{
+     stage='m5-zone';
+     if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+     const link=sidebar.locator('#ps-main-navigation > a[href="#ps-native-brain"]');
+     await link.waitFor();await operate(link);
+     await panel.getByRole('heading',{name:'Zonenkarte: Direct Fixture Zone',exact:true}).waitFor();
+     if(currentMiniStock){
+      const canvas=panel.locator('.brain-figure > canvas.brain-anatomy-underlay');await canvas.waitFor({state:'visible'});
+      const verified=await miniBrain.actualCurrentFrame(canvas,currentMiniView);
+      miniBrain.exactSelectedBounds(currentMiniView,verified);assert.equal(verified.draws.length,1);miniBrain.exactTint(verified.draws[0],'#66b0f3',1);
+      assert.deepEqual([verified.draws[0].presentRead,verified.draws[0].proof,verified.draws[0].proofRead],[1,0,0]);
+      assert.notEqual(verified.id,singletonMiniCanvasId);await verifyCurrentMiniAssets('full-overview');await verifyCurrentMiniAssets('full-zone');
+     }
+     await assertOwner();assert.equal(await panel.getAttribute('data-brain-level'),'zone');
+     const row=panel.locator('[data-brain-inventory-entity="'+ids.rule+'"]');
+     await operate(row.locator(':scope > button'));
+     await detail.getByRole('heading',{name:'Direct Effect',exact:true}).waitFor();
+     assert.equal(await detail.getByText(ids.rule,{exact:true}).count(),1);
+     const graph=detail.getByRole('button',{name:'Konfigurierten Regelpfad öffnen',exact:true});
+     await graph.waitFor();await assertOwner();
+     assert.equal(await frame.locator('.brain-current-effect-path,[data-brain-current-stock-effect]').count(),0);
+     assert(await owner.evaluate((v,k)=>{
+      const s=v.host.hass.states;
+      return s[k.motion]?.state==='off'&&s[k.rule]?.attributes.current===0&&s[k.timer]?.state==='idle'&&s[k.output]?.state==='off';
+     },ids));
+     // Private pipe only. No App command triggers an automation or modifies a device.
+     stage='m5-trigger';core.send({operation:'effect-trigger'});m5.bind(await core.receive(5000));
+     const seed=m5.seed;
+     const observed=await p.waitForFunction(({ids:k,seed:s})=>{
+      const rows=document.querySelector('home-assistant').hass.states;
+      return rows[k.motion].state==='on'&&rows[k.motion].context.id===s.parent&&rows[k.timer].state==='active'&&
+       rows[k.output].state==='on'&&rows[k.rule].attributes.current===0&&
+       [k.rule,k.output,k.timer].every(id=>rows[id].context.id===s.context&&rows[id].context.parent_id===s.parent);
+     },{ids,seed},{timeout:5000});
+     await observed.dispose();await deliberate(graph,'m5-rule');
+     const pick=proof.getByRole('button',{name:/^Regelspur vom /});
+     await pick.waitFor({timeout:6000});assert.equal(await pick.count(),1);await release();
+     assert.equal(m5.done,2);await assertOwner();map=await panel.elementHandle();traceButton=await pick.elementHandle();
+     const view=async(mode,other=null)=>{
+      const h=await appFrame.waitForFunction(effectFrame,{panel:map,button:traceButton,ids,seed,anchor:data.anchor,mode,other,until:m5.until},{timeout:3000});
+      await h.dispose();await assertOwner();
+     };
+     assert(m5.domain!=='switch'||Date.parse(seed.end)<m5.until);
+     await view('configured');
+     await deliberate(pick,'m5-trace');
+     const note=proof.locator('[data-brain-current-stock-effect]');
+     await note.waitFor({timeout:5000});assert.equal(m5.done,3);await release();
+     stage='m5-current';await panel.locator('.brain-figure').scrollIntoViewIfNeeded();await view('current');
+     let other=null;
+     if(m5.domain==='light'){
+      stage='m5-reported-context';core.send({operation:'effect-context'});
+      const answer=await core.receive(5000);
+      assert(editorExact(answer,['changed'])&&answer.changed&&answer.changed!==seed.context);other=answer.changed;
+     }else{
+      stage='m5-natural-end';
+      // Require continuity until the exact real end, independent of HA delivery latency.
+      assert(await bounded(appFrame.evaluate(({map,end})=>new Promise(resolve=>{
+       const sample=()=>[...map.querySelectorAll('svg.brain-drawing path.brain-current-effect-path')].map(path=>
+        path.dataset.brainEdgeFrom+'>'+path.dataset.brainEdgeTo).sort();
+       const first=sample();let n=0;
+       const tick=()=>{
+        if(Date.now()>=end)return resolve(n>=2);
+        if(!map.isConnected||document.hidden||first.length!==5||JSON.stringify(sample())!==JSON.stringify(first))return resolve(false);
+        n++;requestAnimationFrame(tick);
+       };tick();
+      }),{map,end:Date.parse(seed.end)}),13000));
+     }
+     await view(other?'context':'finished',other);
+     await assertOwner();
+     assert.equal(await frame.locator('.brain-current-effect-path,[data-brain-current-stock-effect]').count(),0);
+     assert.equal(await proof.getByRole('button',{name:/^Regelspur vom /}).count(),1);
+     assert.equal(await owner.evaluate(v=>v.requests.length),0);
+    }finally{
+     try{await release();}finally{await traceButton?.dispose();await map?.dispose();}
+    }
+   }
+
+
+   const exerciseEditorOriginal=async(original,item,name,id,key,heading)=>{
+    assert(editorCase?.entity===id&&key===editorCase.section&&await original.count()===1&&await currentOwner());
+    assert(await owner.evaluate((v,{entity,key})=>{
+     v.sample=v.host.hass.states[entity];v.url=location.href;
+     return v.sample?.entity_id===entity&&v.sample.attributes?.id===key&&v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData;
+    },{entity:id,key:editorCase.id}));
+    gesture=await original.evaluateHandle((el,{anchor,key,label})=>{
+     const row=el.closest('li'),section=row.closest('section.panel.ps-stock-inventory'),doc=el.ownerDocument;
+     const current=()=>el.isConnected&&el.ownerDocument===doc&&el.closest('li')===row&&row.closest('section.panel.ps-stock-inventory')===section&&
+      el.getAttribute('aria-label')===label&&el.getClientRects().length>0&&doc.location.hash==='#ps-native-'+key&&
+      doc.defaultView.history.state?.psNativeRules?.anchor===anchor&&doc.defaultView.history.state.psNativeRules.section===key;
+     const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+     function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&current();}
+     el.addEventListener('click',capture,true);return g;
+    },{anchor:data.anchor,key,label:'Original in Home Assistant · '+name+' ('+id+')'});
+    stage='stock-main-editor-original';proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+    await operate(original);assert(await clicked());
+    const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
+    await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+    await p.waitForFunction(({id,key,registry,actor})=>{
+     const h=document.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog'),s=h.hass.states[id];
+     return (m?._entityId??m?.entityId)===id&&m._entry?.entity_id===id&&m._entry?.id===registry&&m._entry?.unique_id===key&&
+      s?.attributes?.id===key&&h.hass.user.id===actor&&h.hass.user.is_admin===true;
+    },{id,key:editorCase.id,registry:data.editor.registry_id,actor:data.owner});
+    assert(helper&&proofReady()&&editorResults.size===1&&await currentOwner()&&await clicked());
+    assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.host.hass.states[v.sample.entity_id]===v.sample));
+    await check();
+    const menuLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.common.menu'));assert(menuLabel);
+    const menuButton=modal.getByRole('button',{name:menuLabel,exact:true}).filter({visible:true});
+    await menuButton.waitFor();assert.equal(await menuButton.count(),1);
+    // A uses the genuine native panel only, closing it without navigation.
+    if(!editorCase.edit){
+     stage='stock-main-editor-close';
+     const dismiss=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});await dismiss.waitFor();
+     await operate(dismiss);await dialog.waitFor({state:'detached'});
+     await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled,gesture);
+     assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&!history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame));
+     assert(await clicked());await check();return;
+    }
+    // B only: the trusted stock menu's own Edit entry changes the parent.
+    await operate(menuButton);
+    const edit=modal.locator('ha-dropdown-item[value="edit"]:visible');await edit.waitFor();assert.equal(await edit.count(),1);
+    editorMenu=await edit.evaluateHandle((el,{id,key,actor})=>{
+     const doc=el.ownerDocument,root=doc.querySelector('home-assistant'),modal=root.shadowRoot.querySelector('ha-more-info-dialog');
+     const current=()=>el.isConnected&&el.ownerDocument===doc&&el.getAttribute('value')==='edit'&&el.getClientRects().length>0&&
+      root.hass.user.id===actor&&root.hass.user.is_admin===true&&modal===root.shadowRoot.querySelector('ha-more-info-dialog')&&
+      modal.shadowRoot.querySelector('ha-adaptive-dialog[open]')&&(modal._entityId??modal.entityId)===id&&root.hass.states[id].attributes.id===key;
+     const g={hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+     function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&current();}
+     el.addEventListener('click',capture,true);return g;
+    },{id,key:editorCase.id,actor:data.owner});
+    firstEditorFrame=appFrame;const oldElement=await firstEditorFrame.frameElement();
+    try{
+     stage='stock-main-editor-open';editorPhase='editing';
+     await operate(edit);assert(await editorMenuClicked());
+     await p.waitForURL(origin+editorRoute(editorCase));assert(await editingCurrent());
+     const nativeEditor=p.locator(editorCase.tag);await nativeEditor.waitFor({state:'visible'});assert.equal(await nativeEditor.count(),1);
+     const req=await bounded(configDone),asset=await bounded(chunkDone);
+     assert(req&&req===editorConfig&&req.frame()===p.mainFrame()&&asset&&asset===editorChunk);
+     const response=await req.response(),assetResponse=await asset.response();
+     assert(response?.request()===req&&response.status()===200&&response.frame()===p.mainFrame()&&assetResponse?.request()===asset&&assetResponse.status()===200);
+     assert.deepEqual(await response.json(),editorExpectedConfig(editorCase));
+     assert.equal(require('node:crypto').createHash('sha256').update(await assetResponse.body()).digest('hex'),editorCase.assetSHA);
+     assert(await nativeEditor.evaluate((el,{kind,id,config})=>el.isConnected&&
+      (kind==='automation'?el.automationId===id&&el.config?.id===config.id:el.sceneId===id&&el._mode==='review'&&el._config?.id===config.id),
+      {kind:editorCase.kind,id:editorCase.id,config:editorExpectedConfig(editorCase)}));
+     await dialog.waitFor({state:'detached'});
+     assert(await editingCurrent()&&c.pages().length===1&&!writes.length&&!custom.length);
+     await bounded(queue);
+     assert.deepEqual(denied,[]);assert(editorOffs.size===4&&editorOffAck.size===4&&offs.size===4);
+     // Observed old owner frame retirement, not a synthetic App route.
+     assert(await owner.evaluate((v,prior)=>v.frame===prior&&!prior.isConnected&&v.doc===document,oldElement));
+     assert(firstEditorFrame.isDetached());
+     await owner.evaluate(v=>{v.previousFrame=v.frame;v.frame=v.panel=null;});
+     sent.clear();acked.clear();appFrame=null;proofNumber++;postRequest=appActor=null;
+     attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     stage='stock-main-editor-return';editorPhase='returning';
+     // Actual browser Back, no forced App URL, history hash, zone click or focus.
+     await p.goBack();await p.waitForURL(origin+'/'+slug);
+     const returned=p.locator('ha-panel-app');await returned.waitFor();assert.equal(await returned.count(),1);
+     await frame.locator('body.ps-workspace-ready').waitFor();
+     await heading.waitFor({state:'visible'});
+     const fresh=frame.locator('#ps-native-workspace section.panel.ps-stock-inventory ul > li').getByRole('button',
+      {name:'Original in Home Assistant · '+name+' ('+id+')',exact:true});
+     await fresh.waitFor({state:'visible'});assert.equal(await fresh.count(),1);
+     assert(await frame.locator('body').evaluate((body,{anchor,key})=>body.ownerDocument.location.hash==='#ps-native-'+key&&
+      body.ownerDocument.defaultView.history.state?.psNativeRules?.anchor===anchor&&body.ownerDocument.defaultView.history.state.psNativeRules.section===key,{anchor:data.anchor,key}));
+     assert(appFrame&&appFrame!==firstEditorFrame&&await physical(appFrame)&&proofReady()&&sent.size===7&&acked.size===7&&returnedModule&&returnModuleFulfill);
+     await bounded(returnModuleFulfill);const returnedResponse=await returnedModule.response();
+     assert(returnedResponse?.request()===returnedModule&&returnedResponse.status()===200&&returnedModule.frame()===appFrame);
+     assert(await owner.evaluate(v=>v.previousFrame&&!v.previousFrame.isConnected&&v.frame?.isConnected&&v.frame!==v.previousFrame&&
+      v.panel.shadowRoot.querySelector('iframe')===v.frame&&v.host.hass.states[v.sample.entity_id]===v.sample&&v.requests.length===1&&v.requests[0]&&!history.state?.dialog&&!history.state?.dialogData));
+     // Recreated exact item must have real returned focus. No force or fallback click.
+     await fresh.evaluate(el=>new Promise((resolve,reject)=>{const end=Date.now()+1500;const poll=()=>el.isConnected&&el===el.ownerDocument.activeElement&&!el.disabled?resolve():Date.now()>end?reject(Error('Editor return focus not restored')):setTimeout(poll,20);poll();}));
+     assert(await owner.evaluate(v=>v.panel.shadowRoot.activeElement===v.frame));
+     assert(await currentOwner()&&c.pages().length===1&&!writes.length&&!custom.length);editorPhase='returned';
+    }finally{await oldElement.dispose();}
+   };
+   if(rulesScenes){
+    try{
+     for(const [id,name] of [[rule,'Route manual existing fixture'],[scene,'Route manual arrival fixture']]){
+      const item=selected.locator('li > details').filter({hasText:id});
+      assert.equal(await item.count(),1);assert.equal(await item.locator(':scope > code').textContent(),id);
+      const label=item.locator(':scope > summary');assert(await label.isVisible());assert.equal(await label.innerText(),name);
+     }
+     for(const [key,title,id,name,status] of [
+      ['rules','Automationen',rule,'Route manual existing fixture','Aktiviert · nicht gleichbedeutend mit laufender Ausführung'],
+      ['scenes','Szenen',scene,'Route manual arrival fixture','Zugeordnet · Ausführung der Szene nicht aus dem Status ablesbar']
+     ]){
+      if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+      const hash='#ps-native-'+key,link=sidebar.locator('#ps-main-navigation > a[href="'+hash+'"]');
+      await link.waitFor();assert.equal(await link.innerText(),title);
+      stage='stock-main-'+key;await operate(link);
+      if(key==='rules'){
+       const finished=await bounded(moduleDone);
+       assert(finished===moduleRequest&&finished.frame()===appFrame&&moduleFulfill);
+       await bounded(moduleFulfill);const response=await finished.response();
+       assert(response&&response.request()===finished&&response.status()===200&&response.frame()===appFrame);
+      }
+      const heading=section.getByRole('heading',{name:title+' · Direct Fixture Zone',exact:true});
+      await heading.waitFor();await check();
+      assert.equal(await link.getAttribute('aria-current'),'page');
+      assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeRules]),
+       [hash,{anchor:data.anchor,section:key}]);
+      assert(await owner.evaluate((v,{rule,scene})=>{
+       const s=v.host.hass.states;
+       return s[rule]?.state==='on'&&s[rule].attributes.id==='fixture_manual_route_existing'&&
+        s[scene]?.state==='unknown'&&!v.requests.length&&!history.state?.dialog&&!history.state?.dialogData;
+      },{rule,scene}));
+      const item=section.locator('ul > li');assert.equal(await item.count(),1);
+      assert.equal(await item.locator(':scope > strong').innerText(),name);
+      for(const text of [status,'Dieser Zone zugeordnet'])assert(await item.getByText(text,{exact:true}).isVisible());
+      assert(await section.getByText(key==='rules'?'1 Automation direkt zugeordnet.':'1 Szene direkt zugeordnet.',{exact:true}).isVisible());
+      const original=item.getByRole('button',{name:'Original in Home Assistant · '+name+' ('+id+')',exact:true});
+      assert(await original.isVisible());
+      if(!editorCase&&!rulesCurrent)assert.equal(await item.locator('button').count(),1);
+      else if(rulesCurrent){
+       // Current pinned stock module provides a distinct, read-free
+       // eligibility-gated Details invitation. Neither action is invoked.
+       const details=item.getByRole('button',{name:'Konfiguration prüfen · '+name+' ('+id+')',exact:true});
+       await details.waitFor({state:'visible'});
+       assert.equal(await item.locator('button').count(),2);assert.equal(await original.count(),1);assert.equal(await details.count(),1);
+       assert(await original.isEnabled()&&await details.isEnabled());
+       assert(await owner.evaluate(v=>v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData));
+      }
+      else{
+       assert.equal(await original.count(),1);
+       assert(await item.locator('button').evaluateAll(nodes=>nodes.every(el=>/^Original in Home Assistant · |^Konfiguration prüfen · /.test(el.getAttribute('aria-label')??''))));
+       if(editorCase.section===key){await exerciseEditorOriginal(original,item,name,id,key,heading);break;}
+      }
+     }
+    }finally{
+     if(editorCase&&gesture){try{await gesture.evaluate(g=>g.stop());}catch{}await gesture.dispose().catch(()=>{});gesture=null;}
+     if(editorMenu){try{await editorMenu.evaluate(g=>g.stop());}finally{await editorMenu.dispose();}}
+     await owner.evaluate(v=>v.stop());
+    }
+   }
+   if(zoneLabelMode){
+    const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]'),settings=modal.locator('ha-more-info-settings entity-registry-settings'),
+     form=settings.locator('entity-registry-settings-editor'),picker=form.locator('ha-labels-picker');
+    const capture=async (target,makeCurrent,args)=>target.evaluateHandle((el,{kind,args})=>{
+     const doc=el.ownerDocument,h=doc.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog');
+     const ancestry=(node,host)=>{for(let n=node;n;n=n.parentElement||n.getRootNode()?.host)if(n===host)return true;return false;};
+     const current=()=>m===h.shadowRoot.querySelector('ha-more-info-dialog')&&m._entityId===args.entity&&m._entry?.id===args.registry&&
+      h.hass.user.id===args.actor&&h.hass.user.is_admin===true&&h.hass.connection.connected===true&&
+      (kind==='settings'?m._open===true:el.isConnected&&el.ownerDocument===doc&&ancestry(el,m)&&
+       m._currView==='settings'&&m.shadowRoot.querySelector('ha-adaptive-dialog[open]')&&
+       !!(args.labels&&ancestry(el,el.getRootNode().host))&&
+       [...(m.shadowRoot.querySelector('ha-more-info-settings')?.shadowRoot.querySelector('entity-registry-settings')?.shadowRoot
+        .querySelector('entity-registry-settings-editor')?.shadowRoot.querySelector('ha-labels-picker')?.value??[])].join('|')===args.labels.join('|'));
+     const g={hits:0,valid:false,current,stop:()=>el.removeEventListener('click',listen,true)};
+     function listen(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&el.isConnected&&
+      ancestry(el,m)&&!el.disabled&&el.getClientRects().length>0&&current();}
+     el.addEventListener('click',listen,true);return g;
+    },{kind:makeCurrent,args});
+    async function release(g){if(g){try{await g.evaluate(x=>x.stop()).catch(()=>{});}finally{await g.dispose();}}}
+    const args={entity:labelProof.entity,registry:labelProof.registry,actor:data.owner};
+    try{
+     if(await menu.getAttribute('aria-expanded')==='false')await operate(menu);
+     const editorLink=sidebar.locator('#ps-main-navigation a[href="#ps-native-editor"]');
+     await editorLink.waitFor();assert.equal(await editorLink.count(),1);assert.equal(await editorLink.innerText(),'Geräte und Labels verwalten');
+     stage='stock-main-zone-label-editor';await operate(editorLink);
+     await section.getByRole('heading',{name:'Direct Fixture Zone · HA-Labelzuordnung',exact:true}).waitFor();
+     assert.equal(await editorLink.getAttribute('aria-current'),'page');
+     assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeEditor]),['#ps-native-editor',{anchor:data.anchor}]);
+     assert(await section.getByText('Zonenlabel in Home Assistant: '+zoneLabelTag,{exact:true}).isVisible());
+     const search=section.getByRole('searchbox',{name:'Entität suchen',exact:true});
+     await search.fill(zoneLabelEntity);
+     const item=section.locator('ul[aria-label="Aktuell lesbare HA-Entitäten"] > li');
+     assert.equal(await item.count(),1);assert.equal(await item.locator(':scope > code').textContent(),zoneLabelEntity);
+     assert(await item.getByText('Keiner aktuell bestätigten Habitus-Zone direkt zugeordnet',{exact:true}).isVisible());
+     const original=item.getByRole('button',{name:'HA-Original · Labels verwalten: '+zoneLabelName+' ('+zoneLabelEntity+')',exact:true});
+     assert.equal(await original.count(),1);assert(await original.isEnabled());
+     assert(await owner.evaluate((v,entity)=>{
+      v.sample=v.host.hass.states[entity];v.url=location.href;
+      return v.sample?.state==='off'&&v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData;
+     },zoneLabelEntity));
+     gesture=await original.evaluateHandle((el,{anchor,entity})=>{
+      const row=el.parentElement,list=row.parentElement,section=row.closest('section.panel.ps-stock-inventory'),doc=el.ownerDocument;
+      const current=()=>el.isConnected&&el.ownerDocument===doc&&el.parentElement===row&&row.parentElement===list&&
+       row.closest('section.panel.ps-stock-inventory')===section&&row.querySelector('code')?.textContent===entity&&
+       doc.location.hash==='#ps-native-editor'&&doc.defaultView.history.state?.psNativeEditor?.anchor===anchor;
+      const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',listen,true)};
+      function listen(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&el.getClientRects().length>0&&current();}
+      el.addEventListener('click',listen,true);return g;
+     },{anchor:data.anchor,entity:zoneLabelEntity});
+     labelPhase='original';stage='stock-main-zone-label-original';proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(original);assert(await clicked());await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+     await p.waitForFunction(({entity,registry,actor})=>{
+      const h=document.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog');
+      return h.hass.user.id===actor&&h.hass.user.is_admin===true&&m?._entityId===entity&&m._entry?.id===registry&&m._entry?.entity_id===entity;
+     },args);
+     assert(helper&&labelResults.has(labelOriginal)&&proofReady()&&await labelContext('info'));
+     const settingsLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.dialogs.more_info_control.settings'));
+     const cog=modal.getByRole('button',{name:settingsLabel,exact:true}).filter({visible:true});await cog.waitFor();assert.equal(await cog.count(),1);
+     labelSettingsGesture=await capture(cog,'settings',args);labelPhase='settings';stage='stock-main-zone-label-settings';
+     await operate(cog);await settings.waitFor();await picker.waitFor();assert(await labelSettingsCurrent());
+     assert.equal(await form.count(),1);assert.equal(await picker.count(),1);
+     const saveLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.dialogs.entity_registry.editor.update'));
+     const save=settings.getByRole('button',{name:saveLabel,exact:true}).filter({visible:true});await save.waitFor();assert.equal(await save.count(),1);
+     const chip=picker.locator('ha-input-chip#label-'+zoneLabelKeep);
+     await chip.waitFor();assert.equal(await chip.count(),1);assert.equal(await picker.locator('ha-input-chip#label-'+zoneLabelTag).count(),0);
+     assert(await picker.evaluate(el=>Array.isArray(el.value)&&el.value.length===1&&el.value[0]==='direct_fixture_keep'));
+     assert(!await save.isEnabled());
+     const add=picker.locator('ha-button#picker');await add.waitFor();assert.equal(await add.count(),1);await operate(add);
+     const option=picker.locator('ha-picker-combo-box ha-list-item-option:visible').filter({hasText:'Direct Fixture Zone'});
+     await option.waitFor();assert.equal(await option.count(),1);assert(await option.evaluate(el=>el.value==='direct_fixture_zone'&&!el.disabled));
+     assert(labelResults.size>=3&&[...labelOps.values()].filter(x=>x==='context-list'||x==='context-watch').length===2);
+     if(!zoneLabelSave){
+      await p.keyboard.press('Escape');
+      await option.waitFor({state:'hidden'});assert(!await save.isEnabled());
+      labelPhase='close';stage='stock-main-zone-label-close';
+      const backLabel=await p.evaluate(()=>document.querySelector('home-assistant').hass.localize('ui.dialogs.more_info_control.back_to_info'));
+      const back=modal.getByRole('button',{name:backLabel,exact:true}).filter({visible:true});await back.waitFor();assert.equal(await back.count(),1);await operate(back);
+      await modal.locator('ha-more-info-info').waitFor();
+      const close=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});await close.waitFor();await operate(close);await dialog.waitFor({state:'detached'});
+      await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled,gesture);
+      assert(await clicked()&&await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&
+       !history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame));
+      await check();
+     }else{
+      await operate(option);await option.waitFor({state:'hidden'});await picker.locator('ha-input-chip#label-'+zoneLabelTag).waitFor();
+      assert(await picker.evaluate(el=>Array.isArray(el.value)&&el.value.join('|')==='direct_fixture_keep|direct_fixture_zone'));
+      const submitHandle=await save.elementHandle();assert(submitHandle);
+      try{await p.waitForFunction(el=>el.isConnected&&el.getClientRects().length>0&&!el.disabled&&el.getAttribute('aria-disabled')!=='true',submitHandle);}finally{await submitHandle.dispose();}
+      assert(await save.isEnabled()&&await chip.isVisible());
+      labelSaveGesture=await capture(save,'save',{...args,labels:[zoneLabelKeep,zoneLabelTag]});
+      labelPhase='save';stage='stock-main-zone-label-save';await operate(save);
+      await dialog.waitFor({state:'detached'});
+      const retry=frame.getByRole('button',{name:'Bestehende HA-Sitzung erneut prüfen',exact:true});
+      await retry.waitFor();assert.equal(await retry.count(),1);await bounded(labelRetired);await bounded(queue);
+      await p.waitForFunction(({entity,keep,tag})=>{
+       const h=document.querySelector('home-assistant'),row=h.hass.entities[entity];
+       return row?.labels?.length===2&&row.labels.includes(keep)&&row.labels.includes(tag)&&h.hass.states[entity]?.state==='off';
+      },{entity:zoneLabelEntity,keep:zoneLabelKeep,tag:zoneLabelTag});
+      assert(labelWriteAck&&labelAppEvent&&labelHostEvent&&labelRefresh&&labelOffAck.size===4);
+      assert(await labelSaveGesture.evaluate(x=>x.hits===1&&x.valid===true));
+      assert(await gesture.evaluate(g=>!g.el.isConnected&&!g.current()));
+      assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeEditor]),['#ps-native-editor',{anchor:data.anchor}]);
+      assert(await owner.evaluate(v=>v.url===location.href&&!history.state?.dialog&&!history.state?.dialogData&&v.requests.length===1));
+      labelRetryGesture=await retry.evaluateHandle((el,anchor)=>{
+       const doc=el.ownerDocument,current=()=>doc===document&&doc.location.hash==='#ps-native-editor'&&doc.defaultView.history.state?.psNativeEditor?.anchor===anchor;
+       const g={hits:0,valid:false,current,stop:()=>el.removeEventListener('click',listen,true)};
+       function listen(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&el.isConnected&&!el.disabled&&current();}
+       el.addEventListener('click',listen,true);return g;
+      },data.anchor);
+      sent.clear();acked.clear();proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+      labelPhase='retry';stage='stock-main-zone-label-return';await operate(retry);
+      await section.getByRole('heading',{name:'Direct Fixture Zone · HA-Labelzuordnung',exact:true}).waitFor();await check();
+      assert(await labelClicked(labelRetryGesture)&&proofReady()&&labelOffAck.size===4);
+      assert.deepEqual(await appFrame.evaluate(()=>[location.hash,history.state?.psNativeEditor]),['#ps-native-editor',{anchor:data.anchor}]);
+      const freshSearch=section.getByRole('searchbox',{name:'Entität suchen',exact:true});await freshSearch.fill(zoneLabelEntity);
+      const freshItem=section.locator('ul[aria-label="Aktuell lesbare HA-Entitäten"] > li');
+      assert.equal(await freshItem.count(),1);assert(await freshItem.getByText('Dieser Zone direkt zugeordnet',{exact:true}).isVisible());
+      const fresh=freshItem.getByRole('button',{name:'HA-Original · Labels verwalten: '+zoneLabelName+' ('+zoneLabelEntity+')',exact:true});
+      assert(await fresh.isVisible()&&await fresh.isEnabled());
+      assert(await fresh.evaluate((el,g)=>el!==g.el&&!g.el.isConnected,gesture));
+      assert(await owner.evaluate(v=>v.url===location.href&&v.requests.length===1&&!history.state?.dialog&&!history.state?.dialogData));
+      labelPhase='returned';
+     }
+    }finally{
+     if(gesture){await release(gesture);gesture=null;}
+     await release(labelSettingsGesture);await release(labelSaveGesture);await release(labelRetryGesture);
+     await owner.evaluate(v=>v.stop());
+    }
+   }
+
+   if(dailyFan){
+    const row=selected.locator('li > details').filter({hasText:fanProof.entity}),summary=row.locator(':scope > summary');
+    assert.equal(await row.count(),1);assert.equal(await summary.innerText(),fanProof.name);
+    if(!await row.evaluate(el=>el.open))await operate(summary);
+    const slider=row.getByRole('slider',{name:'Lüftergeschwindigkeit: '+fanProof.name,exact:true});
+    const notice=row.locator('.ps-direct-media-controls > p[role="status"]');
+    const original=row.getByRole('button',{name:'Original in Home Assistant öffnen: '+fanProof.name,exact:true});
+    await slider.waitFor();assert.equal(await slider.count(),1);assert.equal(await slider.inputValue(),'40');
+    assert.equal(await original.count(),1);await check();await checkSummary();
+    const anchored=await slider.elementHandle();assert(anchored);
+    const release=async()=>{
+     if(!gesture)return;
+     try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}
+    };
+    const reported=async(a,expected,percentage)=>{
+     assert(typeof a.context==='string'&&a.context);
+     const visible=await p.waitForFunction(({id,context,state,percentage})=>{
+      const s=document.querySelector('home-assistant')?.hass?.states?.[id];
+      return s?.context?.id===context&&s.state===state&&s.attributes.supported_features===1&&
+       (percentage===null?!Object.hasOwn(s.attributes,'percentage')&&!Object.hasOwn(s.attributes,'percentage_step'):
+        s.attributes.percentage===percentage&&s.attributes.percentage_step===20);
+     },{id:fanProof.entity,context:a.context,state:expected,percentage});
+     await visible.dispose();
+     assert(await currentOwner()&&await physical(appFrame));
+    };
+    const awaitOldNeutral=async()=>{
+     const state=await appFrame.waitForFunction(el=>{
+      const host=el.closest('.ps-direct-media-controls'),p=host?.querySelector(':scope > p[role="status"]');
+      return el.isConnected&&el.ownerDocument===document&&el===document.activeElement&&!el.disabled&&
+       el.getAttribute('aria-disabled')==='true'&&p?.hidden===false&&p.textContent==='Bedienung derzeit nicht verfügbar.';
+     },anchored,{timeout:5000});
+     await state.dispose();assert.equal(await slider.count(),1);assert(await slider.evaluate((el,old)=>el===old,anchored));
+     assert(await notice.isVisible());
+    };
+    let staleReceipt;
+    try{
+     stage='stock-main-fan-availability';
+     await anchored.focus();assert(await anchored.evaluate(el=>el===document.activeElement&&!el.disabled&&el.value==='40'));
+     assert(!serviceID&&!contextID&&proofNumber===1&&proofReady()&&!writes.length&&!custom.length);
+     core.send({operation:'fan-unavailable'});const lost=await core.receive(5000);
+     assert(editorExact(lost,['phase','context','state'])&&lost.phase==='unavailable'&&lost.state==='unavailable');
+     await reported(lost,'unavailable',null);await awaitOldNeutral();
+     core.send({operation:'fan-restore'});const restored=await core.receive(5000);
+     assert(editorExact(restored,['phase','context','state','percentage'])&&restored.phase==='restored'&&restored.state==='on'&&restored.percentage===40&&restored.context!==lost.context);
+     await reported(restored,'on',40);await awaitOldNeutral();
+     // A real, trusted native range keyboard event on the retained old
+     // focus must be observed but produce no owner attestation or service.
+     staleReceipt=await anchored.evaluateHandle((el,{id,anchor})=>{
+      const row=el.closest('details'),parent=el.parentNode,doc=el.ownerDocument;
+      const g={hits:0,valid:false,stop:()=>el.removeEventListener('change',capture,true)};
+      function capture(e){
+       g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&el.parentNode===parent&&
+        el.ownerDocument===doc&&el===doc.activeElement&&row.open&&row.querySelector(':scope > code')?.textContent===id&&
+        doc.location.hash==='#ps-native-zones'&&doc.defaultView.history.state?.psNativeZone?.anchor===anchor&&
+        el.getAttribute('aria-disabled')==='true'&&!el.disabled&&el.valueAsNumber===100;
+      }
+      el.addEventListener('change',capture,true);return g;
+     },{id:fanProof.entity,anchor:data.anchor});
+     await anchored.press('End');
+     assert(await staleReceipt.evaluate(g=>g.hits===1&&g.valid===true));await bounded(queue);
+     assert(proofNumber===1&&posted===1&&!serviceID&&!contextID&&!writes.length&&!denied.length&&proofReady());
+     core.send({operation:'fan-stale-check'});const stale=await core.receive(5000);
+     assert.deepEqual(stale,{phase:'stale-denied',context:restored.context,state:'on',percentage:40});
+     await reported(stale,'on',40);await awaitOldNeutral();
+     // No DOM injection or stale event simulation. Real keyboard traversal
+     // ends the focus deferral and permits the existing fresh control.
+     await anchored.press('Tab');
+     const detached=await appFrame.waitForFunction(el=>!el.isConnected&&document.activeElement!==el,anchored,{timeout:5000});
+     await detached.dispose();await slider.waitFor();assert.equal(await slider.count(),1);
+     assert(await slider.evaluate((el,old)=>el!==old&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&el.valueAsNumber===40,anchored));
+     assert(!(await notice.isVisible()));
+     stage='stock-main-fan-speed';
+     assert(await owner.evaluate((v,{id,context})=>{
+      v.sample=v.host.hass.states[id];v.url=location.href;
+      return v.sample.state==='on'&&v.sample.attributes.percentage===40&&v.sample.context.id===context&&
+       v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData;
+     },{id:fanProof.entity,context:restored.context}));
+     gesture=await slider.evaluateHandle((el,{id,anchor})=>{
+      const row=el.closest('details'),zone=row.parentElement.closest('details'),parent=el.parentNode;
+      const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentNode===parent&&el.closest('details')===row&&
+       row.open&&zone.open&&zone.contains(row)&&row.querySelector(':scope > code').textContent===id&&
+       zone.querySelector(':scope > summary > [data-ps-stock-zone-title="true"]')?.innerText==='Direct Fixture Zone · Anwesend'&&
+       location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor&&el.valueAsNumber===100;
+      const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('change',capture,true)};
+      function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&
+       !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&current();}
+      el.addEventListener('change',capture,true);return g;
+     },{id:fanProof.entity,anchor:data.anchor});
+     proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await slider.press('End');
+     assert(await gesture.evaluate(g=>g.hits===1&&g.valid===true));await bounded(serviceAck);
+     await reported({context:contextID},'on',100);
+     const actedRange=await gesture.evaluateHandle(g=>g.el);
+     try{
+      const newRange=await appFrame.waitForFunction(({id,old})=>{
+       const row=[...document.querySelectorAll('li > details[open]')].find(x=>x.querySelector(':scope > code')?.textContent===id);
+       const input=row?.querySelector('input[type="range"]');
+       return input&&input!==old&&input.isConnected&&!input.disabled&&input.valueAsNumber===100;
+      },{id:fanProof.entity,old:actedRange},{timeout:5000});
+      await newRange.dispose();
+     }finally{await actedRange.dispose();}
+     assert(serviceID&&contextID&&proofReady()&&await gesture.evaluate(g=>g.hits===1&&g.valid===true));
+     const readback=()=>owner.evaluate((v,{id,ctx,user,opened})=>{
+      const sample=v.host.hass.states[id];
+      return (opened?sample===v.sample:sample!==v.sample&&v.sample.context.id!==ctx)&&sample.state==='on'&&
+       sample.attributes.percentage===100&&sample.attributes.percentage_step===20&&sample.attributes.supported_features===1&&
+       sample.context.id===ctx&&sample.context.user_id===user&&sample.context.parent_id===null;
+     },{id:fanProof.entity,ctx:contextID,user:data.owner,opened:proofNumber===3});
+     assert(await readback());await check();await checkSummary();await release();
+     stage='stock-main-fan-original';
+     assert(await owner.evaluate((v,{id,context})=>{
+      v.sample=v.host.hass.states[id];v.url=location.href;
+      return v.sample.context.id===context&&v.sample.attributes.percentage===100&&v.requests.length===0&&!history.state?.dialog&&!history.state?.dialogData;
+     },{id:fanProof.entity,context:contextID}));
+     gesture=await original.evaluateHandle((el,{id,anchor})=>{
+      const row=el.closest('details'),zone=row.parentElement.closest('details'),parent=el.parentNode;
+      const current=()=>el.isConnected&&el.ownerDocument===document&&el.parentNode===parent&&el.closest('details')===row&&
+       row.open&&zone.open&&zone.contains(row)&&row.querySelector(':scope > code').textContent===id&&
+       location.hash==='#ps-native-zones'&&history.state?.psNativeZone?.anchor===anchor;
+      const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+      function capture(e){g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&
+       !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&current();}
+      el.addEventListener('click',capture,true);return g;
+     },{id:fanProof.entity,anchor:data.anchor});
+     proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(original);assert(await clicked());
+     const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]'),nativeFan=modal.locator('more-info-fan');
+     await dialog.waitFor({state:'attached'});await modal.locator('ha-more-info-info').waitFor();
+     await nativeFan.waitFor();assert.equal(await nativeFan.count(),1);await nativeFan.locator('ha-state-control-fan-speed').waitFor();
+     assert(await nativeFan.evaluate((el,id)=>el.isConnected&&el.stateObj?.entity_id===id&&el.stateObj.state==='on'&&
+      el.stateObj.attributes.percentage===100&&el.stateObj.attributes.supported_features===1,fanProof.entity));
+     await p.waitForFunction(({id,key,registry,actor})=>{
+      const h=document.querySelector('home-assistant'),m=h.shadowRoot.querySelector('ha-more-info-dialog');
+      return (m?._entityId??m?.entityId)===id&&m._entry?.entity_id===id&&m._entry?.id===registry&&m._entry?.unique_id===key&&
+       h.hass.user.id===actor&&h.hass.user.is_admin===true;
+     },{id:fanProof.entity,key:fanProof.uid,registry:fanProof.registry,actor:data.owner});
+     assert(helper&&readID&&entry&&proofReady()&&await clicked()&&await readback());
+     const dismiss=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});
+     await dismiss.waitFor();await operate(dismiss);await dialog.waitFor({state:'detached'});
+     await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled&&g.el.getAttribute('aria-busy')==='false',gesture);
+     assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&
+      !history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame));
+     assert(await clicked()&&await readback());await check();await checkSummary();
+     assert.equal(fanAssets.size,fanPins.size);
+     for(const a of fanAssets.values()){
+      assert(a.delivery&&a.req.frame()===appFrame);await bounded(a.delivery);
+      const response=await a.req.response();assert(response?.request()===a.req&&response.status()===200&&response.frame()===appFrame);
+      const body=await response.body();assert.equal(body.length,a.pin.bytes);assert.equal(require('node:crypto').createHash('sha256').update(body).digest('hex'),a.pin.sha256);
+     }
+    }finally{
+     if(staleReceipt){try{await staleReceipt.evaluate(g=>g.stop());}finally{await staleReceipt.dispose();}}
+     try{await release();}finally{await anchored.dispose();await owner.evaluate(v=>v.stop());}
+    }
+   }
+   if(oneLight){
+    const light=selected.locator('li > details[open]').filter({hasText:data.light});
+    const button=name=>light.getByRole('button',{name:name+': Direct Fixture Light',exact:true});
+    const release=async()=>{
+     if(!gesture)return;
+     try{await gesture.evaluate(g=>g.stop());}finally{await gesture.dispose();gesture=null;}
+    };
+    const press=async(name,state)=>{
+     const target=button(name);await target.waitFor();assert.equal(await target.count(),1);await checkSummary(state);
+     assert(await physical(appFrame)&&proofReady()&&denied.length===0);
+     assert(await owner.evaluate((v,{id,state})=>{
+      v.sample=v.host.hass.states[id];v.url=location.href;
+      return !v.requests.length&&!history.state?.dialog&&!history.state?.dialogData&&
+       !new URL(v.url).searchParams.has('more-info-entity-id')&&v.sample.state===state;
+     },{id:data.light,state}));
+     gesture=await target.evaluateHandle((el,id)=>{
+      const row=el.closest('details'),zone=row.parentElement.closest('details');
+      const current=()=>el.isConnected&&el.ownerDocument===document&&el.closest('details')===row&&row.open&&
+       zone.open&&zone.contains(row)&&row.querySelector(':scope > code').textContent===id&&
+       zone.querySelector(':scope > summary > [data-ps-stock-zone-title="true"]')?.innerText==='Direct Fixture Zone · Anwesend';
+      const g={el,current,hits:0,valid:false,stop:()=>el.removeEventListener('click',capture,true)};
+      function capture(e){
+       g.hits++;g.valid=e.isTrusted&&e.currentTarget===el&&e.composedPath().includes(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&current();
+      }
+      el.addEventListener('click',capture,true);return g;
+     },data.light);
+     proofNumber++;postRequest=appActor=null;attested=actorConfirmed=postFulfilled=postResponse=postDone=false;
+     await operate(target);assert(await clicked());
+    };
+    try{
+     stage='stock-main-light';
+     await press('Licht einschalten','off');await bounded(serviceAck);
+     await p.waitForFunction(id=>document.querySelector('home-assistant').hass.states[id]?.state==='on',data.light);
+     await button('Licht ausschalten').waitFor();
+     await light.locator(':scope > p:not([role])').filter({hasText:/^Aktuell gemeldet: Ein$/}).waitFor();
+     await check('on');await checkSummary('on');assert(serviceID&&contextID&&proofReady()&&await clicked());
+     const readback=()=>owner.evaluate((v,{id,ctx,user,opened})=>{
+      const s=v.host.hass.states[id];
+      return (opened?s===v.sample:s!==v.sample&&v.sample.context.id!==ctx)&&s.state==='on'&&
+       s.context.id===ctx&&s.context.user_id===user&&s.context.parent_id===null;
+     },{id:data.light,ctx:contextID,user:data.owner,opened:proofNumber===3});
+     assert(await readback());await release();
+     stage='stock-main-original';
+     await press('Original in Home Assistant öffnen','on');
+     const modal=p.locator('ha-more-info-dialog'),dialog=modal.locator('ha-adaptive-dialog[open]');
+     await dialog.waitFor({state:'attached'});
+     await modal.locator('ha-more-info-info').waitFor();
+     const toggle=modal.locator('ha-state-control-toggle ha-control-switch').getByRole('switch');
+     await toggle.waitFor();assert.equal(await toggle.getAttribute('aria-checked'),'true');
+     await p.waitForFunction(id=>{
+      const m=document.querySelector('home-assistant').shadowRoot.querySelector('ha-more-info-dialog');
+      return (m?._entityId??m?.entityId)===id&&m._entry?.entity_id===id;
+     },data.light);
+     assert(helper&&readID&&entry&&proofReady()&&await readback());await check('on');
+     stage='stock-main-return';
+     const dismiss=modal.getByRole('button',{name:'Close',exact:true}).filter({visible:true});
+     await dismiss.waitFor();await operate(dismiss);await dialog.waitFor({state:'detached'});
+     await appFrame.waitForFunction(g=>g.current()&&g.el===document.activeElement&&!g.el.disabled&&
+      g.el.getAttribute('aria-busy')==='false',gesture);
+     assert(await owner.evaluate(v=>v.requests.length===1&&v.requests[0]&&v.url===location.href&&
+      !history.state?.dialog&&!history.state?.dialogData&&v.panel.shadowRoot.activeElement===v.frame));
+     assert(await clicked()&&await readback());await check('on');await checkSummary('on');
+    }finally{
+     try{await release();}finally{await owner.evaluate(v=>v.stop());}
+    }
+   }
+   }
+   await held.dispose();
+   stage='stock-main-audit';assert.equal(c.pages().length,1);await bounded(queue);
+   const counts=editorCase?editorCounts(editorCase):zoneLabelMode?{proofs:zoneLabelSave?3:2,watches:zoneLabelSave?8:4,lists:zoneLabelSave?2:1,offs:zoneLabelSave?8:4}:null;
+   const proofs=counts?counts.proofs:actionService||m5?3:brainOriginal||zoneBJourney||observationMode?2:1;
+   if(m5){
+    assert(!helper&&!readID&&!serviceID&&!contextID&&!gesture&&m5.done===3&&m5.wires.size===3);
+    assert.equal(effectAssets.size,m5.modules.size);
+    await bounded(Promise.all([...effectAssets.values()].map(async entry=>{
+     assert(entry.delivery&&await entry.finished);await entry.delivery;
+     const response=await entry.req.response();
+     assert(entry.req.frame()===appFrame&&response?.request()===entry.req&&response.status()===200&&
+      response.frame()===appFrame&&m5.hash(await response.body())===entry.sha);
+    })));
+    assert(await physical(appFrame));assert(await owner.evaluate(v=>{v.stop();return v.requests.length===0;}));
+    assert.deepEqual(consoleEvidence,{typeError:0,referenceError:0,otherError:0,failedHostCheck:0});
+   }
+   if(currentMiniStock){
+    await verifyCurrentMiniAssets('mini');
+    if(m5){await verifyCurrentMiniAssets('full-overview');await verifyCurrentMiniAssets('full-zone');}
+    const observationReturned=!!observationMode&&observationMode!=='--zone-observation-no-profile';
+    if(observationReturned){
+     assert(observationReturnBasis()&&Number.isSafeInteger(observationReturnMiniCanvasId)&&observationReturnMiniCanvasId>0&&observationReturnMiniCanvasId!==singletonMiniCanvasId);
+     await verifyCurrentMiniAssets('observation-return-mini');
+    }else assert(!observationReturnArmed&&observationReturnMiniCanvasId===null);
+    assert(Number.isSafeInteger(singletonMiniCanvasId)&&singletonMiniCanvasId>0);
+    assert.deepEqual([...new Set([...currentMiniCounts.keys()].map(key=>key.split('|')[0]))].sort(),
+     m5?['full-overview','full-zone','mini']:observationReturned?['mini','observation-return-mini']:['mini']);
+    console.log('STOCK_CURRENT_SINGLETON_MINI '+JSON.stringify({anchor:data.anchor,root:currentMiniRootReceipt.id,mask:8191,selectedDraw:[4,5123,204930,0],miniCanvas:singletonMiniCanvasId,
+     ...(observationMode?{observationMode,observationReturnMiniCanvasId}:{}),phases:[...currentMiniCounts]}));
+   }
+   assert.equal(proofNumber,proofs);assert(proofReady());
+   assert(postRequest&&postFulfilled&&postResponse&&postDone&&postRequest.frame()===appFrame);
+   assert(hostOps.size===3&&hostAck.size===3&&winter&&!checking);
+   closing=true;
+   await bounded(c.close());await owner.dispose();
+   assert.deepEqual([sockets,authFrames,tokens,loginSteps,authRequests,popups,inventoryReads,historyReads],[1,1,1,2,0,0,0,0]);
+   assert.equal(actorRequests.size,0);assert(mocks.includes('supervisor/ingress/info'));
+   assert.deepEqual([denied,writes,custom,customResults],[[],zoneLabelSave?['config/entity_registry/update']:actionService?['call_service']:[],[],[]]);assert.equal(consoleEvidence.failedHostCheck,0);
+   const {ping=0,'supervisor/ingress/validate_session':keepalive=0,unsubscribe_events:off=0,...reads}=traffic.frame;
+   assert.deepEqual(reads,{'auth/current_user':proofs,subscribe_events:counts?counts.watches:4,...Object.fromEntries(lists.map(k=>[k,counts?counts.lists:1])),...(m5?Object.fromEntries(m5.reads.map(k=>[k,1])):{}),...(observationMode&&observationMode!=='--zone-observation-no-profile'?{'history/history_during_period':1}:{})});
+   assert.equal(off,offs.size);
+   if(zoneLabelMode){
+    assert.equal(off,counts.offs);assert.equal(labelHostEvents.size,1);assert.equal(labelHostAck.size,1);assert(labelOriginal&&labelPreviousEntry&&helper&&labelResults.size===labelOps.size);
+    assert.deepEqual([...labelOps.values()].filter(x=>x==='context-list'||x==='context-watch').sort(),['context-list','context-watch']);
+    assert.equal([...labelOps.values()].filter(x=>x==='entry').length,1);
+    if(zoneLabelSave)assert(labelPhase==='returned'&&labelWriteAck&&labelAppEvent&&labelHostEvent&&labelRefresh&&labelOffAck.size===4);
+    else assert(labelPhase==='close'&&labelWrite===null&&!labelRegistryEvent&&!labelOffs.size&&!labelRefresh);
+    console.log('STOCK_LABEL_PROOF '+JSON.stringify({mode:zoneLabelMode,entry:1,contextList:1,contextWatch:1,contextOff:[...labelOps.values()].filter(x=>x==='context-off').length,save:Number(labelWrite!==null),saveAck:Number(labelWriteAck),parentEvent:Number(labelHostEvent),appEvent:Number(labelAppEvent),displayRefresh:Number(labelRefresh),oldWatchOffs:labelOffAck.size,selectedReturn:zoneLabelSave,proofs:proofNumber}));
+   }
+   if(editorCase){
+    assert.equal(off,counts.offs);assert.equal([...editorWire.values()].filter(v=>v.phase==='original').length,1);
+    assert.equal(editorResults.size,editorWire.size);assert.equal(Number(!!moduleRequest)+Number(!!returnedModule),counts.moduleReads);
+    assert(editorCase.edit?editorPhase==='returned'&&editorOffAck.size===4&&!!editorConfig&&!!editorChunk:editorPhase==='app'&&!editorConfig&&!editorChunk&&!editorOffs.size);
+   }
+   console.log('Stock WS counts '+JSON.stringify({hostBeforeFrame:traffic.host,afterFrame:reads,ping,keepalive,off}));
+   assert.deepEqual(httpEvidence,Array.from({length:proofs},()=>({kind:'attestation',status:200,receipt:'available'})));
+   app.send({operation:'audit'});const appAudit=await app.receive(5000);
+   if(observationMode){
+    const count=observationMode==='--zone-observation'?2:1;
+    assert.deepEqual(appAudit,{audit:{attest:proofs,inventory:0,history:0,owner_checks:proofs+count*2,observation_inspect:count,service_history:0},observation_local_unchanged:true});
+    assert.equal(observationLocalRequests.length,count);assert.equal(observationLocalReplies.length,count);
+    assert.equal(observationHistoryReceipt,observationMode!=='--zone-observation-no-profile');assert(!observationRelease&&observationAsset);
+    console.log('STOCK_ZONE_OBSERVATION '+JSON.stringify({mode:observationMode,history:Number(observationHistoryReceipt),local_inspects:count,local_unchanged:true,stale_denied:observationMode==='--zone-observation-stale'}));
+   }else assert.deepEqual(appAudit.audit,{attest:proofs,inventory:0,history:0,owner_checks:proofs});
+   core.send({operation:'audit'});const actual=await core.receive(5000);
+   assert.deepEqual(actual,{audit:{services:m5?2:actionService?1:0,registry:zoneLabelSave?1:0},registry_unchanged:true,native_absent:true,
+    light_unchanged:!oneLight,temperature_unchanged:true,...((rulesScenes||zoneBJourney)?{rules_scenes_unchanged:true}:{}),...(zoneBJourney?{zone_b_journey_unchanged:true}:{}),...(houseShared?{house_shared_unchanged:true}:{}),...(rulesCurrent?{rules_current_unchanged:true}:{}),...(editorCase?{editor_yaml_unchanged:true}:{}),...(oneLight?{light_context:contextID,light_actor:data.owner,light_state:'on'}:{}),
+    ...(dailyFan?{fan_context:contextID,fan_actor:data.owner,fan_state:'on',fan_percentage:100,fan_availability_transitions:2,fan_registry_unchanged:true}:{}),
+    ...(m5?{effect:m5.seed,withdrawn:m5.domain==='light'?'context':'timer.finished'}:{}),
+    ...(m3?{brain_roster_unchanged:true,brain_states_unchanged:true}:{}),...(observationMode?{zone_observation_unchanged:true}:{}),
+    ...(zoneLabelMode?{zone_label:{entity:zoneLabelEntity,registry:labelProof.registry,state:'off',labels:zoneLabelSave?[zoneLabelKeep,zoneLabelTag]:[zoneLabelKeep],
+     one_registry_event:zoneLabelSave,all_other_entries_unchanged:true}}:{})});
+   if(houseShared)assert(houseTerminal&&actual.house_shared_unchanged&&actual.audit.services===0&&actual.audit.registry===0);
+   if(houseOverview)assert(houseTerminal&&houseSeed&&actual.audit.services===0&&actual.audit.registry===0&&actual.brain_roster_unchanged&&actual.brain_states_unchanged);
+   if(m3){assert.equal(!!readID,brainOriginal);assert.equal(!!entry,brainOriginal);assert.equal(!!helper,brainOriginal);assert(!serviceID&&!contextID);
+    brainTerminal=m3Receipt;}
+   stage='stock-main-cleanup';return;
+  }
   stage='direct-app-cockpit';
   const branch=frame.locator('.ps-habitus-branch[data-anchor-id="'+data.anchor+'"]');
   async function cockpitEvidence(){return frame.locator('body').evaluate((body,{anchor,ingress})=>{
@@ -218,6 +3232,34 @@ async function stop(f){if(!f)return;f.child.stdin.end();await new Promise(ok=>f.
   assert.deepEqual(actual,{audit:{services:0,registry:0},registry_unchanged:true,native_absent:true,light_unchanged:true,temperature_unchanged:true});
   console.log('PASS direct stock App '+width+' marked; genuine one owner login; selected visible primary zone and exact original stock modal/editable settings/return; actual stock Registry and Recorder selected read; no native integration, no second login/popup/write; Supervisor boundary simulated; custom capability attempts '+custom.length);
   await c.close();
- }catch(error){console.error('Direct stock fixture failed at '+stage+': '+error.name);throw error;}
- finally{await b?.close();await Promise.all([stop(core),stop(app)]);}
+ }catch(error){
+  try{if(diagnose)await diagnose(error);}catch{console.error('M1 diagnostic unavailable');}
+  console.error('Direct stock fixture failed at '+stage+': '+error.name);throw error;
+ }
+ finally{
+  if(mainApp){
+   try{if(b)await bounded(b.close());}finally{
+    const results=await Promise.allSettled([stopMain(core),stopMain(app)]);
+    for(const result of results)if(result.status==='rejected')throw result.reason;
+   }
+   if(stage==='stock-main-cleanup'){
+    if(houseOverview){assert(houseTerminal);console.log('M6_HOUSE_OVERVIEW_PROOF '+JSON.stringify(houseTerminal));}
+    if(houseShared){assert(houseTerminal);console.log('M6_HOUSE_SHARED_PROOF '+JSON.stringify(houseTerminal));}
+    if(m5)console.log('PASS M5 '+width+' '+m5.domain+', 5 selected current SVG links, '+(m5.domain==='light'?'context change':'timer.finished')+
+     ' withdrew current links, history retained, 2 inert rule calls, 0 browser writes, simulated Supervisor');
+    else if(miniMode){assert(brainTerminal?.mini);console.log('M3_MINI_PROOF '+JSON.stringify(brainTerminal));console.log('PASS stock Main App selected Mini '+width+', one existing owner, selected Mini/Full/Back/fresh B, stock Original, zero writes, simulated Supervisor');}
+    else if(brainMode){assert(brainTerminal);console.log('M3_BRAIN_PROOF '+JSON.stringify(brainTerminal));console.log('PASS stock Main App Brain '+width+' '+brainMode+', one owner, 4 registry ACKs, 3 reads, 0 writes, '+(brainOriginal?'one Original + exact entity read + focus, real R48':'partial symbolic only')+', simulated Supervisor');}
+    else if(zoneBCrosslinks){assert(crosslinkTerminal);console.log('CROSSLINK_PROOF '+JSON.stringify(crosslinkTerminal));console.log('PASS stock Main App '+width+', direct Zone B journey and trusted Zone ↔ Scenes and Zone ↔ Automationen crosslinks with exact History and Back, no capture or rule detail read or writes, one stock owner, native absent, simulated Supervisor');}
+    else if(observationMode)console.log('PASS stock Main App '+width+', '+observationMode+', genuine selected Recorder scope, no learning or writes, simulated Supervisor');
+    else if(houseShared)console.log('PASS stock Main App '+width+', M6 House shared/unknown/hidden switch at-read, zero writes, no registered grouping or Atlas claim, simulated Supervisor');
+    else if(zoneBJourney)console.log('PASS stock Main App '+width+', direct Zone B → Original + exact focus → Brain → Automationen → Szenen → Back twice, 0 writes, one stock owner, native absent, simulated Supervisor');
+    else if(rulesCurrent)console.log('PASS stock Main App '+width+', current selected rule/scene Original and Details invitations only, 0 writes, no native, simulated Supervisor');
+    else if(zoneLabelMode)console.log('PASS stock Main App '+width+', '+zoneLabelMode+', genuine stock label Settings, '+(zoneLabelSave?'one unchanged-identity label Save and fresh same-zone return':'no writes, original focus return')+', zero services, native absent, simulated Supervisor');
+    else if(editorCase)console.log('PASS stock Main App '+width+', '+editorMode+', exact stock Original '+(editorCase.edit?'editor GET, browser Back and fresh focus':'same-frame close and focus')+', zero writes, no native, simulated Supervisor');
+    else if(dailyFan)console.log('PASS stock Main App '+width+', one genuine stock FanEntity availability loss/restore, stale focused change denied zero wire, one fan.set_percentage with matching context, Original + exact entity read + focus, simulated Supervisor');
+    else console.log('PASS stock Main App '+width+', one owner, 4 registry ACKs, 3 reads, '+
+      (oneLight?'one inert light.turn_on with matching context, Original + one entity read + focus':'0 writes')+', simulated Supervisor');
+   }
+  }else{await b?.close();await Promise.all([stop(core),stop(app)]);}
+ }
 })().catch(error=>{console.error(error.name);process.exitCode=1;});

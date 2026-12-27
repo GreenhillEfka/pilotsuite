@@ -300,7 +300,7 @@ def register_chat(app: web.Application, settings: Settings, web_dir: Path, archi
         text = (web_dir/'chat.html').read_text(encoding='utf-8')
         if product and not native_hermes and settings.hermes_catalog_configured:
             text = text.replace('Kein gültiger separater Hermes-Anschluss in der App-Konfiguration bestätigt.',
-                                'Hermes API-Passwort in der App-Konfiguration vorhanden; Modellliste noch nicht geprüft.')
+                                'Hermes API-Passwort in der App-Konfiguration vorhanden; Modellliste noch nicht geprüft. Stand beim App-Start; kein Live-Nachweis.')
         if product:
             text = (text.replace('<body class="house-chat ps-workspace-ready">', '<body class="house-chat ps-workspace-ready" data-chat-product="true">')
                     .replace('class="panel brain-panel" id="brain-map"', 'class="panel brain-panel" id="brain-map" hidden')

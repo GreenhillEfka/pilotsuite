@@ -258,11 +258,17 @@ async def run(expected_core):
             async def recorder_executor(fn,h,start,end,entities,*args):
                 assert set(entities)=={ANCHOR} and end-start==timedelta(hours=2)
                 calls.append(tuple(entities))
-                def row(minute,value):
-                    dt=start+timedelta(minutes=minute);return SimpleNamespace(entity_id=ANCHOR,state=value,
-                        last_updated=dt,last_changed=dt,attributes={'device_class':'occupancy'})
-                data={ANCHOR:[row(-1,'on'),row(1,'off'),row(9,'on'),row(12,'off'),row(23,'on'),
-                    row(25,'off'),row(38,'on'),row(40,'unknown'),row(41,'off')]}
+                def row(minute,value,changed=None,restored=False):
+                    dt=start+timedelta(minutes=minute)
+                    return SimpleNamespace(entity_id=ANCHOR,state=value,last_updated=dt,
+                        last_changed=dt if changed is None else start+timedelta(minutes=changed),
+                        attributes={'device_class':'occupancy',**({'restored':True} if restored else {})})
+                # Synthetic Recorder rows only; same-state changed last_changed
+                # is a conservative continuity break, not inferred physical activity.
+                data={ANCHOR:[row(-1,'on'),row(1,'off'),row(3,'off',changed=1),row(9,'on'),
+                    row(10,'off'),row(11,'off'),row(11.5,'on'),
+                    row(12,'off'),row(23,'on'),row(25,'off'),row(38,'on'),
+                    row(40,'unknown'),row(41,'off'),row(42,'on',restored=True),row(43,'on'),row(44,'off')]}
                 if change=='helper':
                     state=hass.states.get(HELPER)
                     hass.states.async_set(HELPER,'12',state.attributes)
@@ -274,7 +280,7 @@ async def run(expected_core):
             with patch.object(recorder,'get_instance',return_value=SimpleNamespace(async_add_executor_job=recorder_executor)):
                 result=await call()
                 assert result['status']=='observed' and result['baseline']==10 and result['candidate']==11
-                assert result['observed_return_gaps']==3 and result['known_gaps']==1 and result['initial_sample']
+                assert result['observed_return_gaps']==3 and result['known_gaps']==3 and result['initial_sample']
                 assert result['coverage_confirmed'] is False and result['origin']=='unknown'
                 assert [v['covered'] for v in result['variants']]==[1,1,1,2,2] and result['selected']['covered']==2
                 assert not any(key in result for key in ('score','recommendation','timer','raw','config','replay'))
@@ -308,7 +314,9 @@ async def run(expected_core):
                 async def resolve(anchor,rule_id,helper,path):
                     return current_afterrun(hass,admin,anchor,rule_id,helper,path)
                 review=await read_observed_native_review(hass,inputs,resolve=resolve,include_quality=True)
-                assert review['observed_return_gaps']['observed']==3
+                observed=review['observed_return_gaps']
+                assert observed['observed']==3 and observed['gaps']==3 and observed['initial_sample']
+                assert [v['covered'] for v in observed['variants']]==[1,1,1,2,2] and observed['selected']['covered']==2
                 assert review['quality']['status']=='evidence_source_unavailable'
                 assert review['quality']['baseline'] is None and review['quality']['candidate'] is None
             await hass.async_block_till_done();stop()

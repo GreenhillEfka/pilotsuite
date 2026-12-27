@@ -1,10 +1,19 @@
 /* Presentation-only helpers: no configuration storage, inference or execution authority. */
 (function(root) {
   'use strict';
-  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.16","protocol":3,"backend":"96e82687f8b2b9483b2b997cb58c66076756b0d35918fcdac2d2293fb3b52252","frontend":"449d39b5c9387561280cdc6161bdf6c15dfbbd595489a2cabcaae25fc67c6482"});
+  const PS_NATIVE_BUILD=Object.freeze({"version":"0.1.17","protocol":3,"backend":"ea927c2aacd8561640e5df0f8865853c18fd37809c4dd1cc52289c89794d58be","frontend":"23316072e04ea0beddd16a0c86569ae92d9b799276156e7b02bcc717ad2687c0"});
+  const PS_APP_PANEL_BUILD=Object.freeze({"version":"0.1.0-alpha.145","generation":"f79dc8a5acb61806c4749eb85244fb2ae6d04edd1f5541a31f44130462b99285"});
   const nativeBuildDiagnosis=status=>{
     if(!status||typeof status.backendBuild!=='string'||!/^[a-f0-9]{64}$/.test(status.backendBuild))return 'unknown';
     return status.version===PS_NATIVE_BUILD.version&&status.protocol===PS_NATIVE_BUILD.protocol&&status.backendBuild===PS_NATIVE_BUILD.backend?'expected':'different';
+  };
+  const releaseVersionNewer=(installed,latest)=>{
+   const parts=value=>{
+    const m=typeof value==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-(alpha|beta|rc)\.(0|[1-9]\d{0,8}))?$/.exec(value);
+    return m?[+m[1],+m[2],+m[3],['alpha','beta','rc',undefined].indexOf(m[4]),Number(m[5]??0)]:null;
+   };
+   const a=parts(installed),b=parts(latest);if(!a||!b)return false;
+   const i=a.findIndex((value,i)=>value!==b[i]);return i>=0&&b[i]>a[i];
   };
   const views = Object.freeze(['cockpit','config','documentation']);
   const primaryView = view => views.includes(view)?view:'cockpit';
@@ -143,11 +152,32 @@
   function zoneNavigationName(name){
     return typeof name==='string'?name.replace(/^[\p{White_Space}\uFEFF\u200B\u2060]+/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+Zonenpräsenz$/iu,'').replace(/[\p{White_Space}\uFEFF\u200B\u2060.·•∙⋅‧․．。]+$/u,''):name;
   }
+  // Current, admitted zones only. Reserve real names before adding an anchor.
+  function zoneNavigationLabels(zones){
+    const labels=new Map(),taken=new Set(),duplicates=new Set();
+    const key=s=>s.normalize('NFC').replace(/\s+/gu,' ').trim();
+    for(const {id,name} of zones){
+      const label=zoneNavigationName(name)||id,k=key(label);
+      if(taken.has(k))duplicates.add(k);
+      labels.set(id,label);taken.add(k);
+    }
+    for(const [id,name] of labels)if(duplicates.has(key(name))&&name!==id){
+      const base=name+' ('+id+')';let label=base;
+      for(let n=2;taken.has(key(label));n++)label=base+' #'+n;
+      taken.add(key(label));labels.set(id,label);
+    }
+    return labels;
+  }
   // Dispatch hint only: never resolve a room, value, permission or operation
   // here. All current/ambiguous/unsupported answers remain native dialog.
   function localStyxMeasurementIntent(text){
     if(typeof text!=='string'||!text.trim()||text.length>2500)return false;
-    const words=text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+    const phrase=text.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu,' ');
+    if(/^präsenzsignal (?:erklären|definition|bedeutung|interpretieren|verstehen)\??$/u.test(phrase))return false;
+    // Signal prompt or short named request only. The chooser owns zone selection.
+    if(/^ist (?:die präsenz|das präsenzsignal)(?: (?:in|im) .+)? aktiv\??$/u.test(phrase)||
+       /^präsenzsignal (?:(?:in|im) )?(?:[\p{L}\p{N}_.-]+|„[^“]+“)\??$/u.test(phrase))return true;
+    const words=phrase.match(/[\p{L}\p{N}]+/gu)??[];
     const measurement=word=>/^(?:(?:raum)?temperatur(?:en|wert)?|luftfeucht(?:e|igkeit)|feuchte|feuchtigkeit|lux|beleuchtungsstärke|lichtstärke|helligkeit|helligkeits(?:mess)?wert|raumausleuchtung|(?:raum)?beleuchtungsgrad)$/.test(word);
     const location=words.some(word=>/^(?:im|am|in|auf|für|vom|von|aus|beim|unter|unser\w*|mein\w*|hier|daheim|zuhause)$/.test(word));
     // "Arbeitsbereich Temperatur" is also a local candidate. Only purely
@@ -158,7 +188,7 @@
     // The existing measurement-only native branch may ask for an explicit term.
     return location&&words[0]==='wie'&&['warm','kalt','heiß','feucht','hell'].includes(words[1]);
   }
-  const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,nativeBuildDiagnosis,zoneNavigationName,localStyxMeasurementIntent,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
+  const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,appPanelBuild:PS_APP_PANEL_BUILD,nativeBuildDiagnosis,releaseVersionNewer,zoneNavigationName,zoneNavigationLabels,localStyxMeasurementIntent,views,primaryView,roles,modules,number,count,preferences,current,metric,diff,
     effectiveRoles,roleOrigin,rolesForSave,temperatureComparison,retainedIntegrity,connectionSummary,appConnectionSummary,panelCapability});
   if(typeof module!=='undefined' && module.exports) module.exports=api;
   if(root) root.PilotSuiteWorkspaceModel=api;

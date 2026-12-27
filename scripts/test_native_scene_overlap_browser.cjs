@@ -19,7 +19,7 @@ const {webkit}=require(process.env.PILOTSUITE_PLAYWRIGHT||'playwright');
   if(app){assert.equal(await button.count(),0);await page.close();continue;}
   await button.click();await page.evaluate(()=>reads[0].resolve(report));
   const row=host.getByText('Fixture light: Fixture Rule → Ein',{exact:true});await row.waitFor();
-  await host.getByText('Konfigurierte Gegenrichtung, Zeitpunkt/Bedingungen nicht geprüft.',{exact:true}).waitFor();
+  await host.getByText('Bei der Prüfung konfigurierte Gegenrichtung; aktueller HA-Regelstatus nicht bestätigt. Zeitpunkt/Bedingungen nicht geprüft.',{exact:true}).waitFor();
   assert.deepEqual(await page.evaluate(()=>reads.map(r=>[r.operation,r.args])),[['scene_difference',{anchor:'binary_sensor.demo',entity:'scene.fixture',revision:'scene-r1',overlap_revision:'a'.repeat(64)}]]);
   await button.click();await page.evaluate(()=>reads[1].resolve({...report,overlap_review:{...report.overlap_review,rows:[{...report.overlap_review.rows[0],entity:'light.foreign'}]}}));
   await host.getByText('Gegenrichtungen konnten nicht bestätigt werden. Szene erneut vergleichen.',{exact:true}).waitFor();assert.equal(await row.count(),0);

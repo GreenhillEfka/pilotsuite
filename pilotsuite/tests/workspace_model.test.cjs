@@ -34,24 +34,27 @@ test('App connection separates own HA session from last reported background read
  assert.equal(pair(true,ready).background,pair(false,ready).background);
  assert.equal(pair('true',ready).session,pair(false,ready).session);
 });
-test('existing App connection renders both observations from independent cached receipts without IO',()=>{
+function connectionFixture(ingressNative){
  const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
  const source=fs.readFileSync(path.join(__dirname,'../pilotsuite/web/workspace.js'),'utf8');
- const extract=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+ const extract=(start,end)=>{const a=source.indexOf(start),b=source.indexOf(end,a);assert(a>=0&&b>a);return source.slice(a,b);};
  const noop=()=>{}, calls={reads:0};
- const context={M,nativeFacade:null,dashboardStatus:null,ingressNative:true,operatorPreview:false,
+ const context={M,nativeFacade:null,dashboardStatus:null,ingressNative,operatorPreview:false,
   connectionStatusNode:{textContent:''},connectionHintNode:{textContent:''},backgroundStatusNode:{textContent:''},connection:{textContent:''},
   updateZoneEditorMenu:noop,updateSwaggerHandoff:noop,updateSceneEditorHandoff:noop,updateMaintenanceAttestation:noop,
   fetch:()=>{calls.reads++;throw Error('unexpected status fetch');}};
  vm.createContext(context);
- vm.runInContext(extract(' function updateConnectionSettings(){',' const nativeBase=')+
+ vm.runInContext(extract(' function mainStockConnectionSummary(){',' const nativeBase=')+
   extract(' function renderConnection(){',' function render(){'),context);
- const show=()=>vm.runInContext('updateConnectionSettings();renderConnection()',context);
+ return {context,calls,show:()=>vm.runInContext('updateConnectionSettings();renderConnection()',context),render:()=>vm.runInContext('renderConnection()',context)};
+}
+test('legacy noncanonical App connection still renders independent cached receipts without IO',()=>{
+ const {context,calls,show,render}=connectionFixture(false);
  const ready={ready:true,home_assistant:{connected:true,event_stream_connected:true,snapshot_fresh:true,last_refresh_at:'2026-11-27T23:55:01Z'}};
  context.dashboardStatus=ready;show();
  assert.match(context.connectionStatusNode.textContent,/nicht verbunden/u);
  assert.match(context.backgroundStatusNode.textContent,/geprüfter Bestand/u);
- assert.equal(context.connection.textContent,context.backgroundStatusNode.textContent);
+ assert.equal(context.connection.textContent,M.connectionSummary(ready));
  context.nativeFacade={connection:{connected:true},panelContract:{mode:'native',legacy:false}};show();
  assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
  assert.match(context.connectionHintNode.textContent,/Rechte/u);
@@ -59,13 +62,33 @@ test('existing App connection renders both observations from independent cached 
  assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
  assert.equal(context.connectionHintNode.textContent,'Bestehende Home-Assistant-Sitzung: Habituszonen, 3D-Brain, lokale Styx-Zonenauskunft und Habitus-Engine. Direktbedienung dort, wo sie verfügbar ist; weitere Gerätefunktionen im Home-Assistant-Originaldialog.');
  context.dashboardStatus={home_assistant:{last_refresh_at:ready.home_assistant.last_refresh_at}};
- vm.runInContext('renderConnection()',context); // existing passive status refresh hook
+ render();assert.equal(context.connection.textContent,M.connectionSummary(context.dashboardStatus));show();
  assert.match(context.backgroundStatusNode.textContent,/nicht aktuell/u);
  assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
  context.dashboardStatus=null;show();
  assert.match(context.backgroundStatusNode.textContent,/noch kein bestätigter Bestand/u);
  context.nativeFacade.connection.connected=false;show();
  assert.match(context.connectionStatusNode.textContent,/nicht verbunden/u);
+ assert.equal(calls.reads,0);
+});
+test('canonical App connection uses only the exact current direct stock publication, not cached background or legacy facade',()=>{
+ const {context,calls,show,render}=connectionFixture(true);
+ const ready={ready:true,home_assistant:{connected:true,event_stream_connected:true,snapshot_fresh:true,last_refresh_at:'2026-11-27T23:55:01Z'}};
+ const denied=()=>{assert.match(context.connectionStatusNode.textContent,/nicht verbunden/u);assert.equal(context.backgroundStatusNode.textContent,'Direkter Home-Assistant-Bestand derzeit nicht bestätigt');assert.equal(context.connection.textContent,context.backgroundStatusNode.textContent);};
+ context.dashboardStatus=ready;show();denied();
+ context.nativeFacade={connection:{connected:true},panelContract:{mode:'native',legacy:false},readDirectStockPublication:()=>assert.fail('never consume a legacy publication')};show();denied();
+ let current=true,complete=false,zones=[{id:'binary_sensor.a'},{id:'binary_sensor.b'}];
+ context.nativeFacade={connection:{get connected(){return current}},panelContract:{mode:'stock',appDirect:true},readDirectStockPublication:()=>({status:'current',current:()=>current,zones,completeRoster:complete})};
+ show();assert.match(context.connectionStatusNode.textContent,/: verbunden$/u);
+ assert.equal(context.backgroundStatusNode.textContent,'Direkter Home-Assistant-Bestand: 2 lesbare Habitus-Zonen · Bestand nicht vollständig bestätigt');
+ assert.equal(context.connection.textContent,context.backgroundStatusNode.textContent);
+ assert.match(context.connectionHintNode.textContent,/Bedienung und Originaldialog bei bestätigten, unterstützten Geräten/u);
+ context.dashboardStatus={home_assistant:{connected:false,last_refresh_at:ready.home_assistant.last_refresh_at}};render();
+ assert.match(context.backgroundStatusNode.textContent,/2 lesbare Habitus-Zonen/u);
+ complete=true;zones=[{id:'binary_sensor.a'}];show();
+ assert.equal(context.backgroundStatusNode.textContent,'Direkter Home-Assistant-Bestand: 1 lesbare Habitus-Zonen');
+ current=false;show();denied();
+ context.nativeFacade=null;context.dashboardStatus=ready;show();denied();
  assert.equal(calls.reads,0);
 });
 test('foundation navigation remaps all deferred views to zones',()=>{

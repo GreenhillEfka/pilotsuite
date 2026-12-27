@@ -129,11 +129,92 @@ class NativeBuildIdentityTests(unittest.TestCase):
         brain_assets = tuple(BUILDER.__globals__["REVIEWED_APP_MODULES"]) + tuple(BUILDER.__globals__["REVIEWED_DATA_SHA256"])
         app = Path("pilotsuite/pilotsuite")
         for name in (Path("hacs.json"), GEN["APP_MODEL"], GEN["APP_ZONE"],
-                     app / "panel_assets.py", app / "web/brain-scene.js",
+                     app / "__init__.py", app / "panel_assets.py", app / "web/brain-scene.js",
                      *(app / "web/app-panel" / asset for asset in brain_assets)):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes((ROOT / name).read_bytes())
+
+    def test_pure_committed_native_and_app_owned_generation_projection(self):
+        """Exercise the strict pre-assembly source validator; no ZIP build."""
+        app = Path("pilotsuite/pilotsuite")
+        model = app / "web/workspace-model.js"
+        zone = app / "web/app-panel/zone-v27.js"
+        mirror = app / "web/app-panel/brain-v7.js"
+        metadata = app / "__init__.py"
+        helper = runpy.run_path(str(SCRIPTS / "app_panel_identity.py"))
+        marker = helper["APP_PANEL_BUILD_MARKER"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.materialize(root)
+            def git(*args):
+                return subprocess.check_output(("git", "-C", str(root), *args), stderr=subprocess.STDOUT)
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD").decode().strip()
+            git("init", "-q")
+            base = commit()
+            globals_ = BUILDER.__globals__
+            previous = globals_["git"]
+            globals_["git"] = git
+            verify_app = globals_["verify_committed_app_brain"]
+            verify_source = globals_["verify_committed_source_identity"]
+            try:
+                self.assertIsNone(verify_app(base, self.records))
+                self.assertIsNone(verify_source(base, self.records))
+                version = helper["app_panel_generation"](helper["read_app_web_assets"](root / app / "web"))["version"]
+                def regenerate_markers_only():
+                    # Even a valid fresh App generation cannot legitimize a
+                    # noncanonical shared mirror or an unlisted panel asset.
+                    web = helper["read_app_web_assets"](root / app / "web")
+                    records = helper["regenerate_app_panel_markers"](web, version)
+                    for name in helper["APP_PANEL_BUILD_PATHS"]:
+                        (root / app / "web" / name).write_bytes(records[name])
+                def wrong_generation():
+                    for path in (model, zone):
+                        p = root / path
+                        p.write_bytes(marker.sub(lambda m: m[1]+b"f"*64+m[4], p.read_bytes(), count=1))
+                def adulterated_zone():
+                    with (root / zone).open("ab") as f:
+                        f.write(b"\n// Extra App zone behavior.\n")
+                    regenerate_markers_only()
+                def adulterated_mirror():
+                    with (root / mirror).open("ab") as f:
+                        f.write(b"\n// Extra App Brain behavior.\n")
+                    regenerate_markers_only()
+                def extra_panel():
+                    (root / app / "web/app-panel/extra.js").write_bytes(b"// Unlisted.\n")
+                    regenerate_markers_only()
+                def missing_panel():
+                    (root / mirror).unlink()
+                def symlink_panel():
+                    (root / mirror).unlink()
+                    (root / mirror).symlink_to("zone-v27.js")
+                def remove_owned_generation():
+                    (root / zone).write_bytes(self.records["zone.js"].replace(b"import('/pilotsuite-single-action/", b"import('./"))
+                    p = root / model
+                    altered = marker.sub(b"", p.read_bytes(), count=1).replace(
+                        helper["MODEL_EXPORT"], b"const api=Object.freeze({nativeBuild:PS_NATIVE_BUILD,", 1)
+                    p.write_bytes(altered)
+                def wrong_version():
+                    p = root / metadata
+                    p.write_bytes(p.read_bytes().replace(version.encode(), b"0.1.0-alpha.999999", 1))
+                for mutate in (wrong_generation, adulterated_zone, adulterated_mirror,
+                               extra_panel, missing_panel, symlink_panel,
+                               remove_owned_generation, wrong_version):
+                    with self.subTest(case=mutate.__name__):
+                        mutate()
+                        candidate = commit()
+                        with self.assertRaisesRegex(ValueError, "committed App Brain"):
+                            verify_app(candidate, self.records)
+                        with self.assertRaisesRegex(ValueError, "committed App Brain"):
+                            verify_source(candidate, self.records)
+                        # Candidate selection uses only exact committed bytes.
+                        self.assertIsNone(verify_source(base, self.records))
+                        git("reset", "--hard", base)
+            finally:
+                globals_["git"] = previous
 
     def test_exact_committed_brain_assets_cannot_drift_from_native_pair(self):
         app = Path("pilotsuite/pilotsuite")
@@ -230,6 +311,9 @@ class NativeBuildIdentityTests(unittest.TestCase):
                     BUILDER("HEAD")
                 mirror = root / "pilotsuite/pilotsuite/web/app-panel/zone-media-detail-v1.js"
                 mirror.write_bytes(media.read_bytes().replace(b"import('/pilotsuite-single-action/", b"import('./"))
+                # The repaired mirror now also changes the independent App
+                # generation. Rebuild only its canonical source markers.
+                GEN["sync"](False, root)
                 commit()
                 self.assertNotEqual(BUILDER("HEAD")[2], first)
                 app_model = root / GEN["APP_MODEL"]

@@ -16,7 +16,7 @@ if stock_flags:
     from homeassistant.components.media_player import MediaPlayerEntityFeature
     ENV['MediaPlayerEntityFeature']=MediaPlayerEntityFeature
 else:
-    ENV['MediaPlayerEntityFeature']=SimpleNamespace(PAUSE=1,VOLUME_SET=4,TURN_ON=128,
+    ENV['MediaPlayerEntityFeature']=SimpleNamespace(PAUSE=1,VOLUME_SET=4,VOLUME_MUTE=8,TURN_ON=128,
         TURN_OFF=256,VOLUME_STEP=1024,SELECT_SOURCE=2048,STOP=4096,PLAY=16384)
 def execute(nodes):
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[])),'exact-production-native-AST','exec'),ENV)
@@ -66,7 +66,7 @@ async def invoke(kind,**extra):
 async def test():
     # Current exact original still supports all of its previously admitted direct controls.
     old=capabilities()
-    assert old=={kind:True for kind in ENV['COMMANDS'] if kind!='stop'},old
+    assert old=={kind:True for kind in ENV['COMMANDS'] if kind not in ('stop','mute')},old
     for kind,extra,expected in [('pause',{},'media_pause'),('play',{},'media_play'),
         ('volume',{'value':0.42},'volume_set'),('source',{'source':'Input A'},'select_source'),
         ('volume_up',{},'volume_up'),('volume_down',{},'volume_down'),('turn_off',{},'turn_off')]:
@@ -118,5 +118,26 @@ async def test():
         entry.platform=platform
         assert not capabilities().get('stop') and (await invoke('stop'))[0]=='error'
     assert len(calls)==10
-    print('Exact native caps + handler: Universal direct kinds denied; Android TV STOP only exact active direct singleton; original service spies unchanged, ten exact local spy dispatches; no actual service')
+    # New mute projection only on known current Sonos self-group and service.
+    ENV['sonos_states']=lambda _: [state,*peers]
+    peers=[];entry.platform='sonos';state.attributes.update(group_members=[entity],is_volume_muted=False)
+    assert capabilities().get('mute') is True
+    assert (await invoke('mute',muted=True))[0]=='result'
+    assert calls[-1][:3]==('media_player','volume_mute',{'entity_id':entity,'is_volume_muted':True})
+    for platform in ('androidtv','androidtv_remote','group','universal'):
+        entry.platform=platform
+        assert not capabilities().get('mute') and (await invoke('mute',muted=True))[0]=='error'
+    entry.platform='sonos'
+    for status in ('off','standby','unknown','unavailable'):
+        state.state=status
+        assert not capabilities().get('mute') and (await invoke('mute',muted=True))[0]=='error'
+    state.state='playing'
+    for muted in (None,0,'false'):
+        state.attributes['is_volume_muted']=muted
+        assert not capabilities().get('mute') and (await invoke('mute',muted=True))[0]=='error'
+    state.attributes['is_volume_muted']=False
+    peers.append(SimpleNamespace(entity_id='media_player.peer',attributes={'group_members':[entity]}))
+    assert not capabilities().get('mute') and (await invoke('mute',muted=True))[0]=='error'
+    assert len(calls)==11
+    print('Exact native caps + handler: Universal direct kinds denied; Android TV STOP only exact active direct singleton; original service spies unchanged, ten previous plus one exact Sonos mute spy dispatch; no actual service')
 asyncio.run(test())
